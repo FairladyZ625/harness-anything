@@ -1,5 +1,9 @@
 import type * as OperationalStatus from "../domain/operational-status.ts";
-import type { receiptAcceptanceStatuses, receiptFacetStates } from "../domain/receipt-acceptance.ts";
+import type {
+  receiptAcceptanceStatuses,
+  ReceiptAcceptanceStorage,
+  receiptFacetStates,
+} from "../domain/receipt-acceptance.ts";
 import {
   type CanonicalEventV1,
   type PersistedCanonicalEventV1,
@@ -242,7 +246,12 @@ export interface CanonicalEventStore {
   readonly queryEvents?: (query: CanonicalEventQuery) => readonly CanonicalEventV1[];
   readonly readTaskEvent: (opId: string) => TaskEventV1 | null;
   readonly readCommandOutcome: (opId: string) => CanonicalCommandOutcome | null;
-  readonly ledgerMetadata: () => { readonly repoId: string; readonly generation: number; readonly revision: number };
+  readonly ledgerMetadata: () => {
+    readonly repoId: string;
+    readonly generation: number;
+    readonly revision: number;
+    readonly storage?: ReceiptAcceptanceStorage;
+  };
   readonly followerStatus: () => {
     readonly git: CanonicalFollowerFacet;
     readonly worktree: CanonicalFollowerFacet;

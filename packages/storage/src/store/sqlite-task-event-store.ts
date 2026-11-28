@@ -360,7 +360,7 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
     },
     readCommandOutcome: sqlite.readCommandOutcome,
     readDocumentRetirementRevision: sqlite.readDocumentRetirementRevision,
-    ledgerMetadata: sqlite.metadata,
+    ledgerMetadata: () => ({ ...sqlite.metadata(), storage: "sqlite" as const }),
     followerStatus: () => (gitFollower ? gitFollower.followerStatus() : outboxFallbackStatus()),
     gitOutboxState: sqlite.gitOutboxState,
     pruneReplicationLog: (beforeSequence) => {
