@@ -133,36 +133,34 @@ function parseRbacBootstrap(
 ): ThinParseResult {
   const f = readFlags("rbac-bootstrap", args.slice(1), inputs);
   if (!f.ok) return rejected(f.code, f.nextAction, json);
+  const operation = f.one.get("--operation"),
+    mode = f.one.get("--mode");
   // Registering without a version read creates the node, and the center mints its credential then
   // and only then. Refusing here keeps a credential from being minted with nowhere to put it.
-  if (
-    f.one.get("--operation") === "node-register" &&
-    !f.one.get("--expected-version") &&
-    !f.one.get("--credential-file")
-  )
+  if (operation === "node-register" && !f.one.get("--expected-version") && !f.one.get("--credential-file"))
     return rejected(
       "missing_field",
       "A first node registration writes the node's machine credential into --credential-file <path>, a new file only you can read; nothing was registered.",
       json,
     );
-  if (f.one.get("--mode") === "external" && !f.booleans.has("--client-secret-stdin"))
+  if (mode === "external" && !f.booleans.has("--client-secret-stdin"))
     return rejected("missing_field", "External configuration requires --client-secret-stdin.", json);
-  if (f.booleans.has("--client-secret-stdin") && f.one.get("--mode") !== "external")
+  if (f.booleans.has("--client-secret-stdin") && mode !== "external")
     return rejected("invalid_field", "--client-secret-stdin requires --mode external.", json);
-  if (f.one.get("--operation") === "session-lifetime-set" && !f.one.get("--expected-version"))
+  if (operation === "session-lifetime-set" && !f.one.get("--expected-version"))
     return rejected(
       "missing_field",
       "session-lifetime-set needs --expected-version. Run ha bootstrap --operation session-lifetime first and pass its version.",
       json,
     );
   const administratorFields = ["--username", "--email", "--display-name", "--person-id", "--password-file"];
-  if (f.one.get("--operation") === "bootstrap-admin" && administratorFields.some((flag) => !f.one.get(flag)))
+  if (operation === "bootstrap-admin" && administratorFields.some((flag) => !f.one.get(flag)))
     return rejected("missing_field", `First administrator creation requires ${administratorFields.join(", ")}.`, json);
   const edgeJoinError = validateEdgeJoinBootstrap(f, json);
   if (edgeJoinError) return edgeJoinError;
   if (
-    f.one.get("--operation") !== "bootstrap-admin" &&
-    f.one.get("--operation") !== "edge-join-create" &&
+    operation !== "bootstrap-admin" &&
+    operation !== "edge-join-create" &&
     ["--username", "--email", "--display-name", "--password-file"].some((flag) => f.one.has(flag))
   )
     return rejected("invalid_field", "Administrator fields require --operation bootstrap-admin.", json);
@@ -172,8 +170,9 @@ function parseRbacBootstrap(
     json,
     {
       kind: "rbac-bootstrap",
-      ...(["login", "session", "logout", "health"].includes(f.one.get("--operation") ?? "") ||
-      f.one.get("--mode") === "external" ||
+      ...(["login", "session", "logout", "health"].includes(operation ?? "") ||
+      mode === "external" ||
+      (mode === "managed" && operation !== "listener" && operation !== "listener-set") ||
       f.one.get("--join-mode") === "member-device"
         ? { rootDir }
         : {}),

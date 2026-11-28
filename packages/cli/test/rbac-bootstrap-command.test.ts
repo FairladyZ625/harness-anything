@@ -761,3 +761,66 @@ test("a signed-in member requests her own device link without selecting a person
   assert.equal(Object.hasOwn(parsed.command.action, "personId"), false);
   assert.equal(Object.hasOwn(parsed.command.action, "groupIds"), false);
 });
+
+test("ha bootstrap forwards rootDir for managed mode operations that require a login target, excluding listener routes", () => {
+  const repoRoot = path.resolve("/repo");
+  const explicitBootstrap = parseThinCommand(["bootstrap", "--operation", "bootstrap", "--mode", "managed"], repoRoot);
+  assert.equal(explicitBootstrap.ok, true);
+  if (explicitBootstrap.ok) {
+    assert.equal(explicitBootstrap.command.method, "daemon.rbac.manage");
+    assert.deepEqual(explicitBootstrap.command.action, {
+      kind: "rbac-bootstrap",
+      rootDir: repoRoot,
+      operation: "bootstrap",
+      mode: "managed",
+    });
+  }
+
+  const implicitBootstrap = parseThinCommand(["bootstrap", "--mode", "managed"], repoRoot);
+  assert.equal(implicitBootstrap.ok, true);
+  if (implicitBootstrap.ok) {
+    assert.deepEqual(implicitBootstrap.command.action, {
+      kind: "rbac-bootstrap",
+      rootDir: repoRoot,
+      mode: "managed",
+    });
+  }
+
+  for (const operation of ["start", "stop", "upgrade", "backup", "restore", "relocation-export", "relocation-import"]) {
+    const parsed = parseThinCommand(["bootstrap", "--operation", operation, "--mode", "managed"], repoRoot);
+    assert.equal(parsed.ok, true, operation);
+    if (!parsed.ok) continue;
+    assert.equal(parsed.command.action.rootDir, repoRoot, operation);
+  }
+
+  const managedListener = parseThinCommand(["bootstrap", "--operation", "listener", "--mode", "managed"], repoRoot);
+  assert.equal(managedListener.ok, true);
+  if (managedListener.ok) {
+    assert.deepEqual(managedListener.command.action, {
+      kind: "rbac-bootstrap",
+      operation: "listener",
+      mode: "managed",
+    });
+  }
+
+  const managedListenerSet = parseThinCommand(
+    [
+      "bootstrap",
+      "--operation",
+      "listener-set",
+      "--mode",
+      "managed",
+      "--hostname",
+      "center.example.test",
+      "--port",
+      "8443",
+      "--expected-version",
+      "v1",
+    ],
+    repoRoot,
+  );
+  assert.equal(managedListenerSet.ok, true);
+  if (managedListenerSet.ok) {
+    assert.equal(Object.hasOwn(managedListenerSet.command.action, "rootDir"), false);
+  }
+});
