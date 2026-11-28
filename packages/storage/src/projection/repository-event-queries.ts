@@ -877,13 +877,24 @@ export function repositoryEventQueries(
     readScheduleOutputEvents: (runtimeSessionIds) =>
       withDb((db) => {
         if (runtimeSessionIds.length === 0) return [];
-        const sql = [
-          "SELECT workspace_revision FROM event_index",
-          `WHERE actor_executor_id IN (${runtimeSessionIds.map(() => "?").join(",")})`,
-          "AND event_schema IN ('fact-event/v1','decision-event/v1','task-event/v1')",
-          "ORDER BY workspace_revision",
-        ].join(" ");
-        const rows = queryRows<RevisionRow>(db, sql, ...runtimeSessionIds.map((id) => `runtime-session:${id}`));
+        const rows =
+          runtimeSessionIds.length === 1
+            ? queryRows<RevisionRow>(
+                db,
+                "SELECT workspace_revision FROM event_index " +
+                  "WHERE actor_executor_id = ? " +
+                  "AND event_schema IN ('fact-event/v1','decision-event/v1','task-event/v1') " +
+                  "ORDER BY workspace_revision",
+                `runtime-session:${runtimeSessionIds[0]!}`,
+              )
+            : queryRows<RevisionRow>(
+                db,
+                "SELECT workspace_revision FROM event_index " +
+                  "WHERE actor_executor_id IN (SELECT value FROM json_each(?)) " +
+                  "AND event_schema IN ('fact-event/v1','decision-event/v1','task-event/v1') " +
+                  "ORDER BY workspace_revision",
+                JSON.stringify(runtimeSessionIds.map((id) => `runtime-session:${id}`)),
+              );
         return hydrateOrderedEvents(rows, readEventsByRevisions);
       }),
   };

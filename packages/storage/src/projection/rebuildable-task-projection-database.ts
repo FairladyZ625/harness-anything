@@ -148,7 +148,9 @@ const runtimeBindingMaintenanceKey = "runtime-session-task-binding-v1";
 const runtimeSessionExecutionNodeMaintenanceKey = "runtime-session-execution-node-v1";
 type ProjectionProgress = (progress: { readonly applied: number; readonly total: number }) => void;
 let queryOnlySession: {
+  readonly rawProjectionPath: string;
   readonly projectionPath: string;
+  readonly registryKey: string;
   readonly readHead: EventStreamPort["readHead"];
   readonly db: DatabaseSync;
 } | null = null;
@@ -328,9 +330,10 @@ export function withDatabase<A>(
 ): A {
   if (
     queryOnlySession !== null &&
-    projectionRegistryKey(queryOnlySession.projectionPath) ===
-      projectionRegistryKey(canonicalProjectionPath(projectionPath)) &&
-    queryOnlySession.readHead === readHead
+    queryOnlySession.readHead === readHead &&
+    (queryOnlySession.rawProjectionPath === projectionPath ||
+      queryOnlySession.projectionPath === projectionPath ||
+      queryOnlySession.registryKey === projectionRegistryKey(canonicalProjectionPath(projectionPath)))
   )
     return use(queryOnlySession.db);
   return projectionDatabaseOwner(projectionPath, readHead).use(use, onValidationProgress, readBlob);
@@ -344,9 +347,9 @@ export function withQueryOnlyDatabaseSession<A>(
   const filePath = canonicalProjectionPath(projectionPath),
     resolvedProjectionPath = projectionRegistryKey(filePath);
   if (queryOnlySession !== null) {
-    if (projectionRegistryKey(queryOnlySession.projectionPath) === resolvedProjectionPath) {
+    if (queryOnlySession.registryKey === resolvedProjectionPath) {
       const outer = queryOnlySession;
-      queryOnlySession = { ...outer, readHead };
+      queryOnlySession = { ...outer, rawProjectionPath: projectionPath, readHead };
       try {
         return use(outer.db);
       } finally {
@@ -385,7 +388,13 @@ export function withQueryOnlyDatabaseSession<A>(
     };
   }
   const db = connection.db;
-  queryOnlySession = { projectionPath: filePath, readHead, db };
+  queryOnlySession = {
+    rawProjectionPath: projectionPath,
+    projectionPath: filePath,
+    registryKey: resolvedProjectionPath,
+    readHead,
+    db,
+  };
   try {
     // The pragmas ride along with BEGIN on one exec: both are idempotent per connection, and the
     // session keeps exactly one governed statement for its transaction boundary.

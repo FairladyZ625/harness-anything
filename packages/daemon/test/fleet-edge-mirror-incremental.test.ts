@@ -333,3 +333,98 @@ test("anti-regression gate: 10,000-file synthetic mirror incremental confirmatio
     removeTempRepository(f.tmpRoot);
   }
 });
+
+test("anti-regression gate: in_flight and none edge doc materialize --all honors node policy without inflating done tasks or triggering auto-sync revoke loops", () => {
+  const f = makeSyntheticMirrorFixture(10, 2);
+  try {
+    // Seed 5 historical done tasks in the replica projection (not present in workspace mirror or marker).
+    const donePaths: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const doneId = `task_done_${String(i).padStart(4, "0")}`;
+      const logical = f.addTask(doneId, `# ${doneId} historical done plan\n`);
+      f.setTaskStatus(doneId, "done");
+      donePaths.push(logical);
+    }
+    // Remove one active in-flight file locally to verify preview and --all restore it.
+    const missingActive = "tasks/task_000001/doc_0.md";
+    const missingFull = path.join(f.layout.authoredRoot, missingActive);
+    f.updateDoc("task_000001", 0, "# restored active body\n");
+    fs.unlinkSync(missingFull);
+
+    const rev1 = f.advanceRevision();
+    // 1. Bare preview (`request: { preview: true }`) under in_flight must NOT propose restoring historical done tasks.
+    const preview = materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev1), f.projection, f.generation, {
+      request: { preview: true },
+    });
+    assert.deepEqual(
+      preview.settlements.map((s) => s.path),
+      [missingActive],
+      "in_flight preview must only surface missing/drifted in_flight files, never historical done tasks",
+    );
+    assert.equal(existsSync(missingFull), false);
+
+    // 2. `doc materialize --all` (`request: {}`) under in_flight restores missing in_flight file without inflating done tasks.
+    const all = materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev1), f.projection, f.generation, {
+      request: {},
+    });
+    assert.deepEqual(
+      all.settlements.map((s) => s.path),
+      [missingActive],
+      "in_flight --all must restore only policy-included documents",
+    );
+    assert.equal(readFileSync(missingFull, "utf8"), "# restored active body\n");
+    for (const donePath of donePaths) {
+      assert.equal(
+        existsSync(path.join(f.layout.authoredRoot, donePath)),
+        false,
+        `in_flight --all must not materialize historical done file ${donePath}`,
+      );
+    }
+    const markerAfterAll = JSON.parse(
+      readFileSync(path.join(f.layout.localRoot, "fleet-materialized.json"), "utf8"),
+    ) as { entries: Record<string, string> };
+    for (const donePath of donePaths) {
+      assert.equal(
+        Object.hasOwn(markerAfterAll.entries, donePath),
+        false,
+        `fleet-materialized.json must not inflate with done path ${donePath}`,
+      );
+    }
+
+    // 3. Subsequent automatic sync (`request: undefined`) must be a zero-settlement no-op (no revoke storm).
+    const rev2 = f.advanceRevision();
+    const nextPull = materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
+      changedPaths: [],
+    });
+    assert.deepEqual(nextPull.settlements, [], "automatic sync after in_flight --all must not prune anything");
+    assert.deepEqual(nextPull.dirtyPaths, []);
+
+    // 4. Explicit --task / --path selection (`request: { paths: [...] }`) still restores a requested historical done file.
+    const explicitDone = donePaths[0]!;
+    const explicit = materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
+      request: { paths: [explicitDone] },
+    });
+    assert.deepEqual(
+      explicit.settlements.map((s) => s.path),
+      [explicitDone],
+    );
+    assert.ok(existsSync(path.join(f.layout.authoredRoot, explicitDone)));
+    assert.equal(existsSync(path.join(f.layout.authoredRoot, donePaths[1]!)), false);
+
+    // 5. Under policy="none", `doc materialize --all` must not inflate historical done tasks either.
+    writeFileSync(f.layout.settingsLocalPath, JSON.stringify({ nodeTaskMaterializationPolicy: "none" }));
+    const noneAll = materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
+      request: {},
+    });
+    assert.equal(
+      noneAll.settlements.some((s) => s.action !== "delete"),
+      false,
+      "policy=none --all must not write historical done documents",
+    );
+    for (const donePath of donePaths.slice(1)) {
+      assert.equal(existsSync(path.join(f.layout.authoredRoot, donePath)), false);
+    }
+  } finally {
+    removeTempRepository(f.tmpRoot);
+  }
+});
