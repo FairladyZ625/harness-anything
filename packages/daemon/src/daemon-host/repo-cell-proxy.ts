@@ -459,6 +459,8 @@ export async function openRepoCellProxy(
     readTaskAuthorizationAncestry: (taskIds, signal) =>
       query("readTaskAuthorizationAncestry", [taskIds], undefined, signal),
     readNodeAutoClaimAssignments: (binding, signal) => query("readNodeAutoClaimAssignments", [], binding, signal),
+    readNodeAutoClaimTaskBasis: (basisQuery, signal) =>
+      query("readNodeAutoClaimTaskBasis", [basisQuery], undefined, signal),
     readNodeAutoDispatchCandidates: (dispatchQuery, signal) =>
       query("readNodeAutoDispatchCandidates", [dispatchQuery], undefined, signal),
     workspaceSummary: () => query("read", ["repo.workspace.summary.read", {}]),

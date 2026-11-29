@@ -13,9 +13,9 @@ import { repositoryReadDescriptor } from "./repository-read-contract.ts";
 import { readFleetOverviewFromHost, type FleetOverviewResult } from "./fleet/fleet-overview-read.ts";
 import { projectReadOnlyFleetOverview } from "./read-only-status-projection.ts";
 import { readClaimableTasks } from "./task-claimable-read.ts";
-import { nodeAutoClaimLeaseKey } from "./node-auto-claim.ts";
+import { selectAutoClaimCandidateTaskIds } from "./node-auto-claim-basis.ts";
 import { readEntityAssignmentDirectory } from "./entity-assignment-directory.ts";
-import { parseAssignmentExpiry } from "@harness-anything/kernel";
+import { parseAssignmentExpiry, type TaskClaimScope } from "@harness-anything/kernel";
 import { doctorBuildDrift, fleetVersionDoctorCheck, type DoctorCheck } from "./repo-cell-doctor.ts";
 import { decisionProviderDoctorCheck } from "./decision-provider-doctor.ts";
 import { hostedCredentialDoctorCheck } from "./hosting-credential-readiness.ts";
@@ -71,11 +71,13 @@ import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import { localDefaultBinding, localSystemActionBinding } from "./daemon-host-binding.ts";
 import {
   authorizeTaskScopedRepositoryRead,
+  prepareBatchTaskAncestorReader,
   requireAuthorizedFleetAction,
   requireAuthorizedHostAction,
   resolveTaskReadTargetFromAction,
   resolveTaskReadTargetFromMethod,
 } from "./host-action-authorization.ts";
+import type { TaskAncestorAuthorizationMetadata } from "./repo-cell-authorization.ts";
 import { entityActionCommandTopology } from "./repo-mode.ts";
 import { resolveVerticalKindCommandAction } from "@harness-anything/application/commands";
 import { cachePurgePreservedPaths, purgeRepoCache } from "./repo-cache-purge.ts";
@@ -237,56 +239,104 @@ export function createDaemonHostRepositoryApi(
           "authentication_required",
           "Fleet node binding does not match its authenticated owner.",
         );
+      if (!cell.readNodeAutoClaimTaskBasis)
+        throw context.hostCodedError("repo_unavailable", `Repository ${repoId} cannot read auto-claim task basis.`);
       const signal = auth.connectionSignal,
         settings = await cell.read("repo.settings.read", {}, binding, signal),
         assignments = await cell.readNodeAutoClaimAssignments(binding, signal),
-        claimable = await readClaimableTasks({
+        now = context.now(),
+        relations = new Map(assignments.map((row) => [row.relation.sourceRef, row] as const)),
+        candidateTaskIds = selectAutoClaimCandidateTaskIds({
+          assignments,
+          nodeId,
+          personId: binding.actor.principal.personId,
+          now,
+          scope: settings.settings.fleet.claim.scope as TaskClaimScope,
+        }),
+        basis = await cell.readNodeAutoClaimTaskBasis({ repoId, nodeId, candidateTaskIds }, signal);
+      let candidates: {
+        readonly taskId: string;
+        readonly autoAssignment: {
+          readonly taskId: string;
+          readonly workspaceRevision: number | null;
+          readonly expiresAt: string;
+          readonly assignedByPersonId: string | null;
+          readonly assignedByTeamIds: readonly string[];
+        } | null;
+      }[] = [];
+      if (candidateTaskIds.length > 0 && (basis.candidates.status !== "ready" || basis.candidates.rows.length > 0)) {
+        let ancestorReaderPromise:
+          | Promise<((taskId: string) => TaskAncestorAuthorizationMetadata | null) | undefined>
+          | undefined;
+        let pageDelivered = false;
+        const claimable = await readClaimableTasks({
           repoId,
           binding,
           settings: settings.settings,
-          now: context.now(),
-          page: (query) => cell.read("repo.tasks.list", query, binding, signal),
-          readTask: async (taskId) =>
-            (await cell.read("repo.tasks.runtimeContext.read", { taskId }, binding, signal)).snapshot.task,
+          now,
+          page: async (query) => {
+            if (pageDelivered) {
+              return { ...basis.candidates, rows: [], page: { limit: query.limit, cursor: null, nextCursor: null } };
+            }
+            pageDelivered = true;
+            return { ...basis.candidates, page: { limit: query.limit, cursor: null, nextCursor: null } };
+          },
+          readTask: async (taskId) => {
+            ancestorReaderPromise ??= prepareBatchTaskAncestorReader(
+              cell,
+              basis.candidates.rows.map((row) => `task/${row.taskId}` as const),
+              signal,
+            );
+            const reader = await ancestorReaderPromise;
+            return reader ? reader(taskId) : null;
+          },
           readAssignments: async () => assignments.map(({ relation }) => relation),
         });
-      const relations = new Map(assignments.map((row) => [row.relation.sourceRef, row] as const)),
-        center = await context.keycloakCenter();
-      const candidates = await Promise.all(
-        claimable.tasks
-          .filter((task) => relations.has(`task/${task.taskId}`))
-          .map(async (task) => {
-            const row = relations.get(`task/${task.taskId}`),
-              relation = row?.relation,
-              assignedByPersonId = row?.assignedByPersonId ?? null,
-              assignedByTeamIds = assignedByPersonId
-                ? await center.provider.readPersonTeams(center.accessToken, assignedByPersonId)
-                : [];
-            return {
-              taskId: task.taskId,
-              autoAssignment: relation
-                ? {
-                    taskId: task.taskId,
-                    workspaceRevision: relation.workspaceRevision,
-                    expiresAt: parseAssignmentExpiry(relation.rationale) ?? "",
-                    assignedByPersonId,
-                    assignedByTeamIds,
-                  }
-                : null,
-            };
-          }),
-      );
+        const matchedTasks = claimable.tasks.filter((task) => relations.has(`task/${task.taskId}`));
+        if (matchedTasks.length > 0) {
+          const personTeamsCache = new Map<string, Promise<readonly string[]>>();
+          const readAssignedByTeams = (personId: string): Promise<readonly string[]> => {
+            let pending = personTeamsCache.get(personId);
+            if (!pending) {
+              pending = personTeamsForBinding(binding, personId).then((teams) => teams ?? []);
+              personTeamsCache.set(personId, pending);
+            }
+            return pending;
+          };
+          candidates = await Promise.all(
+            matchedTasks.map(async (task) => {
+              const row = relations.get(`task/${task.taskId}`),
+                relation = row?.relation,
+                assignedByPersonId = row?.assignedByPersonId ?? null,
+                assignedByTeamIds = assignedByPersonId ? await readAssignedByTeams(assignedByPersonId) : [];
+              return {
+                taskId: task.taskId,
+                autoAssignment: relation
+                  ? {
+                      taskId: task.taskId,
+                      workspaceRevision: relation.workspaceRevision,
+                      expiresAt: parseAssignmentExpiry(relation.rationale) ?? "",
+                      assignedByPersonId,
+                      assignedByTeamIds,
+                    }
+                  : null,
+              };
+            }),
+          );
+        }
+      }
+      const heldTaskIds = new Set(basis.heldTaskIds);
       const activeTaskIds = new Set<string>();
-      const active = await readActiveDispatchLifecycle(
-        (query) => cell.readDispatchLifecycle(query, signal),
-        context.hostCodedError,
-      );
-      for (const { attempt, policy } of active) {
-        if (policy.capacity === "released" || !attempt.task) continue;
-        const taskId = attempt.task.taskId,
-          task = await cell.read("repo.tasks.runtimeContext.read", { taskId }, binding, signal),
-          key = nodeAutoClaimLeaseKey({ repoId, taskId, nodeId, lease: task.snapshot.lease });
-        if (key) activeTaskIds.add(taskId);
+      if (heldTaskIds.size > 0) {
+        const active = await readActiveDispatchLifecycle(
+          (query) => cell.readDispatchLifecycle(query, signal),
+          context.hostCodedError,
+        );
+        for (const { attempt, policy } of active) {
+          if (policy.capacity === "released" || !attempt.task) continue;
+          const taskId = attempt.task.taskId;
+          if (heldTaskIds.has(taskId)) activeTaskIds.add(taskId);
+        }
       }
       return { schema: "node-auto-claim-candidates/v2", candidates, activeTaskIds: [...activeTaskIds] };
     },

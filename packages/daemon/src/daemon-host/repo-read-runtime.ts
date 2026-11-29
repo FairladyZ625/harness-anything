@@ -27,6 +27,7 @@ import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
 import { readReplicaHealth } from "../fleet-sync/fleet/replica-health.ts";
 import { readObserveEventTail } from "./observe-tail.ts";
 import { nodeReworkDispatchCandidate } from "./task-return-dispatch.ts";
+import { readNodeAutoClaimTaskBasisFromProjection, type NodeAutoClaimTaskBasisQuery } from "./node-auto-claim-basis.ts";
 import type { NodeAutoDispatchQuery } from "./node-auto-dispatch.ts";
 import { nodeReviewDispatchCandidate } from "./task-review-dispatch.ts";
 import { makePersonActionRuntime } from "./person-action-runtime.ts";
@@ -512,6 +513,8 @@ export function makeRepoReadRuntime(
         ? edgeReplicaRead(binding, (projection) => readAssignments(projection))
         : query(readAssignments);
     },
+    readNodeAutoClaimTaskBasis: (basisQuery: NodeAutoClaimTaskBasisQuery) =>
+      query((projection) => readNodeAutoClaimTaskBasisFromProjection(projection, basisQuery)),
     readNodeAutoDispatchCandidates: (dispatchQuery: NodeAutoDispatchQuery) =>
       query((projection) => {
         const cell = readRuntime(projection).actionContext,

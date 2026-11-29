@@ -488,6 +488,11 @@ export interface RepoCell {
     binding: RepoCellBinding,
     signal?: AbortSignal,
   ) => Promise<readonly RepoCellAutoClaimAssignment[]>;
+  /** Single-cut batch read of pre-filtered candidate task snapshots and node-held active leases. */
+  readonly readNodeAutoClaimTaskBasis?: (
+    query: import("./node-auto-claim-basis.ts").NodeAutoClaimTaskBasisQuery,
+    signal?: AbortSignal,
+  ) => Promise<import("./node-auto-claim-basis.ts").NodeAutoClaimTaskBasis>;
   readonly readNodeAutoDispatchCandidates?: (
     query: import("./node-auto-dispatch.ts").NodeAutoDispatchQuery,
     signal?: AbortSignal,
