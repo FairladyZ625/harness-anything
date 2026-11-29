@@ -11,6 +11,8 @@ import { dispatchStreamPath } from "../src/daemon-host/dispatch-stream.ts";
 import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
 import { runFleetEdgeTask } from "../src/daemon-host/fleet-edge-task.ts";
+import { runFleetTaskCommandClient } from "../src/daemon-host/fleet/peer.ts";
+import { requireExecutionRequestScope } from "../src/daemon-host/runtime-execution-scope.ts";
 import { waitForFleetPublication } from "./fleet-store.fixture.ts";
 import { fleetFixture, localAuthFixture } from "./fleet-runtime-recovery.fixtures.ts";
 import { catchUpReplica, startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
@@ -350,6 +352,129 @@ test(
     assert.equal(exhaustion.payload.resultRef, resultRef);
     assert.equal(exhaustion.payload.attempt?.fallbackState, "exhausted");
     assert.equal(exhaustion.payload.attempt?.fallbackSchedule, undefined);
+  },
+);
+
+test(
+  "same-node owner ruling forwards to center when local session is dead and its dispatch credential is rejected, while keeping live-process and coordinator guards",
+  { timeout: 120_000 },
+  async (t) => {
+    const fixture = await fleetFixture(t, ["tasks/task-fleet-fleet"]),
+      { repoId, nodeId } = fixture.subject,
+      owner = localAuthFixture(),
+      cut = await submitReviewerTask(fixture, owner);
+    const credentialsBySession = new Map<string, string>();
+    const { runtime, open, connection, center, workspaceRoot } = await openEdge(fixture, (prepared) => {
+      const credential = prepared.env.HARNESS_EXECUTION_CREDENTIAL,
+        sessionId = prepared.env.HARNESS_ACTOR?.split(":").at(-1);
+      if (credential && sessionId) credentialsBySession.set(sessionId, credential);
+    });
+    const coordinator = await runtime.run("repo.agentRuntime.spawn", {
+      taskId: fixture.subject.taskId,
+      role: "coordinator",
+      runtimeInstanceId: definition.instanceId,
+      cwd: { scope: "repo-root" },
+      prompt: "Coordinate work.",
+      dispatchKey: "edge-coordinator-ruling-guard",
+    });
+    assert.equal(coordinator.outcome, "applied", JSON.stringify(coordinator));
+    const coordinatorCredential = credentialsBySession.get(String(coordinator.runtimeSessionId));
+    assert.ok(coordinatorCredential, "coordinator spawn must receive an execution credential");
+
+    const launched = await runtime.run("repo.agentRuntime.spawn", {
+      taskId: cut.taskId,
+      role: "reviewer",
+      runtimeInstanceId: definition.instanceId,
+      cwd: { scope: "repo-root" },
+      prompt: "Review before center migration.",
+      dispatchKey: "edge-dead-session-owner-ruling",
+    });
+    assert.equal(launched.outcome, "applied", JSON.stringify(launched));
+    const runtimeSessionId = String(launched.runtimeSessionId),
+      dispatchId = String(launched.dispatchId);
+
+    // 1. Live local process: --ruling must stay local and refuse without skipping process stop.
+    await assert.rejects(
+      runtime.run("repo.agentRuntime.cancel", {
+        runtimeSessionId,
+        ruling: "Must not abandon a locally active runtime.",
+      }),
+      { code: "runtime_ruling_not_allowed" },
+    );
+
+    // 2. Coordinator credential: --ruling is rejected both at request scope and when forwarded to center.
+    const coordPrincipal = await fixture.owners.authenticateExecutionPrincipal(coordinatorCredential);
+    assert.equal(coordPrincipal.role, "coordinator");
+    assert.throws(
+      () =>
+        requireExecutionRequestScope(coordPrincipal, "repo.agentRuntime.cancel", {
+          repo: { repoId },
+          payload: { runtimeSessionId, ruling: "Coordinator cannot issue owner ruling." },
+        }),
+      { code: "execution_credential_rejected" },
+    );
+    await assert.rejects(
+      runFleetTaskCommandClient({
+        readAccessToken: connection.readAccessToken,
+        port: center.port,
+        ca: fixture.cert,
+        nodeId,
+        credential: "machine-secret",
+        repoId,
+        executionCredential: coordinatorCredential,
+        opId: "coord-ruling-guard",
+        taskId: null,
+        action: { kind: "runtime-cancel", runtimeSessionId, ruling: "Coordinator cannot issue owner ruling." },
+        waitMs: 10_000,
+      }),
+      { code: "execution_credential_rejected" },
+    );
+
+    // Settle the coordinator so restart adoption exercises only the dead reviewer session.
+    const coordCancelled = await runtime.run("repo.agentRuntime.cancel", {
+      runtimeSessionId: String(coordinator.runtimeSessionId),
+    });
+    assert.equal(coordCancelled.ok, true, JSON.stringify(coordCancelled));
+
+    // 3. Dead local session + invalidated center dispatch credential -> owner --ruling forwards to center and succeeds.
+    runtime.close();
+    assert.equal(existsSync(dispatchStreamPath(workspaceRoot, dispatchId)), true);
+    fixture.owners.keycloak.nodeClients.delete(`harness-execution-${dispatchId}`);
+
+    const restarted = open(() => assert.fail("Owner ruling over a dead session must not launch a provider."));
+    await assert.rejects(restarted.reconcile(), { code: "execution_credential_rejected" });
+
+    const ruled = await restarted.run("repo.agentRuntime.cancel", {
+      runtimeSessionId,
+      ruling: "Center migrated; abandon the dead local reviewer attempt.",
+    });
+    assert.equal(ruled.ok, true, JSON.stringify(ruled));
+    assert.equal(ruled.detail, "ruling_resolved", JSON.stringify(ruled));
+
+    const lifecycle = await fixture.host.readDispatchLifecycle(repoId, { by: "session", runtimeSessionId }, owner);
+    assert.equal(lifecycle.status, "ready");
+    if (lifecycle.status !== "ready") assert.fail("canonical lifecycle must remain ready");
+    assert.equal(lifecycle.rows[0]?.groupPhase, "closed");
+    assert.equal(lifecycle.rows[0]?.attempt.stopProof, "unproven");
+    assert.equal(lifecycle.rows[0]?.policy.groupSettled, true);
+
+    const repeated = await restarted.run("repo.agentRuntime.cancel", {
+      runtimeSessionId,
+      ruling: "Retry owner abandonment.",
+    });
+    assert.equal(repeated.ok, true, JSON.stringify(repeated));
+    assert.equal(repeated.detail, "already-exited", JSON.stringify(repeated));
+
+    const events = makeTaskEventReader({ repoId, rootDir: fixture.repo }).read().events,
+      outcome = events.find(
+        (event) =>
+          event.type === "runtime_session_outcome_observed" && event.payload.runtimeSessionId === runtimeSessionId,
+      );
+    assert.ok(outcome?.type === "runtime_session_outcome_observed");
+    assert.equal(outcome.payload.reasonCode, "ruling_resolved");
+    assert.equal(outcome.actor.principal.personId, "person-owner");
+    assert.equal(outcome.actor.executor, null);
+    assert.deepEqual(outcome.source, { kind: "node", nodeId });
   },
 );
 
