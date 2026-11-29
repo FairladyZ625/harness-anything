@@ -12,14 +12,8 @@ import {
 
 test("normalizeWindowsPathForExclusion and prefix matching handle case, slashes, and directory boundaries", () => {
   assert.equal(normalizeWindowsPathForExclusion("d:/Harness-Edge/Canonical/"), "d:\\harness-edge\\canonical");
-  assert.equal(
-    isWindowsPathCoveredByExclusion("D:\\harness-edge\\canonical", "d:/Harness-Edge/"),
-    true,
-  );
-  assert.equal(
-    isWindowsPathCoveredByExclusion("D:\\harness-edge\\canonical", "D:\\harness-edge\\canonical"),
-    true,
-  );
+  assert.equal(isWindowsPathCoveredByExclusion("D:\\harness-edge\\canonical", "d:/Harness-Edge/"), true);
+  assert.equal(isWindowsPathCoveredByExclusion("D:\\harness-edge\\canonical", "D:\\harness-edge\\canonical"), true);
   assert.equal(
     isWindowsPathCoveredByExclusion("D:\\harness-edge-other\\canonical", "D:\\harness-edge"),
     false,
@@ -41,11 +35,7 @@ test("admin mode reports covered when parent exclusions match userRoot, repoRoot
         stdout: JSON.stringify({
           isAdmin: true,
           realTimeProtectionEnabled: true,
-          exclusions: [
-            "c:/users/alice/.harness/",
-            "D:\\harness-edge",
-            "C:\\Users\\ALICE\\AppData\\Local\\Temp",
-          ],
+          exclusions: ["c:/users/alice/.harness/", "D:\\harness-edge", "C:\\Users\\ALICE\\AppData\\Local\\Temp"],
           exclusionError: null,
           drives: [
             { drive: "C", fs: "NTFS" },

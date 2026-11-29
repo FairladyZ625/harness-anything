@@ -1,4 +1,5 @@
-import { consumeKnownError } from "@harness-anything/kernel";
+import { cliOperationalPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import os from "node:os";
 import path from "node:path";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
@@ -6,14 +7,8 @@ import { runProcessExitAsync } from "./process-port.ts";
 import type { DoctorCheck } from "./repo-cell-doctor.ts";
 
 export const WINDOWS_DEFENDER_PREFLIGHT_SCHEMA = "windows-defender-preflight/v1" as const;
-const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
 
-export type WindowsDefenderPreflightStatus =
-  | "skipped"
-  | "covered"
-  | "missing"
-  | "unverifiable_non_admin"
-  | "probe_failed";
+export type WindowsDefenderPreflightStatus = OperationalStatus.WindowsDefenderPreflightStatus;
 
 export interface WindowsDefenderProbeTarget {
   readonly label: string;
@@ -79,13 +74,14 @@ export interface WindowsDefenderPreflightResult {
 
 /** Normalize a Windows path for case-insensitive, separator-agnostic prefix comparison. */
 export function normalizeWindowsPathForExclusion(rawPath: string): string {
-  const trimmed = rawPath.trim().replace(/^"(.*)"$/u, "$1").replace(/^'(.*)'$/u, "$1");
+  const trimmed = rawPath
+    .trim()
+    .replace(/^"(.*)"$/u, "$1")
+    .replace(/^'(.*)'$/u, "$1");
   if (!trimmed) return "";
   const backslash = trimmed.replaceAll("/", "\\");
   const isUnc = backslash.startsWith("\\\\");
-  const collapsed = isUnc
-    ? `\\\\${backslash.slice(2).replace(/\\+/gu, "\\")}`
-    : backslash.replace(/\\+/gu, "\\");
+  const collapsed = isUnc ? `\\\\${backslash.slice(2).replace(/\\+/gu, "\\")}` : backslash.replace(/\\+/gu, "\\");
   const resolved = /^[A-Za-z]:(?:\\|$)/u.test(collapsed) || isUnc ? path.win32.normalize(collapsed) : collapsed;
   if (/^[A-Za-z]:\\$/u.test(resolved)) return resolved.toLowerCase();
   return resolved.replace(/\\+$/u, "").toLowerCase();
@@ -95,16 +91,14 @@ export function normalizeWindowsPathForExclusion(rawPath: string): string {
 export function isWindowsPathCoveredByExclusion(targetPath: string, exclusionPath: string): boolean {
   const target = normalizeWindowsPathForExclusion(targetPath);
   const exclusion = normalizeWindowsPathForExclusion(exclusionPath);
-  if (!target || !exclusion) return false;
-  if (target === exclusion) return true;
-  if (exclusion.endsWith("\\")) return target.startsWith(exclusion);
-  return target.startsWith(`${exclusion}\\`);
+  return (
+    target.length > 0 &&
+    exclusion.length > 0 &&
+    (target === exclusion || target.startsWith(exclusion.replace(/\\?$/u, "\\")))
+  );
 }
 
-export function isWindowsPathCoveredByExclusions(
-  targetPath: string,
-  exclusions: readonly string[],
-): boolean {
+export function isWindowsPathCoveredByExclusions(targetPath: string, exclusions: readonly string[]): boolean {
   return exclusions.some((exclusion) => isWindowsPathCoveredByExclusion(targetPath, exclusion));
 }
 
@@ -180,8 +174,7 @@ function collectProbeTargets(options: WindowsDefenderProbeOptions): readonly {
 
 function buildPowerShellProbeScript(drives: readonly string[]): string {
   const safeDrives = drives.filter((drive) => /^[A-Z]$/u.test(drive));
-  const driveArray =
-    safeDrives.length === 0 ? "@()" : `@(${safeDrives.map((drive) => `'${drive}'`).join(",")})`;
+  const driveArray = safeDrives.length === 0 ? "@()" : `@(${safeDrives.map((drive) => `'${drive}'`).join(",")})`;
   return [
     "$ProgressPreference = 'SilentlyContinue';",
     "$ErrorActionPreference = 'Stop';",
@@ -220,7 +213,6 @@ async function runDefaultWindowsProbe(input: {
       errorMessage: result.exitCode === 0 ? null : result.stderr.trim() || `powershell exited with ${result.exitCode}`,
     };
   } catch (error) {
-    consumeKnownError(error);
     const err = (typeof error === "object" && error !== null ? error : {}) as {
       readonly code?: unknown;
       readonly killed?: unknown;
@@ -232,9 +224,72 @@ async function runDefaultWindowsProbe(input: {
       ok: false,
       timedOut,
       errorCode: typeof err.code === "string" ? err.code : timedOut ? "ETIMEDOUT" : "probe_error",
-      errorMessage: err.message ? String(err.message) : String(error),
+      errorMessage: typeof err.message === "string" && err.message ? err.message : `${error}`,
     };
   }
+}
+
+async function invokeProbeSafely(
+  runProbe: WindowsDefenderProbeRunner,
+  input: { readonly drives: readonly string[]; readonly timeoutMs: number },
+): Promise<WindowsDefenderProbeRunnerResult> {
+  try {
+    return await runProbe(input);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : `${error}`;
+    return {
+      ok: false,
+      errorCode: "probe_error",
+      errorMessage: message,
+    };
+  }
+}
+
+function parseRawProbeOutputSafely(
+  stdout: string,
+):
+  | { readonly ok: true; readonly output: WindowsDefenderRawProbeOutput }
+  | { readonly ok: false; readonly error: string } {
+  try {
+    return { ok: true, output: parseRawProbeOutput(stdout) };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : `${error}`;
+    return { ok: false, error: message };
+  }
+}
+
+function buildProbeFailedResult(input: {
+  readonly platform: NodeJS.Platform;
+  readonly targets: ReturnType<typeof collectProbeTargets>;
+  readonly probeError: string;
+  readonly summaryPrefix: string;
+  readonly isAdmin?: boolean | null;
+  readonly realTimeProtectionEnabled?: boolean | null;
+  readonly drives?: Readonly<Record<string, string | null>>;
+}): WindowsDefenderPreflightResult {
+  const paths: WindowsDefenderPathStatus[] = input.targets.map((target) => {
+    const filesystem = target.drive && input.drives ? (input.drives[target.drive] ?? null) : null;
+    return {
+      ...target,
+      filesystem,
+      isReFs: filesystem?.toUpperCase() === "REFS",
+      covered: null,
+    };
+  });
+  const remediationCommand = buildAddMpPreferenceCommand(paths.map((item) => item.path));
+  return {
+    schema: WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
+    platform: input.platform,
+    skipped: false,
+    status: "probe_failed",
+    isAdmin: input.isAdmin ?? null,
+    realTimeProtectionEnabled: input.realTimeProtectionEnabled ?? null,
+    paths,
+    missingPaths: [],
+    remediationCommand,
+    probeError: input.probeError,
+    summary: `${input.summaryPrefix}; verify exclusions for ${paths.map(formatTargetSummary).join(", ")}.`,
+  };
 }
 
 function isNonAdminSentinel(value: string): boolean {
@@ -265,7 +320,8 @@ function parseRawProbeOutput(stdout: string): WindowsDefenderRawProbeOutput {
     realTimeProtectionEnabled:
       typeof parsed.realTimeProtectionEnabled === "boolean" ? parsed.realTimeProtectionEnabled : null,
     exclusions,
-    exclusionError: typeof parsed.exclusionError === "string" && parsed.exclusionError.trim() ? parsed.exclusionError : null,
+    exclusionError:
+      typeof parsed.exclusionError === "string" && parsed.exclusionError.trim() ? parsed.exclusionError : null,
     drives,
   };
 }
@@ -306,90 +362,32 @@ export async function probeWindowsDefenderExclusions(
 
   const targets = collectProbeTargets(options);
   const drives = [...new Set(targets.map((target) => target.drive).filter((drive): drive is string => drive !== null))];
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? cliOperationalPolicy.defaultValue.probe.timeoutMs;
   const runProbe = options.runProbe ?? runDefaultWindowsProbe;
 
-  let rawResult: WindowsDefenderProbeRunnerResult;
-  try {
-    rawResult = await runProbe({ drives, timeoutMs });
-  } catch (error) {
-    consumeKnownError(error);
-    const message = error instanceof Error ? error.message : String(error);
-    const paths: WindowsDefenderPathStatus[] = targets.map((target) => ({
-      ...target,
-      filesystem: null,
-      isReFs: false,
-      covered: null,
-    }));
-    const remediationCommand = buildAddMpPreferenceCommand(paths.map((item) => item.path));
-    return {
-      schema: WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
-      platform,
-      skipped: false,
-      status: "probe_failed",
-      isAdmin: null,
-      realTimeProtectionEnabled: null,
-      paths,
-      missingPaths: [],
-      remediationCommand,
-      probeError: message,
-      summary: `Windows Defender preflight probe failed (${message}); verify exclusions manually for ${paths.map(formatTargetSummary).join(", ")}.`,
-    };
-  }
-
+  const rawResult = await invokeProbeSafely(runProbe, { drives, timeoutMs });
   if (!rawResult.ok || !rawResult.stdout?.trim()) {
     const reason = rawResult.timedOut
       ? `timed out after ${timeoutMs}ms`
       : rawResult.errorMessage || rawResult.errorCode || "empty probe output";
-    const paths: WindowsDefenderPathStatus[] = targets.map((target) => ({
-      ...target,
-      filesystem: null,
-      isReFs: false,
-      covered: null,
-    }));
-    const remediationCommand = buildAddMpPreferenceCommand(paths.map((item) => item.path));
-    return {
-      schema: WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
+    return buildProbeFailedResult({
       platform,
-      skipped: false,
-      status: "probe_failed",
-      isAdmin: null,
-      realTimeProtectionEnabled: null,
-      paths,
-      missingPaths: [],
-      remediationCommand,
+      targets,
       probeError: reason,
-      summary: `Windows Defender preflight probe degraded (${reason}); check exclusions for ${paths.map(formatTargetSummary).join(", ")}.`,
-    };
+      summaryPrefix: `Windows Defender preflight probe degraded (${reason})`,
+    });
   }
 
-  let parsed: WindowsDefenderRawProbeOutput;
-  try {
-    parsed = parseRawProbeOutput(rawResult.stdout);
-  } catch (error) {
-    consumeKnownError(error);
-    const message = error instanceof Error ? error.message : String(error);
-    const paths: WindowsDefenderPathStatus[] = targets.map((target) => ({
-      ...target,
-      filesystem: null,
-      isReFs: false,
-      covered: null,
-    }));
-    const remediationCommand = buildAddMpPreferenceCommand(paths.map((item) => item.path));
-    return {
-      schema: WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
+  const parsedResult = parseRawProbeOutputSafely(rawResult.stdout);
+  if (!parsedResult.ok) {
+    return buildProbeFailedResult({
       platform,
-      skipped: false,
-      status: "probe_failed",
-      isAdmin: null,
-      realTimeProtectionEnabled: null,
-      paths,
-      missingPaths: [],
-      remediationCommand,
-      probeError: `invalid probe JSON: ${message}`,
-      summary: `Windows Defender preflight probe returned unreadable output; verify exclusions for ${paths.map(formatTargetSummary).join(", ")}.`,
-    };
+      targets,
+      probeError: `invalid probe JSON: ${parsedResult.error}`,
+      summaryPrefix: "Windows Defender preflight probe returned unreadable output",
+    });
   }
+  const parsed = parsedResult.output;
 
   const sentinelHit = parsed.exclusions.some(isNonAdminSentinel);
   const nonAdminErrorHit = parsed.exclusionError !== null && isNonAdminSentinel(parsed.exclusionError);
@@ -433,29 +431,15 @@ export async function probeWindowsDefenderExclusions(
   }
 
   if (parsed.exclusionError !== null) {
-    const paths: WindowsDefenderPathStatus[] = targets.map((target) => {
-      const filesystem = target.drive ? (parsed.drives[target.drive] ?? null) : null;
-      return {
-        ...target,
-        filesystem,
-        isReFs: filesystem?.toUpperCase() === "REFS",
-        covered: null,
-      };
-    });
-    const remediationCommand = buildAddMpPreferenceCommand(paths.map((item) => item.path));
-    return {
-      schema: WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
+    return buildProbeFailedResult({
       platform,
-      skipped: false,
-      status: "probe_failed",
+      targets,
+      probeError: parsed.exclusionError,
+      summaryPrefix: `Windows Defender exclusion query failed (${parsed.exclusionError})`,
       isAdmin: parsed.isAdmin,
       realTimeProtectionEnabled: parsed.realTimeProtectionEnabled,
-      paths,
-      missingPaths: [],
-      remediationCommand,
-      probeError: parsed.exclusionError,
-      summary: `Windows Defender exclusion query failed (${parsed.exclusionError}); verify exclusions for ${paths.map(formatTargetSummary).join(", ")}.`,
-    };
+      drives: parsed.drives,
+    });
   }
 
   const paths: WindowsDefenderPathStatus[] = targets.map((target) => {
@@ -499,15 +483,11 @@ export async function probeWindowsDefenderExclusions(
 
 export function formatWindowsDefenderAdvisory(result: WindowsDefenderPreflightResult): string | null {
   if (result.skipped || result.status === "covered" || result.realTimeProtectionEnabled === false) return null;
-  const commandSuffix = result.remediationCommand
-    ? ` Run in an elevated PowerShell: ${result.remediationCommand}`
-    : "";
+  const commandSuffix = result.remediationCommand ? ` Run in an elevated PowerShell: ${result.remediationCommand}` : "";
   return `${result.summary}${commandSuffix}`;
 }
 
-export async function windowsDefenderDoctorCheck(
-  options: WindowsDefenderProbeOptions = {},
-): Promise<DoctorCheck> {
+export async function windowsDefenderDoctorCheck(options: WindowsDefenderProbeOptions = {}): Promise<DoctorCheck> {
   const id = "windows-defender-exclusion";
   const result = await probeWindowsDefenderExclusions(options);
   if (result.skipped) {

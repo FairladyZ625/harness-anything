@@ -26,10 +26,7 @@ import {
 } from "./build-identity.ts";
 import { firstWorkspaceLinkFinding, workspaceLinkFailure } from "./workspace-link-integrity.ts";
 import { runtimePidIsAlive } from "../runtime-engine/runtime-process-liveness.ts";
-import {
-  formatWindowsDefenderAdvisory,
-  probeWindowsDefenderExclusions,
-} from "./windows-defender-preflight.ts";
+import { formatWindowsDefenderAdvisory, probeWindowsDefenderExclusions } from "./windows-defender-preflight.ts";
 import { createUnixSocketTransportServer } from "./transport/unix-socket.ts";
 import type { DaemonHostOpenInput } from "./daemon-host-types.ts";
 import type { DaemonLifecycleEntry, DaemonLifecycleRecorder } from "./lifecycle-log.ts";

@@ -22,6 +22,7 @@ import {
 } from "../fleet-edge-git-preflight.ts";
 import {
   probeWindowsDefenderExclusions,
+  WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
   type WindowsDefenderPreflightResult,
 } from "../windows-defender-preflight.ts";
 
@@ -105,6 +106,32 @@ export interface EdgeJoinClientPorts {
     readonly userRoot: string;
     readonly repoRoot: string;
   }) => Promise<WindowsDefenderPreflightResult>;
+}
+
+async function probeEdgeJoinDefender(
+  probe: NonNullable<EdgeJoinClientPorts["probeWindowsDefender"]>,
+  userRoot: string,
+  repoRoot: string,
+): Promise<WindowsDefenderPreflightResult | null> {
+  try {
+    const probed = await probe({ userRoot, repoRoot });
+    return probed.skipped ? null : probed;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : `${error}`;
+    return {
+      schema: WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
+      platform: process.platform,
+      skipped: false,
+      status: "probe_failed",
+      isAdmin: null,
+      realTimeProtectionEnabled: null,
+      paths: [],
+      missingPaths: [],
+      remediationCommand: null,
+      probeError: message,
+      summary: `Windows Defender preflight probe failed (${message}).`,
+    };
+  }
 }
 
 export async function joinFleetEdge(
@@ -269,18 +296,10 @@ export async function joinFleetEdge(
       readonly defaultBranch?: string;
       readonly centerOrigin?: string;
     }[];
-  let windowsDefenderPreflight: WindowsDefenderPreflightResult | null = null;
-  if (process.platform === "win32" || ports.probeWindowsDefender) {
-    try {
-      const probed = await (ports.probeWindowsDefender ?? probeWindowsDefenderExclusions)({
-        userRoot,
-        repoRoot: loginTarget,
-      });
-      windowsDefenderPreflight = probed.skipped ? null : probed;
-    } catch (error) {
-      consumeKnownError(error);
-    }
-  }
+  const windowsDefenderPreflight =
+    process.platform === "win32" || ports.probeWindowsDefender
+      ? await probeEdgeJoinDefender(ports.probeWindowsDefender ?? probeWindowsDefenderExclusions, userRoot, loginTarget)
+      : null;
 
   for (const repository of admitted.repositories) {
     const originUrl =

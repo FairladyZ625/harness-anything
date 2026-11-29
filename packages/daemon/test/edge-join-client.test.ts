@@ -1061,7 +1061,21 @@ test("joinFleetEdge runs Windows Defender preflight before sync without blocking
   t.after(() => removeTempRepository(temp));
   execFileSync(
     "openssl",
-    ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", keyFile, "-out", certFile, "-subj", "/CN=c", "-days", "1"],
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+      "-subj",
+      "/CN=c",
+      "-days",
+      "1",
+    ],
     { stdio: "ignore" },
   );
   const cert = readFileSync(certFile),
@@ -1143,8 +1157,5 @@ test("joinFleetEdge runs Windows Defender preflight before sync without blocking
   assert.equal(receipt.state, "synced");
   assert.ok(events[0]?.startsWith("defender:"));
   assert.deepEqual(events.slice(1), ["register", "sync"]);
-  assert.equal(
-    (receipt.windowsDefenderPreflight as { readonly status?: string })?.status,
-    "unverifiable_non_admin",
-  );
+  assert.equal((receipt.windowsDefenderPreflight as { readonly status?: string })?.status, "unverifiable_non_admin");
 });
