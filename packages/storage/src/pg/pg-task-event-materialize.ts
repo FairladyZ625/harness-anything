@@ -25,7 +25,11 @@ import { materializePgQueryModels, initializePgTerminalMaterialization } from ".
 import { flushPgArtifactDocuments } from "./pg-artifact-timeline.ts";
 import type { PoolClient } from "pg";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
-import { normalizeHistoricalEvent } from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
+import {
+  normalizeHistoricalEvent,
+  normalizeHistoricalPresetSnapshot,
+  withoutRetiredCloseoutOverrides,
+} from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
 import {
   emptyTaskLifecycleSnapshot,
   initializeTaskLifecycleSnapshot,
@@ -61,6 +65,14 @@ import {
   isTaskBootstrapEvent,
   taskBootstrapPackagePath,
 } from "@harness-anything/kernel/internal/domain/task-bootstrap-event.ts";
+import {
+  isPresetSnapshotUpgradeEvent,
+  type PresetSnapshotUpgradeEventV1,
+} from "@harness-anything/kernel/internal/domain/preset-snapshot-upgrade-event.ts";
+import { currentTaskForWrite } from "@harness-anything/kernel/internal/domain/task.ts";
+import { supersededTaskState } from "@harness-anything/kernel/internal/domain/task-lifecycle-event.ts";
+import { isValidCloseoutOverrides } from "@harness-anything/kernel/internal/domain/settings-closeout.ts";
+import { isRecord } from "@harness-anything/kernel/internal/domain/write-chain.contract.ts";
 import { isEntityPinEvent } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
 import { isEntityEvent, isEntityDeclarationEvent } from "@harness-anything/kernel/internal/domain/entity-event.ts";
 import { requireEntityStoreKindContract } from "@harness-anything/kernel/internal/domain/entity-kind-registry.ts";
@@ -187,6 +199,9 @@ async function materializeProjectionEvent(
   } else if (isTaskBootstrapEvent(event)) {
     taskId = event.taskId;
     snapshot = await storeTaskBootstrap(client, scope, event, tables);
+  } else if (isPresetSnapshotUpgradeEvent(event)) {
+    taskId = event.taskId;
+    snapshot = await storePresetSnapshotUpgrade(client, scope, event, tables, input.readContentBlob);
   } else if (isMigrationImportEvent(event)) {
     ({ taskId, snapshot } = await storeMigrationImport(client, scope, event, tables));
   } else if (isEntityPinEvent(event) && event.actor.principal.personId) {
@@ -752,6 +767,122 @@ async function storeTaskBootstrap(
   );
   tables.add("ha_task_snapshots");
   return snapshot;
+}
+
+async function storePresetSnapshotUpgrade(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  event: PresetSnapshotUpgradeEventV1,
+  tables: Set<string>,
+  readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>,
+): Promise<TaskLifecycleSnapshot> {
+  const existing = await client.query<{
+    readonly snapshot: TaskLifecycleSnapshot;
+  }>(
+    `SELECT snapshot FROM ha_task_snapshots
+     WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 AND task_id = $4`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch, event.taskId],
+  );
+  const current = existing.rows[0]?.snapshot ?? emptyTaskLifecycleSnapshot(0),
+    snapshotBytes = await readContentBlob?.(event.payload.presetSnapshotClaim.sha256),
+    contractBytes = await readContentBlob?.(event.payload.taskContractClaim.sha256);
+  if (
+    !current.task ||
+    current.task.presetSnapshotDigest !== event.payload.previousDigest ||
+    !snapshotBytes ||
+    snapshotBytes.byteLength !== event.payload.presetSnapshotClaim.size ||
+    !contractBytes ||
+    contractBytes.byteLength !== event.payload.taskContractClaim.size
+  )
+    throw new Error(`preset snapshot upgrade basis mismatch for ${event.taskId}`);
+  const presetSnapshot = normalizeHistoricalPresetSnapshot(
+      JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(snapshotBytes)),
+    ) as {
+      readonly identity: { readonly id: string };
+      readonly profile: Record<string, unknown>;
+      readonly digest: string;
+    },
+    changedPreset = current.task.metadata?.presetId !== presetSnapshot.identity.id,
+    baseTask = { ...currentTaskForWrite(current.task) },
+    upgradedTask =
+      current.task.supersededBy || event.payload.task.supersededBy
+        ? supersededTaskState(event.payload.task, event.payload.task.supersededBy ?? current.task.supersededBy ?? null)
+        : event.payload.task,
+    declaredCloseoutOverrides = (presetSnapshot.profile as { readonly closeoutOverrides?: unknown }).closeoutOverrides,
+    closeoutOverrides = withoutRetiredCloseoutOverrides(declaredCloseoutOverrides),
+    archiveOnComplete = (presetSnapshot.profile as { readonly archiveOnComplete?: unknown }).archiveOnComplete;
+  if (closeoutOverrides !== undefined && !isValidCloseoutOverrides(closeoutOverrides))
+    throw new Error(`preset snapshot upgrade declared invalid closeoutOverrides for ${event.taskId}`);
+  if (closeoutOverrides === undefined) delete baseTask.closeoutOverrides;
+  if (archiveOnComplete !== undefined && typeof archiveOnComplete !== "boolean")
+    throw new Error(`preset snapshot upgrade declared invalid archiveOnComplete for ${event.taskId}`);
+  if (archiveOnComplete === undefined) delete baseTask.archiveOnComplete;
+  delete baseTask.presetSnapshotGap;
+  const changed = {
+      completionGateIds: presetSnapshot.profile.completionGateIds,
+      presetSnapshotDigest: presetSnapshot.digest,
+      ...(closeoutOverrides === undefined ? {} : { closeoutOverrides }),
+      ...(archiveOnComplete === undefined ? {} : { archiveOnComplete }),
+      ...(changedPreset && current.task.metadata
+        ? {
+            metadata: {
+              ...currentTaskForWrite(current.task).metadata,
+              presetId: presetSnapshot.identity.id,
+              profileId: presetSnapshot.profile.id,
+            },
+            iteration: current.task.iteration + 1,
+          }
+        : {}),
+    },
+    currentShape = { ...baseTask, ...changed };
+  if (!replayShapeMatches(currentShape, currentTaskForWrite(upgradedTask)))
+    throw new Error(`preset snapshot upgrade changed immutable task fields for ${event.taskId}`);
+  const nextSnapshot: TaskLifecycleSnapshot = {
+    ...current,
+    revision: event.workspaceRevision,
+    task: currentTaskForWrite(upgradedTask),
+  };
+  await client.query(
+    `UPDATE ha_task_snapshots
+        SET readers = $1::text[],
+            workspace_revision = $2::bigint,
+            snapshot = $3::jsonb,
+            updated_at = $4::timestamptz
+      WHERE tenant_id = $5
+        AND project_id = $6
+        AND policy_epoch = $7
+        AND task_id = $8
+        AND workspace_revision < $2::bigint`,
+    [
+      [...(scope.readers ?? [])],
+      event.workspaceRevision,
+      JSON.stringify(nextSnapshot),
+      event.occurredAt,
+      scope.tenantId,
+      scope.projectId,
+      scope.policyEpoch,
+      event.taskId,
+    ],
+  );
+  tables.add("ha_task_snapshots");
+  return nextSnapshot;
+}
+
+function replayShapeMatches(expected: unknown, actual: unknown): boolean {
+  if (Array.isArray(expected))
+    return (
+      Array.isArray(actual) &&
+      expected.length === actual.length &&
+      expected.every((entry, index) => replayShapeMatches(entry, actual[index]))
+    );
+  if (isRecord(expected))
+    return (
+      isRecord(actual) &&
+      Object.entries(expected).every(
+        ([field, value]) => Object.hasOwn(actual, field) && replayShapeMatches(value, actual[field]),
+      )
+    );
+  return expected === actual;
 }
 
 async function storeMigrationImport(
