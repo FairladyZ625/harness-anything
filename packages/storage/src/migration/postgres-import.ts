@@ -35,6 +35,7 @@ export async function loadPgMigrationManifest(input: {
   readonly repoId: string;
   readonly manifest: StorageMigrationManifest;
   readonly exportDirectory: string;
+  readonly manifestValidated?: boolean;
   readonly authority: (
     client: PoolClient,
     lock?: boolean,
@@ -48,7 +49,7 @@ export async function loadPgMigrationManifest(input: {
   >;
 }): Promise<void> {
   const { pool, repoId, manifest, exportDirectory, authority } = input;
-  await validateStorageManifest(manifest, exportDirectory);
+  if (!input.manifestValidated) await validateStorageManifest(manifest, exportDirectory);
   const requirePrepared = async (client: PoolClient) => {
     const current = (await authority(client, true))?.migration_control;
     if (

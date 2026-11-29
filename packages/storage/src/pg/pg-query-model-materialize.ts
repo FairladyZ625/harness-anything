@@ -107,7 +107,7 @@ export async function materializePgQueryModels(
     for (const projection of interpretEmbeddedEntityProjections(contract, event)) await entityRow(projection);
 
   if (isEntityEvent(event)) {
-    await materializePgEntityDeclaration(client, scope, event);
+    await materializePgEntityDeclaration(client, scope, event, input.projectionMetaWatermark);
     const { entityKind, entityId } = event.payload,
       model = `entity:${entityKind}`;
     await put(

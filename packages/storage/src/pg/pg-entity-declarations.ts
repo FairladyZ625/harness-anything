@@ -44,16 +44,25 @@ export async function materializePgEntityDeclaration(
   client: PoolClient,
   scope: PgProjectionScope,
   event: StoredEntityEventV1,
+  knownMeta?: { readonly watermark: number; readonly entityDeclarationWatermark: number },
 ): Promise<void> {
-  const meta = (
-      await client.query<{ watermark: string; entity_declaration_watermark: string }>(
-        "SELECT watermark,entity_declaration_watermark FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1'",
-        [scope.tenantId, scope.projectId, scope.policyEpoch],
-      )
-    ).rows[0],
-    prefix = Number(meta?.entity_declaration_watermark ?? 0);
+  const meta =
+      knownMeta ??
+      (await (async () => {
+        const row = (
+          await client.query<{ watermark: string; entity_declaration_watermark: string }>(
+            "SELECT watermark,entity_declaration_watermark FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1'",
+            [scope.tenantId, scope.projectId, scope.policyEpoch],
+          )
+        ).rows[0];
+        return {
+          watermark: Number(row?.watermark ?? 0),
+          entityDeclarationWatermark: Number(row?.entity_declaration_watermark ?? 0),
+        };
+      })()),
+    prefix = meta.entityDeclarationWatermark;
   // During expansion, only ordered backfill owns the new model. Live writes must not overwrite its prefix.
-  if (prefix !== event.workspaceRevision - 1 || prefix < Number(meta?.watermark ?? 0)) return;
+  if (prefix !== event.workspaceRevision - 1 || prefix < meta.watermark) return;
   await reduceAndStoreDeclaration(client, scope, event);
 }
 

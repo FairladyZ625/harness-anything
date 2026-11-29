@@ -1125,9 +1125,13 @@ const RESTORE_ONLINE_PRAGMAS_SQL =
   "PRAGMA mmap_size = 0; PRAGMA temp_store = DEFAULT; PRAGMA cache_size = -2000; " +
   "PRAGMA synchronous = FULL; PRAGMA locking_mode = NORMAL; PRAGMA journal_mode = WAL";
 
-function restoreOnlinePragmas(db: DatabaseSync): void {
+const RESTORE_EPHEMERAL_PRAGMAS_SQL =
+  "PRAGMA mmap_size = 0; PRAGMA locking_mode = NORMAL; " +
+  "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY";
+
+function restoreOnlinePragmas(db: DatabaseSync, ephemeral = false): void {
   /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */
-  db.exec(RESTORE_ONLINE_PRAGMAS_SQL);
+  db.exec(ephemeral ? RESTORE_EPHEMERAL_PRAGMAS_SQL : RESTORE_ONLINE_PRAGMAS_SQL);
   // SQLite releases an EXCLUSIVE lock only after locking_mode = NORMAL is followed by a completed
   // read/write statement; run a lightweight read so concurrent query-only connections never see SQLITE_BUSY.
   /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */
@@ -1145,6 +1149,7 @@ export function withRebuildDatabase<A>(
   replay: (db: DatabaseSync) => void,
   verify: (db: DatabaseSync) => A,
   onValidationProgress?: ProjectionProgress,
+  ephemeral = false,
 ): A {
   localRuntimeStateFileSystem.mkdirp(path.dirname(projectionPath));
   const db = openDatabase(projectionPath);
@@ -1155,7 +1160,7 @@ export function withRebuildDatabase<A>(
     createRebuildBaseTables(db);
     const bulkContext = beginBulkRebuild(db);
     replay(db);
-    finalizeRebuildDatabase(db, bulkContext, onValidationProgress);
+    finalizeRebuildDatabase(db, bulkContext, onValidationProgress, ephemeral);
     const result = verify(db);
     projectionDatabaseOwner(projectionPath, readHead).adopt(db);
     adopted = true;
@@ -1185,6 +1190,7 @@ function finalizeRebuildDatabase(
   db: DatabaseSync,
   bulkContext: ReturnType<typeof beginBulkRebuild>,
   onValidationProgress?: ProjectionProgress,
+  ephemeral = false,
 ): void {
   flushBulkRebuildDerivedTables(db, bulkContext);
   endBulkRebuild(db);
@@ -1232,7 +1238,7 @@ function finalizeRebuildDatabase(
   // interrupted rebuild (including SIGKILL) is rejected as schema 0 on next open.
   runSql(db, "UPDATE projection_meta SET schema_version = ? WHERE singleton = 1", taskProjectionSchemaVersion);
   reportStep();
-  restoreOnlinePragmas(db);
+  restoreOnlinePragmas(db, ephemeral);
 }
 
 function createTables(

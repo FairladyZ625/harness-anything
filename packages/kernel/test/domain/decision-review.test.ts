@@ -509,3 +509,37 @@ test("a response to one review does not answer the same finding id under another
     reason: "Historical changes_requested findings require proposer responses before policy-unreviewed acceptance.",
   });
 });
+
+test("historical decision state missing review arrays still evaluates review readiness and mutations safely", () => {
+  const { reviews: _reviews, reviewResponses: _responses, reviewOverrides: _overrides, ...legacy } = decision(),
+    historical = legacy as unknown as DecisionDocumentState,
+    body = document("Historical migration-import decision body"),
+    readiness = decisionAcceptReviewReadiness(historical, body, "off");
+  assert.equal(readiness.ready, true);
+  assert.equal(readiness.basis, "policy_unreviewed");
+  assert.equal(readiness.blocker, null);
+  assert.doesNotThrow(() =>
+    assertDecisionAcceptReview(historical, body, accept(undefined, readiness.currentDigest), "off"),
+  );
+  assert.doesNotThrow(() =>
+    assertDecisionReviewMutation(historical, body, {
+      schema: "decision-event/v1",
+      eventId: "evt_review_legacy",
+      workspaceRevision: 2,
+      opId: "op_review_legacy",
+      decisionId: historical.decisionId,
+      type: "decision_review_recorded",
+      actor: { principal: { personId: "person-reviewer" }, executor: { kind: "agent", id: "reviewer" } },
+      source: "local",
+      occurredAt: "2026-09-29T00:05:00.000Z",
+      payload: {
+        reviewId: "review-legacy-1",
+        reviewContentDigest: readiness.currentDigest,
+        verdict: "approved",
+        summary: "Looks good",
+        findings: [],
+        reportPath: null,
+      },
+    }),
+  );
+});

@@ -81,8 +81,8 @@ export async function openPGliteOwnerMigrationEndpoint(
       empty: () => service.call({ service: "migration", method: "empty", args: [] }),
       change: (...args) => service.call({ service: "migration", method: "change", args }),
       export: (runId, options) => service.call({ service: "migration", method: "export", args: [runId, options] }),
-      import: (manifest, exportDirectory) =>
-        service.call({ service: "migration", method: "import", args: [manifest, exportDirectory] }),
+      import: (manifest, exportDirectory, options) =>
+        service.call({ service: "migration", method: "import", args: [manifest, exportDirectory, options] }),
       epoch: () => service.call({ service: "migration", method: "epoch", args: [] }),
       close: async () => service.close(),
     };
