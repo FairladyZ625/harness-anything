@@ -442,7 +442,13 @@ test(
     fixture.owners.keycloak.nodeClients.delete(`harness-execution-${dispatchId}`);
 
     const restarted = open(() => assert.fail("Owner ruling over a dead session must not launch a provider."));
-    await assert.rejects(restarted.reconcile(), { code: "execution_credential_rejected" });
+    await restarted.reconcile();
+
+    const readLifecycle = () => fixture.host.readDispatchLifecycle(repoId, { by: "session", runtimeSessionId }, owner);
+    const pending = await readLifecycle();
+    assert.equal(pending.status, "ready");
+    assert.equal(pending.rows[0]?.policy.groupSettled, false);
+    assert.equal(pending.rows[0]?.attempt.outcome, null);
 
     const ruled = await restarted.run("repo.agentRuntime.cancel", {
       runtimeSessionId,
@@ -451,7 +457,7 @@ test(
     assert.equal(ruled.ok, true, JSON.stringify(ruled));
     assert.equal(ruled.detail, "ruling_resolved", JSON.stringify(ruled));
 
-    const lifecycle = await fixture.host.readDispatchLifecycle(repoId, { by: "session", runtimeSessionId }, owner);
+    const lifecycle = await readLifecycle();
     assert.equal(lifecycle.status, "ready");
     if (lifecycle.status !== "ready") assert.fail("canonical lifecycle must remain ready");
     assert.equal(lifecycle.rows[0]?.groupPhase, "closed");
