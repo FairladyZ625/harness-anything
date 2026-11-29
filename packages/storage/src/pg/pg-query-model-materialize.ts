@@ -26,6 +26,7 @@ import {
   contractForDeclarationEvent,
 } from "@harness-anything/kernel/internal/domain/entity-event.ts";
 import { isEntityPinEvent } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
+import { isPresetSnapshotUpgradeEvent } from "@harness-anything/kernel/internal/domain/preset-snapshot-upgrade-event.ts";
 import {
   isTaskEvent,
   isDocEvent,
@@ -188,7 +189,7 @@ export async function materializePgQueryModels(
       if (event.type === "entity_pinned") await pin(event.payload.entityRef);
       else await drop("pin", event.payload.entityRef);
     }
-  } else if (snapshot?.task) {
+  } else if (snapshot?.task && !isPresetSnapshotUpgradeEvent(event)) {
     if (snapshot.task.pinned) await pin(`task/${snapshot.task.taskId}`);
     else await drop("pin", `task/${snapshot.task.taskId}`);
   }
