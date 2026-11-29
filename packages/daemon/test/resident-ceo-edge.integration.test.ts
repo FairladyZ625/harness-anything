@@ -1,12 +1,24 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { PeerRequestV1 } from "@harness-anything/kernel/internal/domain/peer-collaboration.ts";
-import { resolveHarnessLayout } from "@harness-anything/kernel";
+import { resolveHarnessLayout, updateDaemonRepo } from "@harness-anything/kernel";
+import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
+import {
+  centerMovedDetails,
+  readCenterSwitchoverFence,
+  readWriterEpochRetirementSeal,
+  writeCenterSwitchoverFence,
+  writeWriterEpochRetirementSeal,
+  type CenterSwitchoverFenceV1,
+  type WriterEpochRetirementSealV1,
+} from "@harness-anything/storage";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
+import { localSystemBinding } from "../src/daemon-host/daemon-host-binding.ts";
+import { openDaemonWriterEpochs } from "../src/daemon-host/daemon-host-writer-epoch.ts";
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import { eventuallyValue, rpc, writeProviderStub } from "./fixtures/runtime-ingress.ts";
@@ -16,6 +28,67 @@ import { waitForFleetPublication } from "./fleet-store.fixture.ts";
 import { registerFixtureRuntimeInstance } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { evidence } from "./task-surface.fixtures.ts";
+
+const demotedFence = {
+  schema: "center-switchover-fence/v1",
+  repoId: "lease-repo",
+  state: "demoted_edge",
+  switchoverId: "resident-ceo-test-switchover",
+  sourceNodeId: "node-one",
+  targetNodeId: "new-center",
+  oldEpoch: 1708,
+  cededEpoch: 1709,
+  newEpoch: 1709,
+  finalRevision: 42,
+  tipHash: `sha256:${"a".repeat(64)}`,
+  newExternalUrl: "https://new-center.example.invalid",
+  newLoginUrl: "https://login.example.invalid",
+  spkiSha256: `sha256:${"b".repeat(64)}`,
+  fencedAt: "2026-11-25T00:00:00.000Z",
+  demotedAt: "2026-11-25T00:01:00.000Z",
+} satisfies CenterSwitchoverFenceV1;
+const retirementSeal = {
+  schema: "writer-epoch-retirement-seal/v1",
+  repoId: demotedFence.repoId,
+  retiredEpoch: demotedFence.oldEpoch,
+  newEpoch: demotedFence.newEpoch,
+  retiredAt: demotedFence.fencedAt,
+} satisfies WriterEpochRetirementSealV1;
+
+test("daemon writer binding fences a ceded repo and a retired local center", (t) => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-resident-ceo-retired-center-"));
+  t.after(() => removeTempRepository(userRoot));
+  const { repoId } = demotedFence;
+  mkdirSync(path.join(userRoot, "harness"));
+  writeFileSync(path.join(userRoot, "harness", "harness.yaml"), "");
+  writeDaemonRegistryRepo({
+    userRoot,
+    repoId,
+    canonicalRoot: userRoot,
+    mode: "local",
+    authoredBranch: null,
+    createConvenienceLinks: false,
+  });
+  const epochs = openDaemonWriterEpochs({ userRoot, daemonId: "test", now: () => demotedFence.fencedAt });
+  try {
+    const base = localSystemBinding(userRoot);
+    const bind = () => epochs.daemonWriterBinding(repoId, base);
+    writeWriterEpochRetirementSeal(userRoot, retirementSeal);
+    assert.throws(bind, {
+      code: "CENTER_MOVED",
+      message: `Writer epoch ${retirementSeal.retiredEpoch} for ${repoId} is permanently retired at epoch ${retirementSeal.newEpoch}.`,
+    });
+    writeCenterSwitchoverFence(userRoot, demotedFence);
+    assert.throws(bind, { code: "CENTER_MOVED", centerMoved: centerMovedDetails(demotedFence) });
+
+    updateDaemonRepo({ userRoot, repoId, mode: "remote-edge", createConvenienceLinks: false });
+    const { demotedAt: _demotedAt, ...fence } = demotedFence;
+    writeCenterSwitchoverFence(userRoot, { ...fence, state: "fenced_ceded" });
+    assert.throws(bind, { code: "CENTER_MOVED" });
+  } finally {
+    epochs.closeDaemonWriterEpoch();
+  }
+});
 
 function makeCodexLauncher(launchedArgs: (readonly string[])[]) {
   let turn = 0;
@@ -51,10 +124,10 @@ function makeCodexLauncher(launchedArgs: (readonly string[])[]) {
 }
 
 test(
-  "remote-edge resident CEO settles peer wake, replies to peer, handles follow-up chat, and reconciles on restart",
+  "demoted remote-edge resident CEO starts, settles peer wakes, reconciles on restart, and stops",
   { timeout: 120_000 },
   async (t) => {
-    const repoId = "lease-repo";
+    const { repoId } = demotedFence;
     const stubDir = mkdtempSync(path.join(tmpdir(), "ha-resident-ceo-edge-stub-"));
     t.after(() => removeTempRepository(stubDir));
     const installation = {
@@ -85,6 +158,10 @@ test(
     const runtimeLaunch = makeCodexLauncher(launchedArgs);
 
     const edge = await fleetEdgeHostFixture(t, f, {
+      beforeOpen: (_edgeRoot, edgeUser) => {
+        writeCenterSwitchoverFence(edgeUser, demotedFence);
+        writeWriterEpochRetirementSeal(edgeUser, retirementSeal);
+      },
       runtimeDiscover: async () => [installation],
       runtimeLaunch,
     });
@@ -323,6 +400,11 @@ test(
     assert.equal(chatAfterRestart.response, "edge ceo assessment turn 3");
     assert.ok(launchedArgs[2]?.includes("resume"), JSON.stringify(launchedArgs[2]));
     assert.ok(launchedArgs[2]?.includes("edge-ceo-session"), JSON.stringify(launchedArgs[2]));
+    assert.equal((await ceo(restartedEdge, "stop")).ok, true);
+    const status = await ceo(restartedEdge, "status");
+    assert.equal((status.profile as { status: string }).status, "stopped");
+    assert.deepEqual(readCenterSwitchoverFence(edge.edgeUser, repoId), demotedFence);
+    assert.deepEqual(readWriterEpochRetirementSeal(edge.edgeUser, repoId), retirementSeal);
   },
 );
 
