@@ -150,6 +150,11 @@ export function writeFileDurably(file: string, body: string | Uint8Array, mode?:
   );
 }
 
+/** Publish a link with an atomic rename, flushing its directory entry without opening the referent. */
+export function writeSymbolicLinkDurably(file: string, target: string, withFence?: WriteFence): void {
+  writeFileDurablyFrom(file, { symbolicLink: target }, undefined, withFence);
+}
+
 /**
  * Streams chunks into a sibling temp file, fsyncs, and atomically renames into `file`.
  * If `chunks` throws (e.g. SHA-256 or byte-length mismatch), the temp file is removed
@@ -189,7 +194,7 @@ export async function writeFileDurablyStream(
 /** Publish incrementally-produced bytes with the same atomic replacement as a complete body. */
 export function writeFileDurablyFrom(
   file: string,
-  writer: { readonly write: (descriptor: number) => void },
+  writer: { readonly write: (descriptor: number) => void } | { readonly symbolicLink: string },
   mode?: number,
   withFence?: WriteFence,
 ): void {
@@ -198,33 +203,51 @@ export function writeFileDurablyFrom(
     recursive: true,
   });
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  const descriptor =
-    mode === undefined
-      ? /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ openSync(temp, "wx")
-      : /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ openSync(
-          temp,
-          "wx",
-          mode,
-        );
+  let created = false;
   // The temp name carries this process's pid, so no second party will ever reclaim it.
   // A throw between the open and the rename therefore has to take its own leftover with it,
   // or the file outlives the process that owned it (F-FAED015B measured one such orphan
   // surviving 7h46m under a fleet edge .staging/ after its writer was killed).
   try {
-    try {
-      writer.write(descriptor);
-      /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ fsyncSync(descriptor);
-    } finally {
-      /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ closeSync(descriptor);
+    if ("symbolicLink" in writer) {
+      /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ symlinkSync(
+        writer.symbolicLink,
+        temp,
+      );
+      created = true;
+    } else {
+      const descriptor =
+        mode === undefined
+          ? /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ openSync(
+              temp,
+              "wx",
+            )
+          : /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ openSync(
+              temp,
+              "wx",
+              mode,
+            );
+      created = true;
+      try {
+        writer.write(descriptor);
+        /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ fsyncSync(
+          descriptor,
+        );
+      } finally {
+        /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ closeSync(
+          descriptor,
+        );
+      }
     }
     // Byte preparation and flush may be slow; ownership must hold only for publication.
     const publish = () => renameReplacingSync(temp, file);
     if (withFence) withFence(publish);
     else publish();
   } catch (error) {
-    /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ rmSync(temp, {
-      force: true,
-    });
+    if (created)
+      /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ rmSync(temp, {
+        force: true,
+      });
     throw error;
   }
   syncDirectory(directory);

@@ -9,6 +9,7 @@ import {
   type CanonicalFollowerFacet,
 } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { applyCanonicalTree } from "../canonical-tree-materialization.ts";
+import { projectedDocumentMode, documentNodeKind } from "../document-node-kind.ts";
 import type { PgGitFollowerHandle, PgGitFollowerMountContext } from "../postgres/pg-canonical-event-store.ts";
 import { readNodeMaterializationDocuments, requireTaskMaterializationMetadata } from "../storage-backend.ts";
 import { createDurableFollowerPublisher } from "../store/durable-follower-publisher.ts";
@@ -90,7 +91,7 @@ export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFo
               ),
             )
           : [],
-      entries = new Map(documents.map((doc) => [doc.path, { sha256: doc.blobSha256 }])),
+      entries = new Map(documents.map((doc) => [doc.path, { sha256: doc.blobSha256, mediaType: doc.mediaType }])),
       restored =
         request?.paths && !request.preview
           ? restoreCanonicalDocumentSelection({
@@ -103,7 +104,11 @@ export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFo
                   .filter((doc) => request.paths!.includes(doc.path))
                   .map((doc) => [
                     doc.path,
-                    { target: doc.path, mode: "100644" as const, body: readContentBlob(doc.blobSha256)! },
+                    {
+                      target: doc.path,
+                      mode: projectedDocumentMode(doc.mediaType),
+                      body: readContentBlob(doc.blobSha256)!,
+                    },
                   ]),
               ),
               killpoint: options.killpoint,
@@ -434,7 +439,7 @@ function followerFilesFromTree(input: {
     readonly path: string;
     readonly blobSha256: string;
     readonly size: number;
-    readonly nodeKind?: "file" | "symbolic-link" | null;
+    readonly mediaType: string;
   }[];
   readonly previous: readonly { readonly target: string; readonly logical: string }[];
   readonly readContent: (sha256: string) => Uint8Array | null;
@@ -448,7 +453,7 @@ function followerFilesFromTree(input: {
         path: document.path,
         sha256: document.blobSha256,
         size: document.size,
-        nodeKind: document.nodeKind ?? "file",
+        nodeKind: documentNodeKind(projectedDocumentMode(document.mediaType)),
       })),
       input.readContent,
       input.cut,

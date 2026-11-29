@@ -648,6 +648,7 @@ export function retireCenter(input: {
     newEpoch: tombstone.newEpoch,
     retiredAt: tombstone.relocatedAt,
   });
+  clearCenterMigrating(input.userRoot, input.repoId);
   return tombstone;
 }
 

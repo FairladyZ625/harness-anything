@@ -895,7 +895,11 @@ export function createDaemonHostRepositoryApi(
           moved = centerMovedError(relocationUserRoot, repoId, { repoMode });
         if (moved !== null)
           return context.rejectHostAction(action, "CENTER_MOVED", moved.message, undefined, moved.centerMoved);
-        if (command.commandClass !== "repo-read" && readCenterMigrating(relocationUserRoot, repoId) !== null)
+        if (
+          repoMode !== "remote-edge" &&
+          command.commandClass !== "repo-read" &&
+          readCenterMigrating(relocationUserRoot, repoId) !== null
+        )
           return context.rejectHostAction(
             action,
             "CENTER_MIGRATING",
@@ -1049,16 +1053,17 @@ export function createDaemonHostRepositoryApi(
           `Payload cannot report ${spoof}; daemon binds principal authority, root, revision, and time.`,
         );
       try {
+        const { rootDir, mode } = cell.status();
         // Only server-selected replica queries can use an offline session identity.
         const edgeRead =
           command.admission["remote-edge"] === "edge-replica" &&
           command.repoCellExecution === "query-only" &&
-          cell.status().mode === "remote-edge";
+          mode === "remote-edge";
         const serverBinding = await context.binding(
-          cell.status().rootDir,
+          rootDir,
           auth,
           undefined,
-          command.commandClass === "repo-read" ? undefined : repoId,
+          command.commandClass === "repo-read" || mode === "remote-edge" ? undefined : repoId,
           edgeRead,
         );
         if (
@@ -1076,10 +1081,10 @@ export function createDaemonHostRepositoryApi(
             signal: auth.connectionSignal,
           });
         const resolvedAction = await resolveVerticalKindCommandAction(cell, action as RepoTaskAction);
-        if (cell.status().mode === "remote-edge" && resolvedAction.kind === "doc-materialize")
+        if (mode === "remote-edge" && resolvedAction.kind === "doc-materialize")
           return await materializeFleetEdgeDocuments({
             userRoot: context.input.userRoot,
-            rootDir: cell.status().rootDir,
+            rootDir,
             repoId,
             binding: serverBinding,
             action: resolvedAction,
