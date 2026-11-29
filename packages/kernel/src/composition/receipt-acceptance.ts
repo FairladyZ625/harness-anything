@@ -1,7 +1,9 @@
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  isReceiptAcceptanceStorage,
   receiptWaitPredicates,
   unsatisfiedReceiptPredicates,
+  type ReceiptAcceptanceStorage,
   type ReceiptWaitPredicate,
 } from "../domain/receipt-acceptance.ts";
 import type { CanonicalEventStore } from "../ports/task-event-store.ts";
@@ -70,7 +72,9 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
   const event = store.readEvent(lastOpId);
   if (!event) throw new Error("committed command outcome has no final event");
   const { repoId, revision, headDigest } = store.publication(event).cut,
-    generation = store.ledgerMetadata().generation;
+    metadata = store.ledgerMetadata(),
+    generation = metadata.generation,
+    storage = resolveAcceptanceStorage(store, metadata.storage);
   if (generation !== 1 && generation !== 2 && generation !== 3) throw new Error("store generation is invalid");
   const acceptedCut: ReceiptConsumerCut = { repoId, revision, headDigest, generation };
   const follower = store.followerStatus();
@@ -104,7 +108,7 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
     ...("canonicalVisible" in receipt ? { canonicalVisible: visible } : {}),
     status: "accepted_durable",
     acceptance: {
-      storage: "sqlite",
+      storage,
       durability: "local_fsync",
       recordedAt: outcome.recordedAt,
       revisionFrom: outcome.firstRevision,
@@ -128,7 +132,7 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
             ? "applied"
             : "pending",
     revision: outcome.lastRevision,
-    evidence: receipt.evidence ?? `sqlite-command:${outcome.opId}`,
+    evidence: receipt.evidence ?? `${storage}-command:${outcome.opId}`,
     visibility: "center",
     proof: {
       committedRevision: outcome.lastRevision,
@@ -194,5 +198,17 @@ export async function waitForReceiptAcceptance<R extends WriteReceiptDraft>(
     unsatisfied = evaluate(receipt);
   }
   return { ...receipt, wait: { state: unsatisfied.length ? "timed_out" : "satisfied", unsatisfied } };
+}
+
+function resolveAcceptanceStorage(store: CanonicalEventStore, declared: unknown): ReceiptAcceptanceStorage {
+  if (declared !== undefined) {
+    if (isReceiptAcceptanceStorage(declared)) return declared;
+    throw new Error(`store storage backend is invalid: ${String(declared)}`);
+  }
+  if (typeof store.canonicalRef === "string") {
+    if (store.canonicalRef.startsWith("postgres:") || store.canonicalRef.startsWith("pglite:")) return "postgres";
+    if (store.canonicalRef.startsWith("sqlite:")) return "sqlite";
+  }
+  throw new Error("store storage backend is missing or invalid");
 }
 // @slice-activation kernel receipt settlement is consumed by daemon write receipt composition.

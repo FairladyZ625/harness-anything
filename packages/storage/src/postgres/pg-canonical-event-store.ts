@@ -183,7 +183,12 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       return event && isTaskEvent(event) ? event : null;
     },
     readCommandOutcome: (opId) => execute({ operation: "outcome", opId }) as CanonicalCommandOutcome | null,
-    ledgerMetadata: () => ({ repoId: options.repoId, generation: 3, revision: head()?.revision ?? 0 }),
+    ledgerMetadata: () => ({
+      repoId: options.repoId,
+      generation: 3,
+      revision: head()?.revision ?? 0,
+      storage: "postgres" as const,
+    }),
     followerStatus: () =>
       gitFollower
         ? gitFollower.followerStatus()

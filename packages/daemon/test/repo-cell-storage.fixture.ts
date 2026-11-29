@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { validateReceiptAcceptance } from "@harness-anything/kernel";
 import type { StorageBackendConfig } from "@harness-anything/storage";
 import { openBootstrappedRepoCell } from "./repo-settings.fixture.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
@@ -9,6 +10,7 @@ import type { RepoCell } from "../src/daemon-host/repo-cell-types.ts";
 
 /** Same daemon behavior, irrespective of physical storage. */
 export async function assertRepoCellStorage(rootDir: string, storage: StorageBackendConfig): Promise<void> {
+  const expectedAcceptanceStorage = (storage.backend ?? "sqlite") === "sqlite" ? "sqlite" : "postgres";
   const binding = withPolicyGroup(
     { actor: { principal: { personId: "person-1" }, executor: null }, source: "local" as const },
     "maintainer",
@@ -28,6 +30,9 @@ export async function assertRepoCellStorage(rootDir: string, storage: StorageBac
       binding,
     );
     assert.equal(created.outcome, "applied", JSON.stringify(created));
+    assert.equal(created.status, "accepted_durable", JSON.stringify(created));
+    assert.equal(created.acceptance?.storage, expectedAcceptanceStorage, JSON.stringify(created));
+    assert.deepEqual(validateReceiptAcceptance(created as unknown as Record<string, unknown>), []);
     const read = await cell.run({ kind: "task-show", taskId: "task-pg-cell" }, binding);
     assert.equal(read.outcome, "applied", JSON.stringify(read));
     await cell.close();
@@ -40,6 +45,9 @@ export async function assertRepoCellStorage(rootDir: string, storage: StorageBac
     writeFileSync(note, "canonical note\n");
     const accepted = await cell.run({ kind: "doc-submit", paths: ["notes/restore.md"] }, binding);
     assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
+    assert.equal(accepted.status, "accepted_durable", JSON.stringify(accepted));
+    assert.equal(accepted.acceptance?.storage, expectedAcceptanceStorage, JSON.stringify(accepted));
+    assert.deepEqual(validateReceiptAcceptance(accepted as unknown as Record<string, unknown>), []);
     await cell.settlePendingMaterialization("PG named restoration fixture");
     writeFileSync(note, "local draft\n");
     await cell.run({ kind: "doc-materialize", paths: [] }, binding);

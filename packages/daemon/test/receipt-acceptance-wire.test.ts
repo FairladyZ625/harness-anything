@@ -74,11 +74,16 @@ test("GUI command receipt wire validation delegates receipt acceptance to kernel
     }
   };
   check(receipt, true);
+  for (const storage of ["sqlite", "postgres"]) {
+    check({ ...receipt, acceptance: { ...(receipt.acceptance as JsonObject), storage } }, true);
+  }
   for (const status of ["rejected", "unknown"])
     check({ ...receipt, outcome: "op_rejected", status, acceptance: null }, true);
   const acceptance = receipt.acceptance as JsonObject;
   for (const changed of [
     { storage: "wal" },
+    { storage: "pglite" },
+    { storage: "" },
     { durability: "buffered" },
     { recordedAt: "invalid" },
     { revisionFrom: 0 },

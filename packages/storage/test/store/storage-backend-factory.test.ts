@@ -14,6 +14,9 @@ import {
   type StorageScope,
 } from "../../src/store/task-event-store.ts";
 import { compileEntityUpsert } from "@harness-anything/kernel/internal/domain/entity-event-compile.ts";
+import { validateReceiptAcceptance } from "@harness-anything/kernel/internal/domain/receipt-acceptance.ts";
+import { attachReceiptAcceptance } from "@harness-anything/kernel/internal/composition/receipt-acceptance.ts";
+import { makePgCanonicalEventStore } from "../../src/postgres/pg-canonical-event-store.ts";
 import type { EntityDeclarationStorePort, StoredEntity } from "../../src/store/entity-store.ts";
 import {
   makeTaskProjectionReader,
@@ -39,6 +42,7 @@ test("storage config defaults to SQLite and resolves one nested config field", (
     const store = makeTaskEventStore({ repoId: "backend-route", rootDir, storage: { scope } });
     assert.equal("scope" in store, false);
     assert.equal(typeof store.append, "function");
+    assert.equal(store.ledgerMetadata().storage, "sqlite");
   });
   assert.deepEqual(
     resolveStorageBackend({ storage: { backend: "pglite", dataDir: "memory://backend-route", scope } }),
@@ -48,6 +52,61 @@ test("storage config defaults to SQLite and resolves one nested config field", (
       scope,
     },
   );
+});
+
+test("PostgreSQL canonical store declares postgres storage metadata for receipt acceptance", async () => {
+  const opId = "op-pg-receipt-1";
+  const candidate = compileEntityUpsert({
+    entityKind: "agent",
+    entity: {
+      schema: "agent-declaration/v1",
+      id: "pg-receipt-agent",
+      name: "PG Receipt",
+      instructions: "Shared source",
+      runtimes: [{ type: "codex" }],
+    },
+    eventId: "ev-pg-receipt-1",
+    opId,
+    workspaceRevision: 1,
+    actor: { principal: { personId: "test" }, executor: null },
+    source: "local",
+    occurredAt: "2026-11-28T00:00:00.000Z",
+  });
+  const pgStore = makePgCanonicalEventStore({
+    repoId: "postgres-route",
+    storage: { backend: "postgres", connectionString: "postgres://unused", scope },
+    createReader: () =>
+      ({
+        executeCanonical: (request) => {
+          if (request.operation === "head") return { revision: 1, opId, eventDigest: `sha256:${"a".repeat(64)}` };
+          if (request.operation === "outcome")
+            return {
+              opId,
+              status: "accepted_durable",
+              firstRevision: 1,
+              lastRevision: 1,
+              recordedAt: "2026-11-28T00:00:00.000Z",
+              memberOpIds: [opId],
+            };
+          if (request.operation === "event") return candidate.event;
+          return null;
+        },
+        close: () => undefined,
+      }) as never,
+  });
+  try {
+    assert.equal(pgStore.canonicalRef, "postgres:canonical");
+    assert.equal(pgStore.ledgerMetadata().storage, "postgres");
+    const receipt = attachReceiptAcceptance({ outcome: "applied", opId }, pgStore, {
+      readCut: () => ({ watermark: 1 }),
+    } as never);
+    assert.equal(receipt.status, "accepted_durable");
+    assert.equal(receipt.acceptance?.storage, "postgres");
+    assert.equal(receipt.evidence, `postgres-command:${opId}`);
+    assert.deepEqual(validateReceiptAcceptance(receipt as unknown as Record<string, unknown>), []);
+  } finally {
+    await pgStore.drain();
+  }
 });
 
 test("postgres factories require explicit scope before connecting", () => {

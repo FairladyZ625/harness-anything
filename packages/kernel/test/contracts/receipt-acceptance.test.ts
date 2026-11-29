@@ -3,8 +3,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { attachReceiptAcceptance, waitForReceiptAcceptance } from "../../src/composition/receipt-acceptance.ts";
 import { validateWriteReceipt } from "../../src/domain/receipt-domain-registry.ts";
-import { unsatisfiedReceiptPredicates, type ReceiptAcceptanceFields } from "../../src/domain/receipt-acceptance.ts";
-import { validateReceiptAcceptance } from "../../src/domain/receipt-acceptance.ts";
+import {
+  receiptAcceptanceStorages,
+  unsatisfiedReceiptPredicates,
+  validateReceiptAcceptance,
+  type ReceiptAcceptanceFields,
+} from "../../src/domain/receipt-acceptance.ts";
 
 const cut = { repoId: "repo", generation: 1, revision: 2, headDigest: `sha256:${"a".repeat(64)}` } as const;
 const pending = { state: "pending", cut: null } as const;
@@ -114,7 +118,26 @@ test("submit risk assessment receipt shape preserves historical tier pairs", () 
   );
 });
 test("D4 accepts a committed interval while Git and worktree remain pending", () => {
-  assert.deepEqual(validateReceiptAcceptance({ ...accepted, opId: "command", outcome: "applied" }), []);
+  for (const storage of receiptAcceptanceStorages) {
+    const receipt = {
+      ...accepted,
+      acceptance: { ...accepted.acceptance!, storage },
+      opId: "command",
+      outcome: "applied",
+    };
+    assert.deepEqual(validateReceiptAcceptance(receipt), []);
+  }
+  for (const invalidStorage of ["wal", "pglite", "", 123]) {
+    assert.match(
+      validateReceiptAcceptance({
+        ...accepted,
+        acceptance: { ...accepted.acceptance!, storage: invalidStorage },
+        opId: "command",
+        outcome: "applied",
+      }).join("\n"),
+      /committed acceptance interval/u,
+    );
+  }
   assert.deepEqual(unsatisfiedReceiptPredicates(accepted, ["accepted_durable", "projection_visible", "git_verified"]), [
     "git_verified",
   ]);
@@ -134,7 +157,7 @@ for (const generation of [1, 2, 3]) {
           }),
           readEvent: () => ({ opId: "command" }),
           publication: () => ({ cut }),
-          ledgerMetadata: () => ({ repoId: "repo", generation, revision: 2 }),
+          ledgerMetadata: () => ({ repoId: "repo", generation, revision: 2, storage: "sqlite" }),
           followerStatus: () => ({
             git: { status: "verified", cut, commitSha: "a".repeat(40) },
             worktree: { status: "verified", cut, commitSha: "a".repeat(40) },
@@ -142,6 +165,7 @@ for (const generation of [1, 2, 3]) {
         } as never,
         { readCut: () => ({ watermark: 2 }) } as never,
       );
+    assert.equal(receipt.acceptance?.storage, "sqlite");
     assert.deepEqual(receipt.acceptance?.cut, acceptedGenerationCut);
     assert.deepEqual(receipt.projection.cut, acceptedGenerationCut);
     assert.deepEqual(receipt.git.cut, acceptedGenerationCut);
@@ -149,6 +173,78 @@ for (const generation of [1, 2, 3]) {
     assert.deepEqual(validateReceiptAcceptance(receipt), []);
   });
 }
+
+test("attachReceiptAcceptance reflects PostgreSQL and SQLite store backends and fails closed when storage is missing", () => {
+  const baseStore = {
+    readCommandOutcome: () => ({
+      opId: "command",
+      status: "accepted_durable",
+      firstRevision: 1,
+      lastRevision: 2,
+      memberOpIds: ["member", "command"],
+      recordedAt: "2026-09-06T00:00:00Z",
+    }),
+    readEvent: () => ({ opId: "command" }),
+    publication: () => ({ cut }),
+    followerStatus: () => ({
+      git: { status: "pending", cut: null, commitSha: null },
+      worktree: { status: "pending", cut: null, commitSha: null },
+    }),
+  };
+  const projection = { readCut: () => ({ watermark: 2 }) } as never;
+
+  for (const [label, storePatch, expectedStorage] of [
+    [
+      "metadata sqlite",
+      { ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2, storage: "sqlite" }) },
+      "sqlite",
+    ],
+    [
+      "metadata postgres",
+      { ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2, storage: "postgres" }) },
+      "postgres",
+    ],
+    [
+      "canonicalRef postgres",
+      { canonicalRef: "postgres:canonical", ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2 }) },
+      "postgres",
+    ],
+    [
+      "canonicalRef pglite",
+      { canonicalRef: "pglite:canonical", ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2 }) },
+      "postgres",
+    ],
+    [
+      "canonicalRef sqlite",
+      { canonicalRef: "sqlite:generation-3", ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2 }) },
+      "sqlite",
+    ],
+  ] as const) {
+    const receipt = attachReceiptAcceptance(
+      { outcome: "applied", opId: "command" },
+      { ...baseStore, ...storePatch } as never,
+      projection,
+    );
+    assert.equal(receipt.acceptance?.storage, expectedStorage, label);
+    assert.equal(receipt.evidence, `${expectedStorage}-command:command`, label);
+    assert.deepEqual(validateReceiptAcceptance(receipt), [], label);
+  }
+
+  for (const badPatch of [
+    { ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2 }) },
+    { ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2, storage: "wal" }) },
+  ]) {
+    assert.throws(
+      () =>
+        attachReceiptAcceptance(
+          { outcome: "applied", opId: "command" },
+          { ...baseStore, ...badPatch } as never,
+          projection,
+        ),
+      /store storage backend is (?:missing or )?invalid/u,
+    );
+  }
+});
 
 test("D4 refuses applied before commit, invented intervals, and Git SHA without verified cut", () => {
   assert.match(
@@ -290,7 +386,7 @@ test("an idempotent no-change result retains its accepted interval without claim
     }),
     readEvent: () => ({ opId: "command" }),
     publication: () => ({ cut }),
-    ledgerMetadata: () => ({ repoId: "repo", generation: 1, revision: 2 }),
+    ledgerMetadata: () => ({ repoId: "repo", generation: 1, revision: 2, storage: "sqlite" }),
     followerStatus: () => ({
       git: { status: "pending", cut: null, commitSha: null },
       worktree: { status: "pending", cut: null, commitSha: null },

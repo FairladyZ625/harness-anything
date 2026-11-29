@@ -7,14 +7,20 @@ export const receiptAcceptanceStatuses = Object.freeze([
   "settled_no_write",
   "unknown",
 ] as const);
+export const receiptAcceptanceStorages = Object.freeze(["sqlite", "postgres"] as const);
+export type ReceiptAcceptanceStorage = (typeof receiptAcceptanceStorages)[number];
 export const receiptFacetStates = Object.freeze(["pending", "verified", "not_configured"] as const);
 export const receiptWaitStates = Object.freeze(["satisfied", "timed_out"] as const);
+
+export function isReceiptAcceptanceStorage(value: unknown): value is ReceiptAcceptanceStorage {
+  return (receiptAcceptanceStorages as readonly unknown[]).includes(value);
+}
 
 export interface ReceiptConsumerCut extends LedgerCutIdentity {
   readonly generation: 1 | 2 | 3;
 }
 export interface ReceiptAcceptance {
-  readonly storage: "sqlite";
+  readonly storage: ReceiptAcceptanceStorage;
   readonly durability: "local_fsync";
   readonly recordedAt: string;
   readonly revisionFrom: number;
@@ -106,7 +112,7 @@ export function validateReceiptAcceptance(value: Readonly<Record<string, unknown
         "memberOpIds",
         "cut",
       ]) ||
-      a.storage !== "sqlite" ||
+      !isReceiptAcceptanceStorage(a.storage) ||
       a.durability !== "local_fsync" ||
       !isNonEmptyString(a.recordedAt) ||
       !Number.isFinite(Date.parse(a.recordedAt)) ||

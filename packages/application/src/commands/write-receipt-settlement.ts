@@ -27,7 +27,7 @@ const ledgerFreeActions = new Set(
 );
 
 /**
- * Settlement tail of RepoCell.run: attach SQLite acceptance to durable write receipts, honor
+ * Settlement tail of RepoCell.run: attach canonical storage acceptance to durable write receipts, honor
  * receipt waits, and hold task creation until its scaffold files have materialized, so a caller
  * that immediately replaces task_plan.md merges against the settled baseline.
  */
@@ -179,7 +179,7 @@ function isRelationWrite(action: CommandAction): boolean {
 
 /**
  * A follower pass that errored — Git publication or worktree settlement — must not reshape the
- * durable receipt: its git and worktree facets already report pending or failed, and SQLite
+ * durable receipt: its git and worktree facets already report pending or failed, and canonical storage
  * acceptance stays the success criterion. Only a pass that settled this acceptance interval and
  * still left the scaffold behind, because a concurrent edit owns those paths, reports
  * materialization as pending so the caller waits for the worktree instead of racing it.

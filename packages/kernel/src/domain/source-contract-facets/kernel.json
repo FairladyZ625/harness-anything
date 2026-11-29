@@ -1573,7 +1573,7 @@
         ],
         "output": "readonly string[]",
         "failureCodes": [],
-        "explain": "Certify command-receipt/v2 SQLite acceptance intervals, determinate settled_no_write outcomes, verified facet cuts, and wait satisfaction invariants from one kernel authority.",
+        "explain": "Certify command-receipt/v2 acceptance intervals, determinate settled_no_write outcomes, verified facet cuts, and wait satisfaction invariants from one kernel authority.",
         "consumers": [
           "packages/daemon/src/daemon-host/gui-s3-control.ts",
           "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts",
@@ -1581,7 +1581,7 @@
         ],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/receipt-acceptance.ts#validateReceiptAcceptance:0811f12983881e88316f4cdab8a5019d",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/receipt-acceptance.ts#validateReceiptAcceptance:e7b0d442be434bcba88836e07c2ee6aa",
             "route": "domain"
           }
         ],
