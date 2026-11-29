@@ -240,6 +240,53 @@ test("ha fleet center export, retire, and import route through daemon control, v
     };
     assert.equal(rbacConfig.url, "https://login2.example.invalid:8443");
 
+    // Managed Keycloak keeps its local loopback url in rbac/config.json while routing stores the external loginUrl.
+    const managedUserRoot = path.join(root, "managed-user"),
+      managedRestored = path.join(root, "restored-managed");
+    mkdirSync(path.join(managedUserRoot, "rbac"), { recursive: true });
+    writeFileSync(
+      path.join(managedUserRoot, "rbac", "config.json"),
+      `${JSON.stringify({
+        schema: "harness-managed-rbac/v1",
+        mode: "managed",
+        url: "http://127.0.0.1:18080",
+        listener: { address: "0.0.0.0", hostname: "old.example.invalid", port: 8444 },
+      })}\n`,
+    );
+    const managedImported = await captureCli([
+      "fleet",
+      "center",
+      "import",
+      "--bundle",
+      bundle,
+      "--destination",
+      managedRestored,
+      "--user-root",
+      managedUserRoot,
+      "--repo",
+      "reloc-cli",
+      "--external-url",
+      "https://center2.example.invalid:9443",
+      "--login-url",
+      "https://10.144.144.1:8444",
+      "--expected-final-revision",
+      String(exportReceipt.manifest.finalRevision),
+      "--expected-tip-hash",
+      exportReceipt.manifest.tipHash,
+      "--json",
+    ]);
+    assert.equal(managedImported.exitCode, 0, managedImported.stdout.join("\n"));
+    const managedRouting = JSON.parse(
+      readFileSync(path.join(managedUserRoot, "fleet", "center-routing", "reloc-cli.json"), "utf8"),
+    ) as { readonly loginUrl: string };
+    assert.equal(managedRouting.loginUrl, "https://10.144.144.1:8444");
+    const managedRbacConfig = JSON.parse(readFileSync(path.join(managedUserRoot, "rbac", "config.json"), "utf8")) as {
+      readonly mode: string;
+      readonly url: string;
+    };
+    assert.equal(managedRbacConfig.mode, "managed");
+    assert.equal(managedRbacConfig.url, "http://127.0.0.1:18080");
+
     const manifestPath = path.join(bundle, "manifest.json"),
       manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
         readonly files: readonly { readonly path: string }[];

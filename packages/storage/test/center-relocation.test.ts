@@ -1,13 +1,23 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import {
+  centerMovedError,
   exportCenterRelocation,
   importCenterRelocation,
   readCenterMigrating,
@@ -15,6 +25,8 @@ import {
   retireCenter,
   stageCenterRelocation,
   throwIfCenterMigrating,
+  throwIfCenterRelocated,
+  throwIfWriterEpochRetired,
   verifyRelocationBundle,
   writeWriterEpochRetirementSeal,
 } from "../src/center-relocation.ts";
@@ -349,6 +361,13 @@ test("retire fences per-repo tombstones without breaking sibling repos, enforces
     assert.equal(readCenterRelocated(root, "center-test")?.newEpoch, 5);
     assert.equal(readCenterRelocated(root, "sibling-repo"), null);
     assert.equal(tombstone.newEpoch, 5);
+    // Retired center permits remote-edge reconnection while keeping center-role paths permanently fenced.
+    assert.equal(centerMovedError(root, "center-test", { repoMode: "remote-edge" }), null);
+    assert.doesNotThrow(() => throwIfCenterRelocated(root, "center-test", { repoMode: "remote-edge" }));
+    assert.equal(centerMovedError(root, "center-test", { repoMode: "local" })?.code, "CENTER_MOVED");
+    assert.equal(centerMovedError(root, "center-test")?.code, "CENTER_MOVED");
+    assert.throws(() => throwIfCenterRelocated(root, "center-test"), { code: "CENTER_MOVED" });
+    assert.throws(() => throwIfWriterEpochRetired(stateRoot, "center-test"), { code: "CENTER_MOVED" });
     assert.equal(
       JSON.parse(readFileSync(path.join(stateRoot, "writer-epochs", "center-test.retired.json"), "utf8")).retiredEpoch,
       4,
@@ -440,3 +459,91 @@ test("relocation manifest rejects absolute paths before touching a destination",
     removeTempRepository(root);
   }
 });
+
+test(
+  "relocation export and import sort manifest paths by deterministic code-unit order and preserve dangling/external symlinks",
+  { skip: process.platform === "win32" ? "symbolic links need privileges on Windows" : false },
+  async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-center-reloc-order-symlink-")),
+      repoId = "reloc-order-symlink",
+      sourceRoot = path.join(root, "source"),
+      externalDir = path.join(root, "external-secret"),
+      bundleDir = path.join(root, "bundle"),
+      restoredRoot = path.join(root, "restored"),
+      stateRoot = path.join(root, "fleet");
+    try {
+      mkdirSync(sourceRoot, { recursive: true });
+      mkdirSync(externalDir, { recursive: true });
+      writeFileSync(path.join(externalDir, "secret.md"), "do not follow external link\n");
+      initRepo(sourceRoot);
+      const writer = makeTaskEventStore({
+        repoId,
+        rootDir: sourceRoot,
+        writerFence: () => ({ repoId, holderId: "order-center", epoch: 2 }),
+      });
+      writer.append(bundle(eventAt(1)));
+      await writer.drain();
+
+      const sortDir = path.join(sourceRoot, "harness", "context", "sort-check");
+      mkdirSync(sortDir, { recursive: true });
+      for (const name of ["中文.md", "a.txt", "_x.txt", "B.txt"]) {
+        writeFileSync(path.join(sortDir, name), `${name}\n`);
+      }
+      const danglingLink = path.join(sourceRoot, "harness", "context", "dangling-mac-link"),
+        externalLink = path.join(sourceRoot, "harness", "context", "external-dir-link");
+      symlinkSync("/Users/nonexistent/only-on-macos", danglingLink);
+      symlinkSync(externalDir, externalLink);
+
+      const exported = await exportCenterRelocation({
+        rootInput: sourceRoot,
+        bundleDir,
+        repoId,
+        writerEpoch: 2,
+      });
+
+      // Verify strict UTF-16 code-unit order: "B.txt" (0x42) < "_x.txt" (0x5F) < "a.txt" (0x61) < "中文.md" (0x4E2D).
+      const sortEntries = exported.manifest.files
+        .map((entry) => entry.path)
+        .filter((entryPath) => entryPath.startsWith("harness/context/sort-check/"));
+      assert.deepEqual(sortEntries, [
+        "harness/context/sort-check/B.txt",
+        "harness/context/sort-check/_x.txt",
+        "harness/context/sort-check/a.txt",
+        "harness/context/sort-check/中文.md",
+      ]);
+
+      // Verify symlinks are recorded by target without dereferencing external directories.
+      assert.equal(
+        exported.manifest.files.some((entry) => entry.path.includes("secret.md")),
+        false,
+      );
+      assert.equal(
+        exported.manifest.files.some((entry) => entry.path === "harness/context/dangling-mac-link"),
+        true,
+      );
+      assert.equal(
+        exported.manifest.files.some((entry) => entry.path === "harness/context/external-dir-link"),
+        true,
+      );
+
+      verifyRelocationBundle(bundleDir);
+
+      const imported = await importCenterRelocation({
+        bundleDir,
+        destinationRoot: restoredRoot,
+        stateRoot,
+        expectedRepoId: repoId,
+      });
+      assert.equal(imported.newEpoch, 3);
+      const restoredDangling = path.join(restoredRoot, "harness", "context", "dangling-mac-link"),
+        restoredExternal = path.join(restoredRoot, "harness", "context", "external-dir-link");
+      assert.equal(lstatSync(restoredDangling).isSymbolicLink(), true);
+      assert.equal(readlinkSync(restoredDangling), "/Users/nonexistent/only-on-macos");
+      assert.equal(lstatSync(restoredExternal).isSymbolicLink(), true);
+      assert.equal(readlinkSync(restoredExternal), externalDir);
+    } finally {
+      closeSqliteEventStoresUnder(root);
+      removeTempRepository(root);
+    }
+  },
+);

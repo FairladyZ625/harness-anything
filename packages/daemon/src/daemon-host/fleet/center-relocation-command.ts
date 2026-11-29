@@ -224,7 +224,9 @@ export function rebindCenterRelocationRouting(input: {
     const rbacConfigFile = path.join(path.resolve(input.userRoot), "rbac", "config.json");
     if (localRuntimeStateFileSystem.exists(rbacConfigFile)) {
       const current = JSON.parse(localRuntimeStateFileSystem.readText(rbacConfigFile)) as Record<string, unknown>;
-      writeFileDurably(rbacConfigFile, `${JSON.stringify({ ...current, url: loginUrl }, null, 2)}\n`, 0o600);
+      if (current.mode !== "managed") {
+        writeFileDurably(rbacConfigFile, `${JSON.stringify({ ...current, url: loginUrl }, null, 2)}\n`, 0o600);
+      }
     }
   }
   return routing;

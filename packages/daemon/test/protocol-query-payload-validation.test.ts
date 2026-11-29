@@ -186,3 +186,32 @@ test("daemon.rbac.manage validates optional originUrls as a string record", () =
     );
   }
 });
+
+test("daemon.rbac.manage accepts optional loginUrl for relocation-import and rejects non-strings", () => {
+  assert.deepEqual(
+    validateDaemonRpcCall({
+      method: "daemon.rbac.manage",
+      params: {
+        operation: "relocation-import",
+        backupDir: "/tmp/bundle/payload/rbac",
+        loginUrl: "https://10.144.144.1:8444",
+      },
+    }),
+    [],
+  );
+
+  for (const loginUrl of [42, true, null, { url: "https://10.144.144.1:8444" }, ["https://10.144.144.1:8444"]]) {
+    assert.deepEqual(
+      validateDaemonRpcCall({
+        method: "daemon.rbac.manage",
+        params: {
+          operation: "relocation-import",
+          backupDir: "/tmp/bundle/payload/rbac",
+          loginUrl,
+        },
+      }),
+      ["params.loginUrl must be string"],
+      JSON.stringify(loginUrl),
+    );
+  }
+});
