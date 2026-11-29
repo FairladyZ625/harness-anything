@@ -124,12 +124,13 @@ function addressedGroups(
        ORDER BY attempt_group_id`,
       address.taskId,
     ).map(({ attempt_group_id }) => attempt_group_id);
+  if (address.executionIds.length === 0) return [];
   return queryRows<{ attempt_group_id: string }>(
     db,
     `SELECT attempt_group_id FROM dispatch_lifecycle_group
-     WHERE phase <> 'closed' AND current_execution_id IN (${address.executionIds.map(() => "?").join(",")})
+     WHERE phase <> 'closed' AND current_execution_id IN (SELECT value FROM json_each(?))
      ORDER BY attempt_group_id`,
-    ...address.executionIds,
+    JSON.stringify(address.executionIds),
   ).map(({ attempt_group_id }) => attempt_group_id);
 }
 

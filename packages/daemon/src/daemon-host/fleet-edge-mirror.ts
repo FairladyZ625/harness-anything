@@ -499,13 +499,7 @@ export function materializeFleetMirrorView(
   if (policy === "none" && request === undefined)
     return { fromRevision: null, toRevision: view.revision, dirtyPaths: [], settlements: [] };
   const preserveExistingOnly = request?.reconcileNodePolicy === true && policy === "none",
-    effective = request?.paths
-      ? "none"
-      : preserveExistingOnly
-        ? "in_flight"
-        : request && !request.reconcileNodePolicy
-          ? "include_done"
-          : policy,
+    effective = request?.paths ? "none" : preserveExistingOnly ? "in_flight" : policy,
     documents = readNodeMaterializationDocuments(projection, effective, request?.paths),
     entries = new Map<string, FleetMirrorBlob>(
       documents.map((doc) => [

@@ -74,3 +74,105 @@ test("free task-directory documents need no Task metadata for full or incrementa
     /Task materialization metadata is unavailable/u,
   );
 });
+
+test("requireTaskMaterializationMetadata batches 2,100+ task roots without decoding full task snapshots", () => {
+  const rootCount = 2_100;
+  const knownIds = new Set<string>();
+  const paths: string[] = [];
+  for (let i = 0; i < rootCount; i += 1) {
+    const id = `task_${String(i).padStart(6, "0")}`;
+    knownIds.add(id);
+    paths.push(`tasks/${id}-slug/task_plan.md`, `tasks/${id}-slug/closeout.md`, `tasks/${id}-slug/INDEX.md`);
+  }
+  const statusBatchSizes: number[] = [];
+  let indexReadCalls = 0;
+  let ownerCalls = 0;
+  const q = {
+    taskIdForDocumentPath: (logical: string) => {
+      ownerCalls += 1;
+      const folder = logical.split("/")[1] ?? "";
+      return folder.split("-")[0] ?? null;
+    },
+    readTaskStatuses: (taskIds?: readonly string[]) => {
+      const requested = taskIds ?? [];
+      statusBatchSizes.push(requested.length);
+      return {
+        status: "ready",
+        watermark: 10,
+        sourceRevision: 10,
+        rows: requested.filter((id) => knownIds.has(id)).map((taskId) => ({ taskId, status: "done" })),
+      };
+    },
+    readTaskIndex: (filter?: { readonly taskIds?: readonly string[] }) => {
+      indexReadCalls += 1;
+      const requested = filter?.taskIds ?? [];
+      return {
+        rows: requested
+          .filter((id) => knownIds.has(id))
+          .map((taskId) => ({ taskId, packagePath: `tasks/${taskId}-slug` })),
+      };
+    },
+  } as unknown as TaskProjectionQueries;
+
+  assert.doesNotThrow(() => requireTaskMaterializationMetadata(q, paths));
+  assert.equal(ownerCalls, rootCount, "must resolve each unique task root exactly once");
+  assert.equal(indexReadCalls, 0, "must use lightweight readTaskStatuses instead of decoding full task snapshots");
+  assert.ok(statusBatchSizes.length >= 5, `expected chunked batches, got ${JSON.stringify(statusBatchSizes)}`);
+  assert.ok(
+    statusBatchSizes.every((size) => size > 0 && size <= 500),
+    `every metadata batch must stay <= 500, got ${JSON.stringify(statusBatchSizes)}`,
+  );
+
+  // Missing task in a later batch (>1,500) must still fail closed with publication_indeterminate.
+  knownIds.delete("task_001750");
+  assert.throws(
+    () => requireTaskMaterializationMetadata(q, paths),
+    /Task materialization metadata is unavailable for tasks\/task_001750-slug/u,
+  );
+});
+
+test("readNodeMaterializationDocuments chunks incremental task and relation lookups above 1,500 roots", () => {
+  const rootCount = 1_600;
+  const documents = Array.from({ length: rootCount }, (_, i) => ({
+    path: `tasks/task_${String(i).padStart(6, "0")}/task_plan.md`,
+    blobSha256: "digest",
+    size: 4,
+    mediaType: "text/markdown",
+    policyId: null,
+    retired: false,
+  }));
+  const indexBatchSizes: number[] = [];
+  const relationBatchSizes: number[] = [];
+  const q = {
+    readDocuments: () => ({ status: "ready", watermark: 20, sourceRevision: 20, documents, page: { nextPath: null } }),
+    taskIdForDocumentPath: (logical: string) => logical.split("/")[1] ?? null,
+    readTaskIndex: (filter?: { readonly taskIds?: readonly string[] }) => {
+      const requested = filter?.taskIds ?? [];
+      indexBatchSizes.push(requested.length);
+      return {
+        rows: requested.map((taskId) => ({
+          taskId,
+          status: "done",
+          packageDisposition: "active",
+          packagePath: `tasks/${taskId}`,
+        })),
+      };
+    },
+    readTaskRelationsByTargets: (targets: readonly string[]) => {
+      relationBatchSizes.push(targets.length);
+      return { rows: [] };
+    },
+  } as unknown as TaskProjectionQueries;
+
+  const result = readNodeMaterializationDocuments(q, "in_flight", [], 1);
+  assert.equal(result.length, rootCount);
+  assert.ok(result.every((doc) => doc.retired === true));
+  assert.ok(
+    indexBatchSizes.length >= 4 && indexBatchSizes.every((size) => size > 0 && size <= 500),
+    `expected chunked readTaskIndex batches <= 500, got ${JSON.stringify(indexBatchSizes)}`,
+  );
+  assert.ok(
+    relationBatchSizes.length >= 4 && relationBatchSizes.every((size) => size > 0 && size <= 500),
+    `expected chunked readTaskRelationsByTargets batches <= 500, got ${JSON.stringify(relationBatchSizes)}`,
+  );
+});

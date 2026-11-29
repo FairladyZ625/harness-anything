@@ -73,8 +73,10 @@ export function readSqliteEventWindow(
   }
   const { revisions, continuation } = page;
   if (revisions.length === 0) return batch([]);
-  const placeholders = revisions.map(() => "?").join(",");
-  const rows = query(`SELECT event_json FROM event WHERE revision IN (${placeholders}) ORDER BY revision`, revisions);
+  const rows = query(
+    "SELECT event_json FROM event WHERE revision IN (SELECT value FROM json_each(?)) ORDER BY revision",
+    [JSON.stringify(revisions)],
+  );
   if (rows.length !== revisions.length)
     throw new TaskEventStoreError("invalid_store", "A selected audit-window revision is missing from the ledger");
   return batch(rows.map(parse), continuation !== undefined, continuation);

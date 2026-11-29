@@ -364,3 +364,57 @@ test(
     assert.ok(existsSync(done));
   },
 );
+
+test(
+  "edge doc materialize --all under in_flight restores missing in-flight docs without inflating done tasks or triggering pull-back deletions",
+  { timeout: 180_000 },
+  async (t) => {
+    const { edge } = await fixture(t),
+      e = await edge("node-one"),
+      done = e.file("task_done_mirror"),
+      active = e.file("task_active_mirror"),
+      held = e.file("task_held_mirror");
+    assert.equal(
+      (await e.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" })).outcome,
+      "applied",
+    );
+    assert.equal(existsSync(done), false);
+    assert.ok(existsSync(active));
+    assert.ok(existsSync(held));
+
+    // Delete an in-flight document locally and verify bare preview + --all only restore the in-flight cut.
+    unlinkSync(active);
+    const preview = await e.command({ kind: "doc-materialize", paths: [] });
+    assert.equal(preview.outcome, "op_rejected", JSON.stringify(preview));
+    assert.equal(preview.code, "doc_materialize_confirmation_required");
+    assert.match(String(preview.summary), /task_active_mirror/u);
+    assert.doesNotMatch(String(preview.summary), /task_done_mirror/u);
+
+    const applied = await e.command({ kind: "doc-materialize", paths: [], all: true });
+    assert.equal(applied.outcome, "applied", JSON.stringify(applied));
+    assert.ok(existsSync(active), "missing in-flight document must be restored by --all");
+    assert.equal(existsSync(done), false, "in_flight --all must never materialize unheld done tasks");
+
+    const marker = JSON.parse(
+      readFileSync(path.join(resolveHarnessLayout(e.edgeRoot).localRoot, "fleet-materialized.json"), "utf8"),
+    ) as { entries: Record<string, string> };
+    assert.equal(
+      Object.keys(marker.entries).some((logical) => logical.includes("task_done_mirror")),
+      false,
+      "fleet-materialized.json must remain free of unheld done tasks",
+    );
+
+    // Subsequent automatic pull must remain a zero-settlement no-op.
+    const pull = applyFleetMirrorCut(e.viewRoot, "lease-repo", e.edgeRoot, "pull");
+    assert.equal(pull.outcome, "applied");
+    assert.equal(existsSync(done), false);
+    assert.ok(existsSync(active));
+
+    // Explicit --task restore still materializes a requested historical done task.
+    assert.equal(
+      (await e.command({ kind: "doc-materialize", taskId: "task_done_mirror", paths: [] })).outcome,
+      "applied",
+    );
+    assert.ok(existsSync(done));
+  },
+);

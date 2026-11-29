@@ -88,6 +88,15 @@ export function unsupportedStorageBackendError(backend: StorageBackend): Unsuppo
   return new UnsupportedStorageBackendError(backend);
 }
 
+const TASK_PROJECTION_BATCH_SIZE = 500;
+
+function chunkValues<T>(values: readonly T[], size = TASK_PROJECTION_BATCH_SIZE): readonly (readonly T[])[] {
+  if (values.length <= size) return values.length === 0 ? [] : [values];
+  const chunks: (readonly T[])[] = [];
+  for (let offset = 0; offset < values.length; offset += size) chunks.push(values.slice(offset, offset + size));
+  return chunks;
+}
+
 /** Enumerate only the node working set with indexed status and package-prefix reads. */
 export function readNodeMaterializationDocuments(
   q: TaskProjectionQueries,
@@ -131,22 +140,18 @@ export function readNodeMaterializationDocuments(
           if (id) packages.set(prefix, id);
         }
       }
-    const ids = [...packages.values()],
-      tasks = ids.length ? q.readTaskIndex({ taskIds: ids }).rows : [],
+    const ids = [...new Set(packages.values())],
+      tasks = chunkValues(ids).flatMap((taskIds) => q.readTaskIndex({ taskIds }).rows),
       full = new Set(
         tasks.filter((task) => taskIncludedByNodeMaterializationPolicy(policy, task)).map((task) => task.taskId),
       ),
-      dependencies = ids.length
-        ? q
-            .readTaskRelationsByTargets(
-              ids.map((id) => `task/${id}`),
-              "depends-on",
-            )
-            .rows.filter((row) => row.state === "active")
-        : [],
+      dependencies = chunkValues(ids.map((id) => `task/${id}`)).flatMap((targetRefs) =>
+        q.readTaskRelationsByTargets(targetRefs, "depends-on").rows.filter((row) => row.state === "active"),
+      ),
       sources = [...new Set(dependencies.map((row) => row.sourceRef.slice(5)))],
       active = new Set(
-        (sources.length ? q.readTaskIndex({ taskIds: sources, activePackagesOnly: true }).rows : [])
+        chunkValues(sources)
+          .flatMap((taskIds) => q.readTaskIndex({ taskIds, activePackagesOnly: true }).rows)
           .filter((row) => taskIncludedByNodeMaterializationPolicy("in_flight", row))
           .map((row) => `task/${row.taskId}`),
       ),
@@ -180,7 +185,7 @@ export function readNodeMaterializationDocuments(
     const sources = tasks
         .filter((task) => taskIncludedByNodeMaterializationPolicy("in_flight", task))
         .map(({ taskId }) => `task/${taskId}`),
-      dependencies = sources.length ? q.readTaskRelationsBySources(sources, "depends-on").rows : [],
+      dependencies = chunkValues(sources).flatMap((batch) => q.readTaskRelationsBySources(batch, "depends-on").rows),
       targets = [
         ...new Set(
           dependencies
@@ -188,7 +193,7 @@ export function readNodeMaterializationDocuments(
             .flatMap(({ targetRef }) => /^task\/([^/]+)$/u.exec(targetRef)?.[1] ?? []),
         ),
       ].filter((id) => !full.has(id));
-    for (const task of targets.length ? q.readTaskIndex({ taskIds: targets }).rows : [])
+    for (const task of chunkValues(targets).flatMap((taskIds) => q.readTaskIndex({ taskIds }).rows))
       if (task.packagePath)
         for (const name of ["INDEX.md", "task_plan.md", "task-contract.json"]) {
           const document = q.readDocument(`${task.packagePath}/${name}`).document;
@@ -221,11 +226,15 @@ export function requireTaskMaterializationMetadata(q: TaskProjectionQueries, pat
       priorRoots.set(prefix, owner);
     }
   const priorIds = [...new Set(priorRoots.values())],
-    known = new Map(
-      (priorIds.length ? q.readTaskIndex({ taskIds: priorIds }).rows : []).map((row) => [row.taskId, row.packagePath]),
-    );
+    known = new Set<string>();
+  for (const batch of chunkValues(priorIds))
+    if (typeof q.readTaskStatuses === "function") {
+      for (const row of q.readTaskStatuses(batch).rows) known.add(row.taskId);
+    } else {
+      for (const row of q.readTaskIndex({ taskIds: batch }).rows) if (row.packagePath) known.add(row.taskId);
+    }
   for (const [prefix, id] of priorRoots)
-    if (!known.get(id))
+    if (!known.has(id))
       throw new TaskEventStoreError(
         "publication_indeterminate",
         `Task materialization metadata is unavailable for ${prefix}; rebuild the projection`,
