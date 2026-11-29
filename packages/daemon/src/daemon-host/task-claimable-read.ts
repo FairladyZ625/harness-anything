@@ -1,6 +1,7 @@
-import type { AssignmentRelationLike, SettingsV1, TaskProjection, TaskV2 } from "@harness-anything/kernel";
+import type { AssignmentRelationLike, SettingsV1, TaskProjection } from "@harness-anything/kernel";
 import { readClaimableTasks as readApplicationClaimableTasks } from "@harness-anything/application/internal/queries/task-claimable-read.ts";
 import { canonicalResourceAncestors, evaluateKeycloakPerson } from "./repo-cell-authorization.ts";
+import type { TaskAncestorAuthorizationMetadata } from "./repo-cell-authorization.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
 
@@ -19,7 +20,9 @@ export async function readClaimableTasks(input: {
     readonly limit: 500;
     readonly cursor?: string;
   }) => Promise<ReturnType<TaskProjection["list"]>>;
-  readonly readTask?: (taskId: string) => Promise<TaskV2 | null>;
+  readonly readTask?: (
+    taskId: string,
+  ) => TaskAncestorAuthorizationMetadata | null | Promise<TaskAncestorAuthorizationMetadata | null>;
   readonly readAssignments?: () => Promise<readonly AssignmentRelationLike[]>;
 }) {
   const { binding, repoId } = input,

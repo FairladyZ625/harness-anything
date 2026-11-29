@@ -27,6 +27,7 @@ import {
 import { assertWriterEpochFenceDescriptor } from "@harness-anything/storage";
 import { executeBuiltinScheduleOccurrence, type BuiltinExecutorCell } from "./schedule-builtin-executor.ts";
 import { readTaskCompletion } from "./task-completion-read.ts";
+import { readNodeAutoClaimTaskBasisFromProjection } from "./node-auto-claim-basis.ts";
 import { readReckoningSignals } from "@harness-anything/application/internal/queries/reckoning-signals.ts";
 import { readTaskRuntimeContext } from "./task-runtime-context-read.ts";
 import { enqueueRuntimePublication } from "./runtime-publication-queue.ts";
@@ -1378,6 +1379,7 @@ export function createRepoCellApi(
             : (context.projection.readEventWitness(relation.workspaceRevision)?.actor.principal.personId ?? null),
       }));
     },
+    readNodeAutoClaimTaskBasis: async (query) => readNodeAutoClaimTaskBasisFromProjection(context.projection, query),
     [repoCellSynchronousRead]: readNow,
     workspaceSummary: async () => workspaceSummaryFromProjection(context.projection),
     workspaceScope: async (payload) => workspaceScopeFromProjection(context.projection, payload),

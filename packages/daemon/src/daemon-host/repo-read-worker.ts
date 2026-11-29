@@ -57,6 +57,11 @@ function executeRead(request: RepoWriterRequestV1): unknown {
     case "readNodeAutoClaimAssignments":
       value = reader.readNodeAutoClaimAssignments(binding);
       break;
+    case "readNodeAutoClaimTaskBasis":
+      value = reader.readNodeAutoClaimTaskBasis(
+        args[0] as import("./node-auto-claim-basis.ts").NodeAutoClaimTaskBasisQuery,
+      );
+      break;
     case "readNodeAutoDispatchCandidates":
       value = reader.readNodeAutoDispatchCandidates(args[0] as import("./node-auto-dispatch.ts").NodeAutoDispatchQuery);
       break;

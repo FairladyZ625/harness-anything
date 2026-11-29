@@ -67,6 +67,7 @@ export const storageReadPolicy = {
     "policy:packages/application:packages/application/src/queries/task-list-read.ts#taskListPayload.filters:0dc800d70d87d9bed556be8cc5352f37",
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-in-flight-work.ts#readRepoInFlightWork.leases.leaseOnly:7d0d008d737a90dacc53b3213c67778a",
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-in-flight-work.ts#readRepoInFlightWork.leases:695ebba4b9ab3fb8b008ea95e7ff5ab6",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/node-auto-claim-basis.ts#readNodeAutoClaimTaskBasisFromProjection.page.leaseOnly:7d0d008d737a90dacc53b3213c67778a",
     "policy:packages/application:packages/application/src/queries/repo-query-payload.ts#queryPayloadFacets:19c0f6299471f260fbf794e097e5a2b3",
     "policy:packages/application:packages/application/src/queries/repo-query-payload.ts#taskListQueryFromPayload.leaseOnly:7d0d008d737a90dacc53b3213c67778a",
     "policy:packages/application:packages/application/src/queries/repo-query-payload.ts#taskListQueryFromPayload:51ec53e9b2dc1dc57430075914e024cf",

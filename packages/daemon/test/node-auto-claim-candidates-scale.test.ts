@@ -1,0 +1,688 @@
+// harness-test-tier: fast
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  INITIAL_SETTINGS_V1,
+  REPLAY_TASK_GRAPH,
+  assignmentRationale,
+  type DispatchLifecycleRead,
+  type DispatchLifecycleView,
+  type TaskClaimScope,
+  type TaskLifecycleSnapshot,
+  type TaskProjection,
+  type TaskProjectionListQuery,
+  type TaskProjectionListRead,
+  type TaskV2,
+} from "@harness-anything/kernel";
+import { emptyTaskLifecycleSnapshot } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract";
+import { createDaemonHostRepositoryApi } from "../src/daemon-host/daemon-host-repository-api.ts";
+import { readNodeAutoClaimTaskBasisFromProjection } from "../src/daemon-host/node-auto-claim-basis.ts";
+import type { DaemonHostApiContext } from "../src/daemon-host/daemon-host-context.ts";
+import type { RepoCell, RepoCellAutoClaimAssignment, RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
+import { hostCodedError } from "../src/daemon-host/daemon-host-errors.ts";
+
+const NOW = "2026-11-29T12:00:00.000Z";
+const EXPIRES_FUTURE = "2026-11-30T12:00:00.000Z";
+const EXPIRES_PAST = "2026-11-28T12:00:00.000Z";
+
+function makeTask(
+  taskId: string,
+  options: {
+    readonly status?: TaskV2["status"];
+    readonly parentTaskId?: string | null;
+    readonly taskClass?: TaskV2["taskClass"];
+    readonly urgency?: "high" | "medium" | "low";
+    readonly packageDisposition?: TaskV2["packageDisposition"];
+  } = {},
+): TaskV2 {
+  return {
+    schema: "task/v2",
+    taskId,
+    title: `Title ${taskId}`,
+    taskClass: options.taskClass ?? "standard",
+    status: options.status ?? "planned",
+    graph: REPLAY_TASK_GRAPH,
+    currentNode: "implementation",
+    iteration: 1,
+    createdBy: { principal: { personId: "person_owner" }, executor: null },
+    completionGateIds: [],
+    presetSnapshotDigest: null,
+    pinned: false,
+    packageDisposition: options.packageDisposition ?? "active",
+    assignment: null,
+    metadata: {
+      ...(options.parentTaskId !== undefined ? { parentTaskId: options.parentTaskId } : {}),
+      ...(options.urgency !== undefined ? { urgency: options.urgency } : {}),
+    },
+  };
+}
+
+function makeSnapshot(task: TaskV2, lease: TaskLifecycleSnapshot["lease"] = null): TaskLifecycleSnapshot {
+  return {
+    ...emptyTaskLifecycleSnapshot(),
+    revision: 1,
+    task,
+    lease,
+  };
+}
+
+function makeHeldLease(
+  taskId: string,
+  nodeId: string,
+  phase: "held" | "released" = "held",
+): NonNullable<TaskLifecycleSnapshot["lease"]> {
+  return {
+    schema: "lease/v1",
+    taskId,
+    executionId: `exec_${taskId}`,
+    actor: { principal: { personId: "person_owner" }, executor: null },
+    source: { kind: "node", nodeId },
+    phase,
+    expiresAt: EXPIRES_FUTURE,
+    ttlMs: 86_400_000,
+    version: 1,
+  };
+}
+
+function makeAssignment(input: {
+  readonly taskId: string;
+  readonly targetRef: string;
+  readonly assignedByPersonId: string | null;
+  readonly expiresAt?: string;
+  readonly workspaceRevision?: number;
+}): RepoCellAutoClaimAssignment {
+  return {
+    relation: {
+      relationId: `rel_${input.taskId}`,
+      sourceRef: `task/${input.taskId}`,
+      targetRef: input.targetRef,
+      relationType: "assigned-to",
+      direction: "directed",
+      strength: "hard",
+      origin: "explicit",
+      state: "active",
+      targetObservedVersion: null,
+      rationale: assignmentRationale(input.expiresAt ?? EXPIRES_FUTURE),
+      ownerRef: `task/${input.taskId}`,
+      sourcePath: null,
+      recordIndex: null,
+      workspaceRevision: input.workspaceRevision ?? 42,
+      relationRevision: input.workspaceRevision ?? 42,
+      updatedAt: NOW,
+      freshness: "current",
+      currentTargetVersion: null,
+    },
+    assignedByPersonId: input.assignedByPersonId,
+  };
+}
+
+function makeActiveLifecycleRow(input: {
+  readonly index: number;
+  readonly taskId: string | null;
+  readonly capacity?: "reserved" | "held" | "released";
+}): DispatchLifecycleView {
+  return {
+    attemptGroupId: `grp_${String(input.index).padStart(5, "0")}`,
+    controlLeafDispatchId: `dsp_${String(input.index).padStart(5, "0")}`,
+    phase: "running",
+    attempt: {
+      dispatchId: `dsp_${String(input.index).padStart(5, "0")}`,
+      attemptGroupId: `grp_${String(input.index).padStart(5, "0")}`,
+      attemptIndex: 0,
+      runtimeSessionId: `ses_${input.index}`,
+      instanceId: "inst-1",
+      agentId: "neon",
+      task: input.taskId ? { taskId: input.taskId, executionId: `exec_${input.taskId}` } : null,
+      decision: null,
+      process: { phase: "running", observedAt: NOW },
+      outcome: null,
+      fallback: null,
+      stop: null,
+    },
+    policy: {
+      capacity: input.capacity ?? "held",
+      groupSettled: false,
+      canHandoff: false,
+      canSteer: false,
+      blockerCode: null,
+    },
+  } as unknown as DispatchLifecycleView;
+}
+
+function buildAutoClaimScaleFixture(options: {
+  readonly repoId?: string;
+  readonly nodeId?: string;
+  readonly personId?: string;
+  readonly scope?: TaskClaimScope;
+  readonly tasks: readonly {
+    readonly task: TaskV2;
+    readonly lease?: TaskLifecycleSnapshot["lease"];
+    readonly createdAt?: string;
+  }[];
+  readonly assignments: readonly RepoCellAutoClaimAssignment[];
+  readonly activeAttempts: readonly DispatchLifecycleView[];
+  readonly repoTaskStartAllowed?: boolean;
+  readonly allowedWorkIds?: ReadonlySet<string>;
+  readonly personTeams?: Readonly<Record<string, readonly string[]>>;
+}) {
+  const repoId = options.repoId ?? "scale-repo";
+  const nodeId = options.nodeId ?? "node-target";
+  const personId = options.personId ?? "person_owner";
+  const scope = options.scope ?? "node";
+  const repoTaskStartAllowed = options.repoTaskStartAllowed ?? true;
+  const allowedWorkIds = options.allowedWorkIds ?? new Set<string>();
+  const personTeams = options.personTeams ?? {};
+
+  const rowsById = new Map<string, ReturnType<TaskProjection["list"]>["rows"][number]>();
+  for (const entry of options.tasks) {
+    rowsById.set(entry.task.taskId, {
+      taskId: entry.task.taskId,
+      packagePath: `tasks/${entry.task.taskId}`,
+      generation: "v1",
+      workspaceRevision: 1,
+      createdAt: entry.createdAt ?? NOW,
+      updatedAt: NOW,
+      snapshot: makeSnapshot(entry.task, entry.lease ?? null),
+    });
+  }
+  const orderedRows = [...rowsById.values()].sort((a, b) => a.taskId.localeCompare(b.taskId));
+
+  const counts = {
+    settingsReads: 0,
+    assignmentsReads: 0,
+    tasksListReads: 0,
+    runtimeContextReads: 0,
+    dispatchLifecycleReads: 0,
+    ancestryReads: 0,
+    taskBasisReads: 0,
+    projectionListReads: 0,
+    projectionRowsHydrated: 0,
+    personTeamsCalls: new Map<string, number>(),
+  };
+
+  const provider = {
+    policyRef: "test-policy@1",
+    authority: "test-keycloak",
+    deniedReasonCode: "authorization_denied",
+    readPersonTeams: async (_token: string, targetPersonId: string) => {
+      counts.personTeamsCalls.set(targetPersonId, (counts.personTeamsCalls.get(targetPersonId) ?? 0) + 1);
+      return personTeams[targetPersonId] ?? [];
+    },
+    validateUserAccessToken: async () => true,
+    authorize: async (input: {
+      readonly resource: { readonly kind: string; readonly entityRef?: string };
+      readonly resourceAncestors?: readonly { readonly entityRef?: string }[];
+    }) => {
+      if (input.resource.kind === "repository") {
+        return repoTaskStartAllowed
+          ? { outcome: "allowed" as const, reasonCode: "granted" }
+          : { outcome: "denied" as const, reasonCode: "authorization_denied" };
+      }
+      const ancestorAllowed = (input.resourceAncestors ?? []).some(
+        (ancestor) => ancestor.entityRef !== undefined && allowedWorkIds.has(ancestor.entityRef.slice("task/".length)),
+      );
+      return ancestorAllowed
+        ? { outcome: "allowed" as const, reasonCode: "granted" }
+        : { outcome: "denied" as const, reasonCode: "authorization_denied" };
+    },
+    authorizePerson: async (input: {
+      readonly resource: { readonly kind: string; readonly entityRef?: string };
+      readonly resourceAncestors?: readonly { readonly entityRef?: string }[];
+    }) => provider.authorize(input),
+  };
+
+  const centerAuthority = async () => ({
+    provider,
+    url: "https://keycloak.test",
+    realm: "harness",
+    clientId: "harness-center",
+    accessToken: "center-token",
+  });
+
+  const binding: RepoCellBinding = {
+    actor: { principal: { personId }, executor: null },
+    source: { kind: "node", nodeId },
+    keycloakAuthorization: {
+      session: {
+        provider: provider as unknown as NonNullable<
+          NonNullable<RepoCellBinding["keycloakAuthorization"]>["session"]
+        >["provider"],
+        personId,
+        accessToken: "user-token",
+        url: "https://keycloak.test",
+        realm: "harness",
+        clientId: "harness-center",
+      },
+      center: centerAuthority as unknown as NonNullable<
+        NonNullable<RepoCellBinding["keycloakAuthorization"]>["center"]
+      >,
+    },
+  };
+
+  const listFromProjection = (query: TaskProjectionListQuery = {}): TaskProjectionListRead => {
+    counts.projectionListReads += 1;
+    let rows = orderedRows;
+    if (query.activePackagesOnly) rows = rows.filter((r) => r.snapshot.task?.packageDisposition === "active");
+    if (query.taskIds !== undefined) {
+      const requested = new Set(query.taskIds);
+      rows = rows.filter((r) => requested.has(r.taskId));
+    }
+    if (query.leaseOnly) {
+      rows = rows.filter((r) => r.snapshot.lease !== null && r.snapshot.lease.phase !== "released");
+    }
+    if (query.cursor !== undefined) {
+      rows = rows.filter((r) => r.taskId > query.cursor!);
+    }
+    const limit = query.limit ?? null;
+    const sliced = limit === null ? rows : rows.slice(0, limit);
+    counts.projectionRowsHydrated += sliced.length;
+    const nextCursor = limit !== null && rows.length > limit ? sliced.at(-1)!.taskId : null;
+    return {
+      status: "ready",
+      rows: sliced,
+      watermark: 100,
+      sourceRevision: 100,
+      warnings: [],
+      ...(limit !== null ? { page: { limit, cursor: query.cursor ?? null, nextCursor } } : {}),
+    };
+  };
+
+  const projection = {
+    readCut: () => ({ status: "ready" as const, watermark: 100, sourceRevision: 100 }),
+    list: listFromProjection,
+  };
+
+  const cell = {
+    status: () => ({ repoId, rootDir: "/tmp/scale-repo", mode: "local" as const, state: "attached" as const }),
+    read: async (method: string, payload: Readonly<Record<string, unknown>> = {}) => {
+      if (method === "repo.settings.read") {
+        counts.settingsReads += 1;
+        return {
+          settings: {
+            ...INITIAL_SETTINGS_V1,
+            fleet: { ...INITIAL_SETTINGS_V1.fleet, claim: { scope } },
+          },
+        };
+      }
+      if (method === "repo.tasks.list") {
+        counts.tasksListReads += 1;
+        return listFromProjection({
+          activePackagesOnly: payload.activePackagesOnly === true,
+          limit: typeof payload.limit === "number" ? payload.limit : 500,
+          ...(typeof payload.cursor === "string" ? { cursor: payload.cursor } : {}),
+        });
+      }
+      if (method === "repo.tasks.runtimeContext.read") {
+        counts.runtimeContextReads += 1;
+        const row = rowsById.get(String(payload.taskId));
+        return {
+          status: "ready",
+          snapshot: row?.snapshot ?? emptyTaskLifecycleSnapshot(),
+        };
+      }
+      throw new Error(`Unexpected cell.read(${method})`);
+    },
+    readNodeAutoClaimAssignments: async () => {
+      counts.assignmentsReads += 1;
+      return options.assignments;
+    },
+    readNodeAutoClaimTaskBasis: async (query: Parameters<NonNullable<RepoCell["readNodeAutoClaimTaskBasis"]>>[0]) => {
+      counts.taskBasisReads += 1;
+      return readNodeAutoClaimTaskBasisFromProjection(projection, query);
+    },
+    readTaskAuthorizationAncestry: async (taskIds: readonly string[]) => {
+      counts.ancestryReads += 1;
+      const closure: { taskId: string; parentTaskId: string | null; taskClass: TaskV2["taskClass"] }[] = [];
+      const visited = new Set<string>();
+      const stack = [...taskIds];
+      while (stack.length > 0) {
+        const id = stack.pop()!;
+        if (visited.has(id)) continue;
+        visited.add(id);
+        const task = rowsById.get(id)?.snapshot.task;
+        if (!task) continue;
+        const parentTaskId = task.metadata?.parentTaskId ?? null;
+        closure.push({ taskId: task.taskId, parentTaskId, taskClass: task.taskClass });
+        if (parentTaskId && !visited.has(parentTaskId)) stack.push(parentTaskId);
+      }
+      return closure;
+    },
+    readDispatchLifecycle: async (query: {
+      readonly by: string;
+      readonly cursor?: string;
+      readonly limit?: number;
+    }): Promise<DispatchLifecycleRead> => {
+      counts.dispatchLifecycleReads += 1;
+      if (query.by !== "active") throw new Error(`Unexpected lifecycle query ${query.by}`);
+      const limit = query.limit ?? 100;
+      const filtered = query.cursor
+        ? options.activeAttempts.filter((row) => row.attemptGroupId > query.cursor!)
+        : options.activeAttempts;
+      const page = filtered.slice(0, limit);
+      return {
+        status: "ready",
+        watermark: 100,
+        sourceRevision: 100,
+        rows: page,
+        nextCursor: filtered.length > limit ? page.at(-1)!.attemptGroupId : null,
+      };
+    },
+  } as unknown as RepoCell;
+
+  const api = createDaemonHostRepositoryApi({
+    cells: new Map([[repoId, cell]]),
+    binding: async () => binding,
+    now: () => NOW,
+    hostCodedError,
+    keycloakCenter: centerAuthority,
+  } as unknown as DaemonHostApiContext);
+
+  const fleetAuth = {
+    transportKind: "fleet-tls" as const,
+    nodePrincipal: { nodeId, personId },
+  };
+
+  return { api, cell, counts, fleetAuth, repoId, listFromProjection };
+}
+
+test("ratchet: readNodeAutoClaimCandidates never calls runtimeContext.read or full repo.tasks.list across 1,200 tasks and 250 active attempts", async () => {
+  const tasks: { task: TaskV2; lease?: TaskLifecycleSnapshot["lease"] }[] = [];
+  const activeAttempts: DispatchLifecycleView[] = [];
+  const assignments: RepoCellAutoClaimAssignment[] = [];
+
+  for (let i = 0; i < 1_200; i += 1) {
+    const taskId = `task_${String(i).padStart(4, "0")}`;
+    const isTargetHeld = i === 10 || i === 11;
+    const isOtherHeld = i >= 12 && i < 200;
+    const lease = isTargetHeld
+      ? makeHeldLease(taskId, "node-target", "held")
+      : isOtherHeld
+        ? makeHeldLease(taskId, "node-other", "held")
+        : null;
+    tasks.push({
+      task: makeTask(taskId, { status: lease ? "active" : "planned" }),
+      lease,
+    });
+  }
+  for (let i = 0; i < 250; i += 1) {
+    activeAttempts.push(
+      makeActiveLifecycleRow({
+        index: i,
+        taskId: i < 240 ? `task_${String(i).padStart(4, "0")}` : null,
+        capacity: i === 11 ? "released" : "held",
+      }),
+    );
+  }
+  for (let i = 500; i < 510; i += 1) {
+    assignments.push(
+      makeAssignment({
+        taskId: `task_${String(i).padStart(4, "0")}`,
+        targetRef: "node/node-target",
+        assignedByPersonId: "person_ceo",
+        workspaceRevision: 100 + i,
+      }),
+    );
+  }
+
+  const fixture = buildAutoClaimScaleFixture({
+    tasks,
+    assignments,
+    activeAttempts,
+    personTeams: { person_ceo: ["team-exec"], person_owner: ["team-eng"] },
+  });
+
+  const result = await fixture.api.readNodeAutoClaimCandidates(fixture.repoId, fixture.fleetAuth);
+  assert.equal(result.schema, "node-auto-claim-candidates/v2");
+  assert.equal(result.candidates.length, 10);
+  assert.deepEqual(
+    result.candidates.map((c) => c.taskId),
+    Array.from({ length: 10 }, (_, idx) => `task_${String(500 + idx).padStart(4, "0")}`),
+  );
+  assert.deepEqual(result.candidates[0]?.autoAssignment?.assignedByTeamIds, ["team-exec"]);
+  // task_0010 has held lease on node-target + non-released active attempt;
+  // task_0011 has capacity="released" so it must be excluded;
+  // task_0012..task_0199 belong to node-other so they must be excluded.
+  assert.deepEqual(result.activeTaskIds, ["task_0010"]);
+
+  // Anti-regression ratchets: O(1) reads, zero runtimeContext.read, zero full repo.tasks.list, deduplicated readPersonTeams.
+  assert.equal(fixture.counts.runtimeContextReads, 0, "must never issue N+1 repo.tasks.runtimeContext.read");
+  assert.equal(fixture.counts.tasksListReads, 0, "must never full-scan repo.tasks.list");
+  assert.equal(fixture.counts.taskBasisReads, 1, "must issue exactly one batched basis IPC read");
+  assert.equal(
+    fixture.counts.projectionListReads,
+    2,
+    "must issue O(1) projection.list reads (1 candidates + 1 leases)",
+  );
+  assert.equal(
+    fixture.counts.personTeamsCalls.get("person_ceo"),
+    1,
+    "readPersonTeams must be deduplicated per assignedByPersonId",
+  );
+});
+
+test("ratchet: O(1) projection read count stays constant when scaling from 50 to 1,500 tasks", async () => {
+  const runAtScale = async (taskCount: number) => {
+    const tasks = Array.from({ length: taskCount }, (_, i) => {
+      const taskId = `task_${String(i).padStart(4, "0")}`;
+      const lease = i === 0 ? makeHeldLease(taskId, "node-target", "held") : null;
+      return { task: makeTask(taskId, { status: lease ? "active" : "planned" }), lease };
+    });
+    const assignments = [
+      makeAssignment({
+        taskId: `task_${String(taskCount - 1).padStart(4, "0")}`,
+        targetRef: "node/node-target",
+        assignedByPersonId: "person_ceo",
+      }),
+    ];
+    const activeAttempts = Array.from({ length: Math.min(taskCount, 100) }, (_, i) =>
+      makeActiveLifecycleRow({ index: i, taskId: `task_${String(i).padStart(4, "0")}` }),
+    );
+    const fixture = buildAutoClaimScaleFixture({
+      tasks,
+      assignments,
+      activeAttempts,
+      personTeams: { person_ceo: ["team-exec"] },
+    });
+    const result = await fixture.api.readNodeAutoClaimCandidates(fixture.repoId, fixture.fleetAuth);
+    return { result, counts: fixture.counts };
+  };
+
+  const small = await runAtScale(50);
+  const large = await runAtScale(1_500);
+  assert.deepEqual(
+    small.result.candidates.map((c) => c.taskId),
+    ["task_0049"],
+  );
+  assert.deepEqual(
+    large.result.candidates.map((c) => c.taskId),
+    ["task_1499"],
+  );
+  assert.deepEqual(small.result.activeTaskIds, ["task_0000"]);
+  assert.deepEqual(large.result.activeTaskIds, ["task_0000"]);
+
+  assert.equal(small.counts.runtimeContextReads, 0);
+  assert.equal(large.counts.runtimeContextReads, 0);
+  assert.equal(large.counts.taskBasisReads, small.counts.taskBasisReads);
+  assert.equal(large.counts.projectionListReads, small.counts.projectionListReads);
+  assert.equal(large.counts.projectionRowsHydrated, small.counts.projectionRowsHydrated);
+});
+
+test("ratchet: empty or unmatched assignments short-circuit task scans and skip dispatch lifecycle when node holds no leases", async () => {
+  const tasks = Array.from({ length: 1_200 }, (_, i) => ({
+    task: makeTask(`task_${String(i).padStart(4, "0")}`),
+    lease: i < 100 ? makeHeldLease(`task_${String(i).padStart(4, "0")}`, "node-other", "held") : null,
+  }));
+  const activeAttempts = Array.from({ length: 100 }, (_, i) =>
+    makeActiveLifecycleRow({ index: i, taskId: `task_${String(i).padStart(4, "0")}` }),
+  );
+
+  // Case A: zero assignments at all
+  const emptyFixture = buildAutoClaimScaleFixture({ tasks, assignments: [], activeAttempts });
+  const emptyResult = await emptyFixture.api.readNodeAutoClaimCandidates(emptyFixture.repoId, emptyFixture.fleetAuth);
+  assert.deepEqual(emptyResult, { schema: "node-auto-claim-candidates/v2", candidates: [], activeTaskIds: [] });
+  assert.equal(emptyFixture.counts.runtimeContextReads, 0);
+  assert.equal(emptyFixture.counts.tasksListReads, 0);
+  assert.equal(emptyFixture.counts.dispatchLifecycleReads, 0);
+  assert.equal(emptyFixture.counts.personTeamsCalls.size, 0);
+
+  // Case B: assignments exist, but only for another node under scope="node"
+  const otherAssignments = Array.from({ length: 20 }, (_, i) =>
+    makeAssignment({
+      taskId: `task_${String(300 + i).padStart(4, "0")}`,
+      targetRef: "node/node-other",
+      assignedByPersonId: "person_ceo",
+    }),
+  );
+  const unmatchedFixture = buildAutoClaimScaleFixture({ tasks, assignments: otherAssignments, activeAttempts });
+  const unmatchedResult = await unmatchedFixture.api.readNodeAutoClaimCandidates(
+    unmatchedFixture.repoId,
+    unmatchedFixture.fleetAuth,
+  );
+  assert.deepEqual(unmatchedResult, { schema: "node-auto-claim-candidates/v2", candidates: [], activeTaskIds: [] });
+  assert.equal(unmatchedFixture.counts.runtimeContextReads, 0);
+  assert.equal(unmatchedFixture.counts.tasksListReads, 0);
+  assert.equal(unmatchedFixture.counts.dispatchLifecycleReads, 0);
+  assert.equal(unmatchedFixture.counts.personTeamsCalls.size, 0);
+});
+
+test("ratchet: work-scoped task-start uses single batched ancestry read instead of N+1 runtimeContext.read", async () => {
+  const workAllowed = makeTask("work_allowed", { taskClass: "work" });
+  const workDenied = makeTask("work_denied", { taskClass: "work" });
+  const tasks: { task: TaskV2 }[] = [{ task: workAllowed }, { task: workDenied }];
+  const assignments: RepoCellAutoClaimAssignment[] = [];
+
+  for (let i = 0; i < 600; i += 1) {
+    const taskId = `task_${String(i).padStart(4, "0")}`;
+    const parentTaskId = i < 15 ? "work_allowed" : i < 25 ? "work_denied" : null;
+    tasks.push({ task: makeTask(taskId, { parentTaskId }) });
+    if (i < 25) {
+      assignments.push(
+        makeAssignment({
+          taskId,
+          targetRef: "node/node-target",
+          assignedByPersonId: "person_ceo",
+        }),
+      );
+    }
+  }
+
+  const fixture = buildAutoClaimScaleFixture({
+    tasks,
+    assignments,
+    activeAttempts: [],
+    repoTaskStartAllowed: false,
+    allowedWorkIds: new Set(["work_allowed"]),
+    personTeams: { person_ceo: ["team-exec"] },
+  });
+
+  const result = await fixture.api.readNodeAutoClaimCandidates(fixture.repoId, fixture.fleetAuth);
+  assert.equal(result.candidates.length, 15);
+  assert.deepEqual(
+    result.candidates.map((c) => c.taskId),
+    Array.from({ length: 15 }, (_, idx) => `task_${String(idx).padStart(4, "0")}`),
+  );
+  assert.equal(fixture.counts.runtimeContextReads, 0, "work-scoped auth must not call runtimeContext.read");
+  assert.equal(fixture.counts.tasksListReads, 0, "work-scoped auth must not full-scan repo.tasks.list");
+  assert.equal(fixture.counts.ancestryReads, 1, "work-scoped auth must batch ancestry into a single IPC call");
+});
+
+test("preserves expired assignment filtering across scopes without losing startable/reserved semantics", async () => {
+  const tasks = [
+    { task: makeTask("task_node_live") },
+    { task: makeTask("task_node_expired") },
+    { task: makeTask("task_person_live") },
+    { task: makeTask("task_team_live") },
+  ];
+  const assignments = [
+    makeAssignment({ taskId: "task_node_live", targetRef: "node/node-target", assignedByPersonId: "person_a" }),
+    makeAssignment({
+      taskId: "task_node_expired",
+      targetRef: "node/node-target",
+      assignedByPersonId: "person_a",
+      expiresAt: EXPIRES_PAST,
+    }),
+    makeAssignment({ taskId: "task_person_live", targetRef: "person/person_owner", assignedByPersonId: "person_a" }),
+    makeAssignment({ taskId: "task_team_live", targetRef: "team/team-eng", assignedByPersonId: "person_a" }),
+  ];
+
+  const nodeScope = buildAutoClaimScaleFixture({
+    scope: "node",
+    tasks,
+    assignments,
+    activeAttempts: [],
+    personTeams: { person_owner: ["team-eng"], person_a: ["team-lead"] },
+  });
+  assert.deepEqual(
+    (await nodeScope.api.readNodeAutoClaimCandidates(nodeScope.repoId, nodeScope.fleetAuth)).candidates.map(
+      (c) => c.taskId,
+    ),
+    ["task_node_live"],
+  );
+
+  const reservedScope = buildAutoClaimScaleFixture({
+    scope: "reserved",
+    tasks,
+    assignments,
+    activeAttempts: [],
+    personTeams: { person_owner: ["team-eng"], person_a: ["team-lead"] },
+  });
+  assert.deepEqual(
+    (await reservedScope.api.readNodeAutoClaimCandidates(reservedScope.repoId, reservedScope.fleetAuth)).candidates.map(
+      (c) => c.taskId,
+    ),
+    ["task_node_live", "task_person_live", "task_team_live"],
+  );
+
+  const startableScope = buildAutoClaimScaleFixture({
+    scope: "startable",
+    tasks,
+    assignments,
+    activeAttempts: [],
+    personTeams: { person_owner: ["team-eng"], person_a: ["team-lead"] },
+  });
+  assert.deepEqual(
+    (
+      await startableScope.api.readNodeAutoClaimCandidates(startableScope.repoId, startableScope.fleetAuth)
+    ).candidates.map((c) => c.taskId),
+    ["task_node_live", "task_person_live", "task_team_live", "task_node_expired"],
+  );
+});
+
+test("deduplicates repeated active attempts for the same held task and surfaces projection_pending on pending candidate cut", async () => {
+  const tasks = [
+    { task: makeTask("task_dup", { status: "active" }), lease: makeHeldLease("task_dup", "node-target", "held") },
+    { task: makeTask("task_cand") },
+  ];
+  const activeAttempts = [
+    makeActiveLifecycleRow({ index: 1, taskId: "task_dup", capacity: "held" }),
+    makeActiveLifecycleRow({ index: 2, taskId: "task_dup", capacity: "reserved" }),
+  ];
+  const assignments = [
+    makeAssignment({ taskId: "task_cand", targetRef: "node/node-target", assignedByPersonId: "person_a" }),
+  ];
+  const fixture = buildAutoClaimScaleFixture({
+    tasks,
+    assignments,
+    activeAttempts,
+    personTeams: { person_a: [] },
+  });
+  const result = await fixture.api.readNodeAutoClaimCandidates(fixture.repoId, fixture.fleetAuth);
+  assert.deepEqual(result.activeTaskIds, ["task_dup"]);
+  assert.deepEqual(
+    result.candidates.map((c) => c.taskId),
+    ["task_cand"],
+  );
+
+  // Pending candidate projection must fail closed with projection_pending
+  const pendingProjection = {
+    readCut: () => ({ status: "pending" as const, watermark: 1, sourceRevision: 2 }),
+    list: () => ({ status: "pending" as const, rows: [], watermark: 1, sourceRevision: 2, warnings: [] }),
+  };
+  const pendingBasis = readNodeAutoClaimTaskBasisFromProjection(pendingProjection, {
+    repoId: "scale-repo",
+    nodeId: "node-target",
+    candidateTaskIds: ["task_cand"],
+  });
+  assert.equal(pendingBasis.candidates.status, "pending");
+  assert.deepEqual(pendingBasis.heldTaskIds, []);
+});
