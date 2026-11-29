@@ -1,6 +1,6 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { consumeKnownError, resolveHarnessLayout } from "@harness-anything/kernel";
+import { resolveHarnessLayout } from "@harness-anything/kernel";
 import { writeFileDurably } from "../../../storage/src/durable-file.ts";
 import { resolveOwnedLocalDirectory } from "./local-root-paths.ts";
 
@@ -65,30 +65,37 @@ export function readDispatchAdoptionState(rootDir: string): DispatchAdoptionStat
   if (directory === null) return emptyAdoptionState();
   const file = path.join(directory, "adoption-settled.json");
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) return emptyAdoptionState();
+  let raw: string;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return emptyAdoptionState();
-    const record = parsed as Record<string, unknown>;
-    if (record.schema !== stateSchema) return emptyAdoptionState();
-    const settledByOwner: Record<string, readonly string[]> = {};
-    if (record.settledByOwner && typeof record.settledByOwner === "object" && !Array.isArray(record.settledByOwner)) {
-      for (const [owner, ids] of Object.entries(record.settledByOwner as Record<string, unknown>)) {
-        if (!Array.isArray(ids)) continue;
-        const clean = [...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0))];
-        if (clean.length > 0) settledByOwner[owner] = clean;
-      }
-    }
-    const unrecoverable: Record<string, UnrecoverableDispatchRecord> = {};
-    if (record.unrecoverable && typeof record.unrecoverable === "object" && !Array.isArray(record.unrecoverable)) {
-      for (const [dispatchId, entry] of Object.entries(record.unrecoverable as Record<string, unknown>)) {
-        if (dispatchId.length > 0 && validUnrecoverableRecord(entry)) unrecoverable[dispatchId] = entry;
-      }
-    }
-    return { schema: stateSchema, settledByOwner, unrecoverable };
+    raw = readFileSync(file, "utf8");
   } catch (error) {
-    consumeKnownError(error);
-    return emptyAdoptionState();
+    const missing =
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error as { readonly code?: unknown }).code === "ENOENT";
+    if (missing) return { schema: stateSchema, settledByOwner: {}, unrecoverable: {} };
+    throw error;
   }
+  const parsed: unknown = JSON.parse(raw);
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return emptyAdoptionState();
+  const record = parsed as Record<string, unknown>;
+  if (record.schema !== stateSchema) return emptyAdoptionState();
+  const settledByOwner: Record<string, readonly string[]> = {};
+  if (record.settledByOwner && typeof record.settledByOwner === "object" && !Array.isArray(record.settledByOwner)) {
+    for (const [owner, ids] of Object.entries(record.settledByOwner as Record<string, unknown>)) {
+      if (!Array.isArray(ids)) continue;
+      const clean = [...new Set(ids.filter((id): id is string => typeof id === "string" && id.length > 0))];
+      if (clean.length > 0) settledByOwner[owner] = clean;
+    }
+  }
+  const unrecoverable: Record<string, UnrecoverableDispatchRecord> = {};
+  if (record.unrecoverable && typeof record.unrecoverable === "object" && !Array.isArray(record.unrecoverable)) {
+    for (const [dispatchId, entry] of Object.entries(record.unrecoverable as Record<string, unknown>)) {
+      if (dispatchId.length > 0 && validUnrecoverableRecord(entry)) unrecoverable[dispatchId] = entry;
+    }
+  }
+  return { schema: stateSchema, settledByOwner, unrecoverable };
 }
 
 export function writeDispatchAdoptionState(

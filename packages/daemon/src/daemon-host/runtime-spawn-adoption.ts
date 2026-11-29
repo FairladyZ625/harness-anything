@@ -75,6 +75,10 @@ const recoveries = new WeakMap<
 >();
 const reconciledTerminalIds = new WeakMap<RuntimeSpawnerContext, Set<string>>();
 
+function isViewStopProven(proof: DispatchLifecycleView["attempt"]["stopProof"]): boolean {
+  return proof === "proven_stopped";
+}
+
 export async function adoptRuntimes(
   context: RuntimeSpawnerContext,
   onProgress?: (completed: number) => void,
@@ -83,15 +87,13 @@ export async function adoptRuntimes(
   if (context.closed?.()) return [];
   const owner = dispatchOwnerForNode(context.input.runtimeNode?.nodeId),
     candidates = new Map<string, DispatchLifecycleView>(),
-    allowSkip = !options?.authorizationBinding;
+    reusePersistedState = !options?.authorizationBinding;
   let contextReconciled = reconciledTerminalIds.get(context);
   if (!contextReconciled) reconciledTerminalIds.set(context, (contextReconciled = new Set()));
   const adoptionState = readDispatchAdoptionState(context.input.rootDir),
     persistedSettled = new Set(adoptionState.settledByOwner[owner] ?? []),
-    persistedUnrecoverable = new Map<string, UnrecoverableDispatchRecord>(
-      Object.entries(adoptionState.unrecoverable),
-    ),
-    skipHeaderIds = allowSkip
+    persistedUnrecoverable = new Map<string, UnrecoverableDispatchRecord>(Object.entries(adoptionState.unrecoverable)),
+    skipHeaderIds = reusePersistedState
       ? new Set([...contextReconciled, ...persistedSettled, ...persistedUnrecoverable.keys()])
       : undefined,
     streamHeaders = readDispatchStreamHeaders(context.input.rootDir, false, skipHeaderIds);
@@ -115,14 +117,14 @@ export async function adoptRuntimes(
   const preFailedResults: RuntimeRecoveryResult[] = [];
   for (const view of activeViews) {
     if (!view.attempt.fence.verified || view.attempt.fence.owner !== owner) continue;
-    const unrecoverable = allowSkip ? persistedUnrecoverable.get(view.attempt.dispatchId) : undefined;
+    const unrecoverable = reusePersistedState ? persistedUnrecoverable.get(view.attempt.dispatchId) : undefined;
     if (unrecoverable) {
       context.dispatchState?.deactivate(view.attempt.runtimeSessionId);
       const result: RuntimeRecoveryResult = {
         runtimeSessionId: view.attempt.runtimeSessionId,
         dispatchId: view.attempt.dispatchId,
         outcome: "failed",
-        error: Object.assign(new Error(unrecoverable.message), { code: unrecoverable.code }),
+        error: context.runtimeSpawnError(unrecoverable.code as never, unrecoverable.message),
       };
       pending.set(view.attempt.runtimeSessionId, { promise: Promise.resolve(result), result });
       if (!options?.runtimeSessionId || options.runtimeSessionId === view.attempt.runtimeSessionId)
@@ -155,7 +157,7 @@ export async function adoptRuntimes(
         if (view.attempt.fence.owner === owner) registerCandidate(view);
         else if (view.policy.groupSettled && !view.policy.successorAdmissible) {
           contextReconciled.add(view.attempt.dispatchId);
-          if (view.attempt.stopProof === "proven_stopped") {
+          if (isViewStopProven(view.attempt.stopProof)) {
             persistedSettled.add(view.attempt.dispatchId);
             stateDirty = true;
           }
@@ -168,14 +170,12 @@ export async function adoptRuntimes(
     .filter(([id]) => !options?.runtimeSessionId || id === options.runtimeSessionId)
     .map(([runtimeSessionId, initial]) => {
       const existing = pending.get(runtimeSessionId);
-      if (
-        existing &&
-        (existing.result?.outcome !== "failed" ||
-          (allowSkip && isPermanentRuntimeRecoveryError(existing.result.error)))
-      ) {
+      if (reusePersistedState && existing && isPermanentRuntimeRecoveryError(existing.result?.error)) {
+        return existing.promise;
+      }
+      if (existing && existing.result?.outcome !== "failed") {
         // Retry the durable stream when the aggregate no longer observes a live process.
         if (
-          existing.result?.outcome === "failed" ||
           initial.attempt.executionTarget ||
           existing.result?.outcome !== "ready" ||
           initial.attempt.process === "alive"
@@ -189,7 +189,7 @@ export async function adoptRuntimes(
         if (!settled || !view.policy.attemptSettled || !view.policy.groupSettled || view.policy.successorAdmissible)
           return;
         contextReconciled.add(view.attempt.dispatchId);
-        if (view.attempt.stopProof === "proven_stopped") {
+        if (isViewStopProven(view.attempt.stopProof)) {
           persistedSettled.add(view.attempt.dispatchId);
           stateDirty = true;
         }
@@ -209,7 +209,13 @@ export async function adoptRuntimes(
               const header =
                 terminalHeaders.get(dispatchId!) ?? readDispatchStreamHeader(context.input.rootDir, dispatchId!);
               if (header) {
-                const settled = await restoreRuntime(context, header, undefined, initial, options?.authorizationBinding);
+                const settled = await restoreRuntime(
+                  context,
+                  header,
+                  undefined,
+                  initial,
+                  options?.authorizationBinding,
+                );
                 restored = !settled;
                 markSettledIfFinal(initial, settled);
                 return settled ? ("settled" as const) : ("ready" as const);
@@ -691,14 +697,10 @@ export async function sweepSettledRuntimeTempDirectories(
         if (context.closed?.()) return;
         const index = nextIndex++;
         const id = runtimeSessionIds[index]!;
-        try {
-          lifecycleReads[index] = {
-            status: "fulfilled",
-            value: await readDispatchLifecycle(context, { by: "session", runtimeSessionId: id }),
-          };
-        } catch (reason) {
-          lifecycleReads[index] = { status: "rejected", reason };
-        }
+        const [read] = await Promise.allSettled([
+          (async () => readDispatchLifecycle(context, { by: "session", runtimeSessionId: id }))(),
+        ]);
+        lifecycleReads[index] = read!;
       }
     }),
   );

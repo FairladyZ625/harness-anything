@@ -169,8 +169,16 @@ test("permanent execution_credential_rejected stops infinite 15s recovery loops 
     });
   }
 
-  assert.equal(adoptedOnce, true, "permanent failure must mark initial adoption settled so the 15s timer does not loop");
-  assert.deepEqual(observedRecoveryFailures, [], "replica_confirm_failed must not be triggered by permanent adoption refusal");
+  assert.equal(
+    adoptedOnce,
+    true,
+    "permanent failure must mark initial adoption settled so the 15s timer does not loop",
+  );
+  assert.deepEqual(
+    observedRecoveryFailures,
+    [],
+    "replica_confirm_failed must not be triggered by permanent adoption refusal",
+  );
   assert.equal(sessionReadCount, 1, "credential-rejected dispatch should only hit remote recovery once");
   assert.equal(dispatchReadCount, 1, "by:dispatch lifecycle query should run once on initial attempt");
   assert.equal(context1.dispatchState?.readActiveLoads().size, 0, "slot reservation must be released");
@@ -183,7 +191,9 @@ test("permanent execution_credential_rejected stops infinite 15s recovery loops 
     "permanent failure must be persisted in adoption-settled.json",
   );
   assert.equal(
-    lifecycleEvents.filter((entry) => entry.event === "runtime_recovery_failed" && entry.code === "execution_credential_rejected").length,
+    lifecycleEvents.filter(
+      (entry) => entry.event === "runtime_recovery_failed" && entry.code === "execution_credential_rejected",
+    ).length,
     1,
     "runtime_recovery_failed should be recorded once, not on every tick",
   );
@@ -270,7 +280,8 @@ test("hundreds of preserved historical dispatches/*.jsonl stay O(1) across repea
   assert.equal(queriedDispatchIds, count);
   assert.equal(sessionReads, 0, "settled headers with proven_stopped skip per-item readRuntimeSessions");
   assert.equal(
-    readdirSync(path.join(rootDir, ".harness", "runtime", "dispatches")).filter((name) => name.endsWith(".jsonl")).length,
+    readdirSync(path.join(rootDir, ".harness", "runtime", "dispatches")).filter((name) => name.endsWith(".jsonl"))
+      .length,
     count,
     "preserved abnormal streams remain on disk in dispatches/",
   );
@@ -284,7 +295,11 @@ test("hundreds of preserved historical dispatches/*.jsonl stay O(1) across repea
   await adoptRuntimes(context1);
   await adoptRuntimes(makeContext());
   assert.equal(activeCalls, 3);
-  assert.equal(dispatchCalls, 4, "settled historical streams must stay O(1) with 0 by:dispatch reads on repeat/restart");
+  assert.equal(
+    dispatchCalls,
+    4,
+    "settled historical streams must stay O(1) with 0 by:dispatch reads on repeat/restart",
+  );
   assert.equal(queriedDispatchIds, count);
   assert.equal(sessionReads, 0);
 
@@ -366,10 +381,7 @@ test("sweepSettledRuntimeTempDirectories caps readDispatchLifecycle concurrency 
   t.after(() => removeTempRepository(rootDir));
 
   assert.equal(SETTLED_TEMP_SWEEP_CONCURRENCY, 2);
-  const sessionIds = Array.from(
-    { length: 16 },
-    (_, index) => `runtime_${String(index).padStart(24, "0")}`,
-  );
+  const sessionIds = Array.from({ length: 16 }, (_, index) => `runtime_${String(index).padStart(24, "0")}`);
   mkdirSync(path.join(rootDir, ".harness", "runtime"), { recursive: true });
 
   const runWithConcurrency = async (concurrency?: number) => {
