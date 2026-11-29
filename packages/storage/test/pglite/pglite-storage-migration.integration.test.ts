@@ -83,7 +83,7 @@ pgliteIntegrationSuite("PGlite/PostgreSQL cold storage migration", () => {
         /storage_migration_read_only/,
       );
       await migrateStorage({ ...forwardInput, source: reopenedSource, mode: "resume" });
-      assert.equal(before[0]!.blobs.length, 1);
+      assert.equal(before[0]!.counts.blobs, 1);
       assert.deepEqual(await pg.export("pglite-pg"), before);
       await assert.rejects(
         a.eventStore.append(bundle(eventAt(3)), 2, { repoId, holderId: "stale", epoch: 100 }),

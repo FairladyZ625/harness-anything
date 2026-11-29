@@ -103,6 +103,19 @@ export interface PgProjectionRebuildInput {
   readonly readEventReaders?: (event: PersistedCanonicalEventV1) => readonly string[];
 }
 
+export interface PgProjectionRebuildStreamBatch {
+  readonly events: readonly PersistedCanonicalEventV1[];
+  readonly readEventReaders?: (event: PersistedCanonicalEventV1) => readonly string[];
+}
+
+export interface PgProjectionRebuildStreamInput {
+  readonly batches: AsyncIterable<PgProjectionRebuildStreamBatch>;
+  readonly sourceRevision?: number;
+  readonly sourceHeadRevision?: number;
+  readonly stateDigest?: `sha256:${string}`;
+  readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
+}
+
 /** Materialize one newly accepted canonical event in the caller's transaction.
  * Canonical admission owns idempotency; historical replay uses rebuildPgProjection. */
 export async function materializePgProjectionEvent(
@@ -247,6 +260,25 @@ export async function rebuildPgProjection(
   scope: PgProjectionScope,
   input: PgProjectionRebuildInput,
 ): Promise<PgProjectionMaterializationReceipt> {
+  const ordered = [...input.events].sort((left, right) => left.workspaceRevision - right.workspaceRevision);
+  async function* singleBatch(): AsyncGenerator<PgProjectionRebuildStreamBatch> {
+    if (ordered.length > 0) yield { events: ordered, readEventReaders: input.readEventReaders };
+  }
+  return rebuildPgProjectionStream(client, scope, {
+    batches: singleBatch(),
+    sourceRevision: input.sourceRevision,
+    sourceHeadRevision: input.sourceHeadRevision,
+    stateDigest: input.stateDigest,
+    readContentBlob: input.readContentBlob,
+  });
+}
+
+/** Bounded-memory streaming variant of `rebuildPgProjection` for large canonical event streams. */
+export async function rebuildPgProjectionStream(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  input: PgProjectionRebuildStreamInput,
+): Promise<PgProjectionMaterializationReceipt> {
   const scopeValues = [scope.tenantId, scope.projectId, scope.policyEpoch];
   for (const table of PG_REBUILDABLE_PROJECTION_TABLES)
     await client.query(
@@ -260,23 +292,39 @@ export async function rebuildPgProjection(
     snapshot: null,
     tables: [],
   };
-  const artifacts = new Map<string, import("./pg-artifact-timeline.ts").PgArtifactTimelineEntry | null>();
-  for (const event of [...input.events].sort((left, right) => left.workspaceRevision - right.workspaceRevision))
-    receipt = await materializeProjectionEvent(
+  const artifacts = new Map<string, import("./pg-artifact-timeline.ts").PgArtifactTimelineEntry | null>(),
+    summaryPageSize = storageReadPolicy.defaultValue.pageSizes.sessions;
+  const flushArtifacts = async () => {
+    if (artifacts.size === 0) return;
+    await flushPgArtifactDocuments(
       client,
-      input.readEventReaders ? { ...scope, readers: input.readEventReaders(event) } : scope,
-      {
-        event,
-        sourceHeadRevision: input.sourceHeadRevision ?? input.sourceRevision,
-        readContentBlob: input.readContentBlob,
-        artifacts,
-      },
+      scope,
+      [...artifacts.values()].filter((entry) => entry !== null),
     );
-  await flushPgArtifactDocuments(
-    client,
-    scope,
-    [...artifacts.values()].filter((entry) => entry !== null),
-  );
+    artifacts.clear();
+  };
+  for await (const batch of input.batches) {
+    for (const event of batch.events) {
+      receipt = await materializeProjectionEvent(
+        client,
+        batch.readEventReaders ? { ...scope, readers: batch.readEventReaders(event) } : scope,
+        {
+          event,
+          sourceHeadRevision: input.sourceHeadRevision ?? input.sourceRevision,
+          readContentBlob: input.readContentBlob,
+          artifacts,
+        },
+      );
+      if (artifacts.size >= 1000) await flushArtifacts();
+    }
+    for (let offset = 0; offset < batch.events.length; offset += summaryPageSize)
+      await fillPgDefaultEventSummaries(
+        client,
+        scope,
+        batch.events.slice(offset, offset + summaryPageSize).map((event) => pgDefaultEventSummaryEntry(event)),
+      );
+  }
+  await flushArtifacts();
   const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? receipt.revision,
     snapshots = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
       `SELECT snapshot FROM ha_task_snapshots
@@ -290,14 +338,6 @@ export async function rebuildPgProjection(
      WHERE tenant_id = $4 AND project_id = $5 AND policy_epoch = $6 AND projection_name = 'task/v1'`,
     [stateDigest, sourceHeadRevision, PG_PROJECTION_SCHEMA_VERSION, scope.tenantId, scope.projectId, scope.policyEpoch],
   );
-  // Reuse replay input in bounded batches, committed with the existing atomic rebuild cut.
-  const summaryPageSize = storageReadPolicy.defaultValue.pageSizes.sessions;
-  for (let offset = 0; offset < input.events.length; offset += summaryPageSize)
-    await fillPgDefaultEventSummaries(
-      client,
-      scope,
-      input.events.slice(offset, offset + summaryPageSize).map((event) => pgDefaultEventSummaryEntry(event)),
-    );
   const capabilities = getClientDialectCapabilities(client);
   await client.query(
     dialectUpsertSelectSql(capabilities, {

@@ -885,7 +885,7 @@ test(
           // 7d. Full cold migration export (invokes createMigrationGrant + auditPgProjectionRows + replay verification) -> SQLite target
           const exported = await ogSource.export(`og_cold_${suffix}`);
           assert.equal(exported.length, 1);
-          assert.equal(exported[0]?.events.length, 5);
+          assert.equal(exported[0]?.counts.events, 5);
           await migrateStorage({
             repoId,
             runId: `og_cold_${suffix}`,
@@ -896,7 +896,7 @@ test(
           assert.equal(await sqliteTarget.marker(`og_cold_${suffix}`), true);
           const migratedTuples = await sqliteTarget.export(`og_cold_${suffix}`);
           assert.equal(migratedTuples.length, 1);
-          assert.equal(migratedTuples[0]?.events.length, 5);
+          assert.equal(migratedTuples[0]?.counts.events, 5);
           assert.deepEqual(migratedTuples[0]?.cut, exported[0]?.cut);
           assert.deepEqual(migratedTuples[0]?.projection, exported[0]?.projection);
 

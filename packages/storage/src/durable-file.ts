@@ -258,6 +258,93 @@ export function withReadOnlyFile<Value>(file: string, read: (descriptor: number)
   }
 }
 
+/** Persistent read-only handle for repeated positioned reads without reopening the descriptor. */
+export function openReadOnlyFileHandle(file: string) {
+  const descriptor =
+    /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ openSync(file, "r");
+  let closed = false;
+  return {
+    size: (): number => fstatSync(descriptor).size,
+    read: (offset: number, length: number): Buffer => {
+      const window = Buffer.allocUnsafe(length);
+      let total = 0;
+      while (total < length) {
+        const read = readSync(descriptor, window, total, length - total, offset + total);
+        if (read === 0) break;
+        total += read;
+      }
+      return total === length ? window : window.subarray(0, total);
+    },
+    close: (): void => {
+      if (closed) return;
+      closed = true;
+      /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ closeSync(descriptor);
+    },
+  };
+}
+
+/** Incremental file writer: buffers to a sibling temp file, optionally fsyncs, and atomically renames on commit. */
+export function openDurableFileWriter(file: string, mode = 0o600, durable = true) {
+  const directory = path.dirname(file);
+  /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ mkdirSync(directory, {
+    recursive: true,
+  });
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`,
+    descriptor = /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ openSync(
+      temp,
+      "wx",
+      mode,
+    );
+  let closed = false,
+    committed = false,
+    bytesWritten = 0;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ closeSync(descriptor);
+  };
+  return {
+    get offset(): number {
+      return bytesWritten;
+    },
+    emit(chunk: string | Uint8Array): number {
+      const bytes = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      let written = 0;
+      while (written < bytes.byteLength)
+        written += /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ writeSync(
+          descriptor,
+          bytes,
+          written,
+          bytes.byteLength - written,
+        );
+      bytesWritten += bytes.byteLength;
+      return bytes.byteLength;
+    },
+    commit(): void {
+      if (committed) return;
+      try {
+        if (durable)
+          /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ fsyncSync(
+            descriptor,
+          );
+      } finally {
+        close();
+      }
+      renameReplacingSync(temp, file);
+      if (durable) syncDirectory(directory);
+      committed = true;
+    },
+    abort(): void {
+      if (committed) return;
+      try {
+        close();
+      } finally {
+        removeFileDurably(temp);
+      }
+    },
+  };
+}
+
 /** Delete one private object and durably publish the directory entry change. */
 export function removeFileDurably(file: string, withFence?: WriteFence): void {
   const remove = () =>

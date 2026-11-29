@@ -3,16 +3,46 @@ import { objectPath } from "../store/content-objects.ts";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
+import {
+  canonicalEventContentClaims,
+  canonicalLedgerCut,
+} from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
+import { recordStorageScopeSummary } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
+import { sha256Bytes, sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { openSqliteEventStore, resolveActiveGeneration } from "../store/sqlite-event-store.ts";
 import { sqliteDatabasePath, sqliteLedgerPath } from "../store/sqlite-ledger-layout.ts";
 import { publishGenerationThreeActivation } from "../store/generation-three-activation.ts";
 import { makeTaskProjection } from "../projection/rebuildable-task-projection.ts";
+import { openReadOnlyFileHandle } from "../durable-file.ts";
 import { readSqliteMigrationControl, ensureSqliteMigrationControl } from "./sqlite-control.ts";
-import { assertMigrationValue, validateStorageManifest } from "./manifest.ts";
+import { assertMigrationValue, sameMigrationValue, validateStorageManifest } from "./manifest.ts";
 import { auditMigrationProjection, migrationEventStream } from "./projection.ts";
-import { StorageMigrationError, type MigrationEndpoint, type MigrationTuple } from "./types.ts";
+import {
+  MIGRATION_BLOB_BATCH_BYTES,
+  MIGRATION_BLOB_BATCH_COUNT,
+  MIGRATION_EVENT_BATCH_SIZE,
+  MIGRATION_OUTCOME_BATCH_SIZE,
+  createCanonicalStreamDigest,
+  createMigrationBlobWriter,
+  indexNdjsonFile,
+  openNdjsonWriter,
+  readNdjson,
+  readVerifiedExportBlob,
+  resolveExportPath,
+  tupleFilesForIndex,
+  type MigrationReplaySource,
+} from "./stream-files.ts";
+import {
+  StorageMigrationError,
+  type MigrationBlobEntry,
+  type MigrationDocumentHead,
+  type MigrationEndpoint,
+  type MigrationEvent,
+  type MigrationExportOptions,
+  type MigrationOutcome,
+  type MigrationTuple,
+} from "./types.ts";
 import type { PostgresEventStoreScope } from "../postgres/pg-event-store.ts";
 
 export function openSqliteMigrationEndpoint(input: {
@@ -47,39 +77,227 @@ export function openSqliteMigrationEndpoint(input: {
   );
   ensureSqliteMigrationControl(db);
   const state = () => readSqliteMigrationControl(db),
-    currentCut = () =>
-      canonicalLedgerCut(
-        input.repoId,
-        (() => {
-          const row = store.eventRows().at(-1);
-          return row ? { revision: row.revision, opId: row.opId, eventDigest: row.digest } : null;
-        })(),
+    currentCut = () => canonicalLedgerCut(input.repoId, store.headIdentity()),
+    hasOutcomeRows = () =>
+      Boolean(
+        /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db
+          .prepare("SELECT 1 FROM command_outcome LIMIT 1")
+          .get(),
       );
-  const readTuple = async (): Promise<MigrationTuple> => {
+
+  const readTuple = async (options?: MigrationExportOptions): Promise<MigrationTuple> => {
     const scopeRow =
         /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db
           .prepare("SELECT scope_json FROM storage_migration_scope WHERE singleton=1")
           .get(),
       scope = scopeRow ? (JSON.parse(String(scopeRow.scope_json)) as PostgresEventStoreScope) : input.scope,
-      events = store.eventRows().map((row) => ({ ...row, readers: scope.readers, policyEpoch: scope.policyEpoch })),
-      blobs = [...store.contentObjectDigests()].sort().map((sha256) => {
-        const bytes = store.readContentObject(sha256)!;
-        return {
+      exportDirectory = options?.exportDirectory,
+      files = exportDirectory ? tupleFilesForIndex(0) : undefined,
+      blobsWriter = exportDirectory ? openNdjsonWriter(resolveExportPath(exportDirectory, files!.blobs)) : null,
+      eventsWriter = exportDirectory ? openNdjsonWriter(resolveExportPath(exportDirectory, files!.events)) : null,
+      outcomesWriter = exportDirectory ? openNdjsonWriter(resolveExportPath(exportDirectory, files!.outcomes)) : null,
+      documentHeadsWriter = exportDirectory
+        ? openNdjsonWriter(resolveExportPath(exportDirectory, files!.documentHeads))
+        : null,
+      blobWriter = exportDirectory ? createMigrationBlobWriter(exportDirectory, files!.blobDirectory) : null;
+
+    const abortWriters = () => {
+      blobsWriter?.abort();
+      eventsWriter?.abort();
+      outcomesWriter?.abort();
+      documentHeadsWriter?.abort();
+    };
+
+    try {
+      const blobsDigest = createCanonicalStreamDigest(),
+        eventsDigest = createCanonicalStreamDigest(),
+        outcomesDigest = createCanonicalStreamDigest(),
+        documentHeadsDigest = createCanonicalStreamDigest(),
+        blobSizes = new Map<string, number>(),
+        eventOpIds: string[] = [];
+      let blobCount = 0,
+        blobBytes = 0,
+        outcomeCount = 0,
+        documentHeadCount = 0,
+        lastEvent: MigrationEvent | null = null;
+      const scopeSummary = { hasReaders: false, hasNonZeroPolicyEpoch: false };
+      recordStorageScopeSummary(scopeSummary, scope);
+
+      // 1. Stream blobs one by one in canonical sha256 order.
+      for (const sha256 of [...store.contentObjectDigests()].sort()) {
+        const bytes = store.readContentObject(sha256);
+        if (bytes === null || sha256Bytes(bytes) !== sha256)
+          throw new StorageMigrationError("storage_migration_mismatch", `blob ${sha256} differs`);
+        const entry: MigrationBlobEntry = {
           sha256,
-          size: bytes.length,
-          bodyBase64: Buffer.from(bytes).toString("base64"),
+          size: bytes.byteLength,
           readers: scope.readers,
           policyEpoch: scope.policyEpoch,
         };
-      }),
-      outcomes = [...store.outcomes()]
-        .sort((a, b) => (a.opId < b.opId ? -1 : a.opId > b.opId ? 1 : 0))
-        .map((row) => ({ ...row, readers: scope.readers, policyEpoch: scope.policyEpoch })),
-      documentHeads =
-        /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db
-          .prepare("SELECT * FROM document_head ORDER BY path")
-          .all()
-          .map((row) => ({
+        blobSizes.set(sha256, bytes.byteLength);
+        blobsDigest.push(entry);
+        blobCount++;
+        blobBytes += bytes.byteLength;
+        blobWriter?.stage(sha256, bytes);
+        blobsWriter?.emit(entry);
+      }
+      blobWriter?.flush();
+
+      // 2. Stream events in bounded pages by revision.
+      let afterRevision = 0;
+      for (;;) {
+        const page = store.eventRowPage(afterRevision, MIGRATION_EVENT_BATCH_SIZE);
+        for (const row of page.rows) {
+          const index = eventOpIds.length,
+            event = parseCanonicalEvent(row.eventJson);
+          if (
+            row.revision !== index + 1 ||
+            event.workspaceRevision !== row.revision ||
+            event.opId !== row.opId ||
+            event.occurredAt !== row.occurredAt ||
+            row.digest !== `sha256:${sha256Text(row.eventJson)}`
+          )
+            throw new StorageMigrationError(
+              "storage_migration_mismatch",
+              `event bytes, digest or revision differ at ${index + 1}`,
+            );
+          for (const claim of canonicalEventContentClaims(event as never)) {
+            if (blobSizes.get(claim.sha256) !== claim.size)
+              throw new StorageMigrationError("storage_migration_mismatch", `missing blob ${claim.sha256}`);
+          }
+          const migrationRow: MigrationEvent = {
+            ...row,
+            readers: scope.readers,
+            policyEpoch: scope.policyEpoch,
+          };
+          eventOpIds.push(row.opId);
+          eventsDigest.push(migrationRow);
+          eventsWriter?.emit(migrationRow);
+          lastEvent = migrationRow;
+        }
+        if (page.done || page.rows.length === 0) break;
+        afterRevision = page.rows.at(-1)!.revision;
+      }
+
+      const cut = canonicalLedgerCut(
+        input.repoId,
+        lastEvent ? { revision: lastEvent.revision, opId: lastEvent.opId, eventDigest: lastEvent.digest } : null,
+      );
+      assertMigrationValue(store.revision(), cut.revision, "SQLite persisted head differs from event sequence");
+
+      // 3. Stream command outcomes in canonical op_id order.
+      const covered = new Uint8Array(eventOpIds.length),
+        selectOutcomes =
+          /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db.prepare(
+            "SELECT op_id, status, first_revision, last_revision, intent_digest, intent_summary, rejection_code, recorded_at FROM command_outcome WHERE op_id > ? ORDER BY op_id LIMIT ?",
+          ),
+        selectOutcomeFirst =
+          /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db.prepare(
+            "SELECT op_id, status, first_revision, last_revision, intent_digest, intent_summary, rejection_code, recorded_at FROM command_outcome ORDER BY op_id LIMIT ?",
+          ),
+        selectMemberOpIds =
+          /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db.prepare(
+            "SELECT op_id FROM event WHERE revision BETWEEN ? AND ? ORDER BY revision",
+          );
+      let lastOpId: string | null = null,
+        coveredCount = 0;
+      for (;;) {
+        const rows = (
+          lastOpId === null
+            ? selectOutcomeFirst.all(MIGRATION_OUTCOME_BATCH_SIZE)
+            : selectOutcomes.all(lastOpId, MIGRATION_OUTCOME_BATCH_SIZE)
+        ) as Record<string, unknown>[];
+        if (rows.length === 0) break;
+        for (const row of rows) {
+          const firstRevision = row.first_revision === null ? null : Number(row.first_revision),
+            lastRevision = row.last_revision === null ? null : Number(row.last_revision),
+            memberOpIds =
+              firstRevision === null || lastRevision === null
+                ? []
+                : (selectMemberOpIds.all(firstRevision, lastRevision) as { op_id: string }[]).map((r) =>
+                    String(r.op_id),
+                  ),
+            outcome: MigrationOutcome = {
+              opId: String(row.op_id),
+              status: row.status as MigrationOutcome["status"],
+              firstRevision,
+              lastRevision,
+              intentDigest: String(row.intent_digest) as `sha256:${string}`,
+              summary: String(row.intent_summary),
+              rejectionCode: row.rejection_code === null ? null : String(row.rejection_code),
+              recordedAt: String(row.recorded_at),
+              memberOpIds,
+              readers: scope.readers,
+              policyEpoch: scope.policyEpoch,
+            };
+          if (firstRevision === null) {
+            if (lastRevision !== null || memberOpIds.length > 0)
+              throw new StorageMigrationError(
+                "storage_migration_mismatch",
+                `command ${outcome.opId} membership differs`,
+              );
+            if (outcome.status === "rejected" && !outcome.rejectionCode)
+              throw new StorageMigrationError(
+                "storage_migration_invalid",
+                "rejected outcome has events or no rejection",
+              );
+          } else {
+            if (outcome.status === "rejected")
+              throw new StorageMigrationError(
+                "storage_migration_invalid",
+                "rejected outcome has events or no rejection",
+              );
+            if (
+              lastRevision === null ||
+              firstRevision < 1 ||
+              lastRevision < firstRevision ||
+              lastRevision > eventOpIds.length
+            )
+              throw new StorageMigrationError(
+                "storage_migration_mismatch",
+                `command ${outcome.opId} membership differs`,
+              );
+            assertMigrationValue(
+              memberOpIds,
+              eventOpIds.slice(firstRevision - 1, lastRevision),
+              `command ${outcome.opId} membership differs`,
+            );
+            for (let revision = firstRevision; revision <= lastRevision; revision++) {
+              if (covered[revision - 1])
+                throw new StorageMigrationError("storage_migration_invalid", "event belongs to multiple outcomes");
+              covered[revision - 1] = 1;
+              coveredCount++;
+            }
+          }
+          outcomesDigest.push(outcome);
+          outcomesWriter?.emit(outcome);
+          outcomeCount++;
+          lastOpId = outcome.opId;
+        }
+        if (rows.length < MIGRATION_OUTCOME_BATCH_SIZE) break;
+      }
+      if (coveredCount !== eventOpIds.length)
+        throw new StorageMigrationError("storage_migration_invalid", "events are missing command outcomes");
+
+      // 4. Stream document heads in canonical path order.
+      const selectDocFirst =
+          /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db.prepare(
+            "SELECT path, sha256, size, node_kind, revision FROM document_head ORDER BY path LIMIT ?",
+          ),
+        selectDocNext =
+          /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db.prepare(
+            "SELECT path, sha256, size, node_kind, revision FROM document_head WHERE path > ? ORDER BY path LIMIT ?",
+          );
+      let lastPath: string | null = null;
+      for (;;) {
+        const rows = (
+          lastPath === null
+            ? selectDocFirst.all(MIGRATION_OUTCOME_BATCH_SIZE)
+            : selectDocNext.all(lastPath, MIGRATION_OUTCOME_BATCH_SIZE)
+        ) as Record<string, unknown>[];
+        if (rows.length === 0) break;
+        for (const row of rows) {
+          const head: MigrationDocumentHead = {
             path: String(row.path),
             sha256: row.sha256 as string | null,
             size: row.size == null ? null : Number(row.size),
@@ -87,22 +305,86 @@ export function openSqliteMigrationEndpoint(input: {
             revision: Number(row.revision),
             readers: scope.readers,
             policyEpoch: scope.policyEpoch,
-          }))
-          .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
-      data = { scope, events, blobs, outcomes, documentHeads, cut: currentCut() },
-      projection = makeTaskProjection({
-        rootDir: input.rootDir,
-        eventStore: migrationEventStream(input.repoId, data),
-        now: () => "1970-01-01T00:00:00.000Z",
-      });
-    try {
-      assertMigrationValue(store.revision(), data.cut.revision, "SQLite persisted head differs from event sequence");
-      projection.catchUp?.();
-      return { ...data, projection: await auditMigrationProjection(input.repoId, data, projection, true) };
-    } finally {
-      projection.close();
+          };
+          documentHeadsDigest.push(head);
+          documentHeadsWriter?.emit(head);
+          documentHeadCount++;
+          lastPath = head.path;
+        }
+        if (rows.length < MIGRATION_OUTCOME_BATCH_SIZE) break;
+      }
+
+      blobsWriter?.commit();
+      eventsWriter?.commit();
+      outcomesWriter?.commit();
+      documentHeadsWriter?.commit();
+
+      const counts = {
+          events: eventOpIds.length,
+          outcomes: outcomeCount,
+          blobs: blobCount,
+          blobBytes,
+          documentHeads: documentHeadCount,
+        },
+        digests = {
+          events: eventsDigest.digest(),
+          outcomes: outcomesDigest.digest(),
+          blobs: blobsDigest.digest(),
+          documentHeads: documentHeadsDigest.digest(),
+        };
+
+      const candidate = options?.verifiedWitnesses?.[0];
+      let projectionWitness: MigrationTuple["projection"];
+      if (
+        candidate &&
+        sameMigrationValue(
+          {
+            scope: candidate.scope,
+            cut: candidate.cut,
+            counts: candidate.counts,
+            digests: candidate.digests,
+            scopeSummary: candidate.scopeSummary,
+          },
+          { scope, cut, counts, digests, scopeSummary },
+        )
+      ) {
+        projectionWitness = candidate.projection;
+      } else {
+        const replaySource: MigrationReplaySource = {
+            revision: cut.revision,
+            readHead: () => store.headIdentity(),
+            readBatch: (after, limit) => store.eventRowPage(after, limit).rows.map((row) => JSON.parse(row.eventJson)),
+            readEventsByRevisions: (revisions) => store.eventsByRevisions(revisions),
+            readContentBlob: (sha256) => store.readContentObject(sha256),
+          },
+          projection = makeTaskProjection({
+            rootDir: input.rootDir,
+            eventStore: migrationEventStream(input.repoId, replaySource),
+            now: () => "1970-01-01T00:00:00.000Z",
+          });
+        try {
+          projection.catchUp?.();
+          projectionWitness = await auditMigrationProjection(input.repoId, replaySource, projection, true);
+        } finally {
+          projection.close();
+        }
+      }
+
+      return {
+        scope,
+        cut,
+        counts,
+        digests,
+        scopeSummary,
+        ...(files ? { files } : {}),
+        projection: projectionWitness,
+      };
+    } catch (error) {
+      abortWriters();
+      throw error;
     }
   };
+
   return {
     id: `sqlite:${path.resolve(databasePath)}`,
     backend: "sqlite",
@@ -113,8 +395,9 @@ export function openSqliteMigrationEndpoint(input: {
           .prepare("SELECT 1 FROM storage_activation_markers WHERE run_id=?")
           .get(runId)
       ),
+    empty: async () => store.revision() === 0 && !hasOutcomeRows() && store.contentObjectDigests().length === 0,
     epoch: async () => store.writerFence()?.epoch ?? 0,
-    export: async () => [await readTuple()],
+    export: async (_runId, options) => [await readTuple(options)],
     change: async (expected, next, activate) => {
       if (activate && !existsSync(`${databasePath}.activation.json`))
         publishGenerationThreeActivation(input.rootDir, {
@@ -133,11 +416,7 @@ export function openSqliteMigrationEndpoint(input: {
         assertMigrationValue(state(), expected, "SQLite migration state changed concurrently");
         if (["freezing", "prepared"].includes(next.phase) && next.epoch <= (store.writerFence()?.epoch ?? 0))
           throw new StorageMigrationError("storage_migration_conflict", "writer epoch advanced before takeover");
-        if (
-          next.role === "target" &&
-          next.phase === "prepared" &&
-          (store.revision() !== 0 || store.outcomes().length !== 0)
-        )
+        if (next.role === "target" && next.phase === "prepared" && (store.revision() !== 0 || hasOutcomeRows()))
           throw new StorageMigrationError("storage_migration_target_not_empty", "target changed before prepare");
         if (next.phase === "freezing")
           assertMigrationValue(currentCut(), next.cut, "source changed before epoch takeover");
@@ -161,8 +440,8 @@ export function openSqliteMigrationEndpoint(input: {
         throw error;
       }
     },
-    import: async (manifest) => {
-      validateStorageManifest(manifest);
+    import: async (manifest, exportDirectory) => {
+      await validateStorageManifest(manifest, exportDirectory);
       const control = state();
       if (
         control?.runId !== manifest.runId ||
@@ -170,47 +449,81 @@ export function openSqliteMigrationEndpoint(input: {
         !["prepared", "activation_failed"].includes(control.phase)
       )
         throw new StorageMigrationError("storage_migration_conflict", "SQLite import requires its prepared run");
-      const tuple = manifest.tuples[0]!;
+      const tuple = manifest.tuples[0]!,
+        files = tuple.files!,
+        objectRoot = path.join(path.dirname(databasePath), "objects", "sha256");
       /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db.prepare(
         "INSERT INTO storage_migration_scope VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET scope_json=excluded.scope_json",
       ).run(JSON.stringify(tuple.scope));
-      localContentObjectFileSystem.replaceMany(
-        tuple.blobs.map((blob) => ({
-          path: objectPath(path.join(path.dirname(databasePath), "objects", "sha256"), blob.sha256),
-          body: Buffer.from(blob.bodyBase64, "base64"),
-        })),
-      );
-      const importer = openSqliteEventStore({
-        repoId: input.repoId,
-        databasePath,
-        generation: 3,
-        conversionSourceGeneration: 2,
-        migrationImportRunId: manifest.runId,
-      });
+
+      // 1. Copy verified raw blobs into SQLite CAS in bounded batches.
+      let pendingBlobs: { readonly path: string; readonly body: Uint8Array }[] = [],
+        pendingBytes = 0;
+      const flushBlobs = () => {
+        if (pendingBlobs.length === 0) return;
+        localContentObjectFileSystem.replaceMany(pendingBlobs);
+        pendingBlobs = [];
+        pendingBytes = 0;
+      };
+      for await (const blob of readNdjson<MigrationBlobEntry>(resolveExportPath(exportDirectory, files.blobs))) {
+        const target = objectPath(objectRoot, blob.sha256);
+        if (localContentObjectFileSystem.exists(target)) continue;
+        const body = readVerifiedExportBlob(exportDirectory, files.blobDirectory, blob.sha256, blob.size);
+        pendingBlobs.push({ path: target, body });
+        pendingBytes += body.byteLength;
+        if (pendingBlobs.length >= MIGRATION_BLOB_BATCH_COUNT || pendingBytes >= MIGRATION_BLOB_BATCH_BYTES)
+          flushBlobs();
+      }
+      flushBlobs();
+
+      // 2. Append command outcomes in ascending firstRevision order, reading only each outcome's events & blobs.
+      const outcomes: MigrationOutcome[] = [];
+      for await (const outcome of readNdjson<MigrationOutcome>(resolveExportPath(exportDirectory, files.outcomes)))
+        outcomes.push(outcome);
+      outcomes.sort((a, b) => (a.firstRevision ?? Infinity) - (b.firstRevision ?? Infinity));
+
+      const eventsPath = resolveExportPath(exportDirectory, files.events),
+        eventIndex = indexNdjsonFile(eventsPath),
+        eventHandle = openReadOnlyFileHandle(eventsPath),
+        importer = openSqliteEventStore({
+          repoId: input.repoId,
+          databasePath,
+          generation: 3,
+          conversionSourceGeneration: 2,
+          migrationImportRunId: manifest.runId,
+        });
       try {
-        for (const outcome of [...tuple.outcomes].sort(
-          (a, b) => (a.firstRevision ?? Infinity) - (b.firstRevision ?? Infinity),
-        )) {
-          const rows =
-              outcome.firstRevision === null
-                ? []
-                : tuple.events.slice(outcome.firstRevision - 1, outcome.lastRevision!),
-            events = rows.map((row) => parseCanonicalEvent(row.eventJson));
+        for (const outcome of outcomes) {
+          const rows: MigrationEvent[] = [];
+          if (outcome.firstRevision !== null && outcome.lastRevision !== null) {
+            for (let revision = outcome.firstRevision; revision <= outcome.lastRevision; revision++) {
+              const offset = eventIndex.offsets[revision - 1]!,
+                length = eventIndex.lengths[revision - 1]!;
+              rows.push(JSON.parse(eventHandle.read(offset, length).toString("utf8")) as MigrationEvent);
+            }
+          }
+          const events = rows.map((row) => parseCanonicalEvent(row.eventJson)),
+            claimedBlobs = new Map<string, number>();
+          for (const event of events) {
+            for (const claim of canonicalEventContentClaims(event as never)) claimedBlobs.set(claim.sha256, claim.size);
+          }
+          const outcomeBlobs = [...claimedBlobs.entries()].map(([sha256, size]) => ({
+            sha256,
+            size,
+            mediaType: "application/octet-stream",
+            body: readVerifiedExportBlob(exportDirectory, files.blobDirectory, sha256, size),
+          }));
           importer.appendCommand({
             fence: { repoId: input.repoId, holder: `migration:${manifest.runId}`, epoch: control.epoch },
             intent: { opId: outcome.opId, intentDigest: outcome.intentDigest, summary: outcome.summary },
             events: events as never,
-            blobs: tuple.blobs.map((blob) => ({
-              sha256: blob.sha256,
-              size: blob.size,
-              mediaType: "application/octet-stream",
-              body: Buffer.from(blob.bodyBase64, "base64"),
-            })),
+            blobs: outcomeBlobs,
             ...(outcome.rejectionCode ? { rejectionCode: outcome.rejectionCode } : {}),
             historicalRecord: { recordedAt: outcome.recordedAt, eventRecordedAt: rows.map((row) => row.recordedAt) },
           });
         }
       } finally {
+        eventHandle.close();
         importer.close();
       }
       // Scope stays with the authority rather than its configuration. It is kept in the control record.

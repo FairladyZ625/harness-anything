@@ -227,7 +227,7 @@
         "order": 34
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/migration/projection.ts#withMigrationProjection:70b4cd7f14606a5fa5e5b5d606fd9be9",
+        "candidateId": "action:packages/storage:packages/storage/src/migration/projection.ts#withMigrationTempDir:70b4cd7f14606a5fa5e5b5d606fd9be9",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
@@ -1516,7 +1516,7 @@
     ],
     "migrate-storage": [
       {
-        "candidateId": "action:packages/storage:packages/storage/src/migration/engine.ts#migrateStorage:7d3b5188c44721926f05877cd32fe882",
+        "candidateId": "action:packages/storage:packages/storage/src/migration/engine.ts#migrateStorage:517b7ed20392e4886b567ca63b719c2f",
         "route": "daemon:bin",
         "role": "effect",
         "order": 3

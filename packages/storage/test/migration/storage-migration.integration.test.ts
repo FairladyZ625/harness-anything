@@ -1,9 +1,10 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
+import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { startManagedPostgresFixture } from "../postgres/managed-postgres.fixture.ts";
 import { POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS } from "../../src/postgres/event-ledger-schema.ts";
 import { ensurePgProjectionSchema } from "../../src/pg/pg-projection-schema.ts";
@@ -12,6 +13,8 @@ import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import { openSqliteMigrationEndpoint } from "../../src/migration/sqlite-endpoint.ts";
 import { openPgMigrationEndpoint } from "../../src/migration/postgres-endpoint.ts";
 import { migrateStorage } from "../../src/migration/engine.ts";
+import { migrationBlobPath } from "../../src/migration/stream-files.ts";
+import type { StorageMigrationManifest } from "../../src/migration/types.ts";
 import { bundle, docBundle, eventAt, initRepo } from "../store/task-event-store.fixtures.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -135,8 +138,117 @@ test("real PostgreSQL: SQLite roundtrip preserves event/blob bytes, outcomes, cu
     assert.deepEqual(await target.export("backward"), before);
     assert.notEqual((await pg.state())!.phase, "source_resumed");
     process.stdout.write(
-      `MIGRATION_ROUNDTRIP ${JSON.stringify(before.map((t) => ({ cut: t.cut, events: t.events.length, blobs: t.blobs.length })))}\n`,
+      `MIGRATION_ROUNDTRIP ${JSON.stringify(before.map((t) => ({ cut: t.cut, events: t.counts.events, blobs: t.counts.blobs })))}\n`,
     );
+
+    // Multi-batch streaming verification (crosses both 64-blob and 500-event batch boundaries,
+    // verifies compact manifest.json without bodyBase64, raw CAS blob tamper detection, and resume idempotency).
+    const streamRepoId = "streaming-migration",
+      streamScope = { tenantId: "stream-tenant", projectId: "stream-project", readers: [], policyEpoch: 0 },
+      streamSourceRoot = path.join(root, "stream-source"),
+      streamExportDir = path.join(root, "stream-export");
+    mkdirSync(streamSourceRoot, { recursive: true });
+    initRepo(streamSourceRoot);
+    const streamWriter = makeTaskEventStore({ repoId: streamRepoId, rootDir: streamSourceRoot }),
+      blobCount = 70,
+      totalEvents = 510,
+      sampleMarker = "STREAMING_BLOB_PAYLOAD_NEVER_IN_MANIFEST_0001";
+    let streamRevision = 0,
+      firstBlobSha = "",
+      firstBlobBody = "",
+      secondBlobSha = "",
+      secondBlobBody = "";
+    for (let index = 0; index < blobCount; index++) {
+      streamRevision++;
+      const marker = index === 0 ? sampleMarker : `blob-marker-${index}`,
+        body = `${marker}\0台账😀\n${"x".repeat(1024)}-${index}\n`;
+      if (index === 0) {
+        firstBlobSha = sha256Text(body);
+        firstBlobBody = body;
+      } else if (index === 1) {
+        secondBlobSha = sha256Text(body);
+        secondBlobBody = body;
+      }
+      streamWriter.append(
+        docBundle(
+          streamWriter,
+          body,
+          streamRevision,
+          `op-doc-${index}`,
+          `docs/blob-${String(index).padStart(3, "0")}.md`,
+        ),
+      );
+    }
+    let rollingBaseSha: string | null = null;
+    while (streamRevision < totalEvents) {
+      streamRevision++;
+      const useFirst = rollingBaseSha !== firstBlobSha,
+        nextBody = useFirst ? firstBlobBody : secondBlobBody,
+        nextSha = useFirst ? firstBlobSha : secondBlobSha;
+      streamWriter.append(
+        docBundle(
+          streamWriter,
+          nextBody,
+          streamRevision,
+          `op-doc-roll-${streamRevision}`,
+          "docs/rolling.md",
+          rollingBaseSha,
+        ),
+      );
+      rollingBaseSha = nextSha;
+    }
+    await streamWriter.drain();
+    const streamSource = openSqliteMigrationEndpoint({
+      rootDir: streamSourceRoot,
+      repoId: streamRepoId,
+      scope: streamScope,
+    });
+    try {
+      const streamPg = await openPgMigrationEndpoint({
+          pool: fixture.adminPool,
+          repoId: streamRepoId,
+          scope: streamScope,
+        }),
+        streamBefore = await streamSource.export("stream-run");
+      assert.equal(streamBefore[0]!.counts.events, totalEvents);
+      assert.equal(streamBefore[0]!.counts.blobs, blobCount);
+      const streamInput = {
+        repoId: streamRepoId,
+        runId: "stream-run",
+        source: streamSource,
+        target: streamPg,
+        exportDirectory: streamExportDir,
+      };
+      await assert.rejects(
+        migrateStorage({
+          ...streamInput,
+          checkpoint(boundary) {
+            if (boundary === "target_imported") throw new Error("interrupt:target_imported");
+          },
+        }),
+        /interrupt:target_imported/,
+      );
+      const manifestText = readFileSync(path.join(streamExportDir, "manifest.json"), "utf8"),
+        manifest = JSON.parse(manifestText) as StorageMigrationManifest;
+      assert.equal(manifest.schema, "storage-migration/v2");
+      assert.equal(manifestText.includes("bodyBase64"), false, "manifest.json must not embed base64 blobs");
+      assert.equal(manifestText.includes(sampleMarker), false, "manifest.json must not embed blob payloads");
+      assert.ok(manifestText.length < 16 * 1024, `manifest.json should be compact, got ${manifestText.length} bytes`);
+      const blobFile = migrationBlobPath(streamExportDir, manifest.tuples[0]!.files!.blobDirectory, firstBlobSha),
+        originalBlob = readFileSync(blobFile),
+        tampered = Buffer.from(originalBlob);
+      tampered[0] = tampered[0]! ^ 0xff;
+      writeFileSync(blobFile, tampered);
+      await assert.rejects(migrateStorage({ ...streamInput, mode: "resume" }), {
+        code: "storage_migration_mismatch",
+      });
+      writeFileSync(blobFile, originalBlob);
+      const streamResumed = await migrateStorage({ ...streamInput, mode: "resume" });
+      assert.equal(streamResumed.phase, "target_activated");
+      assert.deepEqual(await streamPg.export("stream-run"), streamBefore);
+    } finally {
+      await streamSource.close();
+    }
   } finally {
     await source?.close();
     await target?.close();

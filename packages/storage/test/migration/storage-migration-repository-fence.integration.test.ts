@@ -126,7 +126,7 @@ test("real PostgreSQL repository migration fence covers new tuples", async (t) =
         const before = await source.export("race");
         assert.equal(before.length, 2);
         assert.equal(
-          before.reduce((n, tuple) => n + tuple.events.length, 0),
+          before.reduce((n, tuple) => n + tuple.counts.events, 0),
           2,
         );
         await migrateStorage(args);

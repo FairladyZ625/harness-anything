@@ -291,7 +291,7 @@
         "explain": "Offline migration manifest codec: supported versions, endpoint identities and unique scope tuples; no current entity admission.",
         "sources": [
           {
-            "candidateId": "judgment:packages/storage:packages/storage/src/migration/manifest.ts#validateStorageManifest:3894eb4cb43b2390aad6b230e1639001",
+            "candidateId": "judgment:packages/storage:packages/storage/src/migration/manifest.ts#validateStorageManifest:7d5041a18333fc72178d60cad6574fa8",
             "route": "packages/storage/src/migration/manifest.ts#validateStorageManifest"
           }
         ],
@@ -303,7 +303,7 @@
         "explain": "Migration bundle integrity: blob bytes, contiguous events, content claims, outcome membership and the frozen head cut; historical payloads use parseCanonicalEvent, never current eligibility.",
         "sources": [
           {
-            "candidateId": "judgment:packages/storage:packages/storage/src/migration/manifest.ts#validateTuple:c9b2dabea7eeb5edab9e7d3e7fe005a2",
+            "candidateId": "judgment:packages/storage:packages/storage/src/migration/manifest.ts#validateTuple:bbe0a84dab0650345b384d704720df32",
             "route": "packages/storage/src/migration/manifest.ts#validateTuple"
           }
         ],

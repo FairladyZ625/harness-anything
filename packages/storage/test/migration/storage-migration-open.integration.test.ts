@@ -40,7 +40,7 @@ test("openStorageMigrationEndpoint prefers authorityConnectionString over pooled
     try {
       const tuples = await endpoint.export("direct-entry-run");
       assert.equal(tuples.length, 1);
-      assert.equal(tuples[0]!.events.length, 1);
+      assert.equal(tuples[0]!.counts.events, 1);
       assert.equal(trapHits, 0, "migration endpoint must connect via authorityConnectionString, not connectionString");
     } finally {
       await endpoint.close();
