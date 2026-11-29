@@ -44,6 +44,7 @@ const DETERMINISTIC_CONFIRM_CODES = new Set([
   "edge_origin_mismatch",
   "edge_push_url_mismatch",
   "edge_git_metadata_unavailable",
+  "execution_credential_rejected",
   "fleet_edge_config_invalid",
   "fleet_edge_config_missing",
   "EISDIR",
@@ -93,6 +94,18 @@ export function deterministicReplicaConfirmFailure(error: unknown): ReplicaConfi
 
 /** A transient failure clears on the next confirmed position; one that outlives this is an owner's problem. */
 export const RUNTIME_RECOVERY_STUCK_AFTER_MS = daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs;
+
+/** Permanent credential rejections cannot self-heal on later 15s replica confirmation ticks. */
+export function isPermanentRuntimeRecoveryError(error: unknown): boolean {
+  return runtimeErrorCode(error) === "execution_credential_rejected";
+}
+
+/** Excludes permanent credential rejections so replica confirmation is not blocked in a 15s loop. */
+export function retryableRuntimeRecoveryError(results: readonly RuntimeRecoveryResult[]): Error | null {
+  return runtimeRecoveryError(
+    results.filter((result) => result.outcome !== "failed" || !isPermanentRuntimeRecoveryError(result.error)),
+  );
+}
 
 /** The scan's failures as one error that names every failed runtime and its own error code. */
 export function runtimeRecoveryError(results: readonly RuntimeRecoveryResult[]): Error | null {
