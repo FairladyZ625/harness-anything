@@ -100,6 +100,11 @@ export function openDaemonWriterEpochs(input: {
       base: ReturnType<typeof localSystemBinding>,
     ): ReturnType<typeof localSystemBinding> => {
       if (base.writerEpochFence) return base;
+      const repo = readDaemonRegistry({ userRoot: input.userRoot }).repos.find((entry) => entry.repoId === repoId);
+      if (repo?.mode === "remote-edge") {
+        throwIfCenterRelocated(input.userRoot, repoId, { repoMode: repo.mode });
+        return base;
+      }
       return withDaemonWriterEpochFence(base, writerEpochFence(repoId));
     };
   return {
