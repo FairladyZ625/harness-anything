@@ -614,7 +614,11 @@ function verifyManifest(root: string, manifest: LedgerBackupManifestV1): void {
 // bytes behind it. The authored root links out to external repositories (source packs),
 // and following those would pull foreign trees into the ledger backup or fail on links that
 // only resolve from the source location.
-function entryDigest(file: string): { readonly size: number; readonly sha256: string; readonly symlink: boolean } {
+export function entryDigest(file: string): {
+  readonly size: number;
+  readonly sha256: string;
+  readonly symlink: boolean;
+} {
   const stat = fileSystem.lstat(file);
   if (stat.isSymbolicLink()) {
     const target = Buffer.from(fileSystem.readLink(file));

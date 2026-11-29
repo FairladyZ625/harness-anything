@@ -386,7 +386,7 @@ export function centerMovedError(
   options?: { readonly repoMode?: string },
 ): CenterMovedError | null {
   const tombstone = readCenterRelocated(userRoot, repoId);
-  if (tombstone !== null) return new CenterMovedError(tombstone);
+  if (tombstone !== null && options?.repoMode !== "remote-edge") return new CenterMovedError(tombstone);
   const fence = readCenterSwitchoverFence(userRoot, repoId);
   if (fence === null) return null;
   // Once Phase 1 fsyncs `fenced_ceded`, the old center is blocked across restarts regardless of caller mode.

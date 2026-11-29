@@ -1271,6 +1271,7 @@ export const daemonProtocolMethods = Object.freeze([
       repoId: "string?",
       rootDir: "string?",
       url: "string?",
+      loginUrl: "string?",
       realm: "string?",
       clientId: "string?",
       clientSecret: "string?",

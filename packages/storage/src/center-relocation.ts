@@ -24,6 +24,7 @@ import {
 } from "./center-relocation-state.ts";
 import {
   createLedgerBackup,
+  entryDigest,
   sha256File,
   stageLedgerBackup,
   type LedgerBackupRegistrationV1,
@@ -381,11 +382,13 @@ function readReplicaPromotionCut(
 }
 
 function syncPromotionTree(directory: string): void {
-  for (const file of inventory(directory)) syncFile(file);
+  for (const file of inventory(directory)) {
+    if (!localLedgerBackupFileSystem.lstat(file).isSymbolicLink()) syncFile(file);
+  }
   const syncDirectories = (current: string): void => {
     for (const name of localLedgerBackupFileSystem.readDirectory(current)) {
       const entry = path.join(current, name);
-      if (localLedgerBackupFileSystem.stat(entry).isDirectory()) syncDirectories(entry);
+      if (localLedgerBackupFileSystem.lstat(entry).isDirectory()) syncDirectories(entry);
     }
     syncDirectory(current);
   };
@@ -450,11 +453,14 @@ export async function exportCenterRelocation(
       });
     }
     const observed = readBundleHead(payloadRoot, input.repoId),
-      files = inventory(payloadRoot).map((file) => ({
-        path: portable(path.relative(payloadRoot, file)),
-        size: localLedgerBackupFileSystem.stat(file).size,
-        sha256: sha256File(file),
-      })),
+      files = inventory(payloadRoot).map((file) => {
+        const digest = entryDigest(file);
+        return {
+          path: portable(path.relative(payloadRoot, file)),
+          size: digest.size,
+          sha256: digest.sha256,
+        };
+      }),
       manifest: RelocationBundleManifestV1 = {
         schema: "relocation-bundle/v1",
         repoId: input.repoId,
@@ -516,8 +522,8 @@ export function verifyRelocationBundle(bundleDir: string): RelocationBundleManif
     throw new Error("relocation bundle file inventory differs from manifest");
   for (const entry of manifest.files) {
     const file = path.join(payloadRoot, entry.path),
-      stat = localLedgerBackupFileSystem.stat(file);
-    if (stat.size !== entry.size || sha256File(file) !== entry.sha256)
+      digest = entryDigest(file);
+    if (digest.size !== entry.size || digest.sha256 !== entry.sha256)
       throw new Error(`relocation bundle digest differs: ${entry.path}`);
   }
   return manifest;
@@ -555,7 +561,11 @@ export async function importCenterRelocation(input: ImportCenterRelocationInput)
       const source = path.join(resolvedBundleDir, "payload", entry.path),
         target = path.join(restoredRoot, entry.path);
       localLedgerBackupFileSystem.mkdir(path.dirname(target), { recursive: true });
-      localLedgerBackupFileSystem.copy(source, target);
+      if (localLedgerBackupFileSystem.lstat(source).isSymbolicLink()) {
+        localLedgerBackupFileSystem.symlink(localLedgerBackupFileSystem.readLink(source), target);
+      } else {
+        localLedgerBackupFileSystem.copy(source, target);
+      }
     }
     verifyEntriesAtRoot(restoredRoot, workspaceEntries);
     const restoredHead = readBundleHead(restoredRoot, manifest.repoId);
@@ -574,8 +584,8 @@ export async function importCenterRelocation(input: ImportCenterRelocationInput)
       localLedgerBackupFileSystem.mkdir(path.dirname(slotsDestination), { recursive: true });
       localLedgerBackupFileSystem.copy(source, slotsDestination);
       copiedSlotsPath = slotsDestination;
-      const stat = localLedgerBackupFileSystem.stat(slotsDestination);
-      if (stat.size !== slotsEntry.size || sha256File(slotsDestination) !== slotsEntry.sha256)
+      const digest = entryDigest(slotsDestination);
+      if (digest.size !== slotsEntry.size || digest.sha256 !== slotsEntry.sha256)
         throw new Error(`restored relocation digest differs: ${REPLICATION_SLOTS_BUNDLE_PATH}`);
     }
 
@@ -688,8 +698,8 @@ function readBundleHead(payloadRoot: string, repoId: string): { finalRevision: n
 function verifyEntriesAtRoot(root: string, entries: readonly RelocationBundleFileV1[]): void {
   for (const entry of entries) {
     const file = path.join(root, entry.path),
-      stat = localLedgerBackupFileSystem.stat(file);
-    if (stat.size !== entry.size || sha256File(file) !== entry.sha256)
+      digest = entryDigest(file);
+    if (digest.size !== entry.size || digest.sha256 !== entry.sha256)
       throw new Error(`restored relocation digest differs: ${entry.path}`);
   }
 }
@@ -699,15 +709,17 @@ function inventory(root: string): readonly string[] {
     walk = (directory: string): void => {
       for (const name of localLedgerBackupFileSystem.readDirectory(directory)) {
         const file = path.join(directory, name),
-          stat = localLedgerBackupFileSystem.stat(file);
+          stat = localLedgerBackupFileSystem.lstat(file);
         if (stat.isDirectory()) walk(file);
-        else files.push(file);
+        else if (stat.isFile() || stat.isSymbolicLink()) files.push(file);
       }
     };
   walk(root);
-  return files.sort((left, right) =>
-    portable(path.relative(root, left)).localeCompare(portable(path.relative(root, right))),
-  );
+  return files.sort((left, right) => {
+    const leftRel = portable(path.relative(root, left)),
+      rightRel = portable(path.relative(root, right));
+    return leftRel < rightRel ? -1 : leftRel > rightRel ? 1 : 0;
+  });
 }
 
 function portable(value: string): string {
