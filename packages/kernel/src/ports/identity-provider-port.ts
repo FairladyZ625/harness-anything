@@ -1,6 +1,10 @@
 import type * as AccessStatus from "../domain/access-status.ts";
 import type * as AuthorizationReceipt from "../domain/receipt-frame.ts";
-import type { RuntimeExecutionPrincipal } from "./runtime-execution-credential.ts";
+import type {
+  PruneExpiredExecutionClientsOptions,
+  PruneExpiredExecutionClientsReceipt,
+  RuntimeExecutionPrincipal,
+} from "./runtime-execution-credential.ts";
 import type { AuthorizationResource } from "../domain/policy-groups.ts";
 import type { PolicyGroup } from "../domain/policy-groups.ts";
 
@@ -161,6 +165,10 @@ export interface AuthorizationExecutionCredentialPort {
     dispatchId: string,
     options?: { readonly hostSettlement?: boolean },
   ) => Promise<RuntimeExecutionPrincipal>;
+  readonly pruneExpiredExecutionClients?: (
+    adminAccessToken: string,
+    options?: PruneExpiredExecutionClientsOptions,
+  ) => Promise<PruneExpiredExecutionClientsReceipt>;
 }
 
 /** Online identity capabilities, bound by the trusted process composition root. */

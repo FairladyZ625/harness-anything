@@ -5,7 +5,12 @@ import {
   executionCredentialRejected,
   runtimeExecutionLifetimeMs,
 } from "@harness-anything/kernel/internal/ports/runtime-execution-credential.ts";
-import type { RuntimeExecutionPrincipal, AuthorizationProvider } from "@harness-anything/kernel";
+import type {
+  AuthorizationProvider,
+  PruneExpiredExecutionClientsOptions,
+  PruneExpiredExecutionClientsReceipt,
+  RuntimeExecutionPrincipal,
+} from "@harness-anything/kernel";
 
 interface ExecutionCenter {
   readonly url: string;
@@ -15,7 +20,11 @@ interface ExecutionCenter {
   /** The policy adapter's one Admin REST boundary, including its 401 refresh policy. */
   readonly request: (path: string, init?: RequestInit, allowNotFound?: boolean) => Promise<Response>;
 }
+export type ExecutionCleanupCenter = Pick<ExecutionCenter, "request">;
 const clientPrefix = "harness-execution-";
+const defaultPrunePageSize = 100;
+const maxPrunePageSize = 500;
+const deleteChunk = 8;
 
 type ExistingExecutionClient = {
   readonly id?: unknown;
@@ -294,4 +303,84 @@ function validPrincipal(value: unknown): value is RuntimeExecutionPrincipal {
     typeof p.expiresAt === "string" &&
     Date.parse(p.expiresAt) <= Date.now() + runtimeExecutionLifetimeMs
   );
+}
+
+function expiredExecutionClientId(client: ExistingExecutionClient, nowMs: number): string | null {
+  if (
+    typeof client.id !== "string" ||
+    client.id.length === 0 ||
+    typeof client.clientId !== "string" ||
+    !client.clientId.startsWith(clientPrefix)
+  )
+    return null;
+  const stored = storedExecutionPrincipal(client.attributes);
+  if (stored === null || stored === unreadableExecutionPrincipal) return null;
+  const expiresMs = typeof stored.expiresAt === "string" ? Date.parse(stored.expiresAt) : Number.NaN;
+  return Number.isFinite(expiresMs) && expiresMs <= nowMs ? client.id : null;
+}
+
+/**
+ * Deletes expired ephemeral `harness-execution-*` clients (and their Keycloak-owned service-account
+ * users) in bounded pages. Unexpired, malformed, and non-execution clients are never touched.
+ */
+export async function pruneExpiredExecutionClients(
+  center: ExecutionCleanupCenter,
+  options?: PruneExpiredExecutionClientsOptions,
+): Promise<PruneExpiredExecutionClientsReceipt> {
+  const nowMs = options?.nowMs ?? Date.now(),
+    pageSize = Math.max(1, Math.min(maxPrunePageSize, Math.trunc(options?.pageSize ?? defaultPrunePageSize))),
+    maxDeletes = options?.maxDeletes === undefined ? undefined : Math.max(0, Math.trunc(options.maxDeletes)),
+    maxPages = options?.maxPages === undefined ? undefined : Math.max(0, Math.trunc(options.maxPages)),
+    seenIds = new Set<string>();
+  let first = 0,
+    pages = 0,
+    scanned = 0,
+    deleted = 0,
+    preserved = 0,
+    truncated = false;
+  for (;;) {
+    if ((maxPages !== undefined && pages >= maxPages) || (maxDeletes !== undefined && deleted >= maxDeletes)) {
+      truncated = true;
+      break;
+    }
+    const rawPage: unknown = await (
+      await center.request(
+        `/clients?first=${first}&max=${pageSize}&clientId=${encodeURIComponent(clientPrefix)}&search=true`,
+      )
+    ).json();
+    if (!Array.isArray(rawPage))
+      throw new Error("Keycloak Admin REST /clients returned a non-array response during execution client cleanup.");
+    pages += 1;
+    if (rawPage.length === 0) break;
+    const toDelete: string[] = [];
+    let keptOnPage = 0;
+    for (const entry of rawPage) {
+      scanned += 1;
+      const client = typeof entry === "object" && entry !== null ? (entry as ExistingExecutionClient) : undefined,
+        expiredId = client ? expiredExecutionClientId(client, nowMs) : null;
+      if (expiredId !== null && !seenIds.has(expiredId)) {
+        seenIds.add(expiredId);
+        if (maxDeletes !== undefined && deleted + toDelete.length >= maxDeletes) {
+          truncated = true;
+          keptOnPage += 1;
+          preserved += 1;
+        } else {
+          toDelete.push(expiredId);
+        }
+      } else {
+        keptOnPage += 1;
+        preserved += 1;
+      }
+    }
+    for (let index = 0; index < toDelete.length; index += deleteChunk) {
+      const batch = toDelete.slice(index, index + deleteChunk);
+      await Promise.all(
+        batch.map((id) => center.request(`/clients/${encodeURIComponent(id)}`, { method: "DELETE" }, true)),
+      );
+    }
+    deleted += toDelete.length;
+    first += keptOnPage;
+    if (rawPage.length < pageSize || truncated) break;
+  }
+  return { scanned, deleted, preserved, truncated };
 }

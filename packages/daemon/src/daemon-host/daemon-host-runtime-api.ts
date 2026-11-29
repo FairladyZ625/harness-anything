@@ -22,7 +22,10 @@ import {
 import { centerMovedError, throwIfCenterMigrating, throwIfCenterRelocated } from "@harness-anything/storage";
 import { annotateHostingCredentialNotice } from "./hosting-credential-readiness.ts";
 import { parseReadOnlyRuntimeInstanceListPayload, requireExecutionActionScope } from "./runtime-execution-scope.ts";
-import { executionCredentialRejected } from "./runtime-execution-credential.ts";
+import {
+  executionCredentialRejected,
+  triggerExpiredRuntimeExecutionClientSweep,
+} from "./runtime-execution-credential.ts";
 import { projectReadOnlyRuntimeInstanceList } from "./read-only-status-projection.ts";
 import { evaluateRepoCellAction } from "./repo-cell-authorization.ts";
 import {
@@ -1207,6 +1210,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             >,
           )
           .catch((error: unknown) => console.error(error));
+        if (context.identityCenter) void triggerExpiredRuntimeExecutionClientSweep(context.identityCenter);
       }
       return receipt;
     },

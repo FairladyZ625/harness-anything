@@ -33,6 +33,20 @@ export interface ExecutionCredentialRejectionContext {
   readonly overrideMessage?: string;
 }
 
+export interface PruneExpiredExecutionClientsOptions {
+  readonly nowMs?: number;
+  readonly pageSize?: number;
+  readonly maxDeletes?: number;
+  readonly maxPages?: number;
+}
+
+export interface PruneExpiredExecutionClientsReceipt {
+  readonly scanned: number;
+  readonly deleted: number;
+  readonly preserved: number;
+  readonly truncated: boolean;
+}
+
 function attachExecutionRejectionMetadata(
   error: Error,
   reason: string,
