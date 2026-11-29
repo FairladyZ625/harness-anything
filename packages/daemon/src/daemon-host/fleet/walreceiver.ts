@@ -20,6 +20,7 @@ import {
   BASEBACKUP_V4_CAPABILITY,
   CENTER_MOVED_DETAILS_CAPABILITY,
   isBaseBackupMetadata,
+  OBJECT_MANIFEST_TOTALS_CAPABILITY,
   ReplicationError,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
@@ -411,6 +412,7 @@ export async function runWalReceiver(input: {
         SNAPSHOT_OBJECT_PACK_CAPABILITY,
         BASEBACKUP_V4_CAPABILITY,
         CENTER_MOVED_DETAILS_CAPABILITY,
+        OBJECT_MANIFEST_TOTALS_CAPABILITY,
         ...(input.resumeOnly ? [REPOINT_RESUME_ONLY] : []),
       ],
       ...(stagedResume ? { resumeSnapshot: { snapshotId: stagedResume.snapshotId, offset: stagedResume.offset } } : {}),
@@ -484,30 +486,61 @@ export async function runWalReceiver(input: {
       let cumulativeObjectsTarget = 0;
       let cumulativeBytesReceived = 0;
       let cumulativeBytesTarget = 0;
+      let declaredTotalObjects: number | null = null;
+      let declaredTotalBytes: number | null = null;
+      const buildObjectsProgress = (
+        receivedBytes: number,
+        receivedObjects: number,
+        manifestDone: boolean,
+      ): Omit<ReplicaSyncProgress, "updatedAt"> => {
+        const resolvedTotalObjects =
+          declaredTotalObjects !== null
+            ? Math.max(declaredTotalObjects, receivedObjects)
+            : manifestDone
+              ? Math.max(cumulativeObjectsTarget, receivedObjects)
+              : undefined;
+        const rawTotalBytes =
+          declaredTotalBytes !== null
+            ? Math.max(declaredTotalBytes, receivedBytes)
+            : manifestDone
+              ? Math.max(cumulativeBytesTarget, receivedBytes)
+              : null;
+        return {
+          step: "objects",
+          receivedBytes,
+          totalBytes: rawTotalBytes !== null && rawTotalBytes > 0 ? rawTotalBytes : null,
+          receivedObjects,
+          ...(resolvedTotalObjects !== undefined ? { totalObjects: resolvedTotalObjects } : {}),
+        };
+      };
       for (;;) {
         const manifest = await peer.receive(signal);
         if (manifest.type !== "replica.objects.manifest")
           throw new ReplicationError("expected replica.objects.manifest", "replica_protocol_error");
+        if (declaredTotalObjects === null && manifest.totalObjects !== undefined) {
+          declaredTotalObjects = manifest.totalObjects;
+        }
+        if (declaredTotalBytes === null && manifest.totalBytes !== undefined) {
+          declaredTotalBytes = manifest.totalBytes;
+        }
         const wantedSizes = new Map<string, number>();
         const wantSha256s: string[] = [];
         for (const entry of manifest.entries) {
           const have = await tryReuseExistingObject(stagedObjectsDir, existingRoots, entry.sha256, entry.size);
-          if (!have) {
-            if (deferColdBlobs && entry.tier === coldBucket) continue;
-            wantedSizes.set(entry.sha256, entry.size);
-            wantSha256s.push(entry.sha256);
-            cumulativeBytesTarget += entry.size + 72;
+          if (deferColdBlobs && entry.tier === coldBucket) continue;
+          const entryWireBytes = entry.size + 72;
+          cumulativeObjectsTarget += 1;
+          cumulativeBytesTarget += entryWireBytes;
+          if (have) {
+            cumulativeObjectsReceived += 1;
+            cumulativeBytesReceived += entryWireBytes;
+            continue;
           }
+          wantedSizes.set(entry.sha256, entry.size);
+          wantSha256s.push(entry.sha256);
         }
-        cumulativeObjectsTarget += wantSha256s.length;
         publishSyncProgress(
-          {
-            step: "objects",
-            receivedBytes: cumulativeBytesReceived,
-            totalBytes: cumulativeBytesTarget > 0 ? cumulativeBytesTarget : null,
-            receivedObjects: cumulativeObjectsReceived,
-            totalObjects: cumulativeObjectsTarget,
-          },
+          buildObjectsProgress(cumulativeBytesReceived, cumulativeObjectsReceived, manifest.done),
           true,
         );
         await peer.send({ type: "replica.objects.want", sha256s: wantSha256s });
@@ -519,6 +552,8 @@ export async function runWalReceiver(input: {
           if (pack.totalBytes > input.quotaBytes)
             throw new ReplicationError("replication object pack exceeds disk quota", "replica_quota_exceeded");
           const baseObjectsBeforePack = cumulativeObjectsReceived;
+          const baseBytesBeforePack = cumulativeBytesReceived;
+          let packBytesReceived = 0;
           receivedForBatch += await receivePackStream({
             peer,
             totalBytes: pack.totalBytes,
@@ -527,28 +562,17 @@ export async function runWalReceiver(input: {
             stagedObjectsDir,
             signal,
             onProgress: (deltaBytes, packObjectsDone) => {
-              cumulativeBytesReceived = Math.min(
-                Math.max(cumulativeBytesTarget, cumulativeBytesReceived + deltaBytes),
-                cumulativeBytesReceived + deltaBytes,
+              packBytesReceived += deltaBytes;
+              cumulativeBytesReceived = baseBytesBeforePack + packBytesReceived;
+              publishSyncProgress(
+                buildObjectsProgress(cumulativeBytesReceived, baseObjectsBeforePack + packObjectsDone, manifest.done),
               );
-              publishSyncProgress({
-                step: "objects",
-                receivedBytes: cumulativeBytesReceived,
-                totalBytes: Math.max(cumulativeBytesTarget, cumulativeBytesReceived),
-                receivedObjects: baseObjectsBeforePack + packObjectsDone,
-                totalObjects: cumulativeObjectsTarget,
-              });
             },
           });
+          cumulativeBytesReceived = baseBytesBeforePack + pack.totalBytes;
           cumulativeObjectsReceived = baseObjectsBeforePack + pack.count;
           publishSyncProgress(
-            {
-              step: "objects",
-              receivedBytes: cumulativeBytesReceived,
-              totalBytes: Math.max(cumulativeBytesTarget, cumulativeBytesReceived),
-              receivedObjects: cumulativeObjectsReceived,
-              totalObjects: cumulativeObjectsTarget,
-            },
+            buildObjectsProgress(cumulativeBytesReceived, cumulativeObjectsReceived, manifest.done),
             true,
           );
           await expect("replica.objects.pack.end");

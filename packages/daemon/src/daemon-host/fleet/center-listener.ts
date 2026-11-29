@@ -94,6 +94,7 @@ import { openFleetStorage, hasDaemonGitFollower } from "@harness-anything/storag
 import {
   BASEBACKUP_V4_CAPABILITY,
   CENTER_MOVED_DETAILS_CAPABILITY,
+  OBJECT_MANIFEST_TOTALS_CAPABILITY,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
   SNAPSHOT_RESUME_CAPABILITY,
@@ -538,6 +539,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       ...(frame.capabilities?.includes(SNAPSHOT_OBJECT_PACK_CAPABILITY) ? [SNAPSHOT_OBJECT_PACK_CAPABILITY] : []),
       ...(frame.capabilities?.includes(BASEBACKUP_V4_CAPABILITY) ? [BASEBACKUP_V4_CAPABILITY] : []),
       ...(supportsCenterMovedDetails ? [CENTER_MOVED_DETAILS_CAPABILITY] : []),
+      ...(frame.capabilities?.includes(OBJECT_MANIFEST_TOTALS_CAPABILITY) ? [OBJECT_MANIFEST_TOTALS_CAPABILITY] : []),
     ];
     await peer.send({
       type: "replica.accept",

@@ -30,6 +30,7 @@ export const SNAPSHOT_BINARY_WIRE_CAPABILITY = "snapshot-binary-wire/v1";
 export const SNAPSHOT_OBJECT_PACK_CAPABILITY = "snapshot-object-pack/v1";
 export const BASEBACKUP_V4_CAPABILITY = "fleet-basebackup/v4";
 export const CENTER_MOVED_DETAILS_CAPABILITY = "center-moved-details/v1";
+export const OBJECT_MANIFEST_TOTALS_CAPABILITY = "object-manifest-totals/v1";
 export const BINARY_DATA_FRAME_TAG = 0x00;
 export const BINARY_DATA_HEADER_BYTES = 13;
 
@@ -90,6 +91,8 @@ export type ReplicationFrame =
       readonly type: "replica.objects.manifest";
       readonly entries: readonly { readonly sha256: string; readonly size: number; readonly tier?: "hot" | "cold" }[];
       readonly done: boolean;
+      readonly totalObjects?: number;
+      readonly totalBytes?: number;
     }
   | { readonly type: "replica.objects.want"; readonly sha256s: readonly string[] }
   | { readonly type: "replica.objects.pack"; readonly totalBytes: number; readonly count: number }
@@ -230,6 +233,21 @@ function isManifestObjectEntry(value: unknown): boolean {
   return optionalShape(value, { sha256: hash, size: uint }, { tier: (v) => v === "hot" || v === "cold" });
 }
 
+const isReplicaObjectsManifest = (value: unknown): boolean =>
+  optionalShape(
+    value,
+    {
+      type: (v: unknown) => v === "replica.objects.manifest",
+      entries: (v: unknown) =>
+        Array.isArray(v) && v.length <= REPLICATION_OBJECT_MANIFEST_BATCH && v.every(isManifestObjectEntry),
+      done: (v: unknown) => typeof v === "boolean",
+    },
+    {
+      totalObjects: uint,
+      totalBytes: uint,
+    },
+  );
+
 export function parseReplicationFrame(line: string): ReplicationFrame {
   const bytes = Buffer.byteLength(line);
   let value: unknown;
@@ -276,11 +294,6 @@ function parseReplicationFrameValue(value: unknown): ReplicationFrame {
         Buffer.byteLength(v, "base64") <= REPLICATION_CHUNK_BYTES,
     },
     "replica.backup.end": {},
-    "replica.objects.manifest": {
-      entries: (v) =>
-        Array.isArray(v) && v.length <= REPLICATION_OBJECT_MANIFEST_BATCH && v.every(isManifestObjectEntry),
-      done: (v) => typeof v === "boolean",
-    },
     "replica.objects.want": {
       sha256s: (v) => Array.isArray(v) && v.length <= REPLICATION_OBJECT_MANIFEST_BATCH && v.every(hash),
     },
@@ -306,7 +319,9 @@ function parseReplicationFrameValue(value: unknown): ReplicationFrame {
             ? isReplicaFailure(value)
             : value.type === "replica.backup"
               ? isReplicaBackup(value)
-              : Boolean(fields && shape(value, { type: (v) => v === value.type, ...fields }));
+              : value.type === "replica.objects.manifest"
+                ? isReplicaObjectsManifest(value)
+                : Boolean(fields && shape(value, { type: (v) => v === value.type, ...fields }));
   if (!valid) throw new Error("invalid replication frame");
   return value as unknown as ReplicationFrame;
 }

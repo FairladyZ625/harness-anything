@@ -17,6 +17,7 @@ import {
 import { type PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import {
   BASEBACKUP_V4_CAPABILITY,
+  OBJECT_MANIFEST_TOTALS_CAPABILITY,
   REPLICATION_BINARY_CHUNK_BYTES,
   REPLICATION_CHUNK_BYTES,
   REPLICATION_OBJECT_MANIFEST_BATCH,
@@ -164,6 +165,7 @@ export async function runWalSender(input: {
   const supportsBinaryWire = start.capabilities?.includes(SNAPSHOT_BINARY_WIRE_CAPABILITY) ?? false;
   const supportsObjectPack = start.capabilities?.includes(SNAPSHOT_OBJECT_PACK_CAPABILITY) ?? false;
   const supportsBaseBackupV4 = start.capabilities?.includes(BASEBACKUP_V4_CAPABILITY) ?? false;
+  const supportsObjectManifestTotals = start.capabilities?.includes(OBJECT_MANIFEST_TOTALS_CAPABILITY) ?? false;
   const wireChunkBytes = supportsBinaryWire ? REPLICATION_BINARY_CHUNK_BYTES : REPLICATION_CHUNK_BYTES;
   let position = start.position;
   let pendingResumeSnapshot = supportsSnapshotResume ? start.resumeSnapshot : undefined;
@@ -229,14 +231,23 @@ export async function runWalSender(input: {
             ? REPLICATION_OBJECT_MANIFEST_BATCH
             : REPLICATION_OBJECT_MANIFEST_BATCH_V3;
           if (allObjects.length === 0) {
-            await peer.send({ type: "replica.objects.manifest", entries: [], done: true });
+            await peer.send({
+              type: "replica.objects.manifest",
+              entries: [],
+              done: true,
+              ...(supportsObjectManifestTotals ? { totalObjects: 0, totalBytes: 0 } : {}),
+            });
             const want = await receiveExpecting();
             if (want.type !== "replica.objects.want") throw new Error("expected replica.objects.want");
           } else {
             let objectsSent = 0;
             let objectBytesSent = 0;
-            const totalObjects = allObjects.length;
-            const totalObjectBytes = allObjects.reduce((sum, entry) => sum + 72 + entry.size, 0);
+            // In fleet-basebackup/v4, edges defer cold blobs for lazy on-demand fetch; report
+            // hot-set totals so the edge denominator reflects eagerly synced objects only.
+            const eagerObjects = isV4Archive ? allObjects.filter((entry) => entry.tier !== "cold") : allObjects;
+            const totalObjects = eagerObjects.length;
+            const totalObjectBytes = eagerObjects.reduce((sum, entry) => sum + 72 + entry.size, 0);
+            const manifestTotals = supportsObjectManifestTotals ? { totalObjects, totalBytes: totalObjectBytes } : {};
             for (let offset = 0; offset < allObjects.length; offset += manifestBatchSize) {
               assertOwner();
               const rawBatch = allObjects.slice(offset, offset + manifestBatchSize);
@@ -248,7 +259,7 @@ export async function runWalSender(input: {
                   }))
                 : rawBatch.map((entry) => ({ sha256: entry.sha256, size: entry.size }));
               const done = offset + manifestBatchSize >= allObjects.length;
-              await peer.send({ type: "replica.objects.manifest", entries: batch, done });
+              await peer.send({ type: "replica.objects.manifest", entries: batch, done, ...manifestTotals });
               const want = await receiveExpecting();
               if (want.type !== "replica.objects.want") throw new Error("expected replica.objects.want");
               if (want.sha256s.length === 0) continue;
@@ -269,9 +280,9 @@ export async function runWalSender(input: {
                 const progress = (bytesSent: number) =>
                   input.onActivity?.("sending_objects", {
                     bytesSent: objectBytesSent + bytesSent,
-                    totalBytes: totalObjectBytes,
+                    totalBytes: Math.max(totalObjectBytes, objectBytesSent + bytesSent),
                     objectsSent,
-                    totalObjects,
+                    totalObjects: Math.max(totalObjects, objectsSent),
                   });
                 progress(0);
                 await sendBytes(
@@ -280,9 +291,9 @@ export async function runWalSender(input: {
                     objectsSent += 1;
                     input.onActivity?.("sending_objects", {
                       bytesSent: objectBytesSent + bytesSent,
-                      totalBytes: totalObjectBytes,
+                      totalBytes: Math.max(totalObjectBytes, objectBytesSent + bytesSent),
                       objectsSent,
-                      totalObjects,
+                      totalObjects: Math.max(totalObjects, objectsSent),
                     });
                   }),
                   signal,

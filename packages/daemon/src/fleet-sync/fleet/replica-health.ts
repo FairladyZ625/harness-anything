@@ -93,6 +93,8 @@ export function formatReplicaSyncProgressHint(progress: ReplicaSyncProgress): st
   const parts: string[] = [progress.step];
   if (progress.totalObjects !== undefined && progress.receivedObjects !== undefined) {
     parts.push(`${progress.receivedObjects}/${progress.totalObjects} objects`);
+  } else if (progress.receivedObjects !== undefined) {
+    parts.push(`${progress.receivedObjects} objects`);
   }
   if (progress.totalBytes !== null && progress.totalBytes > 0) {
     const pct = Math.min(100, Math.floor((progress.receivedBytes / progress.totalBytes) * 100));
