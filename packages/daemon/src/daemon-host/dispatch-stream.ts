@@ -750,13 +750,21 @@ export function findLiveDispatchStreamPath(rootDir: string, dispatchId: string):
   return lstatSync(candidate, { throwIfNoEntry: false })?.isFile() === true ? candidate : null;
 }
 
-export function readDispatchStreamHeaders(rootDir: string, includeArchived = false): readonly DispatchStreamHeader[] {
+export function readDispatchStreamHeaders(
+  rootDir: string,
+  includeArchived = false,
+  skipDispatchIds?: ReadonlySet<string>,
+): readonly DispatchStreamHeader[] {
   const layout = resolveHarnessLayout(rootDir);
   return (includeArchived ? [[], ["archive"]] : [[]]).flatMap((segments) => {
     const directory = resolveOwnedLocalDirectory(layout, ["runtime", "dispatches", ...segments]);
     if (directory === null) return [];
     return readdirSync(directory, { withFileTypes: true })
-      .flatMap((entry) => (entry.isFile() && /^dispatch_[a-f0-9]{24}\.jsonl$/u.test(entry.name) ? [entry.name] : []))
+      .flatMap((entry) => {
+        if (!entry.isFile() || !/^dispatch_[a-f0-9]{24}\.jsonl$/u.test(entry.name)) return [];
+        const dispatchId = entry.name.slice(0, -6);
+        return skipDispatchIds?.has(dispatchId) ? [] : [entry.name];
+      })
       .map((name) => readDispatchStreamHeaderAt(path.join(directory, name), name.slice(0, -6)))
       .filter((header): header is DispatchStreamHeader => header !== null);
   });

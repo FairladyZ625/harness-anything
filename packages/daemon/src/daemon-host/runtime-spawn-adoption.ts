@@ -6,8 +6,15 @@ import {
   sameWriteSource,
   type DispatchLifecycleView,
 } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import type { ActiveRuntime, RuntimeSessionSelection } from "./runtime-spawn-types.ts";
+import {
+  readDispatchAdoptionState,
+  writeDispatchAdoptionState,
+  type UnrecoverableDispatchRecord,
+} from "./dispatch-adoption-state.ts";
+import { isPermanentRuntimeRecoveryError } from "./runtime-recovery-watch.ts";
 import {
   appendRuntimeWorkerRecord,
   dispatchStreamPath,
@@ -54,6 +61,8 @@ export interface RuntimeRecoveryResult {
   readonly error?: unknown;
 }
 
+export const SETTLED_TEMP_SWEEP_CONCURRENCY = daemonRuntimePolicy.defaultValue.batch.defaultConcurrency;
+
 const recoveries = new WeakMap<
   RuntimeSpawnerContext,
   Map<
@@ -64,6 +73,7 @@ const recoveries = new WeakMap<
     }
   >
 >();
+const reconciledTerminalIds = new WeakMap<RuntimeSpawnerContext, Set<string>>();
 
 export async function adoptRuntimes(
   context: RuntimeSpawnerContext,
@@ -73,7 +83,19 @@ export async function adoptRuntimes(
   if (context.closed?.()) return [];
   const owner = dispatchOwnerForNode(context.input.runtimeNode?.nodeId),
     candidates = new Map<string, DispatchLifecycleView>(),
-    streamHeaders = readDispatchStreamHeaders(context.input.rootDir);
+    allowSkip = !options?.authorizationBinding;
+  let contextReconciled = reconciledTerminalIds.get(context);
+  if (!contextReconciled) reconciledTerminalIds.set(context, (contextReconciled = new Set()));
+  const adoptionState = readDispatchAdoptionState(context.input.rootDir),
+    persistedSettled = new Set(adoptionState.settledByOwner[owner] ?? []),
+    persistedUnrecoverable = new Map<string, UnrecoverableDispatchRecord>(
+      Object.entries(adoptionState.unrecoverable),
+    ),
+    skipHeaderIds = allowSkip
+      ? new Set([...contextReconciled, ...persistedSettled, ...persistedUnrecoverable.keys()])
+      : undefined,
+    streamHeaders = readDispatchStreamHeaders(context.input.rootDir, false, skipHeaderIds);
+  let stateDirty = false;
   const registerCandidate = (view: DispatchLifecycleView): void => {
     const { runtimeSessionId, instanceId, stopProof } = view.attempt;
     candidates.set(runtimeSessionId, view);
@@ -88,8 +110,27 @@ export async function adoptRuntimes(
     context.runtimeSpawnError,
   );
   if (context.closed?.()) return [];
-  for (const view of activeViews)
-    if (view.attempt.fence.verified && view.attempt.fence.owner === owner) registerCandidate(view);
+  let pending = recoveries.get(context);
+  if (!pending) recoveries.set(context, (pending = new Map()));
+  const preFailedResults: RuntimeRecoveryResult[] = [];
+  for (const view of activeViews) {
+    if (!view.attempt.fence.verified || view.attempt.fence.owner !== owner) continue;
+    const unrecoverable = allowSkip ? persistedUnrecoverable.get(view.attempt.dispatchId) : undefined;
+    if (unrecoverable) {
+      context.dispatchState?.deactivate(view.attempt.runtimeSessionId);
+      const result: RuntimeRecoveryResult = {
+        runtimeSessionId: view.attempt.runtimeSessionId,
+        dispatchId: view.attempt.dispatchId,
+        outcome: "failed",
+        error: Object.assign(new Error(unrecoverable.message), { code: unrecoverable.code }),
+      };
+      pending.set(view.attempt.runtimeSessionId, { promise: Promise.resolve(result), result });
+      if (!options?.runtimeSessionId || options.runtimeSessionId === view.attempt.runtimeSessionId)
+        preFailedResults.push(result);
+      continue;
+    }
+    registerCandidate(view);
+  }
   const activeDispatchIds = new Set(activeViews.map(({ attempt }) => attempt.dispatchId)),
     terminalHeaders = new Map(
       streamHeaders
@@ -109,22 +150,32 @@ export async function adoptRuntimes(
         view.policy.attemptSettled &&
         header?.runtimeSessionId === view.attempt.runtimeSessionId &&
         header.instanceId === view.attempt.instanceId &&
-        view.attempt.fence.verified &&
-        view.attempt.fence.owner === owner
-      )
-        registerCandidate(view);
+        view.attempt.fence.verified
+      ) {
+        if (view.attempt.fence.owner === owner) registerCandidate(view);
+        else if (view.policy.groupSettled && !view.policy.successorAdmissible) {
+          contextReconciled.add(view.attempt.dispatchId);
+          if (view.attempt.stopProof === "proven_stopped") {
+            persistedSettled.add(view.attempt.dispatchId);
+            stateDirty = true;
+          }
+        }
+      }
     }
   }
-  let pending = recoveries.get(context);
-  if (!pending) recoveries.set(context, (pending = new Map()));
   let completed = 0;
   const attempts = [...candidates]
     .filter(([id]) => !options?.runtimeSessionId || id === options.runtimeSessionId)
     .map(([runtimeSessionId, initial]) => {
       const existing = pending.get(runtimeSessionId);
-      if (existing && existing.result?.outcome !== "failed") {
+      if (
+        existing &&
+        (existing.result?.outcome !== "failed" ||
+          (allowSkip && isPermanentRuntimeRecoveryError(existing.result.error)))
+      ) {
         // Retry the durable stream when the aggregate no longer observes a live process.
         if (
+          existing.result?.outcome === "failed" ||
           initial.attempt.executionTarget ||
           existing.result?.outcome !== "ready" ||
           initial.attempt.process === "alive"
@@ -134,6 +185,15 @@ export async function adoptRuntimes(
       }
       let restored = false;
       const dispatchId = initial.attempt.dispatchId;
+      const markSettledIfFinal = (view: DispatchLifecycleView, settled: boolean): void => {
+        if (!settled || !view.policy.attemptSettled || !view.policy.groupSettled || view.policy.successorAdmissible)
+          return;
+        contextReconciled.add(view.attempt.dispatchId);
+        if (view.attempt.stopProof === "proven_stopped") {
+          persistedSettled.add(view.attempt.dispatchId);
+          stateDirty = true;
+        }
+      };
       const entry: { promise: Promise<RuntimeRecoveryResult>; result?: RuntimeRecoveryResult } = {
         promise: Promise.resolve()
           .then(async () => {
@@ -145,6 +205,16 @@ export async function adoptRuntimes(
               context.ownsModelSlot?.(runtimeSessionId)
             )
               return "ready" as const;
+            if (initial.policy.attemptSettled) {
+              const header =
+                terminalHeaders.get(dispatchId!) ?? readDispatchStreamHeader(context.input.rootDir, dispatchId!);
+              if (header) {
+                const settled = await restoreRuntime(context, header, undefined, initial, options?.authorizationBinding);
+                restored = !settled;
+                markSettledIfFinal(initial, settled);
+                return settled ? ("settled" as const) : ("ready" as const);
+              }
+            }
             const lifecycle = await readDispatchLifecycle(context, { by: "dispatch", dispatchIds: [dispatchId!] });
             if (context.closed?.()) return "ready" as const;
             if (lifecycle.status === "pending")
@@ -194,6 +264,7 @@ export async function adoptRuntimes(
             }
             const settled = await restoreRuntime(context, header, session, view, options?.authorizationBinding);
             restored = !settled;
+            markSettledIfFinal(view, settled);
             return settled ? ("settled" as const) : ("ready" as const);
           })
           .then(
@@ -209,6 +280,19 @@ export async function adoptRuntimes(
                   dispatchId,
                   outcome: "ready" as const,
                 };
+              }
+              if (isPermanentRuntimeRecoveryError(error)) {
+                context.dispatchState?.deactivate(runtimeSessionId);
+                if (dispatchId) {
+                  removeRuntimeCallbackRelay(dispatchId);
+                  persistedUnrecoverable.set(dispatchId, {
+                    code: runtimeErrorCode(error) ?? "execution_credential_rejected",
+                    message: error instanceof Error ? error.message : String(error),
+                    runtimeSessionId,
+                    recordedAt: context.input.now?.() ?? new Date().toISOString(),
+                  });
+                  stateDirty = true;
+                }
               }
               context.input.recordLifecycle?.({
                 event: "runtime_recovery_failed",
@@ -235,7 +319,16 @@ export async function adoptRuntimes(
       pending.set(runtimeSessionId, entry);
       return entry.promise;
     });
-  return Promise.all(attempts);
+  const settledResults = await Promise.all(attempts);
+  if (stateDirty && !context.closed?.()) {
+    writeDispatchAdoptionState(context.input.rootDir, {
+      owner,
+      settledDispatchIds: persistedSettled,
+      unrecoverable: persistedUnrecoverable,
+      activeDispatchIds,
+    });
+  }
+  return [...preFailedResults, ...settledResults];
 }
 
 export async function assertRuntimeRecoveryReady(
@@ -569,7 +662,10 @@ function attachAdoptedObservations(context: RuntimeSpawnerContext, active: Activ
   }
 }
 
-export async function sweepSettledRuntimeTempDirectories(context: RuntimeSpawnerContext): Promise<void> {
+export async function sweepSettledRuntimeTempDirectories(
+  context: RuntimeSpawnerContext,
+  options?: { readonly concurrency?: number },
+): Promise<void> {
   if (context.closed?.()) return;
   const snapshotSessionIds = new Set(listLocalSkillSnapshotSessionIds(context.input.rootDir)),
     runtimeSessionIds = [...new Set([...snapshotSessionIds, ...(context.input.listRuntimeTempSessionIds?.() ?? [])])];
@@ -577,12 +673,39 @@ export async function sweepSettledRuntimeTempDirectories(context: RuntimeSpawner
     context.input.reclaimSettledRuntimeTempDirectories?.([]);
     return;
   }
-  const lifecycleReads = await Promise.allSettled(
-    runtimeSessionIds.map(async (id) => readDispatchLifecycle(context, { by: "session", runtimeSessionId: id })),
+  const concurrency = Math.max(
+      1,
+      Math.min(
+        options?.concurrency ?? SETTLED_TEMP_SWEEP_CONCURRENCY,
+        daemonRuntimePolicy.defaultValue.batch.maximumConcurrency,
+        runtimeSessionIds.length,
+      ),
+    ),
+    lifecycleReads: PromiseSettledResult<Awaited<ReturnType<typeof readDispatchLifecycle>>>[] = Array.from({
+      length: runtimeSessionIds.length,
+    });
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (nextIndex < runtimeSessionIds.length) {
+        if (context.closed?.()) return;
+        const index = nextIndex++;
+        const id = runtimeSessionIds[index]!;
+        try {
+          lifecycleReads[index] = {
+            status: "fulfilled",
+            value: await readDispatchLifecycle(context, { by: "session", runtimeSessionId: id }),
+          };
+        } catch (reason) {
+          lifecycleReads[index] = { status: "rejected", reason };
+        }
+      }
+    }),
   );
+  if (context.closed?.()) return;
   const settledRuntimeSessionIds: string[] = [];
   for (const [index, read] of lifecycleReads.entries()) {
-    if (read.status !== "fulfilled" || read.value.status !== "ready") continue;
+    if (!read || read.status !== "fulfilled" || read.value.status !== "ready") continue;
     if (!read.value.rows.some(({ policy }) => policy.groupSettled)) continue;
     settledRuntimeSessionIds.push(runtimeSessionIds[index]!);
   }

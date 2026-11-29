@@ -63,7 +63,7 @@ import {
   type TaskWorktreeBindingV1,
 } from "@harness-anything/kernel";
 import { selectReviewTarget } from "./review-dispatch-admission.ts";
-import { runtimeRecoveryError } from "./runtime-recovery-watch.ts";
+import { retryableRuntimeRecoveryError } from "./runtime-recovery-watch.ts";
 import { resolveSquadDispatch } from "./agent-entities.ts";
 import { readProjectedAgentDeclaration } from "./agent-declaration-resolution.ts";
 import { readLocalAgentRecord } from "./local-agent-store.ts";
@@ -1323,7 +1323,7 @@ export function openFleetEdgeRuntime(input: {
           .then(
             (recovered) => {
               if (closed) return;
-              if (!runtimeRecoveryError(recovered)) adoptedOnce = true;
+              if (!retryableRuntimeRecoveryError(recovered)) adoptedOnce = true;
               void remoteControl.drain().catch((error: unknown) => console.error("[runtime-remote-control]", error));
               if (hasPendingSteerReceipts(input.resolveLocation().workspaceRoot)) triggerReceiptFlush();
               schedule(() => squad.reconcile());
@@ -1376,7 +1376,7 @@ export function openFleetEdgeRuntime(input: {
             }
             await ensureReady();
             const recovered = hasDiskStreams ? await spawner.adopt() : [];
-            const failed = runtimeRecoveryError(recovered);
+            const failed = retryableRuntimeRecoveryError(recovered);
             if (!failed) adoptedOnce = true;
             await remoteControl.drain();
             if (hasPendingSteerReceipts(request.workspaceRoot)) triggerReceiptFlush();

@@ -193,11 +193,16 @@ export function createDaemonHostRepositoryApi(
 > {
   return {
     readDispatchLifecycle: async (repoId, query, auth) => {
-      const cell = context.cells.get(repoId);
-      if (!cell || cell.status().mode === "remote-edge")
-        throw context.hostCodedError("repo_unavailable", `Center repository ${repoId} is unavailable.`);
-      const binding = await context.binding(cell.status().rootDir, auth);
-      await cell.read("repo.settings.read", {}, binding, auth.connectionSignal);
+      const cell = context.cells.get(repoId),
+        status = cell?.status();
+      if (!cell || !status || status.mode === "remote-edge" || status.state !== "attached")
+        throw context.hostCodedError(
+          "repo_unavailable",
+          status?.mode !== "remote-edge" && status?.lastError
+            ? status.lastError
+            : `Center repository ${repoId} is unavailable.`,
+        );
+      await context.binding(status.rootDir, auth);
       return cell.readDispatchLifecycle(query, auth.connectionSignal);
     },
     readNodeAutoDispatchCandidates: async (repoId, auth) => {
