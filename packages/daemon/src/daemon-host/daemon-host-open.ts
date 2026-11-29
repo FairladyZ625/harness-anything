@@ -1427,9 +1427,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             sync: (payload) => host.fleet.edgeSync(payload, auth),
             userRoot: input.userRoot,
             onProgress: edgeJoinProgress.record,
-          }).then((result) => {
-            restoreResidentCeos();
-            return result;
           });
         }
         if (
@@ -1506,11 +1503,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
               ? { url: request.loginUrl, realm: request.loginRealm, clientId: request.loginClientId }
               : undefined,
           );
-        if (request.operation === "login-poll")
-          return oidc.pollDevice().then((result) => {
-            if (result.authenticated === true) restoreResidentCeos();
-            return result;
-          });
+        if (request.operation === "login-poll") return oidc.pollDevice();
         if (request.operation === "login-begin") {
           if (!request.redirectUri) throw hostCodedError("oidc_redirect_required", "Login requires redirectUri.");
           return oidc.begin(request.redirectUri, loginTarget);
@@ -1518,17 +1511,10 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         if (request.operation === "login-complete") {
           if (!request.code || !request.state)
             throw hostCodedError("oidc_callback_invalid", "Login completion requires code and state.");
-          return oidc.complete(request.code, request.state).then((result) => {
-            if (result.authenticated === true) restoreResidentCeos();
-            return result;
-          });
+          return oidc.complete(request.code, request.state);
         }
         if (request.operation === "device-approval") return oidc.deviceApproval(request.code ?? "", loginTarget);
-        if (request.operation === "session")
-          return oidc.status(loginTarget).then((result) => {
-            if (result.authenticated === true) restoreResidentCeos();
-            return result;
-          });
+        if (request.operation === "session") return oidc.status(loginTarget);
         if (request.operation === "logout") return oidc.logout(loginTarget);
         if (request.operation === "bootstrap-status") return oidc.bootstrapStatus();
         if (request.operation === "bootstrap-admin") {
@@ -1621,7 +1607,20 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         })
           .then(() => managedRbac.run(request))
           .then(identityReadiness.observeConfigured, identityReadiness.observeConfigureFailure);
-      })();
+      })().then((result) => {
+        if (
+          request.operation === "edge-join" ||
+          ((request.operation === "login-poll" ||
+            request.operation === "login-complete" ||
+            request.operation === "session") &&
+            result !== null &&
+            typeof result === "object" &&
+            "authenticated" in result &&
+            (result as { authenticated?: unknown }).authenticated === true)
+        )
+          restoreResidentCeos();
+        return result;
+      });
     },
     close: async () => {
       closeController.abort(new Error("daemon closed"));
