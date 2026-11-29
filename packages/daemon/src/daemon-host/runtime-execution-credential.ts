@@ -1,12 +1,19 @@
 import {
   stableStringify,
   executionCredentialRejected,
+  runtimeExecutionLifetimeMs,
   type AuthorizationProvider,
+  type PruneExpiredExecutionClientsOptions,
+  type PruneExpiredExecutionClientsReceipt,
   type RuntimeExecutionPrincipal,
 } from "@harness-anything/kernel";
 import { isKeycloakTransportFailure, keycloakUnavailableFailure } from "./keycloak-transport-failure.ts";
 export { runtimeExecutionLifetimeMs, executionCredentialRejected } from "@harness-anything/kernel";
-export type { RuntimeExecutionPrincipal } from "@harness-anything/kernel";
+export type {
+  PruneExpiredExecutionClientsOptions,
+  PruneExpiredExecutionClientsReceipt,
+  RuntimeExecutionPrincipal,
+} from "@harness-anything/kernel";
 
 type RuntimeExecutionCredentialAuthority = {
   readonly provider: AuthorizationProvider;
@@ -98,4 +105,49 @@ export function runtimeExecutionActor(p: RuntimeExecutionPrincipal) {
         ? null
         : { kind: "agent" as const, id: `runtime-session:${p.runtimeSessionId}` },
   };
+}
+
+const activeExecutionClientSweeps = new WeakMap<object, Promise<void> | null>();
+
+export const steadyStateExecutionClientSweepOptions = Object.freeze({
+  maxDeletes: 25,
+  maxPages: 2,
+});
+
+export function pruneExpiredRuntimeExecutionClients(
+  center: RuntimeExecutionCredentialAuthority,
+  options?: PruneExpiredExecutionClientsOptions,
+  fetchPort?: typeof fetch,
+): Promise<PruneExpiredExecutionClientsReceipt | null> {
+  const provider = executionProvider(center, fetchPort);
+  if (!provider.pruneExpiredExecutionClients) return Promise.resolve(null);
+  return provider.pruneExpiredExecutionClients(center.accessToken, options);
+}
+
+/**
+ * Bounded, single-flight steady-state cleanup triggered on terminal runtime settlement.
+ * Retains a 12h post-expiry grace window (`runtimeExecutionLifetimeMs`) so edge hosts finishing
+ * long-running dispatches can still complete `hostSettlement` after the live worker TTL expires.
+ */
+export function triggerExpiredRuntimeExecutionClientSweep(
+  center: () => Promise<RuntimeExecutionCredentialAuthority>,
+  nowMs = Date.now(),
+): Promise<void> {
+  const existing = activeExecutionClientSweeps.get(center);
+  if (existing) return existing;
+  const sweep = (async () => {
+    const authority = await center();
+    await pruneExpiredRuntimeExecutionClients(authority, {
+      ...steadyStateExecutionClientSweepOptions,
+      nowMs: nowMs - runtimeExecutionLifetimeMs,
+    });
+  })()
+    .catch((error: unknown) => {
+      console.error("[runtime-execution-credential-gc] expired execution client sweep failed:", error);
+    })
+    .finally(() => {
+      activeExecutionClientSweeps.set(center, null);
+    });
+  activeExecutionClientSweeps.set(center, sweep);
+  return sweep;
 }

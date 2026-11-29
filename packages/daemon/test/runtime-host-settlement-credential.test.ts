@@ -7,6 +7,9 @@ import {
   issueRuntimeExecutionCredential,
   readRuntimeExecutionPrincipal,
   executionCredentialRejected,
+  runtimeExecutionLifetimeMs,
+  steadyStateExecutionClientSweepOptions,
+  triggerExpiredRuntimeExecutionClientSweep,
 } from "../src/daemon-host/runtime-execution-credential.ts";
 import { requireCurrentExecutionScope } from "../src/daemon-host/runtime-execution-scope.ts";
 import { dispatchLifecycleReadOf, lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
@@ -284,4 +287,81 @@ test("expired credentials block worker writes with exact reason while hostSettle
   });
   assert.match(expiredErr.message, /expired at 2020-01-01T00:00:00\.000Z/u);
   assert.doesNotMatch(expiredErr.message, /--from-file/u);
+});
+
+test("steady-state settlement sweep prunes old expired execution clients in bounded batches while preserving hostSettlement grace window, live clients, and nodes", async () => {
+  const realm = fakeKeycloak(),
+    nowMs = Date.parse("2026-11-29T12:00:00.000Z"),
+    pastGraceIso = new Date(nowMs - runtimeExecutionLifetimeMs - 60_000).toISOString(),
+    withinGraceIso = new Date(nowMs - 60_000).toISOString(),
+    liveIso = new Date(nowMs + 60_000).toISOString();
+  realm.node("edge-preserved", "person-worker");
+
+  // Seed more old expired clients than maxDeletes (25) to prove steady-state pruning is bounded.
+  const oldCount = steadyStateExecutionClientSweepOptions.maxDeletes + 5;
+  for (let index = 0; index < oldCount; index += 1) {
+    await issueRuntimeExecutionCredential(
+      center,
+      {
+        ...principal(),
+        dispatchId: `dispatch-old-${String(index).padStart(2, "0")}`,
+        runtimeSessionId: `runtime-old-${String(index).padStart(2, "0")}`,
+        expiresAt: pastGraceIso,
+      },
+      realm.fetch,
+    );
+  }
+  await issueRuntimeExecutionCredential(
+    center,
+    {
+      ...principal(),
+      dispatchId: "dispatch-recent-grace",
+      runtimeSessionId: "runtime-recent-grace",
+      expiresAt: withinGraceIso,
+    },
+    realm.fetch,
+  );
+  await issueRuntimeExecutionCredential(
+    center,
+    {
+      ...principal(),
+      dispatchId: "dispatch-live",
+      runtimeSessionId: "runtime-live",
+      expiresAt: liveIso,
+    },
+    realm.fetch,
+  );
+
+  let centerCalls = 0;
+  const centerAuthority = async () => {
+    centerCalls += 1;
+    return {
+      provider: center.provider.withFetchPort!(realm.fetch),
+      accessToken: center.accessToken,
+    };
+  };
+
+  // Concurrent settlements share a single in-flight sweep.
+  await Promise.all([
+    triggerExpiredRuntimeExecutionClientSweep(centerAuthority, nowMs),
+    triggerExpiredRuntimeExecutionClientSweep(centerAuthority, nowMs),
+  ]);
+  assert.equal(centerCalls, 1, "concurrent settlement sweeps coalesce into a single in-flight pass");
+  assert.equal(
+    realm.nodeClients.size,
+    1 + 5 + 1 + 1,
+    "first bounded pass deletes maxDeletes old clients while keeping remaining 5 old, grace, live, and node clients",
+  );
+  assert.ok(realm.nodeClients.has("harness-node-edge-preserved"));
+  assert.ok(realm.nodeClients.has("harness-execution-dispatch-recent-grace"));
+  assert.ok(realm.nodeClients.has("harness-execution-dispatch-live"));
+
+  // Next settlement drains the remaining 5 old expired clients while still keeping grace, live, and node clients.
+  await triggerExpiredRuntimeExecutionClientSweep(centerAuthority, nowMs);
+  assert.equal(centerCalls, 2);
+  assert.deepEqual([...realm.nodeClients.keys()].sort(), [
+    "harness-execution-dispatch-live",
+    "harness-execution-dispatch-recent-grace",
+    "harness-node-edge-preserved",
+  ]);
 });

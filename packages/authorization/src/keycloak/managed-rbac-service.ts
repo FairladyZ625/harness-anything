@@ -230,6 +230,10 @@ export class ManagedRbacService {
       readCenterClientSecret: () => readFileSync(path.join(this.#root, "center-client-secret"), "utf8").trim(),
       writeCenterClientSecret: (secret) => writeManagedRbacCenterClientSecret(this.#root, secret),
       requireRunningServices: () => this.#requireRunningManagedServices(),
+      pruneExpiredExecutionClients: async (config) => {
+        const { accessToken, adapter } = await this.#centerAdminContext(config);
+        return adapter.pruneExpiredExecutionClients(accessToken);
+      },
       stopKeycloak: () => this.#stopKeycloakForRelocation(),
       restartKeycloak: () => this.#restartKeycloakAfterRelocation(),
       runKeycloakCli: (args, config) => this.#runKeycloakCli(args, config),
@@ -1314,44 +1318,51 @@ export class ManagedRbacService {
     );
   }
 
-  /**
-   * Brings a realm that already exists up to this build's Base policy and session lifetime contract.
-   * Runs as the center's own service account: the one-time bootstrap password is gone once an administrator exists.
-   */
-  async #syncRealm(): Promise<void> {
-    const config = this.#readManagedConfig(),
-      tokenResponse = await this.#ports.fetch(
-        `${config.url}/realms/${encodeURIComponent(config.realm)}/protocol/openid-connect/token`,
-        {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            grant_type: "client_credentials",
-            client_id: config.clientId,
-            client_secret: readFileSync(path.join(this.#root, "center-client-secret"), "utf8").trim(),
-          }),
-        },
-      );
+  async #centerAdminContext(config: ManagedRbacManagedConfig): Promise<{
+    readonly accessToken: string;
+    readonly adapter: KeycloakPolicyAdapter;
+  }> {
+    const tokenResponse = await this.#ports.fetch(
+      `${config.url}/realms/${encodeURIComponent(config.realm)}/protocol/openid-connect/token`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "client_credentials",
+          client_id: config.clientId,
+          client_secret: readFileSync(path.join(this.#root, "center-client-secret"), "utf8").trim(),
+        }),
+      },
+    );
     if (!tokenResponse.ok)
       throw managedRbacError("rbac_policy_sync_failed", `Keycloak center token returned HTTP ${tokenResponse.status}.`);
     const payload = (await tokenResponse.json()) as { readonly access_token?: unknown };
     if (typeof payload.access_token !== "string" || !payload.access_token)
       throw managedRbacError("rbac_policy_sync_failed", "Keycloak center token response omitted access_token.");
-    const adapter = new KeycloakPolicyAdapter(
-      {
-        url: config.url,
-        realm: config.realm,
-        resourceServerClientId: config.clientId,
-        onLegacyRoleMigration: (receipt) => this.#ports.auditLegacyRoleMigration?.(receipt),
-      },
-      this.#ports.fetch,
-    );
-    await adapter.syncBasePolicy(payload.access_token, await this.#ports.readArtifactActionScopes());
-    await adapter.syncLoginClients(payload.access_token);
-    await alignSessionLifetime(
-      { url: config.url, realm: config.realm, accessToken: payload.access_token },
-      this.#ports.fetch,
-    );
+    return {
+      accessToken: payload.access_token,
+      adapter: new KeycloakPolicyAdapter(
+        {
+          url: config.url,
+          realm: config.realm,
+          resourceServerClientId: config.clientId,
+          onLegacyRoleMigration: (receipt) => this.#ports.auditLegacyRoleMigration?.(receipt),
+        },
+        this.#ports.fetch,
+      ),
+    };
+  }
+
+  /**
+   * Synchronizes realm policy using the center service account after initial bootstrap.
+   * Runs as the center's own service account: the one-time bootstrap password is gone once an administrator exists.
+   */
+  async #syncRealm(): Promise<void> {
+    const config = this.#readManagedConfig(),
+      { accessToken, adapter } = await this.#centerAdminContext(config);
+    await adapter.syncBasePolicy(accessToken, await this.#ports.readArtifactActionScopes());
+    await adapter.syncLoginClients(accessToken);
+    await alignSessionLifetime({ url: config.url, realm: config.realm, accessToken }, this.#ports.fetch);
   }
 
   async #configureExternal(request: ManagedRbacRequest): Promise<Record<string, unknown>> {

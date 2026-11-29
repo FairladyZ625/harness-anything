@@ -307,6 +307,12 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       .catch(consumeKnownError);
     return inFlight;
   };
+  const identityCenter: import("@harness-anything/kernel").IdentitySessionPort["center"] = async (
+    rejectedAccessToken,
+  ) => {
+    await ensureRbacResumed();
+    return oidc.center(rejectedAccessToken);
+  };
   const keycloakCenter: KeycloakCenterAuthority = async (rejectedAccessToken) => {
     await ensureRbacResumed();
     return { ...(await oidc.center(rejectedAccessToken)), clientId: "harness-center" };
@@ -967,6 +973,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       resolveFleetCursorSecret(
         readFleetCenterConfig(input.userRoot, input.daemonId)?.stateRoot ?? path.join(input.userRoot, "fleet"),
       ),
+    identityCenter,
     keycloakCenter,
     keycloakSession,
     scheduleScheduler,
@@ -1130,6 +1137,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     keycloakCenter,
     keycloakSession,
     triggerCenterReviewFallback,
+    identityCenter,
     oidc,
     ensureRbacResumed,
     loginListenerCertificate: () => managedRbac.loginListenerCertificate(),

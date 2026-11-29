@@ -12,7 +12,12 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
-import type { CertificateMode, ManagedRbacListener, ManagedRbacRequest } from "@harness-anything/kernel";
+import type {
+  CertificateMode,
+  ManagedRbacListener,
+  ManagedRbacRequest,
+  PruneExpiredExecutionClientsReceipt,
+} from "@harness-anything/kernel";
 import { IDENTITY_RELOCATION_ACCESS_ADMIN_JOURNAL_SCHEMA } from "@harness-anything/kernel/internal/ports/identity-management-port.ts";
 import { requestedListener } from "./managed-rbac-listener-certificate.ts";
 
@@ -69,6 +74,9 @@ export interface ManagedRbacRelocationPorts {
   readonly readCenterClientSecret: () => string;
   readonly writeCenterClientSecret: (secret: string) => void;
   readonly requireRunningServices: () => void;
+  readonly pruneExpiredExecutionClients: (
+    config: ManagedRbacManagedConfig,
+  ) => Promise<PruneExpiredExecutionClientsReceipt | void>;
   readonly stopKeycloak: () => Promise<void>;
   readonly restartKeycloak: () => Promise<void>;
   readonly runKeycloakCli: (args: readonly string[], config: ManagedRbacManagedConfig) => Promise<void>;
@@ -288,6 +296,9 @@ export class ManagedRbacRelocationService {
       realmFile = path.join(temporaryRoot, "realm.json");
     if (existsSync(destination))
       throw relocationError("rbac_relocation_bundle_exists", "Relocation destination already exists.");
+    // Purge accumulated expired ephemeral execution clients while Keycloak is live so `kc.sh export`
+    // never stalls serializing tens of thousands of dead service accounts (F-67F06709).
+    await this.#ports.pruneExpiredExecutionClients(config);
     /* @gate-identity state-store/runtime-instance.authorization-configuration */ mkdirSync(temporaryRoot, {
       recursive: false,
       mode: 0o700,

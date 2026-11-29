@@ -24,6 +24,7 @@ import {
   issueRuntimeExecutionCredential,
   authenticateRuntimeExecutionCredential,
   readRuntimeExecutionPrincipal,
+  pruneExpiredExecutionClients,
 } from "./keycloak-execution-credential.ts";
 import { sessionLifetimeBounds, readSessionLifetime, writeSessionLifetime } from "./keycloak-session-lifetime.ts";
 import type {
@@ -31,6 +32,8 @@ import type {
   AuthorizationIdentityDirectoryPort,
   AuthorizationNodeCredentialPort,
   AuthorizationPolicyAdministrationPort,
+  PruneExpiredExecutionClientsOptions,
+  PruneExpiredExecutionClientsReceipt,
   RuntimeExecutionPrincipal,
 } from "@harness-anything/kernel";
 import { keycloakLoginAttributes, keycloakLoginMappers } from "./keycloak-login-client.ts";
@@ -218,6 +221,17 @@ export class KeycloakPolicyAdapter
         request: (path, init, allowNotFound) => this.#request(token, path, init, allowNotFound),
       },
       dispatchId,
+      options,
+    );
+  }
+  pruneExpiredExecutionClients(
+    token: string,
+    options?: PruneExpiredExecutionClientsOptions,
+  ): Promise<PruneExpiredExecutionClientsReceipt> {
+    return pruneExpiredExecutionClients(
+      {
+        request: (path, init, allowNotFound) => this.#request(token, path, init, allowNotFound),
+      },
       options,
     );
   }

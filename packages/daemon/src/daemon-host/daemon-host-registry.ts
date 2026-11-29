@@ -11,6 +11,7 @@ import { hostCodedError, revokedAttachError } from "./daemon-host-errors.ts";
 import { canonicalRoot, workspaceId } from "./protocol/daemon-protocol.contract.ts";
 import type { RepoCell } from "./repo-cell-types.ts";
 import type { RuntimeAttemptTerminal } from "./runtime-spawn.ts";
+import { triggerExpiredRuntimeExecutionClientSweep } from "./runtime-execution-credential.ts";
 import type { DaemonHostRegistryContext } from "./daemon-host-context.ts";
 
 export async function closeCell(context: DaemonHostRegistryContext, repoId: string): Promise<void> {
@@ -308,6 +309,11 @@ export async function performOpenRegistered(
       .decisionPointExecutorFor(repo.repoId, repo.canonicalRoot)
       .settle(cell, event)
       .catch((error: unknown) => console.error(error));
+    if (context.identityCenter)
+      void triggerExpiredRuntimeExecutionClientSweep(
+        context.identityCenter,
+        context.input.now ? Date.parse(context.input.now()) : Date.now(),
+      );
   }
 }
 
