@@ -134,13 +134,11 @@ export async function cancelRuntime(
       context.input.runtimeNode === undefined &&
       ruling !== null &&
       matchingHeader === undefined &&
-      binding.source === "local" &&
       binding.actor.executor === null &&
       !(binding as { readonly executionPrincipal?: unknown }).executionPrincipal &&
       ownerBinding != null &&
-      typeof ownerBinding.source === "object" &&
-      ownerBinding.source !== null &&
-      ownerBinding.source.kind === "node",
+      isRemoteNodeSource(ownerBinding.source) &&
+      (binding.source === "local" || sameWriteSource(ownerBinding.source, binding.source)),
     owned =
       ownerBinding?.actor?.principal.personId === binding.actor.principal.personId &&
       (crossNodeCenterRuling ||

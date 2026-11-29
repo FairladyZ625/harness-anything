@@ -105,6 +105,8 @@ import { readRuntimeDispatchOwnerEvidence } from "./runtime-dispatch-owner-evide
 import { runtimeSpawnReceipt } from "../runtime-engine/runtime-spawn-receipt.ts";
 import { admitTaskDispatch } from "./task-dispatch-recovery.ts";
 import { currentForwardedRuntimeAuth, runtimeForwardingContext } from "./fleet/forwarding-port.ts";
+import { requireExecutionActionScope } from "./runtime-execution-scope.ts";
+import type { RepoTaskAction } from "./repo-cell-types.ts";
 import type { FleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { assertFleetEdgeRepositoryGit } from "./fleet-edge-git-preflight.ts";
 import { publishSubmittedCut } from "./submitted-cut-publication.ts";
@@ -1448,11 +1450,18 @@ export function openFleetEdgeRuntime(input: {
         );
       if (method === "repo.squad.control" && action.kind === "squad-cancel") return squad.run(action);
       if (method === "repo.agentRuntime.cancel") {
+        if (action.escalation !== true && requestAuth?.executionPrincipal)
+          requireExecutionActionScope(requestAuth.executionPrincipal, {
+            kind: "runtime-cancel",
+            ...action,
+          } as RepoTaskAction);
         const runtimeSessionId = typeof action.runtimeSessionId === "string" ? action.runtimeSessionId : null;
+        const rulingRequested = action.ruling !== undefined;
         let localTarget =
           action.escalation === true || (runtimeSessionId !== null && spawner.isRuntimeActive(runtimeSessionId));
         if (
           !localTarget &&
+          !rulingRequested &&
           runtimeSessionId !== null &&
           readReplicaGeneration(path.join(request.viewRoot, "repos", request.repoId, "views", request.nodeId)) !== null
         ) {

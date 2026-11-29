@@ -715,3 +715,51 @@ test("an owner ruling over a missing stream is not blocked by a recorded group w
     assert.equal(f.published.at(-1)!.payload.outcome, "cancelled");
   }
 });
+
+test("center owner ruling accepts forwarded same-node owner while keeping foreign-node and executionPrincipal guards", async (t) => {
+  const f = unsettledWithoutLiveStream(t, "missing", null);
+  const baseProjection = f.context.requiredRuntimeProjection();
+  const centerContext = {
+    ...f.context,
+    input: { ...f.context.input, runtimeNode: undefined },
+    requiredRuntimeProjection: () => ({
+      ...baseProjection,
+      readRuntimeDispatch: () => ({
+        actor: binding.actor,
+        source: { kind: "node" as const, nodeId: "node-a" },
+        payload: { dispatchId: f.dispatchId, instanceId: "instance-1" },
+      }),
+    }),
+  };
+  await assert.rejects(
+    cancelRuntime(
+      centerContext as never,
+      { runtimeSessionId: f.runtimeSessionId, ruling: "foreign node cannot rule" },
+      { actor: binding.actor, source: { kind: "node", nodeId: "node-b" } },
+    ),
+    { code: "execution_scope_mismatch" },
+  );
+  await assert.rejects(
+    cancelRuntime(
+      centerContext as never,
+      { runtimeSessionId: f.runtimeSessionId, ruling: "coordinator principal cannot rule" },
+      {
+        actor: binding.actor,
+        source: { kind: "node", nodeId: "node-a" },
+        executionPrincipal: { kind: "coordinator" },
+      } as never,
+    ),
+    { code: "execution_scope_mismatch" },
+  );
+  const receipt = await cancelRuntime(
+    centerContext as never,
+    { runtimeSessionId: f.runtimeSessionId, ruling: "Same-node owner settles dead edge dispatch after forwarding." },
+    { actor: binding.actor, source: { kind: "node", nodeId: "node-a" } },
+  );
+  assert.equal(receipt.detail, "ruling_resolved");
+  assert.deepEqual(
+    f.published.map(({ type }) => type),
+    ["runtime_session_outcome_observed"],
+  );
+  assert.equal(f.published[0]!.payload.reasonCode, "ruling_resolved");
+});
