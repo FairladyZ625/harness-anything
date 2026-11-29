@@ -377,6 +377,22 @@ test("edge join only exits successfully after syncing and renders partial reposi
   assert.match(rendered.text, /repo-missing:.*edge_origin_missing/u);
   assert.match(rendered.text, /https:\/\/git\.example\/repo-missing\.git/u);
   assert.match(rendered.text, /ha edge join.*--origin.*repo-missing=/u);
+  const withDefender = renderCliReceipt({
+    ok: true,
+    command: "edge-join",
+    state: "synced",
+    repositories: [{ repoId: "repo-ready", workspaceRoot: "E:\\edge\\ready", ok: true }],
+    windowsDefenderPreflight: {
+      skipped: false,
+      status: "unverifiable_non_admin",
+      realTimeProtectionEnabled: true,
+      summary: "Non-admin session cannot read Windows Defender ExclusionPath.",
+      remediationCommand: "Add-MpPreference -ExclusionPath 'C:\\Users\\alice\\.harness','E:\\edge\\ready'",
+    },
+  });
+  assert.equal(withDefender.stream, "stdout");
+  assert.match(withDefender.text, /windows-defender: Non-admin session cannot read/u);
+  assert.match(withDefender.text, /Elevated PowerShell: Add-MpPreference -ExclusionPath/u);
 });
 
 test("ha bootstrap parses one external Keycloak through the same command", () => {

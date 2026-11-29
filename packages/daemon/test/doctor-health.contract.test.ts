@@ -239,8 +239,12 @@ test("doctor host composes loaded/disk identities and remote edge never reports 
       const receipt = (await host.run("doctor-host", { kind: "doctor-health" }, auth)) as Record<string, unknown>;
       assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
       const checks = receipt.checks as { id: string; status: string; summary: string; next: string }[];
-      assert.equal(checks.length, 14);
+      assert.equal(checks.length, process.platform === "win32" ? 15 : 14);
       assert.deepEqual(JSON.parse(String(receipt.evidence)).checks, checks);
+      if (process.platform === "win32") {
+        const defender = checks.find((check) => check.id === "windows-defender-exclusion");
+        assert.ok(defender && ["ok", "warn", "indeterminate"].includes(defender.status), JSON.stringify(defender));
+      }
       assert.equal(checks.find((check) => check.id === "build-drift")?.status, expected);
       // The host check reads the repository's selected provider and the machine-local record.
       const decisions = checks.find((check) => check.id === "decisions-provider");
@@ -256,14 +260,18 @@ test("doctor host composes loaded/disk identities and remote edge never reports 
     const receipt = (await host.run("doctor-edge", { kind: "doctor-health" }, auth)) as Record<string, unknown>;
     assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
     const edgeChecks = receipt.checks as { id: string; status: string }[];
-    assert.equal(edgeChecks.length, 12);
+    assert.equal(edgeChecks.length, process.platform === "win32" ? 13 : 12);
     assert.equal(edgeChecks.find((check) => check.id === "edge-replica")?.status, "fail");
     assert.equal(edgeChecks.find((check) => check.id === "edge-config-residue")?.status, "ok");
     assert.equal(receipt.failureCode, "fleet_edge_config_invalid");
     assert.ok(
       edgeChecks
         .filter(
-          (check) => check.id !== "edge-replica" && check.id !== "edge-config-residue" && check.id !== "fleet-version",
+          (check) =>
+            check.id !== "edge-replica" &&
+            check.id !== "edge-config-residue" &&
+            check.id !== "fleet-version" &&
+            check.id !== "windows-defender-exclusion",
         )
         .every((check) => check.status === "indeterminate"),
     );
