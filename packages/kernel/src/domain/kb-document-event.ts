@@ -20,6 +20,7 @@ import {
   type KbDocumentViewRefV1,
   type KbOutlineHeading,
 } from "./kb-document-bundle.ts";
+import { KB_SEARCH_DEFAULT_LIMIT, isKbDocumentAllowedForPrincipals, type KbSearchBackendHit } from "./kb-search.ts";
 import {
   freezeDeclaredWritePlan,
   hasOnlyFields,
@@ -33,7 +34,7 @@ import {
 } from "./write-chain.contract.ts";
 
 export const KB_DOCUMENT_EVENT_SCHEMA = "kb-document-event/v1";
-export const KB_DOCUMENT_MODEL_VERSION = 1;
+export const KB_DOCUMENT_MODEL_VERSION = 2;
 export const kbDocumentEventTypes = Object.freeze(["kb_document_upserted"] as const);
 export type KbDocumentEventType = (typeof kbDocumentEventTypes)[number];
 
@@ -60,7 +61,7 @@ export interface KbDocumentRecord extends KbDocumentBundleV1 {
 }
 
 export type KbDocumentQuery =
-  | { readonly by: "id"; readonly docId: string }
+  | { readonly by: "id"; readonly docId: string; readonly aclPrincipals?: readonly string[] }
   | {
       readonly by: "list";
       readonly domain?: string;
@@ -68,6 +69,30 @@ export type KbDocumentQuery =
       readonly includeArchived?: boolean;
       readonly limit?: number;
       readonly cursor?: string;
+      readonly aclPrincipals?: readonly string[];
+    };
+
+export interface KbDocumentSearchQuery {
+  readonly query: string;
+  readonly domain?: string;
+  readonly tag?: string;
+  readonly includeArchived?: boolean;
+  readonly limit?: number;
+  /** Optional caller principals for pre-filter ACL against `manifest.allowedReaders`. */
+  readonly aclPrincipals?: readonly string[];
+}
+
+export type KbDocumentSearchRead =
+  | {
+      readonly status: "pending";
+      readonly watermark: number;
+      readonly sourceRevision: number;
+    }
+  | {
+      readonly status: "ready";
+      readonly watermark: number;
+      readonly sourceRevision: number;
+      readonly hits: readonly KbSearchBackendHit[];
     };
 
 export type KbDocumentRead =
@@ -233,6 +258,9 @@ export function compileKbDocumentUpserted(input: {
     ...(input.manifest.supersededBy === undefined ? {} : { supersededBy: input.manifest.supersededBy }),
     ...(input.manifest.validFrom === undefined ? {} : { validFrom: input.manifest.validFrom }),
     ...(input.manifest.validTo === undefined ? {} : { validTo: input.manifest.validTo }),
+    ...(input.manifest.allowedReaders !== undefined && input.manifest.allowedReaders.length > 0
+      ? { allowedReaders: [...input.manifest.allowedReaders] }
+      : {}),
     relations: [...input.manifest.relations],
     outline: [...outline],
   };
@@ -345,8 +373,14 @@ export function kbDocumentNextCursor(matched: readonly { readonly docId: string 
 
 export function matchesKbDocumentListFilter(
   record: Pick<KbDocumentBundleV1, "manifest">,
-  query: { readonly domain?: string; readonly tag?: string; readonly includeArchived?: boolean },
+  query: {
+    readonly domain?: string;
+    readonly tag?: string;
+    readonly includeArchived?: boolean;
+    readonly aclPrincipals?: readonly string[];
+  },
 ): boolean {
+  if (!isKbDocumentAllowedForPrincipals(record.manifest.allowedReaders, query.aclPrincipals)) return false;
   if (query.includeArchived !== true && record.manifest.status !== "active") return false;
   if (query.domain !== undefined && record.manifest.domain !== query.domain) return false;
   if (query.tag !== undefined && !record.manifest.tags.includes(query.tag)) return false;
@@ -367,6 +401,45 @@ export const kbDocumentJudgments = [
         candidateId:
           "judgment:packages/kernel:packages/kernel/src/domain/kb-document-bundle.ts#validateKbDocumentBundleV1:2b96258d327854a2e2e3b1a5e669b4bd",
         route: "validateKbDocumentBundleV1",
+      },
+    ],
+  },
+  {
+    id: "kb-document-acl-eligibility",
+    symbol: "packages/kernel/src/domain/kb-search.ts#isKbDocumentAllowedForPrincipals",
+    inputs: ["manifest.allowedReaders", "caller aclPrincipals"],
+    output: "boolean",
+    failureCodes: ["authorization_denied"],
+    explain:
+      "Determine whether a caller principal set satisfies a KB document's allowedReaders ACL (empty/undefined means unrestricted repository reader access).",
+    consumers: [
+      "packages/kernel/src/domain/kb-document-event.ts",
+      "packages/application/src/queries/kb-search.ts",
+      "packages/application/src/queries/kb-trace.ts",
+      "packages/application/src/queries/kb-read.ts",
+    ],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/kb-search.ts#isKbDocumentAllowedForPrincipals:cf0967b92308d72766a06eb079b7c68c",
+        route: "isKbDocumentAllowedForPrincipals",
+      },
+    ],
+  },
+  {
+    id: "kb-read-ref-validation",
+    symbol: "packages/kernel/src/domain/kb-search.ts#validateKbReadRefV1",
+    inputs: ["unknown kb-read-ref/v1 audit payload"],
+    output: "readonly string[] validation issues",
+    failureCodes: ["invalid_field"],
+    explain:
+      "Validate sanitized execution readRefs entries and fail closed if any host absolute path or malformed docId@revision reference appears.",
+    consumers: ["packages/kernel/src/domain/execution.ts", "packages/daemon/src/daemon-host/kb-read-audit.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/kb-search.ts#validateKbReadRefV1:431f900934eeb9d23c86094c761c1a48",
+        route: "validateKbReadRefV1",
       },
     ],
   },
@@ -406,6 +479,80 @@ export const kbDocumentPolicies = [
         candidateId:
           "policy:packages/application:packages/application/src/queries/kb-read.ts#readKbCatalog.nextCursor:57aacbac364260f0e179e818544d8643",
         route: "readKbCatalog",
+      },
+    ],
+  },
+  {
+    id: "kb-search-limit",
+    ownerRef: "document",
+    unit: "search hits per query",
+    bounds:
+      "1..100 ranked hits per search query (default 20), applied after SQL/index pre-filter ACL and active-status shielding.",
+    defaultValue: KB_SEARCH_DEFAULT_LIMIT,
+    version: 1,
+    scope: "Tiered BM25 KB search across SQLite, PostgreSQL/PGlite, and local-private backends",
+    reason:
+      "Bounded ranked search results keep tool responses compact and deterministic without truncating raw passages.",
+    fixtures: ["packages/kernel/test/kb-search.test.ts", "packages/storage/test/store/kb-search-projection.test.ts"],
+    sources: [
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-search.ts#KB_SEARCH_DEFAULT_LIMIT:cc412395f89714056e958f4702146ed7",
+        route: "KB_SEARCH_DEFAULT_LIMIT",
+      },
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-search.ts#KB_SEARCH_MAX_LIMIT:219414458f417328dbf02bde9ee72e94",
+        route: "KB_SEARCH_MAX_LIMIT",
+      },
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-search.ts#kbSearchLimit:efe3faec7f6110ceca37cad0e580749b",
+        route: "kbSearchLimit",
+      },
+    ],
+  },
+  {
+    id: "kb-document-acl-readers",
+    ownerRef: "document",
+    unit: "allowed reader principal identifiers",
+    bounds:
+      "Empty/omitted allowedReaders permits any repository-read principal; non-empty allowedReaders restricts read, search, and trace visibility to matching caller principals.",
+    defaultValue: "unrestricted",
+    version: 1,
+    scope: "Pre-filter document-level ACL normalization and checks across KB writers, manifests, and queries",
+    reason:
+      "Empty allowedReaders is omitted consistently across writers so pre-filter ACL checks and projections agree on unrestricted vs restricted documents.",
+    fixtures: [
+      "packages/kernel/test/kb-search.test.ts",
+      "packages/storage/test/store/kb-search-projection.test.ts",
+      "packages/daemon/test/kb-search-trace-audit.integration.test.ts",
+    ],
+    sources: [
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-search.ts#isKbDocumentAllowedForPrincipals:5796cf4ca1311ed3e8763865d4660c1e",
+        route: "isKbDocumentAllowedForPrincipals",
+      },
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-document-bundle.ts#parseKbMarkdownFrontmatter:e22970069a3acd5046f3da33be91aa5b",
+        route: "parseKbMarkdownFrontmatter",
+      },
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#compileKbDocumentUpserted.manifest:9e5100d983d525cfaab0009e7e92c470",
+        route: "compileKbDocumentUpserted",
+      },
+      {
+        candidateId:
+          "policy:packages/application:packages/application/src/commands/kb-write.ts#executeKbPut.manifestInput:88483490afb82726a25c5ce9305a96a0",
+        route: "executeKbPut",
+      },
+      {
+        candidateId:
+          "policy:packages/daemon:packages/daemon/src/daemon-host/local-kb-store.ts#putLocalKbBundle.manifest:9e5100d983d525cfaab0009e7e92c470",
+        route: "putLocalKbBundle",
       },
     ],
   },

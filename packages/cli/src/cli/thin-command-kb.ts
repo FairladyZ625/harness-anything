@@ -12,19 +12,26 @@ export function parseKb(
   json: boolean,
   inputs: ThinCliInputDirectory,
 ): ThinParseResult {
-  const needsDocId = route.id === "kb-outline" || route.id === "kb-read" || route.id === "kb-put";
-  const docId = needsDocId ? args[2] : undefined;
-  if (needsDocId && (!nonEmpty(docId) || docId!.startsWith("--"))) {
+  const positionalField =
+    route.id === "kb-outline" || route.id === "kb-read" || route.id === "kb-put"
+      ? "docId"
+      : route.id === "kb-search"
+        ? "query"
+        : route.id === "kb-trace"
+          ? "target"
+          : null;
+  const positionalValue = positionalField !== null ? args[2] : undefined;
+  if (positionalField !== null && (!nonEmpty(positionalValue) || positionalValue!.startsWith("--"))) {
     return rejected("missing_field", `Use ${route.usage}.`, json);
   }
   return parseProjected(
     route.id,
-    args.slice(needsDocId ? 3 : 2),
+    args.slice(positionalField !== null ? 3 : 2),
     rootDir,
     repoId,
     json,
     inputs,
-    needsDocId ? { docId } : {},
+    positionalField !== null ? { [positionalField]: positionalValue } : {},
     {},
     route.method,
   );
@@ -55,6 +62,32 @@ export function renderKbCatalog(receipt: Record<string, unknown>, payload: Recor
   return lines.join("\n");
 }
 
+export function renderKbSearch(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
+  if (!payload || payload.schema !== "kb-search/v1" || !Array.isArray(payload.hits)) {
+    return String(receipt.summary ?? "kb-search: applied");
+  }
+  const hits = payload.hits.filter(isRecord);
+  if (hits.length === 0) return `No KB matches for ${JSON.stringify(String(payload.query ?? ""))}.`;
+  const lines = [
+    "DOC_ID\tSCOPE\tSTATUS\tHEADING\tLOC\tTITLE\tSUMMARY",
+    ...hits.map((hit) => {
+      const card = isRecord(hit.card) ? hit.card : {};
+      const linePart = typeof hit.hitLine === "number" ? `L${hit.hitLine}` : "-";
+      const pagePart = typeof hit.hitPage === "number" ? ` p.${hit.hitPage}` : "";
+      return [
+        String(card.docId ?? ""),
+        String(hit.scope ?? card.scope ?? ""),
+        String(card.status ?? ""),
+        String(hit.hitHeading ?? "-"),
+        `${linePart}${pagePart}`,
+        String(card.title ?? ""),
+        String(card.summary ?? ""),
+      ].join("\t");
+    }),
+  ];
+  return lines.join("\n");
+}
+
 export function renderKbOutline(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
   if (!payload || payload.schema !== "kb-outline/v1" || !Array.isArray(payload.outline)) {
     return String(receipt.summary ?? "kb-outline: applied");
@@ -76,8 +109,43 @@ export function renderKbRead(receipt: Record<string, unknown>, payload: Record<s
     return String(receipt.summary ?? "kb-read: applied");
   }
   const sectionLabel = typeof payload.section === "string" ? ` section=${JSON.stringify(payload.section)}` : "";
-  const header = `${String(payload.docId)} [${String(payload.scope)}] (${String(payload.mode)}${sectionLabel} L${String(payload.startLine)}..L${String(payload.endLine)}/${String(payload.totalLines)})`;
+  const readRefLabel =
+    isRecord(payload.readRef) && typeof payload.readRef.ref === "string" ? ` ref=${payload.readRef.ref}` : "";
+  const header = `${String(payload.docId)} [${String(payload.scope)}] (${String(payload.mode)}${sectionLabel} L${String(payload.startLine)}..L${String(payload.endLine)}/${String(payload.totalLines)}${readRefLabel})`;
   return `${header}\n${payload.content}`;
+}
+
+export function renderKbTrace(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
+  if (!payload || payload.schema !== "kb-trace/v1" || !Array.isArray(payload.nodes) || !Array.isArray(payload.edges)) {
+    return String(receipt.summary ?? "kb-trace: applied");
+  }
+  const lines = [
+    `kb-trace: ${String(payload.target)} (${String(payload.targetKind)}, scope=${String(payload.scope)}, depth=${String(payload.depth)})`,
+  ];
+  const nodes = payload.nodes.filter(isRecord);
+  const edges = payload.edges.filter(isRecord);
+  lines.push("NODES:");
+  for (const node of nodes) {
+    const meta = [
+      `hop=${String(node.hop ?? 0)}`,
+      String(node.kind ?? ""),
+      ...(typeof node.scope === "string" ? [`scope=${node.scope}`] : []),
+      ...(typeof node.status === "string" ? [`status=${node.status}`] : []),
+    ].join(" ");
+    const title = typeof node.title === "string" && node.title.length > 0 ? ` — ${node.title}` : "";
+    lines.push(`  ${String(node.id ?? "")} [${meta}]${title}`);
+  }
+  if (edges.length === 0) {
+    lines.push("EDGES: (none)");
+  } else {
+    lines.push("EDGES:");
+    for (const edge of edges) {
+      lines.push(
+        `  ${String(edge.from ?? "")} --[${String(edge.type ?? "")} hop=${String(edge.hop ?? 1)}]--> ${String(edge.to ?? "")}`,
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 export function renderKbPut(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
@@ -110,4 +178,18 @@ export function renderKbMount(receipt: Record<string, unknown>, payload: Record<
     return `kb-mount: removed ${String(payload.mountId)} (changed=${String(payload.removed)})`;
   }
   return String(receipt.summary ?? "kb-mount: applied");
+}
+
+export function kbCommandRenderers(
+  parseEvidence: (receipt: Record<string, unknown>) => Record<string, unknown> | null,
+): readonly (readonly [string, (receipt: Record<string, unknown>) => string])[] {
+  return [
+    ["kb-catalog", (receipt) => renderKbCatalog(receipt, parseEvidence(receipt))],
+    ["kb-search", (receipt) => renderKbSearch(receipt, parseEvidence(receipt))],
+    ["kb-outline", (receipt) => renderKbOutline(receipt, parseEvidence(receipt))],
+    ["kb-read", (receipt) => renderKbRead(receipt, parseEvidence(receipt))],
+    ["kb-trace", (receipt) => renderKbTrace(receipt, parseEvidence(receipt))],
+    ["kb-put", (receipt) => renderKbPut(receipt, parseEvidence(receipt))],
+    ["kb-mount", (receipt) => renderKbMount(receipt, parseEvidence(receipt))],
+  ];
 }

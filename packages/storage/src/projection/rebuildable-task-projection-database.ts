@@ -543,7 +543,12 @@ function projectionDatabaseOwner(
         throw new ProjectionSchemaMismatchError(observed, projectionPath);
       }
       if (!schemaChecked || observed === null)
-        createTables(db!, onValidationProgress, resolveLedgerEventReader(projectionPath));
+        createTables(
+          db!,
+          onValidationProgress,
+          resolveLedgerEventReader(projectionPath),
+          readBlob ?? resolveContentBlobReader(projectionPath),
+        );
       schemaChecked = true;
     } catch (error) {
       close();
@@ -1245,6 +1250,7 @@ function createTables(
   db: DatabaseSync,
   onValidationProgress?: ProjectionProgress,
   readEventsByRevisions?: BatchEventsByRevisionsReader,
+  readBlob?: EventStreamPort["readContentBlob"],
 ): void {
   ensureInboxModel(db);
   ensurePeerRequestModel(db);
@@ -1265,7 +1271,7 @@ function createTables(
   catchUpDispatchLifecycle(db, onValidationProgress, readEventsByRevisions);
   catchUpInbox(db, undefined, readEventsByRevisions);
   catchUpPeerRequests(db, undefined, readEventsByRevisions);
-  catchUpKbDocuments(db, undefined, readEventsByRevisions);
+  catchUpKbDocuments(db, undefined, readEventsByRevisions, readBlob);
   backfillRuntimeSessionBindings(db, onValidationProgress);
   ensureArtifactTimelineBackfill(db);
   createTaskRelationProjectionTable(db);
@@ -1383,4 +1389,11 @@ export function projectionSchemaVersion(db: DatabaseSync): number | null {
   if (!columns.some(({ name }) => name === "schema_version")) return 0;
   const row = queryRows(db, "SELECT schema_version FROM projection_meta WHERE singleton=1")[0];
   return row ? Number(row.schema_version) : 0;
+}
+
+/** Open an ephemeral in-memory SQLite handle through the declared projection.sqlite sink. */
+export function openInMemoryLocalKbFtsDatabase(): DatabaseSync {
+  return /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */ new DatabaseSync(
+    ":memory:",
+  );
 }

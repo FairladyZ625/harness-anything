@@ -204,6 +204,7 @@ export function validateGuiSubmission(value: unknown): readonly string[] {
       ...(isJsonObject(value) && (value.commitSha === null || "artifacts" in value) ? ["artifacts"] : []),
       ...(isJsonObject(value) && "riskTierAssessment" in value ? ["riskTierAssessment"] : []),
       ...(isJsonObject(value) && "reviewResponses" in value ? ["reviewResponses"] : []),
+      ...(isJsonObject(value) && "readRefs" in value ? ["readRefs"] : []),
     ],
     entityId = validationEntityId(value, ["commitSha"], "submission:<unknown>"),
     // Submissions frozen before the completion contract carry none (dec_D23B9787328EF7E0FACB70F9FE); the kernel
@@ -229,6 +230,8 @@ export function validateGuiSubmission(value: unknown): readonly string[] {
     );
   if (value.reviewResponses !== undefined && !Array.isArray(value.reviewResponses))
     errors.push(validationError(entityId, "reviewResponses", value.reviewResponses, "must be an array"));
+  if (value.readRefs !== undefined && !Array.isArray(value.readRefs))
+    errors.push(validationError(entityId, "readRefs", value.readRefs, "must be an array"));
   if (value.commitSha === null ? !validArtifactDelivery(value.artifacts) : !sha(value.commitSha) || !anchorsOk)
     errors.push(
       validationError(entityId, "commitSha", value.commitSha, "must identify a commit or accepted artifact revisions"),

@@ -20,7 +20,12 @@ import type { TaskEventV1 } from "../domain/task-lifecycle.contract.ts";
 import type { DispatchLifecycleQuery, DispatchLifecycleRead } from "../domain/dispatch-lifecycle.ts";
 import type { InboxQuery, InboxRead } from "../domain/inbox.ts";
 import type { PeerRequestQuery, PeerRequestRead } from "../domain/peer-collaboration.ts";
-import type { KbDocumentQuery, KbDocumentRead } from "../domain/kb-document-event.ts";
+import type {
+  KbDocumentQuery,
+  KbDocumentRead,
+  KbDocumentSearchQuery,
+  KbDocumentSearchRead,
+} from "../domain/kb-document-event.ts";
 import type { FrozenWritePlan } from "../domain/write-chain.contract.ts";
 import type {
   ArtifactTimelineQuery,
@@ -438,6 +443,8 @@ export interface TaskProjection {
   readonly readPeerRequests: (query: PeerRequestQuery) => PeerRequestRead;
   /** Shared Knowledge Base Document Bundle read port (dec_D75C5F36D3E0C4D2346D4B3961 CH2). */
   readonly readKbDocuments: (query: KbDocumentQuery) => KbDocumentRead;
+  /** Tiered BM25 KB search port with pre-filter ACL and active-status shielding (dec_D75C5F36D3E0C4D2346D4B3961 CH1/CH2). */
+  readonly searchKbDocuments: (query: KbDocumentSearchQuery) => KbDocumentSearchRead;
   readonly admitFact: (event: FactEventV1) => void;
   readonly readFact: (factId: string) => FactProjectionRead;
   readonly searchFacts: (filters: FactSearchFilters) => FactProjectionSearchRead;

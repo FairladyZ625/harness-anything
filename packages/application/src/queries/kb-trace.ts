@@ -1,0 +1,597 @@
+import {
+  KB_CATALOG_MAX_LIMIT,
+  KB_DOC_ID_PATTERN,
+  kbQueryScopes,
+  type KbDocumentBundleV1,
+  type KbQueryScope,
+  type KbScope,
+  type LocalKbStorePort,
+} from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
+import {
+  KB_TRACE_DEFAULT_DEPTH,
+  KB_TRACE_MAX_DEPTH,
+  KB_TRACE_SCHEMA,
+  isKbDocumentAllowedForPrincipals,
+} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+import type { TaskProjectionQueries } from "@harness-anything/kernel";
+import {
+  normalizeTraceTargetPath,
+  traceFileCausalHistory,
+  type FileTraceReadResult,
+  type GitHistoryPort,
+  type TraceProjection,
+} from "./file-trace-read.ts";
+import { KbQueryError } from "./kb-read.ts";
+
+export interface KbTracePorts {
+  readonly projection?: Pick<
+    TaskProjectionQueries,
+    | "readCut"
+    | "readKbDocuments"
+    | "readTaskIndex"
+    | "readTaskRelationsByTargets"
+    | "readDecisions"
+    | "listDecisions"
+    | "searchFacts"
+    | "readFact"
+  >;
+  readonly localStore?: Pick<LocalKbStorePort, "listBundles" | "getBundle">;
+  readonly gitHistory?: GitHistoryPort | null;
+}
+
+export interface KbTraceQueryInput {
+  readonly target: string;
+  readonly scope?: KbQueryScope;
+  readonly depth?: number;
+  readonly aclPrincipals?: readonly string[];
+}
+
+export type KbTraceNodeKind = "kb_document" | "decision" | "task" | "fact" | "file_path";
+
+export interface KbTraceNode {
+  readonly id: string;
+  readonly kind: KbTraceNodeKind;
+  readonly hop: number;
+  readonly scope?: KbScope;
+  readonly docId?: string;
+  readonly revision?: number;
+  readonly status?: string;
+  readonly domain?: string;
+  readonly title?: string;
+}
+
+export interface KbTraceEdge {
+  readonly from: string;
+  readonly to: string;
+  readonly type: string;
+  readonly direction: "outgoing" | "incoming";
+  readonly hop: number;
+  readonly label?: string;
+}
+
+export interface KbTraceResult {
+  readonly schema: typeof KB_TRACE_SCHEMA;
+  readonly target: string;
+  readonly targetKind: "kb_document" | "file_path";
+  readonly scope: KbQueryScope;
+  readonly depth: number;
+  readonly root: KbTraceNode;
+  readonly nodes: readonly KbTraceNode[];
+  readonly edges: readonly KbTraceEdge[];
+  readonly codeLineage: FileTraceReadResult | null;
+  readonly watermark: number;
+  readonly sourceRevision: number;
+}
+
+function resolveTraceScope(raw: unknown): KbQueryScope {
+  if (raw === undefined) return "all";
+  if (typeof raw === "string" && (kbQueryScopes as readonly string[]).includes(raw)) {
+    return raw as KbQueryScope;
+  }
+  throw new KbQueryError("invalid_field", `KB scope must be one of: ${kbQueryScopes.join(", ")}.`);
+}
+
+function resolveTraceDepth(raw: unknown): number {
+  if (raw === undefined || raw === null) return KB_TRACE_DEFAULT_DEPTH;
+  const parsed = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > KB_TRACE_MAX_DEPTH) {
+    throw new KbQueryError("invalid_field", `KB trace --depth must be an integer between 1 and ${KB_TRACE_MAX_DEPTH}.`);
+  }
+  return parsed;
+}
+
+function loadAccessibleBundles(
+  ports: KbTracePorts,
+  scope: KbQueryScope,
+  aclPrincipals?: readonly string[],
+): { readonly bundles: readonly KbDocumentBundleV1[]; readonly watermark: number; readonly sourceRevision: number } {
+  const bundles: KbDocumentBundleV1[] = [];
+  let watermark = 0;
+  let sourceRevision = 0;
+
+  if (scope === "local" || scope === "all") {
+    for (const bundle of ports.localStore?.listBundles() ?? []) {
+      if (isKbDocumentAllowedForPrincipals(bundle.manifest.allowedReaders, aclPrincipals)) {
+        bundles.push(bundle);
+      }
+    }
+  }
+
+  if (scope === "shared" || scope === "all") {
+    if (!ports.projection) {
+      throw new KbQueryError("repo_unavailable", "Shared KB projection is unavailable.");
+    }
+    let cursor: string | undefined;
+    for (;;) {
+      const page = ports.projection.readKbDocuments({
+        by: "list",
+        includeArchived: true,
+        ...(aclPrincipals === undefined ? {} : { aclPrincipals }),
+        limit: KB_CATALOG_MAX_LIMIT,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      if (page.status !== "ready") {
+        throw new KbQueryError(
+          "projection_pending",
+          `Shared KB projection is catching up (${page.watermark}/${page.sourceRevision}).`,
+        );
+      }
+      watermark = page.watermark;
+      sourceRevision = page.sourceRevision;
+      bundles.push(...page.records);
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+  } else if (ports.projection) {
+    const cut = ports.projection.readCut();
+    watermark = cut.watermark;
+    sourceRevision = cut.sourceRevision;
+  }
+
+  return { bundles, watermark, sourceRevision };
+}
+
+function normalizeKbRelationTarget(rawTarget: string): {
+  readonly nodeId: string;
+  readonly kind: KbTraceNodeKind;
+  readonly kbDocId?: string;
+  readonly decisionId?: string;
+  readonly taskId?: string;
+  readonly factId?: string;
+  readonly filePath?: string;
+} {
+  const trimmed = rawTarget.trim();
+  if (KB_DOC_ID_PATTERN.test(trimmed)) {
+    return { nodeId: `kb/${trimmed}`, kind: "kb_document", kbDocId: trimmed };
+  }
+  if (trimmed.startsWith("kb/") && KB_DOC_ID_PATTERN.test(trimmed.slice(3))) {
+    const docId = trimmed.slice(3);
+    return { nodeId: `kb/${docId}`, kind: "kb_document", kbDocId: docId };
+  }
+  const decMatch = /^decision\/([^/\s]+)(?:\/.*)?$/u.exec(trimmed);
+  if (decMatch) {
+    return { nodeId: `decision/${decMatch[1]!}`, kind: "decision", decisionId: decMatch[1]! };
+  }
+  if (/^dec_[A-Za-z0-9_-]+$/u.test(trimmed)) {
+    return { nodeId: `decision/${trimmed}`, kind: "decision", decisionId: trimmed };
+  }
+  const taskMatch = /^task\/(task_[0-9a-f]{26})$/iu.exec(trimmed);
+  if (taskMatch) {
+    return { nodeId: `task/${taskMatch[1]!}`, kind: "task", taskId: taskMatch[1]! };
+  }
+  if (/^task_[0-9a-f]{26}$/iu.test(trimmed)) {
+    return { nodeId: `task/${trimmed}`, kind: "task", taskId: trimmed };
+  }
+  const factMatch = /^fact\/(F-[0-9A-HJKMNP-TV-Z]{8})$/iu.exec(trimmed);
+  if (factMatch) {
+    return { nodeId: `fact/${factMatch[1]!}`, kind: "fact", factId: factMatch[1]! };
+  }
+  if (/^F-[0-9A-HJKMNP-TV-Z]{8}$/iu.test(trimmed)) {
+    return { nodeId: `fact/${trimmed}`, kind: "fact", factId: trimmed };
+  }
+  const normalizedPath = normalizeTraceTargetPath(trimmed);
+  if (normalizedPath.ok) {
+    return { nodeId: `file:${normalizedPath.path}`, kind: "file_path", filePath: normalizedPath.path };
+  }
+  return { nodeId: trimmed, kind: "file_path" };
+}
+
+function bundleToTraceNode(bundle: KbDocumentBundleV1, hop: number): KbTraceNode {
+  return {
+    id: `kb/${bundle.docId}`,
+    kind: "kb_document",
+    hop,
+    scope: bundle.scope,
+    docId: bundle.docId,
+    revision: bundle.revision,
+    status: bundle.manifest.status,
+    domain: bundle.manifest.domain,
+    title: bundle.manifest.title,
+  };
+}
+
+function resolveExternalTargetNode(
+  ports: KbTracePorts,
+  parsed: ReturnType<typeof normalizeKbRelationTarget>,
+  hop: number,
+): KbTraceNode {
+  if (parsed.kind === "decision" && parsed.decisionId && ports.projection) {
+    const read = ports.projection.readDecisions([parsed.decisionId], false);
+    const row = read.decisions[0];
+    if (row) {
+      return {
+        id: parsed.nodeId,
+        kind: "decision",
+        hop,
+        status: row.state,
+        title: row.title,
+      };
+    }
+  }
+  if (parsed.kind === "task" && parsed.taskId && ports.projection) {
+    const read = ports.projection.readTaskIndex({ taskIds: [parsed.taskId] });
+    const row = read.rows[0];
+    if (row) {
+      return {
+        id: parsed.nodeId,
+        kind: "task",
+        hop,
+        status: row.status,
+        title: row.title,
+      };
+    }
+  }
+  if (parsed.kind === "fact" && parsed.factId && ports.projection) {
+    const read = ports.projection.readFact(parsed.factId);
+    if (read.fact) {
+      return {
+        id: parsed.nodeId,
+        kind: "fact",
+        hop,
+        status: read.fact.archived ? "archived" : "active",
+        title: read.fact.statement,
+      };
+    }
+  }
+  return {
+    id: parsed.nodeId,
+    kind: parsed.kind,
+    hop,
+    ...(parsed.filePath ? { title: parsed.filePath } : {}),
+  };
+}
+
+function expandKbDocumentHops(input: {
+  readonly ports: KbTracePorts;
+  readonly seedDocIds: readonly { readonly docId: string; readonly hop: number }[];
+  readonly maxDepth: number;
+  readonly bundleById: ReadonlyMap<string, KbDocumentBundleV1>;
+  readonly nodes: Map<string, KbTraceNode>;
+  readonly edges: KbTraceEdge[];
+  readonly seenEdges: Set<string>;
+}): string | null {
+  const { ports, maxDepth, bundleById, nodes, edges, seenEdges } = input;
+  const incomingByDocId = new Map<
+    string,
+    Array<{ readonly from: KbDocumentBundleV1; readonly type: string; readonly label?: string }>
+  >();
+
+  for (const bundle of bundleById.values()) {
+    for (const rel of bundle.manifest.relations) {
+      const parsed = normalizeKbRelationTarget(rel.target);
+      if (parsed.kbDocId) {
+        const list = incomingByDocId.get(parsed.kbDocId) ?? [];
+        list.push({ from: bundle, type: rel.type, ...(rel.label ? { label: rel.label } : {}) });
+        incomingByDocId.set(parsed.kbDocId, list);
+      }
+    }
+    if (bundle.manifest.supersededBy) {
+      const list = incomingByDocId.get(bundle.manifest.supersededBy) ?? [];
+      list.push({ from: bundle, type: "superseded_by" });
+      incomingByDocId.set(bundle.manifest.supersededBy, list);
+    }
+  }
+
+  const pushEdge = (edge: KbTraceEdge) => {
+    const key = `${edge.from}\0${edge.to}\0${edge.type}\0${edge.direction}`;
+    if (seenEdges.has(key)) return;
+    seenEdges.add(key);
+    edges.push(edge);
+  };
+
+  let firstLinkedFilePath: string | null = null;
+  const queue: Array<{ readonly docId: string; readonly hop: number }> = [...input.seedDocIds];
+  const expanded = new Set<string>();
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    if (current.hop >= maxDepth || expanded.has(current.docId)) continue;
+    expanded.add(current.docId);
+    const bundle = bundleById.get(current.docId);
+    if (!bundle) continue;
+    const fromId = `kb/${bundle.docId}`;
+    const nextHop = current.hop + 1;
+
+    // Outgoing explicit directed relations
+    for (const rel of bundle.manifest.relations) {
+      const parsed = normalizeKbRelationTarget(rel.target);
+      if (parsed.kbDocId) {
+        const targetBundle = bundleById.get(parsed.kbDocId);
+        if (!targetBundle) continue; // Respect ACL/scope: never expose inaccessible KB targets.
+        if (!nodes.has(parsed.nodeId)) {
+          nodes.set(parsed.nodeId, bundleToTraceNode(targetBundle, nextHop));
+        }
+        pushEdge({
+          from: fromId,
+          to: parsed.nodeId,
+          type: rel.type,
+          direction: "outgoing",
+          hop: nextHop,
+          ...(rel.label ? { label: rel.label } : {}),
+        });
+        if (nextHop < maxDepth && !expanded.has(targetBundle.docId)) {
+          queue.push({ docId: targetBundle.docId, hop: nextHop });
+        }
+      } else {
+        if (parsed.filePath && firstLinkedFilePath === null) {
+          firstLinkedFilePath = parsed.filePath;
+        }
+        if (!nodes.has(parsed.nodeId)) {
+          nodes.set(parsed.nodeId, resolveExternalTargetNode(ports, parsed, nextHop));
+        }
+        pushEdge({
+          from: fromId,
+          to: parsed.nodeId,
+          type: rel.type,
+          direction: "outgoing",
+          hop: nextHop,
+          ...(rel.label ? { label: rel.label } : {}),
+        });
+      }
+    }
+
+    // Explicit `supersededBy` manifest link
+    if (bundle.manifest.supersededBy) {
+      const successor = bundleById.get(bundle.manifest.supersededBy);
+      if (successor) {
+        const successorId = `kb/${successor.docId}`;
+        if (!nodes.has(successorId)) {
+          nodes.set(successorId, bundleToTraceNode(successor, nextHop));
+        }
+        pushEdge({
+          from: successorId,
+          to: fromId,
+          type: "supersedes",
+          direction: "incoming",
+          hop: nextHop,
+        });
+        if (nextHop < maxDepth && !expanded.has(successor.docId)) {
+          queue.push({ docId: successor.docId, hop: nextHop });
+        }
+      }
+    }
+
+    // Incoming explicit edges from other accessible KB documents
+    for (const incoming of incomingByDocId.get(bundle.docId) ?? []) {
+      const sourceId = `kb/${incoming.from.docId}`;
+      if (!nodes.has(sourceId)) {
+        nodes.set(sourceId, bundleToTraceNode(incoming.from, nextHop));
+      }
+      pushEdge({
+        from: sourceId,
+        to: fromId,
+        type: incoming.type,
+        direction: "incoming",
+        hop: nextHop,
+        ...(incoming.label ? { label: incoming.label } : {}),
+      });
+      if (nextHop < maxDepth && !expanded.has(incoming.from.docId)) {
+        queue.push({ docId: incoming.from.docId, hop: nextHop });
+      }
+    }
+  }
+
+  return firstLinkedFilePath;
+}
+
+/**
+ * 1–2 hop explicit directed-edge and code-lineage tracer (`ha kb trace <doc-id | file-path>`).
+ * Reuses `traceFileCausalHistory` from `file-trace-read.ts` and enforces pre-filter ACL on all KB nodes.
+ */
+export function traceKbGraph(ports: KbTracePorts, input: KbTraceQueryInput): KbTraceResult {
+  const rawTarget = typeof input.target === "string" ? input.target.trim() : "";
+  if (!rawTarget) {
+    throw new KbQueryError("invalid_field", "KB trace target (<doc-id | file-path>) is required.");
+  }
+  const scope = resolveTraceScope(input.scope);
+  const depth = resolveTraceDepth(input.depth);
+
+  const { bundles, watermark, sourceRevision } = loadAccessibleBundles(ports, scope, input.aclPrincipals);
+  const bundleById = new Map<string, KbDocumentBundleV1>();
+  // Prefer shared over local when same docId exists in scope=all, matching kb-read semantics.
+  for (const bundle of bundles) {
+    if (bundle.scope === "local" && !bundleById.has(bundle.docId)) {
+      bundleById.set(bundle.docId, bundle);
+    }
+  }
+  for (const bundle of bundles) {
+    if (bundle.scope === "shared") {
+      bundleById.set(bundle.docId, bundle);
+    }
+  }
+
+  const nodes = new Map<string, KbTraceNode>();
+  const edges: KbTraceEdge[] = [];
+  const seenEdges = new Set<string>();
+
+  if (KB_DOC_ID_PATTERN.test(rawTarget)) {
+    const rootBundle = bundleById.get(rawTarget);
+    if (!rootBundle) {
+      throw new KbQueryError("entity_not_found", `KB document ${rawTarget} was not found in scope "${scope}".`);
+    }
+    const root = bundleToTraceNode(rootBundle, 0);
+    nodes.set(root.id, root);
+
+    const linkedFilePath = expandKbDocumentHops({
+      ports,
+      seedDocIds: [{ docId: rootBundle.docId, hop: 0 }],
+      maxDepth: depth,
+      bundleById,
+      nodes,
+      edges,
+      seenEdges,
+    });
+
+    let codeLineage: FileTraceReadResult | null = null;
+    if (linkedFilePath !== null && ports.projection) {
+      const traced = traceFileCausalHistory({
+        projection: ports.projection as TraceProjection,
+        path: linkedFilePath,
+        gitHistory: ports.gitHistory ?? null,
+      });
+      if (traced.ok) codeLineage = traced;
+    }
+
+    return {
+      schema: KB_TRACE_SCHEMA,
+      target: rawTarget,
+      targetKind: "kb_document",
+      scope,
+      depth,
+      root,
+      nodes: [...nodes.values()],
+      edges,
+      codeLineage,
+      watermark,
+      sourceRevision,
+    };
+  }
+
+  const normalized = normalizeTraceTargetPath(rawTarget);
+  if (!normalized.ok) {
+    throw new KbQueryError("invalid_field", normalized.message);
+  }
+  if (!ports.projection) {
+    throw new KbQueryError("repo_unavailable", "Projection is unavailable for code-lineage KB trace.");
+  }
+  const traced = traceFileCausalHistory({
+    projection: ports.projection as TraceProjection,
+    path: normalized.path,
+    gitHistory: ports.gitHistory ?? null,
+  });
+  if (!traced.ok) {
+    throw new KbQueryError(traced.code, traced.message);
+  }
+
+  const root: KbTraceNode = {
+    id: `file:${normalized.path}`,
+    kind: "file_path",
+    hop: 0,
+    title: normalized.path,
+  };
+  nodes.set(root.id, root);
+
+  const decisionIds = new Set(traced.decisions.map((d) => d.decisionId));
+  const taskIds = new Set(
+    traced.touchHistory.map((t) => t.taskId).filter((id): id is string => typeof id === "string" && id.length > 0),
+  );
+
+  for (const decision of traced.decisions) {
+    const decisionNodeId = `decision/${decision.decisionId}`;
+    nodes.set(decisionNodeId, {
+      id: decisionNodeId,
+      kind: "decision",
+      hop: 1,
+      status: decision.state,
+      title: decision.title,
+    });
+    const edgeKey = `${decisionNodeId}\0${root.id}\0governs\0incoming`;
+    if (!seenEdges.has(edgeKey)) {
+      seenEdges.add(edgeKey);
+      edges.push({
+        from: decisionNodeId,
+        to: root.id,
+        type: "governs",
+        direction: "incoming",
+        hop: 1,
+      });
+    }
+  }
+
+  const linkedDocSeeds: Array<{ readonly docId: string; readonly hop: number }> = [];
+  for (const bundle of bundleById.values()) {
+    for (const rel of bundle.manifest.relations) {
+      const parsed = normalizeKbRelationTarget(rel.target);
+      const matchesPath =
+        parsed.filePath !== undefined &&
+        (normalized.path === parsed.filePath ||
+          normalized.path.startsWith(`${parsed.filePath}/`) ||
+          parsed.filePath.startsWith(`${normalized.path}/`));
+      const matchesDecision = parsed.decisionId !== undefined && decisionIds.has(parsed.decisionId);
+      const matchesTask = parsed.taskId !== undefined && taskIds.has(parsed.taskId);
+      if (!matchesPath && !matchesDecision && !matchesTask) continue;
+
+      const kbNodeId = `kb/${bundle.docId}`;
+      const hop = matchesPath ? 1 : Math.min(depth, 2);
+      if (!nodes.has(kbNodeId)) {
+        nodes.set(kbNodeId, bundleToTraceNode(bundle, hop));
+      }
+      const targetNodeId = matchesPath
+        ? root.id
+        : matchesDecision
+          ? `decision/${parsed.decisionId!}`
+          : `task/${parsed.taskId!}`;
+      if (matchesTask && !nodes.has(targetNodeId)) {
+        const touch = traced.touchHistory.find((t) => t.taskId === parsed.taskId);
+        nodes.set(targetNodeId, {
+          id: targetNodeId,
+          kind: "task",
+          hop: 1,
+          ...(touch?.taskStatus ? { status: touch.taskStatus } : {}),
+          ...(touch?.taskTitle ? { title: touch.taskTitle } : {}),
+        });
+      }
+      const edgeKey = `${kbNodeId}\0${targetNodeId}\0${rel.type}\0incoming`;
+      if (!seenEdges.has(edgeKey)) {
+        seenEdges.add(edgeKey);
+        edges.push({
+          from: kbNodeId,
+          to: targetNodeId,
+          type: rel.type,
+          direction: "incoming",
+          hop,
+          ...(rel.label ? { label: rel.label } : {}),
+        });
+      }
+      if (hop < depth) {
+        linkedDocSeeds.push({ docId: bundle.docId, hop });
+      }
+    }
+  }
+
+  if (linkedDocSeeds.length > 0 && depth > 1) {
+    expandKbDocumentHops({
+      ports,
+      seedDocIds: linkedDocSeeds,
+      maxDepth: depth,
+      bundleById,
+      nodes,
+      edges,
+      seenEdges,
+    });
+  }
+
+  return {
+    schema: KB_TRACE_SCHEMA,
+    target: normalized.path,
+    targetKind: "file_path",
+    scope,
+    depth,
+    root,
+    nodes: [...nodes.values()],
+    edges,
+    codeLineage: traced,
+    watermark: traced.projectionCut.watermark,
+    sourceRevision: traced.projectionCut.sourceRevision,
+  };
+}

@@ -736,6 +736,7 @@ export function validateDaemonGuiCommandReceipt(value: unknown): readonly string
         ? ["controlRequestId", "targetNodeId", "inboxId", "inboxItemId", "mode"]
         : []),
       ...(value.command === "runtime-report" ? ["inboxId", "inboxItemId", "reportKind"] : []),
+      ...(value.command === "kb-read" ? ["readRefs"] : []),
     ],
     receipt = Object.fromEntries(
       writeReceiptFields.filter((field) => Object.hasOwn(value, field)).map((field) => [field, value[field]]),

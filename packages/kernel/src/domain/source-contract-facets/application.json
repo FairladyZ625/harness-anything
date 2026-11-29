@@ -89,6 +89,18 @@
           }
         ],
         "order": 501
+      },
+      {
+        "id": "application/src/queries/kb-search.ts#resolveAuthorizedBundle",
+        "symbol": "packages/application/src/queries/kb-search.ts#resolveAuthorizedBundle",
+        "explain": "Fail-closed ACL and active-status verification for optional semantic recall candidates before merging into KB search hits.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/application:packages/application/src/queries/kb-search.ts#resolveAuthorizedBundle:fe1bd240283311909c70e742f44b82d0",
+            "route": "packages/application/src/queries/kb-search.ts#resolveAuthorizedBundle"
+          }
+        ],
+        "order": 505
       }
     ],
     "judgments": []
