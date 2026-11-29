@@ -289,7 +289,7 @@ export function openDurableFileWriter(file: string, mode = 0o600, durable = true
   /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ mkdirSync(directory, {
     recursive: true,
   });
-  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`,
+  const temp = `${file}.${randomUUID()}.tmp`,
     descriptor = /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ openSync(
       temp,
       "wx",
