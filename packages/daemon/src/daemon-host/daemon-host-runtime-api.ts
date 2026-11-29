@@ -299,7 +299,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
     if (typeof userRoot !== "string" || userRoot.length === 0) return;
     const repoMode = readDaemonRegistry({ userRoot }).repos.find((entry) => entry.repoId === repoId)?.mode;
     throwIfCenterRelocated(userRoot, repoId, { repoMode });
-    if (mutating) throwIfCenterMigrating(userRoot, repoId);
+    if (mutating && repoMode !== "remote-edge") throwIfCenterMigrating(userRoot, repoId);
   };
   const acknowledgeResidentCeoPeer = async (
     repoId: string,

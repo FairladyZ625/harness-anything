@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import {
   centerMovedError,
+  enterCenterMigrating,
   exportCenterRelocation,
   importCenterRelocation,
   readCenterMigrating,
@@ -347,6 +348,8 @@ test("retire fences per-repo tombstones without breaking sibling repos, enforces
   const root = mkdtempSync(path.join(tmpdir(), "ha-center-retire-")),
     stateRoot = path.join(root, "fleet");
   try {
+    enterCenterMigrating(root, "center-test", 4);
+    enterCenterMigrating(root, "sibling-repo", 2);
     const tombstone = retireCenter({
       userRoot: root,
       repoId: "center-test",
@@ -360,6 +363,8 @@ test("retire fences per-repo tombstones without breaking sibling repos, enforces
     assert.equal(readCenterRelocated(root)?.newEpoch, 5);
     assert.equal(readCenterRelocated(root, "center-test")?.newEpoch, 5);
     assert.equal(readCenterRelocated(root, "sibling-repo"), null);
+    assert.equal(readCenterMigrating(root, "center-test"), null);
+    assert.equal(readCenterMigrating(root, "sibling-repo")?.writerEpoch, 2);
     assert.equal(tombstone.newEpoch, 5);
     // Retired center permits remote-edge reconnection while keeping center-role paths permanently fenced.
     assert.equal(centerMovedError(root, "center-test", { repoMode: "remote-edge" }), null);

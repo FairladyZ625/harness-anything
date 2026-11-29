@@ -1,0 +1,159 @@
+// harness-test-tier: contract
+import assert from "node:assert/strict";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test, { type TestContext } from "node:test";
+import { sha256Bytes } from "@harness-anything/kernel";
+import { applyCanonicalTree, revokeCanonicalTree } from "../src/canonical-tree-materialization.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+
+const symbolicLink = "application/vnd.harness.symbolic-link";
+const symlinkSkip = process.platform === "win32" && "requires POSIX file-symbolic-link semantics";
+
+function tree(t: TestContext) {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-canonical-tree-"));
+  t.after(() => removeTempRepository(root));
+  const authoredRoot = path.join(root, "authored"),
+    markerPath = path.join(root, "marker.json");
+  mkdirSync(authoredRoot);
+  return {
+    root,
+    file: (logical: string) => path.join(authoredRoot, logical),
+    apply(
+      documents: readonly (readonly [path: string, body: string, mediaType?: string])[],
+      options: Partial<Pick<Parameters<typeof applyCanonicalTree>[0], "selectedPaths" | "preview">> = {},
+    ) {
+      const bodies = new Map(documents.map(([logical, body]) => [logical, Buffer.from(body)]));
+      return applyCanonicalTree({
+        layout: { authoredRoot, decisionsRoot: path.join(authoredRoot, "decisions") },
+        markerPath,
+        generation: 1,
+        revision: 1,
+        entries: new Map(
+          documents.map(([logical, , mediaType = "text/plain"]) => [
+            logical,
+            { sha256: sha256Bytes(bodies.get(logical)!), mediaType },
+          ]),
+        ),
+        readContent: (logical) => bodies.get(logical) ?? null,
+        ...options,
+      });
+    },
+    revoke: () => revokeCanonicalTree(authoredRoot, markerPath),
+  };
+}
+
+test(
+  "canonical materialization hashes directory and dangling links, restores links, and updates owned links",
+  { skip: symlinkSkip },
+  (t) => {
+    const { root, file, apply } = tree(t);
+    const external = path.join(root, "external");
+    mkdirSync(external);
+    writeFileSync(path.join(external, "keep"), "outside");
+    symlinkSync(external, file("directory-link"));
+    symlinkSync("missing", file("dangling"));
+    const documents = [
+      ["directory-link", external, symbolicLink],
+      ["dangling", "missing", symbolicLink],
+      ["new-link", "also-missing", symbolicLink],
+    ] as const;
+    const initial = apply(documents);
+    assert.deepEqual(initial.dirtyPaths, []);
+    assert.deepEqual(
+      initial.settlements.map(({ path }) => path),
+      ["new-link"],
+    );
+    assert.equal(readlinkSync(file("directory-link")), external);
+    assert.equal(readlinkSync(file("dangling")), "missing");
+    assert.equal(readlinkSync(file("new-link")), "also-missing");
+
+    const updated = apply([["directory-link", "other", symbolicLink], ...documents.slice(1)]);
+    assert.deepEqual(updated.dirtyPaths, []);
+    assert.equal(readlinkSync(file("directory-link")), "other");
+    assert.equal(readFileSync(path.join(external, "keep"), "utf8"), "outside");
+    unlinkSync(file("directory-link"));
+    symlinkSync("local-edit", file("directory-link"));
+    const conflict = apply(documents, { selectedPaths: ["directory-link"] });
+    assert.deepEqual(conflict.dirtyPaths, ["directory-link"]);
+    assert.equal(readlinkSync(file("directory-link")), "local-edit");
+  },
+);
+
+test(
+  "canonical materialization replaces owned files containing legacy link bytes even when the digest is unchanged",
+  { skip: symlinkSkip },
+  (t) => {
+    const { file, apply } = tree(t);
+    apply([["link", "missing"]]);
+    const restored = apply([["link", "missing", symbolicLink]], { selectedPaths: ["link"] });
+    assert.deepEqual(restored.dirtyPaths, []);
+    assert.equal(readlinkSync(file("link")), "missing");
+  },
+);
+
+test(
+  "canonical deletion and revocation remove dangling links without traversing their targets",
+  { skip: symlinkSkip },
+  (t) => {
+    const { root, file, apply, revoke } = tree(t);
+    const external = path.join(root, "external");
+    mkdirSync(external);
+    writeFileSync(path.join(external, "keep"), "outside");
+    symlinkSync(external, file("directory-link"));
+    symlinkSync("missing", file("dangling"));
+    const revokeEntry = ["revoked", "missing", symbolicLink] as const;
+    apply([["directory-link", external, symbolicLink], ["dangling", "missing", symbolicLink], revokeEntry]);
+    assert.deepEqual(apply([revokeEntry]).settlements, [
+      { path: "directory-link", action: "delete", copy: null },
+      { path: "dangling", action: "delete", copy: null },
+    ]);
+    assert.equal(lstatSync(file("directory-link"), { throwIfNoEntry: false }), undefined);
+    assert.equal(lstatSync(file("dangling"), { throwIfNoEntry: false }), undefined);
+    revoke();
+    assert.equal(lstatSync(file("revoked"), { throwIfNoEntry: false }), undefined);
+    assert.equal(readFileSync(path.join(external, "keep"), "utf8"), "outside");
+  },
+);
+
+test("a linked parent cannot redirect canonical tree writes or revocation", { skip: symlinkSkip }, (t) => {
+  const { root, file, apply, revoke } = tree(t);
+  const external = path.join(root, "external");
+  apply([["parent/child", "original"]]);
+  renameSync(file("parent"), external);
+  symlinkSync(external, file("parent"));
+
+  assert.deepEqual(apply([["parent/child", "changed"]]).dirtyPaths, ["parent/child"]);
+  assert.deepEqual(apply([]).dirtyPaths, ["parent/child"]);
+  revoke();
+  assert.equal(readFileSync(path.join(external, "child"), "utf8"), "original");
+});
+
+test("a directory at a document path survives upsert, canonical deletion, and revocation", (t) => {
+  const { file, apply, revoke } = tree(t);
+  mkdirSync(file("collision"));
+  writeFileSync(file("collision/keep"), "local");
+  assert.deepEqual(apply([["collision", "document"]]).dirtyPaths, ["collision"]);
+
+  apply([["owned", "document"]]);
+  // Replace a previously materialized document with a local directory.
+  const owned = file("owned");
+  renameSync(owned, file("saved"));
+  mkdirSync(owned);
+  writeFileSync(file("owned/keep"), "local");
+  assert.deepEqual(apply([]).dirtyPaths, ["owned"]);
+  revoke();
+  assert.equal(readFileSync(file("collision/keep"), "utf8"), "local");
+  assert.equal(readFileSync(file("owned/keep"), "utf8"), "local");
+});

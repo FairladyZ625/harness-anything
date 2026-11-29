@@ -11,7 +11,13 @@ import {
   resolveHarnessLayout,
   taskLifecycleWritePlan,
 } from "@harness-anything/kernel";
-import { makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
+import {
+  enterCenterMigrating,
+  makeTaskEventStore,
+  makeTaskProjection,
+  writeCenterSwitchoverFence,
+  writeWriterEpochRetirementSeal,
+} from "@harness-anything/storage";
 import { taskCreated, relation } from "../../storage/test/store/relation-graph-projection.fixtures.ts";
 import { fleetNodeClaimFixture } from "./fleet-node-claim.fixtures.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
@@ -173,6 +179,59 @@ test(
     assert.equal(readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8"), centerYaml);
     assert.equal(readFileSync(resolveHarnessLayout(two.edgeRoot).settingsLocalPath, "utf8"), twoSettings);
     assert.ok(existsSync(two.file("task_done_mirror")));
+  },
+);
+
+test(
+  "a demoted remote-edge materializes via its replica with a retired writer epoch and stale migration marker",
+  { timeout: 180_000 },
+  async (t) => {
+    const { f, edge } = await fixture(t),
+      e = await edge("node-one"),
+      repoId = "lease-repo",
+      oldEpoch = 1,
+      fencedAt = "2026-11-15T00:00:00.000Z",
+      fence = {
+        schema: "center-switchover-fence/v1",
+        switchoverId: "materialize-cutover",
+        repoId,
+        state: "fenced_ceded",
+        oldEpoch,
+        cededEpoch: oldEpoch + 1,
+        newEpoch: oldEpoch + 1,
+        sourceNodeId: "old-center",
+        targetNodeId: "new-center",
+        finalRevision: f.eventCount(),
+        tipHash: `sha256:${"a".repeat(64)}`,
+        newExternalUrl: "https://new-center.example.invalid",
+        newLoginUrl: "https://login.example.invalid",
+        spkiSha256: `sha256:${"b".repeat(64)}`,
+        fencedAt,
+      } as const,
+      materialize = () => e.command({ kind: "doc-materialize", taskId: "task_done_mirror", paths: [] });
+    writeWriterEpochRetirementSeal(e.edgeUser, {
+      schema: "writer-epoch-retirement-seal/v1",
+      repoId,
+      retiredEpoch: oldEpoch,
+      newEpoch: oldEpoch + 1,
+      retiredAt: fencedAt,
+    });
+    writeCenterSwitchoverFence(e.edgeUser, fence);
+    assert.equal((await materialize()).code, "CENTER_MOVED");
+    writeCenterSwitchoverFence(e.edgeUser, { ...fence, state: "demoted_edge", demotedAt: fencedAt });
+
+    const revision = f.eventCount(),
+      done = e.file("task_done_mirror");
+    const verifyRestore = async () => {
+      if (existsSync(done)) unlinkSync(done);
+      const receipt = await materialize();
+      assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+      assert.match(readFileSync(done, "utf8"), /task_done_mirror/u);
+      assert.equal(f.eventCount(), revision);
+    };
+    await t.test("the retired writer epoch is never consulted", verifyRestore);
+    enterCenterMigrating(e.edgeUser, repoId, oldEpoch);
+    await t.test("a stale center migration marker does not block host-local commands", verifyRestore);
   },
 );
 
