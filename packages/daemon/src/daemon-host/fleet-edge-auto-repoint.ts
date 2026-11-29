@@ -419,6 +419,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
   readonly repointStreamHooks: (repoId: string) => FleetEdgeRepointStreamHooks;
   readonly startReplicaSyncs: (admittedRepoId?: string) => void;
   readonly refreshEdgeReplicaStatus: (repoId: string) => void;
+  readonly onRepointCommitted?: (repoId: string) => void;
   readonly recordLifecycle?: DaemonLifecycleRecorder;
 }) {
   const inFlight = new Set<Promise<void>>(),
@@ -488,6 +489,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
             handedOffTargets.delete(params.repoId);
             latched.delete(params.repoId);
             input.refreshEdgeReplicaStatus(params.repoId);
+            input.onRepointCommitted?.(params.repoId);
             return { ok: true };
           } catch (error) {
             // Latch before withReplicaSyncFence's finally calls startReplicaSyncs() so a refusal

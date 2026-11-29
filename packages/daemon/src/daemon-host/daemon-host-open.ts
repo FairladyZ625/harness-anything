@@ -1083,6 +1083,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         latchUnavailable(repoId, unavailableStatus(repoId, registeredRoot, registered.repo.mode, error));
       }
     startReplicaSyncs();
+    restoreResidentCeos({ repoId: id });
     return registered;
   };
   const point = () => ({
@@ -1426,6 +1427,9 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             sync: (payload) => host.fleet.edgeSync(payload, auth),
             userRoot: input.userRoot,
             onProgress: edgeJoinProgress.record,
+          }).then((result) => {
+            restoreResidentCeos();
+            return result;
           });
         }
         if (
@@ -1502,7 +1506,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
               ? { url: request.loginUrl, realm: request.loginRealm, clientId: request.loginClientId }
               : undefined,
           );
-        if (request.operation === "login-poll") return oidc.pollDevice();
+        if (request.operation === "login-poll")
+          return oidc.pollDevice().then((result) => {
+            if (result.authenticated === true) restoreResidentCeos();
+            return result;
+          });
         if (request.operation === "login-begin") {
           if (!request.redirectUri) throw hostCodedError("oidc_redirect_required", "Login requires redirectUri.");
           return oidc.begin(request.redirectUri, loginTarget);
@@ -1510,10 +1518,17 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         if (request.operation === "login-complete") {
           if (!request.code || !request.state)
             throw hostCodedError("oidc_callback_invalid", "Login completion requires code and state.");
-          return oidc.complete(request.code, request.state);
+          return oidc.complete(request.code, request.state).then((result) => {
+            if (result.authenticated === true) restoreResidentCeos();
+            return result;
+          });
         }
         if (request.operation === "device-approval") return oidc.deviceApproval(request.code ?? "", loginTarget);
-        if (request.operation === "session") return oidc.status(loginTarget);
+        if (request.operation === "session")
+          return oidc.status(loginTarget).then((result) => {
+            if (result.authenticated === true) restoreResidentCeos();
+            return result;
+          });
         if (request.operation === "logout") return oidc.logout(loginTarget);
         if (request.operation === "bootstrap-status") return oidc.bootstrapStatus();
         if (request.operation === "bootstrap-admin") {
@@ -1662,6 +1677,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     repointStreamHooks: replicaTransitions.repointStreamHooks,
     startReplicaSyncs: (repoId) => startReplicaSyncs(repoId),
     refreshEdgeReplicaStatus: refreshRepoReplicaStatus,
+    onRepointCommitted: (repoId) => restoreResidentCeos({ repoId, resetEventCursor: true }),
     recordLifecycle: input.recordLifecycle,
   });
   const startReplicaSyncs = (admittedRepoId?: string): void => {
@@ -1897,10 +1913,16 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   }
   async function refreshRegistry(): Promise<void> {
     await refreshRegistryImpl(extracted);
-    if (!closing) startReplicaSyncs();
+    if (!closing) {
+      startReplicaSyncs();
+      restoreResidentCeos();
+    }
   }
   function attemptHostRecovery(repoId: string): Promise<void> {
-    return attemptHostRecoveryImpl(extracted, repoId);
+    const hadCell = cells.has(repoId);
+    return attemptHostRecoveryImpl(extracted, repoId).then(() => {
+      if (!closing && !hadCell && cells.has(repoId)) restoreResidentCeos({ repoId });
+    });
   }
   function waitForWarming(repoId: string): Promise<void> {
     return waitForWarmingImpl(extracted, repoId);
