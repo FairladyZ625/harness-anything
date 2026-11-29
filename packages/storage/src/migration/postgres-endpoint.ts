@@ -682,8 +682,15 @@ export async function openPgMigrationEndpoint(input: {
           `migration:${next.runId}`,
         ]);
       }),
-    import: (manifest, exportDirectory) =>
-      loadPgMigrationManifest({ pool, repoId, manifest, exportDirectory, authority }),
+    import: (manifest, exportDirectory, options) =>
+      loadPgMigrationManifest({
+        pool,
+        repoId,
+        manifest,
+        exportDirectory,
+        authority,
+        manifestValidated: options?.manifestValidated,
+      }),
     close: async () => {},
   };
 }

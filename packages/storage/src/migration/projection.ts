@@ -88,6 +88,7 @@ export async function withMigrationProjection<T>(
       rootDir: root,
       eventStore: migrationEventStream(repoId, source),
       now: fixedNow,
+      ephemeral: true,
     });
     try {
       projection.rebuild();
@@ -241,12 +242,30 @@ export async function auditMigrationProjection(
           `unreleased lease ${lease.executionId} prevents freezing`,
         );
     }
-    if (sqliteActual)
+    if (sqliteActual && actual) {
+      const actualProjection = actual as TaskProjection;
       assertMigrationValue(
-        (actual as TaskProjection).readStateDigest(),
+        actualProjection.readStateDigest(),
         expected.readStateDigest(),
         "complete SQLite projection rows differ from canonical replay",
       );
+      const witness = await readMigrationProjection(expected);
+      // Physical row parity for all core tables is proven by readStateDigest() above; verify the
+      // remaining lightweight projections/derived columns excluded from stateDigestTables without
+      // duplicating the full multi-gigabyte document/event/task witness scan on actual.
+      for (const [section, value] of [
+        ["listPinnedEntities", actualProjection.listPinnedEntities()],
+        ["readSquadRuns", actualProjection.readSquadRuns()],
+        ["readRelationQuery", actualProjection.readRelationQuery()],
+      ] as const) {
+        assertMigrationValue(
+          digestValue(value),
+          witness.sections[section],
+          `projection rows, snapshots, freshness or authorization-visible state differ from canonical replay (${section})`,
+        );
+      }
+      return witness;
+    }
     const witness = await readMigrationProjection(expected);
     if (actual) {
       const observed = await readMigrationProjection(actual),

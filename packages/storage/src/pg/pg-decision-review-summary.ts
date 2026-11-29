@@ -33,7 +33,16 @@ export async function projectPgDecisionListReview(
     ),
     relations = edges.rows.map(({ value }) => pgDecisionRelation(value));
   return {
-    review: projectDecisionListReview({ ...decision, relations }, decisionDocumentProse(document.body)),
+    review: projectDecisionListReview(
+      {
+        ...decision,
+        reviews: decision.reviews ?? [],
+        reviewResponses: decision.reviewResponses ?? [],
+        reviewOverrides: decision.reviewOverrides ?? [],
+        relations,
+      },
+      decisionDocumentProse(document.body),
+    ),
     blobSha256: document.blobSha256,
     evidenceCount: relations.length,
   };

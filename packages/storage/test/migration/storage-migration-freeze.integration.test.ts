@@ -12,8 +12,23 @@ import {
   makeTaskEventStore,
   type CanonicalWriteBundle,
 } from "../../src/store/task-event-store.ts";
+import {
+  renderDecisionDocument,
+  type DecisionDocumentState,
+} from "@harness-anything/kernel/internal/domain/decision-event.ts";
+import {
+  MIGRATION_DOCUMENT_POLICY_ID,
+  MIGRATION_IMPORT_SOURCE,
+  migrationImportWritePlan,
+  type MigrationImportEventV1,
+} from "@harness-anything/kernel/internal/domain/migration-import-event.ts";
+import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { openSqliteMigrationEndpoint } from "../../src/migration/sqlite-endpoint.ts";
 import { migrateStorage } from "../../src/migration/engine.ts";
+import { auditMigrationProjection, migrationEventStream } from "../../src/migration/projection.ts";
+import { makeTaskProjection } from "../../src/projection/rebuildable-task-projection.ts";
+import { openSqliteEventStore } from "../../src/store/sqlite-event-store.ts";
+import { sqliteLedgerPath } from "../../src/store/sqlite-ledger-layout.ts";
 import { appendRuntimeQueryFixtures } from "../postgres/pg-runtime-query-parity.fixture.ts";
 import { initRepo } from "../store/task-event-store.fixtures.ts";
 import { outcome, requested, runtimeEvent, started } from "../store/dispatch-lifecycle.fixtures.ts";
@@ -113,6 +128,140 @@ test("settled awaiting_ruling and waiting_backoff dispatch groups do not block c
   } finally {
     await source?.close();
     await target?.close();
+    removeTempRepository(root);
+  }
+});
+
+test("SQLite auditMigrationProjection avoids duplicate document/event scans on actual while still catching drift", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-sqlite-audit-dedup-")),
+    repoId = "sqlite-audit-dedup",
+    actor = { principal: { personId: "person-migration" }, executor: null },
+    full: DecisionDocumentState = {
+      decisionId: "dec_AUDIT_DEDUP",
+      state: "proposed",
+      title: "Historical proposed decision without review arrays",
+      question: "Does SQLite audit deduplicate actual scans?",
+      riskTier: "medium",
+      urgency: "medium",
+      vertical: "software/coding",
+      preset: "standard-task",
+      decisionClass: "ordinary",
+      appliesTo: { modules: ["storage"], productLines: [] },
+      proposer: actor,
+      arbiter: null,
+      proposedAt: "2026-07-11T00:00:00.000Z",
+      decidedAt: null,
+      workspaceRevision: 1,
+      chosen: [{ id: "CH1", text: "Deduplicate actual scan when SQLite digest matches." }],
+      rejected: [{ id: "RJ1", text: "Rescan every document twice.", whyNot: "Doubles cold audit cost." }],
+      claims: [{ id: "CL1", text: "Drift still fails closed.", loadBearing: true, fulfillment: null }],
+      relations: [],
+      provenance: [],
+      judgmentConsents: [],
+      reviews: [],
+      reviewResponses: [],
+      reviewOverrides: [],
+    },
+    body = renderDecisionDocument(full, null, "\n# Audit Dedup\n\nBody.\n"),
+    bytes = Buffer.from(body, "utf8"),
+    sha256 = sha256Text(body),
+    event: MigrationImportEventV1 = {
+      schema: "migration-import-event/v1",
+      eventId: "evt-migrated-dec_AUDIT_DEDUP",
+      workspaceRevision: 1,
+      opId: "op-migrated-dec_AUDIT_DEDUP",
+      type: "entity_migrated",
+      actor,
+      source: MIGRATION_IMPORT_SOURCE,
+      occurredAt: "2026-07-11T00:00:00.000Z",
+      payload: {
+        migratedFrom: "dec_AUDIT_DEDUP",
+        generation: "v0",
+        entity: {
+          kind: "decision",
+          decision: full,
+          documentClaim: {
+            path: "decisions/decision-dec_AUDIT_DEDUP/decision.md",
+            sha256,
+            size: bytes.byteLength,
+            mediaType: "text/markdown",
+            policyId: MIGRATION_DOCUMENT_POLICY_ID,
+          },
+        },
+      },
+    };
+  try {
+    initRepo(root);
+    const writer = makeTaskEventStore({ repoId, rootDir: root });
+    writer.append({
+      event,
+      plan: migrationImportWritePlan(event),
+      blobs: [{ sha256, size: bytes.byteLength, mediaType: "text/markdown", body }],
+    });
+    await writer.drain();
+
+    const store = openSqliteEventStore({
+      repoId,
+      databasePath: sqliteLedgerPath(root, 3),
+      generation: 3,
+      conversionSourceGeneration: 2,
+    });
+    try {
+      const replaySource = {
+          revision: store.revision(),
+          readHead: () => store.headIdentity(),
+          readBatch: (after: number, limit: number) =>
+            store.eventRowPage(after, limit).rows.map((row) => JSON.parse(row.eventJson)),
+          readEventsByRevisions: (revisions: readonly number[]) => store.eventsByRevisions(revisions),
+          readContentBlob: (sha256Digest: string) => store.readContentObject(sha256Digest),
+        },
+        projection = makeTaskProjection({
+          rootDir: root,
+          eventStore: migrationEventStream(repoId, replaySource),
+          now: () => "1970-01-01T00:00:00.000Z",
+        });
+      try {
+        projection.catchUp?.();
+        let actualDocumentReads = 0,
+          actualEventScans = 0;
+        const spiedActual = {
+          ...projection,
+          readDocument: (...args: Parameters<typeof projection.readDocument>) => {
+            actualDocumentReads++;
+            return projection.readDocument(...args);
+          },
+          readCanonicalEvents: (...args: Parameters<typeof projection.readCanonicalEvents>) => {
+            actualEventScans++;
+            return projection.readCanonicalEvents(...args);
+          },
+        };
+        const witness = await auditMigrationProjection(repoId, replaySource, spiedActual, true);
+        assert.match(witness.digest, /^sha256:[0-9a-f]{64}$/u);
+        assert.equal(actualDocumentReads, 0, "sqliteActual audit must not duplicate readDocument scans on actual");
+        assert.equal(actualEventScans, 0, "sqliteActual audit must not duplicate readCanonicalEvents scans on actual");
+
+        await assert.rejects(
+          auditMigrationProjection(
+            repoId,
+            replaySource,
+            {
+              ...projection,
+              listPinnedEntities: () => ({
+                ...projection.listPinnedEntities(),
+                rows: [{ entityRef: "task/forged", pinnedAt: "2026-01-01T00:00:00.000Z", pinnedBy: "forged" }],
+              }),
+            },
+            true,
+          ),
+          { code: "storage_migration_mismatch" },
+        );
+      } finally {
+        projection.close();
+      }
+    } finally {
+      store.close();
+    }
+  } finally {
     removeTempRepository(root);
   }
 });

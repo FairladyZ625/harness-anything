@@ -3,7 +3,7 @@ import { pgEventShapeReplayInput } from "./pg-event-shape-replay.ts";
 import { decideRawTaskLease } from "@harness-anything/kernel/internal/domain/task-lease-policy.ts";
 import { relationCreatedEventForReplay } from "@harness-anything/kernel/internal/domain/relation-event.ts";
 import { initializePgDecisionReadStatus } from "./pg-decision-read-status.ts";
-import { projectPgDecisionReads } from "./pg-decision-search.ts";
+import { projectPgDecisionReads, refreshPgDecisionSearch } from "./pg-decision-search.ts";
 import { readVersionedRelationsInTransaction } from "./pg-relation-queries.ts";
 import {
   pgOwnDirtyRelationRefsCte,
@@ -84,6 +84,8 @@ export interface PgProjectionEventInput {
   readonly sourceHeadRevision?: number;
   /** Canonical content objects are read by A2 and supplied to replay; declarations are never trusted from event metadata. */
   readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
+  /** During bulk rebuild, supplies the in-flight meta watermarks without querying `ha_projection_meta` per event. */
+  readonly projectionMetaWatermark?: { readonly watermark: number; readonly entityDeclarationWatermark: number };
 }
 
 export interface PgProjectionMaterializationReceipt {
@@ -145,13 +147,20 @@ async function admitProjectionGeneration(client: PoolClient, scope: PgProjection
   assertPgProjectionSchemaVersion(result.rows[0]?.schema_version);
 }
 
+interface MaterializeProjectionEventOptions {
+  readonly decisionReadStatusReady?: boolean;
+  readonly terminalMembershipReady?: boolean;
+  readonly deferDecisionReads?: boolean;
+  readonly deferProjectionMeta?: boolean;
+}
+
 async function materializeProjectionEvent(
   client: PoolClient,
   scope: PgProjectionScope,
   input: PgProjectionEventInput,
-  terminalMembershipReady = false,
+  options: MaterializeProjectionEventOptions = {},
 ): Promise<PgProjectionMaterializationReceipt> {
-  await initializePgDecisionReadStatus(client, scope);
+  if (!options.decisionReadStatusReady) await initializePgDecisionReadStatus(client, scope);
   const event = normalizeHistoricalEvent(input.event),
     revision = input.sourceRevision ?? event.workspaceRevision,
     tables = new Set<string>();
@@ -190,11 +199,12 @@ async function materializeProjectionEvent(
   await projectPgPeerRequest(client, scope, event);
   await projectPgKbDocument(client, scope, event);
   await storeEmbeddedRelations(client, scope, event, tables);
-  if (!terminalMembershipReady) await initializePgTerminalMaterialization(client, scope, revision);
+  if (!options.terminalMembershipReady) await initializePgTerminalMaterialization(client, scope, revision);
   await materializePgQueryModels(client, scope, { ...input, event }, snapshot);
-  await projectPgDecisionReads(client, scope, event);
+  if (!options.deferDecisionReads) await projectPgDecisionReads(client, scope, event);
   tables.add("ha_projection_values");
-  await updateProjectionMeta(client, scope, revision, input.sourceHeadRevision ?? input.sourceRevision ?? revision);
+  if (!options.deferProjectionMeta)
+    await updateProjectionMeta(client, scope, revision, input.sourceHeadRevision ?? input.sourceRevision ?? revision);
   return { revision, taskId, snapshot, tables: [...tables].sort() };
 }
 
@@ -227,6 +237,7 @@ export async function materializePgProjectionEvents(
   }
   // Upgrade membership once in the accepting transaction; each event below still
   // settles its lifecycle/relation neighborhood against the current projection.
+  await initializePgDecisionReadStatus(client, scope);
   await initializePgTerminalMaterialization(client, scope, input.events[0]?.workspaceRevision ?? input.revision);
   const artifacts = new Map<string, import("./pg-artifact-timeline.ts").PgArtifactTimelineEntry | null>();
   for (const event of input.events)
@@ -240,7 +251,7 @@ export async function materializePgProjectionEvents(
         readContentBlob,
         artifacts,
       },
-      true,
+      { decisionReadStatusReady: true, terminalMembershipReady: true },
     );
   await flushPgArtifactDocuments(
     client,
@@ -292,6 +303,10 @@ export async function rebuildPgProjectionStream(
     snapshot: null,
     tables: [],
   };
+  let lastTerminalReadersKey: string | null = null,
+    lastWatermark = 0,
+    entityDeclarationWatermark = 0,
+    seenAnyEvent = false;
   const artifacts = new Map<string, import("./pg-artifact-timeline.ts").PgArtifactTimelineEntry | null>(),
     summaryPageSize = storageReadPolicy.defaultValue.pageSizes.sessions;
   const flushArtifacts = async () => {
@@ -305,16 +320,36 @@ export async function rebuildPgProjectionStream(
   };
   for await (const batch of input.batches) {
     for (const event of batch.events) {
+      const eventScope = batch.readEventReaders ? { ...scope, readers: batch.readEventReaders(event) } : scope,
+        terminalReadersKey = JSON.stringify(eventScope.readers ?? []);
       receipt = await materializeProjectionEvent(
         client,
-        batch.readEventReaders ? { ...scope, readers: batch.readEventReaders(event) } : scope,
+        eventScope,
         {
           event,
           sourceHeadRevision: input.sourceHeadRevision ?? input.sourceRevision,
           readContentBlob: input.readContentBlob,
           artifacts,
+          projectionMetaWatermark: { watermark: lastWatermark, entityDeclarationWatermark },
+        },
+        {
+          decisionReadStatusReady: true,
+          terminalMembershipReady: terminalReadersKey === lastTerminalReadersKey,
+          deferDecisionReads: true,
+          deferProjectionMeta: true,
         },
       );
+      lastTerminalReadersKey = terminalReadersKey;
+      const revision = receipt.revision;
+      if (!seenAnyEvent) {
+        entityDeclarationWatermark = revision <= 1 ? revision : 0;
+        lastWatermark = revision;
+        seenAnyEvent = true;
+      } else {
+        if (entityDeclarationWatermark >= lastWatermark && entityDeclarationWatermark >= revision - 1)
+          entityDeclarationWatermark = Math.max(entityDeclarationWatermark, revision);
+        lastWatermark = Math.max(lastWatermark, revision);
+      }
       if (artifacts.size >= 1000) await flushArtifacts();
     }
     for (let offset = 0; offset < batch.events.length; offset += summaryPageSize)
@@ -325,14 +360,24 @@ export async function rebuildPgProjectionStream(
       );
   }
   await flushArtifacts();
-  const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? receipt.revision,
+  // Refresh each surviving decision's search postings and review summary once at the final cut
+  // instead of rewriting ha_decision_positions on every intermediate historical edit.
+  const decisions = await client.query<{ readonly decision_id: string }>(
+    `SELECT decision_id FROM ha_decisions
+     WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3
+     ORDER BY decision_id`,
+    scopeValues,
+  );
+  for (const { decision_id: decisionId } of decisions.rows)
+    await refreshPgDecisionSearch(client, scope, decisionId, true);
+  const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? lastWatermark,
     snapshots = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
       `SELECT snapshot FROM ha_task_snapshots
        WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 ORDER BY task_id`,
       scopeValues,
     ),
     stateDigest = input.stateDigest ?? projectionStateDigest(snapshots.rows.map(({ snapshot }) => snapshot));
-  await updateProjectionMeta(client, scope, receipt.revision, sourceHeadRevision);
+  await updateProjectionMeta(client, scope, lastWatermark, sourceHeadRevision, entityDeclarationWatermark);
   await client.query(
     `UPDATE ha_projection_meta SET state_digest = $1, source_revision = $2, schema_version = $3
      WHERE tenant_id = $4 AND project_id = $5 AND policy_epoch = $6 AND projection_name = 'task/v1'`,
@@ -811,6 +856,12 @@ async function storeMigrationImport(
     return { taskId: entity.fact.taskId ?? null, snapshot: null };
   }
   if (entity.kind === "decision") {
+    const decision: DecisionDocumentState = {
+      ...entity.decision,
+      reviews: entity.decision.reviews ?? [],
+      reviewResponses: entity.decision.reviewResponses ?? [],
+      reviewOverrides: entity.decision.reviewOverrides ?? [],
+    };
     await client.query(
       dialectUpsertValuesSql(capabilities, {
         table: "ha_decisions",
@@ -837,9 +888,9 @@ async function storeMigrationImport(
         scope.projectId,
         scope.policyEpoch,
         [...(scope.readers ?? [])],
-        entity.decision.decisionId,
+        decision.decisionId,
         event.workspaceRevision,
-        JSON.stringify(entity.decision),
+        JSON.stringify(decision),
         migrationCreatedAt(event),
       ],
     );
@@ -1243,12 +1294,14 @@ async function updateProjectionMeta(
   scope: PgProjectionScope,
   watermark: number,
   sourceRevision: number,
+  entityDeclarationWatermark?: number,
 ): Promise<void> {
   if (!Number.isSafeInteger(watermark) || watermark < 0 || !Number.isSafeInteger(sourceRevision) || sourceRevision < 0)
     throw new TypeError("projection revisions must be non-negative safe integers");
   if (watermark > sourceRevision)
     throw new Error(`projection watermark ${watermark} exceeds ledger head ${sourceRevision}`);
-  const capabilities = getClientDialectCapabilities(client),
+  const explicitDeclarationWatermark = entityDeclarationWatermark !== undefined,
+    capabilities = getClientDialectCapabilities(client),
     metaSql = dialectUpsertValuesSql(capabilities, {
       table: "ha_projection_meta",
       columns: [
@@ -1263,7 +1316,9 @@ async function updateProjectionMeta(
         { name: "updated_at", valueSql: "clock_timestamp()" },
         {
           name: "entity_declaration_watermark",
-          valueSql: "CASE WHEN $5::bigint <= 1::bigint THEN $5::bigint ELSE 0::bigint END",
+          valueSql: explicitDeclarationWatermark
+            ? "$7::bigint"
+            : "CASE WHEN $5::bigint <= 1::bigint THEN $5::bigint ELSE 0::bigint END",
         },
         { name: "artifact_index_version", valueSql: "1::smallint" },
         { name: "dispatch_lifecycle_version", valueSql: `${DISPATCH_LIFECYCLE_MODEL_VERSION}::smallint` },
@@ -1283,14 +1338,27 @@ async function updateProjectionMeta(
         },
         {
           column: "entity_declaration_watermark",
-          valueSql: `CASE WHEN ha_projection_meta.entity_declaration_watermark >= ha_projection_meta.watermark
+          valueSql: explicitDeclarationWatermark
+            ? "excluded.entity_declaration_watermark"
+            : `CASE WHEN ha_projection_meta.entity_declaration_watermark >= ha_projection_meta.watermark
          AND ha_projection_meta.entity_declaration_watermark >= excluded.watermark - 1
          THEN GREATEST(ha_projection_meta.entity_declaration_watermark, excluded.watermark)
          ELSE ha_projection_meta.entity_declaration_watermark END`,
         },
         { column: "updated_at", valueSql: "excluded.updated_at" },
       ],
-    });
+    }),
+    metaParams = explicitDeclarationWatermark
+      ? [
+          scope.tenantId,
+          scope.projectId,
+          scope.policyEpoch,
+          PG_PROJECTION_SCHEMA_VERSION,
+          watermark,
+          sourceRevision,
+          entityDeclarationWatermark,
+        ]
+      : [scope.tenantId, scope.projectId, scope.policyEpoch, PG_PROJECTION_SCHEMA_VERSION, watermark, sourceRevision];
   let drainedRefs: readonly string[];
   if (capabilities.supportsOnConflict) {
     // The cut's meta row and the drain of this transaction's relation-freshness marks share one statement;
@@ -1298,19 +1366,12 @@ async function updateProjectionMeta(
     const drained = await client.query<{ readonly ref: string }>(
       `${pgOwnDirtyRelationRefsCte(capabilities)}, meta AS (${metaSql})
        SELECT ref FROM own_dirty_refs`,
-      [scope.tenantId, scope.projectId, scope.policyEpoch, PG_PROJECTION_SCHEMA_VERSION, watermark, sourceRevision],
+      metaParams,
     );
     drainedRefs = drained.rows.map(({ ref }) => ref);
   } else {
     const currentXact = capabilities.supportsXid8 ? "pg_current_xact_id()" : "txid_current()";
-    await client.query(metaSql, [
-      scope.tenantId,
-      scope.projectId,
-      scope.policyEpoch,
-      PG_PROJECTION_SCHEMA_VERSION,
-      watermark,
-      sourceRevision,
-    ]);
+    await client.query(metaSql, metaParams);
     const drained = await client.query<{ readonly ref: string }>(
       `DELETE FROM ha_relation_freshness_dirty
        WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND xact=${currentXact}

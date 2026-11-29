@@ -128,6 +128,8 @@ interface CommonTaskProjectionFactoryOptions {
 export interface SqliteTaskProjectionFactoryOptions extends CommonTaskProjectionFactoryOptions {
   readonly storage?: SqliteStorageBackendConfig;
   readonly eventStore: EventStreamPort;
+  /** Disposable scratch projection (e.g. temporary migration audit DB): keep MEMORY journal & synchronous=OFF after rebuild. */
+  readonly ephemeral?: boolean;
 }
 export interface CanonicalTaskProjectionFactoryOptions extends CommonTaskProjectionFactoryOptions {
   readonly storage?: SqliteStorageBackendConfig | PostgresStorageBackendConfig | PGliteStorageBackendConfig;
@@ -282,6 +284,7 @@ export function makeTaskProjection(
         limit,
         onProgress,
         options.onValidationProgress,
+        "ephemeral" in options && options.ephemeral === true,
       );
     },
     catchUp: () => {

@@ -117,6 +117,10 @@ export function migrationWritable(record: StorageMigrationRecord | null): boolea
     (record.role === "target" && record.phase === "target_activated")
   );
 }
+export interface MigrationImportOptions {
+  /** Caller already validated the manifest and export directory in the same migration pass. */
+  readonly manifestValidated?: boolean;
+}
 export interface MigrationEndpoint {
   readonly id: string;
   readonly backend: "sqlite" | "postgres" | "pglite";
@@ -129,7 +133,11 @@ export interface MigrationEndpoint {
     activate?: boolean,
   ) => Promise<void>;
   readonly export: (runId: string, options?: MigrationExportOptions) => Promise<readonly MigrationTuple[]>;
-  readonly import: (manifest: StorageMigrationManifest, exportDirectory: string) => Promise<void>;
+  readonly import: (
+    manifest: StorageMigrationManifest,
+    exportDirectory: string,
+    options?: MigrationImportOptions,
+  ) => Promise<void>;
   readonly epoch: () => Promise<number>;
   readonly close: () => Promise<void>;
 }

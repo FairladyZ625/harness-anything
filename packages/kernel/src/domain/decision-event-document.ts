@@ -293,9 +293,13 @@ export function renderDecisionDocument(
       `claims: ${stableStringify(value.claims)}`,
       `relations: ${stableStringify(value.relations)}`,
       `judgmentConsents: ${stableStringify(value.judgmentConsents)}`,
-      ...(value.reviews.length === 0 ? [] : [`reviews: ${stableStringify(value.reviews)}`]),
-      ...(value.reviewResponses.length === 0 ? [] : [`reviewResponses: ${stableStringify(value.reviewResponses)}`]),
-      ...(value.reviewOverrides.length === 0 ? [] : [`reviewOverrides: ${stableStringify(value.reviewOverrides)}`]),
+      ...((value.reviews ?? []).length === 0 ? [] : [`reviews: ${stableStringify(value.reviews)}`]),
+      ...((value.reviewResponses ?? []).length === 0
+        ? []
+        : [`reviewResponses: ${stableStringify(value.reviewResponses)}`]),
+      ...((value.reviewOverrides ?? []).length === 0
+        ? []
+        : [`reviewOverrides: ${stableStringify(value.reviewOverrides)}`]),
       ...history,
       "---",
     ].join("\n"),
@@ -459,13 +463,13 @@ export function reduceDecisionDocument(
   if (event.type === "decision_review_recorded")
     return {
       ...revision,
-      reviews: [...current.reviews, { ...event.payload, actor: event.actor, reviewedAt: event.occurredAt }],
+      reviews: [...(current.reviews ?? []), { ...event.payload, actor: event.actor, reviewedAt: event.occurredAt }],
     };
   if (event.type === "decision_review_responded")
     return {
       ...revision,
       reviewResponses: [
-        ...current.reviewResponses,
+        ...(current.reviewResponses ?? []),
         ...event.payload.responses.map((response) => ({
           ...response,
           actor: event.actor,
@@ -477,7 +481,7 @@ export function reduceDecisionDocument(
     return {
       ...revision,
       reviewOverrides: [
-        ...current.reviewOverrides,
+        ...(current.reviewOverrides ?? []),
         {
           reviewContentDigest: event.payload.reviewContentDigest,
           reviewIds: event.payload.reviewIds,
@@ -601,11 +605,14 @@ export function decisionAcceptReviewReadiness(
   requirement: DecisionReviewRequirement,
 ): DecisionAcceptReviewReadiness {
   const currentDigest = decisionReviewContentDigest(current, documentBody),
-    blocking = current.reviews
+    reviews = current.reviews ?? [],
+    reviewResponses = current.reviewResponses ?? [],
+    reviewOverrides = current.reviewOverrides ?? [],
+    blocking = reviews
       .filter((review) => review.reviewContentDigest === currentDigest && review.verdict === "changes_requested")
       .filter(
         (review) =>
-          !current.reviewOverrides.some(
+          !reviewOverrides.some(
             (override) =>
               override.reviewContentDigest === currentDigest &&
               override.reason.trim().length > 0 &&
@@ -629,17 +636,17 @@ export function decisionAcceptReviewReadiness(
           "The owner must override the named reviews, or the proposer must amend the content and seek review again.",
       },
     };
-  const approved = current.reviews.some(
+  const approved = reviews.some(
       (review) => review.reviewContentDigest === currentDigest && review.verdict === "approved",
     ),
     reviewRequired =
       requirement === "all" ||
       (requirement === "high" && current.riskTier === "high") ||
       (requirement === "medium_and_high" && current.riskTier !== "low");
-  const changedReviews = approved ? [] : current.reviews.filter(({ verdict }) => verdict === "changes_requested"),
+  const changedReviews = approved ? [] : reviews.filter(({ verdict }) => verdict === "changes_requested"),
     respondedFindings = new Map<string, Set<string>>();
   if (changedReviews.length > 0)
-    for (const { reviewId, findingId } of current.reviewResponses) {
+    for (const { reviewId, findingId } of reviewResponses) {
       const ids = respondedFindings.get(reviewId) ?? new Set<string>();
       ids.add(findingId);
       respondedFindings.set(reviewId, ids);
@@ -723,16 +730,18 @@ export function assertDecisionAcceptReview(
       DECISION_ACCEPT_REVIEW_CRITERION_REF,
       [`ha decision dispatch-review ${current.decisionId} --expected-digest ${currentDigest}`],
     );
-  const selected =
+  const currentReviews = current.reviews ?? [],
+    currentOverrides = current.reviewOverrides ?? [],
+    selected =
       event.payload.reviewId === undefined
         ? undefined
-        : current.reviews.find((review) => review.reviewId === event.payload.reviewId),
-    reviews = current.reviews.map((review) => ({
+        : currentReviews.find((review) => review.reviewId === event.payload.reviewId),
+    reviews = currentReviews.map((review) => ({
       reviewId: review.reviewId,
       verdict: review.verdict,
       submissionDigest: review.reviewContentDigest,
     })),
-    dispositions = current.reviewOverrides.map((override) => ({
+    dispositions = currentOverrides.map((override) => ({
       submissionDigest: override.reviewContentDigest,
       disposedReviewIds: override.reviewIds,
       rationale: override.reason,
@@ -797,13 +806,14 @@ export function assertDecisionReviewMutation(
   documentBody: string,
   event: DecisionEventDraftV1,
 ): void {
-  const digest = decisionReviewContentDigest(current, documentBody);
+  const digest = decisionReviewContentDigest(current, documentBody),
+    currentReviews = current.reviews ?? [];
   if (event.type === "decision_review_recorded") {
     if (event.payload.reviewContentDigest !== digest)
       invalidDecision(
         `Decision review content changed: expected=${event.payload.reviewContentDigest} current=${digest}.`,
       );
-    if (current.reviews.some((review) => review.reviewId === event.payload.reviewId))
+    if (currentReviews.some((review) => review.reviewId === event.payload.reviewId))
       invalidDecision(`Decision reviewId=${event.payload.reviewId} already exists.`);
     if (event.payload.verdict === "changes_requested" && event.payload.findings.length === 0)
       invalidDecision("Decision changes_requested review requires at least one finding.");
@@ -811,7 +821,7 @@ export function assertDecisionReviewMutation(
   }
   if (event.type === "decision_review_responded") {
     const findingsByReview = new Map<string, Set<string>>();
-    for (const review of current.reviews)
+    for (const review of currentReviews)
       if (!findingsByReview.has(review.reviewId))
         findingsByReview.set(review.reviewId, new Set(review.findings.map(({ findingId }) => findingId)));
     for (const response of event.payload.responses)
@@ -825,7 +835,7 @@ export function assertDecisionReviewMutation(
         `Decision review override content changed: expected=${event.payload.reviewContentDigest} current=${digest}.`,
       );
     for (const reviewId of event.payload.reviewIds) {
-      const review = current.reviews.find((candidate) => candidate.reviewId === reviewId);
+      const review = currentReviews.find((candidate) => candidate.reviewId === reviewId);
       if (review?.verdict !== "changes_requested" || review.reviewContentDigest !== digest)
         invalidDecision(`Decision reviewId=${reviewId} is not a current changes_requested review.`);
     }

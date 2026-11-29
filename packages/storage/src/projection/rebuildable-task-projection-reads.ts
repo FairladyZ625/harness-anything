@@ -364,6 +364,7 @@ export function rebuildProjection(
   limit: number,
   onProgress: (progress: TaskProjectionCatchUpProgress) => void = () => undefined,
   onValidationProgress?: Parameters<typeof discardDatabase>[3],
+  ephemeral = false,
 ): ProjectionRebuildReceipt {
   // Rebuild is a schema repair boundary as well as a data replay. Deleting the disposable
   // database ensures CREATE TABLE materializes current DDL instead of retaining any table
@@ -408,6 +409,7 @@ export function rebuildProjection(
         return { current, digest, audit: auditRelationCycles(db) };
       }),
     onValidationProgress,
+    ephemeral,
   );
   transactions += 1;
   return {

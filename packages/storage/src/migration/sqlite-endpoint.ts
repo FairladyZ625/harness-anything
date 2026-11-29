@@ -440,8 +440,8 @@ export function openSqliteMigrationEndpoint(input: {
         throw error;
       }
     },
-    import: async (manifest, exportDirectory) => {
-      await validateStorageManifest(manifest, exportDirectory);
+    import: async (manifest, exportDirectory, options) => {
+      if (!options?.manifestValidated) await validateStorageManifest(manifest, exportDirectory);
       const control = state();
       if (
         control?.runId !== manifest.runId ||

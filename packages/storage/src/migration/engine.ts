@@ -183,7 +183,7 @@ export async function migrateStorage(input: StorageMigrationInput) {
     targetState = prepared;
     checkpoint("target_prepared");
   }
-  await target.import(frozenManifest, input.exportDirectory);
+  await target.import(frozenManifest, input.exportDirectory, { manifestValidated: true });
   checkpoint("target_imported");
   const imported = await target.export(runId, {
     verifyDirectory: input.exportDirectory,
