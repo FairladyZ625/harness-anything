@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import { openSqliteEventStore } from "../../src/store/sqlite-event-store.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -143,9 +143,10 @@ test("activation failure stays read-only; retry or new-epoch abort recovers, inc
 test("export validation refuses version, event/blob/cut corruption and all three SQLite scope losses", async () => {
   const f = await fixture();
   try {
-    const tuples = await f.source.export("recovery"),
+    const exportDir = path.join(f.root, "validate-export"),
+      tuples = await f.source.export("recovery", { exportDirectory: exportDir }),
       manifest = {
-        schema: "storage-migration/v1",
+        schema: "storage-migration/v2",
         versions: storageMigrationVersions,
         repoId,
         runId: "recovery",
@@ -153,19 +154,18 @@ test("export validation refuses version, event/blob/cut corruption and all three
         target: f.target.id,
         tuples,
       } as const;
-    validateStorageManifest(manifest);
-    assert.throws(
-      () => validateStorageManifest({ ...manifest, versions: { ...manifest.versions, reducer: 2 } as never }),
+    await validateStorageManifest(manifest, exportDir);
+    await assert.rejects(
+      validateStorageManifest({ ...manifest, versions: { ...manifest.versions, reducer: 2 } as never }, exportDir),
       { code: "storage_migration_version_unsupported" },
     );
-    assert.throws(
-      () =>
-        validateStorageManifest({
-          ...manifest,
-          tuples: [{ ...tuples[0]!, events: [{ ...tuples[0]!.events[0]!, digest: "sha256:bad" }] }],
-        }),
-      { code: "storage_migration_mismatch" },
-    );
+    const eventsPath = path.join(exportDir, tuples[0]!.files!.events),
+      originalEvents = readFileSync(eventsPath, "utf8"),
+      corrupted = JSON.parse(originalEvents.trim()) as Record<string, unknown>;
+    corrupted.digest = "sha256:bad";
+    writeFileSync(eventsPath, `${JSON.stringify(corrupted)}\n`);
+    await assert.rejects(validateStorageManifest(manifest, exportDir), { code: "storage_migration_mismatch" });
+    writeFileSync(eventsPath, originalEvents);
     assert.throws(() => assertSqliteMigrationScope([...tuples, ...tuples]), {
       code: "storage_migration_multiple_tuples",
     });

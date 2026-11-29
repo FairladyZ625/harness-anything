@@ -3,10 +3,12 @@ import { existsSync, readFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { writeFileDurably } from "../durable-file.ts";
 import { assertMigrationValue, storageMigrationVersions, validateStorageManifest } from "./manifest.ts";
+import { stripTupleFiles } from "./stream-files.ts";
 import {
   StorageMigrationError,
   migrationWritable,
   type MigrationEndpoint,
+  type MigrationTuple,
   type StorageMigrationRecord,
   type StorageMigrationManifest,
 } from "./types.ts";
@@ -93,36 +95,36 @@ export async function migrateStorage(input: StorageMigrationInput) {
     );
   if (sourceState?.runId !== runId && !migrationWritable(sourceState))
     throw new StorageMigrationError("storage_migration_source_retired", "source is not the current writable authority");
-  let tuples = await source.export(runId);
-  if (target.backend === "sqlite") assertSqliteMigrationScope(tuples);
-  const manifest: StorageMigrationManifest = {
-    schema: "storage-migration/v1",
+
+  const makeManifest = (tuples: readonly MigrationTuple[]): StorageMigrationManifest => ({
+    schema: "storage-migration/v2",
     versions: storageMigrationVersions,
     repoId: input.repoId,
     runId,
     source: source.id,
     target: target.id,
     tuples,
-  };
-  validateStorageManifest(manifest);
-  if (targetState?.runId !== runId) {
-    if (
-      (await target.export(runId)).some(
-        (tuple) => tuple.events.length > 0 || tuple.outcomes.length > 0 || tuple.blobs.length > 0,
-      )
-    )
-      throw new StorageMigrationError(
-        "storage_migration_target_not_empty",
-        "use an empty target, retaining the previous authority",
-      );
+  });
+
+  if (targetState?.runId !== runId && !(await target.empty()))
+    throw new StorageMigrationError(
+      "storage_migration_target_not_empty",
+      "use an empty target, retaining the previous authority",
+    );
+
+  let preFreezeTuples: readonly MigrationTuple[] | undefined;
+  if (sourceState?.runId !== runId || mode === "preflight") {
+    preFreezeTuples = await source.export(runId);
+    if (target.backend === "sqlite") assertSqliteMigrationScope(preFreezeTuples);
+    await validateStorageManifest(makeManifest(preFreezeTuples));
   }
   if (mode === "preflight")
     return {
       schema: "storage-migration-receipt/v1",
       runId,
       phase: "preflight",
-      tuples: tuples.length,
-      cuts: tuples.map((tuple) => tuple.cut),
+      tuples: preFreezeTuples!.length,
+      cuts: preFreezeTuples!.map((tuple) => tuple.cut),
     };
   if (sourceState?.runId !== runId) {
     const epoch = Math.max(await source.epoch(), await target.epoch()) + 1,
@@ -133,8 +135,8 @@ export async function migrateStorage(input: StorageMigrationInput) {
         role: "source",
         phase: "freezing",
         epoch,
-        cut: tuples[0]!.cut,
-        tupleCuts: tuples.map((tuple) => ({
+        cut: preFreezeTuples![0]!.cut,
+        tupleCuts: preFreezeTuples!.map((tuple) => ({
           tenantId: tuple.scope.tenantId,
           projectId: tuple.scope.projectId,
           cut: tuple.cut,
@@ -144,20 +146,36 @@ export async function migrateStorage(input: StorageMigrationInput) {
     sourceState = frozen;
     checkpoint("source_frozen");
   }
-  tuples = await source.export(runId);
-  const frozenManifest = { ...manifest, tuples };
-  validateStorageManifest(frozenManifest);
   /* @gate-identity state-store/migration.source.storage.src.migration.engine.filesystem-store */ mkdirSync(
     input.exportDirectory,
     { recursive: true },
   );
-  if (existsSync(manifestPath))
+  let frozenManifest: StorageMigrationManifest;
+  if (existsSync(manifestPath)) {
+    const retained = JSON.parse(readFileSync(manifestPath, "utf8")) as StorageMigrationManifest;
+    await validateStorageManifest(retained, input.exportDirectory);
+    if (target.backend === "sqlite") assertSqliteMigrationScope(retained.tuples);
+    const liveTuples = await source.export(runId, {
+      verifyDirectory: input.exportDirectory,
+      verifyTuples: retained.tuples,
+      ...(preFreezeTuples ? { verifiedWitnesses: preFreezeTuples } : {}),
+    });
     assertMigrationValue(
-      JSON.parse(readFileSync(manifestPath, "utf8")),
-      frozenManifest,
+      { ...retained, tuples: stripTupleFiles(retained.tuples) },
+      { ...makeManifest(liveTuples), tuples: stripTupleFiles(liveTuples) },
       "retained source snapshot differs",
     );
-  else writeFileDurably(manifestPath, `${JSON.stringify(frozenManifest)}\n`, 0o600);
+    frozenManifest = retained;
+  } else {
+    const tuples = await source.export(runId, {
+      exportDirectory: input.exportDirectory,
+      ...(preFreezeTuples ? { verifiedWitnesses: preFreezeTuples } : {}),
+    });
+    if (target.backend === "sqlite") assertSqliteMigrationScope(tuples);
+    frozenManifest = makeManifest(tuples);
+    await validateStorageManifest(frozenManifest, input.exportDirectory);
+    writeFileDurably(manifestPath, `${JSON.stringify(frozenManifest)}\n`, 0o600);
+  }
   checkpoint("manifest_published");
   if (targetState?.runId !== runId) {
     const prepared: StorageMigrationRecord = { ...sourceState!, role: "target", phase: "prepared" };
@@ -165,10 +183,17 @@ export async function migrateStorage(input: StorageMigrationInput) {
     targetState = prepared;
     checkpoint("target_prepared");
   }
-  await target.import(frozenManifest);
+  await target.import(frozenManifest, input.exportDirectory);
   checkpoint("target_imported");
-  const imported = await target.export(runId);
-  assertMigrationValue(imported, tuples, "event/blob/outcome bytes, cut or complete projection reconciliation differs");
+  const imported = await target.export(runId, {
+    verifyDirectory: input.exportDirectory,
+    verifyTuples: frozenManifest.tuples,
+  });
+  assertMigrationValue(
+    stripTupleFiles(imported),
+    stripTupleFiles(frozenManifest.tuples),
+    "event/blob/outcome bytes, cut or complete projection reconciliation differs",
+  );
   checkpoint("audit_passed");
   if (sourceState!.phase === "freezing") {
     const sealed = { ...sourceState!, phase: "source_sealed" as const };
@@ -197,7 +222,7 @@ export async function migrateStorage(input: StorageMigrationInput) {
     runId,
     phase: "target_activated",
     manifestPath,
-    cuts: tuples.map((tuple) => tuple.cut),
+    cuts: frozenManifest.tuples.map((tuple) => tuple.cut),
     replicaRecovery: "full_snapshot_required",
   };
 }

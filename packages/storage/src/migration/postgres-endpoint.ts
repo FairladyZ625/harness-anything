@@ -10,6 +10,8 @@ import { randomUUID } from "node:crypto";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { isMigrationImportEvent } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
+import { recordStorageScopeSummary } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
+import { sha256Bytes, sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { documentNodeKind } from "../document-node-kind.ts";
 import {
   canonicalDocumentClaims,
@@ -17,24 +19,35 @@ import {
   canonicalDocumentRetirements,
   contentClaims,
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
-import { canonicalEventEntityRefs } from "@harness-anything/kernel";
-import {
-  advanceConfirmedRepoCut,
-  resolveConfirmedRepoCut,
-  afterPostgresCommit,
-  withPostgresTransaction,
-} from "../postgres/transaction.ts";
-import { updateDocumentHeads, type PostgresEventStoreScope } from "../postgres/pg-event-store.ts";
+import { resolveConfirmedRepoCut, withPostgresTransaction } from "../postgres/transaction.ts";
+import type { PostgresEventStoreScope } from "../postgres/pg-event-store.ts";
 import { createPgTaskProjectionSource } from "../pg/pg-task-source.ts";
-import { rebuildPgProjection } from "../pg/pg-task-event-materialize.ts";
-import { assertMigrationValue, validateStorageManifest } from "./manifest.ts";
-import { auditMigrationProjection } from "./projection.ts";
+import { assertMigrationValue, sameMigrationValue } from "./manifest.ts";
+import { auditMigrationProjection, withMigrationTempDir } from "./projection.ts";
 import { createMigrationGrant } from "./postgres-grant.ts";
+import { loadPgMigrationManifest } from "./postgres-import.ts";
+import {
+  MIGRATION_BLOB_BATCH_BYTES,
+  MIGRATION_BLOB_BATCH_COUNT,
+  MIGRATION_EVENT_BATCH_SIZE,
+  MIGRATION_OUTCOME_BATCH_SIZE,
+  createCanonicalStreamDigest,
+  createMigrationBlobWriter,
+  openNdjsonReplaySource,
+  openNdjsonWriter,
+  resolveExportPath,
+  tupleFilesForIndex,
+} from "./stream-files.ts";
 import {
   StorageMigrationError,
+  type MigrationBlobEntry,
+  type MigrationDocumentHead,
   type MigrationEndpoint,
-  type StorageMigrationRecord,
+  type MigrationEvent,
+  type MigrationExportOptions,
+  type MigrationOutcome,
   type MigrationTuple,
+  type StorageMigrationRecord,
 } from "./types.ts";
 
 export async function openPgMigrationEndpoint(input: {
@@ -90,7 +103,8 @@ export async function openPgMigrationEndpoint(input: {
           { tenantId: b.tenant_id, projectId: b.project_id },
         ),
       );
-  const exportTuples = async (runId: string): Promise<readonly MigrationTuple[]> => {
+
+  const exportTuples = async (runId: string, options?: MigrationExportOptions): Promise<readonly MigrationTuple[]> => {
     const scopes = (
       await pool.query<{ tenant_id: string; project_id: string; policy_epoch: string; readers: string[] }>(
         "SELECT tenant_id,project_id,policy_epoch,readers FROM ha_repo_heads WHERE repo_id=$1 ORDER BY tenant_id,project_id",
@@ -112,174 +126,475 @@ export async function openPgMigrationEndpoint(input: {
       reader = grant?.pool ?? pool,
       tuples: MigrationTuple[] = [];
     try {
-      for (const tupleScope of scopes) {
-        const tupleKey = [tupleScope.tenantId, tupleScope.projectId, repoId];
-        const { completeHead, ...data } = await withPostgresTransaction(
-          reader,
-          async (client) => {
-            const confirmed = await resolveConfirmedRepoCut(client, tupleScope, repoId);
-            if (!confirmed) throw new StorageMigrationError("storage_migration_conflict", "repository head is missing");
-            const rows = (
-                await client.query<Record<string, unknown>>(
-                  "SELECT *, COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS stamp FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND revision<=$4 ORDER BY revision",
-                  [...tupleKey, confirmed.confirmedRevision],
-                )
-              ).rows,
-              events = rows.map((row) => ({
-                revision: Number(row.revision),
-                opId: String(row.op_id),
-                eventJson: String(row.event_json),
-                occurredAt: String(row.occurred_at),
-                recordedAt: String(row.stamp),
-                digest: row.event_digest as `sha256:${string}`,
-                readers: row.readers as string[],
-                policyEpoch: Number(row.policy_epoch),
-              })),
-              outcomes = (
-                await client.query<Record<string, unknown>>(
-                  "SELECT *, COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS stamp FROM ha_command_outcomes WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND replication_sequence IS NOT NULL AND replication_sequence<=$4 ORDER BY op_id",
-                  [...tupleKey, confirmed.confirmedSequence],
-                )
-              ).rows
-                .map((row) => ({
-                  opId: String(row.op_id),
-                  status: row.status as "accepted_durable" | "rejected",
-                  firstRevision: row.first_revision == null ? null : Number(row.first_revision),
-                  lastRevision: row.last_revision == null ? null : Number(row.last_revision),
-                  intentDigest: row.intent_digest as `sha256:${string}`,
-                  summary: String(row.intent_summary),
-                  rejectionCode: row.rejection_code as string | null,
-                  recordedAt: String(row.stamp),
-                  memberOpIds: row.member_op_ids as string[],
-                  readers: row.readers as string[],
-                  policyEpoch: Number(row.policy_epoch),
-                }))
-                .sort((a, b) => (a.opId < b.opId ? -1 : a.opId > b.opId ? 1 : 0)),
-              blobs = (
-                await client.query<{
-                  sha256: string;
-                  size: string;
-                  body: Buffer;
-                  readers: string[];
-                  policy_epoch: string;
-                }>(
-                  "SELECT * FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[]) ORDER BY sha256",
-                  [
-                    ...tupleKey.slice(0, 2),
-                    [
-                      ...new Set(
-                        events.flatMap((row) =>
-                          contentClaims(parseCanonicalEvent(row.eventJson)).map((claim) => claim.sha256),
-                        ),
-                      ),
-                    ],
-                  ],
-                )
-              ).rows.map((row) => ({
-                sha256: row.sha256,
-                size: Number(row.size),
-                bodyBase64: row.body.toString("base64"),
-                readers: row.readers,
-                policyEpoch: Number(row.policy_epoch),
-              }));
-            const persisted = (
-              await client.query<{ revision: string; head_digest: string | null }>(
-                "SELECT revision,head_digest FROM ha_repo_heads WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3",
-                tupleKey,
+      for (let tupleIndex = 0; tupleIndex < scopes.length; tupleIndex++) {
+        const tupleScope = scopes[tupleIndex]!,
+          tupleKey = [tupleScope.tenantId, tupleScope.projectId, repoId],
+          verifyTuple = options?.verifyDirectory
+            ? options.verifyTuples?.find(
+                (candidate) =>
+                  candidate.scope.tenantId === tupleScope.tenantId &&
+                  candidate.scope.projectId === tupleScope.projectId,
               )
-            ).rows[0]!;
-            const derived = canonicalLedgerCut(
-              repoId,
-              events.at(-1)
-                ? { revision: events.at(-1)!.revision, opId: events.at(-1)!.opId, eventDigest: events.at(-1)!.digest }
+            : undefined,
+          needsScratchDir = options?.exportDirectory === undefined && verifyTuple === undefined,
+          files = tupleFilesForIndex(tupleIndex);
+
+        const persistExport = options?.exportDirectory !== undefined;
+        const exportOneTuple = async (stageDir: string | null) => {
+          const blobsWriter =
+              stageDir && persistExport ? openNdjsonWriter(resolveExportPath(stageDir, files.blobs), true) : null,
+            eventsWriter = stageDir ? openNdjsonWriter(resolveExportPath(stageDir, files.events), persistExport) : null,
+            outcomesWriter =
+              stageDir && persistExport ? openNdjsonWriter(resolveExportPath(stageDir, files.outcomes), true) : null,
+            documentHeadsWriter =
+              stageDir && persistExport
+                ? openNdjsonWriter(resolveExportPath(stageDir, files.documentHeads), true)
                 : null,
+            blobWriter = stageDir ? createMigrationBlobWriter(stageDir, files.blobDirectory) : null,
+            eventOffsets: number[] = [],
+            eventLengths: number[] = [];
+
+          const abortWriters = () => {
+            blobsWriter?.abort();
+            eventsWriter?.abort();
+            outcomesWriter?.abort();
+            documentHeadsWriter?.abort();
+          };
+
+          let scanResult: {
+            readonly completeHead: boolean;
+            readonly cut: MigrationTuple["cut"];
+            readonly counts: MigrationTuple["counts"];
+            readonly digests: MigrationTuple["digests"];
+            readonly scopeSummary: MigrationTuple["scopeSummary"];
+            readonly headIdentity: {
+              readonly revision: number;
+              readonly opId: string;
+              readonly eventDigest: `sha256:${string}`;
+            } | null;
+          };
+
+          try {
+            scanResult = await withPostgresTransaction(
+              reader,
+              async (client) => {
+                const confirmed = await resolveConfirmedRepoCut(client, tupleScope, repoId);
+                if (!confirmed)
+                  throw new StorageMigrationError("storage_migration_conflict", "repository head is missing");
+
+                const eventsDigest = createCanonicalStreamDigest(),
+                  outcomesDigest = createCanonicalStreamDigest(),
+                  blobsDigest = createCanonicalStreamDigest(),
+                  documentHeadsDigest = createCanonicalStreamDigest(),
+                  claimedBlobSizes = new Map<string, number>(),
+                  eventOpIds: string[] = [],
+                  documentHeads = new Map<string, MigrationDocumentHead>(),
+                  scopeSummary = { hasReaders: false, hasNonZeroPolicyEpoch: false };
+                recordStorageScopeSummary(scopeSummary, tupleScope);
+                let lastEvent: MigrationEvent | null = null,
+                  outcomeCount = 0,
+                  blobCount = 0,
+                  blobBytes = 0;
+                const noteScope = (row: { readonly readers: readonly string[]; readonly policyEpoch: number }) =>
+                  recordStorageScopeSummary(scopeSummary, row);
+
+                // 1. Stream events in bounded revision pages.
+                let afterRevision = 0;
+                for (;;) {
+                  const page = await client.query<Record<string, unknown>>(
+                    "SELECT *, COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"')) AS stamp FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND revision>$4 AND revision<=$5 ORDER BY revision LIMIT $6",
+                    [...tupleKey, afterRevision, confirmed.confirmedRevision, MIGRATION_EVENT_BATCH_SIZE],
+                  );
+                  if (page.rows.length === 0) break;
+                  for (const raw of page.rows) {
+                    const row: MigrationEvent = {
+                        revision: Number(raw.revision),
+                        opId: String(raw.op_id),
+                        eventJson: String(raw.event_json),
+                        occurredAt: String(raw.occurred_at),
+                        recordedAt: String(raw.stamp),
+                        digest: raw.event_digest as `sha256:${string}`,
+                        readers: raw.readers as string[],
+                        policyEpoch: Number(raw.policy_epoch),
+                      },
+                      index = eventOpIds.length,
+                      event = parseCanonicalEvent(row.eventJson);
+                    if (
+                      row.revision !== index + 1 ||
+                      event.workspaceRevision !== row.revision ||
+                      event.opId !== row.opId ||
+                      event.occurredAt !== row.occurredAt ||
+                      row.digest !== `sha256:${sha256Text(row.eventJson)}`
+                    )
+                      throw new StorageMigrationError(
+                        "storage_migration_mismatch",
+                        `event bytes, digest or revision differ at ${index + 1}`,
+                      );
+                    for (const claim of contentClaims(event)) {
+                      const prev = claimedBlobSizes.get(claim.sha256);
+                      if (prev !== undefined && prev !== claim.size)
+                        throw new StorageMigrationError(
+                          "storage_migration_mismatch",
+                          `conflicting blob size for ${claim.sha256}`,
+                        );
+                      claimedBlobSizes.set(claim.sha256, claim.size);
+                    }
+                    for (const claim of canonicalDocumentClaims(event))
+                      documentHeads.set(claim.path, {
+                        path: claim.path,
+                        sha256: claim.sha256,
+                        size: claim.size,
+                        nodeKind: documentNodeKind(
+                          isMigrationImportEvent(event) ? canonicalDocumentMode(event, claim.path) : "100644",
+                        ),
+                        revision: row.revision,
+                        readers: row.readers,
+                        policyEpoch: row.policyEpoch,
+                      });
+                    for (const { path: retiredPath } of canonicalDocumentRetirements(event))
+                      documentHeads.set(retiredPath, {
+                        path: retiredPath,
+                        sha256: null,
+                        size: null,
+                        nodeKind: null,
+                        revision: row.revision,
+                        readers: row.readers,
+                        policyEpoch: row.policyEpoch,
+                      });
+                    eventOpIds.push(row.opId);
+                    eventsDigest.push(row);
+                    noteScope(row);
+                    if (eventsWriter) {
+                      const written = eventsWriter.emit(row);
+                      eventOffsets.push(written.offset);
+                      eventLengths.push(written.length);
+                    }
+                    lastEvent = row;
+                  }
+                  afterRevision = lastEvent!.revision;
+                  if (page.rows.length < MIGRATION_EVENT_BATCH_SIZE) break;
+                }
+
+                const persisted = (
+                  await client.query<{ revision: string; head_digest: string | null }>(
+                    "SELECT revision,head_digest FROM ha_repo_heads WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3",
+                    tupleKey,
+                  )
+                ).rows[0]!;
+                const headIdentity = lastEvent
+                    ? { revision: lastEvent.revision, opId: lastEvent.opId, eventDigest: lastEvent.digest }
+                    : null,
+                  derived = canonicalLedgerCut(repoId, headIdentity);
+                assertMigrationValue(
+                  confirmed.confirmedRevision,
+                  derived.revision,
+                  "PostgreSQL persisted head revision differs",
+                );
+                if (derived.revision > 0 && Number(persisted.revision) === confirmed.confirmedRevision)
+                  assertMigrationValue(
+                    persisted.head_digest,
+                    derived.headDigest,
+                    "PostgreSQL persisted headDigest differs",
+                  );
+
+                // 2. Stream command outcomes via a server-side cursor in canonical C-collation op_id order.
+                const covered = new Uint8Array(eventOpIds.length),
+                  outcomeCursor = `ha_mig_outcomes_${randomUUID().replaceAll("-", "")}`;
+                let coveredCount = 0;
+                await client.query(
+                  `DECLARE "${outcomeCursor}" NO SCROLL CURSOR FOR SELECT *, COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS stamp FROM ha_command_outcomes WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND replication_sequence IS NOT NULL AND replication_sequence<=$4 ORDER BY op_id COLLATE "C"`,
+                  [...tupleKey, confirmed.confirmedSequence],
+                );
+                try {
+                  for (;;) {
+                    const page = await client.query<Record<string, unknown>>(
+                      `FETCH ${MIGRATION_OUTCOME_BATCH_SIZE} FROM "${outcomeCursor}"`,
+                    );
+                    if (page.rows.length === 0) break;
+                    for (const raw of page.rows) {
+                      const outcome: MigrationOutcome = {
+                        opId: String(raw.op_id),
+                        status: raw.status as "accepted_durable" | "rejected",
+                        firstRevision: raw.first_revision == null ? null : Number(raw.first_revision),
+                        lastRevision: raw.last_revision == null ? null : Number(raw.last_revision),
+                        intentDigest: raw.intent_digest as `sha256:${string}`,
+                        summary: String(raw.intent_summary),
+                        rejectionCode: raw.rejection_code as string | null,
+                        recordedAt: String(raw.stamp),
+                        memberOpIds: raw.member_op_ids as string[],
+                        readers: raw.readers as string[],
+                        policyEpoch: Number(raw.policy_epoch),
+                      };
+                      if (outcome.firstRevision === null) {
+                        if (outcome.lastRevision !== null || outcome.memberOpIds.length > 0)
+                          throw new StorageMigrationError(
+                            "storage_migration_mismatch",
+                            `command ${outcome.opId} membership differs`,
+                          );
+                        if (outcome.status === "rejected" && !outcome.rejectionCode)
+                          throw new StorageMigrationError(
+                            "storage_migration_invalid",
+                            "rejected outcome has events or no rejection",
+                          );
+                      } else {
+                        if (outcome.status === "rejected")
+                          throw new StorageMigrationError(
+                            "storage_migration_invalid",
+                            "rejected outcome has events or no rejection",
+                          );
+                        if (
+                          outcome.lastRevision === null ||
+                          outcome.firstRevision < 1 ||
+                          outcome.lastRevision < outcome.firstRevision ||
+                          outcome.lastRevision > eventOpIds.length
+                        )
+                          throw new StorageMigrationError(
+                            "storage_migration_mismatch",
+                            `command ${outcome.opId} membership differs`,
+                          );
+                        assertMigrationValue(
+                          outcome.memberOpIds,
+                          eventOpIds.slice(outcome.firstRevision - 1, outcome.lastRevision),
+                          `command ${outcome.opId} membership differs`,
+                        );
+                        for (let rev = outcome.firstRevision; rev <= outcome.lastRevision; rev++) {
+                          if (covered[rev - 1])
+                            throw new StorageMigrationError(
+                              "storage_migration_invalid",
+                              "event belongs to multiple outcomes",
+                            );
+                          covered[rev - 1] = 1;
+                          coveredCount++;
+                        }
+                      }
+                      outcomesDigest.push(outcome);
+                      outcomesWriter?.emit(outcome);
+                      noteScope(outcome);
+                      outcomeCount++;
+                    }
+                    if (page.rows.length < MIGRATION_OUTCOME_BATCH_SIZE) break;
+                  }
+                } finally {
+                  await client.query(`CLOSE "${outcomeCursor}"`);
+                }
+                if (coveredCount !== eventOpIds.length)
+                  throw new StorageMigrationError("storage_migration_invalid", "events are missing command outcomes");
+
+                // 3. Stream content blobs in byte-bounded batches in canonical sha256 order.
+                const sortedBlobHashes = [...claimedBlobSizes.keys()].sort();
+                let cursor = 0;
+                while (cursor < sortedBlobHashes.length) {
+                  const batchHashes: string[] = [];
+                  let batchEstimatedBytes = 0;
+                  while (cursor < sortedBlobHashes.length) {
+                    const hash = sortedBlobHashes[cursor]!,
+                      estSize = claimedBlobSizes.get(hash) ?? 0;
+                    if (
+                      batchHashes.length > 0 &&
+                      (batchHashes.length >= MIGRATION_BLOB_BATCH_COUNT ||
+                        batchEstimatedBytes + estSize > MIGRATION_BLOB_BATCH_BYTES)
+                    )
+                      break;
+                    batchHashes.push(hash);
+                    batchEstimatedBytes += estSize;
+                    cursor++;
+                  }
+                  const blobRows = await client.query<{
+                    sha256: string;
+                    size: string;
+                    body: Buffer;
+                    readers: string[];
+                    policy_epoch: string;
+                  }>(
+                    "SELECT sha256, size, body, readers, policy_epoch FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
+                    [tupleScope.tenantId, tupleScope.projectId, batchHashes],
+                  );
+                  const byHash = new Map(blobRows.rows.map((row) => [row.sha256, row]));
+                  for (const sha256 of batchHashes) {
+                    const row = byHash.get(sha256);
+                    if (!row) throw new StorageMigrationError("storage_migration_mismatch", `missing blob ${sha256}`);
+                    const expectedSize = claimedBlobSizes.get(sha256)!,
+                      size = Number(row.size);
+                    if (size !== expectedSize || row.body.byteLength !== size || sha256Bytes(row.body) !== sha256)
+                      throw new StorageMigrationError("storage_migration_mismatch", `blob ${sha256} differs`);
+                    const entry: MigrationBlobEntry = {
+                      sha256,
+                      size,
+                      readers: row.readers,
+                      policyEpoch: Number(row.policy_epoch),
+                    };
+                    blobsDigest.push(entry);
+                    noteScope(entry);
+                    blobCount++;
+                    blobBytes += size;
+                    blobWriter?.stage(sha256, row.body);
+                    blobsWriter?.emit(entry);
+                  }
+                }
+                blobWriter?.flush();
+
+                // 4. Hash/write document heads in canonical path order.
+                const sortedHeads = [...documentHeads.values()].sort((a, b) =>
+                  a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+                );
+                for (const docHead of sortedHeads) {
+                  documentHeadsDigest.push(docHead);
+                  documentHeadsWriter?.emit(docHead);
+                  noteScope(docHead);
+                }
+
+                return {
+                  completeHead: Number(persisted.revision) === confirmed.confirmedRevision,
+                  cut: derived,
+                  headIdentity,
+                  counts: {
+                    events: eventOpIds.length,
+                    outcomes: outcomeCount,
+                    blobs: blobCount,
+                    blobBytes,
+                    documentHeads: sortedHeads.length,
+                  },
+                  digests: {
+                    events: eventsDigest.digest(),
+                    outcomes: outcomesDigest.digest(),
+                    blobs: blobsDigest.digest(),
+                    documentHeads: documentHeadsDigest.digest(),
+                  },
+                  scopeSummary,
+                };
+              },
+              tupleScope,
+              { isolationLevel: "repeatable read" },
             );
+
+            blobsWriter?.commit();
+            eventsWriter?.commit();
+            outcomesWriter?.commit();
+            documentHeadsWriter?.commit();
+          } catch (error) {
+            abortWriters();
+            throw error;
+          }
+
+          if (verifyTuple) {
             assertMigrationValue(
-              confirmed.confirmedRevision,
-              derived.revision,
-              "PostgreSQL persisted head revision differs",
+              {
+                scope: tupleScope,
+                cut: scanResult.cut,
+                counts: scanResult.counts,
+                digests: scanResult.digests,
+                scopeSummary: scanResult.scopeSummary,
+              },
+              {
+                scope: verifyTuple.scope,
+                cut: verifyTuple.cut,
+                counts: verifyTuple.counts,
+                digests: verifyTuple.digests,
+                scopeSummary: verifyTuple.scopeSummary,
+              },
+              "event/blob/outcome bytes, cut or complete projection reconciliation differs",
             );
-            if (derived.revision > 0 && Number(persisted.revision) === confirmed.confirmedRevision)
-              assertMigrationValue(
-                persisted.head_digest,
-                derived.headDigest,
-                "PostgreSQL persisted headDigest differs",
-              );
-            const documentHeads = new Map<string, MigrationTuple["documentHeads"][number]>();
-            for (const row of events) {
-              const event = parseCanonicalEvent(row.eventJson);
-              for (const claim of canonicalDocumentClaims(event))
-                documentHeads.set(claim.path, {
-                  path: claim.path,
-                  sha256: claim.sha256,
-                  size: claim.size,
-                  nodeKind: documentNodeKind(
-                    isMigrationImportEvent(event) ? canonicalDocumentMode(event, claim.path) : "100644",
-                  ),
-                  revision: row.revision,
-                  readers: row.readers,
-                  policyEpoch: row.policyEpoch,
+          }
+
+          const witnessCandidate = options?.verifiedWitnesses?.find(
+            (candidate) =>
+              candidate.scope.tenantId === tupleScope.tenantId && candidate.scope.projectId === tupleScope.projectId,
+          );
+          let projectionWitness: MigrationTuple["projection"];
+          if (
+            witnessCandidate &&
+            sameMigrationValue(
+              {
+                scope: witnessCandidate.scope,
+                cut: witnessCandidate.cut,
+                counts: witnessCandidate.counts,
+                digests: witnessCandidate.digests,
+                scopeSummary: witnessCandidate.scopeSummary,
+              },
+              {
+                scope: tupleScope,
+                cut: scanResult.cut,
+                counts: scanResult.counts,
+                digests: scanResult.digests,
+                scopeSummary: scanResult.scopeSummary,
+              },
+            )
+          ) {
+            projectionWitness = witnessCandidate.projection;
+          } else {
+            const replayRoot = stageDir ?? options!.verifyDirectory!,
+              replayFiles = verifyTuple?.files ?? files,
+              replaySource = openNdjsonReplaySource({
+                eventsFilePath: resolveExportPath(replayRoot, replayFiles.events),
+                exportDirectory: replayRoot,
+                blobDirectory: replayFiles.blobDirectory,
+                head: scanResult.headIdentity,
+                ...(stageDir ? { index: { offsets: eventOffsets, lengths: eventLengths } } : {}),
+              });
+            try {
+              // The current projection is comparable only at the complete head. A confirmed prefix
+              // has its own canonical replay witness; reading the latest projection would leak the tail.
+              if (!scanResult.completeHead) {
+                projectionWitness = await auditMigrationProjection(repoId, replaySource);
+              } else {
+                await auditPgProjectionRows(pool, reader, {
+                  scope: tupleScope,
+                  repoId,
+                  cutRevision: scanResult.cut.revision,
                 });
-              for (const { path } of canonicalDocumentRetirements(event))
-                documentHeads.set(path, {
-                  path,
-                  sha256: null,
-                  size: null,
-                  nodeKind: null,
-                  revision: row.revision,
-                  readers: row.readers,
-                  policyEpoch: row.policyEpoch,
+                const projection = createPgTaskProjectionSource({
+                  pool: reader,
+                  repoId,
+                  scope: { ...tupleScope, readers: [] },
+                  now: () => "1970-01-01T00:00:00.000Z",
                 });
+                try {
+                  projectionWitness = await auditMigrationProjection(repoId, replaySource, projection);
+                } finally {
+                  await projection.close();
+                }
+              }
+            } finally {
+              replaySource.close();
             }
-            return {
-              completeHead: Number(persisted.revision) === confirmed.confirmedRevision,
-              scope: tupleScope,
-              documentHeads: [...documentHeads.values()].sort((a, b) =>
-                a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
-              ),
-              events,
-              outcomes,
-              blobs,
-              cut: canonicalLedgerCut(
-                repoId,
-                events.at(-1)
-                  ? { revision: events.at(-1)!.revision, opId: events.at(-1)!.opId, eventDigest: events.at(-1)!.digest }
-                  : null,
-              ),
-            };
-          },
-          tupleScope,
-          { isolationLevel: "repeatable read" },
-        );
-        // The current projection is comparable only at the complete head. A confirmed prefix
-        // has its own canonical replay witness; reading the latest projection would leak the tail.
-        if (!completeHead) {
-          tuples.push({ ...data, projection: await auditMigrationProjection(repoId, data) });
-          continue;
-        }
-        await auditPgProjectionRows(pool, reader, data);
-        const projection = createPgTaskProjectionSource({
-          pool: reader,
-          repoId,
-          scope: { ...tupleScope, readers: [] },
-          now: () => "1970-01-01T00:00:00.000Z",
-        });
-        try {
-          tuples.push({ ...data, projection: await auditMigrationProjection(repoId, data, projection) });
-        } finally {
-          await projection.close();
-        }
+          }
+
+          tuples.push({
+            scope: tupleScope,
+            cut: scanResult.cut,
+            counts: scanResult.counts,
+            digests: scanResult.digests,
+            scopeSummary: scanResult.scopeSummary,
+            ...(options?.exportDirectory ? { files } : {}),
+            projection: projectionWitness,
+          });
+        };
+
+        if (needsScratchDir)
+          await withMigrationTempDir("ha-pg-migration-stage-", (scratchDir) => exportOneTuple(scratchDir));
+        else await exportOneTuple(options?.exportDirectory ?? null);
       }
       return tuples;
     } finally {
       if (!input.preparedGrant) await grant?.close();
     }
   };
+
   return {
     id: `${backend}:${input.identity ?? identity}:${repoId}`,
     backend,
     state: () => transact(async (client) => (await authority(client))?.migration_control ?? null),
     marker: (runId) => transact(async (client) => Boolean((await authority(client))?.activation_markers[runId])),
+    empty: () =>
+      transact(async (client) => {
+        const heads = await head(client);
+        if (heads.some((row) => Number(row.revision) !== 0)) return false;
+        if ((await client.query("SELECT 1 FROM ha_events WHERE repo_id=$1 LIMIT 1", [repoId])).rows.length > 0)
+          return false;
+        return (
+          (await client.query("SELECT 1 FROM ha_command_outcomes WHERE repo_id=$1 LIMIT 1", [repoId])).rows.length === 0
+        );
+      }),
     epoch: () =>
       transact(async (client) =>
         Math.max(
@@ -367,188 +682,8 @@ export async function openPgMigrationEndpoint(input: {
           `migration:${next.runId}`,
         ]);
       }),
-    import: async (manifest) => {
-      validateStorageManifest(manifest);
-      for (const tuple of manifest.tuples)
-        await withPostgresTransaction(
-          pool,
-          async (client) => {
-            const current = (await authority(client, true))?.migration_control;
-            if (
-              current?.runId !== manifest.runId ||
-              current.role !== "target" ||
-              !["prepared", "activation_failed"].includes(current.phase)
-            )
-              throw new StorageMigrationError(
-                "storage_migration_conflict",
-                "PostgreSQL import requires prepared target",
-              );
-            const capabilities = getClientDialectCapabilities(client),
-              s = tuple.scope,
-              k = [s.tenantId, s.projectId, repoId];
-            await client.query(
-              dialectUpsertValuesSql(capabilities, {
-                table: "ha_repo_heads",
-                columns: [
-                  { name: "tenant_id", valueSql: "$1::text" },
-                  { name: "project_id", valueSql: "$2::text" },
-                  { name: "repo_id", valueSql: "$3::text" },
-                  { name: "readers", valueSql: "$4::text[]" },
-                  { name: "policy_epoch", valueSql: "$5::bigint" },
-                  { name: "migration_control", valueSql: "$6::jsonb" },
-                  { name: "writer_epoch", valueSql: "$7::bigint" },
-                  { name: "writer_holder_id", valueSql: "$8::text" },
-                ],
-                conflictColumns: ["tenant_id", "project_id", "repo_id"],
-              }),
-              [...k, s.readers, s.policyEpoch, JSON.stringify(current), current.epoch, `migration:${manifest.runId}`],
-            );
-            for (const blob of tuple.blobs)
-              await client.query(
-                dialectUpsertValuesSql(capabilities, {
-                  table: "ha_content_blobs",
-                  columns: [
-                    { name: "tenant_id", valueSql: "$1::text" },
-                    { name: "project_id", valueSql: "$2::text" },
-                    { name: "sha256", valueSql: "$3::text" },
-                    { name: "size", valueSql: "$4::bigint" },
-                    { name: "body", valueSql: "$5::bytea" },
-                    { name: "readers", valueSql: "$6::text[]" },
-                    { name: "policy_epoch", valueSql: "$7::bigint" },
-                  ],
-                  conflictColumns: ["tenant_id", "project_id", "sha256"],
-                }),
-                [
-                  s.tenantId,
-                  s.projectId,
-                  blob.sha256,
-                  blob.size,
-                  Buffer.from(blob.bodyBase64, "base64"),
-                  blob.readers,
-                  blob.policyEpoch,
-                ],
-              );
-            for (const row of tuple.events) {
-              const event = parseCanonicalEvent(row.eventJson);
-              await client.query(
-                dialectUpsertValuesSql(capabilities, {
-                  table: "ha_events",
-                  columns: [
-                    { name: "tenant_id", valueSql: "$1::text" },
-                    { name: "project_id", valueSql: "$2::text" },
-                    { name: "repo_id", valueSql: "$3::text" },
-                    { name: "revision", valueSql: "$4::bigint" },
-                    { name: "op_id", valueSql: "$5::text" },
-                    { name: "event_id", valueSql: "$6::text" },
-                    { name: "event_type", valueSql: "$7::text" },
-                    { name: "event_json", valueSql: "$8::text" },
-                    { name: "event_digest", valueSql: "$9::text" },
-                    { name: "occurred_at", valueSql: "$10::text" },
-                    { name: "actor_refs", valueSql: "$11::text[]" },
-                    { name: "entity_refs", valueSql: "$12::text[]" },
-                    { name: "readers", valueSql: "$13::text[]" },
-                    { name: "policy_epoch", valueSql: "$14::bigint" },
-                    { name: "recorded_at", valueSql: "$15::text::timestamptz" },
-                    { name: "recorded_at_text", valueSql: "$15::text" },
-                  ],
-                  conflictColumns: ["tenant_id", "project_id", "repo_id", "revision"],
-                }),
-                [
-                  ...k,
-                  row.revision,
-                  row.opId,
-                  event.eventId,
-                  event.type,
-                  row.eventJson,
-                  row.digest,
-                  row.occurredAt,
-                  [event.actor.principal.personId, ...(event.actor.executor ? [event.actor.executor.id] : [])],
-                  canonicalEventEntityRefs(event),
-                  row.readers,
-                  row.policyEpoch,
-                  row.recordedAt,
-                ],
-              );
-              await updateDocumentHeads(
-                client,
-                { ...s, readers: row.readers, policyEpoch: row.policyEpoch },
-                repoId,
-                event as never,
-              );
-            }
-            for (const o of tuple.outcomes)
-              await client.query(
-                dialectUpsertValuesSql(capabilities, {
-                  table: "ha_command_outcomes",
-                  columns: [
-                    { name: "tenant_id", valueSql: "$1::text" },
-                    { name: "project_id", valueSql: "$2::text" },
-                    { name: "repo_id", valueSql: "$3::text" },
-                    { name: "op_id", valueSql: "$4::text" },
-                    { name: "status", valueSql: "$5::text" },
-                    { name: "first_revision", valueSql: "$6::bigint" },
-                    { name: "last_revision", valueSql: "$7::bigint" },
-                    { name: "intent_digest", valueSql: "$8::text" },
-                    { name: "intent_summary", valueSql: "$9::text" },
-                    { name: "rejection_code", valueSql: "$10::text" },
-                    { name: "recorded_at", valueSql: "$11::text::timestamptz" },
-                    { name: "member_op_ids", valueSql: "$12::text[]" },
-                    { name: "readers", valueSql: "$13::text[]" },
-                    { name: "policy_epoch", valueSql: "$14::bigint" },
-                    { name: "recorded_at_text", valueSql: "$11::text" },
-                    { name: "replication_sequence", valueSql: "0::bigint" },
-                  ],
-                  conflictColumns: ["tenant_id", "project_id", "repo_id", "op_id"],
-                }),
-                [
-                  ...k,
-                  o.opId,
-                  o.status,
-                  o.firstRevision,
-                  o.lastRevision,
-                  o.intentDigest,
-                  o.summary,
-                  o.rejectionCode,
-                  o.recordedAt,
-                  o.memberOpIds,
-                  o.readers,
-                  o.policyEpoch,
-                ],
-              );
-            const last = tuple.events.at(-1),
-              history = randomUUID();
-            await client.query("SET LOCAL synchronous_commit = on");
-            await client.query(
-              "UPDATE ha_repo_heads SET revision=$4,head_op_id=$5,head_event_digest=$6,head_digest=$7,replication_history=$8 WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3",
-              [
-                ...k,
-                tuple.cut.revision,
-                last?.opId ?? null,
-                last?.digest ?? null,
-                last ? tuple.cut.headDigest : null,
-                history,
-              ],
-            );
-            afterPostgresCommit(client, () =>
-              advanceConfirmedRepoCut(client, s, repoId, {
-                history,
-                confirmedRevision: tuple.cut.revision,
-                confirmedSequence: 0,
-              }),
-            );
-            await rebuildPgProjection(client, s, {
-              events: tuple.events.map((row) => parseCanonicalEvent(row.eventJson)),
-              sourceRevision: tuple.cut.revision,
-              readContentBlob: (sha256) => {
-                const b = tuple.blobs.find((blob) => blob.sha256 === sha256);
-                return b ? Buffer.from(b.bodyBase64, "base64") : null;
-              },
-              readEventReaders: (event) => tuple.events[event.workspaceRevision - 1]!.readers,
-            });
-          },
-          tuple.scope,
-        );
-    },
+    import: (manifest, exportDirectory) =>
+      loadPgMigrationManifest({ pool, repoId, manifest, exportDirectory, authority }),
     close: async () => {},
   };
 }

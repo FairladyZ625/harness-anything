@@ -1,38 +1,132 @@
-import { readPgProjectionStoredRows } from "../pg/pg-projection-stored-rows.ts";
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
+import { createTextDigestAccumulator } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { getClientDialectCapabilities } from "../postgres/dialect.ts";
+import type { PostgresEventStoreScope } from "../postgres/pg-event-store.ts";
 import { ensurePgProjectionSchema, PG_PROJECTION_AUDIT_TABLES } from "../pg/pg-projection-schema.ts";
-import { rebuildPgProjection } from "../pg/pg-task-event-materialize.ts";
+import { pgProjectionStoredRows } from "../pg/pg-projection-stored-rows.ts";
+import { rebuildPgProjectionStream, type PgProjectionRebuildStreamBatch } from "../pg/pg-task-event-materialize.ts";
 import { withPostgresTransaction } from "../postgres/transaction.ts";
-import { canonicalJson } from "../projection/rebuildable-task-projection-sql.ts";
 import { assertMigrationValue } from "./manifest.ts";
-import type { MigrationTuple } from "./types.ts";
+import { MIGRATION_EVENT_BATCH_SIZE, feedCanonicalJson } from "./stream-files.ts";
 
-async function rows(client: PoolClient, tuple: Pick<MigrationTuple, "scope">) {
-  const result: Record<string, unknown> = {},
-    scope = tuple.scope;
-  for (const table of PG_PROJECTION_AUDIT_TABLES) {
-    const values = await readPgProjectionStoredRows(client, table, scope, {
-      excludeColumns: ["updated_at", "state_digest"],
-    });
-    result[table] = values.sort((a, b) => canonicalJson(a).localeCompare(canonicalJson(b)));
+const EXCLUDE_COLUMNS = ["updated_at", "state_digest"] as const;
+const AUDIT_FETCH_BATCH = 500;
+const MASK_64 = (1n << 64n) - 1n;
+
+interface TableMultisetDigest {
+  readonly count: number;
+  readonly sum: string;
+  readonly xor: string;
+}
+
+function normalizeStoredRow(
+  table: string,
+  raw: Record<string, unknown>,
+  resolvedTerm?: string | null,
+): Record<string, unknown> {
+  const excluded = new Set<string>(EXCLUDE_COLUMNS),
+    next: Record<string, unknown> = {};
+  if (table === "ha_decision_read_status") excluded.add("generation");
+  if (table === "ha_decision_positions") excluded.add("term_slot");
+  for (const [key, value] of Object.entries(raw)) {
+    if (!excluded.has(key)) next[key] = value;
   }
+  if (table === "ha_decision_positions") next.term = resolvedTerm ?? null;
+  return next;
+}
+
+async function digestTable(
+  client: PoolClient,
+  table: string,
+  scope: PostgresEventStoreScope,
+): Promise<TableMultisetDigest> {
+  const capabilities = getClientDialectCapabilities(client),
+    stored = pgProjectionStoredRows(table),
+    cursorName = `ha_audit_${randomUUID().replaceAll("-", "")}`,
+    whereSql = "projection.tenant_id=$1 AND projection.project_id=$2 AND projection.policy_epoch=$3",
+    params = [scope.tenantId, scope.projectId, scope.policyEpoch];
+  let querySql: string;
+  if (capabilities.supportsExtendedJsonb) {
+    const subtractSql = `(${stored.row})-${EXCLUDE_COLUMNS.map((col) => `'${col}'`).join("-")}`;
+    querySql = `SELECT ${subtractSql} AS row_value FROM ${stored.from} WHERE ${whereSql}`;
+  } else {
+    const extraSelect = table === "ha_decision_positions" ? ", dictionary.term AS resolved_term" : "";
+    querySql = `SELECT row_to_json(projection) AS row_value${extraSelect} FROM ${stored.from} WHERE ${whereSql}`;
+  }
+
+  // Order-independent 256-bit modular sum + XOR multiset hash over per-row canonical SHA-256 digests:
+  // O(1) memory regardless of table size while catching any added, deleted, duplicated, or mutated row.
+  let count = 0;
+  const sum = [0n, 0n, 0n, 0n],
+    xor = [0n, 0n, 0n, 0n];
+
+  await client.query(`DECLARE "${cursorName}" NO SCROLL CURSOR FOR ${querySql}`, params);
+  try {
+    for (;;) {
+      const page = await client.query<{ row_value: Record<string, unknown>; resolved_term?: string | null }>(
+        `FETCH ${AUDIT_FETCH_BATCH} FROM "${cursorName}"`,
+      );
+      if (page.rows.length === 0) break;
+      for (const entry of page.rows) {
+        const normalized = capabilities.supportsExtendedJsonb
+            ? entry.row_value
+            : normalizeStoredRow(table, entry.row_value, entry.resolved_term),
+          rowAcc = createTextDigestAccumulator("sha256");
+        feedCanonicalJson(rowAcc.feed, normalized);
+        const digestHex = rowAcc.digest().slice("sha256:".length),
+          digest = Buffer.from(digestHex, "hex");
+        let carry = 0n;
+        for (let index = 3; index >= 0; index--) {
+          const word = digest.readBigUInt64BE(index * 8),
+            added = sum[index]! + word + carry;
+          sum[index] = added & MASK_64;
+          carry = added >> 64n;
+          xor[index] = xor[index]! ^ word;
+        }
+        count++;
+      }
+      if (page.rows.length < AUDIT_FETCH_BATCH) break;
+    }
+  } finally {
+    await client.query(`CLOSE "${cursorName}"`);
+  }
+
+  const formatWords = (words: readonly bigint[]) => words.map((word) => word.toString(16).padStart(16, "0")).join("");
+  return { count, sum: formatWords(sum), xor: formatWords(xor) };
+}
+
+async function digestProjectionTables(
+  client: PoolClient,
+  scope: PostgresEventStoreScope,
+): Promise<Record<string, TableMultisetDigest>> {
+  const result: Record<string, TableMultisetDigest> = {};
+  for (const table of PG_PROJECTION_AUDIT_TABLES) result[table] = await digestTable(client, table, scope);
   return result;
 }
+
 /** A same-dialect replay compares complete model values, including models without public lists.
  * Allocation slots resolve to exact words; unused dictionary addresses have no search meaning.
  * Every posting column remains. Wall-clock timestamps and the lazily computed digest are excluded.
  * The management transaction owns an isolated schema; the source is read by its granted login.
+ * Both replay and table comparison stream in bounded batches so large repositories stay in O(1) RAM.
  */
 export async function auditPgProjectionRows(
   admin: Pool,
   reader: Pool,
-  tuple: Omit<MigrationTuple, "projection">,
+  input: {
+    readonly scope: PostgresEventStoreScope;
+    readonly repoId: string;
+    readonly cutRevision: number;
+  },
 ): Promise<void> {
-  const actual = await withPostgresTransaction(reader, (client) => rows(client, tuple), tuple.scope, {
-      isolationLevel: "repeatable read",
-    }),
+  const actual = await withPostgresTransaction(
+      reader,
+      (client) => digestProjectionTables(client, input.scope),
+      input.scope,
+      { isolationLevel: "repeatable read" },
+    ),
     schema = `ha_replay_${randomUUID().replaceAll("-", "")}`;
   await withPostgresTransaction(
     admin,
@@ -46,7 +140,7 @@ export async function auditPgProjectionRows(
       await client.query(
         `INSERT INTO "${schema}".ha_events SELECT * FROM ha_events
           WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND repo_id=$4 AND revision<=$5`,
-        [tuple.scope.tenantId, tuple.scope.projectId, tuple.scope.policyEpoch, tuple.cut.repoId, tuple.cut.revision],
+        [input.scope.tenantId, input.scope.projectId, input.scope.policyEpoch, input.repoId, input.cutRevision],
       );
       // Event triggers must resolve the replay's own derived ref index as well.
       await client.query(
@@ -55,24 +149,50 @@ export async function auditPgProjectionRows(
       await client.query(
         `INSERT INTO "${schema}".ha_event_entity_refs SELECT * FROM ha_event_entity_refs
           WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND repo_id=$4 AND revision<=$5`,
-        [tuple.scope.tenantId, tuple.scope.projectId, tuple.scope.policyEpoch, tuple.cut.repoId, tuple.cut.revision],
+        [input.scope.tenantId, input.scope.projectId, input.scope.policyEpoch, input.repoId, input.cutRevision],
       );
       await client.query(`SET LOCAL search_path TO "${schema}", public`);
       await ensurePgProjectionSchema(client, { indexBuild: "isolated" });
-      await rebuildPgProjection(client, tuple.scope, {
-        events: tuple.events.map((row) => parseCanonicalEvent(row.eventJson)),
-        sourceRevision: tuple.cut.revision,
-        readEventReaders: (event) => tuple.events[event.workspaceRevision - 1]!.readers,
-        readContentBlob: (sha256) => {
-          const blob = tuple.blobs.find((value) => value.sha256 === sha256);
-          return blob ? Buffer.from(blob.bodyBase64, "base64") : null;
+      async function* replayBatches(): AsyncGenerator<PgProjectionRebuildStreamBatch> {
+        let afterRevision = 0;
+        for (;;) {
+          const page = await client.query<{ revision: string; event_json: string; readers: string[] }>(
+            `SELECT revision, event_json, readers FROM "${schema}".ha_events
+              WHERE revision > $1 ORDER BY revision LIMIT $2`,
+            [afterRevision, MIGRATION_EVENT_BATCH_SIZE],
+          );
+          if (page.rows.length === 0) break;
+          const readersByRevision = new Map<number, readonly string[]>(),
+            events = page.rows.map((row) => {
+              const rev = Number(row.revision);
+              readersByRevision.set(rev, row.readers);
+              return parseCanonicalEvent(row.event_json);
+            });
+          yield {
+            events,
+            readEventReaders: (event) => readersByRevision.get(event.workspaceRevision) ?? input.scope.readers,
+          };
+          afterRevision = Number(page.rows.at(-1)!.revision);
+          if (page.rows.length < MIGRATION_EVENT_BATCH_SIZE) break;
+        }
+      }
+      await rebuildPgProjectionStream(client, input.scope, {
+        batches: replayBatches(),
+        sourceRevision: input.cutRevision,
+        readContentBlob: async (sha256) => {
+          const result = await client.query<{ body: Buffer }>(
+            "SELECT body FROM public.ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
+            [input.scope.tenantId, input.scope.projectId, sha256],
+          );
+          const body = result.rows[0]?.body;
+          return body === undefined ? null : Uint8Array.from(body);
         },
       });
-      const expected = await rows(client, tuple);
+      const expected = await digestProjectionTables(client, input.scope);
       assertMigrationValue(actual, expected, "complete PostgreSQL projection rows differ from canonical replay");
       await client.query(`DROP SCHEMA "${schema}" CASCADE`);
     },
-    tuple.scope,
+    input.scope,
     { rollbackOnly: () => true },
   );
 }

@@ -427,13 +427,24 @@ test(
         seed.outcomes.map((row) => row.opId),
         [base.event.opId],
       );
-      const exported = await migration.export("case-d");
+      const caseDExportDir = path.join(fixture.root, "migration-case-d"),
+        exported = await migration.export("case-d", { exportDirectory: caseDExportDir }),
+        caseDEvents = readFileSync(path.join(caseDExportDir, exported[0]!.files!.events), "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { opId: string }),
+        caseDOutcomes = readFileSync(path.join(caseDExportDir, exported[0]!.files!.outcomes), "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { opId: string });
       assert.deepEqual(
-        exported[0]!.outcomes.map((row) => row.opId),
+        caseDOutcomes.map((row) => row.opId),
         [base.event.opId],
       );
       assert.deepEqual(
-        exported[0]!.events.map((row) => row.opId),
+        caseDEvents.map((row) => row.opId),
         [base.event.opId],
       );
       console.log("FENCED_SURFACES", JSON.stringify({ observations, replication, metadata, seed, exported }));
@@ -525,21 +536,44 @@ test(
         rejected = assert.rejects(writing, { code: "publication_indeterminate" });
       await fixture.adminPool.query("SELECT pg_cancel_backend($1)", [await blocked(fixture)]);
       await rejected;
-      const tuples = await endpoint.export("export-gap"),
-        tuple = tuples[0]!;
+      const exportGapDir = path.join(fixture.root, "migration-export-gap"),
+        tuples = await endpoint.export("export-gap", { exportDirectory: exportGapDir }),
+        tuple = tuples[0]!,
+        exportedEventsText = readFileSync(path.join(exportGapDir, tuple.files!.events), "utf8"),
+        exportedOutcomesText = readFileSync(path.join(exportGapDir, tuple.files!.outcomes), "utf8"),
+        exportedBlobsText = readFileSync(path.join(exportGapDir, tuple.files!.blobs), "utf8"),
+        exportedEvents = exportedEventsText
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { opId: string }),
+        exportedOutcomes = exportedOutcomesText
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { opId: string }),
+        exportedBlobs = exportedBlobsText
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { sha256: string });
       assert.equal(tuples.length, 1);
       assert.deepEqual(
-        tuple.events.map((row) => row.opId),
+        exportedEvents.map((row) => row.opId),
         [base.event.opId, baseDocument.event.opId],
       );
-      assert.deepEqual(tuple.outcomes.map((row) => row.opId).sort(), [base.event.opId, baseDocument.event.opId].sort());
       assert.deepEqual(
-        tuple.blobs.map((row) => row.sha256),
+        exportedOutcomes.map((row) => row.opId).sort(),
+        [base.event.opId, baseDocument.event.opId].sort(),
+      );
+      assert.deepEqual(
+        exportedBlobs.map((row) => row.sha256),
         [baseDocument.blobs[0]!.sha256],
       );
       assert.equal(tuple.cut.revision, 2);
-      assert.equal(JSON.stringify(tuple).includes(pending.event.opId), false);
-      assert.equal(JSON.stringify(tuple).includes(pending.blobs[0]!.sha256), false);
+      const serialized = `${JSON.stringify(tuple)}\n${exportedEventsText}\n${exportedOutcomesText}\n${exportedBlobsText}`;
+      assert.equal(serialized.includes(pending.event.opId), false);
+      assert.equal(serialized.includes(pending.blobs[0]!.sha256), false);
       assert.equal(
         (await fixture.adminPool.query("SELECT 1 FROM pg_namespace WHERE nspname LIKE 'ha_replay_%'")).rowCount,
         0,

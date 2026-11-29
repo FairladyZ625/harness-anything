@@ -232,6 +232,7 @@ export function docBundle(
   revision: number,
   opId: string,
   target: string,
+  baseBlobSha256: string | null = null,
 ): CanonicalWriteBundle {
   const hash = sha256Text(body),
     value: DocEventV1 = {
@@ -249,7 +250,7 @@ export function docBundle(
         changes: [
           {
             path: target,
-            baseBlobSha256: null,
+            baseBlobSha256,
             policyId: DOC_POLICY_ID,
             candidate: {
               sha256: hash,

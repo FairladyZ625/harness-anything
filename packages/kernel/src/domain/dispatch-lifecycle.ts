@@ -1062,6 +1062,15 @@ export function isDispatchAttemptExitedUnsettled(view: DispatchLifecycleView): b
   );
 }
 
+/** True when a dispatch lifecycle group holds an in-flight or unsettled runtime attempt that prevents cold storage freeze. */
+export function dispatchBlocksColdMigration(view: DispatchLifecycleView): boolean {
+  return (
+    !view.policy.attemptSettled ||
+    view.policy.capacity !== "released" ||
+    (!view.policy.canResolveRuling && !view.policy.fallbackPending)
+  );
+}
+
 /** True when the dispatch attempt closed with canonical cancellation outcome. */
 export function isDispatchAttemptCancelled(view: DispatchLifecycleView): boolean {
   return view.attempt.outcome === "cancelled";

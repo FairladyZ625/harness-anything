@@ -17,10 +17,10 @@ export interface PostgresEventStoreScope extends PostgresScopeClaims {
 type ScopeRow = Pick<PostgresEventStoreScope, "readers" | "policyEpoch">;
 interface MigrationTuple {
   readonly scope: ScopeRow;
-  readonly events: readonly ScopeRow[];
-  readonly blobs: readonly ScopeRow[];
-  readonly outcomes: readonly ScopeRow[];
-  readonly documentHeads: readonly ScopeRow[];
+  readonly scopeSummary?: {
+    readonly hasReaders: boolean;
+    readonly hasNonZeroPolicyEpoch: boolean;
+  };
 }
 export class StorageMigrationError extends Error {
   readonly code: string;
@@ -59,6 +59,14 @@ export function assertPostgresClaims(claims: PostgresScopeClaims): void {
     throw new TypeError("PostgreSQL scope claims require tenant, project, and a non-negative safe policy epoch.");
 }
 
+export function recordStorageScopeSummary(
+  summary: { hasReaders: boolean; hasNonZeroPolicyEpoch: boolean },
+  row: ScopeRow,
+): void {
+  if (row.readers.length > 0) summary.hasReaders = true;
+  if (row.policyEpoch !== 0) summary.hasNonZeroPolicyEpoch = true;
+}
+
 export function assertSqliteMigrationScope(tuples: readonly MigrationTuple[]): void {
   if (tuples.length !== 1)
     throw new StorageMigrationError(
@@ -66,17 +74,9 @@ export function assertSqliteMigrationScope(tuples: readonly MigrationTuple[]): v
       "SQLite requires exactly one tenant/project tuple",
     );
   const tuple = tuples[0]!;
-  if (
-    [tuple.scope, ...tuple.events, ...tuple.blobs, ...tuple.outcomes, ...tuple.documentHeads].some(
-      (row) => row.readers.length > 0,
-    )
-  )
+  if (tuple.scope.readers.length > 0 || tuple.scopeSummary?.hasReaders)
     throw new StorageMigrationError("storage_migration_readers", "SQLite cannot enforce PostgreSQL readers");
-  if (
-    [tuple.scope, ...tuple.events, ...tuple.blobs, ...tuple.outcomes, ...tuple.documentHeads].some(
-      (row) => row.policyEpoch !== 0,
-    )
-  )
+  if (tuple.scope.policyEpoch !== 0 || tuple.scopeSummary?.hasNonZeroPolicyEpoch)
     throw new StorageMigrationError("storage_migration_policy_epoch", "SQLite cannot enforce policy_epoch");
 }
 
@@ -108,7 +108,11 @@ export const storageScopePolicy = {
   sources: [
     "policy:packages/kernel:packages/kernel/src/domain/storage-scope-policy.ts#resolvePostgresEventStoreScope:ba92d31e4752cfe77e5b624ae15c2bc8",
     "policy:packages/kernel:packages/kernel/src/domain/storage-scope-policy.ts#assertPostgresClaims:5312ed68cf1379a960ba250924adeb03",
-    "policy:packages/kernel:packages/kernel/src/domain/storage-scope-policy.ts#assertSqliteMigrationScope:e9df009a089b3adb05b87c3d43c6a0a5",
+    "policy:packages/kernel:packages/kernel/src/domain/storage-scope-policy.ts#assertSqliteMigrationScope:405121634b143757fed1459ef10ff407",
+    "policy:packages/kernel:packages/kernel/src/domain/storage-scope-policy.ts#recordStorageScopeSummary:e30d1efbf48f0a824152b78e03373d3c",
+    "policy:packages/storage:packages/storage/src/migration/manifest.ts#validateTuple.scopeSummary.hasNonZeroPolicyEpoch:bb5b2637783487deb837f3e8e4c5e81f",
+    "policy:packages/storage:packages/storage/src/migration/postgres-endpoint.ts#openPgMigrationEndpoint.exportTuples.exportOneTuple.scopeSummary.hasNonZeroPolicyEpoch:bb5b2637783487deb837f3e8e4c5e81f",
+    "policy:packages/storage:packages/storage/src/migration/sqlite-endpoint.ts#openSqliteMigrationEndpoint.readTuple.scopeSummary.hasNonZeroPolicyEpoch:bb5b2637783487deb837f3e8e4c5e81f",
     "policy:packages/kernel:packages/kernel/src/domain/storage-scope-policy.ts#assertPostgresStoreScope:65ffee98d53d13b57074855fe60cdec4",
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-mode.ts#entityActionCommandTopology.admission:a4d055f9412c87a6ddbcd189bb633bf5",
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-mode.ts#builtinOccurrenceCommandTopology:86945640cccf42d8d1e1bae20f80699e",
@@ -146,7 +150,7 @@ export const storageScopePolicyJudgments = [
     sources: [
       {
         candidateId:
-          "judgment:packages/kernel:packages/kernel/src/domain/storage-scope-policy.ts#assertSqliteMigrationScope:6502b8bec6d4fa49753bc330e176e8c7",
+          "judgment:packages/kernel:packages/kernel/src/domain/storage-scope-policy.ts#assertSqliteMigrationScope:06facb6c63e4b47799bf86725828c437",
         route: "storage-scope",
       },
     ],
