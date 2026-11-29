@@ -11,6 +11,7 @@ import {
   BINARY_DATA_FRAME_TAG,
   BINARY_DATA_HEADER_BYTES,
   CENTER_MOVED_DETAILS_CAPABILITY,
+  OBJECT_MANIFEST_TOTALS_CAPABILITY,
   REPLICATION_BINARY_CHUNK_BYTES,
   REPLICATION_CHUNK_BYTES,
   REPLICATION_FRAME_BYTES,
@@ -612,4 +613,42 @@ test("fleet-basebackup/v4 supports v4 metadata schema, hot/cold manifest tiers, 
       }),
     ),
   );
+});
+
+test("object-manifest-totals/v1 supports optional global totals on replica.objects.manifest and rejects malformed totals", () => {
+  assert.equal(OBJECT_MANIFEST_TOTALS_CAPABILITY, "object-manifest-totals/v1");
+  const legacyManifest: ReplicationFrame = {
+    type: "replica.objects.manifest",
+    entries: [{ sha256: "a".repeat(64), size: 16 }],
+    done: false,
+  };
+  const modernManifest: ReplicationFrame = {
+    type: "replica.objects.manifest",
+    entries: [{ sha256: "a".repeat(64), size: 16, tier: "hot" }],
+    done: false,
+    totalObjects: 284_236,
+    totalBytes: 9_062_432_100,
+  };
+  const emptyModernManifest: ReplicationFrame = {
+    type: "replica.objects.manifest",
+    entries: [],
+    done: true,
+    totalObjects: 0,
+    totalBytes: 0,
+  };
+
+  for (const frame of [legacyManifest, modernManifest, emptyModernManifest]) {
+    assert.deepEqual(parseReplicationFrame(serializeReplicationFrame(frame).trimEnd()), frame);
+  }
+
+  for (const invalid of [
+    { ...legacyManifest, totalObjects: -1, totalBytes: 100 },
+    { ...legacyManifest, totalObjects: 1.5, totalBytes: 100 },
+    { ...legacyManifest, totalObjects: 10, totalBytes: -1 },
+    { ...legacyManifest, totalObjects: 10, totalBytes: null },
+    { ...legacyManifest, totalObjects: "10", totalBytes: 100 },
+    { ...legacyManifest, totalObjects: 10, totalBytes: 100, extra: true },
+  ]) {
+    assert.throws(() => parseReplicationFrame(JSON.stringify(invalid)), undefined, JSON.stringify(invalid));
+  }
 });
