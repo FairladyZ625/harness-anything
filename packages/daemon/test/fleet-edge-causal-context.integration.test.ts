@@ -436,15 +436,19 @@ test(
   },
 );
 // Dispatch refreshes missing files from the accepted cut before context admission.
-// Locally edited files and unreadable directories retain their own failures.
+// Directory collisions remain in place and fail context admission with domain errors.
 for (const probe of [
   { name: "task absent", code: "task_read_failed", message: /Task context is unavailable/u },
   { name: "package absent", code: "runtime_task_package_unavailable", message: /exactly one/u },
   { name: "plan missing", code: "runtime_instance_not_found", message: /unavailable-instance/u },
-  { name: "plan unreadable", code: "EISDIR", message: /EISDIR/u },
+  {
+    name: "plan unreadable",
+    code: "runtime_task_package_unavailable",
+    message: /has no readable mirrored task plan/u,
+  },
   { name: "mission absent", code: "runtime_mission_unavailable", message: /no current mirrored mission/u },
   { name: "mission missing", code: "runtime_instance_not_found", message: /unavailable-instance/u },
-  { name: "mission unreadable", code: "EISDIR", message: /EISDIR/u },
+  { name: "mission unreadable", code: "runtime_mission_unavailable", message: /mission probe is unreadable/u },
   { name: "mission empty", code: "runtime_mission_unavailable", message: /is empty/u },
   {
     name: "contract unreadable",
