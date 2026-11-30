@@ -913,9 +913,9 @@ export const hostKernelPolicies = [
 export const daemonProtocolFleetPolicy = {
   id: "daemon-protocol-fleet",
   ownerRef: "host",
-  unit: "daemon protocol/client/transport/Fleet limits, retries and timeouts",
+  unit: "daemon protocol/client/transport/Fleet limits, retries, timeouts and concurrency",
   bounds:
-    "Keep the existing daemon protocol, client reconnect, transport admission, access receipt and Fleet frame/retry budgets exactly unchanged.",
+    "Keep the existing daemon protocol, client reconnect, transport admission, access receipt and Fleet frame/retry budgets exactly unchanged. Local replica object reuse runs at most 48 stat/link operations at once.",
   defaultValue: {
     access: { receiptListLimit: 200 },
     client: {
@@ -1009,7 +1009,7 @@ export const daemonProtocolFleetPolicy = {
   version: 1,
   scope: "daemon protocol, client, transport, access and Fleet boundary",
   reason: "Centralize existing daemon budgets in the shared host policy while preserving every consumer default.",
-  fixtures: ["tools/gates/test/ontology-closure.test.mjs"],
+  fixtures: ["tools/gates/test/ontology-closure.test.mjs", "packages/daemon/test/walreceiver-object-reuse.test.ts"],
   sources: [
     "policy:packages/daemon:packages/daemon/src/daemon-host/client/local-json-rpc-stream.ts#streamDaemonFacetAt.attempts:0f3f8f1d4d2b3cb3518129e932a80bbe",
     "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/stream-client.ts#consumeDaemonStream.attempts:87804f17b0cc01971fc91f536fa1a35f",
@@ -1052,6 +1052,7 @@ export const daemonProtocolFleetPolicy = {
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonProtocolFleetPolicy.defaultValue.fleet.gitFetchTimeoutMs:8979cf749d51122e293d09030f287c1a",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonProtocolFleetPolicy.defaultValue.fleet.taskWaitTimeoutMs:1c160852548d4dc6b7acf3a528d3a561",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonProtocolFleetPolicy.defaultValue.fleet.taskContentTimeoutMs:33ab8bb94761a54a57544b3d8ced30ef",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/walreceiver.ts#REPLICA_OBJECT_REUSE_CONCURRENCY:cf370e83bdf621792ae1bba3ef052420",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonProtocolFleetPolicy.defaultValue.fleet.docShowBudgetLimits:5a82c2ef623788998aaa6060ca20d3bf",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonProtocolFleetPolicy.defaultValue.protocol.validationValueLimit:57b3c91038c3ab87fa1f2cdf55f8c4e5",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonProtocolFleetPolicy.defaultValue.protocol.validationStringLimit:07f41bc7323820043bb906142b0d39d6",

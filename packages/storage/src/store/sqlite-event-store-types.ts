@@ -146,6 +146,21 @@ export interface SqliteEventStore {
     },
     eventBytes?: readonly string[],
   ) => SqliteCommandOutcome;
+  /**
+   * Runs historical `appendCommand` calls in one immediate transaction.
+   * Replica seed hydration uses it so hundreds of thousands of outcomes are not one commit each.
+   */
+  readonly runWriteTransaction: <A>(run: () => A) => A;
+  /** File-backed TEMP scratch for streaming canonical-seed.ndjson. Dropped before the store closes. */
+  readonly beginReplicaSeedScratch: () => void;
+  readonly insertReplicaSeedEvents: (
+    rows: readonly { readonly ordinal: number; readonly eventJson: string; readonly recordedAt: string }[],
+  ) => void;
+  readonly readReplicaSeedEventRange: (
+    firstOrdinal: number,
+    lastOrdinal: number,
+  ) => readonly { readonly eventJson: string; readonly recordedAt: string }[];
+  readonly clearReplicaSeedScratch: () => void;
   /** Internal admission seam: the caller has validated the canonical bundle before invoking this. */
   readonly appendValidatedBundle: (
     input: {

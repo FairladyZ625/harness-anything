@@ -1597,9 +1597,9 @@ export const nonStateIoDeclarations = Object.freeze([
     category: "environment-io",
     subtype: "replica-snapshot-staging",
     reason:
-      "Creates ephemeral snapshot object staging directory before atomic generation installation; canonical state remains in the ledger. Signal: mkdir in tryReuseExistingObject.",
+      "Pre-creates the 256 content-addressed hex prefix directories in ephemeral snapshot object staging so object reuse does not mkdir once per blob. Canonical state remains in the ledger. Signal: mkdir in prepareObjectPrefixDirectories.",
     api: "mkdir",
-    scope: "tryReuseExistingObject",
+    scope: "prepareObjectPrefixDirectories",
   },
   {
     id: "environment-io.2b3c4d5e6f708192",

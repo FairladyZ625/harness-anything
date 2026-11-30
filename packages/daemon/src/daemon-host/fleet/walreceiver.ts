@@ -208,7 +208,47 @@ function findExistingObjectPaths(viewRoot: string): readonly string[] {
   return roots;
 }
 
-async function tryReuseExistingObject(
+/** Local object reuse runs this many stat/link operations at once. */
+export const REPLICA_OBJECT_REUSE_CONCURRENCY = 48;
+
+export function objectPrefixNames(): readonly string[] {
+  return Array.from({ length: 256 }, (_, index) => index.toString(16).padStart(2, "0"));
+}
+
+/** Create `00`–`ff` once so a quarter-million object links do not each call mkdir. */
+export async function prepareObjectPrefixDirectories(stagedObjectsDir: string): Promise<void> {
+  await Promise.all(
+    objectPrefixNames().map((prefix) =>
+      /* @gate-identity non-state/environment-io.1a2b3c4d5e6f7081 */ mkdir(path.join(stagedObjectsDir, prefix), {
+        recursive: true,
+      }),
+    ),
+  );
+}
+
+export async function mapWithBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  visit: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const workers = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  await Promise.all(
+    Array.from({ length: workers }, async () => {
+      for (;;) {
+        const index = cursor;
+        cursor += 1;
+        if (index >= items.length) return;
+        results[index] = await visit(items[index]!, index);
+      }
+    }),
+  );
+  return results;
+}
+
+export async function tryReuseExistingObject(
   stagedObjectsDir: string,
   existingRoots: readonly string[],
   sha256: string,
@@ -226,14 +266,14 @@ async function tryReuseExistingObject(
     if (!existsSync(candidate)) continue;
     const candidateStat = statSync(candidate);
     if (!candidateStat.isFile() || candidateStat.size !== expectedSize) continue;
-    await /* @gate-identity non-state/environment-io.1a2b3c4d5e6f7081 */ mkdir(path.dirname(stagedTarget), {
-      recursive: true,
-    });
     try {
       await /* @gate-identity non-state/environment-io.2b3c4d5e6f708192 */ link(candidate, stagedTarget);
     } catch (error) {
       consumeKnownError(error);
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") return true;
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        const raced = statSync(stagedTarget);
+        if (raced.isFile() && raced.size === expectedSize) return true;
+      }
       await /* @gate-identity non-state/environment-io.3c4d5e6f708192a3 */ copyFile(candidate, stagedTarget);
     }
     return true;
@@ -479,6 +519,7 @@ export async function runWalReceiver(input: {
       await /* @gate-identity non-state/environment-io.8192a3b4c5d6e7f8 */ mkdir(stagedObjectsDir, {
         recursive: true,
       });
+      await prepareObjectPrefixDirectories(stagedObjectsDir);
       const existingRoots = findExistingObjectPaths(path.dirname(input.directory));
       const deferColdBlobs = Boolean(options?.deferColdBlobs);
       const coldBucket = "cold" as const;
@@ -525,8 +566,12 @@ export async function runWalReceiver(input: {
         }
         const wantedSizes = new Map<string, number>();
         const wantSha256s: string[] = [];
-        for (const entry of manifest.entries) {
-          const have = await tryReuseExistingObject(stagedObjectsDir, existingRoots, entry.sha256, entry.size);
+        const reused = await mapWithBoundedConcurrency(manifest.entries, REPLICA_OBJECT_REUSE_CONCURRENCY, (entry) =>
+          tryReuseExistingObject(stagedObjectsDir, existingRoots, entry.sha256, entry.size),
+        );
+        for (let index = 0; index < manifest.entries.length; index += 1) {
+          const entry = manifest.entries[index]!;
+          const have = reused[index] === true;
           if (deferColdBlobs && entry.tier === coldBucket) continue;
           const entryWireBytes = entry.size + 72;
           cumulativeObjectsTarget += 1;

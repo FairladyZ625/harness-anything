@@ -616,6 +616,33 @@ function openSqliteEventStoreInternal(
       return writer ? { repoId, ...writer } : null;
     },
     appendCommand,
+    runWriteTransaction: (run) => transaction(run),
+    beginReplicaSeedScratch: () => {
+      query("PRAGMA temp_store=FILE");
+      query("DROP TABLE IF EXISTS seed_event");
+      query(
+        "CREATE TEMP TABLE seed_event(ordinal INTEGER PRIMARY KEY, event_json TEXT NOT NULL, recorded_at TEXT NOT NULL)",
+      );
+    },
+    insertReplicaSeedEvents: (rows) => {
+      if (rows.length === 0) return;
+      transaction(() => {
+        for (const row of rows)
+          query("INSERT INTO seed_event(ordinal, event_json, recorded_at) VALUES (?,?,?)", [
+            row.ordinal,
+            row.eventJson,
+            row.recordedAt,
+          ]);
+      });
+    },
+    readReplicaSeedEventRange: (firstOrdinal, lastOrdinal) =>
+      query("SELECT event_json, recorded_at FROM seed_event WHERE ordinal>=? AND ordinal<=? ORDER BY ordinal", [
+        firstOrdinal,
+        lastOrdinal,
+      ]).map((row) => ({ eventJson: String(row.event_json), recordedAt: String(row.recorded_at) })),
+    clearReplicaSeedScratch: () => {
+      query("DROP TABLE IF EXISTS seed_event");
+    },
     appendValidatedBundle: ({ events, intent, ...input }) => {
       const eventBytes = events.map(serializeCanonicalEventUnchecked),
         terminal = events.at(-1)!;
