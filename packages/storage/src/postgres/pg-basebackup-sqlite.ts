@@ -50,7 +50,7 @@ interface PgEventQueryRow {
 
 interface PgOutcomeQueryRow {
   readonly op_id: string;
-  readonly status: "accepted_durable" | "rejected";
+  readonly status: SqliteCommandOutcome["status"];
   readonly first_revision: string | null;
   readonly last_revision: string | null;
   readonly intent_digest: `sha256:${string}`;
