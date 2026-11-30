@@ -2,16 +2,27 @@ import { fillPgDefaultEventSummaries, pgDefaultEventSummaryEntry } from "./pg-ev
 import { pgEventShapeReplayInput } from "./pg-event-shape-replay.ts";
 import { decideRawTaskLease } from "@harness-anything/kernel/internal/domain/task-lease-policy.ts";
 import { relationCreatedEventForReplay } from "@harness-anything/kernel/internal/domain/relation-event.ts";
+import { relationFreshnessAnchorForType } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
 import { initializePgDecisionReadStatus } from "./pg-decision-read-status.ts";
 import { projectPgDecisionReads, refreshPgDecisionSearch } from "./pg-decision-search.ts";
-import { readVersionedRelationsInTransaction } from "./pg-relation-queries.ts";
+import { readEntityVersionWitnesses } from "./pg-relation-queries.ts";
 import {
   pgOwnDirtyRelationRefsCte,
-  refreshPgDirtyRelationFreshness,
+  recomputeAllPgRelationFreshness,
   refreshPgRelationFreshnessForRefs,
 } from "./pg-relation-freshness.ts";
+import {
+  relationFreshnessColumns,
+  relationProjectionRowFromColumns,
+} from "../projection/relation-freshness-columns.ts";
 import { dialectUpsertSelectSql, dialectUpsertValuesSql, getClientDialectCapabilities } from "../postgres/dialect.ts";
 import { putPgProjectionValue } from "./pg-projection-values.ts";
+import {
+  PG_PROJECTION_VALUE_BUFFER_MAX_ENTRIES,
+  PgProjectionValueBuffer,
+  attachPgProjectionValueBuffer,
+  detachPgProjectionValueBuffer,
+} from "./pg-projection-value-buffer.ts";
 import { projectPgDispatchLifecycle } from "./pg-dispatch-lifecycle.ts";
 import { DISPATCH_LIFECYCLE_MODEL_VERSION } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
 import { projectPgInbox } from "./pg-inbox.ts";
@@ -21,7 +32,11 @@ import { PEER_REQUEST_MODEL_VERSION } from "@harness-anything/kernel/internal/do
 import { projectPgKbDocument } from "./pg-kb-document.ts";
 import { KB_DOCUMENT_MODEL_VERSION } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { derivedRelationRecordsForReplay } from "../projection/relation-entity-projection.ts";
-import { materializePgQueryModels, initializePgTerminalMaterialization } from "./pg-query-model-materialize.ts";
+import {
+  PgRebuildMaterializationTracker,
+  materializePgQueryModels,
+  initializePgTerminalMaterialization,
+} from "./pg-query-model-materialize.ts";
 import { flushPgArtifactDocuments } from "./pg-artifact-timeline.ts";
 import type { PoolClient } from "pg";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
@@ -98,6 +113,8 @@ export interface PgProjectionEventInput {
   readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
   /** During bulk rebuild, supplies the in-flight meta watermarks without querying `ha_projection_meta` per event. */
   readonly projectionMetaWatermark?: { readonly watermark: number; readonly entityDeclarationWatermark: number };
+  /** During bulk rebuild, tracks active `document-history` paths and `materialization-hold` edges in memory. */
+  readonly rebuildMaterialization?: PgRebuildMaterializationTracker;
 }
 
 export interface PgProjectionMaterializationReceipt {
@@ -128,6 +145,8 @@ export interface PgProjectionRebuildStreamInput {
   readonly sourceHeadRevision?: number;
   readonly stateDigest?: `sha256:${string}`;
   readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
+  /** Override the bounded write-back coalescing buffer flush threshold (default 50,000 entries). */
+  readonly valueBufferMaxEntries?: number;
 }
 
 /** Materialize one newly accepted canonical event in the caller's transaction.
@@ -214,7 +233,8 @@ async function materializeProjectionEvent(
   await projectPgPeerRequest(client, scope, event);
   await projectPgKbDocument(client, scope, event);
   await storeEmbeddedRelations(client, scope, event, tables);
-  if (!options.terminalMembershipReady) await initializePgTerminalMaterialization(client, scope, revision);
+  if (!options.terminalMembershipReady)
+    await initializePgTerminalMaterialization(client, scope, revision, input.rebuildMaterialization);
   await materializePgQueryModels(client, scope, { ...input, event }, snapshot);
   if (!options.deferDecisionReads) await projectPgDecisionReads(client, scope, event);
   tables.add("ha_projection_values");
@@ -299,6 +319,11 @@ export async function rebuildPgProjection(
   });
 }
 
+async function analyzeRebuildTables(client: PoolClient): Promise<void> {
+  if (getClientDialectCapabilities(client).engine !== "postgresql") return;
+  await client.query("ANALYZE ha_relations, ha_projection_values, ha_task_snapshots, ha_decisions, ha_facts");
+}
+
 /** Bounded-memory streaming variant of `rebuildPgProjection` for large canonical event streams. */
 export async function rebuildPgProjectionStream(
   client: PoolClient,
@@ -321,9 +346,15 @@ export async function rebuildPgProjectionStream(
   let lastTerminalReadersKey: string | null = null,
     lastWatermark = 0,
     entityDeclarationWatermark = 0,
-    seenAnyEvent = false;
+    seenAnyEvent = false,
+    processed = 0;
   const artifacts = new Map<string, import("./pg-artifact-timeline.ts").PgArtifactTimelineEntry | null>(),
-    summaryPageSize = storageReadPolicy.defaultValue.pageSizes.sessions;
+    summaryPageSize = storageReadPolicy.defaultValue.pageSizes.sessions,
+    rebuildMaterialization = new PgRebuildMaterializationTracker(),
+    valueBuffer = new PgProjectionValueBuffer(
+      scope,
+      input.valueBufferMaxEntries ?? PG_PROJECTION_VALUE_BUFFER_MAX_ENTRIES,
+    );
   const flushArtifacts = async () => {
     if (artifacts.size === 0) return;
     await flushPgArtifactDocuments(
@@ -333,48 +364,66 @@ export async function rebuildPgProjectionStream(
     );
     artifacts.clear();
   };
-  for await (const batch of input.batches) {
-    for (const event of batch.events) {
-      const eventScope = batch.readEventReaders ? { ...scope, readers: batch.readEventReaders(event) } : scope,
-        terminalReadersKey = JSON.stringify(eventScope.readers ?? []);
-      receipt = await materializeProjectionEvent(
-        client,
-        eventScope,
-        {
-          event,
-          sourceHeadRevision: input.sourceHeadRevision ?? input.sourceRevision,
-          readContentBlob: input.readContentBlob,
-          artifacts,
-          projectionMetaWatermark: { watermark: lastWatermark, entityDeclarationWatermark },
-        },
-        {
-          decisionReadStatusReady: true,
-          terminalMembershipReady: terminalReadersKey === lastTerminalReadersKey,
-          deferDecisionReads: true,
-          deferProjectionMeta: true,
-        },
-      );
-      lastTerminalReadersKey = terminalReadersKey;
-      const revision = receipt.revision;
-      if (!seenAnyEvent) {
-        entityDeclarationWatermark = revision <= 1 ? revision : 0;
-        lastWatermark = revision;
-        seenAnyEvent = true;
-      } else {
-        if (entityDeclarationWatermark >= lastWatermark && entityDeclarationWatermark >= revision - 1)
-          entityDeclarationWatermark = Math.max(entityDeclarationWatermark, revision);
-        lastWatermark = Math.max(lastWatermark, revision);
+  attachPgProjectionValueBuffer(client, valueBuffer);
+  try {
+    for await (const batch of input.batches) {
+      for (const event of batch.events) {
+        const eventScope = batch.readEventReaders ? { ...scope, readers: batch.readEventReaders(event) } : scope,
+          terminalReadersKey = JSON.stringify(eventScope.readers ?? []);
+        receipt = await materializeProjectionEvent(
+          client,
+          eventScope,
+          {
+            event,
+            sourceHeadRevision: input.sourceHeadRevision ?? input.sourceRevision,
+            readContentBlob: input.readContentBlob,
+            artifacts,
+            projectionMetaWatermark: { watermark: lastWatermark, entityDeclarationWatermark },
+            rebuildMaterialization,
+          },
+          {
+            decisionReadStatusReady: true,
+            terminalMembershipReady: terminalReadersKey === lastTerminalReadersKey,
+            deferDecisionReads: true,
+            deferProjectionMeta: true,
+          },
+        );
+        lastTerminalReadersKey = terminalReadersKey;
+        const revision = receipt.revision;
+        if (!seenAnyEvent) {
+          entityDeclarationWatermark = revision <= 1 ? revision : 0;
+          lastWatermark = revision;
+          seenAnyEvent = true;
+        } else {
+          if (entityDeclarationWatermark >= lastWatermark && entityDeclarationWatermark >= revision - 1)
+            entityDeclarationWatermark = Math.max(entityDeclarationWatermark, revision);
+          lastWatermark = Math.max(lastWatermark, revision);
+        }
+        if (artifacts.size >= 1000) await flushArtifacts();
+        await valueBuffer.flushIfNeeded(client);
+        processed++;
+        if (processed === 2_000 || processed === 20_000) await analyzeRebuildTables(client);
       }
-      if (artifacts.size >= 1000) await flushArtifacts();
+      for (let offset = 0; offset < batch.events.length; offset += summaryPageSize)
+        await fillPgDefaultEventSummaries(
+          client,
+          scope,
+          batch.events.slice(offset, offset + summaryPageSize).map((event) => pgDefaultEventSummaryEntry(event)),
+        );
     }
-    for (let offset = 0; offset < batch.events.length; offset += summaryPageSize)
-      await fillPgDefaultEventSummaries(
-        client,
-        scope,
-        batch.events.slice(offset, offset + summaryPageSize).map((event) => pgDefaultEventSummaryEntry(event)),
-      );
+    await flushArtifacts();
+    await valueBuffer.flush(client);
+  } finally {
+    detachPgProjectionValueBuffer(client);
   }
-  await flushArtifacts();
+  const capabilities = getClientDialectCapabilities(client),
+    currentXact = capabilities.supportsXid8 ? "pg_current_xact_id()" : "txid_current()";
+  await client.query(
+    `DELETE FROM ha_relation_freshness_dirty
+     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND xact = ${currentXact}`,
+    scopeValues,
+  );
+  await recomputeAllPgRelationFreshness(client, scope);
   // Refresh each surviving decision's search postings and review summary once at the final cut
   // instead of rewriting ha_decision_positions on every intermediate historical edit.
   const decisions = await client.query<{ readonly decision_id: string }>(
@@ -398,7 +447,6 @@ export async function rebuildPgProjectionStream(
      WHERE tenant_id = $4 AND project_id = $5 AND policy_epoch = $6 AND projection_name = 'task/v1'`,
     [stateDigest, sourceHeadRevision, PG_PROJECTION_SCHEMA_VERSION, scope.tenantId, scope.projectId, scope.policyEpoch],
   );
-  const capabilities = getClientDialectCapabilities(client);
   await client.query(
     dialectUpsertSelectSql(capabilities, {
       table: "ha_event_summary_state",
@@ -657,11 +705,31 @@ async function storeRelation(
   const current = (previous.rows[0]?.value ?? null) as unknown as RelationEntity | null;
   const relation = reduceRelationEntity(current, event);
   const workspaceRevision = event.workspaceRevision;
+  const sourcePath = `event:${event.opId}`;
   const value = {
     ...relation,
-    sourcePath: `event:${event.opId}`,
+    sourcePath,
     recordIndex: 0,
   };
+  const witnessRefs =
+    relationFreshnessAnchorForType(relation.type) === "source"
+      ? [...new Set([relation.target, relation.source])]
+      : [relation.target];
+  const witnesses = new Map(await readEntityVersionWitnesses(client, scope, [], witnessRefs));
+  const selfRef = `relation/${relationId}`;
+  if (relation.target === selfRef)
+    witnesses.set(selfRef, { entityRef: selfRef, freshness: "current", currentVersion: workspaceRevision });
+  if (relation.source === selfRef)
+    witnesses.set(selfRef, { entityRef: selfRef, freshness: "current", currentVersion: workspaceRevision });
+  const freshnessColumns = relationFreshnessColumns(
+    {
+      type: relation.type,
+      target: relation.target,
+      targetObservedVersion: relation.targetObservedVersion,
+    },
+    witnesses.get(relation.target)!,
+    witnesses.get(relation.source),
+  );
   await client.query(
     dialectUpsertValuesSql(getClientDialectCapabilities(client), {
       table: "ha_relations",
@@ -678,6 +746,8 @@ async function storeRelation(
         { name: "workspace_revision", valueSql: "$10::bigint" },
         { name: "value", valueSql: "$11::jsonb" },
         { name: "updated_at", valueSql: "$12::timestamptz" },
+        { name: "freshness", valueSql: "$13::text" },
+        { name: "current_target_version", valueSql: "$14::jsonb" },
       ],
       conflictColumns: ["tenant_id", "project_id", "policy_epoch", "relation_id"],
       updates: [
@@ -690,6 +760,8 @@ async function storeRelation(
         { column: "workspace_revision", valueSql: "excluded.workspace_revision" },
         { column: "value", valueSql: "excluded.value" },
         { column: "updated_at", valueSql: "excluded.updated_at" },
+        { column: "freshness", valueSql: "excluded.freshness" },
+        { column: "current_target_version", valueSql: "excluded.current_target_version" },
       ],
       whereSql: "ha_relations.workspace_revision < excluded.workspace_revision",
     }),
@@ -706,12 +778,21 @@ async function storeRelation(
       workspaceRevision,
       JSON.stringify(value),
       event.occurredAt,
+      freshnessColumns.freshness,
+      freshnessColumns.currentTargetVersion === null ? null : JSON.stringify(freshnessColumns.currentTargetVersion),
     ],
   );
-  await refreshPgDirtyRelationFreshness(client, scope);
-  const projected = (
-    await readVersionedRelationsInTransaction(client, scope, [...(scope.readers ?? [])], { relationId })
-  )[0]!;
+  const {
+    sourcePath: _sourcePath,
+    recordIndex: _recordIndex,
+    sourceObservedVersion: _sourceObservedVersion,
+    ...projectedEntity
+  } = value as Record<string, unknown>;
+  const projected = relationProjectionRowFromColumns(
+    projectedEntity as unknown as RelationEntity,
+    sourcePath,
+    freshnessColumns,
+  );
   await putPgProjectionValue(client, scope, "relation-write", relationId, "", workspaceRevision, projected);
   tables.add("ha_relations");
 }

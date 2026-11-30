@@ -58,6 +58,7 @@ import { bundle, eventAt, initRepo } from "../store/task-event-store.fixtures.ts
 import { startManagedPostgresFixture } from "../postgres/managed-postgres.fixture.ts";
 import { pgRuntimeFixture } from "../postgres/pg-runtime.fixture.ts";
 import { emptyCompletionContract } from "../../../kernel/test/domain/completion.fixtures.ts";
+import { assertPgMigrationResumeSkipAndDefaultSummary } from "../postgres/pg-rebuild-optimization-parity.fixture.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 
 test("openStorageMigrationEndpoint prefers authorityConnectionString over pooled connectionString", async () => {
@@ -1074,4 +1075,8 @@ test("real PostgreSQL: preset_snapshot_upgraded updates task snapshots across mi
     await fixture.close();
     removeTempRepository(root);
   }
+});
+
+test("Step 3 pre-populates default_summary_json and loadPgMigrationManifest fast-skips on resume", async () => {
+  await assertPgMigrationResumeSkipAndDefaultSummary();
 });
