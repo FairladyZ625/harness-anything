@@ -27,11 +27,13 @@ import {
 } from "@harness-anything/kernel/internal/domain/entity-event.ts";
 import { isEntityPinEvent } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
 import { isPresetSnapshotUpgradeEvent } from "@harness-anything/kernel/internal/domain/preset-snapshot-upgrade-event.ts";
+import { isScheduleEvent } from "@harness-anything/kernel/internal/domain/schedule-event.ts";
 import {
   isTaskEvent,
   isDocEvent,
   isFactEvent,
   isDecisionEvent,
+  isMigrationImportEvent,
   type DocumentState,
 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { docByteLength } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
@@ -39,7 +41,10 @@ import {
   reduceArtifactEntityState,
   type ArtifactEntityState,
 } from "@harness-anything/kernel/internal/domain/artifact-entity-state.ts";
-import { entityKindContracts } from "@harness-anything/kernel/internal/domain/entity-kind-registry.ts";
+import {
+  entityKindContracts,
+  requireEntityKindContract,
+} from "@harness-anything/kernel/internal/domain/entity-kind-registry.ts";
 import {
   deriveEntityProjection,
   interpretEntityValue,
@@ -201,8 +206,25 @@ export async function materializePgQueryModels(
       projection.ownerId ?? "",
     );
   };
-  for (const contract of entityKindContracts)
-    for (const projection of interpretEmbeddedEntityProjections(contract, event)) await entityRow(projection);
+  const isDeletedSchedule = isScheduleEvent(event) && "declarationDocumentRetirement" in event.payload;
+  if (isDeletedSchedule) {
+    await drop("entity:schedule", event.entity.id);
+  } else {
+    for (const contract of entityKindContracts)
+      for (const projection of interpretEmbeddedEntityProjections(contract, event)) await entityRow(projection);
+  }
+  if (isMigrationImportEvent(event) && event.payload.entity.kind === "execution") {
+    const value = event.payload.entity.execution,
+      contract = requireEntityKindContract("execution");
+    await entityRow(
+      deriveEntityProjection(
+        contract,
+        { kind: contract.kind, id: value.executionId, value: { ...value } },
+        revision,
+        sourcePath,
+      ),
+    );
+  }
 
   if (isEntityEvent(event)) {
     await materializePgEntityDeclaration(client, scope, event, input.projectionMetaWatermark);
@@ -285,6 +307,21 @@ export async function materializePgQueryModels(
     if (event.actor.principal.personId) {
       if (event.type === "entity_pinned") await pin(event.payload.entityRef);
       else await drop("pin", event.payload.entityRef);
+    }
+  } else if (
+    isDecisionEvent(event) &&
+    (event.type === "decision_accepted" ||
+      event.type === "decision_rejected" ||
+      event.type === "decision_superseded" ||
+      event.type === "decision_retired")
+  ) {
+    await drop("pin", `decision/${event.decisionId}`);
+  } else if (isDeletedSchedule) {
+    await drop("pin", `schedule/${event.entity.id}`);
+  } else if (isMigrationImportEvent(event)) {
+    if (snapshot?.task?.pinned) {
+      const entityRef = `task/${snapshot.task.taskId}`;
+      if (!(await get<PinnedEntityProjectionRow>("pin", entityRef))) await pin(entityRef);
     }
   } else if (snapshot?.task && !isPresetSnapshotUpgradeEvent(event)) {
     if (snapshot.task.pinned) await pin(`task/${snapshot.task.taskId}`);
@@ -397,6 +434,30 @@ export async function materializePgQueryModels(
     if (artifact !== null) {
       if (input.artifacts) input.artifacts.set(retirement.path, artifact);
       else await flushPgArtifactDocuments(client, scope, [artifact]);
+    }
+  }
+  if (isFactEvent(event) && event.type !== "fact_archived") {
+    const supersededDocument = event.payload.supersededFactsDocumentClaim;
+    if (supersededDocument && !event.payload.supersededFactsDocumentRetirement) {
+      const historical = await readDocumentClaim(supersededDocument),
+        owner = materializationOwnerForPath(supersededDocument.path),
+        state = owner ? await pgMaterializationEntityState(client, scope, owner) : null;
+      if (state && (await pgMaterializationHeld(client, scope, state))) {
+        if (!tracker || tracker.hasDocumentHistoryPath(supersededDocument.path)) {
+          await drop("document-history", supersededDocument.path);
+          tracker?.deleteDocumentHistoryPath(supersededDocument.path);
+        }
+        await put("document", supersededDocument.path, historical);
+      } else {
+        await put("document-history", supersededDocument.path, historical);
+        tracker?.addDocumentHistoryPath(supersededDocument.path);
+        await drop("document", supersededDocument.path);
+        const artifact = artifactRetirementEntry(supersededDocument.path);
+        if (artifact !== null) {
+          if (input.artifacts) input.artifacts.set(supersededDocument.path, artifact);
+          else await flushPgArtifactDocuments(client, scope, [artifact]);
+        }
+      }
     }
   }
   await settlePgTerminalMaterialization(client, scope, event, tracker);

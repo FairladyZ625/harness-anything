@@ -90,6 +90,7 @@ import { isValidCloseoutOverrides } from "@harness-anything/kernel/internal/doma
 import { isRecord } from "@harness-anything/kernel/internal/domain/write-chain.contract.ts";
 import { isEntityPinEvent } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
 import { isEntityEvent, isEntityDeclarationEvent } from "@harness-anything/kernel/internal/domain/entity-event.ts";
+import type { EntityVersion } from "@harness-anything/kernel/internal/domain/entity-freshness.ts";
 import { requireEntityStoreKindContract } from "@harness-anything/kernel/internal/domain/entity-kind-registry.ts";
 import { interpretEntityValue } from "@harness-anything/kernel/internal/domain/entity-kind-projection.ts";
 import { interpretReplayDeclaration } from "../projection/entity-declaration-replay.ts";
@@ -1106,6 +1107,46 @@ async function storeMigrationImport(
     tables.add("ha_decisions");
     return { taskId: null, snapshot: null };
   }
+  if (entity.kind === "execution") {
+    const value = entity.execution;
+    const existing = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
+      `SELECT snapshot FROM ha_task_snapshots
+       WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 AND task_id = $4`,
+      [scope.tenantId, scope.projectId, scope.policyEpoch, value.taskId],
+    );
+    const current = existing.rows[0]?.snapshot ?? emptyTaskLifecycleSnapshot(0);
+    if (!current.task || current.executions.some(({ executionId }) => executionId === value.executionId))
+      throw new Error(`migration execution owner or identity mismatch for ${value.executionId}`);
+    const snapshot: TaskLifecycleSnapshot = {
+      ...current,
+      revision: event.workspaceRevision,
+      executions: [...current.executions, value],
+    };
+    await client.query(
+      `UPDATE ha_task_snapshots
+          SET readers = $1::text[],
+              workspace_revision = $2::bigint,
+              snapshot = $3::jsonb,
+              updated_at = $4::timestamptz
+        WHERE tenant_id = $5
+          AND project_id = $6
+          AND policy_epoch = $7
+          AND task_id = $8
+          AND workspace_revision < $2::bigint`,
+      [
+        [...(scope.readers ?? [])],
+        event.workspaceRevision,
+        JSON.stringify(snapshot),
+        event.occurredAt,
+        scope.tenantId,
+        scope.projectId,
+        scope.policyEpoch,
+        value.taskId,
+      ],
+    );
+    tables.add("ha_task_snapshots");
+    return { taskId: value.taskId, snapshot };
+  }
   if (entity.kind === "relation") {
     await storeRelation(client, scope, event, tables);
     return { taskId: null, snapshot: null };
@@ -1381,52 +1422,29 @@ async function relationEventWithTargetWitness(
 ): Promise<typeof event> {
   if (event.schema === "migration-import-event/v1") {
     if (event.payload.entity.kind !== "relation") return event;
-    const relation = event.payload.entity.relation as typeof event.payload.entity.relation & {
-      readonly targetObservedVersion?: number | string | null;
-    };
-    if (relation.targetObservedVersion != null) return event;
-    const witnessed = await relationTargetVersion(client, scope, relation.target);
-    if (witnessed === null) return event;
+    const relation = event.payload.entity.relation,
+      currentVersion = await relationTargetVersion(client, scope, relation.target);
+    if (currentVersion === null && /^person\/[A-Za-z][A-Za-z0-9_-]{0,62}$/u.test(relation.target))
+      return {
+        ...event,
+        payload: {
+          ...event.payload,
+          entity: { ...event.payload.entity, relation: { ...relation, targetObservedVersion: null } },
+        },
+      } as unknown as typeof event;
+    if (currentVersion === null) return event;
     return {
       ...event,
       payload: {
         ...event.payload,
-        entity: { ...event.payload.entity, relation: { ...relation, targetObservedVersion: witnessed } },
+        entity: { ...event.payload.entity, relation: { ...relation, targetObservedVersion: currentVersion } },
       },
     } as unknown as typeof event;
   }
   if (event.type !== "relation_created" && event.type !== "relation_replaced") return event;
   const relation = event.payload.relation;
   if (relation.targetObservedVersion !== null) return event;
-  const slash = relation.target.indexOf("/"),
-    kind = slash > 0 ? relation.target.slice(0, slash) : "",
-    id = slash > 0 ? relation.target.slice(slash + 1) : "";
-  const table =
-    kind === "task"
-      ? "ha_task_snapshots"
-      : kind === "decision"
-        ? "ha_decisions"
-        : kind === "fact"
-          ? "ha_facts"
-          : kind === "agent"
-            ? "ha_agents"
-            : kind === "squad"
-              ? "ha_squads"
-              : null;
-  const idColumn =
-    kind === "task"
-      ? "task_id"
-      : kind === "decision"
-        ? "decision_id"
-        : kind === "fact"
-          ? "fact_id"
-          : kind === "agent"
-            ? "agent_id"
-            : kind === "squad"
-              ? "squad_id"
-              : null;
-  if (!table || !idColumn) return event;
-  const currentVersion = await relationTargetVersion(client, scope, relation.target, table, idColumn, id);
+  const currentVersion = await relationTargetVersion(client, scope, relation.target);
   if (currentVersion === null) return event;
   return {
     ...event,
@@ -1438,57 +1456,11 @@ async function relationTargetVersion(
   client: PoolClient,
   scope: PgProjectionScope,
   target: string,
-  knownTable?: string,
-  knownIdColumn?: string,
-  knownId?: string,
-): Promise<number | null> {
-  const slash = target.indexOf("/"),
-    kind = slash > 0 ? target.slice(0, slash) : "",
-    id = slash > 0 ? target.slice(slash + 1) : "";
+): Promise<EntityVersion | null> {
   // The observed version is part of the relation's global freshness (dec_E34C4284B48AFAF152D7BF1980):
   // the writer's reader set never filters the target witness.
-  if (kind === "execution") {
-    const result = await client.query<{ source_version: string }>(
-      `SELECT value->>'sourceObservedVersion' AS source_version FROM ha_relations
-       WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND source_ref=$4 AND relation_type='executes'
-         AND value ? 'sourceObservedVersion'
-       ORDER BY (value->>'sourceObservedVersion')::bigint DESC LIMIT 1`,
-      [scope.tenantId, scope.projectId, scope.policyEpoch, target],
-    );
-    return result.rows[0] ? Number(result.rows[0].source_version) : null;
-  }
-  const table =
-      knownTable ??
-      (kind === "task"
-        ? "ha_task_snapshots"
-        : kind === "decision"
-          ? "ha_decisions"
-          : kind === "fact"
-            ? "ha_facts"
-            : kind === "agent"
-              ? "ha_agents"
-              : kind === "squad"
-                ? "ha_squads"
-                : null),
-    idColumn =
-      knownIdColumn ??
-      (kind === "task"
-        ? "task_id"
-        : kind === "decision"
-          ? "decision_id"
-          : kind === "fact"
-            ? "fact_id"
-            : kind === "agent"
-              ? "agent_id"
-              : kind === "squad"
-                ? "squad_id"
-                : null);
-  if (!table || !idColumn) return null;
-  const result = await client.query<{ workspace_revision: string }>(
-    `SELECT workspace_revision::text FROM ${table} WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND ${idColumn}=$4`,
-    [scope.tenantId, scope.projectId, scope.policyEpoch, knownId ?? id],
-  );
-  return result.rows[0] ? Number(result.rows[0].workspace_revision) : null;
+  const witnesses = await readEntityVersionWitnesses(client, scope, [], [target]);
+  return witnesses.get(target)?.currentVersion ?? null;
 }
 
 function migrationCreatedAt(

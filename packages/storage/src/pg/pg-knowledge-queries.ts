@@ -68,10 +68,16 @@ export function pgKnowledgeQueries(
           }[];
         };
       }>(
-        `SELECT decision_id,value FROM ha_decisions WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND (cardinality($4::text[])=0 OR readers && $4::text[]) ${ids === undefined ? "" : "AND decision_id=ANY($5::text[])"} ORDER BY decision_id`,
+        `SELECT decision_id,value FROM ha_decisions WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND (cardinality($4::text[])=0 OR readers && $4::text[]) ${ids === undefined ? "" : "AND decision_id=ANY($5::text[])"} ORDER BY decision_id COLLATE "C"`,
         [...parameters, ...(ids === undefined ? [] : [ids])],
       )
-    ).rows;
+    ).rows.map((row) => ({
+      ...row,
+      value: {
+        ...row.value,
+        claims: [...row.value.claims].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+      },
+    }));
   const coverage = async (client: PoolClient, ids: readonly string[], basisRevision: number) => {
     const selected = await decisions(client, ids),
       edges: VersionedRelationProjectionRow[] = [],
