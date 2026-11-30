@@ -4,7 +4,7 @@ import { decideRawTaskLease } from "@harness-anything/kernel/internal/domain/tas
 import { relationCreatedEventForReplay } from "@harness-anything/kernel/internal/domain/relation-event.ts";
 import { relationFreshnessAnchorForType } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
 import { initializePgDecisionReadStatus } from "./pg-decision-read-status.ts";
-import { projectPgDecisionReads, refreshPgDecisionSearch } from "./pg-decision-search.ts";
+import { projectPgDecisionReads, rebuildPgDecisionSearchAll } from "./pg-decision-search.ts";
 import { readEntityVersionWitnesses } from "./pg-relation-queries.ts";
 import {
   pgOwnDirtyRelationRefsCte,
@@ -147,6 +147,8 @@ export interface PgProjectionRebuildStreamInput {
   readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
   /** Override the bounded write-back coalescing buffer flush threshold (default 50,000 entries). */
   readonly valueBufferMaxEntries?: number;
+  /** Skip redundant `fillPgDefaultEventSummaries` updates when callers already populated `ha_events.default_summary_json`. */
+  readonly skipDefaultEventSummaries?: boolean;
 }
 
 /** Materialize one newly accepted canonical event in the caller's transaction.
@@ -404,12 +406,14 @@ export async function rebuildPgProjectionStream(
         processed++;
         if (processed === 2_000 || processed === 20_000) await analyzeRebuildTables(client);
       }
-      for (let offset = 0; offset < batch.events.length; offset += summaryPageSize)
-        await fillPgDefaultEventSummaries(
-          client,
-          scope,
-          batch.events.slice(offset, offset + summaryPageSize).map((event) => pgDefaultEventSummaryEntry(event)),
-        );
+      if (!input.skipDefaultEventSummaries) {
+        for (let offset = 0; offset < batch.events.length; offset += summaryPageSize)
+          await fillPgDefaultEventSummaries(
+            client,
+            scope,
+            batch.events.slice(offset, offset + summaryPageSize).map((event) => pgDefaultEventSummaryEntry(event)),
+          );
+      }
     }
     await flushArtifacts();
     await valueBuffer.flush(client);
@@ -426,14 +430,7 @@ export async function rebuildPgProjectionStream(
   await recomputeAllPgRelationFreshness(client, scope);
   // Refresh each surviving decision's search postings and review summary once at the final cut
   // instead of rewriting ha_decision_positions on every intermediate historical edit.
-  const decisions = await client.query<{ readonly decision_id: string }>(
-    `SELECT decision_id FROM ha_decisions
-     WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3
-     ORDER BY decision_id`,
-    scopeValues,
-  );
-  for (const { decision_id: decisionId } of decisions.rows)
-    await refreshPgDecisionSearch(client, scope, decisionId, true);
+  await rebuildPgDecisionSearchAll(client, scope, { assumeEmpty: true });
   const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? lastWatermark,
     snapshots = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
       `SELECT snapshot FROM ha_task_snapshots

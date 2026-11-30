@@ -101,6 +101,7 @@ export async function ensurePgProjectionSchema(
   options: {
     readonly indexBuild?: "concurrent" | "isolated";
     readonly capabilities?: PgDialectCapabilities;
+    readonly skipEventReadIndexes?: boolean;
   } = {},
 ): Promise<void> {
   const capabilities = options.capabilities ?? (await detectPgDialectCapabilities(client));
@@ -110,6 +111,14 @@ export async function ensurePgProjectionSchema(
       continue;
     }
     const index = /^CREATE INDEX IF NOT EXISTS ([a-z0-9_]+)/u.exec(statement);
+    if (
+      options.skipEventReadIndexes &&
+      index &&
+      /\bON\s+ha_events\b/u.test(statement) &&
+      index[1] !== "ha_events_projection_dispatch_session"
+    ) {
+      continue;
+    }
     if (index?.[1] === "ha_events_summary_pending" && (await contractPgEventSummaryIndex(client, options))) continue;
     if (index && options.indexBuild !== "isolated") {
       // An interrupted concurrent build leaves an invalid index. IF NOT EXISTS alone

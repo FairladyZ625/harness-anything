@@ -598,7 +598,7 @@ export async function assertPgMigrationResumeSkipAndDefaultSummary(): Promise<vo
             if (sql.includes("INSERT INTO ha_document_heads")) counters.docHeadUpdates += res.rowCount ?? 0;
             if (sql.includes("INSERT INTO ha_command_outcomes")) counters.outcomeInserts++;
             if (sql.includes("UPDATE ha_events AS e") && sql.includes("SET default_summary_json"))
-              counters.summaryUpdates += res.rowCount ?? 0;
+              counters.summaryUpdates++;
           }
           return res;
         }) as PoolClient["query"];

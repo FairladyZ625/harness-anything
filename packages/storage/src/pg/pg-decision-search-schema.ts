@@ -73,14 +73,14 @@ export function decisionSearchDdl(
       triggerName: "ha_decision_document_search_invalidate",
       tableName: "ha_projection_values",
       timingAndEvent: "AFTER INSERT OR UPDATE OF value,readers",
-      whenSql: "NEW.model='document'",
+      whenSql: "NEW.model='document' AND NEW.entity_id LIKE 'decisions/decision-%/decision.md'",
       functionCall: "ha_decision_document_search_invalidate()",
     }),
     ...dialectCreateTriggerStatements(capabilities, {
       triggerName: "ha_decision_document_search_delete",
       tableName: "ha_projection_values",
       timingAndEvent: "AFTER DELETE",
-      whenSql: "OLD.model='document'",
+      whenSql: "OLD.model='document' AND OLD.entity_id LIKE 'decisions/decision-%/decision.md'",
       functionCall: "ha_decision_document_search_invalidate()",
     }),
     // Install independent triggers so an N-1 writer uses the same expansion. Moving an
