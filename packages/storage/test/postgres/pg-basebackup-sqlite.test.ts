@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { after, before } from "node:test";
 import type { Pool } from "pg";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
@@ -15,11 +16,27 @@ import {
   RAW_ARTIFACT_POLICY_ID,
 } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
 import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
+import {
+  compileDecisionWrite,
+  decisionDocumentProse,
+  decisionReviewContentDigest,
+  reduceDecisionDocument,
+} from "@harness-anything/kernel/internal/domain/decision-event.ts";
+import type { DecisionEventDraftV1 } from "@harness-anything/kernel/internal/domain/decision-event-types.ts";
+import { deriveRelationId } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
+import type { EntityRelationRecord } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
+import { compileFactWrite } from "@harness-anything/kernel/internal/domain/fact-event.ts";
+import type { FactEventDraftV1 } from "@harness-anything/kernel/internal/domain/fact-event.ts";
+import { compileRelationCreatedEvent } from "@harness-anything/kernel/internal/domain/relation-event.ts";
 import { sha256Bytes, sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import type { BaseBackupFormat, BaseBackupMetadata, BaseBackupMode } from "../../src/fleet-basebackup.ts";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../../src/fleet-basebackup-layout.ts";
 import { COLD_BLOB_SIZE_THRESHOLD_BYTES } from "../../src/fleet-basebackup-hotset.ts";
+import { SQLITE_IMPORT_BATCH_SIZE } from "../../src/postgres/pg-basebackup-sqlite.ts";
 import { prepareSqlBaseBackup } from "../../src/postgres/pg-basebackup.ts";
+import { projectDecisionListReview } from "../../src/projection/decision-projection-documents.ts";
+import { sqliteDatabasePath } from "../../src/store/sqlite-ledger-layout.ts";
 import { openReplicaProjection } from "../../src/replica-projection.ts";
 import { openSqliteEventStore } from "../../src/store/sqlite-event-store.ts";
 import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
@@ -765,4 +782,286 @@ test("sqlite materialization pages a multi-batch PostgreSQL cut without loading 
     ledger.close();
   }
   assert.equal(typeof (await installLikeOldEdge(payload, metadata, head.headDigest)), "string");
+});
+
+const decisionActor = { principal: { personId: "owner" }, executor: null };
+
+function acceptedOutcome(opId: string, revision: number): SeedOutcome {
+  return {
+    opId,
+    status: "accepted_durable",
+    firstRevision: revision,
+    lastRevision: revision,
+    rejectionCode: null,
+    memberOpIds: [opId],
+    sequence: revision,
+  };
+}
+
+test("cross-window decision review re-reads an earlier decision.md and fails closed when that blob is missing", async () => {
+  const repoId = "repo-sqlite-cross-window";
+  const decisionId = "dec_CROSSWIN";
+  const factId = "F-DEADBEEF";
+  const fillerCount = SQLITE_IMPORT_BATCH_SIZE + 1;
+  const relationRevision = 2 + fillerCount + 1;
+  const reviewRevision = relationRevision + 1;
+  const proposed = compileDecisionWrite({
+    decisionReviewRequirement: "off",
+    event: {
+      schema: "decision-event/v1",
+      eventId: "ev_op_decision",
+      workspaceRevision: 1,
+      opId: "op_decision",
+      decisionId,
+      type: "decision_proposed",
+      actor: decisionActor,
+      source: "local",
+      occurredAt: recordedAt,
+      payload: {
+        title: "Cross-window Decision",
+        question: "Can a later review read the original decision body?",
+        riskTier: "medium",
+        urgency: "medium",
+        vertical: "test",
+        preset: "default",
+        appliesTo: { modules: ["storage"], productLines: [] },
+        decisionClass: "ordinary",
+        chosen: [{ id: "CH1", text: "Keep the body addressable" }],
+        rejected: [{ id: "RJ1", text: "Drop the body", whyNot: "Later reviews must read it." }],
+        body: "\n# Cross-window Decision\n\nThe original prose must survive the next projection window.\n",
+        claims: [],
+        fulfillments: [],
+        relations: [],
+      },
+    } satisfies DecisionEventDraftV1,
+    currentDecision: null,
+    currentRelations: [],
+    currentDocument: null,
+  });
+  const proposedState = reduceDecisionDocument(null, proposed.event);
+  const factDraft: FactEventDraftV1 = {
+    schema: "fact-event/v1",
+    eventId: "ev_op_fact",
+    workspaceRevision: 2,
+    opId: "op_fact",
+    taskId: "task_evidence",
+    factId,
+    type: "fact_recorded",
+    actor: decisionActor,
+    source: "local",
+    occurredAt: recordedAt,
+    payload: {
+      statement: "Event-backed evidence",
+      evidenceSource: "test",
+      observedAt: recordedAt,
+      confidence: "high",
+      memoryClass: "semantic",
+      memoryTags: [],
+      provenance: [
+        {
+          runtime: "unavailable",
+          sessionId: null,
+          transcriptReachability: "unavailable",
+          boundAt: recordedAt,
+        },
+      ],
+    },
+  };
+  const factWrite = compileFactWrite({ event: factDraft });
+  const source = `decision/${decisionId}`;
+  const target = `fact/${factId}`;
+  const relationId = deriveRelationId({ source, target, type: "evidenced-by", direction: "directed" });
+  const relationEvent = compileRelationCreatedEvent({
+    record: {
+      relation_id: relationId,
+      source,
+      target,
+      type: "evidenced-by",
+      direction: "directed",
+      origin: "declared",
+      rationale: "Cross-window decision body remains readable",
+      state: "active",
+      targetObservedVersion: null,
+    },
+    actor: decisionActor,
+    source: "local",
+    opId: "op_evidence",
+    workspaceRevision: relationRevision,
+    occurredAt: recordedAt,
+  });
+  const reviewed = compileDecisionWrite({
+    decisionReviewRequirement: "off",
+    event: {
+      schema: "decision-event/v1",
+      eventId: "ev_op_review",
+      workspaceRevision: reviewRevision,
+      opId: "op_review",
+      decisionId,
+      type: "decision_review_recorded",
+      actor: decisionActor,
+      source: "local",
+      occurredAt: recordedAt,
+      payload: {
+        reviewId: "review-cross-window",
+        reviewContentDigest: decisionReviewContentDigest(proposedState, proposed.body),
+        verdict: "approved",
+        reason: "Later window still reads the original decision body",
+        findings: [],
+        evidenceChecked: [],
+        reportRef: null,
+      },
+    },
+    currentDecision: proposedState,
+    currentRelations: [],
+    currentDocument: { blobSha256: proposed.event.payload.decisionDocumentClaim.sha256, body: proposed.body },
+  });
+  const storedRelation: EntityRelationRecord = {
+    relation_id: relationId,
+    source,
+    target,
+    type: "evidenced-by",
+    direction: "directed",
+    strength: "strong",
+    origin: "declared",
+    rationale: "Cross-window decision body remains readable",
+    state: "active",
+  };
+  const expectedReview = projectDecisionListReview(
+    reduceDecisionDocument({ ...proposedState, relations: [storedRelation] }, reviewed.event),
+    decisionDocumentProse(reviewed.body),
+  );
+  const events = [
+    persistedEvent(proposed.event),
+    persistedEvent(factWrite.event),
+    ...Array.from({ length: fillerCount }, (_, index) => {
+      const revision = index + 3;
+      return persistedEvent(makeTaskCreatedEvent(revision, `task_pad_${revision}`, `op_pad_${revision}`));
+    }),
+    persistedEvent(relationEvent),
+    persistedEvent(reviewed.event),
+  ];
+  const outcomes = events.map((event) => acceptedOutcome(event.opId, event.revision));
+  assert.ok(fillerCount > SQLITE_IMPORT_BATCH_SIZE);
+  assert.ok(relationRevision > SQLITE_IMPORT_BATCH_SIZE);
+  const head = await seedRepository({
+    repoId,
+    history: "cross-window-history",
+    epoch: 4,
+    events,
+    outcomes,
+    blobs: [
+      { sha256: proposed.event.payload.decisionDocumentClaim.sha256, body: Buffer.from(proposed.body, "utf8") },
+      { sha256: factWrite.blobs[0]!.sha256, body: Buffer.from(factWrite.body, "utf8") },
+      { sha256: reviewed.event.payload.decisionDocumentClaim.sha256, body: Buffer.from(reviewed.body, "utf8") },
+    ],
+  });
+  const directory = path.join(fixture.root, "cross-window-v4-split");
+  const metadata = await prepareSqlBaseBackup(
+    {
+      repoId,
+      directory,
+      format: "v4",
+      mode: "split",
+      storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+    },
+    () => undefined,
+    fixture.pool,
+  );
+  assert.deepEqual(metadata.position, {
+    history: "cross-window-history",
+    sequence: reviewRevision,
+    revision: reviewRevision,
+  });
+  const payload = path.join(directory, "payload");
+  const projectionPath = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite");
+  assertSealedSqlite(projectionPath);
+  assert.equal(typeof (await installLikeOldEdge(payload, metadata, head.headDigest)), "string");
+  const projection = new DatabaseSync(sqliteDatabasePath(projectionPath), { readOnly: true });
+  try {
+    const meta = projection.prepare("SELECT watermark FROM projection_meta WHERE singleton=1").get() as {
+      readonly watermark: number;
+    };
+    assert.equal(Number(meta.watermark), metadata.position.revision);
+    const reviewRow = projection
+      .prepare("SELECT value_json FROM decision_review_event WHERE decision_id=?")
+      .get(decisionId) as { readonly value_json: string };
+    const storedReview = JSON.parse(reviewRow.value_json) as {
+      readonly reviewId: string;
+      readonly verdict: string;
+      readonly reason: string;
+      readonly reviewContentDigest: string;
+    };
+    assert.equal(storedReview.reviewId, "review-cross-window");
+    assert.equal(storedReview.verdict, "approved");
+    assert.equal(storedReview.reason, "Later window still reads the original decision body");
+    assert.equal(storedReview.reviewContentDigest, reviewed.event.payload.reviewContentDigest);
+    const summary = projection
+      .prepare("SELECT review_summary_json FROM decision WHERE decision_id=?")
+      .get(decisionId) as { readonly review_summary_json: string };
+    assert.deepEqual(JSON.parse(summary.review_summary_json), expectedReview);
+  } finally {
+    projection.close();
+  }
+
+  const missingRepoId = "repo-sqlite-missing-blob";
+  const missing = compileDecisionWrite({
+    decisionReviewRequirement: "off",
+    event: {
+      schema: "decision-event/v1",
+      eventId: "ev_op_missing",
+      workspaceRevision: 1,
+      opId: "op_missing",
+      decisionId: "dec_MISSING",
+      type: "decision_proposed",
+      actor: decisionActor,
+      source: "local",
+      occurredAt: recordedAt,
+      payload: {
+        title: "Missing Blob Decision",
+        question: "What happens when the referenced body is absent?",
+        riskTier: "low",
+        urgency: "low",
+        vertical: "test",
+        preset: "default",
+        appliesTo: { modules: ["storage"], productLines: [] },
+        decisionClass: "ordinary",
+        chosen: [{ id: "CH1", text: "Fail closed" }],
+        rejected: [{ id: "RJ1", text: "Invent the body", whyNot: "A missing blob is not recoverable." }],
+        body: "\n# Missing Blob Decision\n\nThis body is intentionally absent from PostgreSQL.\n",
+        claims: [],
+        fulfillments: [],
+        relations: [],
+      },
+    },
+    currentDecision: null,
+    currentRelations: [],
+    currentDocument: null,
+  });
+  await seedRepository({
+    repoId: missingRepoId,
+    history: "missing-blob-history",
+    epoch: 6,
+    events: [persistedEvent(missing.event)],
+    outcomes: [acceptedOutcome(missing.event.opId, missing.event.workspaceRevision)],
+    blobs: [],
+  });
+  await assert.rejects(
+    () =>
+      prepareSqlBaseBackup(
+        {
+          repoId: missingRepoId,
+          directory: path.join(fixture.root, "missing-blob-v4-split"),
+          format: "v4",
+          mode: "split",
+          storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+        },
+        () => undefined,
+        fixture.pool,
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof TaskEventStoreError);
+      assert.match(error.message, /missing/u);
+      return true;
+    },
+  );
 });
