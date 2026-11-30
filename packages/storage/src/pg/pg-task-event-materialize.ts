@@ -39,6 +39,7 @@ import {
 } from "./pg-query-model-materialize.ts";
 import { flushPgArtifactDocuments } from "./pg-artifact-timeline.ts";
 import type { PoolClient } from "pg";
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import {
   normalizeHistoricalEvent,
   normalizeHistoricalPresetSnapshot,
@@ -318,8 +319,6 @@ export async function rebuildPgProjection(
   });
 }
 
-const REBUILD_SUMMARY_BATCH_SIZE = 500;
-
 async function analyzeRebuildTables(client: PoolClient): Promise<void> {
   if (getClientDialectCapabilities(client).engine !== "postgresql") return;
   await client.query("ANALYZE ha_relations, ha_projection_values, ha_task_snapshots, ha_decisions, ha_facts");
@@ -350,6 +349,7 @@ export async function rebuildPgProjectionStream(
     seenAnyEvent = false,
     processed = 0;
   const artifacts = new Map<string, import("./pg-artifact-timeline.ts").PgArtifactTimelineEntry | null>(),
+    summaryPageSize = storageReadPolicy.defaultValue.pageSizes.sessions,
     rebuildMaterialization = new PgRebuildMaterializationTracker(),
     valueBuffer = new PgProjectionValueBuffer(
       scope,
@@ -404,13 +404,11 @@ export async function rebuildPgProjectionStream(
         processed++;
         if (processed === 2_000 || processed === 20_000) await analyzeRebuildTables(client);
       }
-      for (let offset = 0; offset < batch.events.length; offset += REBUILD_SUMMARY_BATCH_SIZE)
+      for (let offset = 0; offset < batch.events.length; offset += summaryPageSize)
         await fillPgDefaultEventSummaries(
           client,
           scope,
-          batch.events
-            .slice(offset, offset + REBUILD_SUMMARY_BATCH_SIZE)
-            .map((event) => pgDefaultEventSummaryEntry(event)),
+          batch.events.slice(offset, offset + summaryPageSize).map((event) => pgDefaultEventSummaryEntry(event)),
         );
     }
     await flushArtifacts();

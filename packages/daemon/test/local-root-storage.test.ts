@@ -1032,7 +1032,7 @@ test("F5 regression: heavy single-task reclamation bounds per-turn dispatches, b
 
 test("scheduleLocalRootReclamation interleaves bounded maintenance turns with normal writer work", async () => {
   const { rootDir, cleanup } = createTestRepo("ha-local-storage-interleave-");
-  const recentIso = "2026-11-18T00:00:00.000Z";
+  const recentIso = new Date(Date.now() - 86_400_000).toISOString();
   const dispatchIds: string[] = [];
   try {
     for (let i = 0; i < 25; i += 1) {
@@ -1414,6 +1414,7 @@ test("reclaimLocalRootStorage fails closed when projections are pending and isol
   const edgeA = createTestRepo("ha-local-edge-a-");
   const edgeB = createTestRepo("ha-local-edge-b-");
   try {
+    const nowMs = Date.parse("2026-11-19T00:00:00.000Z");
     const dispatchA = "dispatch_cccccccccccccccccccccccc";
     const dispatchB = "dispatch_dddddddddddddddddddddddd";
     seedClosedDispatch(edgeA.rootDir, dispatchA, null, "2026-10-01T00:00:00.000Z");
@@ -1442,6 +1443,7 @@ test("reclaimLocalRootStorage fails closed when projections are pending and isol
       rootDir: edgeA.rootDir,
       projection: pendingProjection,
       retention: { retentionDays: 60, retentionBytes: 0 },
+      nowMs,
     });
     assert.equal(skipped.archivedDispatches, 0);
     assert.equal(skipped.archivePruned, false);
@@ -1478,6 +1480,7 @@ test("reclaimLocalRootStorage fails closed when projections are pending and isol
       rootDir: edgeA.rootDir,
       projection: readyProjection,
       retention: { retentionDays: 60, retentionBytes: 0 },
+      nowMs,
     });
     assert.equal(reclaimed.archivedDispatches, 1);
     assert.equal(path.basename(path.dirname(dispatchStreamPath(edgeA.rootDir, dispatchA))), "archive");
