@@ -129,8 +129,8 @@ export async function materializeSqliteBaseBackup(input: {
     projectionPath,
     revision: input.position.revision,
   });
-  assertSqliteSidecarsAbsent(ledgerPath);
-  assertSqliteSidecarsAbsent(projectionPath);
+  rejectSqliteSidecars(ledgerPath);
+  rejectSqliteSidecars(projectionPath);
 }
 
 async function* iteratePgEventBatches(
@@ -418,10 +418,10 @@ function sealSqliteDatabase(databasePath: string, stamp?: ReplicationStamp): voi
   } finally {
     database.close();
   }
-  assertSqliteSidecarsAbsent(databasePath);
+  rejectSqliteSidecars(databasePath);
 }
 
-function assertSqliteSidecarsAbsent(databasePath: string): void {
+function rejectSqliteSidecars(databasePath: string): void {
   for (const suffix of ["-wal", "-shm"]) {
     const sidecar = `${databasePath}${suffix}`;
     if (existsSync(sidecar)) {

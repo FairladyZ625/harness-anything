@@ -223,6 +223,7 @@ export const canonicalContractDecodePolicy = {
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:cc68f418d39e442881b7b91ac8a778c5",
     "policy:packages/storage:packages/storage/src/fleet-replica-seed.ts#hydrateReplicaSeed.apply.events.allowUnknownForwardFields:cc053fb093dd7485c0d5a9af92f87217",
     "policy:packages/storage:packages/storage/src/fleet-replica-seed.ts#hydrateReplicaSeed.apply.allowUnknownForwardFields:cc053fb093dd7485c0d5a9af92f87217",
+    "policy:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#appendImportedOutcome.events.allowUnknownForwardFields:cc053fb093dd7485c0d5a9af92f87217",
     "policy:packages/storage:packages/storage/src/projection/rebuildable-task-projection-event-application.ts#persistedEventJson.allowUnknownForwardFields:cc053fb093dd7485c0d5a9af92f87217",
     "policy:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.appendCommand.parsed.allowUnknownForwardFields:cc053fb093dd7485c0d5a9af92f87217",
   ].map((candidateId) => ({ candidateId, route: "canonical codec allowUnknownFields" })),
