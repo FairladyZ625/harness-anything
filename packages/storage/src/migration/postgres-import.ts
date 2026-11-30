@@ -571,6 +571,7 @@ export async function loadPgMigrationManifest(input: {
           batches: replayBatches(),
           sourceRevision: tuple.cut.revision,
           readContentBlob: (sha256) => readVerifiedExportBlob(exportDirectory, files.blobDirectory, sha256),
+          skipDefaultEventSummaries: true,
         });
       },
       s,

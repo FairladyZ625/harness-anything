@@ -462,6 +462,7 @@ test("real PostgreSQL: rebuildPgProjectionStream refreshes decision search once 
     );
 
     let rebPositionDeletes = 0,
+      rebDecisionBulkUpdates = 0,
       rebDecisionStatusInits = 0,
       rebMetaUpserts = 0;
     const rebTables: Record<string, unknown[]> = {};
@@ -473,6 +474,7 @@ test("real PostgreSQL: rebuildPgProjectionStream refreshes decision search once 
         client.query = ((sql: unknown, ...rest: unknown[]) => {
           if (typeof sql === "string") {
             if (sql.includes("DELETE FROM ha_decision_positions") && sql.includes("decision_id")) rebPositionDeletes++;
+            if (sql.includes("UPDATE ha_decisions") && sql.includes("jsonb_to_recordset")) rebDecisionBulkUpdates++;
             if (sql.includes("INSERT INTO ha_decision_read_status")) rebDecisionStatusInits++;
             if (sql.includes("INSERT INTO ha_projection_meta")) rebMetaUpserts++;
           }
@@ -502,7 +504,8 @@ test("real PostgreSQL: rebuildPgProjectionStream refreshes decision search once 
     );
 
     assert.equal(incPositionDeletes, 5);
-    assert.equal(rebPositionDeletes, 2);
+    assert.equal(rebPositionDeletes, 0);
+    assert.equal(rebDecisionBulkUpdates, 1);
     assert.equal(rebDecisionStatusInits, 1);
     assert.equal(rebMetaUpserts, 1);
 

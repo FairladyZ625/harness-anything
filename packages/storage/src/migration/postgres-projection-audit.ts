@@ -12,7 +12,8 @@ import { assertMigrationValue } from "./manifest.ts";
 import { MIGRATION_EVENT_BATCH_SIZE, feedCanonicalJson } from "./stream-files.ts";
 
 const EXCLUDE_COLUMNS = ["updated_at", "state_digest"] as const;
-const AUDIT_FETCH_BATCH = 500;
+const AUDIT_FETCH_BATCH = 2_000;
+const AUDIT_WIDE_FETCH_BATCH = 500;
 const MASK_64 = (1n << 64n) - 1n;
 
 interface TableMultisetDigest {
@@ -62,11 +63,12 @@ async function digestTable(
   const sum = [0n, 0n, 0n, 0n],
     xor = [0n, 0n, 0n, 0n];
 
+  const fetchBatchSize = table === "ha_projection_values" ? AUDIT_WIDE_FETCH_BATCH : AUDIT_FETCH_BATCH;
   await client.query(`DECLARE "${cursorName}" NO SCROLL CURSOR FOR ${querySql}`, params);
   try {
     for (;;) {
       const page = await client.query<{ row_value: Record<string, unknown>; resolved_term?: string | null }>(
-        `FETCH ${AUDIT_FETCH_BATCH} FROM "${cursorName}"`,
+        `FETCH ${fetchBatchSize} FROM "${cursorName}"`,
       );
       if (page.rows.length === 0) break;
       for (const entry of page.rows) {
@@ -87,7 +89,7 @@ async function digestTable(
         }
         count++;
       }
-      if (page.rows.length < AUDIT_FETCH_BATCH) break;
+      if (page.rows.length < fetchBatchSize) break;
     }
   } finally {
     await client.query(`CLOSE "${cursorName}"`);
@@ -152,7 +154,7 @@ export async function auditPgProjectionRows(
         [input.scope.tenantId, input.scope.projectId, input.scope.policyEpoch, input.repoId, input.cutRevision],
       );
       await client.query(`SET LOCAL search_path TO "${schema}", public`);
-      await ensurePgProjectionSchema(client, { indexBuild: "isolated" });
+      await ensurePgProjectionSchema(client, { indexBuild: "isolated", skipEventReadIndexes: true });
       async function* replayBatches(): AsyncGenerator<PgProjectionRebuildStreamBatch> {
         let afterRevision = 0;
         for (;;) {
@@ -187,6 +189,7 @@ export async function auditPgProjectionRows(
           const body = result.rows[0]?.body;
           return body === undefined ? null : Uint8Array.from(body);
         },
+        skipDefaultEventSummaries: true,
       });
       const expected = await digestProjectionTables(client, input.scope);
       assertMigrationValue(actual, expected, "complete PostgreSQL projection rows differ from canonical replay");
