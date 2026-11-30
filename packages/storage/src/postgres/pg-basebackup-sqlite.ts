@@ -1,6 +1,6 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { contentClaims } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
@@ -8,6 +8,7 @@ import type {
   EventContentPrefetch,
   EventStreamPort,
 } from "@harness-anything/kernel/internal/ports/task-projection-source.ts";
+import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import type { PostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 import type { PoolClient } from "pg";
@@ -15,6 +16,7 @@ import { BASE_BACKUP_ARCHIVE_ROOT } from "../fleet-basebackup-layout.ts";
 import type { HotSetTracker } from "../fleet-basebackup-hotset.ts";
 import { partitionBatchContentClaims } from "../projection/rebuildable-task-projection-event-application.ts";
 import { catchUpProjectionRound } from "../projection/rebuildable-task-projection-reads.ts";
+import { ProjectionContentBlobError } from "../projection/rebuildable-task-projection-sql.ts";
 import { closeDatabase } from "../projection/rebuildable-task-projection-database.ts";
 import { registerBatchContentReader } from "../store/content-objects.ts";
 import { sqliteDatabasePath } from "../store/sqlite-ledger-layout.ts";
@@ -22,7 +24,7 @@ import { openSqliteEventStore } from "../store/sqlite-event-store.ts";
 import type { SqliteCommandOutcome, SqliteEventRow, SqliteWriterFence } from "../store/sqlite-event-store-types.ts";
 
 /** One PostgreSQL page and one SQLite/projection batch. Never retain the repository in a JS array. */
-const SQLITE_IMPORT_BATCH_SIZE = 1000;
+export const SQLITE_IMPORT_BATCH_SIZE = 1000;
 const INTERPRETED_BLOB_QUERY_BATCH_SIZE = 32;
 
 interface ReplicationStamp {
@@ -35,8 +37,18 @@ interface ReplicationStamp {
 interface PreparedProjectionWindow {
   readonly start: number;
   readonly events: readonly PersistedCanonicalEventV1[];
-  readonly bytes: ReadonlyMap<string, Uint8Array>;
-  readonly sizes: ReadonlyMap<string, number>;
+  readonly bytes: Map<string, Uint8Array>;
+  readonly sizes: Map<string, number>;
+}
+
+/** File-backed spill for blobs fetched in earlier windows. Closed with the projection pass; nothing is kept on the V8 heap. */
+interface ProjectionBlobSpill {
+  readonly database: DatabaseSync;
+  readonly insertBlob: StatementSync;
+  readonly insertSize: StatementSync;
+  readonly selectBlob: StatementSync;
+  readonly selectSize: StatementSync;
+  readonly selectBodyLength: StatementSync;
 }
 
 interface PgEventQueryRow {
@@ -262,22 +274,32 @@ async function projectLedgerSnapshot(input: {
     generation: 3,
     readOnly: true,
   });
-  let prepared: PreparedProjectionWindow | null = null;
+  let spill: ProjectionBlobSpill | undefined;
   const readHead = () => reader.eventIdentityAtRevision(reader.revision());
-  const eventStore: EventStreamPort = {
-    readHead,
-    readBatch: (cursor, maxItems) => readPreparedBatch(reader, prepared, cursor, maxItems),
-    readContentBlob: (sha256) => prepared?.bytes.get(sha256) ?? null,
-    readContentBlobSize: (sha256) => prepared?.sizes.get(sha256) ?? null,
-    readEventsByRevisions: reader.eventsByRevisions,
-    verifyRevisionContinuity: reader.verifyRevisionContinuity,
-  };
   try {
+    const cache = openProjectionBlobSpill();
+    spill = cache;
+    let prepared: PreparedProjectionWindow | null = null;
+    const eventStore: EventStreamPort = {
+      readHead,
+      readBatch: (cursor, maxItems) => readPreparedBatch(reader, prepared, cache, cursor, maxItems),
+      readContentBlob: (sha256) => prepared?.bytes.get(sha256) ?? readSpilledBlob(cache, sha256),
+      readContentBlobSize: (sha256) => prepared?.sizes.get(sha256) ?? readSpilledSize(cache, sha256),
+      readEventsByRevisions: reader.eventsByRevisions,
+      verifyRevisionContinuity: reader.verifyRevisionContinuity,
+    };
     let cursor = 0;
     let watermark = 0;
     for (let guard = 0; guard <= input.revision + 1; guard += 1) {
-      prepared = await prefetchProjectionWindow(input.client, input.scope, reader, cursor);
-      const round = catchUpProjectionRound(input.projectionPath, eventStore, SQLITE_IMPORT_BATCH_SIZE);
+      prepared = await prefetchProjectionWindow(input.client, input.scope, reader, cache, cursor);
+      const round = await catchUpPreparedWindow({
+        client: input.client,
+        scope: input.scope,
+        projectionPath: input.projectionPath,
+        eventStore,
+        prepared,
+        spill: cache,
+      });
       watermark = round.watermark;
       if (watermark === input.revision) break;
       if (watermark <= cursor) {
@@ -297,13 +319,42 @@ async function projectLedgerSnapshot(input: {
   } finally {
     closeDatabase(input.projectionPath, readHead);
     reader.close();
+    spill?.database.close();
   }
   sealSqliteDatabase(input.projectionPath);
+}
+
+async function catchUpPreparedWindow(input: {
+  readonly client: PoolClient;
+  readonly scope: PostgresEventStoreScope;
+  readonly projectionPath: string;
+  readonly eventStore: EventStreamPort;
+  readonly prepared: PreparedProjectionWindow;
+  readonly spill: ProjectionBlobSpill;
+}): Promise<{ readonly watermark: number }> {
+  const fetchedOnDemand = new Set<string>();
+  for (let fetchCount = 0; fetchCount <= SQLITE_IMPORT_BATCH_SIZE; fetchCount += 1) {
+    try {
+      return catchUpProjectionRound(input.projectionPath, input.eventStore, SQLITE_IMPORT_BATCH_SIZE);
+    } catch (error) {
+      if (!(error instanceof ProjectionContentBlobError) || error.code !== "content_blob_missing") throw error;
+      if (fetchedOnDemand.has(error.blobSha256) || fetchCount === SQLITE_IMPORT_BATCH_SIZE) throw error;
+      fetchedOnDemand.add(error.blobSha256);
+      const loaded = await readPgContentBlob(input.client, input.scope, error.blobSha256);
+      if (loaded === null) throw error;
+      rememberProjectionContent(input.spill, error.blobSha256, loaded.byteLength, loaded);
+      input.prepared.bytes.set(error.blobSha256, loaded);
+      input.prepared.sizes.set(error.blobSha256, loaded.byteLength);
+      consumeKnownError(error);
+    }
+  }
+  throw new TaskEventStoreError("invalid_store", "basebackup projection catch-up did not finish");
 }
 
 function readPreparedBatch(
   reader: ReturnType<typeof openSqliteEventStore>,
   prepared: PreparedProjectionWindow | null,
+  spill: ProjectionBlobSpill,
   cursor: string | null,
   maxItems: number,
 ): ReturnType<EventStreamPort["readBatch"]> {
@@ -319,20 +370,22 @@ function readPreparedBatch(
   }
   const selected = prepared.events;
   const last = selected.at(-1)?.workspaceRevision ?? start;
+  const blobFor = (sha256: string) => prepared.bytes.get(sha256) ?? readSpilledBlob(spill, sha256);
+  const sizeFor = (sha256: string) => prepared.sizes.get(sha256) ?? readSpilledSize(spill, sha256);
   const prefetchContent: EventContentPrefetch = () => {
     const map = new Map<string, Uint8Array | null>();
-    for (const sha256 of prepared.sizes.keys()) map.set(sha256, prepared.bytes.get(sha256) ?? null);
+    for (const sha256 of prepared.sizes.keys()) map.set(sha256, blobFor(sha256));
     return map;
   };
   registerBatchContentReader(prefetchContent, {
     prefetchBytes: (digests) => {
       const map = new Map<string, Uint8Array | null>();
-      for (const sha256 of digests) map.set(sha256, prepared.bytes.get(sha256) ?? null);
+      for (const sha256 of digests) map.set(sha256, blobFor(sha256));
       return map;
     },
     prefetchSizes: (digests) => {
       const map = new Map<string, number | null>();
-      for (const sha256 of digests) map.set(sha256, prepared.sizes.get(sha256) ?? null);
+      for (const sha256 of digests) map.set(sha256, sizeFor(sha256));
       return map;
     },
   });
@@ -350,15 +403,20 @@ async function prefetchProjectionWindow(
   client: PoolClient,
   scope: PostgresEventStoreScope,
   reader: ReturnType<typeof openSqliteEventStore>,
+  spill: ProjectionBlobSpill,
   start: number,
 ): Promise<PreparedProjectionWindow> {
   const events = reader.eventsAfter(start, SQLITE_IMPORT_BATCH_SIZE);
   const sizes = new Map<string, number>();
   for (const event of events) {
-    for (const claim of contentClaims(event)) sizes.set(claim.sha256, claim.size);
+    for (const claim of contentClaims(event)) {
+      sizes.set(claim.sha256, claim.size);
+      rememberProjectionContent(spill, claim.sha256, claim.size);
+    }
   }
   const { interpretedDigests } = partitionBatchContentClaims(events);
-  const bytes = await readInterpretedBlobBytes(client, scope, interpretedDigests, sizes);
+  const bytes = new Map(await readInterpretedBlobBytes(client, scope, interpretedDigests, sizes));
+  for (const [sha256, body] of bytes) rememberProjectionContent(spill, sha256, body.byteLength, body);
   return { start, events, bytes, sizes };
 }
 
@@ -395,6 +453,82 @@ async function readInterpretedBlobBytes(
     }
   }
   return bytes;
+}
+
+function openProjectionBlobSpill(): ProjectionBlobSpill {
+  const database = /* @gate-identity state-store/task.backup-postgres-sqlite */ new DatabaseSync(":memory:");
+  try {
+    /* @gate-identity state-store/task.backup-postgres-sqlite */ database.exec("PRAGMA temp_store=FILE");
+    const setting = /* @gate-identity state-store/task.backup-postgres-sqlite */ database
+      .prepare("PRAGMA temp_store")
+      .get() as { readonly temp_store: number } | undefined;
+    if (setting?.temp_store !== 1) {
+      throw new TaskEventStoreError("invalid_store", "basebackup blob cache could not use a file-backed temp store");
+    }
+    /* @gate-identity state-store/task.backup-postgres-sqlite */ database.exec(
+      "CREATE TEMP TABLE _pg_basebackup_blobs(sha256 TEXT PRIMARY KEY, body BLOB NOT NULL)",
+    );
+    /* @gate-identity state-store/task.backup-postgres-sqlite */ database.exec(
+      "CREATE TEMP TABLE _pg_basebackup_sizes(sha256 TEXT PRIMARY KEY, byte_size INTEGER NOT NULL)",
+    );
+    return {
+      database,
+      insertBlob: /* @gate-identity state-store/task.backup-postgres-sqlite */ database.prepare(
+        "INSERT OR IGNORE INTO _pg_basebackup_blobs(sha256, body) VALUES(?, ?)",
+      ),
+      insertSize: /* @gate-identity state-store/task.backup-postgres-sqlite */ database.prepare(
+        "INSERT OR IGNORE INTO _pg_basebackup_sizes(sha256, byte_size) VALUES(?, ?)",
+      ),
+      selectBlob: /* @gate-identity state-store/task.backup-postgres-sqlite */ database.prepare(
+        "SELECT body FROM _pg_basebackup_blobs WHERE sha256=?",
+      ),
+      selectSize: /* @gate-identity state-store/task.backup-postgres-sqlite */ database.prepare(
+        "SELECT byte_size FROM _pg_basebackup_sizes WHERE sha256=?",
+      ),
+      selectBodyLength: /* @gate-identity state-store/task.backup-postgres-sqlite */ database.prepare(
+        "SELECT length(body) AS byte_size FROM _pg_basebackup_blobs WHERE sha256=?",
+      ),
+    };
+  } catch (error) {
+    database.close();
+    throw error;
+  }
+}
+
+function rememberProjectionContent(
+  spill: ProjectionBlobSpill,
+  sha256: string,
+  byteSize: number,
+  body?: Uint8Array,
+): void {
+  if (body !== undefined) {
+    /* @gate-identity state-store/task.backup-postgres-sqlite */ spill.insertBlob.run(sha256, body);
+  }
+  /* @gate-identity state-store/task.backup-postgres-sqlite */ spill.insertSize.run(sha256, byteSize);
+}
+
+function readSpilledBlob(spill: ProjectionBlobSpill, sha256: string): Uint8Array | null {
+  const row = spill.selectBlob.get(sha256) as { readonly body: Uint8Array } | undefined;
+  return row?.body ?? null;
+}
+
+function readSpilledSize(spill: ProjectionBlobSpill, sha256: string): number | null {
+  const sized = spill.selectSize.get(sha256) as { readonly byte_size: number | bigint } | undefined;
+  if (sized) return Number(sized.byte_size);
+  const lengthRow = spill.selectBodyLength.get(sha256) as { readonly byte_size: number | bigint | null } | undefined;
+  return lengthRow?.byte_size === undefined || lengthRow.byte_size === null ? null : Number(lengthRow.byte_size);
+}
+
+async function readPgContentBlob(
+  client: PoolClient,
+  scope: PostgresEventStoreScope,
+  sha256: string,
+): Promise<Uint8Array | null> {
+  const result = await client.query<{ readonly body: Buffer }>(
+    "SELECT body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
+    [scope.tenantId, scope.projectId, sha256],
+  );
+  return result.rows[0]?.body ?? null;
 }
 
 function sealSqliteDatabase(databasePath: string, stamp?: ReplicationStamp): void {
