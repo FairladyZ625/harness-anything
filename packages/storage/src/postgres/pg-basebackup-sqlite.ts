@@ -8,7 +8,6 @@ import type {
   EventContentPrefetch,
   EventStreamPort,
 } from "@harness-anything/kernel/internal/ports/task-projection-source.ts";
-import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import type { PostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 import type { PoolClient } from "pg";
@@ -334,21 +333,35 @@ async function catchUpPreparedWindow(input: {
 }): Promise<{ readonly watermark: number }> {
   const fetchedOnDemand = new Set<string>();
   for (let fetchCount = 0; fetchCount <= SQLITE_IMPORT_BATCH_SIZE; fetchCount += 1) {
-    try {
-      return catchUpProjectionRound(input.projectionPath, input.eventStore, SQLITE_IMPORT_BATCH_SIZE);
-    } catch (error) {
-      if (!(error instanceof ProjectionContentBlobError) || error.code !== "content_blob_missing") throw error;
-      if (fetchedOnDemand.has(error.blobSha256) || fetchCount === SQLITE_IMPORT_BATCH_SIZE) throw error;
-      fetchedOnDemand.add(error.blobSha256);
-      const loaded = await readPgContentBlob(input.client, input.scope, error.blobSha256);
-      if (loaded === null) throw error;
-      rememberProjectionContent(input.spill, error.blobSha256, loaded.byteLength, loaded);
-      input.prepared.bytes.set(error.blobSha256, loaded);
-      input.prepared.sizes.set(error.blobSha256, loaded.byteLength);
-      consumeKnownError(error);
-    }
+    const step = await catchUpOrLoadMissingBlob(input, fetchedOnDemand, fetchCount);
+    if ("watermark" in step) return step;
+    rememberProjectionContent(input.spill, step.sha256, step.body.byteLength, step.body);
+    input.prepared.bytes.set(step.sha256, step.body);
+    input.prepared.sizes.set(step.sha256, step.body.byteLength);
   }
   throw new TaskEventStoreError("invalid_store", "basebackup projection catch-up did not finish");
+}
+
+async function catchUpOrLoadMissingBlob(
+  input: {
+    readonly client: PoolClient;
+    readonly scope: PostgresEventStoreScope;
+    readonly projectionPath: string;
+    readonly eventStore: EventStreamPort;
+  },
+  fetchedOnDemand: Set<string>,
+  fetchCount: number,
+): Promise<ReturnType<typeof catchUpProjectionRound> | { readonly sha256: string; readonly body: Uint8Array }> {
+  try {
+    return catchUpProjectionRound(input.projectionPath, input.eventStore, SQLITE_IMPORT_BATCH_SIZE);
+  } catch (error) {
+    if (!(error instanceof ProjectionContentBlobError) || error.code !== "content_blob_missing") throw error;
+    if (fetchedOnDemand.has(error.blobSha256) || fetchCount === SQLITE_IMPORT_BATCH_SIZE) throw error;
+    fetchedOnDemand.add(error.blobSha256);
+    const loaded = await readPgContentBlob(input.client, input.scope, error.blobSha256);
+    if (loaded === null) throw error;
+    return { sha256: error.blobSha256, body: loaded };
+  }
 }
 
 function readPreparedBatch(
