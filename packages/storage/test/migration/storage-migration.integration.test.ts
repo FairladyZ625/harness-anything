@@ -16,6 +16,7 @@ import { migrateStorage } from "../../src/migration/engine.ts";
 import { migrationBlobPath } from "../../src/migration/stream-files.ts";
 import type { StorageMigrationManifest } from "../../src/migration/types.ts";
 import { bundle, docBundle, eventAt, initRepo } from "../store/task-event-store.fixtures.ts";
+import { assertHistoricalMigrationParity } from "./historical-parity.assertions.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 
 const repoId = "migration",
@@ -249,6 +250,9 @@ test("real PostgreSQL: SQLite roundtrip preserves event/blob bytes, outcomes, cu
     } finally {
       await streamSource.close();
     }
+
+    // Historical parity matrix covering all 7 SQLite<->PG projection and migration-export fixes.
+    await assertHistoricalMigrationParity(fixture.adminPool);
   } finally {
     await source?.close();
     await target?.close();

@@ -181,6 +181,13 @@ export async function openPgMigrationEndpoint(input: {
                 const confirmed = await resolveConfirmedRepoCut(client, tupleScope, repoId);
                 if (!confirmed)
                   throw new StorageMigrationError("storage_migration_conflict", "repository head is missing");
+                const persisted = (
+                    await client.query<{ revision: string; head_digest: string | null }>(
+                      "SELECT revision,head_digest FROM ha_repo_heads WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3",
+                      tupleKey,
+                    )
+                  ).rows[0]!,
+                  completeHead = Number(persisted.revision) === confirmed.confirmedRevision;
 
                 const eventsDigest = createCanonicalStreamDigest(),
                   outcomesDigest = createCanonicalStreamDigest(),
@@ -194,7 +201,8 @@ export async function openPgMigrationEndpoint(input: {
                 let lastEvent: MigrationEvent | null = null,
                   outcomeCount = 0,
                   blobCount = 0,
-                  blobBytes = 0;
+                  blobBytes = 0,
+                  documentHeadCount = 0;
                 const noteScope = (row: { readonly readers: readonly string[]; readonly policyEpoch: number }) =>
                   recordStorageScopeSummary(scopeSummary, row);
 
@@ -239,28 +247,30 @@ export async function openPgMigrationEndpoint(input: {
                         );
                       claimedBlobSizes.set(claim.sha256, claim.size);
                     }
-                    for (const claim of canonicalDocumentClaims(event))
-                      documentHeads.set(claim.path, {
-                        path: claim.path,
-                        sha256: claim.sha256,
-                        size: claim.size,
-                        nodeKind: documentNodeKind(
-                          isMigrationImportEvent(event) ? canonicalDocumentMode(event, claim.path) : "100644",
-                        ),
-                        revision: row.revision,
-                        readers: row.readers,
-                        policyEpoch: row.policyEpoch,
-                      });
-                    for (const { path: retiredPath } of canonicalDocumentRetirements(event))
-                      documentHeads.set(retiredPath, {
-                        path: retiredPath,
-                        sha256: null,
-                        size: null,
-                        nodeKind: null,
-                        revision: row.revision,
-                        readers: row.readers,
-                        policyEpoch: row.policyEpoch,
-                      });
+                    if (!completeHead) {
+                      for (const claim of canonicalDocumentClaims(event))
+                        documentHeads.set(claim.path, {
+                          path: claim.path,
+                          sha256: claim.sha256,
+                          size: claim.size,
+                          nodeKind: documentNodeKind(
+                            isMigrationImportEvent(event) ? canonicalDocumentMode(event, claim.path) : "100644",
+                          ),
+                          revision: row.revision,
+                          readers: row.readers,
+                          policyEpoch: row.policyEpoch,
+                        });
+                      for (const { path: retiredPath } of canonicalDocumentRetirements(event))
+                        documentHeads.set(retiredPath, {
+                          path: retiredPath,
+                          sha256: null,
+                          size: null,
+                          nodeKind: null,
+                          revision: row.revision,
+                          readers: row.readers,
+                          policyEpoch: row.policyEpoch,
+                        });
+                    }
                     eventOpIds.push(row.opId);
                     eventsDigest.push(row);
                     noteScope(row);
@@ -275,12 +285,6 @@ export async function openPgMigrationEndpoint(input: {
                   if (page.rows.length < MIGRATION_EVENT_BATCH_SIZE) break;
                 }
 
-                const persisted = (
-                  await client.query<{ revision: string; head_digest: string | null }>(
-                    "SELECT revision,head_digest FROM ha_repo_heads WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3",
-                    tupleKey,
-                  )
-                ).rows[0]!;
                 const headIdentity = lastEvent
                     ? { revision: lastEvent.revision, opId: lastEvent.opId, eventDigest: lastEvent.digest }
                     : null,
@@ -290,7 +294,7 @@ export async function openPgMigrationEndpoint(input: {
                   derived.revision,
                   "PostgreSQL persisted head revision differs",
                 );
-                if (derived.revision > 0 && Number(persisted.revision) === confirmed.confirmedRevision)
+                if (derived.revision > 0 && completeHead)
                   assertMigrationValue(
                     persisted.head_digest,
                     derived.headDigest,
@@ -381,24 +385,11 @@ export async function openPgMigrationEndpoint(input: {
                   throw new StorageMigrationError("storage_migration_invalid", "events are missing command outcomes");
 
                 // 3. Stream content blobs in byte-bounded batches in canonical sha256 order.
-                const sortedBlobHashes = [...claimedBlobSizes.keys()].sort();
-                let cursor = 0;
-                while (cursor < sortedBlobHashes.length) {
-                  const batchHashes: string[] = [];
-                  let batchEstimatedBytes = 0;
-                  while (cursor < sortedBlobHashes.length) {
-                    const hash = sortedBlobHashes[cursor]!,
-                      estSize = claimedBlobSizes.get(hash) ?? 0;
-                    if (
-                      batchHashes.length > 0 &&
-                      (batchHashes.length >= MIGRATION_BLOB_BATCH_COUNT ||
-                        batchEstimatedBytes + estSize > MIGRATION_BLOB_BATCH_BYTES)
-                    )
-                      break;
-                    batchHashes.push(hash);
-                    batchEstimatedBytes += estSize;
-                    cursor++;
-                  }
+                // At a complete head, stream every persisted blob (matching SQLite CAS export, including
+                // historical unreferenced blobs) while verifying every event-claimed blob exists and matches.
+                // Behind an unconfirmed tail, restrict to confirmed-prefix claims so unconfirmed blobs never leak.
+                let verifiedBlobCount = 0;
+                const exportBlobBatch = async (batchHashes: readonly string[]) => {
                   const blobRows = await client.query<{
                     sha256: string;
                     size: string;
@@ -413,10 +404,15 @@ export async function openPgMigrationEndpoint(input: {
                   for (const sha256 of batchHashes) {
                     const row = byHash.get(sha256);
                     if (!row) throw new StorageMigrationError("storage_migration_mismatch", `missing blob ${sha256}`);
-                    const expectedSize = claimedBlobSizes.get(sha256)!,
+                    const expectedSize = claimedBlobSizes.get(sha256),
                       size = Number(row.size);
-                    if (size !== expectedSize || row.body.byteLength !== size || sha256Bytes(row.body) !== sha256)
+                    if (
+                      (expectedSize !== undefined && size !== expectedSize) ||
+                      row.body.byteLength !== size ||
+                      sha256Bytes(row.body) !== sha256
+                    )
                       throw new StorageMigrationError("storage_migration_mismatch", `blob ${sha256} differs`);
+                    if (expectedSize !== undefined) verifiedBlobCount++;
                     const entry: MigrationBlobEntry = {
                       sha256,
                       size,
@@ -430,21 +426,129 @@ export async function openPgMigrationEndpoint(input: {
                     blobWriter?.stage(sha256, row.body);
                     blobsWriter?.emit(entry);
                   }
+                };
+                if (completeHead) {
+                  const blobCursor = `ha_mig_blobs_${randomUUID().replaceAll("-", "")}`;
+                  await client.query(
+                    `DECLARE "${blobCursor}" NO SCROLL CURSOR FOR SELECT sha256, size FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 ORDER BY sha256 COLLATE "C"`,
+                    [tupleScope.tenantId, tupleScope.projectId],
+                  );
+                  try {
+                    let batchHashes: string[] = [],
+                      batchEstimatedBytes = 0;
+                    for (;;) {
+                      const page = await client.query<{ sha256: string; size: string }>(
+                        `FETCH ${MIGRATION_OUTCOME_BATCH_SIZE} FROM "${blobCursor}"`,
+                      );
+                      if (page.rows.length === 0) break;
+                      for (const meta of page.rows) {
+                        const estSize = Number(meta.size);
+                        if (
+                          batchHashes.length > 0 &&
+                          (batchHashes.length >= MIGRATION_BLOB_BATCH_COUNT ||
+                            batchEstimatedBytes + estSize > MIGRATION_BLOB_BATCH_BYTES)
+                        ) {
+                          await exportBlobBatch(batchHashes);
+                          batchHashes = [];
+                          batchEstimatedBytes = 0;
+                        }
+                        batchHashes.push(meta.sha256);
+                        batchEstimatedBytes += estSize;
+                      }
+                      if (page.rows.length < MIGRATION_OUTCOME_BATCH_SIZE) break;
+                    }
+                    if (batchHashes.length > 0) await exportBlobBatch(batchHashes);
+                  } finally {
+                    await client.query(`CLOSE "${blobCursor}"`);
+                  }
+                  if (verifiedBlobCount !== claimedBlobSizes.size) {
+                    const presentRows = await client.query<{ sha256: string }>(
+                      "SELECT sha256 FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
+                      [tupleScope.tenantId, tupleScope.projectId, [...claimedBlobSizes.keys()]],
+                    );
+                    const present = new Set(presentRows.rows.map((row) => row.sha256));
+                    const missing = [...claimedBlobSizes.keys()].find((hash) => !present.has(hash)) ?? "unknown";
+                    throw new StorageMigrationError("storage_migration_mismatch", `missing blob ${missing}`);
+                  }
+                } else {
+                  const sortedBlobHashes = [...claimedBlobSizes.keys()].sort();
+                  let cursor = 0;
+                  while (cursor < sortedBlobHashes.length) {
+                    const batchHashes: string[] = [];
+                    let batchEstimatedBytes = 0;
+                    while (cursor < sortedBlobHashes.length) {
+                      const hash = sortedBlobHashes[cursor]!,
+                        estSize = claimedBlobSizes.get(hash) ?? 0;
+                      if (
+                        batchHashes.length > 0 &&
+                        (batchHashes.length >= MIGRATION_BLOB_BATCH_COUNT ||
+                          batchEstimatedBytes + estSize > MIGRATION_BLOB_BATCH_BYTES)
+                      )
+                        break;
+                      batchHashes.push(hash);
+                      batchEstimatedBytes += estSize;
+                      cursor++;
+                    }
+                    await exportBlobBatch(batchHashes);
+                  }
                 }
                 blobWriter?.flush();
 
                 // 4. Hash/write document heads in canonical path order.
-                const sortedHeads = [...documentHeads.values()].sort((a, b) =>
-                  a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
-                );
-                for (const docHead of sortedHeads) {
-                  documentHeadsDigest.push(docHead);
-                  documentHeadsWriter?.emit(docHead);
-                  noteScope(docHead);
+                // At a complete head, stream ha_document_heads directly (matching SQLite document_head export);
+                // keep the event-derived map as fallback only for confirmed-prefix exports.
+                if (completeHead) {
+                  const docHeadCursor = `ha_mig_doc_heads_${randomUUID().replaceAll("-", "")}`;
+                  await client.query(
+                    `DECLARE "${docHeadCursor}" NO SCROLL CURSOR FOR SELECT path, sha256, size, node_kind, revision, readers, policy_epoch FROM ha_document_heads WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY path COLLATE "C"`,
+                    tupleKey,
+                  );
+                  try {
+                    for (;;) {
+                      const page = await client.query<{
+                        path: string;
+                        sha256: string | null;
+                        size: string | null;
+                        node_kind: string | null;
+                        revision: string;
+                        readers: string[];
+                        policy_epoch: string;
+                      }>(`FETCH ${MIGRATION_OUTCOME_BATCH_SIZE} FROM "${docHeadCursor}"`);
+                      if (page.rows.length === 0) break;
+                      for (const raw of page.rows) {
+                        const docHead: MigrationDocumentHead = {
+                          path: String(raw.path),
+                          sha256: raw.sha256,
+                          size: raw.size == null ? null : Number(raw.size),
+                          nodeKind: raw.node_kind,
+                          revision: Number(raw.revision),
+                          readers: raw.readers,
+                          policyEpoch: Number(raw.policy_epoch),
+                        };
+                        documentHeadsDigest.push(docHead);
+                        documentHeadsWriter?.emit(docHead);
+                        noteScope(docHead);
+                        documentHeadCount++;
+                      }
+                      if (page.rows.length < MIGRATION_OUTCOME_BATCH_SIZE) break;
+                    }
+                  } finally {
+                    await client.query(`CLOSE "${docHeadCursor}"`);
+                  }
+                } else {
+                  const sortedHeads = [...documentHeads.values()].sort((a, b) =>
+                    a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
+                  );
+                  for (const docHead of sortedHeads) {
+                    documentHeadsDigest.push(docHead);
+                    documentHeadsWriter?.emit(docHead);
+                    noteScope(docHead);
+                    documentHeadCount++;
+                  }
                 }
 
                 return {
-                  completeHead: Number(persisted.revision) === confirmed.confirmedRevision,
+                  completeHead,
                   cut: derived,
                   headIdentity,
                   counts: {
@@ -452,7 +556,7 @@ export async function openPgMigrationEndpoint(input: {
                     outcomes: outcomeCount,
                     blobs: blobCount,
                     blobBytes,
-                    documentHeads: sortedHeads.length,
+                    documentHeads: documentHeadCount,
                   },
                   digests: {
                     events: eventsDigest.digest(),
