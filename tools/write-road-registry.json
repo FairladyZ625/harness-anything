@@ -123,6 +123,7 @@
     "packages/daemon/src/daemon-host/fleet/center-listener.ts",
     "packages/storage/src/fleet-basebackup-worker.ts",
     "packages/storage/src/postgres/pg-basebackup.ts",
+    "packages/storage/src/postgres/pg-basebackup-sqlite.ts",
     "packages/storage/src/fleet-replica-seed.ts",
     "packages/daemon/src/fleet-sync/fleet/replica-generation.ts",
     "packages/storage/src/fleet-replication-slot.ts",

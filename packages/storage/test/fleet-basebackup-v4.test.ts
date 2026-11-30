@@ -521,17 +521,17 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
   assert.equal(outcomeQueryPages, 3, "PG export must stream outcomes in bounded SQL batches");
 
   const payloadDir = path.join(outDir, "payload");
-  const ndjsonPath = path.join(
-    payloadDir,
-    BASE_BACKUP_ARCHIVE_ROOT,
-    "store",
-    "generations",
-    "3",
-    "canonical-seed.ndjson",
-  );
-  assert.equal(existsSync(ndjsonPath), true, "v4 PG export writes streaming canonical-seed.ndjson");
-  const lines = readFileSync(ndjsonPath, "utf8").trim().split("\n");
-  assert.equal(lines.length, 1 + totalEvents + totalEvents);
+  const generationDir = path.join(payloadDir, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3");
+  assert.equal(existsSync(path.join(generationDir, "canonical-seed.ndjson")), false);
+  assert.equal(existsSync(path.join(generationDir, "canonical-seed.json")), false);
+  assert.equal(existsSync(path.join(generationDir, "ledger.sqlite")), true);
+  assert.equal(existsSync(path.join(payloadDir, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite")), true);
+  for (const sidecar of ["ledger.sqlite-wal", "ledger.sqlite-shm"]) {
+    assert.equal(existsSync(path.join(generationDir, sidecar)), false);
+  }
+  for (const sidecar of ["task.sqlite-wal", "task.sqlite-shm"]) {
+    assert.equal(existsSync(path.join(payloadDir, BASE_BACKUP_ARCHIVE_ROOT, "cache", sidecar)), false);
+  }
   const objects = JSON.parse(readFileSync(path.join(payloadDir, "objects.json"), "utf8")) as Array<{
     sha256: string;
     tier: string;
@@ -551,10 +551,33 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
   writeFileSync(path.join(hydrateStoreDir, "objects", "sha256", hotSha.slice(0, 2), hotSha.slice(2)), hotBody);
   const completedAt3 = makeTaskCompletedEvent(3, "task_pg_arch", "op_pg_done3");
   const completedAt3Json = serializePersistedCanonicalEvent(completedAt3);
+  const seedRow = (row: (typeof eventRows)[number]) => ({
+    revision: Number(row.revision),
+    opId: row.op_id,
+    eventJson: row.event_json,
+    occurredAt: row.occurred_at,
+    recordedAt: row.recorded_at,
+    digest: row.event_digest,
+  });
+  const seedOutcome = (row: (typeof outcomeRows)[number]) => ({
+    opId: row.op_id,
+    status: row.status,
+    firstRevision: Number(row.first_revision),
+    lastRevision: Number(row.last_revision),
+    intentDigest: row.intent_digest,
+    summary: row.intent_summary,
+    rejectionCode: row.rejection_code,
+    recordedAt: row.recorded_at,
+    memberOpIds: row.member_op_ids,
+  });
   const smallSeedLines = [
-    lines[0]!,
-    lines[1]!,
-    lines[2]!,
+    JSON.stringify({
+      kind: "header",
+      schema: "canonical-seed-ndjson/v1",
+      writer: { repoId, holder: "pg-primary", epoch: 7 },
+    }),
+    JSON.stringify({ kind: "event", row: seedRow(eventRows[0]!) }),
+    JSON.stringify({ kind: "event", row: seedRow(eventRows[1]!) }),
     JSON.stringify({
       kind: "event",
       row: {
@@ -566,8 +589,8 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
         digest: `sha256:${sha256(completedAt3Json)}`,
       },
     }),
-    lines[1 + totalEvents]!,
-    lines[1 + totalEvents + 1]!,
+    JSON.stringify({ kind: "outcome", row: seedOutcome(outcomeRows[0]!) }),
+    JSON.stringify({ kind: "outcome", row: seedOutcome(outcomeRows[1]!) }),
     JSON.stringify({
       kind: "outcome",
       row: {

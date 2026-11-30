@@ -455,6 +455,18 @@
         "order": 57
       },
       {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#sealSqliteDatabase:4c11b44014af6842919a410efba487f5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#sealSqliteDatabase:c1c3f90dd6c43dfd62e9819e9ee7d85c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
+      },
+      {
         "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.append.receipt:29016f917b950da5be3360c222b286f8",
         "route": "daemon-local-state",
         "role": "technical-port",

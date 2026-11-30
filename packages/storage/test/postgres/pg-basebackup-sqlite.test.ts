@@ -1,0 +1,768 @@
+// harness-test-tier: fast
+import assert from "node:assert/strict";
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import path from "node:path";
+import test, { after, before } from "node:test";
+import type { Pool } from "pg";
+import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
+import {
+  serializePersistedCanonicalEvent,
+  type PersistedCanonicalEventV1,
+} from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
+import { DOC_CODEC_ID, DOC_POLICY_ID } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
+import {
+  RAW_ARTIFACT_MEDIA_TYPE,
+  RAW_ARTIFACT_POLICY_ID,
+} from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
+import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
+import { sha256Bytes, sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import type { BaseBackupFormat, BaseBackupMetadata, BaseBackupMode } from "../../src/fleet-basebackup.ts";
+import { BASE_BACKUP_ARCHIVE_ROOT } from "../../src/fleet-basebackup-layout.ts";
+import { COLD_BLOB_SIZE_THRESHOLD_BYTES } from "../../src/fleet-basebackup-hotset.ts";
+import { prepareSqlBaseBackup } from "../../src/postgres/pg-basebackup.ts";
+import { openReplicaProjection } from "../../src/replica-projection.ts";
+import { openSqliteEventStore } from "../../src/store/sqlite-event-store.ts";
+import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
+
+const scope = { tenantId: "tenant-sqlite-backup", projectId: "project-sqlite-backup", readers: [], policyEpoch: 1 };
+const recordedAt = "2026-11-28T00:00:00.000Z";
+const writerHolder = "center-writer";
+const batchCount = 2501;
+const pageLimit = 1000;
+
+const actor = {
+  principal: { personId: "owner" },
+  executor: { kind: "agent" as const, id: "codex" },
+};
+
+let fixture: Awaited<ReturnType<typeof pgRuntimeFixture>>;
+
+before(async () => {
+  fixture = await pgRuntimeFixture();
+});
+
+after(async () => {
+  if (!fixture) return;
+  await fixture.pool.end();
+  await fixture.close();
+});
+
+function digestText(text: string): `sha256:${string}` {
+  return `sha256:${sha256Text(text)}`;
+}
+
+function makeTaskRecord(taskId: string, status: "planned" | "done") {
+  return {
+    schema: "task/v2" as const,
+    taskId,
+    title: `Task ${taskId}`,
+    taskClass: "standard" as const,
+    status,
+    graph: REPLAY_TASK_GRAPH,
+    currentNode: "implementation",
+    iteration: 0,
+    createdBy: actor,
+    completionGateIds: [],
+    presetSnapshotDigest: null,
+    pinned: false,
+  };
+}
+
+function makeTaskCreatedEvent(revision: number, taskId: string, opId: string): PersistedCanonicalEventV1 {
+  return {
+    schema: "task-event/v1",
+    eventId: `ev_${opId}`,
+    workspaceRevision: revision,
+    opId,
+    taskId,
+    type: "task_created",
+    actor,
+    source: "local",
+    occurredAt: recordedAt,
+    payload: { task: makeTaskRecord(taskId, "planned") },
+  } as unknown as PersistedCanonicalEventV1;
+}
+
+function makeTaskArchivedEvent(revision: number, taskId: string, opId: string): PersistedCanonicalEventV1 {
+  return {
+    schema: "task-event/v1",
+    eventId: `ev_${opId}`,
+    workspaceRevision: revision,
+    opId,
+    taskId,
+    type: "task_archived",
+    actor,
+    source: "local",
+    occurredAt: recordedAt,
+    payload: {
+      task: makeTaskRecord(taskId, "done"),
+      mutation: { command: "archive", reason: "historical archive", fields: ["status"] },
+      documentClaims: [],
+    },
+  } as unknown as PersistedCanonicalEventV1;
+}
+
+function makeDocEvent(input: {
+  readonly repoId: string;
+  readonly revision: number;
+  readonly opId: string;
+  readonly changes: readonly {
+    readonly path: string;
+    readonly sha256: string;
+    readonly size: number;
+    readonly mediaType?: string;
+    readonly policyId?: string;
+  }[];
+}): PersistedCanonicalEventV1 {
+  return {
+    schema: "doc-event/v1",
+    eventId: `ev_${input.opId}`,
+    workspaceRevision: input.revision,
+    opId: input.opId,
+    type: "documents_written",
+    actor,
+    source: "local",
+    occurredAt: recordedAt,
+    payload: {
+      executionId: "exe_1",
+      baseLedgerSha: {
+        repoId: input.repoId,
+        revision: Math.max(0, input.revision - 1),
+        headDigest: `sha256:${"0".repeat(64)}`,
+      },
+      changes: input.changes.map((change) => {
+        const policyId = change.policyId ?? DOC_POLICY_ID;
+        return {
+          path: change.path,
+          baseBlobSha256: null,
+          policyId,
+          candidate: {
+            sha256: change.sha256,
+            size: change.size,
+            mediaType:
+              change.mediaType ?? (policyId === RAW_ARTIFACT_POLICY_ID ? RAW_ARTIFACT_MEDIA_TYPE : "text/markdown"),
+          },
+          regionProofs:
+            policyId === DOC_POLICY_ID
+              ? [
+                  {
+                    regionId: "heading/shared",
+                    policyId: DOC_POLICY_ID,
+                    codecId: DOC_CODEC_ID,
+                    baseSha256: sha256Text(""),
+                    candidateSha256: change.sha256,
+                    insertBytes: change.size,
+                  },
+                ]
+              : [],
+        };
+      }),
+    },
+  } as unknown as PersistedCanonicalEventV1;
+}
+
+interface SeedEvent {
+  readonly revision: number;
+  readonly opId: string;
+  readonly eventType: string;
+  readonly eventId: string;
+  readonly occurredAt: string;
+  readonly eventJson: string;
+  readonly eventDigest: `sha256:${string}`;
+}
+
+interface SeedOutcome {
+  readonly opId: string;
+  readonly status: "accepted_durable" | "rejected";
+  readonly firstRevision: number | null;
+  readonly lastRevision: number | null;
+  readonly rejectionCode: string | null;
+  readonly memberOpIds: readonly string[];
+  readonly sequence: number;
+}
+
+function persistedEvent(event: PersistedCanonicalEventV1, allowUnknown = false): SeedEvent {
+  const eventJson = serializePersistedCanonicalEvent(event, allowUnknown ? { allowUnknownForwardFields: true } : {});
+  return {
+    revision: event.workspaceRevision,
+    opId: event.opId,
+    eventType: event.type,
+    eventId: event.eventId,
+    occurredAt: event.occurredAt,
+    eventJson,
+    eventDigest: digestText(eventJson),
+  };
+}
+
+async function seedRepository(input: {
+  readonly repoId: string;
+  readonly history: string;
+  readonly epoch: number;
+  readonly events: readonly SeedEvent[];
+  readonly outcomes: readonly SeedOutcome[];
+  readonly blobs?: readonly { readonly sha256: string; readonly body: Buffer }[];
+}): Promise<{ readonly headDigest: `sha256:${string}`; readonly headEventDigest: `sha256:${string}` }> {
+  const head = input.events.reduce((current, event) => (event.revision > current.revision ? event : current));
+  const headDigest = canonicalLedgerCut(input.repoId, {
+    revision: head.revision,
+    opId: head.opId,
+    eventDigest: head.eventDigest,
+  }).headDigest;
+  const admin = fixture.adminPool;
+  await admin.query(
+    `INSERT INTO ha_repo_heads(tenant_id,project_id,repo_id,policy_epoch,writer_holder_id,writer_epoch)
+     VALUES($1,$2,$3,$4,$5,$6)`,
+    [scope.tenantId, scope.projectId, input.repoId, scope.policyEpoch, writerHolder, input.epoch],
+  );
+  for (const blob of input.blobs ?? []) {
+    await admin.query(
+      `INSERT INTO ha_content_blobs(tenant_id,project_id,sha256,size,body,policy_epoch) VALUES($1,$2,$3,$4,$5,$6)`,
+      [scope.tenantId, scope.projectId, blob.sha256, blob.body.length, blob.body, scope.policyEpoch],
+    );
+  }
+  for (let offset = 0; offset < input.events.length; offset += 500) {
+    const slice = input.events.slice(offset, offset + 500);
+    await admin.query(
+      `INSERT INTO ha_events(
+         tenant_id,project_id,repo_id,revision,op_id,event_id,event_type,event_json,event_digest,occurred_at,
+         policy_epoch,recorded_at,recorded_at_text)
+       SELECT $1,$2,$3,revision::bigint,op_id,event_id,event_type,event_json,event_digest,occurred_at,$4,$5::timestamptz,$6
+       FROM unnest($7::text[],$8::text[],$9::text[],$10::text[],$11::text[],$12::text[],$13::text[])
+         AS row(revision,op_id,event_id,event_type,event_json,event_digest,occurred_at)`,
+      [
+        scope.tenantId,
+        scope.projectId,
+        input.repoId,
+        scope.policyEpoch,
+        recordedAt,
+        recordedAt,
+        slice.map((event) => String(event.revision)),
+        slice.map((event) => event.opId),
+        slice.map((event) => event.eventId),
+        slice.map((event) => event.eventType),
+        slice.map((event) => event.eventJson),
+        slice.map((event) => event.eventDigest),
+        slice.map((event) => event.occurredAt),
+      ],
+    );
+  }
+  for (let offset = 0; offset < input.outcomes.length; offset += 500) {
+    const slice = input.outcomes.slice(offset, offset + 500);
+    await admin.query(
+      `INSERT INTO ha_command_outcomes(
+         tenant_id,project_id,repo_id,op_id,status,first_revision,last_revision,intent_digest,intent_summary,
+         rejection_code,recorded_at,member_op_ids,policy_epoch,recorded_at_text,replication_sequence)
+       SELECT $1,$2,$3,op_id,status,NULLIF(first_revision,'')::bigint,NULLIF(last_revision,'')::bigint,
+              intent_digest,intent_summary,NULLIF(rejection_code,''),$4::timestamptz,
+              CASE WHEN members = '' THEN '{}'::text[] ELSE string_to_array(members, ',') END,
+              $5,$6,sequence::bigint
+       FROM unnest($7::text[],$8::text[],$9::text[],$10::text[],$11::text[],$12::text[],$13::text[],$14::text[],$15::text[])
+         AS row(op_id,status,first_revision,last_revision,intent_digest,intent_summary,rejection_code,members,sequence)`,
+      [
+        scope.tenantId,
+        scope.projectId,
+        input.repoId,
+        recordedAt,
+        scope.policyEpoch,
+        recordedAt,
+        slice.map((outcome) => outcome.opId),
+        slice.map((outcome) => outcome.status),
+        slice.map((outcome) => (outcome.firstRevision === null ? "" : String(outcome.firstRevision))),
+        slice.map((outcome) => (outcome.lastRevision === null ? "" : String(outcome.lastRevision))),
+        slice.map((outcome) => digestText(outcome.opId)),
+        slice.map((outcome) => `summary ${outcome.opId}`),
+        slice.map((outcome) => outcome.rejectionCode ?? ""),
+        slice.map((outcome) => outcome.memberOpIds.join(",")),
+        slice.map((outcome) => String(outcome.sequence)),
+      ],
+    );
+  }
+  for (let offset = 0; offset < input.outcomes.length; offset += 500) {
+    const slice = input.outcomes.slice(offset, offset + 500);
+    await admin.query(
+      `INSERT INTO ha_replication_positions(
+         tenant_id,project_id,repo_id,history,sequence,revision,last_op_id,head_digest,writer_holder_id,writer_epoch,policy_epoch)
+       SELECT $1,$2,$3,$4,sequence::bigint,revision::bigint,op_id,$5,$6,$7,$8
+       FROM unnest($9::text[],$10::text[],$11::text[]) AS row(sequence,revision,op_id)`,
+      [
+        scope.tenantId,
+        scope.projectId,
+        input.repoId,
+        input.history,
+        headDigest,
+        writerHolder,
+        input.epoch,
+        scope.policyEpoch,
+        slice.map((outcome) => String(outcome.sequence)),
+        slice.map((outcome) => String(outcome.lastRevision ?? head.revision)),
+        slice.map((outcome) => outcome.opId),
+      ],
+    );
+  }
+  await admin.query(
+    `UPDATE ha_repo_heads
+        SET revision=$4, replication_history=$5, head_op_id=$6, head_event_digest=$7, head_digest=$8,
+            writer_holder_id=$9, writer_epoch=$10
+      WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3`,
+    [
+      scope.tenantId,
+      scope.projectId,
+      input.repoId,
+      head.revision,
+      input.history,
+      head.opId,
+      head.eventDigest,
+      headDigest,
+      writerHolder,
+      input.epoch,
+    ],
+  );
+  await admin.query(
+    `INSERT INTO ha_repo_sync_watermarks(
+       tenant_id,project_id,repo_id,replication_history,confirmed_revision,confirmed_sequence,policy_epoch)
+     VALUES($1,$2,$3,$4,$5,$6,$7)`,
+    [
+      scope.tenantId,
+      scope.projectId,
+      input.repoId,
+      input.history,
+      head.revision,
+      input.outcomes.reduce((max, outcome) => Math.max(max, outcome.sequence), 0),
+      scope.policyEpoch,
+    ],
+  );
+  return { headDigest, headEventDigest: head.eventDigest };
+}
+
+function observePool(pool: Pool, observe: (sql: string, params: readonly unknown[], rowCount: number) => void): Pool {
+  return new Proxy(pool, {
+    get(target, property, receiver) {
+      if (property !== "connect") {
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      }
+      return async () => {
+        const client = await target.connect();
+        return new Proxy(client, {
+          get(clientTarget, clientProperty, clientReceiver) {
+            if (clientProperty !== "query") {
+              const value = Reflect.get(clientTarget, clientProperty, clientReceiver);
+              return typeof value === "function" ? value.bind(clientTarget) : value;
+            }
+            return async (text: unknown, values?: unknown) => {
+              const sql = typeof text === "string" ? text : "";
+              const params = Array.isArray(values) ? values : [];
+              const result =
+                values === undefined
+                  ? await clientTarget.query(text as string)
+                  : await clientTarget.query(text as string, values as never);
+              const rowCount =
+                result && typeof result === "object" && "rows" in result && Array.isArray(result.rows)
+                  ? result.rows.length
+                  : 0;
+              observe(sql, params, rowCount);
+              return result;
+            };
+          },
+        });
+      };
+    },
+  }) as Pool;
+}
+
+function listObjectHashes(generationDir: string): string[] {
+  const root = path.join(generationDir, "objects", "sha256");
+  if (!existsSync(root)) return [];
+  const hashes: string[] = [];
+  for (const prefix of readdirSync(root)) {
+    for (const name of readdirSync(path.join(root, prefix))) hashes.push(`${prefix}${name}`);
+  }
+  return hashes.sort();
+}
+
+function assertSealedSqlite(filePath: string): void {
+  assert.equal(existsSync(filePath), true, filePath);
+  assert.equal(existsSync(`${filePath}-wal`), false, `${filePath}-wal`);
+  assert.equal(existsSync(`${filePath}-shm`), false, `${filePath}-shm`);
+}
+
+async function installLikeOldEdge(
+  payload: string,
+  metadata: BaseBackupMetadata,
+  expectedHeadDigest: `sha256:${string}`,
+): Promise<string> {
+  const generationDir = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3");
+  const ledgerPath = path.join(generationDir, "ledger.sqlite");
+  const projectionPath = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite");
+  assert.equal(existsSync(path.join(generationDir, "canonical-seed.ndjson")), false);
+  assert.equal(existsSync(path.join(generationDir, "canonical-seed.json")), false);
+  assertSealedSqlite(ledgerPath);
+  assertSealedSqlite(projectionPath);
+  const ledger = openSqliteEventStore({
+    databasePath: ledgerPath,
+    repoId: metadata.repoId,
+    generation: 3,
+    readOnly: true,
+  });
+  try {
+    const position = ledger.replicationPosition();
+    assert.equal(position.history, metadata.position.history);
+    assert.equal(position.sequence, metadata.position.sequence);
+    assert.equal(position.revision, metadata.position.revision);
+    const head = ledger.headIdentity();
+    assert.ok(head);
+    assert.equal(head.revision, metadata.position.revision);
+    assert.equal(canonicalLedgerCut(metadata.repoId, head).headDigest, expectedHeadDigest);
+    const projection = openReplicaProjection({
+      repoId: metadata.repoId,
+      rootDir: payload,
+      ledgerPath,
+      projectionPath,
+      generation: 3,
+    });
+    try {
+      await projection.projection.catchUpAsync();
+      assert.equal(projection.projection.readCut().watermark, position.revision);
+      const digest = projection.projection.readStateDigest();
+      assert.equal(typeof digest, "string");
+      assert.ok(digest);
+      return digest;
+    } finally {
+      projection.close();
+    }
+  } finally {
+    ledger.close();
+  }
+}
+
+test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection without seed files", async () => {
+  const repoId = "repo-sqlite-rich";
+  const planBody = Buffer.from("# Plan\n", "utf8");
+  const decisionBody = Buffer.from("# Decision STORE\n", "utf8");
+  const coldBody = Buffer.from(`# Cold\n${"y".repeat(COLD_BLOB_SIZE_THRESHOLD_BYTES)}\n`, "utf8");
+  const planSha = sha256Bytes(planBody);
+  const decisionSha = sha256Bytes(decisionBody);
+  const coldSha = sha256Bytes(coldBody);
+  const future = {
+    schema: "task-event/v1",
+    eventId: "ev_op_future",
+    workspaceRevision: 6,
+    opId: "op_future",
+    taskId: "task_future",
+    type: "task_future_signal",
+    actor,
+    source: "local",
+    occurredAt: recordedAt,
+    payload: { note: "forward" },
+  } as unknown as PersistedCanonicalEventV1;
+  const events = [
+    persistedEvent(makeTaskCreatedEvent(1, "task_arch", "op_create")),
+    persistedEvent(
+      makeDocEvent({
+        repoId,
+        revision: 2,
+        opId: "op_doc",
+        changes: [
+          { path: "tasks/task_arch-slug/task_plan.md", sha256: planSha, size: planBody.length },
+          {
+            path: "decisions/decision-dec_STORE/decision.md",
+            sha256: decisionSha,
+            size: decisionBody.length,
+          },
+          {
+            path: "tasks/task_arch-slug/artifacts/cold.bin",
+            sha256: coldSha,
+            size: coldBody.length,
+            policyId: RAW_ARTIFACT_POLICY_ID,
+            mediaType: RAW_ARTIFACT_MEDIA_TYPE,
+          },
+        ],
+      }),
+    ),
+    persistedEvent(makeTaskArchivedEvent(3, "task_arch", "op_archive")),
+    persistedEvent(makeTaskCreatedEvent(4, "task_multi_a", "op_multi_a")),
+    persistedEvent(makeTaskCreatedEvent(5, "task_multi_b", "op_multi_b")),
+    persistedEvent(future, true),
+  ];
+  const outcomes: SeedOutcome[] = [
+    {
+      opId: "op_create",
+      status: "accepted_durable",
+      firstRevision: 1,
+      lastRevision: 1,
+      rejectionCode: null,
+      memberOpIds: ["op_create"],
+      sequence: 1,
+    },
+    {
+      opId: "op_doc",
+      status: "accepted_durable",
+      firstRevision: 2,
+      lastRevision: 2,
+      rejectionCode: null,
+      memberOpIds: ["op_doc"],
+      sequence: 2,
+    },
+    {
+      opId: "op_archive",
+      status: "accepted_durable",
+      firstRevision: 3,
+      lastRevision: 3,
+      rejectionCode: null,
+      memberOpIds: ["op_archive"],
+      sequence: 3,
+    },
+    {
+      opId: "op_multi",
+      status: "accepted_durable",
+      firstRevision: 4,
+      lastRevision: 5,
+      rejectionCode: null,
+      memberOpIds: ["op_multi_a", "op_multi_b"],
+      sequence: 4,
+    },
+    {
+      opId: "op_future",
+      status: "accepted_durable",
+      firstRevision: 6,
+      lastRevision: 6,
+      rejectionCode: null,
+      memberOpIds: ["op_future"],
+      sequence: 5,
+    },
+    {
+      opId: "op_empty",
+      status: "accepted_durable",
+      firstRevision: null,
+      lastRevision: null,
+      rejectionCode: null,
+      memberOpIds: [],
+      sequence: 6,
+    },
+    {
+      opId: "op_rejected",
+      status: "rejected",
+      firstRevision: null,
+      lastRevision: null,
+      rejectionCode: "command_rejected",
+      memberOpIds: [],
+      sequence: 7,
+    },
+  ];
+  const head = await seedRepository({
+    repoId,
+    history: "rich-history",
+    epoch: 3,
+    events,
+    outcomes,
+    blobs: [
+      { sha256: planSha, body: planBody },
+      { sha256: decisionSha, body: decisionBody },
+      { sha256: coldSha, body: coldBody },
+    ],
+  });
+  const expectedV3 = [
+    { sha256: planSha, size: planBody.length },
+    { sha256: decisionSha, size: decisionBody.length },
+    { sha256: coldSha, size: coldBody.length },
+  ];
+  const expectedV4 = [
+    { sha256: planSha, size: planBody.length, tier: "hot" },
+    { sha256: decisionSha, size: decisionBody.length, tier: "hot" },
+    { sha256: coldSha, size: coldBody.length, tier: "cold" },
+  ];
+  const digests = new Map<string, string>();
+  let fullPayload = "";
+  for (const format of ["v3", "v4"] as const) {
+    for (const mode of ["split", "monolithic"] as const) {
+      const observed: { sql: string; params: readonly unknown[]; rowCount: number }[] = [];
+      const directory = path.join(fixture.root, `rich-${format}-${mode}`);
+      const metadata = await prepareSqlBaseBackup(
+        {
+          repoId,
+          directory,
+          format: format satisfies BaseBackupFormat,
+          mode: mode satisfies BaseBackupMode,
+          storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+        },
+        () => undefined,
+        observePool(fixture.pool, (sql, params, rowCount) => observed.push({ sql, params, rowCount })),
+      );
+      assert.equal(metadata.schema, format === "v4" ? "fleet-basebackup/v4" : "fleet-basebackup/v3");
+      assert.deepEqual(metadata.position, { history: "rich-history", sequence: 7, revision: 6 });
+      const payload = path.join(directory, "payload");
+      const generationDir = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3");
+      const ledgerPageRows = observed
+        .filter(
+          (query) =>
+            query.sql.includes("LIMIT") &&
+            (query.sql.includes("FROM ha_events") || query.sql.includes("FROM ha_command_outcomes")),
+        )
+        .map((query) => query.rowCount);
+      assert.ok(ledgerPageRows.every((count) => count <= pageLimit));
+      const interpreted = observed.filter((query) => query.sql.includes("SELECT sha256, body"));
+      assert.equal(interpreted.length, 1);
+      assert.deepEqual(interpreted[0]!.params[2], [planSha, decisionSha]);
+      if (mode === "split") {
+        assert.equal(
+          observed.some((query) => query.sql.includes("SELECT sha256,body")),
+          false,
+        );
+        assert.deepEqual(listObjectHashes(generationDir), []);
+        const objects = JSON.parse(readFileSync(path.join(payload, "objects.json"), "utf8")) as {
+          sha256: string;
+          size: number;
+          tier?: string;
+        }[];
+        assert.deepEqual(objects, format === "v4" ? expectedV4 : expectedV3);
+      } else {
+        assert.equal(existsSync(path.join(payload, "objects.json")), false);
+        assert.deepEqual(listObjectHashes(generationDir), [coldSha, decisionSha, planSha].sort());
+        fullPayload = payload;
+      }
+      const ledger = openSqliteEventStore({
+        databasePath: path.join(generationDir, "ledger.sqlite"),
+        repoId,
+        generation: 3,
+        readOnly: true,
+      });
+      try {
+        const rows = ledger.eventRows();
+        assert.deepEqual(
+          rows.map((row) => row.opId),
+          ["op_create", "op_doc", "op_archive", "op_multi_a", "op_multi_b", "op_future"],
+        );
+        const forwarded = JSON.parse(rows[5]!.eventJson) as { type: string; payload: { note: string } };
+        assert.equal(forwarded.type, "task_future_signal");
+        assert.equal(forwarded.payload.note, "forward");
+        const stored = new Map(ledger.outcomes().map((outcome) => [outcome.opId, outcome]));
+        assert.deepEqual(stored.get("op_multi"), {
+          opId: "op_multi",
+          status: "accepted_durable",
+          firstRevision: 4,
+          lastRevision: 5,
+          intentDigest: digestText("op_multi"),
+          summary: "summary op_multi",
+          rejectionCode: null,
+          recordedAt,
+          memberOpIds: ["op_multi_a", "op_multi_b"],
+        });
+        assert.equal(stored.get("op_empty")?.status, "accepted_durable");
+        assert.equal(stored.get("op_empty")?.firstRevision, null);
+        assert.equal(stored.get("op_empty")?.rejectionCode, null);
+        assert.equal(stored.get("op_rejected")?.status, "rejected");
+        assert.equal(stored.get("op_rejected")?.rejectionCode, "command_rejected");
+        assert.equal(stored.get("op_rejected")?.firstRevision, null);
+        assert.equal(ledger.headIdentity()?.eventDigest, head.headEventDigest);
+      } finally {
+        ledger.close();
+      }
+      if (format === "v4" && mode === "monolithic") {
+        const scratch = path.join(fixture.root, "scratch-replay");
+        cpSync(path.join(payload, BASE_BACKUP_ARCHIVE_ROOT), path.join(scratch, BASE_BACKUP_ARCHIVE_ROOT), {
+          recursive: true,
+        });
+        rmSync(path.join(scratch, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite"));
+      }
+      digests.set(`${format}-${mode}`, await installLikeOldEdge(payload, metadata, head.headDigest));
+    }
+  }
+  const scratchLedger = path.join(
+    fixture.root,
+    "scratch-replay",
+    BASE_BACKUP_ARCHIVE_ROOT,
+    "store",
+    "generations",
+    "3",
+    "ledger.sqlite",
+  );
+  const scratchProjection = path.join(fixture.root, "scratch-replay", BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite");
+  const replay = openReplicaProjection({
+    repoId,
+    rootDir: path.join(fixture.root, "scratch-replay"),
+    ledgerPath: scratchLedger,
+    projectionPath: scratchProjection,
+    generation: 3,
+  });
+  try {
+    await replay.projection.catchUpAsync();
+    assert.equal(replay.projection.readCut().watermark, 6);
+    const replayed = replay.projection.readStateDigest();
+    assert.equal(replayed, digests.get("v4-monolithic"));
+  } finally {
+    replay.close();
+  }
+  assert.equal(digests.get("v3-split"), digests.get("v4-monolithic"));
+  assert.equal(digests.get("v3-monolithic"), digests.get("v4-monolithic"));
+  assert.equal(digests.get("v4-split"), digests.get("v4-monolithic"));
+  assert.ok(fullPayload);
+});
+
+test("sqlite materialization pages a multi-batch PostgreSQL cut without loading it into one array", async () => {
+  const repoId = "repo-sqlite-batch";
+  const events: SeedEvent[] = [];
+  const outcomes: SeedOutcome[] = [];
+  for (let revision = 1; revision <= batchCount; revision += 1) {
+    const opId = `op_batch_${revision}`;
+    events.push(persistedEvent(makeTaskCreatedEvent(revision, `task_batch_${revision}`, opId)));
+    outcomes.push({
+      opId,
+      status: "accepted_durable",
+      firstRevision: revision,
+      lastRevision: revision,
+      rejectionCode: null,
+      memberOpIds: [opId],
+      sequence: revision,
+    });
+  }
+  const head = await seedRepository({
+    repoId,
+    history: "batch-history",
+    epoch: 5,
+    events,
+    outcomes,
+  });
+  const observed: { sql: string; rowCount: number }[] = [];
+  const directory = path.join(fixture.root, "batch-v4-split");
+  const metadata = await prepareSqlBaseBackup(
+    {
+      repoId,
+      directory,
+      format: "v4",
+      mode: "split",
+      storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+    },
+    () => undefined,
+    observePool(fixture.pool, (sql, _params, rowCount) => observed.push({ sql, rowCount })),
+  );
+  const eventPages = observed.filter((query) => query.sql.includes("FROM ha_events") && query.sql.includes("LIMIT"));
+  const outcomePages = observed.filter(
+    (query) => query.sql.includes("FROM ha_command_outcomes") && query.sql.includes("LIMIT"),
+  );
+  assert.equal(eventPages.length, 3);
+  assert.equal(outcomePages.length, 3);
+  assert.ok([...eventPages, ...outcomePages].every((query) => query.rowCount <= pageLimit));
+  assert.ok(eventPages.some((query) => query.rowCount === pageLimit));
+  assert.equal(observed.filter((query) => query.sql.includes("SELECT sha256, body")).length, 0);
+  const payload = path.join(directory, "payload");
+  const generationDir = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3");
+  assert.deepEqual(listObjectHashes(generationDir), []);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(payload, "objects.json"), "utf8")), []);
+  assert.deepEqual(metadata.position, { history: "batch-history", sequence: batchCount, revision: batchCount });
+  const ledger = openSqliteEventStore({
+    databasePath: path.join(generationDir, "ledger.sqlite"),
+    repoId,
+    generation: 3,
+    readOnly: true,
+  });
+  try {
+    assert.equal(ledger.revision(), batchCount);
+    assert.equal(ledger.eventsAfter(0, 1)[0]?.opId, "op_batch_1");
+    assert.equal(ledger.eventsAfter(pageLimit, 1)[0]?.opId, `op_batch_${pageLimit + 1}`);
+    assert.equal(ledger.eventsAfter(batchCount - 1, 1)[0]?.opId, `op_batch_${batchCount}`);
+    assert.equal(ledger.headIdentity()?.eventDigest, head.headEventDigest);
+  } finally {
+    ledger.close();
+  }
+  assert.equal(typeof (await installLikeOldEdge(payload, metadata, head.headDigest)), "string");
+});

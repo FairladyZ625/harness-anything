@@ -540,6 +540,21 @@ const physicalSourceStoreRows = Object.freeze([
   },
   {
     owner: "task",
+    id: "task.backup-postgres-sqlite",
+    module: "packages/storage/src/postgres/pg-basebackup-sqlite.ts",
+    kind: "sqlite-database",
+    role: "projection",
+    residency: "runtime-local",
+    tables: [],
+    projectionRead: {
+      kind: "task",
+      store: "task.task-events",
+      cursor: "revision",
+      reader: "materializeSqliteBaseBackup",
+    },
+  },
+  {
+    owner: "task",
     id: "task.replica-seed",
     module: "packages/storage/src/fleet-replica-seed.ts",
     kind: "sqlite-database",

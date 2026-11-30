@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import { serializePersistedCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { makePostgresTaskEventStore } from "../../src/postgres/pg-task-event-store.ts";
 import {
@@ -19,6 +19,7 @@ import {
 } from "../../src/postgres/transaction.ts";
 import { pgReplicationHead, pgReplicationPage, pgOutcomes } from "../../src/postgres/pg-replication.ts";
 import { prepareSqlBaseBackup } from "../../src/postgres/pg-basebackup.ts";
+import { openSqliteEventStore } from "../../src/store/sqlite-event-store.ts";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../../src/fleet-basebackup-layout.ts";
 import { bundle, docBundle, eventAt } from "../store/task-event-store.fixtures.ts";
 import { openPgMigrationEndpoint } from "../../src/migration/postgres-endpoint.ts";
@@ -412,21 +413,30 @@ test(
         () => {},
         fixture.pool,
       );
-      const seed = JSON.parse(
-        readFileSync(
-          path.join(directory, "payload", BASE_BACKUP_ARCHIVE_ROOT, "store/generations/3/canonical-seed.json"),
-          "utf8",
-        ),
-      ) as { events: { opId: string }[]; outcomes: { opId: string }[] };
-      assert.deepEqual(metadata.position, anchor);
-      assert.deepEqual(
-        seed.events.map((row) => row.opId),
-        [base.event.opId],
-      );
-      assert.deepEqual(
-        seed.outcomes.map((row) => row.opId),
-        [base.event.opId],
-      );
+      const ledger = openSqliteEventStore({
+        databasePath: path.join(directory, "payload", BASE_BACKUP_ARCHIVE_ROOT, "store/generations/3/ledger.sqlite"),
+        repoId,
+        generation: 3,
+        readOnly: true,
+      });
+      let backupEvents: string[] = [];
+      let backupOutcomes: string[] = [];
+      try {
+        assert.equal(
+          existsSync(
+            path.join(directory, "payload", BASE_BACKUP_ARCHIVE_ROOT, "store/generations/3/canonical-seed.json"),
+          ),
+          false,
+        );
+        assert.deepEqual(metadata.position, anchor);
+        assert.deepEqual(ledger.replicationPosition(), anchor);
+        backupEvents = ledger.eventRows().map((row) => row.opId);
+        backupOutcomes = ledger.outcomes().map((row) => row.opId);
+        assert.deepEqual(backupEvents, [base.event.opId]);
+        assert.deepEqual(backupOutcomes, [base.event.opId]);
+      } finally {
+        ledger.close();
+      }
       const caseDExportDir = path.join(fixture.root, "migration-case-d"),
         exported = await migration.export("case-d", { exportDirectory: caseDExportDir }),
         caseDEvents = readFileSync(path.join(caseDExportDir, exported[0]!.files!.events), "utf8")
@@ -447,7 +457,10 @@ test(
         caseDEvents.map((row) => row.opId),
         [base.event.opId],
       );
-      console.log("FENCED_SURFACES", JSON.stringify({ observations, replication, metadata, seed, exported }));
+      console.log(
+        "FENCED_SURFACES",
+        JSON.stringify({ observations, replication, metadata, backupEvents, backupOutcomes, exported }),
+      );
       await strict(fixture, false);
       await fixture.adminPool.query("TRUNCATE ha_repo_sync_watermarks");
       assert.equal((await store.readHead())?.revision, 2);

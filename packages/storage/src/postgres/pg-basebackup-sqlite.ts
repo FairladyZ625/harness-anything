@@ -1,0 +1,431 @@
+import path from "node:path";
+import { existsSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
+import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
+import { contentClaims } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
+import type {
+  EventContentPrefetch,
+  EventStreamPort,
+} from "@harness-anything/kernel/internal/ports/task-projection-source.ts";
+import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
+import type { PostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
+import type { PoolClient } from "pg";
+import { BASE_BACKUP_ARCHIVE_ROOT } from "../fleet-basebackup-layout.ts";
+import type { HotSetTracker } from "../fleet-basebackup-hotset.ts";
+import { partitionBatchContentClaims } from "../projection/rebuildable-task-projection-event-application.ts";
+import { catchUpProjectionRound } from "../projection/rebuildable-task-projection-reads.ts";
+import { closeDatabase } from "../projection/rebuildable-task-projection-database.ts";
+import { registerBatchContentReader } from "../store/content-objects.ts";
+import { sqliteDatabasePath } from "../store/sqlite-ledger-layout.ts";
+import { openSqliteEventStore } from "../store/sqlite-event-store.ts";
+import type { SqliteCommandOutcome, SqliteEventRow, SqliteWriterFence } from "../store/sqlite-event-store-types.ts";
+
+/** One PostgreSQL page and one SQLite/projection batch. Never retain the repository in a JS array. */
+const SQLITE_IMPORT_BATCH_SIZE = 1000;
+const INTERPRETED_BLOB_QUERY_BATCH_SIZE = 32;
+
+interface ReplicationStamp {
+  readonly history: string;
+  readonly sequence: number;
+  readonly revision: number;
+  readonly writerJson: string;
+}
+
+interface PreparedProjectionWindow {
+  readonly start: number;
+  readonly events: readonly PersistedCanonicalEventV1[];
+  readonly bytes: ReadonlyMap<string, Uint8Array>;
+  readonly sizes: ReadonlyMap<string, number>;
+}
+
+interface PgEventQueryRow {
+  readonly revision: string;
+  readonly op_id: string;
+  readonly event_json: string;
+  readonly occurred_at: string;
+  readonly recorded_at: string;
+  readonly event_digest: `sha256:${string}`;
+}
+
+interface PgOutcomeQueryRow {
+  readonly op_id: string;
+  readonly status: SqliteCommandOutcome["status"];
+  readonly first_revision: string | null;
+  readonly last_revision: string | null;
+  readonly intent_digest: `sha256:${string}`;
+  readonly intent_summary: string;
+  readonly rejection_code: string | null;
+  readonly recorded_at: string;
+  readonly member_op_ids: string[] | null;
+}
+
+/**
+ * Stream one confirmed PostgreSQL cut into the generation-3 ledger and task projection that an
+ * edge install opens directly. Caller holds the repeatable-read snapshot. Split mode never writes
+ * `objects/sha256` bodies; interpreted projection text is read from PostgreSQL for the current batch
+ * only, and every other claim uses the size already stored on the event.
+ */
+export async function materializeSqliteBaseBackup(input: {
+  readonly client: PoolClient;
+  readonly scope: PostgresEventStoreScope;
+  readonly repoId: string;
+  readonly payloadRoot: string;
+  readonly position: { readonly history: string; readonly sequence: number; readonly revision: number };
+  readonly writer: SqliteWriterFence;
+  readonly tracker: HotSetTracker;
+}): Promise<void> {
+  const ledgerPath = path.join(
+      input.payloadRoot,
+      BASE_BACKUP_ARCHIVE_ROOT,
+      "store",
+      "generations",
+      "3",
+      "ledger.sqlite",
+    ),
+    projectionPath = path.join(input.payloadRoot, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite"),
+    importer = openSqliteEventStore({
+      repoId: input.repoId,
+      databasePath: ledgerPath,
+      generation: 3,
+      conversionSourceGeneration: 2,
+      deferMissingObjects: true,
+    });
+  try {
+    for await (const batch of iteratePgOutcomeBatches(
+      input.client,
+      input.scope,
+      input.repoId,
+      input.position.sequence,
+    )) {
+      const eventsByRevision = await loadOutcomeBatchEvents(input.client, input.scope, input.repoId, batch);
+      // One synchronous=FULL commit per page. Nested appendCommand joins this transaction.
+      importer.runWriteTransaction(() => {
+        for (const outcome of batch)
+          appendImportedOutcome(importer, input.writer, input.tracker, outcome, eventsByRevision);
+      });
+    }
+    const continuity = importer.verifyRevisionContinuity(input.position.revision);
+    if (!continuity.continuous || importer.revision() !== input.position.revision) {
+      throw new TaskEventStoreError(
+        "invalid_store",
+        `basebackup ledger revision ${importer.revision()} does not match confirmed revision ${input.position.revision}`,
+      );
+    }
+  } finally {
+    importer.close();
+  }
+  sealSqliteDatabase(ledgerPath, {
+    history: input.position.history,
+    sequence: input.position.sequence,
+    revision: input.position.revision,
+    writerJson: JSON.stringify(input.writer),
+  });
+  await projectLedgerSnapshot({
+    client: input.client,
+    scope: input.scope,
+    repoId: input.repoId,
+    ledgerPath,
+    projectionPath,
+    revision: input.position.revision,
+  });
+  rejectSqliteSidecars(ledgerPath);
+  rejectSqliteSidecars(projectionPath);
+}
+
+async function* iteratePgEventBatches(
+  client: PoolClient,
+  scope: PostgresEventStoreScope,
+  repoId: string,
+  throughRevision: number,
+  startAfter = 0,
+  batchSize = SQLITE_IMPORT_BATCH_SIZE,
+): AsyncGenerator<readonly SqliteEventRow[]> {
+  let cursorRevision = startAfter;
+  while (cursorRevision < throughRevision) {
+    const result = await client.query<PgEventQueryRow>(
+      `SELECT revision,op_id,event_json,occurred_at,event_digest,COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS recorded_at FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND revision>$4 AND revision<=$5 ORDER BY revision LIMIT $6`,
+      [scope.tenantId, scope.projectId, repoId, cursorRevision, throughRevision, batchSize],
+    );
+    if (result.rows.length === 0) break;
+    const rows: SqliteEventRow[] = result.rows.map((row) => ({
+      revision: Number(row.revision),
+      opId: row.op_id,
+      eventJson: row.event_json,
+      occurredAt: row.occurred_at,
+      recordedAt: row.recorded_at,
+      digest: row.event_digest,
+    }));
+    cursorRevision = rows.at(-1)!.revision;
+    yield rows;
+    if (rows.length < batchSize) break;
+  }
+}
+
+async function* iteratePgOutcomeBatches(
+  client: PoolClient,
+  scope: PostgresEventStoreScope,
+  repoId: string,
+  throughSequence: number,
+  batchSize = SQLITE_IMPORT_BATCH_SIZE,
+): AsyncGenerator<readonly SqliteCommandOutcome[]> {
+  let offset = 0;
+  for (;;) {
+    const result = await client.query<PgOutcomeQueryRow>(
+      `SELECT op_id,status,first_revision,last_revision,intent_digest,intent_summary,rejection_code,member_op_ids,COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS recorded_at FROM ha_command_outcomes WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND replication_sequence IS NOT NULL AND replication_sequence<=$4 ORDER BY first_revision NULLS LAST,op_id LIMIT $5 OFFSET $6`,
+      [scope.tenantId, scope.projectId, repoId, throughSequence, batchSize, offset],
+    );
+    if (result.rows.length === 0) break;
+    const rows: SqliteCommandOutcome[] = result.rows.map((row) => ({
+      opId: row.op_id,
+      status: row.status,
+      firstRevision: row.first_revision === null ? null : Number(row.first_revision),
+      lastRevision: row.last_revision === null ? null : Number(row.last_revision),
+      intentDigest: row.intent_digest,
+      summary: row.intent_summary,
+      rejectionCode: row.rejection_code,
+      recordedAt: row.recorded_at,
+      memberOpIds: row.member_op_ids ?? [],
+    }));
+    offset += rows.length;
+    yield rows;
+    if (rows.length < batchSize) break;
+  }
+}
+
+async function loadOutcomeBatchEvents(
+  client: PoolClient,
+  scope: PostgresEventStoreScope,
+  repoId: string,
+  batch: readonly SqliteCommandOutcome[],
+): Promise<ReadonlyMap<number, SqliteEventRow>> {
+  const eventsByRevision = new Map<number, SqliteEventRow>();
+  const accepted = batch.filter((outcome) => outcome.firstRevision !== null && outcome.lastRevision !== null);
+  const first = accepted[0];
+  const last = accepted.at(-1);
+  if (!first || !last || first.firstRevision === null || last.lastRevision === null) return eventsByRevision;
+  for await (const rows of iteratePgEventBatches(client, scope, repoId, last.lastRevision, first.firstRevision - 1)) {
+    for (const row of rows) eventsByRevision.set(row.revision, row);
+  }
+  return eventsByRevision;
+}
+
+function appendImportedOutcome(
+  importer: ReturnType<typeof openSqliteEventStore>,
+  writer: SqliteWriterFence,
+  tracker: HotSetTracker,
+  outcome: SqliteCommandOutcome,
+  eventsByRevision: ReadonlyMap<number, SqliteEventRow>,
+): void {
+  const slice: SqliteEventRow[] = [];
+  if (outcome.firstRevision !== null && outcome.lastRevision !== null) {
+    for (let revision = outcome.firstRevision; revision <= outcome.lastRevision; revision += 1) {
+      const row = eventsByRevision.get(revision);
+      if (!row) {
+        throw new TaskEventStoreError(
+          "invalid_store",
+          `basebackup event ${revision} is missing from the confirmed cut`,
+        );
+      }
+      slice.push(row);
+    }
+  }
+  const events = slice.map((row) => parseCanonicalEvent(row.eventJson, { allowUnknownForwardFields: true }));
+  for (const event of events) tracker.observeEvent(event);
+  importer.appendCommand(
+    {
+      fence: writer,
+      intent: { opId: outcome.opId, intentDigest: outcome.intentDigest, summary: outcome.summary },
+      events: events as never,
+      ...(outcome.rejectionCode ? { rejectionCode: outcome.rejectionCode } : {}),
+      blobs: [],
+      historicalRecord: {
+        recordedAt: outcome.recordedAt,
+        eventRecordedAt: slice.map((row) => row.recordedAt),
+      },
+    },
+    slice.map((row) => row.eventJson),
+  );
+}
+
+async function projectLedgerSnapshot(input: {
+  readonly client: PoolClient;
+  readonly scope: PostgresEventStoreScope;
+  readonly repoId: string;
+  readonly ledgerPath: string;
+  readonly projectionPath: string;
+  readonly revision: number;
+}): Promise<void> {
+  const reader = openSqliteEventStore({
+    repoId: input.repoId,
+    databasePath: input.ledgerPath,
+    generation: 3,
+    readOnly: true,
+  });
+  let prepared: PreparedProjectionWindow | null = null;
+  const readHead = () => reader.eventIdentityAtRevision(reader.revision());
+  const eventStore: EventStreamPort = {
+    readHead,
+    readBatch: (cursor, maxItems) => readPreparedBatch(reader, prepared, cursor, maxItems),
+    readContentBlob: (sha256) => prepared?.bytes.get(sha256) ?? null,
+    readContentBlobSize: (sha256) => prepared?.sizes.get(sha256) ?? null,
+    readEventsByRevisions: reader.eventsByRevisions,
+    verifyRevisionContinuity: reader.verifyRevisionContinuity,
+  };
+  try {
+    let cursor = 0;
+    let watermark = 0;
+    for (let guard = 0; guard <= input.revision + 1; guard += 1) {
+      prepared = await prefetchProjectionWindow(input.client, input.scope, reader, cursor);
+      const round = catchUpProjectionRound(input.projectionPath, eventStore, SQLITE_IMPORT_BATCH_SIZE);
+      watermark = round.watermark;
+      if (watermark === input.revision) break;
+      if (watermark <= cursor) {
+        throw new TaskEventStoreError(
+          "invalid_store",
+          `basebackup projection stalled at revision ${watermark} before ${input.revision}`,
+        );
+      }
+      cursor = watermark;
+    }
+    if (watermark !== input.revision) {
+      throw new TaskEventStoreError(
+        "invalid_store",
+        `basebackup projection watermark ${watermark} does not match confirmed revision ${input.revision}`,
+      );
+    }
+  } finally {
+    closeDatabase(input.projectionPath, readHead);
+    reader.close();
+  }
+  sealSqliteDatabase(input.projectionPath);
+}
+
+function readPreparedBatch(
+  reader: ReturnType<typeof openSqliteEventStore>,
+  prepared: PreparedProjectionWindow | null,
+  cursor: string | null,
+  maxItems: number,
+): ReturnType<EventStreamPort["readBatch"]> {
+  const start = cursor === null ? 0 : Number(cursor);
+  if (!prepared || prepared.start !== start) {
+    throw new TaskEventStoreError(
+      "invalid_store",
+      `basebackup projection requested revision ${start} before its content window was loaded`,
+    );
+  }
+  if (maxItems < prepared.events.length) {
+    throw new TaskEventStoreError("invalid_store", "basebackup projection batch exceeded the prefetched window");
+  }
+  const selected = prepared.events;
+  const last = selected.at(-1)?.workspaceRevision ?? start;
+  const prefetchContent: EventContentPrefetch = () => {
+    const map = new Map<string, Uint8Array | null>();
+    for (const sha256 of prepared.sizes.keys()) map.set(sha256, prepared.bytes.get(sha256) ?? null);
+    return map;
+  };
+  registerBatchContentReader(prefetchContent, {
+    prefetchBytes: (digests) => {
+      const map = new Map<string, Uint8Array | null>();
+      for (const sha256 of digests) map.set(sha256, prepared.bytes.get(sha256) ?? null);
+      return map;
+    },
+    prefetchSizes: (digests) => {
+      const map = new Map<string, number | null>();
+      for (const sha256 of digests) map.set(sha256, prepared.sizes.get(sha256) ?? null);
+      return map;
+    },
+  });
+  return {
+    sourceRevision: reader.revision(),
+    events: selected,
+    cursor: selected.length > 0 ? String(last) : cursor,
+    done: last >= reader.revision(),
+    accessedItems: selected.length,
+    prefetchContent,
+  };
+}
+
+async function prefetchProjectionWindow(
+  client: PoolClient,
+  scope: PostgresEventStoreScope,
+  reader: ReturnType<typeof openSqliteEventStore>,
+  start: number,
+): Promise<PreparedProjectionWindow> {
+  const events = reader.eventsAfter(start, SQLITE_IMPORT_BATCH_SIZE);
+  const sizes = new Map<string, number>();
+  for (const event of events) {
+    for (const claim of contentClaims(event)) sizes.set(claim.sha256, claim.size);
+  }
+  const { interpretedDigests } = partitionBatchContentClaims(events);
+  const bytes = await readInterpretedBlobBytes(client, scope, interpretedDigests, sizes);
+  return { start, events, bytes, sizes };
+}
+
+async function readInterpretedBlobBytes(
+  client: PoolClient,
+  scope: PostgresEventStoreScope,
+  digests: ReadonlySet<string>,
+  sizes: ReadonlyMap<string, number>,
+): Promise<ReadonlyMap<string, Uint8Array>> {
+  const bytes = new Map<string, Uint8Array>();
+  const hashes = [...digests];
+  for (let offset = 0; offset < hashes.length; offset += INTERPRETED_BLOB_QUERY_BATCH_SIZE) {
+    const slice = hashes.slice(offset, offset + INTERPRETED_BLOB_QUERY_BATCH_SIZE);
+    const rows = (
+      await client.query<{ sha256: string; body: Buffer }>(
+        "SELECT sha256, body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256 = ANY($3::text[])",
+        [scope.tenantId, scope.projectId, slice],
+      )
+    ).rows;
+    for (const row of rows) {
+      const body = row.body;
+      if (body.byteLength !== sizes.get(row.sha256)) {
+        throw new TaskEventStoreError(
+          "invalid_store",
+          `basebackup interpreted blob ${row.sha256} does not match its event claim`,
+        );
+      }
+      bytes.set(row.sha256, body);
+    }
+  }
+  for (const sha256 of hashes) {
+    if (!bytes.has(sha256)) {
+      throw new TaskEventStoreError("invalid_store", `basebackup interpreted blob ${sha256} is missing`);
+    }
+  }
+  return bytes;
+}
+
+function sealSqliteDatabase(databasePath: string, stamp?: ReplicationStamp): void {
+  const database = /* @gate-identity state-store/task.backup-postgres-sqlite */ new DatabaseSync(
+    sqliteDatabasePath(databasePath),
+  );
+  try {
+    if (stamp) {
+      /* @gate-identity state-store/task.backup-postgres-sqlite */ database.exec("BEGIN IMMEDIATE");
+      /* @gate-identity state-store/task.backup-postgres-sqlite */ database
+        .prepare("UPDATE replication_state SET history=?,sequence=? WHERE singleton=1")
+        .run(stamp.history, stamp.sequence);
+      /* @gate-identity state-store/task.backup-postgres-sqlite */ database.exec("DELETE FROM replication_log");
+      /* @gate-identity state-store/task.backup-postgres-sqlite */ database
+        .prepare("INSERT INTO replication_log(sequence,revision,outcome_op_id,writer_json) VALUES(?,?,NULL,?)")
+        .run(stamp.sequence, stamp.revision, stamp.writerJson);
+      /* @gate-identity state-store/task.backup-postgres-sqlite */ database.exec("COMMIT");
+    }
+    /* @gate-identity state-store/task.backup-postgres-sqlite */ database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    /* @gate-identity state-store/task.backup-postgres-sqlite */ database.exec("PRAGMA journal_mode=DELETE");
+  } finally {
+    database.close();
+  }
+  rejectSqliteSidecars(databasePath);
+}
+
+function rejectSqliteSidecars(databasePath: string): void {
+  for (const suffix of ["-wal", "-shm"]) {
+    const sidecar = `${databasePath}${suffix}`;
+    if (existsSync(sidecar)) {
+      throw new TaskEventStoreError("invalid_store", `SQLite sidecar remained after checkpoint: ${sidecar}`);
+    }
+  }
+}
