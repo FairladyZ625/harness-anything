@@ -93,6 +93,7 @@ import {
   canonicalLeaseOracle,
   assertCanonicalLeaseReads,
 } from "./pg-lease-replay.fixture.ts";
+import { assertPgRebuildOptimizationParity } from "./pg-rebuild-optimization-parity.fixture.ts";
 
 function relationFacet(record: EntityRelationRecord & RelationEventRecord): RelationEventRecord {
   const { strength: _strength, ...facet } = record;
@@ -1129,4 +1130,8 @@ test("PG and SQLite projections agree on lifecycle judgments, graphs, entities, 
     await Promise.all(pools.map((pool) => pool.end()));
     await fixture.close();
   }
+});
+
+test("rebuildPgProjectionStream matches live materialization bit-for-bit across all 5 optimization layers", async () => {
+  await assertPgRebuildOptimizationParity();
 });

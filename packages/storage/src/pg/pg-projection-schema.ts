@@ -293,6 +293,8 @@ export function projectionDdl(
       WHERE model IN ('document','document-history') AND owner_id=''`,
     `CREATE INDEX IF NOT EXISTS ha_projection_document_path ON ha_projection_values
       (tenant_id,project_id,policy_epoch,entity_id COLLATE "C") WHERE model='document' AND owner_id=''`,
+    `CREATE INDEX IF NOT EXISTS ha_projection_document_history_path ON ha_projection_values
+      (tenant_id,project_id,policy_epoch,entity_id COLLATE "C") WHERE model='document-history' AND owner_id=''`,
     /* @gate-identity state-store/task.projection.ha_task_snapshots */ `CREATE TABLE IF NOT EXISTS ha_task_snapshots (
       ${POSTGRES_SCOPE_COLUMNS_SQL},
       readers text[] NOT NULL DEFAULT '{}',

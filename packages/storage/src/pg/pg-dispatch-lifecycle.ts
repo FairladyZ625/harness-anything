@@ -25,6 +25,7 @@ import {
 } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
 import { withPostgresTransaction, type PostgresScopeClaims } from "../postgres/transaction.ts";
 import { deletePgProjectionValue, getPgProjectionValue, putPgProjectionValue } from "./pg-projection-values.ts";
+import { getActivePgProjectionValueBuffer, isBufferedProjectionValueModel } from "./pg-projection-value-buffer.ts";
 import { readCutInTransaction } from "./pg-event-queries.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 
@@ -80,6 +81,8 @@ async function activeGroupsForOwner(
   model: typeof EXECUTION | typeof TASK,
   owners: readonly string[],
 ): Promise<readonly string[]> {
+  const buffer = getActivePgProjectionValueBuffer(client, scope);
+  if (buffer && isBufferedProjectionValueModel(model)) return buffer.listOwnerEntityIds(client, scope, model, owners);
   const result = await client.query<{ entity_id: string }>(
     `SELECT entity_id FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
      AND model=$4 AND owner_id = ANY($5::text[]) ORDER BY entity_id COLLATE "C"`,

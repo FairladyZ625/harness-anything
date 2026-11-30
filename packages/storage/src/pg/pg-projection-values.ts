@@ -12,6 +12,7 @@ import {
   type PgDialectCapabilities,
 } from "../postgres/dialect.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
+import { getActivePgProjectionValueBuffer, isBufferedProjectionValueModel } from "./pg-projection-value-buffer.ts";
 
 /**
  * Named read models share the projection lifecycle, transaction, scope and revision fence.
@@ -27,6 +28,11 @@ export async function putPgProjectionValue(
   revision: number,
   value: unknown,
 ): Promise<void> {
+  const buffer = getActivePgProjectionValueBuffer(client, scope);
+  if (buffer && isBufferedProjectionValueModel(model)) {
+    buffer.put(scope, model, id, owner, revision, value);
+    return;
+  }
   let documentMetadata: string | null = null;
   if (model === "document" || model === "document-history") {
     const { body: _body, ...metadata } =
@@ -78,6 +84,11 @@ export async function deletePgProjectionValue(
   id: string,
   owner = "",
 ): Promise<void> {
+  const buffer = getActivePgProjectionValueBuffer(client, scope);
+  if (buffer && isBufferedProjectionValueModel(model)) {
+    buffer.erase(model, id, owner);
+    return;
+  }
   await client.query(
     "DELETE FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4 AND entity_id=$5 AND owner_id=$6",
     [scope.tenantId, scope.projectId, scope.policyEpoch, model, id, owner],
@@ -107,6 +118,12 @@ export async function getPgProjectionValue<Value>(
   id: string,
   owner: string | null = "",
 ): Promise<Value | null> {
+  const buffer = getActivePgProjectionValueBuffer(client, scope);
+  if (buffer && isBufferedProjectionValueModel(model)) {
+    if (owner === null) return buffer.getLatestOwner<Value>(client, scope, model, id);
+    const exact = buffer.getExact<Value>(model, id, owner, scope.readers);
+    if (exact.resolved) return exact.value;
+  }
   const result = await client.query<{ value: string }>(
     `SELECT value FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4 AND entity_id=$5 AND ($6::text IS NULL OR owner_id=$6)
      AND (cardinality($7::text[])=0 OR readers && $7::text[]) ORDER BY owner_id DESC LIMIT 1`,

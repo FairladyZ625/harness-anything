@@ -4,6 +4,7 @@ import { canonicalEventEntityRefs } from "@harness-anything/kernel";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { dialectUpsertValuesSql, getClientDialectCapabilities } from "../postgres/dialect.ts";
 import { advanceConfirmedRepoCut, afterPostgresCommit, withPostgresTransaction } from "../postgres/transaction.ts";
+import { pgDefaultEventSummaryEntry } from "../pg/pg-event-read-index-migration.ts";
 import { rebuildPgProjectionStream, type PgProjectionRebuildStreamBatch } from "../pg/pg-task-event-materialize.ts";
 import { validateStorageManifest } from "./manifest.ts";
 import {
@@ -29,6 +30,7 @@ const PG_EVENT_SQL_CHUNK = 100;
 const PG_OUTCOME_SQL_CHUNK = 100;
 const PG_DOC_HEAD_SQL_CHUNK = 100;
 const PG_BLOB_SQL_CHUNK = 32;
+const PG_BLOB_CHECK_CHUNK = 1_000;
 
 export async function loadPgMigrationManifest(input: {
   readonly pool: Pool;
@@ -164,20 +166,65 @@ export async function loadPgMigrationManifest(input: {
         s,
       );
     };
+    const checkAndQueueBlobs = async (entries: readonly MigrationBlobEntry[]) => {
+      if (entries.length === 0) return;
+      const existingSha256 = new Set(
+        await withPostgresTransaction(
+          pool,
+          async (client) => {
+            const rows = await client.query<{ readonly sha256: string }>(
+              `SELECT sha256 FROM ha_content_blobs
+               WHERE tenant_id=$1 AND project_id=$2 AND sha256 = ANY($3::text[])`,
+              [s.tenantId, s.projectId, entries.map((entry) => entry.sha256)],
+            );
+            return rows.rows.map((row) => row.sha256);
+          },
+          s,
+        ),
+      );
+      for (const entry of entries) {
+        if (existingSha256.has(entry.sha256)) continue;
+        existingSha256.add(entry.sha256);
+        const body = readVerifiedExportBlob(exportDirectory, files.blobDirectory, entry.sha256, entry.size);
+        if (
+          blobBatch.length > 0 &&
+          (blobBatch.length >= MIGRATION_BLOB_BATCH_COUNT ||
+            blobBatchBytes + body.byteLength > MIGRATION_BLOB_BATCH_BYTES)
+        )
+          await flushBlobBatch();
+        blobBatch.push({ entry, body });
+        blobBatchBytes += body.byteLength;
+      }
+    };
+    let blobCheckBatch: MigrationBlobEntry[] = [];
     for await (const entry of readNdjson<MigrationBlobEntry>(resolveExportPath(exportDirectory, files.blobs))) {
-      const body = readVerifiedExportBlob(exportDirectory, files.blobDirectory, entry.sha256, entry.size);
-      if (
-        blobBatch.length > 0 &&
-        (blobBatch.length >= MIGRATION_BLOB_BATCH_COUNT ||
-          blobBatchBytes + body.byteLength > MIGRATION_BLOB_BATCH_BYTES)
-      )
-        await flushBlobBatch();
-      blobBatch.push({ entry, body });
-      blobBatchBytes += body.byteLength;
+      blobCheckBatch.push(entry);
+      if (blobCheckBatch.length >= PG_BLOB_CHECK_CHUNK) {
+        const pending = blobCheckBatch;
+        blobCheckBatch = [];
+        await checkAndQueueBlobs(pending);
+      }
     }
+    await checkAndQueueBlobs(blobCheckBatch);
     await flushBlobBatch();
 
     // 3. Import events in bounded transactions (500 rows per tx, 100 rows per multi-row INSERT on PG).
+    const existingEvents = await withPostgresTransaction(
+        pool,
+        async (client) => {
+          const result = await client.query<{ readonly max_rev: string; readonly cnt: string }>(
+            `SELECT COALESCE(MAX(revision), 0)::text AS max_rev, COUNT(*)::text AS cnt
+             FROM ha_events
+             WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3`,
+            k,
+          );
+          return result.rows[0]!;
+        },
+        s,
+      ),
+      existingMaxRev = Number(existingEvents.max_rev),
+      existingEventCount = Number(existingEvents.cnt),
+      skipEventsUpToRevision = existingEventCount === existingMaxRev && existingMaxRev > 0 ? existingMaxRev : 0;
     let eventBatch: MigrationEvent[] = [],
       lastEvent: MigrationEvent | null = null;
     const flushEventBatch = async () => {
@@ -197,9 +244,10 @@ export async function loadPgMigrationManifest(input: {
                 params: unknown[] = [];
               for (const row of chunk) {
                 const event = parseCanonicalEvent(row.eventJson),
+                  defaultSummaryJson = pgDefaultEventSummaryEntry(event, row.revision).summaryJson,
                   base = params.length;
                 values.push(
-                  `($${base + 1}::text,$${base + 2}::text,$${base + 3}::text,$${base + 4}::bigint,$${base + 5}::text,$${base + 6}::text,$${base + 7}::text,$${base + 8}::text,$${base + 9}::text,$${base + 10}::text,$${base + 11}::text[],$${base + 12}::text[],$${base + 13}::text[],$${base + 14}::bigint,$${base + 15}::text::timestamptz,$${base + 15}::text)`,
+                  `($${base + 1}::text,$${base + 2}::text,$${base + 3}::text,$${base + 4}::bigint,$${base + 5}::text,$${base + 6}::text,$${base + 7}::text,$${base + 8}::text,$${base + 9}::text,$${base + 10}::text,$${base + 11}::text[],$${base + 12}::text[],$${base + 13}::text[],$${base + 14}::bigint,$${base + 15}::text::timestamptz,$${base + 15}::text,$${base + 16}::text)`,
                 );
                 params.push(
                   ...k,
@@ -215,10 +263,11 @@ export async function loadPgMigrationManifest(input: {
                   row.readers,
                   row.policyEpoch,
                   row.recordedAt,
+                  defaultSummaryJson,
                 );
               }
               await client.query(
-                `INSERT INTO ha_events(tenant_id,project_id,repo_id,revision,op_id,event_id,event_type,event_json,event_digest,occurred_at,actor_refs,entity_refs,readers,policy_epoch,recorded_at,recorded_at_text) VALUES ${values.join(",")} ON CONFLICT (tenant_id,project_id,repo_id,revision) DO NOTHING`,
+                `INSERT INTO ha_events(tenant_id,project_id,repo_id,revision,op_id,event_id,event_type,event_json,event_digest,occurred_at,actor_refs,entity_refs,readers,policy_epoch,recorded_at,recorded_at_text,default_summary_json) VALUES ${values.join(",")} ON CONFLICT (tenant_id,project_id,repo_id,revision) DO NOTHING`,
                 params,
               );
             }
@@ -242,6 +291,7 @@ export async function loadPgMigrationManifest(input: {
                 { name: "policy_epoch", valueSql: "$14::bigint" },
                 { name: "recorded_at", valueSql: "$15::text::timestamptz" },
                 { name: "recorded_at_text", valueSql: "$15::text" },
+                { name: "default_summary_json", valueSql: "$16::text" },
               ],
               conflictColumns: ["tenant_id", "project_id", "repo_id", "revision"],
             });
@@ -261,6 +311,7 @@ export async function loadPgMigrationManifest(input: {
                 row.readers,
                 row.policyEpoch,
                 row.recordedAt,
+                pgDefaultEventSummaryEntry(event, row.revision).summaryJson,
               ]);
             }
           }
@@ -269,8 +320,9 @@ export async function loadPgMigrationManifest(input: {
       );
     };
     for await (const row of readNdjson<MigrationEvent>(resolveExportPath(exportDirectory, files.events))) {
-      eventBatch.push(row);
       lastEvent = row;
+      if (row.revision <= skipEventsUpToRevision) continue;
+      eventBatch.push(row);
       if (eventBatch.length >= MIGRATION_EVENT_BATCH_SIZE) await flushEventBatch();
     }
     await flushEventBatch();
@@ -309,7 +361,7 @@ export async function loadPgMigrationManifest(input: {
                 );
               }
               await client.query(
-                `INSERT INTO ha_document_heads(tenant_id,project_id,repo_id,path,sha256,size,node_kind,revision,readers,policy_epoch) VALUES ${values.join(",")} ON CONFLICT (tenant_id,project_id,repo_id,path) DO UPDATE SET sha256=EXCLUDED.sha256,size=EXCLUDED.size,node_kind=EXCLUDED.node_kind,revision=EXCLUDED.revision,readers=EXCLUDED.readers,policy_epoch=EXCLUDED.policy_epoch`,
+                `INSERT INTO ha_document_heads(tenant_id,project_id,repo_id,path,sha256,size,node_kind,revision,readers,policy_epoch) VALUES ${values.join(",")} ON CONFLICT (tenant_id,project_id,repo_id,path) DO UPDATE SET sha256=EXCLUDED.sha256,size=EXCLUDED.size,node_kind=EXCLUDED.node_kind,revision=EXCLUDED.revision,readers=EXCLUDED.readers,policy_epoch=EXCLUDED.policy_epoch WHERE (ha_document_heads.sha256,ha_document_heads.size,ha_document_heads.node_kind,ha_document_heads.revision,ha_document_heads.readers,ha_document_heads.policy_epoch) IS DISTINCT FROM (EXCLUDED.sha256,EXCLUDED.size,EXCLUDED.node_kind,EXCLUDED.revision,EXCLUDED.readers,EXCLUDED.policy_epoch)`,
                 params,
               );
             }
@@ -337,6 +389,8 @@ export async function loadPgMigrationManifest(input: {
                 { column: "readers", valueSql: "EXCLUDED.readers" },
                 { column: "policy_epoch", valueSql: "EXCLUDED.policy_epoch" },
               ],
+              whereSql:
+                "(ha_document_heads.sha256 IS DISTINCT FROM EXCLUDED.sha256 OR ha_document_heads.size IS DISTINCT FROM EXCLUDED.size OR ha_document_heads.node_kind IS DISTINCT FROM EXCLUDED.node_kind OR ha_document_heads.revision IS DISTINCT FROM EXCLUDED.revision OR ha_document_heads.readers IS DISTINCT FROM EXCLUDED.readers OR ha_document_heads.policy_epoch IS DISTINCT FROM EXCLUDED.policy_epoch)",
             });
             for (const row of items)
               await client.query(sql, [
@@ -371,12 +425,20 @@ export async function loadPgMigrationManifest(input: {
       await withPostgresTransaction(
         pool,
         async (client) => {
+          const existing = await client.query<{ readonly op_id: string }>(
+              `SELECT op_id FROM ha_command_outcomes
+               WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND op_id = ANY($4::text[])`,
+              [...k, items.map((o) => o.opId)],
+            ),
+            existingOpIds = new Set(existing.rows.map((row) => row.op_id)),
+            missing = items.filter((o) => !existingOpIds.has(o.opId));
+          if (missing.length === 0) return;
           await client.query("SET LOCAL synchronous_commit = off");
           await requirePrepared(client);
           const capabilities = getClientDialectCapabilities(client);
           if (capabilities.supportsOnConflict) {
-            for (let offset = 0; offset < items.length; offset += PG_OUTCOME_SQL_CHUNK) {
-              const chunk = items.slice(offset, offset + PG_OUTCOME_SQL_CHUNK),
+            for (let offset = 0; offset < missing.length; offset += PG_OUTCOME_SQL_CHUNK) {
+              const chunk = missing.slice(offset, offset + PG_OUTCOME_SQL_CHUNK),
                 values: string[] = [],
                 params: unknown[] = [];
               for (const o of chunk) {
@@ -427,7 +489,7 @@ export async function loadPgMigrationManifest(input: {
               ],
               conflictColumns: ["tenant_id", "project_id", "repo_id", "op_id"],
             });
-            for (const o of items)
+            for (const o of missing)
               await client.query(sql, [
                 ...k,
                 o.opId,

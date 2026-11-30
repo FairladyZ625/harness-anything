@@ -8,7 +8,7 @@ import {
 } from "../postgres/dialect.ts";
 import { POSTGRES_SCOPE_SCHEMA_CONTRACT, postgresScopeRlsStatements } from "../postgres/scope-schema.ts";
 import type { EntityProjectionRow, VersionedRelationProjectionRow } from "@harness-anything/kernel";
-import { getPgProjectionValue } from "./pg-projection-values.ts";
+import { getActivePgProjectionValueBuffer } from "./pg-projection-value-buffer.ts";
 import { isRelationFreshness, relationProjectionRowFromColumns } from "../projection/relation-freshness-columns.ts";
 import type { RelationEntity } from "@harness-anything/kernel/internal/domain/relation-event.ts";
 import type {
@@ -16,12 +16,23 @@ import type {
   EntityVersionWitness,
   RelationFreshness,
 } from "@harness-anything/kernel/internal/domain/entity-freshness.ts";
-import type { TaskLifecycleSnapshot } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
 import { parseEntityRef } from "@harness-anything/kernel/internal/domain/entity-ref.ts";
 import type { TaskRelationProjectionRow } from "@harness-anything/kernel/internal/ports/projection-contracts.ts";
 import type { PostgresScopeClaims } from "../postgres/transaction.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 import { checkedPageLimit } from "./pg-query-page.ts";
+
+const WITNESS_BATCH_CHUNK = 2_000;
+
+const WITNESS_TABLES: Readonly<Record<string, { readonly table: string; readonly idColumn: string }>> = {
+  relation: { table: "ha_relations", idColumn: "relation_id" },
+  task: { table: "ha_task_snapshots", idColumn: "task_id" },
+  decision: { table: "ha_decisions", idColumn: "decision_id" },
+  fact: { table: "ha_facts", idColumn: "fact_id" },
+  agent: { table: "ha_agents", idColumn: "agent_id" },
+  squad: { table: "ha_squads", idColumn: "squad_id" },
+};
+
 export async function readEntityVersionWitnesses(
   client: import("pg").PoolClient,
   claims: PostgresScopeClaims,
@@ -29,96 +40,135 @@ export async function readEntityVersionWitnesses(
   refs: readonly string[],
 ): Promise<ReadonlyMap<string, EntityVersionWitness>> {
   const result = new Map<string, EntityVersionWitness>();
-  for (const ref of refs) {
+  if (refs.length === 0) return result;
+  const uniqueRefs = [...new Set(refs)],
+    parsedByRef = new Map<string, { readonly kind: string; readonly id: string }>(),
+    entityModelIds = new Map<string, Map<string, string>>();
+  for (const ref of uniqueRefs) {
     const parsed = parseEntityRef(ref);
     if (parsed === null || parsed.externalHarness) {
       result.set(ref, { entityRef: ref, freshness: "unknown", currentVersion: null });
       continue;
     }
-    const { kind, id } = parsed;
-    if (ref === `${kind}/${id}`) {
-      const projected = await getPgProjectionValue<EntityProjectionRow>(
-        client,
-        { ...claims, readers },
-        `entity:${kind}`,
-        id,
-        null,
-      );
-      if (projected) {
-        result.set(ref, { entityRef: ref, freshness: projected.freshness, currentVersion: projected.currentVersion });
-        continue;
+    parsedByRef.set(ref, { kind: parsed.kind, id: parsed.id });
+    if (ref === `${parsed.kind}/${parsed.id}`) {
+      const model = `entity:${parsed.kind}`;
+      let ids = entityModelIds.get(model);
+      if (!ids) {
+        ids = new Map();
+        entityModelIds.set(model, ids);
       }
+      ids.set(parsed.id, ref);
     }
-    if (kind === "execution") {
-      const executions = await client.query<{ source_version: string }>(
-        `SELECT value->>'sourceObservedVersion' AS source_version FROM ha_relations
-         WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND source_ref=$4 AND relation_type='executes'
-           AND value ? 'sourceObservedVersion'
-           AND (cardinality($5::text[])=0 OR readers && $5::text[])
-         ORDER BY (value->>'sourceObservedVersion')::bigint DESC LIMIT 1`,
-        [claims.tenantId, claims.projectId, claims.policyEpoch, ref, readers],
-      );
-      result.set(
-        ref,
-        executions.rows.length === 0
-          ? { entityRef: ref, freshness: "unknown", currentVersion: null }
-          : {
-              entityRef: ref,
-              freshness: "current",
-              currentVersion: Number(executions.rows[0]!.source_version),
-            },
-      );
+  }
+
+  const buffer = getActivePgProjectionValueBuffer(client, claims);
+  for (const [model, idToRef] of entityModelIds) {
+    const ids = [...idToRef.keys()];
+    if (buffer) {
+      const projected = await buffer.readEntityProjections<EntityProjectionRow>(client, claims, readers, model, ids);
+      for (const [id, row] of projected) {
+        const ref = idToRef.get(id)!;
+        result.set(ref, { entityRef: ref, freshness: row.freshness, currentVersion: row.currentVersion });
+      }
       continue;
     }
-    const table =
-      kind === "relation"
-        ? "ha_relations"
-        : kind === "task"
-          ? "ha_task_snapshots"
-          : kind === "decision"
-            ? "ha_decisions"
-            : kind === "fact"
-              ? "ha_facts"
-              : kind === "agent"
-                ? "ha_agents"
-                : kind === "squad"
-                  ? "ha_squads"
-                  : null;
-    const idColumn =
-      kind === "relation"
-        ? "relation_id"
-        : kind === "task"
-          ? "task_id"
-          : kind === "decision"
-            ? "decision_id"
-            : kind === "fact"
-              ? "fact_id"
-              : kind === "agent"
-                ? "agent_id"
-                : kind === "squad"
-                  ? "squad_id"
-                  : null;
-    if (!table || !idColumn) {
+    for (let offset = 0; offset < ids.length; offset += WITNESS_BATCH_CHUNK) {
+      const chunk = ids.slice(offset, offset + WITNESS_BATCH_CHUNK),
+        rows = await client.query<{ entity_id: string; value: string }>(
+          `SELECT DISTINCT ON (entity_id) entity_id, value FROM ha_projection_values
+           WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4
+             AND entity_id = ANY($5::text[])
+             AND (cardinality($6::text[])=0 OR readers && $6::text[])
+           ORDER BY entity_id, owner_id DESC`,
+          [claims.tenantId, claims.projectId, claims.policyEpoch, model, chunk, [...readers]],
+        );
+      for (const row of rows.rows) {
+        const ref = idToRef.get(row.entity_id);
+        if (!ref) continue;
+        const projected = JSON.parse(row.value) as EntityProjectionRow;
+        result.set(ref, {
+          entityRef: ref,
+          freshness: projected.freshness,
+          currentVersion: projected.currentVersion,
+        });
+      }
+    }
+  }
+
+  const executionRefs: string[] = [],
+    tableRefsByKind = new Map<string, Map<string, string[]>>();
+  for (const [ref, { kind, id }] of parsedByRef) {
+    if (result.has(ref)) continue;
+    if (kind === "execution") {
+      executionRefs.push(ref);
+      continue;
+    }
+    if (!WITNESS_TABLES[kind]) {
       result.set(ref, { entityRef: ref, freshness: "unknown", currentVersion: null });
       continue;
     }
-    const row = await client.query<{
-      workspace_revision: string;
-      value?: Record<string, unknown>;
-      snapshot?: TaskLifecycleSnapshot;
-    }>(
-      `SELECT workspace_revision::text, ${kind === "decision" || kind === "fact" || kind === "relation" ? "value" : kind === "task" ? "snapshot" : "declaration AS value"} FROM ${table} WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND ${idColumn}=$4 AND (cardinality($5::text[])=0 OR readers && $5::text[])`,
-      [claims.tenantId, claims.projectId, claims.policyEpoch, id, readers],
-    );
-    if (!row.rows[0]) result.set(ref, { entityRef: ref, freshness: "unknown", currentVersion: null });
-    else {
-      const value = row.rows[0].value;
-      result.set(ref, {
-        entityRef: ref,
-        freshness: "current",
-        currentVersion: Number(row.rows[0].workspace_revision),
-        ...(kind === "decision" && value?.state ? { state: String(value.state) } : {}),
-      });
+    let byId = tableRefsByKind.get(kind);
+    if (!byId) {
+      byId = new Map();
+      tableRefsByKind.set(kind, byId);
+    }
+    let list = byId.get(id);
+    if (!list) {
+      list = [];
+      byId.set(id, list);
+    }
+    list.push(ref);
+  }
+
+  for (let offset = 0; offset < executionRefs.length; offset += WITNESS_BATCH_CHUNK) {
+    const chunk = executionRefs.slice(offset, offset + WITNESS_BATCH_CHUNK),
+      executions = await client.query<{ source_ref: string; source_version: string }>(
+        `SELECT source_ref, MAX((value->>'sourceObservedVersion')::bigint)::text AS source_version FROM ha_relations
+         WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND source_ref = ANY($4::text[])
+           AND relation_type='executes' AND value ? 'sourceObservedVersion'
+           AND (cardinality($5::text[])=0 OR readers && $5::text[])
+         GROUP BY source_ref`,
+        [claims.tenantId, claims.projectId, claims.policyEpoch, chunk, [...readers]],
+      ),
+      byRef = new Map(executions.rows.map((row) => [row.source_ref, Number(row.source_version)]));
+    for (const ref of chunk) {
+      const version = byRef.get(ref);
+      result.set(
+        ref,
+        version === undefined
+          ? { entityRef: ref, freshness: "unknown", currentVersion: null }
+          : { entityRef: ref, freshness: "current", currentVersion: version },
+      );
+    }
+  }
+
+  for (const [kind, byId] of tableRefsByKind) {
+    const { table, idColumn } = WITNESS_TABLES[kind]!,
+      ids = [...byId.keys()],
+      stateColumn = kind === "decision" ? ", value->>'state' AS state" : "";
+    for (let offset = 0; offset < ids.length; offset += WITNESS_BATCH_CHUNK) {
+      const chunk = ids.slice(offset, offset + WITNESS_BATCH_CHUNK),
+        rows = await client.query<{ entity_id: string; workspace_revision: string; state?: string | null }>(
+          `SELECT ${idColumn} AS entity_id, workspace_revision::text${stateColumn} FROM ${table}
+           WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND ${idColumn} = ANY($4::text[])
+             AND (cardinality($5::text[])=0 OR readers && $5::text[])`,
+          [claims.tenantId, claims.projectId, claims.policyEpoch, chunk, [...readers]],
+        ),
+        found = new Map(rows.rows.map((row) => [row.entity_id, row]));
+      for (const id of chunk) {
+        const row = found.get(id);
+        for (const ref of byId.get(id)!) {
+          if (!row) result.set(ref, { entityRef: ref, freshness: "unknown", currentVersion: null });
+          else
+            result.set(ref, {
+              entityRef: ref,
+              freshness: "current",
+              currentVersion: Number(row.workspace_revision),
+              ...(kind === "decision" && row.state ? { state: row.state } : {}),
+            });
+        }
+      }
     }
   }
   return result;

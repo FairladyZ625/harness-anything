@@ -59,6 +59,7 @@ import { ENTITY_CONTENT_POLICY_ID } from "@harness-anything/kernel/internal/doma
 import { normalizeHistoricalPresetSnapshot } from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
 import { reduceSquadRunProjection } from "../projection/rebuildable-task-projection-squad-runs.ts";
 import { putPgProjectionValue, deletePgProjectionValue, getPgProjectionValue } from "./pg-projection-values.ts";
+import { getActivePgProjectionValueBuffer } from "./pg-projection-value-buffer.ts";
 import type { PgProjectionEventInput, PgProjectionScope } from "./pg-task-event-materialize.ts";
 import type { TaskLifecycleSnapshot } from "@harness-anything/kernel";
 import {
@@ -69,6 +70,100 @@ import {
   type MaterializationRelation,
 } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
 
+function twoSegmentPrefix(path: string): string | null {
+  const first = path.indexOf("/");
+  if (first <= 0) return null;
+  const second = path.indexOf("/", first + 1);
+  if (second <= first + 1) return null;
+  return path.slice(0, second + 1);
+}
+
+function unsetMapEntry<Key, Value>(map: Map<Key, Value>, key: Key): boolean {
+  return Reflect.apply(Map.prototype.delete, map, [key]) as boolean;
+}
+
+function unsetSetMember<Value>(set: Set<Value>, member: Value): boolean {
+  return Reflect.apply(Set.prototype.delete, set, [member]) as boolean;
+}
+
+/**
+ * Lightweight in-memory tracker used during `rebuildPgProjectionStream` to avoid redundant
+ * `document-history` prefix scans and no-op `materialization-hold` deletes/probes.
+ */
+export class PgRebuildMaterializationTracker {
+  private readonly documentHistoryPaths = new Set<string>();
+  private readonly documentHistoryByPrefix2 = new Map<string, number>();
+  private readonly heldRelationOwners = new Map<string, Set<string>>();
+  private readonly heldOwnerCounts = new Map<string, number>();
+
+  addDocumentHistoryPath(path: string): void {
+    if (this.documentHistoryPaths.has(path)) return;
+    this.documentHistoryPaths.add(path);
+    const prefix2 = twoSegmentPrefix(path);
+    if (prefix2 !== null)
+      this.documentHistoryByPrefix2.set(prefix2, (this.documentHistoryByPrefix2.get(prefix2) ?? 0) + 1);
+  }
+
+  deleteDocumentHistoryPath(path: string): void {
+    if (!unsetSetMember(this.documentHistoryPaths, path)) return;
+    const prefix2 = twoSegmentPrefix(path);
+    if (prefix2 !== null) {
+      const next = (this.documentHistoryByPrefix2.get(prefix2) ?? 0) - 1;
+      if (next <= 0) unsetMapEntry(this.documentHistoryByPrefix2, prefix2);
+      else this.documentHistoryByPrefix2.set(prefix2, next);
+    }
+  }
+
+  hasAnyDocumentHistory(): boolean {
+    return this.documentHistoryPaths.size > 0;
+  }
+
+  hasDocumentHistoryPath(path: string): boolean {
+    return this.documentHistoryPaths.has(path);
+  }
+
+  matchesDocumentHistoryPrefix(prefix: string, subtree: boolean): boolean {
+    if (this.documentHistoryPaths.size === 0) return false;
+    if (!subtree) return this.documentHistoryPaths.has(prefix);
+    const prefix2 = twoSegmentPrefix(prefix);
+    if (prefix2 === prefix) return (this.documentHistoryByPrefix2.get(prefix) ?? 0) > 0;
+    for (const candidate of this.documentHistoryPaths) {
+      if (candidate === prefix || candidate.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  hasHoldForRelation(relationId: string): boolean {
+    return this.heldRelationOwners.has(relationId);
+  }
+
+  hasHoldForOwner(ownerRef: string): boolean {
+    return (this.heldOwnerCounts.get(ownerRef) ?? 0) > 0;
+  }
+
+  clearRelationHolds(relationId: string): void {
+    const owners = this.heldRelationOwners.get(relationId);
+    if (!owners) return;
+    for (const owner of owners) {
+      const next = (this.heldOwnerCounts.get(owner) ?? 0) - 1;
+      if (next <= 0) unsetMapEntry(this.heldOwnerCounts, owner);
+      else this.heldOwnerCounts.set(owner, next);
+    }
+    unsetMapEntry(this.heldRelationOwners, relationId);
+  }
+
+  addRelationHold(relationId: string, ownerRef: string): void {
+    let owners = this.heldRelationOwners.get(relationId);
+    if (!owners) {
+      owners = new Set();
+      this.heldRelationOwners.set(relationId, owners);
+    }
+    if (owners.has(ownerRef)) return;
+    owners.add(ownerRef);
+    this.heldOwnerCounts.set(ownerRef, (this.heldOwnerCounts.get(ownerRef) ?? 0) + 1);
+  }
+}
+
 /** Extend the A3 transaction with the remaining port read models; reducers stay in their shared owners. */
 export async function materializePgQueryModels(
   client: PoolClient,
@@ -78,7 +173,9 @@ export async function materializePgQueryModels(
 ): Promise<void> {
   const event = input.event,
     revision = event.workspaceRevision,
-    sourcePath = `event:${event.opId}`;
+    sourcePath = `event:${event.opId}`,
+    tracker = input.rebuildMaterialization,
+    valueBuffer = getActivePgProjectionValueBuffer(client, scope);
   const put = (model: string, id: string, value: unknown, owner = "") =>
     putPgProjectionValue(client, scope, model, id, owner, revision, value);
   const get = <Value>(model: string, id: string, owner = "") =>
@@ -266,7 +363,10 @@ export async function materializePgQueryModels(
     };
     // Lifecycle settlement moves descriptors between active/history atomically. A
     // document edit cannot restore its owner; terminal edits settle below instead.
-    if (!isDocEvent(event)) await drop("document-history", claim.path);
+    if (!isDocEvent(event) && (!tracker || tracker.hasDocumentHistoryPath(claim.path))) {
+      await drop("document-history", claim.path);
+      tracker?.deleteDocumentHistoryPath(claim.path);
+    }
     await put("document", claim.path, document as DocumentState);
     const artifact = artifactTimelineEntry(scope, claim.path, document, event.occurredAt);
     if (artifact !== null) {
@@ -285,8 +385,13 @@ export async function materializePgQueryModels(
       if (historical) await put("document", retirement.path, historical);
       continue;
     }
-    if (historical && state && !isDocEvent(event)) await put("document-history", retirement.path, historical);
-    else await drop("document-history", retirement.path);
+    if (historical && state && !isDocEvent(event)) {
+      await put("document-history", retirement.path, historical);
+      tracker?.addDocumentHistoryPath(retirement.path);
+    } else if (!tracker || tracker.hasDocumentHistoryPath(retirement.path)) {
+      await drop("document-history", retirement.path);
+      tracker?.deleteDocumentHistoryPath(retirement.path);
+    }
     await drop("document", retirement.path);
     const artifact = artifactRetirementEntry(retirement.path);
     if (artifact !== null) {
@@ -294,7 +399,7 @@ export async function materializePgQueryModels(
       else await flushPgArtifactDocuments(client, scope, [artifact]);
     }
   }
-  await settlePgTerminalMaterialization(client, scope, event);
+  await settlePgTerminalMaterialization(client, scope, event, tracker);
   if ("presetSnapshotClaim" in event.payload) {
     const claim = event.payload.presetSnapshotClaim as { readonly digest: string; readonly sha256: string },
       bytes = await input.readContentBlob?.(claim.sha256);
@@ -307,6 +412,7 @@ export async function materializePgQueryModels(
   }
   if (isTaskEvent(event)) {
     const openIntervals = async (executionId: string): Promise<readonly LeaseInterval[]> => {
+      if (valueBuffer) return valueBuffer.listOpenLeaseIntervals(client, scope, event.taskId, executionId);
       await assertPgReadIndexReady(client, scope, "lease-interval");
       const rows = await client.query<{ value: string }>(
         `SELECT value FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
@@ -460,10 +566,12 @@ async function pgIncidentMaterializationRelations(client: PoolClient, scope: PgP
     relation_state: string;
   }>(
     `SELECT relation_id,source_ref,target_ref,relation_type,relation_state FROM ha_relations
-     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND
-       (source_ref=$4 OR target_ref=$4 OR
-        (source_ref COLLATE "C">=$5 AND source_ref COLLATE "C"<$6) OR
-        (target_ref COLLATE "C">=$5 AND target_ref COLLATE "C"<$6))`,
+     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+       AND (source_ref COLLATE "C"=$4 OR (source_ref COLLATE "C">=$5 AND source_ref COLLATE "C"<$6))
+     UNION
+     SELECT relation_id,source_ref,target_ref,relation_type,relation_state FROM ha_relations
+     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+       AND (target_ref COLLATE "C"=$4 OR (target_ref COLLATE "C">=$5 AND target_ref COLLATE "C"<$6))`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, ref, `${ref}/`, `${ref}0`],
   );
   return result.rows.map((row) => ({
@@ -493,6 +601,7 @@ async function settlePgTerminalMaterialization(
   client: PoolClient,
   scope: PgProjectionScope,
   event: PersistedCanonicalEventV1,
+  tracker?: PgRebuildMaterializationTracker,
 ) {
   const changed = new Set<string>();
   if (isFactEvent(event)) changed.add(`fact/${event.factId}`);
@@ -541,12 +650,26 @@ async function settlePgTerminalMaterialization(
     }
     // Content-only events do not change lifecycle or relations. Existing holds are
     // already current; terminal owners settle history and done Tasks refresh package revisions.
-    await settlePgMaterializationCandidates(client, scope, [...changed], event.workspaceRevision, false);
+    await settlePgMaterializationCandidates(
+      client,
+      scope,
+      [...changed],
+      event.workspaceRevision,
+      false,
+      undefined,
+      tracker,
+    );
     return;
   }
   if (isFactEvent(event) && event.payload.supersedes) changed.add(event.payload.supersedes.factRef);
-  const candidates = await refreshPgMaterializationHolds(client, scope, [...changed], event.workspaceRevision);
-  await settlePgMaterializationCandidates(client, scope, candidates, event.workspaceRevision);
+  const { candidates, states } = await refreshPgMaterializationHolds(
+    client,
+    scope,
+    [...changed],
+    event.workspaceRevision,
+    tracker,
+  );
+  await settlePgMaterializationCandidates(client, scope, candidates, event.workspaceRevision, true, states, tracker);
 }
 
 async function refreshPgMaterializationHolds(
@@ -554,7 +677,11 @@ async function refreshPgMaterializationHolds(
   scope: PgProjectionScope,
   refs: readonly string[],
   revision: number,
-) {
+  tracker?: PgRebuildMaterializationTracker,
+): Promise<{
+  readonly candidates: readonly string[];
+  readonly states: ReadonlyMap<string, MaterializationEntityState>;
+}> {
   const edges = new Map<string, Awaited<ReturnType<typeof pgIncidentMaterializationRelations>>[number]>(),
     candidates = new Set(refs),
     states = new Map<string, MaterializationEntityState>();
@@ -568,17 +695,23 @@ async function refreshPgMaterializationHolds(
       const state = await pgMaterializationEntityState(client, scope, ref);
       if (state) states.set(ref, state);
     }
-    await client.query(
-      "DELETE FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model='materialization-hold' AND entity_id=$4",
-      [scope.tenantId, scope.projectId, scope.policyEpoch, edge.relationId],
-    );
-    for (const ref of entityRefs) {
+    const nextHoldRefs = entityRefs.filter((ref) => {
       const state = states.get(ref);
-      if (state && activeMaterializationHolds(state, [edge], states).length)
-        await putPgProjectionValue(client, scope, "materialization-hold", edge.relationId, ref, revision, {});
+      return Boolean(state && activeMaterializationHolds(state, [edge], states).length);
+    });
+    if (!tracker || tracker.hasHoldForRelation(edge.relationId)) {
+      await client.query(
+        "DELETE FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model='materialization-hold' AND entity_id=$4",
+        [scope.tenantId, scope.projectId, scope.policyEpoch, edge.relationId],
+      );
+      tracker?.clearRelationHolds(edge.relationId);
+    }
+    for (const ref of nextHoldRefs) {
+      await putPgProjectionValue(client, scope, "materialization-hold", edge.relationId, ref, revision, {});
+      tracker?.addRelationHold(edge.relationId, ref);
     }
   }
-  return [...candidates];
+  return { candidates: [...candidates], states };
 }
 
 async function settlePgMaterializationCandidates(
@@ -587,9 +720,11 @@ async function settlePgMaterializationCandidates(
   candidates: readonly string[],
   revision: number,
   restoreNonterminal = true,
+  knownStates?: ReadonlyMap<string, MaterializationEntityState>,
+  tracker?: PgRebuildMaterializationTracker,
 ) {
   for (const ref of candidates) {
-    const state = await pgMaterializationEntityState(client, scope, ref);
+    const state = knownStates?.get(ref) ?? (await pgMaterializationEntityState(client, scope, ref));
     if (!state) continue;
     const terminal =
       state.kind === "fact"
@@ -598,15 +733,18 @@ async function settlePgMaterializationCandidates(
           ? (terminalDecisionMaterializationStates as readonly string[]).includes(state.state)
           : ["archived", "cancelled"].includes(state.state);
     if (!terminal && !restoreNonterminal && !(state.kind === "task" && state.state === "done")) continue;
-    const held =
-      (
-        await client.query(
-          "SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model='materialization-hold' AND owner_id=$4 LIMIT 1",
-          [scope.tenantId, scope.projectId, scope.policyEpoch, ref],
-        )
-      ).rows.length > 0;
+    const held = tracker
+      ? tracker.hasHoldForOwner(ref)
+      : (
+          await client.query(
+            "SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model='materialization-hold' AND owner_id=$4 LIMIT 1",
+            [scope.tenantId, scope.projectId, scope.policyEpoch, ref],
+          )
+        ).rows.length > 0;
     const active = !terminal || held,
-      model = active ? "document-history" : "document";
+      model = active ? "document-history" : "document",
+      needsDocumentRevisionRefresh = active && (terminal || (state.kind === "task" && state.state === "done"));
+    if (active && !needsDocumentRevisionRefresh && tracker && !tracker.hasAnyDocumentHistory()) continue;
     let prefix = state.kind === "decision" ? `decisions/decision-${ref.slice(9)}/` : `facts/${ref.slice(5)}.md`;
     if (state.kind === "task") {
       const row = (
@@ -619,24 +757,33 @@ async function settlePgMaterializationCandidates(
       prefix = `${row.package_path}/`;
     }
     const subtree = state.kind !== "fact";
-    if (active && (terminal || (state.kind === "task" && state.state === "done")))
-      await client.query(
-        `UPDATE ha_projection_values SET workspace_revision=$6 WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-        AND model='document' AND owner_id='' AND (entity_id=$4 OR (entity_id COLLATE "C">=$4 AND entity_id COLLATE "C"<$5)) AND workspace_revision<$6`,
-        [
-          scope.tenantId,
-          scope.projectId,
-          scope.policyEpoch,
-          prefix,
-          subtree ? `${prefix.slice(0, -1)}0` : prefix,
-          revision,
-        ],
-      );
-    const rows = await client.query<{ entity_id: string; value: string }>(
-      `SELECT entity_id,value FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-        AND model=$4 AND owner_id='' AND (entity_id=$5 OR (entity_id COLLATE "C">=$5 AND entity_id COLLATE "C"<$6))`,
-      [scope.tenantId, scope.projectId, scope.policyEpoch, model, prefix, subtree ? `${prefix.slice(0, -1)}0` : prefix],
-    );
+    if (needsDocumentRevisionRefresh) {
+      if (subtree)
+        await client.query(
+          `UPDATE ha_projection_values SET workspace_revision=$6 WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+          AND model='document' AND owner_id='' AND entity_id COLLATE "C">=$4 AND entity_id COLLATE "C"<$5 AND workspace_revision<$6`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, prefix, `${prefix.slice(0, -1)}0`, revision],
+        );
+      else
+        await client.query(
+          `UPDATE ha_projection_values SET workspace_revision=$5 WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+          AND model='document' AND owner_id='' AND entity_id=$4 AND workspace_revision<$5`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, prefix, revision],
+        );
+    }
+    if (active && tracker && !tracker.matchesDocumentHistoryPrefix(prefix, subtree)) continue;
+    const modelLiteral = active ? "'document-history'" : "'document'",
+      rows = subtree
+        ? await client.query<{ entity_id: string; value: string }>(
+            `SELECT entity_id,value FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+              AND model=${modelLiteral} AND owner_id='' AND entity_id COLLATE "C">=$4 AND entity_id COLLATE "C"<$5`,
+            [scope.tenantId, scope.projectId, scope.policyEpoch, prefix, `${prefix.slice(0, -1)}0`],
+          )
+        : await client.query<{ entity_id: string; value: string }>(
+            `SELECT entity_id,value FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+              AND model=${modelLiteral} AND owner_id='' AND entity_id=$4`,
+            [scope.tenantId, scope.projectId, scope.policyEpoch, prefix],
+          );
     for (const row of rows.rows) {
       await putPgProjectionValue(
         client,
@@ -648,6 +795,8 @@ async function settlePgMaterializationCandidates(
         JSON.parse(row.value),
       );
       await deletePgProjectionValue(client, scope, model, row.entity_id);
+      if (active) tracker?.deleteDocumentHistoryPath(row.entity_id);
+      else tracker?.addDocumentHistoryPath(row.entity_id);
     }
   }
 }
@@ -657,6 +806,7 @@ export async function initializePgTerminalMaterialization(
   client: PoolClient,
   scope: PgProjectionScope,
   revision: number,
+  tracker?: PgRebuildMaterializationTracker,
 ): Promise<void> {
   if (!(await getPgProjectionValue(client, scope, "materialization-index", "v2"))) {
     const rows = await client.query<{ ref: string }>(
@@ -666,8 +816,8 @@ export async function initializePgTerminalMaterialization(
       [scope.tenantId, scope.projectId, scope.policyEpoch],
     );
     const refs = rows.rows.map(({ ref }) => ref),
-      candidates = await refreshPgMaterializationHolds(client, scope, refs, revision);
-    await settlePgMaterializationCandidates(client, scope, candidates, revision);
+      { candidates, states } = await refreshPgMaterializationHolds(client, scope, refs, revision, tracker);
+    await settlePgMaterializationCandidates(client, scope, candidates, revision, true, states, tracker);
     await putPgProjectionValue(client, scope, "materialization-index", "v2", "", revision, { version: 2 });
   }
   if (await getPgProjectionValue(client, scope, "materialization-index", "history-v1")) return;
@@ -697,10 +847,11 @@ export async function initializePgTerminalMaterialization(
       "SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model='materialization-hold' AND owner_id=$4 LIMIT 1",
       [scope.tenantId, scope.projectId, scope.policyEpoch, `fact/${factId}`],
     );
+    const targetModel = held.rows.length ? "document" : "document-history";
     await putPgProjectionValue(
       client,
       { ...scope, readers: readers },
-      held.rows.length ? "document" : "document-history",
+      targetModel,
       preimage.document.path,
       "",
       preimage.retiredAt,
@@ -709,6 +860,7 @@ export async function initializePgTerminalMaterialization(
         body: new TextDecoder("utf-8", { fatal: true }).decode(blob.rows[0].body),
       },
     );
+    if (targetModel === "document-history") tracker?.addDocumentHistoryPath(preimage.document.path);
   };
   for (const row of missing.rows) {
     const history = await client.query<{ event_json: string }>(

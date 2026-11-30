@@ -210,13 +210,13 @@ async function recomputeAnchoredRelations(
           `SELECT DISTINCT ON (relation_id) ${relationInputColumns} FROM (
              SELECT r.* FROM unnest($4::text[]) d(ref) CROSS JOIN LATERAL (
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-                 AND target_ref = d.ref
+                 AND target_ref COLLATE "C" = d.ref
                UNION ALL
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
                  AND target_ref COLLATE "C" >= d.ref || '/' AND target_ref COLLATE "C" < d.ref || '0'
                UNION ALL
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-                 AND source_ref = d.ref AND relation_type = ANY($5::text[])
+                 AND source_ref COLLATE "C" = d.ref AND relation_type = ANY($5::text[])
                UNION ALL
                SELECT * FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
                  AND source_ref COLLATE "C" >= d.ref || '/' AND source_ref COLLATE "C" < d.ref || '0'
@@ -231,14 +231,14 @@ async function recomputeAnchoredRelations(
       : await client.query<RelationFreshnessInput>(
           `WITH d(ref) AS (SELECT unnest($4::text[]))
            SELECT DISTINCT ON (relation_id) ${relationInputColumns} FROM (
-             SELECT r.* FROM ha_relations r JOIN d ON r.target_ref = d.ref
+             SELECT r.* FROM ha_relations r JOIN d ON r.target_ref COLLATE "C" = d.ref
                WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.policy_epoch=$3
              UNION ALL
              SELECT r.* FROM ha_relations r JOIN d
                ON r.target_ref COLLATE "C" >= d.ref || '/' AND r.target_ref COLLATE "C" < d.ref || '0'
                WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.policy_epoch=$3
              UNION ALL
-             SELECT r.* FROM ha_relations r JOIN d ON r.source_ref = d.ref
+             SELECT r.* FROM ha_relations r JOIN d ON r.source_ref COLLATE "C" = d.ref
                WHERE r.tenant_id=$1 AND r.project_id=$2 AND r.policy_epoch=$3 AND r.relation_type = ANY($5::text[])
              UNION ALL
              SELECT r.* FROM ha_relations r JOIN d
@@ -298,6 +298,39 @@ export function refreshPgRelationFreshnessForRefs(
 }
 
 const expansionPageSize = 256;
+const rebuildFreshnessPageSize = 2_000;
+
+/**
+ * Recompute stored freshness for every relation in the scope in bounded keyset pages of 2,000,
+ * updating only rows whose `freshness` or `current_target_version` actually changed. Used once
+ * at the end of `rebuildPgProjectionStream` after flushing buffered projection values.
+ */
+export async function recomputeAllPgRelationFreshness(client: PoolClient, scope: PgProjectionScope): Promise<number> {
+  let afterRelationId: string | null = null,
+    total = 0;
+  for (;;) {
+    const page: { readonly rows: readonly RelationFreshnessInput[] } =
+      afterRelationId === null
+        ? await client.query<RelationFreshnessInput>(
+            `SELECT ${relationInputColumns} FROM ha_relations
+             WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+             ORDER BY relation_id LIMIT $4`,
+            [scope.tenantId, scope.projectId, scope.policyEpoch, rebuildFreshnessPageSize],
+          )
+        : await client.query<RelationFreshnessInput>(
+            `SELECT ${relationInputColumns} FROM ha_relations
+             WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND relation_id > $4
+             ORDER BY relation_id LIMIT $5`,
+            [scope.tenantId, scope.projectId, scope.policyEpoch, afterRelationId, rebuildFreshnessPageSize],
+          );
+    if (page.rows.length === 0) break;
+    await storePgRelationFreshness(client, scope, page.rows);
+    total += page.rows.length;
+    if (page.rows.length < rebuildFreshnessPageSize) break;
+    afterRelationId = page.rows.at(-1)!.relation_id;
+  }
+  return total;
+}
 
 /**
  * Expansion backfill: one bounded page of at most 256 unfilled rows (written before the column
