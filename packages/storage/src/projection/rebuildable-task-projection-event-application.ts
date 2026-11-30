@@ -1416,7 +1416,7 @@ function isInterpretedDecisionPath(documentPath: string, policyId?: string): boo
   return policyId === DECISION_DOCUMENT_POLICY_ID || decisionDocumentPattern.test(documentPath);
 }
 
-function partitionBatchContentClaims(events: readonly PersistedCanonicalEventV1[]): {
+export function partitionBatchContentClaims(events: readonly PersistedCanonicalEventV1[]): {
   readonly interpretedDigests: ReadonlySet<string>;
   readonly sizeOnlyDigests: ReadonlySet<string>;
 } {
