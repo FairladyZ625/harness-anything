@@ -99,8 +99,11 @@ export async function materializeSqliteBaseBackup(input: {
       input.position.sequence,
     )) {
       const eventsByRevision = await loadOutcomeBatchEvents(input.client, input.scope, input.repoId, batch);
-      for (const outcome of batch)
-        appendImportedOutcome(importer, input.writer, input.tracker, outcome, eventsByRevision);
+      // One synchronous=FULL commit per page. Nested appendCommand joins this transaction.
+      importer.runWriteTransaction(() => {
+        for (const outcome of batch)
+          appendImportedOutcome(importer, input.writer, input.tracker, outcome, eventsByRevision);
+      });
     }
     const continuity = importer.verifyRevisionContinuity(input.position.revision);
     if (!continuity.continuous || importer.revision() !== input.position.revision) {
