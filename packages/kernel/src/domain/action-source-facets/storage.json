@@ -455,18 +455,6 @@
         "order": 57
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#sealSqliteDatabase:4c11b44014af6842919a410efba487f5",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#sealSqliteDatabase:c1c3f90dd6c43dfd62e9819e9ee7d85c",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#rememberProjectionContent:812a7643ef330db31f72087d286a4e64",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -474,6 +462,18 @@
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#rememberProjectionContent:eb9f66cbae8b9186a77d31500c30c5c2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#sealSqliteDatabase:4c11b44014af6842919a410efba487f5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#sealSqliteDatabase:c1c3f90dd6c43dfd62e9819e9ee7d85c",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
