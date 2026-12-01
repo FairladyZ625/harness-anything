@@ -1004,10 +1004,10 @@ export function createDaemonHostRepositoryApi(
             repoId,
             action: action as RepoTaskAction,
             auth,
+            binding: (rootDir) => context.binding(rootDir, auth),
+            host: context.host,
             now: context.now,
             codedError: context.hostCodedError,
-            runOnRepo: async (targetRepoId, nextAction) =>
-              (await context.host.run(targetRepoId, nextAction, auth)) as unknown as Record<string, unknown>,
           });
         } catch (error) {
           return context.rejectHostAction(

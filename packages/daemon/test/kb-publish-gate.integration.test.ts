@@ -223,7 +223,8 @@ test("ha kb publish gate: positive sanitization, fail-closed leakage block, 0 Ce
     assert.equal(viewerPublish.code, "authorization_denied", JSON.stringify(viewerPublish));
     assert.equal(readFileSync(localNotePath, "utf8"), initialLocalMarkdown, "denied publish must not touch local file");
 
-    // Readonly mount refuses confirmed publish BEFORE writing to Center
+    // Readonly mount refuses confirmed publish BEFORE writing to Center (both docId and filesystem path forms)
+    const roInitialContent = readFileSync(roNotePath, "utf8");
     const roPublish = await host.run(
       "center-alpha",
       { kind: "kb-publish", sourceRef: "doc_ro_note", toRepo: "center-alpha", confirm: true },
@@ -231,6 +232,38 @@ test("ha kb publish gate: positive sanitization, fail-closed leakage block, 0 Ce
     );
     assert.equal(roPublish.code, "kb_mount_readonly", JSON.stringify(roPublish));
     assert.equal((await readCanonicalEvents("center-alpha", repoAlphaDir)).head, alphaBefore.head);
+    assert.equal(readFileSync(roNotePath, "utf8"), roInitialContent, "readonly mount docId form must not touch disk");
+
+    // F-KB-PUB-02 regression: passing the exact same readonly mounted file by filesystem path must ALSO reject
+    const roPathDryRun = await host.run(
+      "center-alpha",
+      { kind: "kb-publish", sourceRef: roNotePath, toRepo: "center-alpha", dryRun: true },
+      auth("writer"),
+    );
+    assert.equal(roPathDryRun.outcome, "applied", JSON.stringify(roPathDryRun));
+    assert.equal((await readCanonicalEvents("center-alpha", repoAlphaDir)).head, alphaBefore.head);
+    assert.equal(
+      readFileSync(roNotePath, "utf8"),
+      roInitialContent,
+      "readonly mount path --dry-run must not touch disk",
+    );
+
+    const roPathPublish = await host.run(
+      "center-alpha",
+      { kind: "kb-publish", sourceRef: roNotePath, toRepo: "center-alpha", confirm: true },
+      auth("writer"),
+    );
+    assert.equal(roPathPublish.code, "kb_mount_readonly", JSON.stringify(roPathPublish));
+    assert.equal(
+      (await readCanonicalEvents("center-alpha", repoAlphaDir)).head,
+      alphaBefore.head,
+      "readonly mount path form must write 0 events to Center",
+    );
+    assert.equal(
+      readFileSync(roNotePath, "utf8"),
+      roInitialContent,
+      "readonly mount path form must not mutate readonly mounted file on disk",
+    );
 
     // --- Evidence ① & ③: Confirmed publish delivers 0 private residue and 0 local source path fields on Center ---
     const firstPublish = await host.run(
@@ -454,6 +487,123 @@ test("ha kb publish gate: positive sanitization, fail-closed leakage block, 0 Ce
       dirtyContent,
       "fail-closed rejection must not write published_to to local file",
     );
+
+    // --- F-KB-PUB-01 regression: managed local-bundle publish preserves binary source.<ext> & bundle.assets byte-identically ---
+    const pdfSourceBytes = Buffer.from("%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\n\x00\xffbinary\n", "latin1");
+    const diagramAssetBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x42, 0x99]);
+    const managedPut = await host.run(
+      "center-alpha",
+      {
+        kind: "kb-put",
+        scope: "local",
+        docId: "doc_managed_pdf",
+        title: "Managed Architecture PDF",
+        domain: "architecture",
+        summary: "Managed local bundle with binary source and diagram asset.",
+        tags: ["pdf", "design"],
+        sourceFilename: "source.pdf",
+        sourceMediaType: "application/pdf",
+        sourceBytesBase64: pdfSourceBytes.toString("base64"),
+        assets: [
+          {
+            path: "assets/diagram.png",
+            mediaType: "image/png",
+            base64: diagramAssetBytes.toString("base64"),
+            page: 1,
+          },
+        ],
+        content: [
+          "---",
+          'title: "Managed Architecture PDF"',
+          "docId: doc_managed_pdf",
+          "domain: architecture",
+          "private_scratch_note: never-publish-me",
+          "---",
+          "# Managed Architecture PDF",
+          "",
+          "See [[99-Personal/Diary]] and D:\\private\\pdfs\\draft.pdf.",
+          "",
+          "Derived architecture narrative.",
+          "",
+        ].join("\n"),
+      },
+      auth("writer"),
+    );
+    assert.equal(managedPut.outcome, "applied", JSON.stringify(managedPut));
+    const managedDir = path.join(userRoot, "local-kb", "center-alpha", "bundles", "doc_managed_pdf");
+    const manifestBeforePublish = JSON.parse(readFileSync(path.join(managedDir, "manifest.json"), "utf8")) as {
+      readonly revision: number;
+      readonly source: Record<string, unknown>;
+      readonly assets: readonly Record<string, unknown>[];
+    };
+    assert.equal(manifestBeforePublish.revision, 1);
+    assert.equal(manifestBeforePublish.source.filename, "source.pdf");
+    assert.equal(manifestBeforePublish.assets.length, 1);
+
+    const managedPublish = await host.run(
+      "center-alpha",
+      { kind: "kb-publish", sourceRef: "doc_managed_pdf", toRepo: "center-alpha", confirm: true },
+      auth("writer"),
+    );
+    assert.equal(managedPublish.outcome, "applied", JSON.stringify(managedPublish));
+    const managedPublishPayload = parseEvidence<{
+      readonly docId: string;
+      readonly revision: number;
+      readonly sha256: string;
+      readonly centerWritePerformed: boolean;
+      readonly localPointerUpdated: boolean;
+    }>(managedPublish);
+    assert.equal(managedPublishPayload.docId, "doc_managed_pdf");
+    assert.equal(managedPublishPayload.revision, 1);
+    assert.equal(managedPublishPayload.centerWritePerformed, true);
+    assert.equal(managedPublishPayload.localPointerUpdated, true);
+
+    // Verify original binary source.pdf and assets/diagram.png remain byte-identical on disk and in manifest.json
+    const manifestAfterPublish = JSON.parse(readFileSync(path.join(managedDir, "manifest.json"), "utf8")) as {
+      readonly revision: number;
+      readonly source: Record<string, unknown>;
+      readonly assets: readonly Record<string, unknown>[];
+    };
+    assert.equal(manifestAfterPublish.revision, 2);
+    assert.deepEqual(manifestAfterPublish.source, manifestBeforePublish.source);
+    assert.deepEqual(manifestAfterPublish.assets, manifestBeforePublish.assets);
+    assert.ok(
+      readFileSync(path.join(managedDir, "source.pdf")).equals(pdfSourceBytes),
+      "managed local-bundle writeback must not overwrite binary source.pdf",
+    );
+    assert.ok(
+      readFileSync(path.join(managedDir, "assets", "diagram.png")).equals(diagramAssetBytes),
+      "managed local-bundle writeback must not destroy bundle assets",
+    );
+    const managedViewAfter = readFileSync(path.join(managedDir, "view.md"), "utf8");
+    const managedPointers = parsePublishedToPointers(managedViewAfter);
+    assert.equal(managedPointers.length, 1);
+    assert.equal(managedPointers[0]!.repo, "center-alpha");
+    assert.equal(managedPointers[0]!.docId, "doc_managed_pdf");
+    assert.equal(managedPointers[0]!.sha256, managedPublishPayload.sha256);
+
+    // Center received sanitized Markdown with zero private residue
+    const managedSharedReadRes = await host.run(
+      "center-alpha",
+      { kind: "kb-read", docId: "doc_managed_pdf", scope: "shared", full: true },
+      auth("reader"),
+    );
+    assert.equal(managedSharedReadRes.outcome, "applied", JSON.stringify(managedSharedReadRes));
+    const managedSharedRead = parseEvidence<{ readonly content: string }>(managedSharedReadRes);
+    assert.equal(managedSharedRead.content.includes("[[99-Personal"), false);
+    assert.equal(managedSharedRead.content.includes("D:\\private"), false);
+    assert.equal(managedSharedRead.content.includes("private_scratch_note"), false);
+    assert.ok(managedSharedRead.content.includes("Derived architecture narrative."));
+
+    // Repeat publish of unchanged managed local-bundle returns idempotent no_changes and preserves binary source/assets
+    const managedRepeat = await host.run(
+      "center-alpha",
+      { kind: "kb-publish", sourceRef: "doc_managed_pdf", toRepo: "center-alpha", confirm: true },
+      auth("writer"),
+    );
+    assert.equal(managedRepeat.outcome, "no_changes", JSON.stringify(managedRepeat));
+    assert.ok(readFileSync(path.join(managedDir, "source.pdf")).equals(pdfSourceBytes));
+    assert.ok(readFileSync(path.join(managedDir, "assets", "diagram.png")).equals(diagramAssetBytes));
   } finally {
     await host.close();
     removeTempRepository(parent);

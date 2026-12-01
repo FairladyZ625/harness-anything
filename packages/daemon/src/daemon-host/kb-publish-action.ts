@@ -2,7 +2,7 @@
 // reads a local-private Markdown source on THIS host, runs deterministic sanitization & fail-closed
 // residual leakage scanning, forwards ONLY the sanitized Document Bundle to `--to-repo` via
 // `kb-put` (`scope: "shared"`), and atomically writes `published_to[]` back to the local source only.
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import {
   executeKbPublish,
@@ -14,14 +14,21 @@ import {
   readDaemonRegistry,
   sha256Text,
   stableStringify,
+  type AuthorizationDecision,
   type WriteReceipt,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
-import { KB_DOC_ID_PATTERN } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
+import {
+  KB_DOC_ID_PATTERN,
+  type KbMountDeclarationV1,
+} from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import type { KbPublishTarget } from "@harness-anything/kernel/internal/domain/kb-sanitization.ts";
 import { writeFileDurably } from "@harness-anything/storage";
-import { createLocalKbStorePort, isPathInsideRoot } from "./local-kb-store.ts";
-import type { RepoTaskAction } from "./repo-cell-types.ts";
+import type { DaemonHost } from "./daemon-host-types.ts";
+import { evaluateFleetAction } from "./host-action-authorization.ts";
+import { createLocalKbStorePort, isPathInsideRoot, updateLocalKbBundleView } from "./local-kb-store.ts";
+import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
+import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 
 const MARKDOWN_EXT_PATTERN = /\.(?:md|markdown)$/iu;
 
@@ -99,23 +106,9 @@ function resolveLocalKbPublishSource(input: {
         fallbackTags: bundle.manifest.tags,
         canWriteBack: true,
         writeBackPublishedTo: (nextMarkdown) => {
-          localStore.putBundle({
+          updateLocalKbBundleView(input.userRoot!, input.repoId, {
             docId: bundle.docId,
-            manifest: {
-              title: bundle.manifest.title,
-              aliases: bundle.manifest.aliases,
-              summary: bundle.manifest.summary,
-              domain: bundle.manifest.domain,
-              tags: bundle.manifest.tags,
-              status: bundle.manifest.status,
-              ...(bundle.manifest.supersededBy === undefined ? {} : { supersededBy: bundle.manifest.supersededBy }),
-              ...(bundle.manifest.validFrom === undefined ? {} : { validFrom: bundle.manifest.validFrom }),
-              ...(bundle.manifest.validTo === undefined ? {} : { validTo: bundle.manifest.validTo }),
-              relations: bundle.manifest.relations,
-            },
             viewMarkdown: nextMarkdown,
-            sourceFilename: bundle.source.filename,
-            sourceMediaType: bundle.source.mediaType,
             expectedVersion: bundle.revision,
             now: input.now,
           });
@@ -157,6 +150,17 @@ function resolveLocalKbPublishSource(input: {
     );
   }
 
+  let readonlyMount: KbMountDeclarationV1 | undefined;
+  for (const mount of localStore?.listMounts() ?? []) {
+    if (mount.mode !== "readonly") continue;
+    const mountStat = statSync(mount.rootPath, { throwIfNoEntry: false });
+    if (!mountStat?.isDirectory()) continue;
+    if (isPathInsideRoot(realpathSync.native(mount.rootPath), realFile)) {
+      readonlyMount = mount;
+      break;
+    }
+  }
+
   const rawMarkdown = readFileSync(realFile, "utf8");
   const fallbackTitle = path.basename(realFile).replace(MARKDOWN_EXT_PATTERN, "");
 
@@ -164,10 +168,31 @@ function resolveLocalKbPublishSource(input: {
     sourceKind: "local-file",
     rawMarkdown,
     fallbackTitle,
-    canWriteBack: true,
+    canWriteBack: readonlyMount === undefined,
     writeBackPublishedTo: (nextMarkdown) => {
+      if (readonlyMount) {
+        throw input.codedError("kb_mount_readonly", `Local KB mount "${readonlyMount.mountId}" is readonly.`);
+      }
       writeFileDurably(realFile, nextMarkdown);
     },
+  };
+}
+
+function deniedKbPublishReceipt(
+  action: RepoTaskAction,
+  opId: string,
+  authorizationDecision: AuthorizationDecision,
+): WriteReceiptDraft {
+  return {
+    outcome: "op_rejected",
+    opId,
+    code: "authorization_denied",
+    effects: [],
+    updatedProjection: null,
+    authorizationDecision,
+    rejectionExplanation:
+      authorizationDecision.nextActions.join(" ") ||
+      `Policy ${authorizationDecision.policyRef} denied ${action.kind}: ${authorizationDecision.reasonCodes.join(", ")}.`,
   };
 }
 
@@ -175,14 +200,11 @@ export async function runHostKbPublishAction(input: {
   readonly userRoot: string | undefined;
   readonly repoId: string;
   readonly action: RepoTaskAction;
-  readonly auth: {
-    readonly transportKind: string;
-    readonly nodePrincipal?: unknown;
-    readonly executionCredential?: unknown;
-  };
+  readonly auth: DaemonAuthenticationContext;
+  readonly binding: (rootDir: string) => Promise<RepoCellBinding>;
+  readonly host: Pick<DaemonHost, "run">;
   readonly now: () => string;
   readonly codedError: (code: string, message: string) => Error;
-  readonly runOnRepo: (targetRepoId: string, nextAction: RepoTaskAction) => Promise<Record<string, unknown>>;
 }): Promise<WriteReceiptDraft> {
   if (input.auth.nodePrincipal) {
     throw input.codedError(
@@ -206,6 +228,27 @@ export async function runHostKbPublishAction(input: {
       : undefined;
   const callerRootDir = registryEntry?.canonicalRoot ?? process.cwd();
   const now = input.now();
+  const binding = await input.binding(callerRootDir);
+  const authOpId = `op_${sha256Text(
+    stableStringify({
+      repoId: input.repoId,
+      toRepo,
+      kind: "kb-publish",
+      sourceRef,
+      principal: binding.actor.principal.personId,
+      dryRun: input.action.dryRun === true,
+    }),
+  ).slice(0, 48)}`;
+  const authorizationDecision = await evaluateFleetAction({
+    kind: "kb-publish",
+    repoId: toRepo,
+    binding,
+    actionId: authOpId,
+    evaluatedAtCut: `kb-publish:${toRepo}`,
+  });
+  if (authorizationDecision.outcome !== "allowed") {
+    return deniedKbPublishReceipt(input.action, authOpId, authorizationDecision);
+  }
 
   const source = resolveLocalKbPublishSource({
     userRoot: input.userRoot,
@@ -220,12 +263,16 @@ export async function runHostKbPublishAction(input: {
   const center = {
     repoId: toRepo,
     readExisting: async (docId: string): Promise<KbPublishExistingSharedDocument | null> => {
-      const receipt = await input.runOnRepo(toRepo, {
-        kind: "kb-read",
-        docId,
-        scope: "shared",
-        full: true,
-      });
+      const receipt = (await input.host.run(
+        toRepo,
+        {
+          kind: "kb-read",
+          docId,
+          scope: "shared",
+          full: true,
+        },
+        input.auth,
+      )) as unknown as Record<string, unknown>;
       if (receipt.outcome === "op_rejected" || receipt.ok === false) {
         if (receipt.code === "entity_not_found") return null;
         throw input.codedError(
@@ -267,24 +314,28 @@ export async function runHostKbPublishAction(input: {
       readonly idempotencyKey: string;
     }) => {
       // Bell-LaPadula invariant: ONLY sanitized public fields cross to center-shared.
-      const receipt = await input.runOnRepo(toRepo, {
-        kind: "kb-put",
-        scope: "shared",
-        docId: writeInput.docId,
-        title: writeInput.manifest.title,
-        domain: writeInput.manifest.domain,
-        summary: writeInput.manifest.summary,
-        aliases: [...writeInput.manifest.aliases],
-        tags: [...writeInput.manifest.tags],
-        status: writeInput.manifest.status,
-        ...(writeInput.manifest.supersededBy === undefined ? {} : { supersededBy: writeInput.manifest.supersededBy }),
-        ...(writeInput.manifest.validFrom === undefined ? {} : { validFrom: writeInput.manifest.validFrom }),
-        ...(writeInput.manifest.validTo === undefined ? {} : { validTo: writeInput.manifest.validTo }),
-        relations: [...writeInput.manifest.relations],
-        content: writeInput.sanitizedMarkdown,
-        ...(writeInput.expectedVersion === undefined ? {} : { expectedVersion: writeInput.expectedVersion }),
-        idempotencyKey: writeInput.idempotencyKey,
-      });
+      const receipt = (await input.host.run(
+        toRepo,
+        {
+          kind: "kb-put",
+          scope: "shared",
+          docId: writeInput.docId,
+          title: writeInput.manifest.title,
+          domain: writeInput.manifest.domain,
+          summary: writeInput.manifest.summary,
+          aliases: [...writeInput.manifest.aliases],
+          tags: [...writeInput.manifest.tags],
+          status: writeInput.manifest.status,
+          ...(writeInput.manifest.supersededBy === undefined ? {} : { supersededBy: writeInput.manifest.supersededBy }),
+          ...(writeInput.manifest.validFrom === undefined ? {} : { validFrom: writeInput.manifest.validFrom }),
+          ...(writeInput.manifest.validTo === undefined ? {} : { validTo: writeInput.manifest.validTo }),
+          relations: [...writeInput.manifest.relations],
+          content: writeInput.sanitizedMarkdown,
+          ...(writeInput.expectedVersion === undefined ? {} : { expectedVersion: writeInput.expectedVersion }),
+          idempotencyKey: writeInput.idempotencyKey,
+        },
+        input.auth,
+      )) as unknown as Record<string, unknown>;
       if (receipt.outcome === "op_rejected" || receipt.ok === false) {
         throw input.codedError(
           String(receipt.code ?? "kb_publish_failed"),
@@ -357,6 +408,7 @@ export async function runHostKbPublishAction(input: {
       outcome: "applied",
       opId,
       revision: 0,
+      authorizationDecision,
       evidence: JSON.stringify(result),
       proof: {
         committedRevision: 0,
@@ -373,6 +425,7 @@ export async function runHostKbPublishAction(input: {
       outcome: "no_changes",
       opId,
       revision: result.revision,
+      authorizationDecision,
       evidence: JSON.stringify(result),
       proof: {
         committedRevision: 0,
@@ -388,6 +441,7 @@ export async function runHostKbPublishAction(input: {
     outcome: "applied",
     opId,
     revision: result.workspaceRevision,
+    authorizationDecision,
     evidence: JSON.stringify(result),
     proof: {
       committedRevision: result.workspaceRevision,
