@@ -260,12 +260,18 @@ export function openFleetStorage(input: {
   const storage = input.storage;
   if (storage?.backend === "postgres" || storage?.backend === "pglite") {
     let opened: ReturnType<typeof createSqlTaskQueryReader> | undefined;
-    const reader = () =>
-      (opened ??= createSqlTaskQueryReader({
+    const reader = () => {
+      if (opened?.isClosed?.()) {
+        const retired = opened;
+        opened = undefined;
+        releaseSqlReaderQuietly(retired);
+      }
+      return (opened ??= createSqlTaskQueryReader({
         storage,
         repoId: input.repoId,
         requireRuntimeRole: true,
       }));
+    };
     if (!input.deferReader) reader();
     return {
       replicationPosition: () => reader().replication("head") as ReplicationPosition,
@@ -331,4 +337,16 @@ export function openFleetStorage(input: {
         signal,
       ),
   };
+}
+
+function releaseSqlReaderQuietly(reader: { readonly close: () => void }): {
+  readonly closed: boolean;
+  readonly error?: unknown;
+} {
+  try {
+    reader.close();
+    return { closed: true };
+  } catch (error) {
+    return { closed: false, error };
+  }
 }

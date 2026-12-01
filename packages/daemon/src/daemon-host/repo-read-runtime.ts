@@ -8,10 +8,12 @@ import {
   type CanonicalEventReadRequest,
   type TaskProjection,
   type TaskProjectionQueries,
+  type TaskProjectionReader,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { makeDaemonProjectionReader, makeTaskEventReader } from "@harness-anything/storage";
+import { closeReaderQuietly, isPoisonedReaderError, readerIsClosed, releaseReaderQuietly } from "./pg-reader-poison.ts";
 import type { FleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { relationDirectionRegistry } from "./artifact-entity-action.ts";
 import { workspaceText } from "./repo-cell-packets.ts";
@@ -70,39 +72,100 @@ export function makeRepoReadRuntime(
     | "now"
     | "runtimeInstances"
     | "fleetCursorSecret"
-  > & { readonly edgeConfig?: () => FleetEdgeConfig | null },
+  > & {
+    readonly edgeConfig?: () => FleetEdgeConfig | null;
+    readonly openProjectionReader?: () => TaskProjectionReader;
+    readonly openLedgerReader?: () => ReturnType<typeof makeTaskEventReader>;
+  },
 ) {
   input = { ...input, storage: nodeMaterializationStorage(input) };
-  let ledgerReader: ReturnType<typeof makeTaskEventReader> | null = null;
-  const reader = makeDaemonProjectionReader({
+  type LedgerReader = ReturnType<typeof makeTaskEventReader>;
+  const ledgerOptions = {
+    repoId: input.repoId,
+    rootDir: input.rootDir,
+    authoredBranch: input.authoredBranch,
+    storage: input.storage,
+  };
+  let ledgerReader: LedgerReader | null = null;
+  let reader: TaskProjectionReader | null = null;
+  let cachedRuntime:
+    | {
+        readonly projection: TaskProjectionQueries;
+        readonly api: ReturnType<typeof createRepoCellApi>;
+        readonly actionContext: RepoCellOperationalContext;
+      }
+    | undefined;
+  let closed = false;
+  const openProjectionReader = (): TaskProjectionReader =>
+    input.openProjectionReader?.() ??
+    makeDaemonProjectionReader({
       repoId: input.repoId,
       rootDir: input.rootDir,
       storage: input.storage,
       ...(input.now ? { now: input.now } : {}),
-    }),
-    ledgerOptions = {
-      repoId: input.repoId,
-      rootDir: input.rootDir,
-      authoredBranch: input.authoredBranch,
-      storage: input.storage,
-    },
-    // 一个惰性创建的长连接只读读者:WAL 模式下只读连接上每条语句自成一个读事务,
-    // 已能看到最新提交,读最新数据不需要每次重开连接。全部读共用同一个 store
-    // 引用,entity fold 的 WeakMap<CanonicalEventStore,…> 缓存才会命中(逐请求
-    // 新 store 让它永远 miss)。打开失败不缓存,下次读重试。
-    ledgerReadStore = () => (ledgerReader ??= makeTaskEventReader(ledgerOptions)),
-    // Read runtimes hold the store but open it on first use, so a read that never touches the
-    // ledger does not depend on one existing (an edge whose own ledger is not attached).
-    lazyLedgerStore = new Proxy({} as ReturnType<typeof makeTaskEventReader>, {
+    });
+  // Drop only the handle that just failed. A newer reader installed for the next request stays put.
+  const recycleReader = (expected: TaskProjectionReader): void => {
+    if (reader !== expected) return;
+    reader = null;
+    cachedRuntime = undefined;
+    closeReaderQuietly(expected);
+  };
+  const ensureReader = (): TaskProjectionReader => {
+    if (reader !== null && readerIsClosed(reader)) recycleReader(reader);
+    reader ??= openProjectionReader();
+    return reader;
+  };
+  const withProjection = <T>(read: (projection: TaskProjectionQueries) => T): T => {
+    if (closed) throw cellCodedError("repo_unavailable", "RepoCell reader is closed.");
+    const current = ensureReader();
+    try {
+      const value = current.withSession(read);
+      if (readerIsClosed(current)) recycleReader(current);
+      return value;
+    } catch (error) {
+      if (readerIsClosed(current) || isPoisonedReaderError(error)) recycleReader(current);
+      throw error;
+    }
+  };
+  const recycleLedger = (expected: LedgerReader): void => {
+    if (ledgerReader !== expected) return;
+    ledgerReader = null;
+    releaseReaderQuietly(() => expected.drain());
+  };
+  const ensureLedger = (): LedgerReader => {
+    if (ledgerReader !== null && readerIsClosed(ledgerReader)) recycleLedger(ledgerReader);
+    if (ledgerReader === null) {
+      if (closed) throw cellCodedError("repo_unavailable", "RepoCell reader is closed.");
+      ledgerReader = input.openLedgerReader?.() ?? makeTaskEventReader(ledgerOptions);
+    }
+    return ledgerReader;
+  };
+  const guardLedger = <T>(store: LedgerReader, read: () => T): T => {
+    try {
+      const value = read();
+      if (readerIsClosed(store)) recycleLedger(store);
+      return value;
+    } catch (error) {
+      if (readerIsClosed(store) || isPoisonedReaderError(error)) recycleLedger(store);
+      throw error;
+    }
+  };
+  // A long-lived reader is reused so entity-fold caches hit. A poisoned worker is closed and
+  // opened again on the next read; an open failure is not cached.
+  reader = openProjectionReader();
+  const lazyLedgerStore = new Proxy({} as LedgerReader, {
       get: (_target, property) => {
-        const store = ledgerReadStore(),
+        const store = ensureLedger(),
           value: unknown = Reflect.get(store, property, store);
-        return typeof value === "function" ? value.bind(store) : value;
+        if (typeof value !== "function") return value;
+        const call = value.bind(store);
+        return (...args: readonly unknown[]) => guardLedger(store, () => call(...args));
       },
     }),
     readSession = (runtimeSessionId: string) =>
-      reader.withSession((projection) => projection.readRuntimeSession(runtimeSessionId));
-  let closed = false;
+      withProjection((projection) => projection.readRuntimeSession(runtimeSessionId)),
+    query = <T>(read: (projection: TaskProjectionQueries) => T): T => withProjection(read);
   let writerStatus: RepoCellStatus | undefined;
   let taskAuthAncestryCache: TaskAuthorizationAncestryCutCache | undefined;
   const latched = () => "Query-only reader cannot start writer work.";
@@ -163,17 +226,6 @@ export function makeRepoReadRuntime(
       },
       { includeEntries: action.kind === "doc-status" || action.kind === "doc-dry-run" },
     );
-  const query = <T>(read: (projection: TaskProjectionQueries) => T): T => {
-    if (closed) throw cellCodedError("repo_unavailable", "RepoCell reader is closed.");
-    return reader.withSession(read);
-  };
-  let cachedRuntime:
-    | {
-        readonly projection: TaskProjectionQueries;
-        readonly api: ReturnType<typeof createRepoCellApi>;
-        readonly actionContext: RepoCellOperationalContext;
-      }
-    | undefined;
   type ReadRuntime = NonNullable<typeof cachedRuntime>;
   const readRuntime = (projection: TaskProjectionQueries): ReadRuntime => {
     if (cachedRuntime?.projection === projection) return cachedRuntime;
@@ -384,7 +436,7 @@ export function makeRepoReadRuntime(
     run,
     readSession,
     readSettlementSession: (runtimeSessionId: string) =>
-      reader.withSession((projection) => projection.readDispatchLifecycle({ by: "session", runtimeSessionId })),
+      withProjection((projection) => projection.readDispatchLifecycle({ by: "session", runtimeSessionId })),
     canAttach: (session: NonNullable<ReturnType<typeof readSession>>) =>
       query((projection) => readRuntimeCanAttach(projection, session)),
     explainBasis: (payload: Readonly<Record<string, unknown>>, binding?: RepoCellBinding) => {
@@ -407,7 +459,7 @@ export function makeRepoReadRuntime(
     ): Awaited<ReturnType<RepoCell["read"]>> => {
       if (method === "repo.events.read")
         return readCanonicalEventPage(
-          ledgerReadStore(),
+          lazyLedgerStore,
           input.repoId,
           payload as unknown as CanonicalEventReadRequest,
         ) as never;
@@ -584,9 +636,13 @@ export function makeRepoReadRuntime(
     close: async () => {
       closed = true;
       taskAuthAncestryCache = undefined;
-      await reader.close();
-      await ledgerReader?.drain();
+      cachedRuntime = undefined;
+      const projection = reader;
+      const ledger = ledgerReader;
+      reader = null;
       ledgerReader = null;
+      closeReaderQuietly(projection);
+      await ledger?.drain();
     },
   };
 }

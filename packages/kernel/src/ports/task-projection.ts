@@ -501,6 +501,8 @@ export interface TaskProjectionReader {
   readonly path: string;
   readonly withSession: <A>(read: (queries: TaskProjectionQueries) => A) => A;
   readonly close: () => void;
+  /** Present after a PostgreSQL query worker has closed itself. SQLite readers omit it. */
+  readonly isClosed?: () => boolean;
 }
 
 export type TaskProjectionQueriesPort = TaskProjectionQueries;
