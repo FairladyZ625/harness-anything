@@ -42,6 +42,10 @@ function presentSnapshot(snapshot: TaskLifecycleSnapshot, status: string): TaskL
   return { ...snapshot, task: { ...snapshot.task, status: status as typeof snapshot.task.status } };
 }
 
+function compareCodePoint(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function toIsoTimestamp(value: string): string {
   const timestamp = new Date(value);
   if (Number.isNaN(timestamp.valueOf())) throw new Error(`invalid PostgreSQL projection timestamp: ${value}`);
@@ -83,10 +87,10 @@ async function hydrateSnapshots(
       executions: [...snapshot.executions].sort(
         (a, b) =>
           a.iteration - b.iteration ||
-          a.claimedAt.localeCompare(b.claimedAt) ||
-          a.executionId.localeCompare(b.executionId),
+          compareCodePoint(a.claimedAt, b.claimedAt) ||
+          compareCodePoint(a.executionId, b.executionId),
       ),
-      reviews: [...snapshot.reviews].sort((a, b) => a.reviewId.localeCompare(b.reviewId)),
+      reviews: [...snapshot.reviews].sort((a, b) => compareCodePoint(a.reviewId, b.reviewId)),
       lease,
       decisionRelations: relations
         .filter((relation) => relation.targetRef === `task/${snapshot.task?.taskId}`)

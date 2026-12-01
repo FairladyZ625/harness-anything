@@ -2,6 +2,112 @@ import type { PoolClient } from "pg";
 import { getClientDialectCapabilities, type PgDialectCapabilities } from "../postgres/dialect.ts";
 import { canonicalJson } from "../projection/iso-timestamp-sql.ts";
 
+/** Text payloads stored outside jsonb. `to_jsonb` of the whole row re-encodes each of them as one
+ * jsonb string and fails once that string exceeds PostgreSQL's jsonb string limit.
+ */
+const PAYLOAD_TEXT_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  ha_projection_values: ["value", "document_metadata"],
+  ha_runtime_unsettled: ["value"],
+  ha_entity_declaration_heads: ["state"],
+};
+
+function quoteIdent(identifier: string): string {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(identifier)) throw new Error(`unsafe projection column ${identifier}`);
+  return `"${identifier}"`;
+}
+
+async function visibleColumnNames(client: PoolClient, table: string): Promise<readonly string[]> {
+  const result = await client.query<{ attname: string }>(
+    `SELECT a.attname FROM pg_catalog.pg_attribute a
+     JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+     WHERE c.relname = $1 AND pg_catalog.pg_table_is_visible(c.oid)
+       AND a.attnum > 0 AND NOT a.attisdropped
+     ORDER BY a.attnum`,
+    [table],
+  );
+  if (result.rows.length === 0) throw new Error(`projection table ${table} has no visible columns`);
+  return result.rows.map((row) => row.attname);
+}
+
+function jsonbObject(columns: readonly string[]): string {
+  if (columns.length === 0) return `'{}'::jsonb`;
+  return `jsonb_build_object(${columns.map((column) => `'${column}',projection.${quoteIdent(column)}`).join(",")})`;
+}
+
+function rowToJsonRecord(columns: readonly string[]): string {
+  if (columns.length === 0) return `'{}'::json`;
+  const fields = columns.map((column) => `projection.${quoteIdent(column)}`).join(",");
+  return `row_to_json((SELECT narrow_row FROM (SELECT ${fields}) AS narrow_row))`;
+}
+
+function excludeJsonb(expr: string, columns: readonly string[], arrayForm: boolean): string {
+  if (columns.length === 0) return expr;
+  for (const column of columns) quoteIdent(column);
+  const keys = columns.map((column) => `'${column}'`);
+  return arrayForm ? `(${expr}) - ARRAY[${keys.join(",")}]` : `(${expr})-${keys.join("-")}`;
+}
+
+export interface PgProjectionRowSource {
+  readonly fromSql: string;
+  /** JSON/jsonb object of every column except raw text payloads. */
+  readonly rowExpr: string;
+  /** Payload columns selected as raw text and merged after the query. */
+  readonly rawColumns: readonly string[];
+}
+
+/** Build the stored-row select without passing payload text through `to_jsonb(projection)`. */
+export async function pgProjectionRowSource(
+  client: PoolClient,
+  table: string,
+  options: {
+    readonly capabilities: PgDialectCapabilities;
+    readonly excludeColumns?: readonly string[];
+    readonly arrayExclude?: boolean;
+  },
+): Promise<PgProjectionRowSource> {
+  const stored = pgProjectionStoredRows(table),
+    payload = PAYLOAD_TEXT_COLUMNS[table];
+  if (payload === undefined) {
+    return {
+      fromSql: stored.from,
+      rowExpr: options.capabilities.supportsExtendedJsonb
+        ? excludeJsonb(stored.row, options.excludeColumns ?? [], options.arrayExclude === true)
+        : "row_to_json(projection)",
+      rawColumns: [],
+    };
+  }
+  const columns = await visibleColumnNames(client, table),
+    payloadSet = new Set(payload),
+    rawColumns = columns.filter((column) => payloadSet.has(column)),
+    jsonColumns = columns.filter((column) => !payloadSet.has(column)),
+    rowExpr = options.capabilities.supportsExtendedJsonb
+      ? excludeJsonb(jsonbObject(jsonColumns), options.excludeColumns ?? [], options.arrayExclude === true)
+      : rowToJsonRecord(jsonColumns);
+  return { fromSql: `${table} projection`, rowExpr, rawColumns };
+}
+
+export function pgProjectionRawSelectSql(columns: readonly string[]): string {
+  return columns.map((column) => `, projection.${quoteIdent(column)} AS ${quoteIdent(column)}`).join("");
+}
+
+export function mergeRawProjectionColumns(
+  rowValue: Record<string, unknown> | null | undefined,
+  raw: Record<string, unknown>,
+  rawColumns: readonly string[],
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...(rowValue ?? {}) };
+  for (const column of rawColumns) next[column] = raw[column] ?? null;
+  return next;
+}
+
+function withoutColumns(row: Record<string, unknown>, columns: readonly string[]): Record<string, unknown> {
+  if (columns.length === 0) return row;
+  const excluded = new Set(columns),
+    next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) if (!excluded.has(key)) next[key] = value;
+  return next;
+}
+
 /** A dictionary slot is an allocation address. Digests and replay audits compare the
  * exact word it addresses, preserving every posting column and exposing dangling slots.
  * Unreferenced dictionary addresses have no search meaning and are excluded, like free index pages.
@@ -46,8 +152,9 @@ function normalizeStoredRow(
 
 /**
  * Read complete stored projection rows in a dialect-compatible JSON representation.
- * Standard PostgreSQL uses native `to_jsonb` / JSONB subtraction; dialects lacking those operators
- * (such as openGauss 5.0+) use `row_to_json` and apply the same column stripping deterministically.
+ * Payload text stays a raw column so PostgreSQL never re-encodes it as a jsonb string.
+ * Dialects without jsonb subtraction use `row_to_json` on the same non-payload columns
+ * and strip the excluded columns in process. Both paths keep every remaining byte.
  */
 export async function readPgProjectionStoredRows(
   client: PoolClient,
@@ -61,46 +168,49 @@ export async function readPgProjectionStoredRows(
   },
 ): Promise<Record<string, unknown>[]> {
   const capabilities = options.capabilities ?? getClientDialectCapabilities(client),
-    stored = pgProjectionStoredRows(table),
     hasReaders = options.readers !== undefined,
     params: unknown[] = hasReaders
       ? [scope.tenantId, scope.projectId, scope.policyEpoch, options.readers]
       : [scope.tenantId, scope.projectId, scope.policyEpoch],
     whereSql = hasReaders
       ? "projection.tenant_id=$1 AND projection.project_id=$2 AND projection.policy_epoch=$3 AND (cardinality($4::text[])=0 OR projection.readers && $4::text[])"
-      : "projection.tenant_id=$1 AND projection.project_id=$2 AND projection.policy_epoch=$3";
-
-  if (capabilities.supportsExtendedJsonb) {
-    const subtractSql =
-        options.excludeColumns.length === 0
-          ? stored.row
-          : !hasReaders
-            ? `(${stored.row})-${options.excludeColumns.map((col) => `'${col}'`).join("-")}`
-            : `(${stored.row}) - ARRAY[${options.excludeColumns.map((col) => `'${col}'`).join(",")}]`,
-      orderSql =
-        options.orderBy === "declaration_head_or_row"
-          ? ` ORDER BY ${table === "ha_entity_declaration_heads" ? "entity_kind,entity_id" : `(${subtractSql})::text`}`
-          : "";
-    const result = await client.query<{ row_value: Record<string, unknown> }>(
-      `SELECT ${subtractSql} AS row_value FROM ${stored.from} WHERE ${whereSql}${orderSql}`,
-      params,
-    );
-    return result.rows.map((row) => row.row_value);
-  }
-
-  const extraSelect = table === "ha_decision_positions" ? ", dictionary.term AS resolved_term" : "",
+      : "projection.tenant_id=$1 AND projection.project_id=$2 AND projection.policy_epoch=$3",
+    source = await pgProjectionRowSource(client, table, {
+      capabilities,
+      excludeColumns: capabilities.supportsExtendedJsonb ? options.excludeColumns : [],
+      arrayExclude: hasReaders,
+    }),
     orderSql =
-      options.orderBy === "declaration_head_or_row" && table === "ha_entity_declaration_heads"
-        ? " ORDER BY projection.entity_kind, projection.entity_id"
+      options.orderBy === "declaration_head_or_row" &&
+      (table === "ha_entity_declaration_heads" ||
+        (capabilities.supportsExtendedJsonb && source.rawColumns.length === 0))
+        ? table === "ha_entity_declaration_heads"
+          ? " ORDER BY projection.entity_kind, projection.entity_id"
+          : ` ORDER BY (${source.rowExpr})::text`
+        : "",
+    extraSelect =
+      !capabilities.supportsExtendedJsonb && table === "ha_decision_positions"
+        ? ", dictionary.term AS resolved_term"
         : "";
-  const result = await client.query<{ row_value: Record<string, unknown>; resolved_term?: string | null }>(
-    `SELECT row_to_json(projection) AS row_value${extraSelect} FROM ${stored.from} WHERE ${whereSql}${orderSql}`,
+  const result = await client.query<
+    Record<string, unknown> & { row_value: Record<string, unknown>; resolved_term?: string | null }
+  >(
+    `SELECT (${source.rowExpr}) AS row_value${pgProjectionRawSelectSql(source.rawColumns)}${extraSelect} FROM ${source.fromSql} WHERE ${whereSql}${orderSql}`,
     params,
   );
-  const normalized = result.rows.map((row) =>
-    normalizeStoredRow(table, row.row_value, options.excludeColumns, row.resolved_term),
-  );
-  if (options.orderBy === "declaration_head_or_row" && table !== "ha_entity_declaration_heads") {
+  const normalized = result.rows.map((row) => {
+    const merged = mergeRawProjectionColumns(row.row_value, row, source.rawColumns);
+    return capabilities.supportsExtendedJsonb
+      ? source.rawColumns.length === 0
+        ? row.row_value
+        : withoutColumns(merged, options.excludeColumns)
+      : normalizeStoredRow(table, merged, options.excludeColumns, row.resolved_term);
+  });
+  if (
+    options.orderBy === "declaration_head_or_row" &&
+    table !== "ha_entity_declaration_heads" &&
+    !(capabilities.supportsExtendedJsonb && source.rawColumns.length === 0)
+  ) {
     normalized.sort((left, right) => {
       const a = canonicalJson(left),
         b = canonicalJson(right);

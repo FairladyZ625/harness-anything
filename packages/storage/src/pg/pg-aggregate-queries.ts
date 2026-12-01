@@ -21,7 +21,12 @@ import { withPostgresTransaction } from "../postgres/transaction.ts";
 import { getClientDialectCapabilities } from "../postgres/dialect.ts";
 import { readCutInTransaction, readEventRowsInTransaction } from "./pg-event-queries.ts";
 import { readRelationsInTransaction } from "./pg-relation-queries.ts";
-import { readPgProjectionStoredRows } from "./pg-projection-stored-rows.ts";
+import {
+  mergeRawProjectionColumns,
+  pgProjectionRawSelectSql,
+  pgProjectionRowSource,
+  readPgProjectionStoredRows,
+} from "./pg-projection-stored-rows.ts";
 import { PG_PROJECTION_AUDIT_TABLES } from "./pg-projection-schema.ts";
 import { readPgTaskSessions } from "./pg-runtime-session-queries.ts";
 import { assertPgTaskParentIndexReady } from "./pg-task-parent-index.ts";
@@ -206,11 +211,20 @@ async function digestPgProjectionValues(
   previousDigest: string,
 ): Promise<string> {
   const capabilities = getClientDialectCapabilities(client);
-  let rowWithoutScopeAndValue: string, orderBySql: string;
+  let rowWithoutScopeAndValue: string,
+    orderBySql: string,
+    rawBesideValue: readonly string[] = [];
   if (capabilities.supportsExtendedJsonb) {
-    const rowWithoutScope = "to_jsonb(projection) - ARRAY['tenant_id','project_id','policy_epoch','readers']";
-    rowWithoutScopeAndValue = `${rowWithoutScope} - 'value'`;
-    orderBySql = `(${rowWithoutScope})::text`;
+    const source = await pgProjectionRowSource(client, "ha_projection_values", {
+      capabilities,
+      excludeColumns: ["tenant_id", "project_id", "policy_epoch", "readers"],
+    });
+    rawBesideValue = source.rawColumns.filter((column) => column !== "value");
+    // `value` is streamed below. Sort by the primary key so a long payload never enters a jsonb sort key.
+    // This matches the openGauss branch. The chained fingerprint of a multi-row table therefore
+    // follows key order rather than the previous `(to_jsonb(projection) - scope)::text` order.
+    rowWithoutScopeAndValue = source.rowExpr;
+    orderBySql = "projection.model, projection.owner_id, projection.entity_id";
   } else {
     const metadataColumns = (
       await client.query<{ attname: string }>(
@@ -234,7 +248,7 @@ async function digestPgProjectionValues(
     owner_id: string;
     entity_id: string;
   }>(
-    `SELECT ${rowWithoutScopeAndValue} AS row_value,
+    `SELECT (${rowWithoutScopeAndValue}) AS row_value${pgProjectionRawSelectSql(rawBesideValue)},
          CASE WHEN octet_length(projection.value) <= $5 THEN projection.value END AS value_part,
          octet_length(projection.value) AS value_bytes,
          CASE WHEN octet_length(projection.value) > $5 THEN char_length(projection.value) END AS value_characters,
@@ -279,7 +293,10 @@ async function digestPgProjectionValues(
     }
     digest = await hashCanonicalJsonTextFieldChunksAsync(
       digest,
-      { ...row.row_value, value: "" },
+      {
+        ...mergeRawProjectionColumns(row.row_value, row as unknown as Record<string, unknown>, rawBesideValue),
+        value: "",
+      },
       "value",
       readValueChunks(),
     );

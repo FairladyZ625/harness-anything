@@ -27,7 +27,14 @@ import {
   hashCanonicalJsonTextFieldChunksAsync,
 } from "../../src/projection/rebuildable-task-projection-sql.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
-import { pgProjectionStoredRows } from "../../src/pg/pg-projection-stored-rows.ts";
+import {
+  mergeRawProjectionColumns,
+  pgProjectionRawSelectSql,
+  pgProjectionRowSource,
+  pgProjectionStoredRows,
+  readPgProjectionStoredRows,
+} from "../../src/pg/pg-projection-stored-rows.ts";
+import { getClientDialectCapabilities } from "../../src/postgres/dialect.ts";
 import { PG_PROJECTION_AUDIT_TABLES } from "../../src/pg/pg-projection-schema.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
 
@@ -409,20 +416,38 @@ async function readCanonicalPGliteStateDigest(
       for (const table of PG_PROJECTION_AUDIT_TABLES.filter((name) => name !== "ha_projection_meta")) {
         digest = sha256Text(`${digest}\n${table}`);
         if (table === "ha_projection_values") {
-          const result = await client.query<{
-            row_value: Record<string, unknown>;
-            value: string;
-          }>(
-            `SELECT (to_jsonb(projection) - ARRAY['tenant_id','project_id','policy_epoch','readers'] - 'value') AS row_value,
-                    projection.value
-               FROM ha_projection_values projection
-              WHERE projection.tenant_id=$1 AND projection.project_id=$2 AND projection.policy_epoch=$3
-                AND (cardinality($4::text[])=0 OR projection.readers && $4::text[])
-              ORDER BY (to_jsonb(projection) - ARRAY['tenant_id','project_id','policy_epoch','readers'])::text`,
-            parameters,
-          );
-          for (const row of result.rows)
-            digest = sha256Text(`${digest}\n${canonicalJson({ ...row.row_value, value: row.value })}`);
+          const source = await pgProjectionRowSource(client, table, {
+              capabilities: getClientDialectCapabilities(client),
+              excludeColumns: ["tenant_id", "project_id", "policy_epoch", "readers"],
+            }),
+            rawBesideValue = source.rawColumns.filter((column) => column !== "value"),
+            result = await client.query<
+              Record<string, unknown> & { row_value: Record<string, unknown>; value: string }
+            >(
+              `SELECT (${source.rowExpr}) AS row_value${pgProjectionRawSelectSql(rawBesideValue)}, projection.value
+                 FROM ${source.fromSql}
+                WHERE projection.tenant_id=$1 AND projection.project_id=$2 AND projection.policy_epoch=$3
+                  AND (cardinality($4::text[])=0 OR projection.readers && $4::text[])
+                ORDER BY projection.model, projection.owner_id, projection.entity_id`,
+              parameters,
+            );
+          for (const row of result.rows) {
+            const merged = mergeRawProjectionColumns(row.row_value, row, rawBesideValue);
+            digest = sha256Text(`${digest}\n${canonicalJson({ ...merged, value: row.value })}`);
+          }
+          continue;
+        }
+        if (table === "ha_entity_declaration_heads") {
+          const rows = await readPgProjectionStoredRows(client, table, scope, {
+            excludeColumns: ["tenant_id", "project_id", "policy_epoch", "readers"],
+            readers,
+            orderBy: "declaration_head_or_row",
+          });
+          for (const row_value of rows) {
+            digest = sha256Text(
+              `${digest}\n${canonicalJson({ ...row_value, state: JSON.parse(String(row_value.state)) })}`,
+            );
+          }
           continue;
         }
         const stored = pgProjectionStoredRows(table),
@@ -431,16 +456,10 @@ async function readCanonicalPGliteStateDigest(
                FROM ${stored.from}
               WHERE projection.tenant_id=$1 AND projection.project_id=$2 AND projection.policy_epoch=$3
                 AND (cardinality($4::text[])=0 OR projection.readers && $4::text[])
-              ORDER BY ${table === "ha_entity_declaration_heads" ? "entity_kind,entity_id" : `((${stored.row}) - ARRAY['tenant_id','project_id','policy_epoch','readers'])::text`}`,
+              ORDER BY ((${stored.row}) - ARRAY['tenant_id','project_id','policy_epoch','readers'])::text`,
             parameters,
           );
-        for (const { row_value } of result.rows) {
-          const value =
-            table === "ha_entity_declaration_heads"
-              ? { ...row_value, state: JSON.parse(String(row_value.state)) }
-              : row_value;
-          digest = sha256Text(`${digest}\n${canonicalJson(value)}`);
-        }
+        for (const { row_value } of result.rows) digest = sha256Text(`${digest}\n${canonicalJson(row_value)}`);
       }
       const events = await client.query<{ event_json: string }>(
         `SELECT event.event_json
