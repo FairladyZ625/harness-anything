@@ -248,6 +248,10 @@ test(
       version: "codex-cli 0.159.1",
       observedAt: new Date().toISOString(),
     };
+    const cancelInstallation = {
+      ...installation,
+      installationId: "ceo-broker-codex-cancel",
+    };
 
     initIngressRepo(rootDir, process.getuid?.() ?? 0);
     registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
@@ -255,7 +259,8 @@ test(
     const host = await openDaemonHost({
       daemonId: repoId,
       userRoot,
-      runtimeDiscover: () => [installation],
+      runtimeCredentialPort: createMemoryVault(),
+      runtimeDiscover: () => [installation, cancelInstallation],
     });
     t.after(async () => {
       await host.close();
@@ -263,12 +268,15 @@ test(
     });
 
     await host.attachmentsSettled();
-    for (const instanceId of ["codex-provider", "codex-cancel"]) {
+    for (const [instanceId, installationId] of [
+      ["codex-provider", installation.installationId],
+      ["codex-cancel", cancelInstallation.installationId],
+    ] as const) {
       await registerFixtureRuntimeInstance(host, repoId, auth, {
         instanceId,
         name: `Fixture ${instanceId}`,
         kindId: "codex",
-        installationId: installation.installationId,
+        installationId,
         providerId: "openai",
         models: ["test-model"],
         authMode: "subscription",
@@ -721,10 +729,6 @@ test(
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    t.after(() => {
-      server.close();
-      removeTempRepository(parent);
-    });
     const { port } = server.address() as AddressInfo;
 
     const stub = writeBrokerCodexStub(parent, [
@@ -774,10 +778,12 @@ test(
       daemonId: repoId,
       userRoot,
       runtimeDiscover: () => [installation],
-      credentialPort: vault,
+      runtimeCredentialPort: vault,
     });
     t.after(async () => {
       await host.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      removeTempRepository(parent);
     });
 
     await host.attachmentsSettled();

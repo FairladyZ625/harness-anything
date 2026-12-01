@@ -26,7 +26,18 @@ import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 export interface ResidentCeoActionBridge {
   readonly host: Pick<DaemonHost, "run" | "spawnRuntime"> &
     Partial<
-      Pick<DaemonHost, "steerRuntime" | "read" | "cancelRuntime" | "residentCeo" | "runtimeInstance" | "handoffRuntime">
+      Pick<
+        DaemonHost,
+        | "steerRuntime"
+        | "read"
+        | "cancelRuntime"
+        | "residentCeo"
+        | "runtimeInstance"
+        | "handoffRuntime"
+        | "decisionProvider"
+        | "status"
+        | "configureNodeAutoClaim"
+      >
     >;
   readonly codedError: (code: string, message: string) => Error;
   readonly resolveLocalNodeId?: () => string | null;

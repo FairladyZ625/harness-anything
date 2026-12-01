@@ -802,6 +802,11 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO tags ha_command action receipts on human-chat turns.",
   ],
   [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#resolveBrokerRoute:34e936639fe05f538aea8000f6726957",
+    "residentCeoTieredActions",
+    "Resident CEO HA broker refuses internal, unclassified, and host_admin_forbidden commands before transport routing.",
+  ],
+  [
     "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.taskLeaseOwnership.lease:cf14086839363c222cdca268300ebcdf",
     "residentCeoTieredActions",
     "Resident CEO HA broker extracts task lease records for own-vs-foreign ownership checks.",

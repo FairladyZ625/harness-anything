@@ -12,9 +12,12 @@ import {
   staleResidentCeoRiskDeclarations,
 } from "../src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts";
 import {
+  makeResidentCeoHaBroker,
   parseResidentCeoTrustedSendersPayload,
   residentCeoHaCommandProtocolLines,
+  type ResidentCeoHaBrokerBridge,
 } from "../src/daemon-host/resident-ceo-ha-broker.ts";
+import type { DaemonAuthenticationContext } from "../src/daemon-host/transport/auth-context.ts";
 
 test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk tier coverage and zero stale entries", () => {
   const catalog = residentCeoHaCommandCatalog();
@@ -46,6 +49,7 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
   for (const forbiddenId of [
     "daemon-stop",
     "daemon-start",
+    "daemon-service-status",
     "ceo-config",
     "ceo-chat",
     "ceo-approve",
@@ -155,4 +159,162 @@ test("parseResidentCeoTrustedSendersPayload parses CLI strings and object rows a
   assert.throws(() => parseResidentCeoTrustedSendersPayload(["=ha-operational"], codedError), {
     code: "invalid_field",
   });
+});
+
+test("single-source broker route coverage: 100% of non-internal non-forbidden commands are routable and all internal/forbidden commands fail closed", async () => {
+  const calls: { readonly surface: string; readonly detail: Record<string, unknown> }[] = [];
+  const host: ResidentCeoHaBrokerBridge["host"] = {
+    run: async (repoId, action) => {
+      calls.push({ surface: "run", detail: { repoId, action } });
+      return { outcome: "applied", evidence: JSON.stringify({ ok: true, kind: action.kind }) } as never;
+    },
+    read: async (repoId, method, payload) => {
+      calls.push({ surface: "read", detail: { repoId, method, payload } });
+      return { ok: true, method } as never;
+    },
+    spawnRuntime: async (repoId, payload) => {
+      calls.push({ surface: "spawnRuntime", detail: { repoId, payload } });
+      return { runtimeSessionId: "rt_1" };
+    },
+    cancelRuntime: async (repoId, payload) => {
+      calls.push({ surface: "cancelRuntime", detail: { repoId, payload } });
+      return { ok: true };
+    },
+    steerRuntime: async (repoId, payload) => {
+      calls.push({ surface: "steerRuntime", detail: { repoId, payload } });
+      return { ok: true };
+    },
+    handoffRuntime: async (repoId, payload) => {
+      calls.push({ surface: "handoffRuntime", detail: { repoId, payload } });
+      return { ok: true };
+    },
+    residentCeo: async (repoId, operation, payload) => {
+      calls.push({ surface: "residentCeo", detail: { repoId, operation, payload } });
+      return { ok: true, summary: `ceo-${operation}` };
+    },
+    runtimeInstance: async (method, payload, _auth, repoId) => {
+      calls.push({ surface: "runtimeInstance", detail: { method, payload, repoId } });
+      return { ok: true, summary: method };
+    },
+    decisionProvider: async (method, payload) => {
+      calls.push({ surface: "decisionProvider", detail: { method, payload } });
+      return { ok: true, method };
+    },
+    status: () => {
+      calls.push({ surface: "status", detail: {} });
+      return {
+        daemonId: "d1",
+        pid: 1,
+        startedAt: "2026-12-01T00:00:00.000Z",
+        entry: "dev",
+        build: { commit: "abc", version: "0.1.0" },
+        connections: [],
+        repos: [],
+        summary: "daemon healthy",
+      } as never;
+    },
+    configureNodeAutoClaim: async (policy) => {
+      calls.push({ surface: "configureNodeAutoClaim", detail: { policy } });
+      return { ok: true };
+    },
+  };
+  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth);
+
+  const catalog = residentCeoHaCommandCatalog();
+  const unroutableBrokerable: string[] = [];
+  const leakedDenied: string[] = [];
+
+  for (const entry of catalog) {
+    const prep = await broker.prepare({ command: entry.command, args: {}, principalPersonId: "person_owner" });
+    if (entry.internal || entry.riskTier === "host_admin_forbidden") {
+      if (prep.routable) leakedDenied.push(`${entry.command} (${entry.method})`);
+      await assert.rejects(
+        () => broker.execute({ command: entry.command, args: {}, idempotencyKey: `deny-${entry.command}` }),
+        { code: "resident_ceo_ha_command_unroutable" },
+        `Denied command ${entry.command} must fail closed on direct execute`,
+      );
+    } else {
+      if (!prep.routable) unroutableBrokerable.push(`${entry.command} (${entry.method})`);
+    }
+  }
+
+  assert.deepEqual(
+    unroutableBrokerable,
+    [],
+    `Every non-internal, non-host_admin_forbidden command must have a real broker route; unroutable: ${unroutableBrokerable.join(", ")}`,
+  );
+  assert.deepEqual(
+    leakedDenied,
+    [],
+    `Internal and host_admin_forbidden commands must never be routable: ${leakedDenied.join(", ")}`,
+  );
+
+  // Spot-check real routed execution for the previously unroutable command families.
+  calls.length = 0;
+  await broker.execute({
+    command: "task-witness-run",
+    args: { taskId: "task_1", executionId: "exe_1", gateId: "g1" },
+    idempotencyKey: "k1",
+  });
+  await broker.execute({
+    command: "dossier-synthesize",
+    args: { slotId: "slot_1", expectedWatermark: 1, watermark: 2, body: "summary" },
+    idempotencyKey: "k2",
+  });
+  await broker.execute({ command: "task-dispatches", args: { taskId: "task_1" }, idempotencyKey: "k3" });
+  await broker.execute({ command: "preset-list", args: {}, idempotencyKey: "k4" });
+  await broker.execute({ command: "event-subscribe", args: { afterRevision: 0, limit: 10 }, idempotencyKey: "k5" });
+  await broker.execute({ command: "provider-list", args: {}, idempotencyKey: "k6" });
+  await broker.execute({ command: "provider-show", args: { providerId: "decider-1" }, idempotencyKey: "k7" });
+  const daemonStatus = await broker.execute({ command: "daemon-status", args: {}, idempotencyKey: "k8" });
+  await broker.execute({
+    command: "daemon-node-auto-claim",
+    args: { policy: { enabled: false } },
+    idempotencyKey: "k9",
+  });
+  await broker.execute({
+    command: "runtime-handoff-export",
+    args: { dispatchId: "dispatch_1" },
+    idempotencyKey: "k10",
+  });
+  await broker.execute({ command: "vertical-list", args: {}, idempotencyKey: "k11" });
+  await broker.execute({ command: "template-list", args: {}, idempotencyKey: "k12" });
+  await broker.execute({ command: "script-list", args: {}, idempotencyKey: "k13" });
+  await broker.execute({ command: "work-create", args: { title: "Work A" }, idempotencyKey: "k14" });
+
+  assert.equal(daemonStatus.detail, "daemon-status: daemon healthy");
+  assert.deepEqual(
+    calls.map((c) => c.surface),
+    [
+      "run",
+      "run",
+      "read",
+      "run",
+      "read",
+      "decisionProvider",
+      "decisionProvider",
+      "status",
+      "configureNodeAutoClaim",
+      "handoffRuntime",
+      "run",
+      "run",
+      "run",
+      "run",
+    ],
+  );
+  assert.equal((calls[0]!.detail.action as { kind: string }).kind, "task-witness-run");
+  assert.equal((calls[1]!.detail.action as { kind: string }).kind, "dossier-synthesize");
+  assert.equal(calls[2]!.detail.method, "repo.task.dispatches");
+  assert.equal((calls[3]!.detail.action as { kind: string }).kind, "preset-list");
+  assert.equal(calls[4]!.detail.method, "repo.events.read");
+  assert.equal(calls[5]!.detail.method, "daemon.provider.list");
+  assert.equal(calls[6]!.detail.method, "daemon.provider.show");
+  assert.deepEqual(calls[8]!.detail.policy, { enabled: false });
+  assert.equal((calls[9]!.detail.payload as { operation: string }).operation, "export");
+  assert.equal((calls[10]!.detail.action as { kind: string }).kind, "vertical-list");
+  assert.equal((calls[11]!.detail.action as { kind: string }).kind, "template-list");
+  assert.equal((calls[12]!.detail.action as { kind: string }).kind, "script-list");
+  assert.equal((calls[13]!.detail.action as { kind: string; taskClass?: string }).taskClass, "work");
 });

@@ -100,7 +100,7 @@
         "route": "ceo-config"
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.execute.receipt:b995b65e33dbc17ba9d7d73f39269688",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.execute.receipt:982f5db603ba46335cbf45ec15ed7ec8",
         "route": "ceo-config"
       },
       {

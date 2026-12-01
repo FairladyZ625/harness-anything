@@ -1470,17 +1470,6 @@
         "order": 29
       },
       {
-        "id": "daemon/src/daemon-host/resident-ceo-ha-broker.ts#isRoutable",
-        "symbol": "packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#isRoutable",
-        "explain": "Daemon HA command broker transport routing predicate checking whether a daemon protocol command has a registered in-process daemonHost handler.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#isRoutable:1b08406824aa57049223ea93a7e10140",
-            "route": "packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#isRoutable"
-          }
-        ]
-      },
-      {
         "id": "daemon/src/dispatch-stream.ts#assertDispatchId",
         "symbol": "packages/daemon/src/daemon-host/dispatch-stream.ts#assertDispatchId",
         "explain": "Filesystem path-safety guard verifying `dispatch_<24-hex>` format before resolving local dispatch stream JSONL files.",

@@ -13,6 +13,8 @@ import type {
   ResidentCeoHaCommandPreparation,
 } from "@harness-anything/application/internal/commands/resident-ceo.ts";
 import type { DaemonHost } from "./daemon-host-types.ts";
+import { actionForDaemonMethod, daemonMethodNameSets } from "./protocol/daemon-protocol-commands.ts";
+import { isDaemonReadRoute } from "./protocol/daemon-protocol.contract.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import {
   residentCeoHaCommandCatalog,
@@ -27,31 +29,66 @@ export interface ResidentCeoHaBrokerBridge {
     DaemonHost,
     "run" | "read" | "spawnRuntime" | "cancelRuntime" | "residentCeo" | "runtimeInstance"
   > &
-    Partial<Pick<DaemonHost, "steerRuntime" | "handoffRuntime">>;
+    Partial<
+      Pick<DaemonHost, "steerRuntime" | "handoffRuntime" | "decisionProvider" | "status" | "configureNodeAutoClaim">
+    >;
   readonly codedError: (code: string, message: string) => Error;
   readonly now?: () => string;
 }
 
-const repoActionMethods = new Set(["repo.task.run", "repo.task.read", "repo.trace.read", "repo.task.create"]);
-const repoReadMethods = new Set(["repo.agenda.read", "repo.agentRuntime.overview", "repo.entity.actions.explain"]);
-const residentCeoOperations = new Set(["start", "stop", "status", "history", "proposals"]);
-const runtimeInstanceMethods = new Set([
-  "daemon.runtimeInstance.update",
-  "daemon.runtimeInstance.list",
-  "daemon.runtimeInstance.show",
+const directRepoActionMethods = new Set([
+  "repo.task.run",
+  "repo.task.read",
+  "repo.trace.read",
+  "repo.task.witness.run",
 ]);
+const envelopeRepoActionMethods = new Set(["repo.task.run", "repo.task.read", "repo.trace.read"]);
+const residentCeoOperations = new Set(["start", "stop", "status", "history", "proposals"]);
 const RESIDENT_CEO_MAX_HA_DETAIL_CHARS = 1_500;
 
-function isRoutable(entry: ResidentCeoHaCommandCatalogEntry, host: ResidentCeoHaBrokerBridge["host"]): boolean {
-  if (repoActionMethods.has(entry.method) || repoReadMethods.has(entry.method)) return true;
-  if (entry.method === "repo.agentRuntime.spawn" || entry.method === "repo.agentRuntime.cancel") return true;
-  if (entry.method === "repo.agentRuntime.steer") return host.steerRuntime !== undefined;
-  if (entry.method === "repo.agentRuntime.handoff") return host.handoffRuntime !== undefined;
-  if (runtimeInstanceMethods.has(entry.method)) return true;
-  return (
+type ResidentCeoHaBrokerRoute =
+  | "repo_action"
+  | "repo_read"
+  | "runtime_spawn"
+  | "runtime_cancel"
+  | "runtime_steer"
+  | "runtime_handoff"
+  | "runtime_instance"
+  | "decision_provider"
+  | "resident_ceo"
+  | "daemon_status"
+  | "node_auto_claim";
+
+function resolveBrokerRoute(
+  entry: ResidentCeoHaCommandCatalogEntry,
+  host: ResidentCeoHaBrokerBridge["host"],
+): ResidentCeoHaBrokerRoute | null {
+  if (entry.internal || entry.riskTier === null || entry.riskTier === "host_admin_forbidden") return null;
+  if (isDaemonReadRoute(entry.method) && !entry.method.startsWith("daemon.gui.")) return "repo_read";
+  if (entry.method === "repo.agentRuntime.spawn") return "runtime_spawn";
+  if (entry.method === "repo.agentRuntime.cancel") return "runtime_cancel";
+  if (entry.method === "repo.agentRuntime.steer") return host.steerRuntime !== undefined ? "runtime_steer" : null;
+  if (entry.method === "repo.agentRuntime.handoff") return host.handoffRuntime !== undefined ? "runtime_handoff" : null;
+  if (entry.method.startsWith("daemon.runtimeInstance.")) return "runtime_instance";
+  if (entry.method.startsWith("daemon.provider."))
+    return host.decisionProvider !== undefined ? "decision_provider" : null;
+  if (
     entry.method.startsWith("repo.residentCeo.") &&
     residentCeoOperations.has(entry.method.slice("repo.residentCeo.".length))
-  );
+  )
+    return "resident_ceo";
+  if (entry.method === "daemon.status") return host.status !== undefined ? "daemon_status" : null;
+  if (entry.method === "daemon.nodeAutoClaim.configure")
+    return host.configureNodeAutoClaim !== undefined ? "node_auto_claim" : null;
+  if (
+    directRepoActionMethods.has(entry.method) ||
+    (entry.method.startsWith("repo.") &&
+      !entry.method.startsWith("repo.terminal.") &&
+      !entry.method.startsWith("repo.gui.") &&
+      (daemonMethodNameSets.preset.has(entry.method) || daemonMethodNameSets.guiAction.has(entry.method)))
+  )
+    return "repo_action";
+  return null;
 }
 
 function nonEmptyString(value: unknown): value is string {
@@ -110,7 +147,22 @@ function targetRefOf(args: Readonly<Record<string, unknown>>): string | null {
   if (nonEmptyString(args.requestId)) return `peer/${args.requestId}`;
   if (nonEmptyString(args.decisionId)) return `decision/${args.decisionId}`;
   if (nonEmptyString(args.scheduleId)) return `schedule/${args.scheduleId}`;
+  if (nonEmptyString(args.slotId)) return `dossier/${args.slotId}`;
+  if (nonEmptyString(args.providerId)) return `provider/${args.providerId}`;
   return null;
+}
+
+function repoActionPayload(
+  entry: ResidentCeoHaCommandCatalogEntry,
+  args: JsonObject,
+): Parameters<DaemonHost["run"]>[1] {
+  if (envelopeRepoActionMethods.has(entry.method))
+    return actionForDaemonMethod(entry.method, {
+      action: { ...args, kind: entry.actionKind } as JsonObject,
+    }) as Parameters<DaemonHost["run"]>[1];
+  const payload: JsonObject =
+    entry.command === "work-create" && args.taskClass === undefined ? { ...args, taskClass: "work" } : args;
+  return actionForDaemonMethod(entry.method, payload) as Parameters<DaemonHost["run"]>[1];
 }
 
 /**
@@ -212,7 +264,7 @@ export function makeResidentCeoHaBroker(
     const base = {
       known: true,
       internal: entry.internal,
-      routable: isRoutable(entry, bridge.host),
+      routable: resolveBrokerRoute(entry, bridge.host) !== null,
       riskTier: entry.riskTier,
       targetRef: targetRefOf(input.args),
     };
@@ -226,94 +278,119 @@ export function makeResidentCeoHaBroker(
 
   const execute: ResidentCeoHaCommandPort["execute"] = async (input): Promise<ResidentCeoHaCommandExecution> => {
     const entry = catalogEntry(input.command);
-    if (entry === null || !isRoutable(entry, bridge.host))
+    const route = entry === null ? null : resolveBrokerRoute(entry, bridge.host);
+    if (entry === null || route === null)
       throw bridge.codedError(
         "resident_ceo_ha_command_unroutable",
         `${input.command} has no Resident CEO broker route.`,
       );
     const args = input.args as JsonObject;
     const targetRef = targetRefOf(input.args);
-    if (repoActionMethods.has(entry.method)) {
-      const receipt = (await bridge.host.run(
-        repoId,
-        { ...args, kind: entry.actionKind } as Parameters<DaemonHost["run"]>[1],
-        auth,
-      )) as unknown as Record<string, unknown>;
-      if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes")
-        throw bridge.codedError(
-          typeof receipt.code === "string" ? receipt.code : "resident_ceo_ha_command_failed",
-          receiptFailureMessage(receipt, `${input.command} was rejected.`),
+    switch (route) {
+      case "repo_action": {
+        const receipt = (await bridge.host.run(repoId, repoActionPayload(entry, args), auth)) as unknown as Record<
+          string,
+          unknown
+        >;
+        if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes")
+          throw bridge.codedError(
+            typeof receipt.code === "string" ? receipt.code : "resident_ceo_ha_command_failed",
+            receiptFailureMessage(receipt, `${input.command} was rejected.`),
+          );
+        const evidence = typeof receipt.evidence === "string" ? receipt.evidence : "";
+        const parsed = entry.method === "repo.task.create" ? parseEvidence(evidence) : null;
+        const createdTask =
+          parsed?.task &&
+          typeof parsed.task === "object" &&
+          typeof (parsed.task as { taskId?: unknown }).taskId === "string"
+            ? (parsed.task as { taskId: string }).taskId
+            : null;
+        return {
+          resultRef: createdTask ? `task/${createdTask}` : targetRef,
+          taskId: createdTask ?? (nonEmptyString(args.taskId) ? args.taskId : null),
+          detail: boundDetail(
+            entry.riskTier === "read_only" && evidence.length > 0
+              ? `${input.command} ${String(receipt.outcome)}: ${evidence}`
+              : `${input.command} ${String(receipt.outcome)}${targetRef ? ` on ${targetRef}` : ""}.`,
+          ),
+        };
+      }
+      case "repo_read": {
+        const read = await bridge.host.read(repoId, entry.method as Parameters<DaemonHost["read"]>[1], args, auth);
+        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(read)}`) };
+      }
+      case "runtime_spawn": {
+        const spawned = await bridge.host.spawnRuntime(
+          repoId,
+          { ...args, ...(nonEmptyString(args.dispatchKey) ? {} : { dispatchKey: input.idempotencyKey }) },
+          auth,
         );
-      const evidence = typeof receipt.evidence === "string" ? receipt.evidence : "";
-      const parsed = entry.method === "repo.task.create" ? parseEvidence(evidence) : null;
-      const createdTask =
-        parsed?.task &&
-        typeof parsed.task === "object" &&
-        typeof (parsed.task as { taskId?: unknown }).taskId === "string"
-          ? (parsed.task as { taskId: string }).taskId
-          : null;
-      return {
-        resultRef: createdTask ? `task/${createdTask}` : targetRef,
-        taskId: createdTask ?? (nonEmptyString(args.taskId) ? args.taskId : null),
-        detail: boundDetail(
-          entry.riskTier === "read_only" && evidence.length > 0
-            ? `${input.command} ${String(receipt.outcome)}: ${evidence}`
-            : `${input.command} ${String(receipt.outcome)}${targetRef ? ` on ${targetRef}` : ""}.`,
-        ),
-      };
+        const runtimeSessionId = typeof spawned.runtimeSessionId === "string" ? spawned.runtimeSessionId : null;
+        return {
+          resultRef: runtimeSessionId ? `session/${runtimeSessionId}` : targetRef,
+          runtimeSessionId,
+          taskId: nonEmptyString(args.taskId) ? args.taskId : null,
+          detail: `${input.command} dispatched${runtimeSessionId ? ` runtime ${runtimeSessionId}` : ""}${targetRef ? ` for ${targetRef}` : ""}.`,
+        };
+      }
+      case "runtime_cancel": {
+        const cancelled = await bridge.host.cancelRuntime(repoId, args, auth);
+        return {
+          resultRef: targetRef,
+          runtimeSessionId: nonEmptyString(args.runtimeSessionId) ? args.runtimeSessionId : null,
+          detail: boundDetail(`${input.command} on ${targetRef ?? "runtime"}: ${JSON.stringify(cancelled)}`),
+        };
+      }
+      case "runtime_steer": {
+        const steered = await bridge.host.steerRuntime!(
+          repoId,
+          { idempotencyKey: input.idempotencyKey, ...args },
+          auth,
+        );
+        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(steered)}`) };
+      }
+      case "runtime_handoff": {
+        const operation = entry.command.startsWith("runtime-handoff-")
+          ? entry.command.slice("runtime-handoff-".length)
+          : undefined;
+        const handed = await bridge.host.handoffRuntime!(
+          repoId,
+          { ...(operation && !nonEmptyString(args.operation) ? { operation } : {}), ...args },
+          auth,
+        );
+        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(handed)}`) };
+      }
+      case "runtime_instance": {
+        const result = await bridge.host.runtimeInstance(entry.method, args, auth, repoId);
+        return {
+          resultRef: targetRef,
+          detail: boundDetail(
+            `${input.command}${targetRef ? ` ${targetRef}` : ""}: ${typeof result.summary === "string" ? result.summary : "ok"}${result.providerHealthCleared === true ? " (provider health cleared)" : ""}`,
+          ),
+        };
+      }
+      case "decision_provider": {
+        const result = await bridge.host.decisionProvider!(entry.method, args, auth);
+        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(result)}`) };
+      }
+      case "resident_ceo": {
+        const operation = entry.method.slice("repo.residentCeo.".length) as Parameters<DaemonHost["residentCeo"]>[1];
+        const result = await bridge.host.residentCeo(repoId, operation, args, auth);
+        return {
+          resultRef: targetRef,
+          detail: boundDetail(`${input.command}: ${typeof result.summary === "string" ? result.summary : "ok"}`),
+        };
+      }
+      case "daemon_status": {
+        const status = bridge.host.status!();
+        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${status.summary}`) };
+      }
+      case "node_auto_claim": {
+        const policy = Object.hasOwn(args, "policy") ? args.policy : args;
+        const result = await bridge.host.configureNodeAutoClaim!(policy, auth);
+        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(result)}`) };
+      }
     }
-    if (repoReadMethods.has(entry.method)) {
-      const read = await bridge.host.read(repoId, entry.method as Parameters<DaemonHost["read"]>[1], args, auth);
-      return {
-        resultRef: targetRef,
-        detail: boundDetail(`${input.command}: ${JSON.stringify(read)}`),
-      };
-    }
-    if (entry.method === "repo.agentRuntime.spawn") {
-      const spawned = await bridge.host.spawnRuntime(
-        repoId,
-        { ...args, ...(nonEmptyString(args.dispatchKey) ? {} : { dispatchKey: input.idempotencyKey }) },
-        auth,
-      );
-      const runtimeSessionId = typeof spawned.runtimeSessionId === "string" ? spawned.runtimeSessionId : null;
-      return {
-        resultRef: runtimeSessionId ? `session/${runtimeSessionId}` : targetRef,
-        runtimeSessionId,
-        taskId: nonEmptyString(args.taskId) ? args.taskId : null,
-        detail: `${input.command} dispatched${runtimeSessionId ? ` runtime ${runtimeSessionId}` : ""}${targetRef ? ` for ${targetRef}` : ""}.`,
-      };
-    }
-    if (entry.method === "repo.agentRuntime.cancel") {
-      const cancelled = await bridge.host.cancelRuntime(repoId, args, auth);
-      return {
-        resultRef: targetRef,
-        runtimeSessionId: nonEmptyString(args.runtimeSessionId) ? args.runtimeSessionId : null,
-        detail: boundDetail(`${input.command} on ${targetRef ?? "runtime"}: ${JSON.stringify(cancelled)}`),
-      };
-    }
-    if (entry.method === "repo.agentRuntime.steer" && bridge.host.steerRuntime) {
-      const steered = await bridge.host.steerRuntime(repoId, { idempotencyKey: input.idempotencyKey, ...args }, auth);
-      return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(steered)}`) };
-    }
-    if (entry.method === "repo.agentRuntime.handoff" && bridge.host.handoffRuntime) {
-      const handed = await bridge.host.handoffRuntime(repoId, args, auth);
-      return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(handed)}`) };
-    }
-    if (runtimeInstanceMethods.has(entry.method)) {
-      const result = await bridge.host.runtimeInstance(entry.method, args, auth, repoId);
-      return {
-        resultRef: targetRef,
-        detail: boundDetail(
-          `${input.command}${targetRef ? ` ${targetRef}` : ""}: ${typeof result.summary === "string" ? result.summary : "ok"}${result.providerHealthCleared === true ? " (provider health cleared)" : ""}`,
-        ),
-      };
-    }
-    const operation = entry.method.slice("repo.residentCeo.".length) as Parameters<DaemonHost["residentCeo"]>[1];
-    const result = await bridge.host.residentCeo(repoId, operation, args, auth);
-    return {
-      resultRef: targetRef,
-      detail: boundDetail(`${input.command}: ${typeof result.summary === "string" ? result.summary : "ok"}`),
-    };
   };
 
   return { prepare, execute };

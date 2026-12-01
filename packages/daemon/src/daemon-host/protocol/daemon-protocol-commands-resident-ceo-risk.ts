@@ -217,6 +217,8 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "daemon-connection-remove": "host_admin_forbidden",
   "daemon-connection-probe": "host_admin_forbidden",
   "daemon-service-install": "host_admin_forbidden",
+  // Host OS service unit inspection runs in the CLI against launchd/systemd, not on a daemon RPC route; use daemon-status.
+  "daemon-service-status": "host_admin_forbidden",
   "daemon-service-uninstall": "host_admin_forbidden",
   "daemon-start": "host_admin_forbidden",
   "daemon-stop": "host_admin_forbidden",
