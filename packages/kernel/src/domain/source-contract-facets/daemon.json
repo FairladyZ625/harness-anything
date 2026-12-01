@@ -144,7 +144,7 @@
         "explain": "Host-local KB filesystem containment check preventing external mount directory escapes across POSIX and Windows paths.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/local-kb-store.ts#isPathInsideRoot:95857113947379b838c2fdd41e5711fd",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/local-kb-store.ts#isPathInsideRoot:5d0558755e86e064febe94699c5104c3",
             "route": "packages/daemon/src/daemon-host/local-kb-store.ts#isPathInsideRoot"
           }
         ],
