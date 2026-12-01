@@ -81,3 +81,39 @@ test("one thousand queued replicas never exceed the configured backup build limi
   assert.equal(activeCount, 0);
   assert.equal(peakActive, 2);
 });
+
+test("base backup cache refreshes serialize per repo and remain parallel across repos", async () => {
+  const queue = createBaseBackupQueue(2),
+    firstRepo = await queue.acquireKey("repo-a", new AbortController().signal),
+    secondRepo = await queue.acquireKey("repo-b", new AbortController().signal);
+  let sameRepoAcquired = false;
+  const sameRepo = queue.acquireKey("repo-a", new AbortController().signal).then((release) => {
+    sameRepoAcquired = true;
+    return release;
+  });
+  const firstRelease = Promise.resolve(firstRepo);
+  assert.equal(sameRepoAcquired, false);
+  secondRepo();
+  (await firstRelease)();
+  const releaseSameRepo = await sameRepo;
+  assert.equal(sameRepoAcquired, true);
+  releaseSameRepo();
+});
+
+test("an aborted per-repo cache waiter does not block the next build", async () => {
+  const queue = createBaseBackupQueue(1),
+    active = await queue.acquireKey("repo", new AbortController().signal),
+    controller = new AbortController(),
+    waiting = queue.acquireKey("repo", controller.signal);
+  controller.abort(new Error("connection closed"));
+  await assert.rejects(waiting, /connection closed/u);
+  let nextAcquired = false;
+  const next = queue.acquireKey("repo", new AbortController().signal).then((release) => {
+    nextAcquired = true;
+    return release;
+  });
+  active();
+  const releaseNext = await next;
+  assert.equal(nextAcquired, true);
+  releaseNext();
+});

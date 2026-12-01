@@ -135,6 +135,32 @@ export function syncFile(file: string): void {
   }
 }
 
+export function linkFileDurablyReplacing(source: string, destination: string): void {
+  const directory = path.dirname(destination),
+    temp = `${destination}.${randomUUID()}.tmp`;
+  let linked = false;
+  try {
+    /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ linkSync(source, temp);
+    linked = true;
+    renameReplacingSync(temp, destination);
+    syncDirectory(directory);
+  } catch (error) {
+    if (linked) removeFileDurably(temp);
+    throw error;
+  }
+}
+
+export async function copyFileWithParent(source: string, destination: string): Promise<void> {
+  await /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ mkdir(
+    path.dirname(destination),
+    { recursive: true },
+  );
+  await /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ copyFile(
+    source,
+    destination,
+  );
+}
+
 export function writeFileDurably(file: string, body: string | Uint8Array, mode?: number, withFence?: WriteFence): void {
   writeFileDurablyFrom(
     file,

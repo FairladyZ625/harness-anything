@@ -122,7 +122,7 @@ import { createNodeRetirementAdmission } from "./node-retirement.ts";
 import { createNodeSessionStatus } from "./node-session-status.ts";
 import { createReplicaStatusTracker } from "./replica-status.ts";
 import { readFleetCenterGitMetadata } from "../fleet-edge-git-preflight.ts";
-import { createBaseBackupQueue } from "../../fleet-sync/fleet/basebackup-queue.ts";
+import { acquireBaseBackupForRepo, createBaseBackupQueue } from "../../fleet-sync/fleet/basebackup-queue.ts";
 import { forwardingIntentForAction, forwardingIntentIssue } from "./forwarding-intent.ts";
 import {
   fleetErrorCode,
@@ -729,11 +729,11 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           };
         listenForBackupQueue(cachedArchive, nodeId, frame.repoId);
         backupCache.set(cacheKey, cachedArchive);
-        let releaseSlot: ((completed?: boolean) => void) | undefined,
+        let releaseBuild: ((completed?: boolean) => void) | undefined,
           completed = false;
         void (async () => {
           const buildSignal = AbortSignal.any([closing.signal, cachedArchive.controller.signal]);
-          releaseSlot = await backupBuildQueue.acquire(buildSignal, (status) =>
+          releaseBuild = await acquireBaseBackupForRepo(backupBuildQueue, frame.repoId, buildSignal, (status) =>
             reportBackupQueue(cachedArchive, status),
           );
           buildSignal.throwIfAborted();
@@ -754,6 +754,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
                 epoch: owned.epoch,
                 holderId: owned.holderId,
               },
+              sqliteBaseBackupCacheDirectory: path.join(backupsRoot, "sqlite-base", encodeURIComponent(frame.repoId)),
             },
             buildSignal,
           );
@@ -791,7 +792,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           })
           .finally(() => {
             cachedArchive.building = false;
-            releaseSlot?.(completed);
+            releaseBuild?.(completed);
             if (cachedArchive.users === 0) {
               if (cachedArchive.format === "v4") cachedArchive.releaseRetention();
               if (!completed) retireBackup(cachedArchive);

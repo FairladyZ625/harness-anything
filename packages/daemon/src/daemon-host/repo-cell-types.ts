@@ -263,6 +263,7 @@ export interface RepoCellFleetBackupInput {
   readonly mode?: import("@harness-anything/storage").BaseBackupMode;
   readonly format?: import("@harness-anything/storage").BaseBackupFormat;
   readonly hotSetThresholdBytes?: number;
+  readonly sqliteBaseBackupCacheDirectory?: string;
 }
 
 export type TaskCreateReceipt = WriteReceiptDraft & {

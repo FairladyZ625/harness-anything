@@ -267,5 +267,7 @@ export type SqliteEventStoreOpenOptions = {
   readonly migrationImportRunId?: string;
   /** Used only by fleet-basebackup/v4 seed hydration where cold blobs remain deferred on disk. */
   readonly deferMissingObjects?: boolean;
+  /** Unpublished basebackup scratch files trade crash recovery for build throughput. */
+  readonly offlineBaseBackupBuild?: boolean;
   readonly onOpenProgress?: (progress: { readonly applied: number; readonly total: number }) => void;
 };

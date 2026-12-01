@@ -292,6 +292,7 @@ export function openFleetStorage(input: {
           readonly mode?: BaseBackupMode;
           readonly format?: BaseBackupFormat;
           readonly hotSetThresholdBytes?: number;
+          readonly sqliteBaseBackupCacheDirectory?: string;
         },
       ) =>
         startBaseBackup(
@@ -302,6 +303,7 @@ export function openFleetStorage(input: {
             mode: backupOptions?.mode,
             format: backupOptions?.format,
             hotSetThresholdBytes: backupOptions?.hotSetThresholdBytes,
+            sqliteBaseBackupCacheDirectory: backupOptions?.sqliteBaseBackupCacheDirectory,
           },
           signal,
         ),
@@ -323,6 +325,7 @@ export function openFleetStorage(input: {
         readonly mode?: BaseBackupMode;
         readonly format?: BaseBackupFormat;
         readonly hotSetThresholdBytes?: number;
+        readonly sqliteBaseBackupCacheDirectory?: string;
       },
     ) =>
       startBaseBackup(

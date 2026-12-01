@@ -56,7 +56,33 @@ export function createBaseBackupQueue(limit: number) {
       }
       updateQueue();
     };
+  const keyedTails = new Map<string, Promise<void>>();
   return {
+    async acquireKey(key: string, signal: AbortSignal): Promise<() => void> {
+      signal.throwIfAborted();
+      const previous = keyedTails.get(key) ?? Promise.resolve();
+      let releaseCurrent!: () => void;
+      const current = new Promise<void>((resolve) => (releaseCurrent = resolve));
+      const tail = previous.then(() => current);
+      keyedTails.set(key, tail);
+      let abort!: () => void;
+      const aborted = new Promise<never>((_resolve, reject) => {
+        abort = () => reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+      });
+      try {
+        await Promise.race([previous, aborted]);
+        signal.throwIfAborted();
+      } catch (error) {
+        void previous.then(releaseCurrent);
+        throw error;
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+      return () => {
+        releaseCurrent();
+      };
+    },
     close(): Promise<void> {
       if (!closed) {
         closed = true;
@@ -100,4 +126,23 @@ export function createBaseBackupQueue(limit: number) {
       });
     },
   };
+}
+
+export async function acquireBaseBackupForRepo(
+  queue: ReturnType<typeof createBaseBackupQueue>,
+  repoId: string,
+  signal: AbortSignal,
+  onQueued: (status: BaseBackupQueueStatus) => void,
+): Promise<(completed?: boolean) => void> {
+  const releaseQueueSlot = await queue.acquire(signal, onQueued);
+  try {
+    const releaseRepo = await queue.acquireKey(repoId, signal);
+    return (completed) => {
+      releaseRepo();
+      releaseQueueSlot(completed);
+    };
+  } catch (error) {
+    releaseQueueSlot();
+    throw error;
+  }
 }

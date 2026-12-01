@@ -33,6 +33,7 @@ export function makeRepoCellFleetBackup(
             mode: request.mode,
             format: request.format,
             hotSetThresholdBytes: request.hotSetThresholdBytes,
+            sqliteBaseBackupCacheDirectory: request.sqliteBaseBackupCacheDirectory,
           });
         } finally {
           source.close();
