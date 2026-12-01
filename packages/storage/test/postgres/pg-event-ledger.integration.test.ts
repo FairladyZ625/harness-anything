@@ -18,7 +18,7 @@ import {
 } from "../../src/index.ts";
 import { assertSingleSessionLedger, assertWriterFencing } from "./pg-ledger.assertions.ts";
 import { startManagedPostgresFixture } from "./managed-postgres.fixture.ts";
-import { bundle, eventAt, initRepo } from "../store/task-event-store.fixtures.ts";
+import { bundle, docBundle, eventAt, initRepo } from "../store/task-event-store.fixtures.ts";
 import { assertDocumentAdmission, admissionSettingsBase } from "../store/document-admission.assertions.ts";
 import { localGitWorktreeSettlement } from "../../src/store/local-version-control-system.ts";
 import { buildHistoricalTimestampFixtures, HISTORICAL_TIMESTAMP_CASES } from "../canonical-factory.assertions.ts";
@@ -278,6 +278,84 @@ test("real PG ledger: SQLite byte parity, scoped locks, outcomes, rollback and p
         "PG_EVENT_LEDGER_RLS non-owner runtime; tenant/project/epoch isolation; claims clear after rollback\n",
       );
     });
+    await t.test(
+      "blob claim verification skips newly inserted blobs, batches pre-existing metadata without selecting body, and enforces RLS",
+      async () => {
+        const observedBlobSelects: string[] = [];
+        const spyPool = new Proxy(runtime!, {
+          get(target, prop) {
+            if (prop !== "connect") {
+              const value: unknown = Reflect.get(target, prop);
+              return typeof value === "function" ? value.bind(target) : value;
+            }
+            return async () => {
+              const client = await target.connect();
+              return new Proxy(client, {
+                get(connection, key) {
+                  if (key === "query") {
+                    return (...args: unknown[]) => {
+                      const sql = typeof args[0] === "string" ? args[0] : ((args[0] as { text?: string })?.text ?? "");
+                      const normalized = sql.replace(/\s+/gu, " ").trim();
+                      if (normalized.startsWith("SELECT ") && normalized.includes("FROM ha_content_blobs")) {
+                        observedBlobSelects.push(normalized);
+                      }
+                      return Reflect.apply(connection.query, connection, args);
+                    };
+                  }
+                  const value: unknown = Reflect.get(connection, key);
+                  return typeof value === "function" ? value.bind(connection) : value;
+                },
+              });
+            };
+          },
+        });
+        const makeSpied = (repoId: string, otherScope = scope) =>
+          makePostgresTaskEventStore({ pool: spyPool, repoId, scope: otherScope });
+        const sourceRepo = "blob-claim-meta-repo";
+        const sourceStore = makeSpied(sourceRepo, scope);
+        const freshOne = docBundle(sqlite!, "fresh meta blob one\n", 1, "op-meta-1", "harness/meta-1.md");
+        const freshTwo = docBundle(sqlite!, "fresh meta blob two\n", 2, "op-meta-2", "harness/meta-2.md");
+
+        observedBlobSelects.length = 0;
+        await sourceStore.append({ ...freshTwo, preceding: [freshOne] }, 0, fence(sourceRepo));
+        assert.equal(observedBlobSelects.length, 0, "newly inserted blobs must not trigger SELECT on ha_content_blobs");
+
+        const reuseOne = docBundle(sqlite!, "fresh meta blob one\n", 3, "op-meta-3", "harness/meta-3.md");
+        const reuseTwo = docBundle(sqlite!, "fresh meta blob two\n", 4, "op-meta-4", "harness/meta-4.md");
+        observedBlobSelects.length = 0;
+        await sourceStore.append(
+          { ...reuseTwo, blobs: [], preceding: [{ ...reuseOne, blobs: [] }] },
+          2,
+          fence(sourceRepo),
+        );
+        assert.equal(observedBlobSelects.length, 1, "multiple pre-existing claims must batch into one metadata SELECT");
+        assert.doesNotMatch(observedBlobSelects[0]!, /^SELECT\b[^]*\bbody\b[^]*\bFROM ha_content_blobs\b/iu);
+        assert.match(observedBlobSelects[0]!, /SELECT sha256,\s*size FROM ha_content_blobs/u);
+
+        // Cross-scope RLS checks: another tenant, project, or policy_epoch cannot claim the blob
+        // (including when policy_epoch=8 supplies the blob and hits ON CONFLICT DO NOTHING on the PK).
+        const rlsClaim = docBundle(sqlite!, "fresh meta blob one\n", 1, "op-rls-blob", "harness/rls-blob.md");
+        for (const [label, otherScope, supplyBlob] of [
+          ["other tenant blobs=[]", { ...scope, tenantId: "tenant-b" }, false],
+          ["other project blobs=[]", { ...scope, projectId: "project-b" }, false],
+          ["other policy_epoch blobs=[]", { ...scope, policyEpoch: 8 }, false],
+          ["other policy_epoch PK collision with supplied blob", { ...scope, policyEpoch: 8 }, true],
+        ] as const) {
+          const isolatedRepo = `blob-rls-${label.replace(/[^a-z0-9]+/giu, "-")}`;
+          const otherStore = makeSpied(isolatedRepo, otherScope);
+          observedBlobSelects.length = 0;
+          await assert.rejects(
+            otherStore.append(supplyBlob ? rlsClaim : { ...rlsClaim, blobs: [] }, 0, fence(isolatedRepo)),
+            { code: "invalid_write_plan" },
+            label,
+          );
+          for (const sql of observedBlobSelects) {
+            assert.doesNotMatch(sql, /^SELECT\b[^]*\bbody\b[^]*\bFROM ha_content_blobs\b/iu, label);
+          }
+          assert.equal(await otherStore.readHead(), null, `${label} must roll back cleanly`);
+        }
+      },
+    );
     await t.test(
       "DM-01 & DM-03: real PG readEventWindow sub-ms truncation, ±23:59 offsets, equal endpoints, and O(page) sparse index scan under RLS",
       async () => {

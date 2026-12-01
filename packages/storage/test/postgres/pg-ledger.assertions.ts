@@ -143,11 +143,12 @@ export async function assertSingleSessionLedger(
         .rows[0]!.n,
       "1",
     );
-    await admin!.query("UPDATE ha_content_blobs SET body=$2 WHERE sha256=$1", [
+    await admin!.query("UPDATE ha_content_blobs SET size=$2, body=$3 WHERE sha256=$1", [
       input.blobs[0]!.sha256,
-      Buffer.from("X".repeat(input.blobs[0]!.size)),
+      input.blobs[0]!.size + 1,
+      Buffer.from("X".repeat(input.blobs[0]!.size + 1)),
     ]);
-    const third = docBundle(sqlite!, "unique blob content\n", 3, "op-blob-corrupt", "harness/blob-third.md");
+    const third = docBundle(sqlite!, "unique blob content\n", 3, "op-blob-size-mismatch", "harness/blob-third.md");
     await assert.rejects(store.append({ ...third, blobs: [] }, 2, fence(repoId)), { code: "invalid_write_plan" });
     assert.equal((await store.readHead())!.revision, 2);
     const abort = new AbortController(),

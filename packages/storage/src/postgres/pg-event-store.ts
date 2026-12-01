@@ -17,7 +17,7 @@ import {
   type CanonicalWriteBundle,
   type CanonicalEventStore,
 } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
-import { sha256Bytes, sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { canonicalEventFleetSummary } from "@harness-anything/kernel/internal/domain/canonical-event-summary.ts";
 import {
   canonicalEventContentClaims,
@@ -303,9 +303,9 @@ export async function executePostgresAppend(
       const members = input.bundle ? [...(input.bundle.preceding ?? []), input.bundle] : [];
       await authorizeReplacements(client, scope, repoId, members, hooks);
 
+      const insertedBlobShas = new Set<string>();
       for (const blob of blobs) {
-        const bytes = Buffer.from(blob.bodyBase64, "base64");
-        await client.query(
+        const inserted = await client.query(
           dialectUpsertValuesSql(capabilities, {
             table: "ha_content_blobs",
             columns: [
@@ -319,21 +319,28 @@ export async function executePostgresAppend(
             ],
             conflictColumns: ["tenant_id", "project_id", "sha256"],
           }),
-          [scope.tenantId, scope.projectId, blob.sha256, blob.size, bytes, scope.readers, scope.policyEpoch],
+          [scope.tenantId, scope.projectId, blob.sha256, blob.size, blob.body, scope.readers, scope.policyEpoch],
         );
+        if (inserted.rowCount === 1) insertedBlobShas.add(blob.sha256);
       }
-      for (const claim of claims) {
-        const stored = (
-          await client.query<{ readonly size: string; readonly body: Buffer }>(
-            `SELECT size, body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3`,
-            [scope.tenantId, scope.projectId, claim.sha256],
+      // Blobs inserted above were validated by prepareBundle() before FOR UPDATE; verify remaining
+      // pre-existing (or conflict-skipped) references with one metadata-only query under active RLS.
+      const uninsertedBlobRefs = claims.filter((ref) => !insertedBlobShas.has(ref.sha256));
+      if (uninsertedBlobRefs.length > 0) {
+        const storedRows = (
+          await client.query<{ readonly sha256: string; readonly size: string | number }>(
+            "SELECT sha256, size FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
+            [scope.tenantId, scope.projectId, uninsertedBlobRefs.map((ref) => ref.sha256)],
           )
-        ).rows[0];
-        if (!stored || Number(stored.size) !== claim.size || sha256Bytes(stored.body) !== claim.sha256)
-          throw new TaskEventStoreError(
-            "invalid_write_plan",
-            "canonical event references a missing or mismatched content blob",
-          );
+        ).rows;
+        const storedSizes = new Map(storedRows.map((row) => [row.sha256, Number(row.size)]));
+        for (const ref of uninsertedBlobRefs) {
+          if (storedSizes.get(ref.sha256) !== ref.size)
+            throw new TaskEventStoreError(
+              "invalid_write_plan",
+              "canonical event references a missing or mismatched content blob",
+            );
+        }
       }
 
       const recordedAt = new Date().toISOString();
@@ -883,7 +890,7 @@ function prepareBundle(bundle: CanonicalWriteBundle, repoId: string) {
       };
     }),
     claims = new Map<string, { readonly sha256: string; readonly size: number }>(),
-    blobs = new Map<string, { readonly sha256: string; readonly size: number; readonly bodyBase64: string }>();
+    blobs = new Map<string, { readonly sha256: string; readonly size: number; readonly body: Buffer }>();
   // Individual bundle validation cannot detect conflicting claims across preceding members.
   for (const member of members) {
     for (const claim of canonicalEventContentClaims(member.event)) {
@@ -893,8 +900,7 @@ function prepareBundle(bundle: CanonicalWriteBundle, repoId: string) {
       claims.set(claim.sha256, { sha256: claim.sha256, size: claim.size });
     }
     for (const blob of member.blobs) {
-      const bodyBase64 = Buffer.from(blob.body).toString("base64");
-      blobs.set(blob.sha256, { sha256: blob.sha256, size: blob.size, bodyBase64 });
+      blobs.set(blob.sha256, { sha256: blob.sha256, size: blob.size, body: Buffer.from(blob.body) });
     }
   }
   return {
