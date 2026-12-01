@@ -2,6 +2,7 @@ import { orchestrateRuntimeSessionsAwait } from "../../src/daemon-host/runtime-o
 import { readSquadRecoveryState } from "../../src/daemon-host/squad-run-state.ts";
 import { READ_SESSION_ID } from "./g38-read-ledger.mjs";
 import { readRollback } from "../../../cli/test/fixtures/g38-read-rollback.mjs";
+import { readKbImportProbe } from "../../../cli/test/fixtures/g38-read-kb-import.mjs";
 import { readEffectiveDispatchArchiveRetention } from "../../src/daemon-host/repo-cell-settings-state.ts";
 import { readFactEvidenceSources } from "../../src/daemon-host/dispatch-stream-archive.ts";
 import { ARCHIVE_READ_PROBES } from "./g38-read-archive.mjs";
@@ -54,6 +55,11 @@ export const HOST_READ_PROBES = {
   "agent-rollback": {
     reads: ["command:agent-rollback"],
     run: readRollback,
+    size: () => 1,
+  },
+  "kb-import": {
+    reads: ["command:kb-import"],
+    run: readKbImportProbe,
     size: () => 1,
   },
   "archive-retention-inputs": {

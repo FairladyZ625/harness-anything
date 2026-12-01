@@ -20,6 +20,7 @@ import { isRetiredEntityExplain, taskExplainHelpOverlay } from "./cli/thin-comma
 import { parseTaskArtifactRunInvocation, runTaskArtifactCommand } from "./cli-task-artifact-run.ts";
 import { doctorInvocation, renderDoctorReport, runDoctor, runDoctorStorage } from "./cli/thin-command-doctor.ts";
 import { parseAgentRollbackCommand, runAgentRollback } from "./cli-agent-rollback.ts";
+import { parseKbImportCommand, runKbImport } from "./cli-kb-import.ts";
 import { runLedgerAuditExport, runLedgerAuditVerify, runTaskDeliveryCertificate } from "./cli-audit-commands.ts";
 import { parseBackupRetentionInvocation, runBackupRetention } from "./cli/thin-command-backup-retention.ts";
 import { runDoctorHealth } from "./cli/thin-command-doctor-health.ts";
@@ -170,41 +171,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
   let returnedReceipt: Record<string, unknown> | undefined;
   try {
     let receipt = withTitleFocusGuidance(
-      withFactStatementGuidance(
-        typedCommand.action.kind === "agent-rollback"
-          ? await runAgentRollback(
-              parseAgentRollbackCommand(typedCommand),
-              (requested) => runCommandThroughDaemon(requested, (phase) => emit(phase, typedCommand.json)),
-              { rootDir: typedCommand.rootDir, ...(typedCommand.repoId ? { repoId: typedCommand.repoId } : {}) },
-            )
-          : typedCommand.action.kind === "ledger-audit-export"
-            ? await runLedgerAuditExport(typedCommand, (requested) =>
-                runCommandThroughDaemon(
-                  requested,
-                  (phase) => emit(phase, typedCommand.json),
-                  undefined,
-                  daemonRequestTimer,
-                ),
-              )
-            : typedCommand.action.kind === "task-delivery-certificate"
-              ? await runTaskDeliveryCertificate(typedCommand, (requested) =>
-                  runCommandThroughDaemon(
-                    requested,
-                    (phase) => emit(phase, typedCommand.json),
-                    undefined,
-                    daemonRequestTimer,
-                  ),
-                )
-              : isRuntimeFacadeCommand(typedCommand)
-                ? await runRuntimeFacadeCommand(typedCommand)
-                : await runCommandThroughDaemon(
-                    typedCommand,
-                    (phase) => emit(phase, typedCommand.json),
-                    undefined,
-                    daemonRequestTimer,
-                  ),
-        typedCommand.action,
-      ),
+      withFactStatementGuidance(await dispatchThinCommand(typedCommand), typedCommand.action),
       typedCommand.action,
     );
     returnedReceipt = receipt;
@@ -236,6 +203,27 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     emit(cliFailure(parsed.command.action.kind, failure.code, failure.hint), parsed.command.json);
     return 1;
   }
+}
+
+function dispatchThinCommand(typedCommand: ThinCommand): Promise<Record<string, unknown>> {
+  const runDaemon = (requested: ThinCommand) =>
+    runCommandThroughDaemon(requested, (phase) => emit(phase, typedCommand.json), undefined, daemonRequestTimer);
+  const base = { rootDir: typedCommand.rootDir, ...(typedCommand.repoId ? { repoId: typedCommand.repoId } : {}) };
+  if (typedCommand.action.kind === "agent-rollback") {
+    return runAgentRollback(
+      parseAgentRollbackCommand(typedCommand),
+      (requested) => runCommandThroughDaemon(requested, (phase) => emit(phase, typedCommand.json)),
+      base,
+    );
+  }
+  if (typedCommand.action.kind === "kb-import") {
+    return runKbImport(parseKbImportCommand(typedCommand), runDaemon, base);
+  }
+  if (typedCommand.action.kind === "ledger-audit-export") return runLedgerAuditExport(typedCommand, runDaemon);
+  if (typedCommand.action.kind === "task-delivery-certificate")
+    return runTaskDeliveryCertificate(typedCommand, runDaemon);
+  if (isRuntimeFacadeCommand(typedCommand)) return runRuntimeFacadeCommand(typedCommand);
+  return runDaemon(typedCommand);
 }
 
 function finishTimingWithoutChangingOutcome(argv: readonly string[], exitCode: number): void {

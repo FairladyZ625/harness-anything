@@ -7,11 +7,17 @@ import {
   type KbMountRequest,
 } from "@harness-anything/application/commands";
 import {
+  finalizeKbDocumentPageImage,
+  kbPageImageRenderError,
+  prepareKbDocumentPageImage,
   readKbCatalog,
   readKbDocument,
+  readKbDocumentPageImage,
   readKbOutline,
   searchKbDocuments,
   traceKbGraph,
+  type KbDocumentImageReadResult,
+  type PreparedKbDocumentPageImage,
 } from "@harness-anything/application/queries";
 import {
   readDaemonRegistry,
@@ -34,6 +40,7 @@ import {
   DISABLED_SEMANTIC_RECALL_PROVIDER,
   type KbReadRefV1,
 } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
+import { createDaemonKbPageImageRenderer } from "./kb-ingest-runner.ts";
 import { recordExecutionKbReadRef } from "./kb-read-audit.ts";
 import { createLocalKbStorePort } from "./local-kb-store.ts";
 import { makeWorkspaceGitHistoryPort } from "./repo-cell-trace-view.ts";
@@ -43,6 +50,102 @@ const KB_ACTION_KINDS = new Set(["kb-catalog", "kb-search", "kb-outline", "kb-re
 
 export function isKbAction(kind: string): boolean {
   return KB_ACTION_KINDS.has(kind);
+}
+
+export type PreparedKbReadImageStep =
+  | { readonly kind: "receipt"; readonly receipt: KbActionReceipt }
+  | {
+      readonly kind: "render";
+      readonly prepared: Extract<PreparedKbDocumentPageImage, { readonly kind: "render" }>;
+      readonly rootDir: string;
+      readonly finish: (result: KbDocumentImageReadResult) => KbActionReceipt;
+      readonly fail: (error: unknown) => KbActionReceipt;
+    };
+
+/**
+ * Synchronous Phase 1 for `kb-read --mode image` inside a query-only read session.
+ * Resolves the bundle, cached asset, and immutable source bytes, then releases the database
+ * snapshot before any external `kb-ingest-adapter/v1` subprocess executes.
+ */
+export function prepareKbReadImageAction(
+  cell: RepoCellOperationalContext,
+  action: RepoTaskAction,
+  binding: RepoCellBinding,
+  frame: (receipt: WriteReceiptDraft) => WriteReceiptDraft = (receipt) => receipt,
+): PreparedKbReadImageStep {
+  const fail = (error: unknown): KbActionReceipt =>
+    cell.withHumanSummary(
+      frame(
+        cell.failed(cell.errorOperationId(error) ?? cell.operationId(action, binding, cell.input.repoId, 0), error),
+      ),
+    );
+  try {
+    const userRoot = cell.input.userRoot ?? cell.input.runtimeDaemonRoute?.userRoot;
+    const localStore =
+      typeof userRoot === "string" && userRoot.length > 0
+        ? createLocalKbStorePort(userRoot, cell.input.repoId)
+        : undefined;
+    const aclPrincipals = resolveKbAclPrincipals(binding);
+    const docId = cell.requiredCellText(action.docId, "docId");
+    const requestedPage = optionalNumber(action.page);
+    const requestedAdapter = optionalString(action.adapter);
+    const prepared = prepareKbDocumentPageImage(
+      {
+        projection: cell.projection,
+        readContentBlob: (sha256) => cell.store.readContentBlob(sha256),
+        localStore,
+      },
+      {
+        docId,
+        ...(optionalString(action.scope) ? { scope: optionalString(action.scope) as KbQueryScope } : {}),
+        ...(optionalString(action.section) ? { section: optionalString(action.section)! } : {}),
+        ...(typeof action.lines === "string" ? { lines: action.lines } : {}),
+        ...(requestedPage === undefined ? {} : { page: requestedPage }),
+        mode: "image",
+        ...(requestedAdapter ? { adapter: requestedAdapter } : {}),
+        ...(action.full === true ? { full: true } : {}),
+        aclPrincipals,
+      },
+    );
+    const cut = cell.projection.readCut();
+    const revision = cut.sourceRevision;
+    const opId = cell.operationId(action, binding, cell.input.repoId, revision);
+    const finish = (result: KbDocumentImageReadResult): KbActionReceipt => {
+      const recordedRefs =
+        binding.executionPrincipal !== undefined
+          ? recordExecutionKbReadRef(cell.rootDir, binding.executionPrincipal.dispatchId, result.readRef, cell.now())
+          : [result.readRef];
+      const baseReceipt = cell.readResult(opId, result, revision, null, cut);
+      return {
+        ...cell.withHumanSummary(frame(baseReceipt)),
+        readRefs: recordedRefs,
+      };
+    };
+    if (prepared.kind === "cached") {
+      return { kind: "receipt", receipt: finish(prepared.result) };
+    }
+    return {
+      kind: "render",
+      prepared,
+      rootDir: cell.rootDir,
+      finish,
+      fail,
+    };
+  } catch (error) {
+    return { kind: "receipt", receipt: fail(error) };
+  }
+}
+
+/**
+ * Asynchronous Phase 2 for `kb-read --mode image` outside any database read session.
+ */
+export async function completeKbReadImageAction(
+  step: Extract<PreparedKbReadImageStep, { readonly kind: "render" }>,
+): Promise<KbActionReceipt> {
+  const renderPageImage = createDaemonKbPageImageRenderer(step.rootDir);
+  const rendered = await renderPageImage(step.prepared.request);
+  if (!rendered.ok) return step.fail(kbPageImageRenderError(rendered));
+  return step.finish(finalizeKbDocumentPageImage(step.prepared.bundle, step.prepared.page, rendered));
 }
 
 function optionalString(value: unknown): string | undefined {
@@ -247,7 +350,7 @@ export function runKbAction(
   cell: RepoCellOperationalContext,
   action: RepoTaskAction,
   binding: RepoCellBinding,
-): KbActionReceipt {
+): KbActionReceipt | Promise<KbActionReceipt> {
   const userRoot = cell.input.userRoot ?? cell.input.runtimeDaemonRoute?.userRoot;
   const localStore =
     typeof userRoot === "string" && userRoot.length > 0
@@ -352,6 +455,47 @@ export function runKbAction(
 
   if (action.kind === "kb-read") {
     const docId = cell.requiredCellText(action.docId, "docId");
+    const requestedMode = optionalString(action.mode);
+    const requestedPage = optionalNumber(action.page);
+    const requestedAdapter = optionalString(action.adapter);
+    if (requestedMode === "image") {
+      return (async (): Promise<KbActionReceipt> => {
+        const result = await readKbDocumentPageImage(
+          {
+            projection: cell.projection,
+            readContentBlob: (sha256) => cell.store.readContentBlob(sha256),
+            localStore,
+            renderPageImage: createDaemonKbPageImageRenderer(cell.rootDir),
+          },
+          {
+            docId,
+            ...(optionalString(action.scope) ? { scope: optionalString(action.scope) as KbQueryScope } : {}),
+            ...(optionalString(action.section) ? { section: optionalString(action.section)! } : {}),
+            ...(typeof action.lines === "string" ? { lines: action.lines } : {}),
+            ...(requestedPage === undefined ? {} : { page: requestedPage }),
+            mode: "image",
+            ...(requestedAdapter ? { adapter: requestedAdapter } : {}),
+            ...(action.full === true ? { full: true } : {}),
+            aclPrincipals,
+          },
+        );
+        const recordedRefs =
+          binding.executionPrincipal !== undefined
+            ? recordExecutionKbReadRef(cell.rootDir, binding.executionPrincipal.dispatchId, result.readRef, cell.now())
+            : [result.readRef];
+        const revision = cell.projection.readCut().sourceRevision;
+        const baseReceipt = cell.readResult(
+          cell.operationId(action, binding, cell.input.repoId, revision),
+          result,
+          revision,
+          null,
+        );
+        return {
+          ...baseReceipt,
+          readRefs: recordedRefs,
+        };
+      })();
+    }
     const result = readKbDocument(
       {
         projection: cell.projection,
@@ -363,6 +507,8 @@ export function runKbAction(
         ...(optionalString(action.scope) ? { scope: optionalString(action.scope) as KbQueryScope } : {}),
         ...(optionalString(action.section) ? { section: optionalString(action.section)! } : {}),
         ...(typeof action.lines === "string" ? { lines: action.lines } : {}),
+        ...(requestedPage === undefined ? {} : { page: requestedPage }),
+        ...(requestedMode === "text" ? { mode: "text" } : {}),
         ...(action.full === true ? { full: true } : {}),
         aclPrincipals,
       },
