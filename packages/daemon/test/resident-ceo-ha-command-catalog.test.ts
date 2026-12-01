@@ -77,7 +77,13 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
   }
 
   // High-impact governance commands require ha-full-trusted or owner approval.
-  for (const governanceId of ["task-review-consent", "task-complete", "peer-takeover", "task-delete", "decision-accept"]) {
+  for (const governanceId of [
+    "task-review-consent",
+    "task-complete",
+    "peer-takeover",
+    "task-delete",
+    "decision-accept",
+  ]) {
     const entry = residentCeoHaCommandCatalogEntry(governanceId);
     assert.ok(entry, `expected ${governanceId} in catalog`);
     assert.equal(entry.riskTier, "high_impact_governance", `${governanceId} must be high_impact_governance`);
@@ -146,5 +152,7 @@ test("parseResidentCeoTrustedSendersPayload parses CLI strings and object rows a
   );
   assert.throws(() => parseResidentCeoTrustedSendersPayload("not-an-array", codedError), { code: "invalid_field" });
   assert.throws(() => parseResidentCeoTrustedSendersPayload(["person_a=root"], codedError), { code: "invalid_field" });
-  assert.throws(() => parseResidentCeoTrustedSendersPayload(["=ha-operational"], codedError), { code: "invalid_field" });
+  assert.throws(() => parseResidentCeoTrustedSendersPayload(["=ha-operational"], codedError), {
+    code: "invalid_field",
+  });
 });

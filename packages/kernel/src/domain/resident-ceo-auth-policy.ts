@@ -117,7 +117,9 @@ export type ResidentCeoHaCommandOwnership = "none" | "own" | "foreign" | "unreso
 export function aggregateResidentCeoLeaseOwnership(
   leases: readonly ResidentCeoLeaseOwnership[],
 ): Exclude<ResidentCeoHaCommandOwnership, "unresolved"> {
-  if (leases.some((entry) => entry === "foreign_active" || entry === "foreign_expired" || entry === "unattributed_active"))
+  if (
+    leases.some((entry) => entry === "foreign_active" || entry === "foreign_expired" || entry === "unattributed_active")
+  )
     return "foreign";
   if (leases.some((entry) => entry === "own_active" || entry === "own_expired")) return "own";
   return "none";
@@ -180,7 +182,8 @@ export function evaluateResidentCeoHaCommandAuthorization(input: {
     return {
       decision: "deny",
       code: "resident_ceo_foreign_lease_blocked",
-      reason: "Target holds a lease of another principal (or an unattributed active lease); the Resident CEO never overrides it.",
+      reason:
+        "Target holds a lease of another principal (or an unattributed active lease); the Resident CEO never overrides it.",
     };
   if (input.ownership === "unresolved")
     return {

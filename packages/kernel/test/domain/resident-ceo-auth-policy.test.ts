@@ -178,22 +178,13 @@ test("brokered HA command authorization matrix enforces trust x risk x ownership
   };
 
   // Pre-trust hard fail-closed denials.
-  assert.equal(
-    evaluateResidentCeoHaCommandAuthorization({ ...base, approvalGated: false }).decision,
-    "deny",
-  );
-  assert.deepEqual(
-    evaluateResidentCeoHaCommandAuthorization({ ...base, channel: "heartbeat" }),
-    {
-      decision: "deny",
-      code: "resident_ceo_ha_command_channel_denied",
-      reason: "Heartbeat turns have no requesting person and cannot run brokered HA commands.",
-    },
-  );
-  assert.equal(
-    evaluateResidentCeoHaCommandAuthorization({ ...base, riskTier: null }).decision,
-    "deny",
-  );
+  assert.equal(evaluateResidentCeoHaCommandAuthorization({ ...base, approvalGated: false }).decision, "deny");
+  assert.deepEqual(evaluateResidentCeoHaCommandAuthorization({ ...base, channel: "heartbeat" }), {
+    decision: "deny",
+    code: "resident_ceo_ha_command_channel_denied",
+    reason: "Heartbeat turns have no requesting person and cannot run brokered HA commands.",
+  });
+  assert.equal(evaluateResidentCeoHaCommandAuthorization({ ...base, riskTier: null }).decision, "deny");
   assert.equal(
     evaluateResidentCeoHaCommandAuthorization({ ...base, riskTier: "host_admin_forbidden" }).decision,
     "deny",
@@ -266,10 +257,10 @@ test("brokered HA command authorization matrix enforces trust x risk x ownership
   );
 
   // Gate modes: secondary-guard gates trusted peers and proposes untrusted; auto-promote gates both.
-  assert.deepEqual(
-    evaluateResidentCeoHaCommandAuthorization({ ...base, gateMode: "secondary-guard" }),
-    { decision: "gate", reason: "secondary_guard" },
-  );
+  assert.deepEqual(evaluateResidentCeoHaCommandAuthorization({ ...base, gateMode: "secondary-guard" }), {
+    decision: "gate",
+    reason: "secondary_guard",
+  });
   assert.equal(
     evaluateResidentCeoHaCommandAuthorization({ ...base, trust: "untrusted", gateMode: "secondary-guard" }).decision,
     "propose",
@@ -310,9 +301,7 @@ test("parseResidentCeoTurnActions parses ha_command actions and rejects malforme
   );
   assert.equal(badKind.actions[0]?.tier, "rejected");
 
-  const badId = parseResidentCeoTurnActions(
-    JSON.stringify({ action: "ha_command", command: "rm -rf /", args: {} }),
-  );
+  const badId = parseResidentCeoTurnActions(JSON.stringify({ action: "ha_command", command: "rm -rf /", args: {} }));
   assert.equal(badId.actions[0]?.tier, "rejected");
 
   const oversized = parseResidentCeoTurnActions(

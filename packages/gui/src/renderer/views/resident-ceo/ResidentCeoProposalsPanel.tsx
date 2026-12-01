@@ -113,11 +113,7 @@ export function ResidentCeoProposalsPanel({
                 mono
                 testId={`resident-ceo-proposal-command-${proposal.proposalId}`}
               />
-              <StatusTag
-                tone={riskTierTone(haCommand.riskTier)}
-                label={haCommand.riskTier ?? "unclassified"}
-                mono
-              />
+              <StatusTag tone={riskTierTone(haCommand.riskTier)} label={haCommand.riskTier ?? "unclassified"} mono />
             </>
           ) : null}
           <strong className="min-w-0 flex-1 ui-body font-semibold text-text">{proposal.proposedTitle}</strong>

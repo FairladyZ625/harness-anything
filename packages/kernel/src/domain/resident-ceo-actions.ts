@@ -569,7 +569,12 @@ function parseHaCommandRecord(
     );
   }
   if (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
-    return rejectedAction(rawAction, "resident_ceo_invalid_action", "ha_command args must be a JSON object.", rationale);
+    return rejectedAction(
+      rawAction,
+      "resident_ceo_invalid_action",
+      "ha_command args must be a JSON object.",
+      rationale,
+    );
   }
   if (Object.hasOwn(rawArgs, "kind")) {
     return rejectedAction(

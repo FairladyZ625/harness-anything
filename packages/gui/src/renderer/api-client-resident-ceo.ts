@@ -332,7 +332,10 @@ export function isResidentCeoProfile(value: unknown): value is ResidentCeoProfil
     return false;
   if (value.history !== undefined && (!Array.isArray(value.history) || !value.history.every(isResidentCeoHistoryEntry)))
     return false;
-  if (value.actionAudit !== undefined && (!Array.isArray(value.actionAudit) || !value.actionAudit.every(isRendererRecord)))
+  if (
+    value.actionAudit !== undefined &&
+    (!Array.isArray(value.actionAudit) || !value.actionAudit.every(isRendererRecord))
+  )
     return false;
   return true;
 }

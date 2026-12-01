@@ -50,7 +50,12 @@ function makeFixture(options?: {
             known: true,
             internal: false,
             routable: true,
-            riskTier: command === "task-complete" ? "high_impact_governance" : command === "daemon-stop" ? "host_admin_forbidden" : "operational",
+            riskTier:
+              command === "task-complete"
+                ? "high_impact_governance"
+                : command === "daemon-stop"
+                  ? "host_admin_forbidden"
+                  : "operational",
             argErrors: [],
             ownership: "own",
             targetRef: typeof args.taskId === "string" ? `task/${args.taskId}` : null,

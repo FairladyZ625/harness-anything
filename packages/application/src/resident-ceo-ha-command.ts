@@ -143,7 +143,9 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
     entry: Omit<ResidentCeoActionAuditEntry, "auditId" | "recordedAt">,
   ): Promise<void> => {
     const built = deps.buildAuditEntry(entry);
-    await deps.commitProfileMutation(principalPersonId, repoId, (current) => appendResidentCeoActionAudit(current, built));
+    await deps.commitProfileMutation(principalPersonId, repoId, (current) =>
+      appendResidentCeoActionAudit(current, built),
+    );
   };
 
   const auditFields = (input: {
@@ -360,11 +362,16 @@ export function makeResidentCeoHaCommandFlow(deps: ResidentCeoHaCommandFlowDeps)
         `${input.command} held by the decision gate for owner approval (${evaluation.verdict.fallbackReason ?? "not_approved"}).`,
       );
     }
-    const settled = await settleProposal(principalPersonId, findResidentCeoProposal(saved, proposalId), "decider-auto", {
-      decidedByPersonId: principalPersonId,
-      port,
-      repoId,
-    });
+    const settled = await settleProposal(
+      principalPersonId,
+      findResidentCeoProposal(saved, proposalId),
+      "decider-auto",
+      {
+        decidedByPersonId: principalPersonId,
+        port,
+        repoId,
+      },
+    );
     return settled.receipt;
   };
 

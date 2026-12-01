@@ -36,7 +36,10 @@ function createMemoryVault(): CredentialPort {
   };
 }
 
-function writeBrokerCodexStub(parent: string, responses: readonly string[]): {
+function writeBrokerCodexStub(
+  parent: string,
+  responses: readonly string[],
+): {
   readonly executablePath: string;
   readonly statePath: string;
 } {
@@ -369,7 +372,13 @@ test(
       "applied",
     );
     assert.equal(
-      (await host.run(repoId, { kind: "task-release", taskId: "task_active_resume", reason: "Paused before resume" }, zeyuAuth)).outcome,
+      (
+        await host.run(
+          repoId,
+          { kind: "task-release", taskId: "task_active_resume", reason: "Paused before resume" },
+          zeyuAuth,
+        )
+      ).outcome,
       "applied",
     );
 
@@ -379,7 +388,9 @@ test(
       { instanceId: "codex-frozen" },
       zeyuAuth,
       repoId,
-    )) as { readonly instance?: { readonly providerHealth?: { readonly frozen?: boolean; readonly cooldownUntil?: unknown } } };
+    )) as {
+      readonly instance?: { readonly providerHealth?: { readonly frozen?: boolean; readonly cooldownUntil?: unknown } };
+    };
     assert.equal(frozenBefore.instance?.providerHealth?.frozen, true);
     assert.equal(frozenBefore.instance?.providerHealth?.cooldownUntil, null);
 
@@ -456,7 +467,10 @@ test(
         ],
       }),
     ]);
-    const reqA = await sendPeerAsk("person_chenyirun", "Cutover imminent: stop your worker on task_own_stop and release lease.");
+    const reqA = await sendPeerAsk(
+      "person_chenyirun",
+      "Cutover imminent: stop your worker on task_own_stop and release lease.",
+    );
     const peerA = await waitForPeerSettled(host, repoId, reqA, zeyuAuth);
     const replyTextA = peerA.replies?.map((r) => r.claim).join("\n") ?? "";
     assert.ok(replyTextA.includes("[ha:runtime-cancel] executed"), replyTextA);
@@ -481,7 +495,10 @@ test(
     const replyTextB = peerB.replies?.map((r) => r.claim).join("\n") ?? "";
     assert.ok(replyTextB.includes("resident_ceo_foreign_lease_blocked"), replyTextB);
     const shownB = evidence(await host.run(repoId, { kind: "task-show", taskId: "task_foreign_lease" }, zeyuAuth)) as {
-      readonly lease?: { readonly phase?: string; readonly actor?: { readonly principal?: { readonly personId?: string } } } | null;
+      readonly lease?: {
+        readonly phase?: string;
+        readonly actor?: { readonly principal?: { readonly personId?: string } };
+      } | null;
     };
     assert.equal(shownB.lease?.phase, "held");
     assert.equal(shownB.lease?.actor?.principal?.personId, "person_other");
@@ -582,20 +599,29 @@ test(
       { instanceId: "codex-frozen" },
       zeyuAuth,
       repoId,
-    )) as { readonly instance?: { readonly providerHealth?: { readonly frozen?: boolean; readonly lastResetAt?: string | null } } };
+    )) as {
+      readonly instance?: {
+        readonly providerHealth?: { readonly frozen?: boolean; readonly lastResetAt?: string | null };
+      };
+    };
     assert.equal(frozenAfter.instance?.providerHealth?.frozen, false);
     assert.ok(frozenAfter.instance?.providerHealth?.lastResetAt);
 
     const shownF = evidence(await host.run(repoId, { kind: "task-show", taskId: "task_active_resume" }, zeyuAuth)) as {
       readonly task?: { readonly status?: string };
-      readonly lease?: { readonly phase?: string; readonly actor?: { readonly principal?: { readonly personId?: string } } } | null;
+      readonly lease?: {
+        readonly phase?: string;
+        readonly actor?: { readonly principal?: { readonly personId?: string } };
+      } | null;
     };
     assert.equal(shownF.task?.status, "active");
     assert.equal(shownF.lease?.phase, "held");
     assert.equal(shownF.lease?.actor?.principal?.personId, "person_zeyu");
 
     // Verify full audit trail on profile contains triggerPeerRequestId, commandKind, riskTier, senderTrust.
-    const finalStatus = (await ceo("status")) as { readonly profile?: { readonly actionAudit?: readonly ResidentCeoActionAuditEntry[] } };
+    const finalStatus = (await ceo("status")) as {
+      readonly profile?: { readonly actionAudit?: readonly ResidentCeoActionAuditEntry[] };
+    };
     const audit = finalStatus.profile?.actionAudit ?? [];
     assert.ok(
       audit.some(
@@ -619,18 +645,14 @@ test(
     assert.ok(
       audit.some(
         (entry) =>
-          entry.commandKind === "task-start" &&
-          entry.triggerPeerRequestId === reqF &&
-          entry.outcome === "executed",
+          entry.commandKind === "task-start" && entry.triggerPeerRequestId === reqF && entry.outcome === "executed",
       ),
       JSON.stringify(audit),
     );
     assert.ok(
       audit.some(
         (entry) =>
-          entry.commandKind === "agent-run" &&
-          entry.triggerPeerRequestId === reqF &&
-          entry.outcome === "executed",
+          entry.commandKind === "agent-run" && entry.triggerPeerRequestId === reqF && entry.outcome === "executed",
       ),
       JSON.stringify(audit),
     );
@@ -652,15 +674,30 @@ test(
       readonly probabilities: Readonly<Record<string, number>>;
     }[] = [
       // 1. secondary-guard: approve_low_risk (0.94 >= 0.85) -> executes
-      { choice: "approve_low_risk", probabilities: { approve_low_risk: 0.94, require_human_approval: 0.04, insufficient_information: 0.02 } },
+      {
+        choice: "approve_low_risk",
+        probabilities: { approve_low_risk: 0.94, require_human_approval: 0.04, insufficient_information: 0.02 },
+      },
       // 2. secondary-guard: require_human_approval -> held pending_approval
-      { choice: "require_human_approval", probabilities: { approve_low_risk: 0.08, require_human_approval: 0.88, insufficient_information: 0.04 } },
+      {
+        choice: "require_human_approval",
+        probabilities: { approve_low_risk: 0.08, require_human_approval: 0.88, insufficient_information: 0.04 },
+      },
       // 3. auto-promote untrusted: approve_low_risk below threshold (0.70 < 0.85) -> held
-      { choice: "approve_low_risk", probabilities: { approve_low_risk: 0.7, require_human_approval: 0.2, insufficient_information: 0.1 } },
+      {
+        choice: "approve_low_risk",
+        probabilities: { approve_low_risk: 0.7, require_human_approval: 0.2, insufficient_information: 0.1 },
+      },
       // 4. auto-promote untrusted: insufficient_information -> held
-      { choice: "insufficient_information", probabilities: { approve_low_risk: 0.1, require_human_approval: 0.15, insufficient_information: 0.75 } },
+      {
+        choice: "insufficient_information",
+        probabilities: { approve_low_risk: 0.1, require_human_approval: 0.15, insufficient_information: 0.75 },
+      },
       // 5. auto-promote untrusted: approve_low_risk (0.93 >= 0.85) -> executes
-      { choice: "approve_low_risk", probabilities: { approve_low_risk: 0.93, require_human_approval: 0.04, insufficient_information: 0.03 } },
+      {
+        choice: "approve_low_risk",
+        probabilities: { approve_low_risk: 0.93, require_human_approval: 0.04, insufficient_information: 0.03 },
+      },
     ];
 
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
@@ -687,11 +724,36 @@ test(
     const { port } = server.address() as AddressInfo;
 
     const stub = writeBrokerCodexStub(parent, [
-      JSON.stringify({ action: "ha_command", command: "task-annotate", args: { taskId: "task_gate_1", note: "Note 1" }, rationale: "Safe note 1" }),
-      JSON.stringify({ action: "ha_command", command: "task-annotate", args: { taskId: "task_gate_1", note: "Note 2" }, rationale: "Guarded note 2" }),
-      JSON.stringify({ action: "ha_command", command: "task-annotate", args: { taskId: "task_gate_1", note: "Note 3" }, rationale: "Low confidence note 3" }),
-      JSON.stringify({ action: "ha_command", command: "task-annotate", args: { taskId: "task_gate_1", note: "Note 4" }, rationale: "Abstain note 4" }),
-      JSON.stringify({ action: "ha_command", command: "task-annotate", args: { taskId: "task_gate_1", note: "Note 5" }, rationale: "Auto-promote note 5" }),
+      JSON.stringify({
+        action: "ha_command",
+        command: "task-annotate",
+        args: { taskId: "task_gate_1", note: "Note 1" },
+        rationale: "Safe note 1",
+      }),
+      JSON.stringify({
+        action: "ha_command",
+        command: "task-annotate",
+        args: { taskId: "task_gate_1", note: "Note 2" },
+        rationale: "Guarded note 2",
+      }),
+      JSON.stringify({
+        action: "ha_command",
+        command: "task-annotate",
+        args: { taskId: "task_gate_1", note: "Note 3" },
+        rationale: "Low confidence note 3",
+      }),
+      JSON.stringify({
+        action: "ha_command",
+        command: "task-annotate",
+        args: { taskId: "task_gate_1", note: "Note 4" },
+        rationale: "Abstain note 4",
+      }),
+      JSON.stringify({
+        action: "ha_command",
+        command: "task-annotate",
+        args: { taskId: "task_gate_1", note: "Note 5" },
+        rationale: "Auto-promote note 5",
+      }),
     ]);
     const installation = {
       installationId: "ceo-gate-codex",
@@ -797,7 +859,14 @@ test(
       };
       const asked = await host.run(
         repoId,
-        { kind: "peer-ask", requestKind: "question", toPersonId: "person_zeyu", summary, claim: summary, requestedAction: summary },
+        {
+          kind: "peer-ask",
+          requestKind: "question",
+          toPersonId: "person_zeyu",
+          summary,
+          claim: summary,
+          requestedAction: summary,
+        },
         senderAuth,
       );
       assert.equal(asked.outcome, "applied", JSON.stringify(asked));

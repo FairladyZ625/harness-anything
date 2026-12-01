@@ -23,7 +23,10 @@ import { validateCatalogActionPayload } from "./protocol/daemon-protocol-validat
 import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 
 export interface ResidentCeoHaBrokerBridge {
-  readonly host: Pick<DaemonHost, "run" | "read" | "spawnRuntime" | "cancelRuntime" | "residentCeo" | "runtimeInstance"> &
+  readonly host: Pick<
+    DaemonHost,
+    "run" | "read" | "spawnRuntime" | "cancelRuntime" | "residentCeo" | "runtimeInstance"
+  > &
     Partial<Pick<DaemonHost, "steerRuntime" | "handoffRuntime">>;
   readonly codedError: (code: string, message: string) => Error;
   readonly now?: () => string;
@@ -63,11 +66,15 @@ function argumentErrors(entry: ResidentCeoHaCommandCatalogEntry, args: Readonly<
   if (entry.allowedArgs !== null)
     for (const field of Object.keys(args))
       if (!entry.allowedArgs.includes(field))
-        errors.push(`${entry.command} accepts only ${entry.allowedArgs.join(", ")} from the Resident CEO; got ${field}.`);
+        errors.push(
+          `${entry.command} accepts only ${entry.allowedArgs.join(", ")} from the Resident CEO; got ${field}.`,
+        );
   for (const field of entry.deniedArgs)
     if (Object.hasOwn(args, field)) errors.push(`${entry.command} does not accept ${field} from the Resident CEO.`);
   if (entry.method === "repo.task.run" || entry.method === "repo.task.read")
-    errors.push(...validateCatalogActionPayload({ payload: { action: { ...args, kind: entry.actionKind } as JsonObject } }));
+    errors.push(
+      ...validateCatalogActionPayload({ payload: { action: { ...args, kind: entry.actionKind } as JsonObject } }),
+    );
   return errors;
 }
 
@@ -90,7 +97,9 @@ function receiptFailureMessage(receipt: Readonly<Record<string, unknown>>, fallb
 }
 
 function boundDetail(value: string): string {
-  return value.length <= RESIDENT_CEO_MAX_HA_DETAIL_CHARS ? value : `${value.slice(0, RESIDENT_CEO_MAX_HA_DETAIL_CHARS - 1)}…`;
+  return value.length <= RESIDENT_CEO_MAX_HA_DETAIL_CHARS
+    ? value
+    : `${value.slice(0, RESIDENT_CEO_MAX_HA_DETAIL_CHARS - 1)}…`;
 }
 
 function targetRefOf(args: Readonly<Record<string, unknown>>): string | null {
@@ -117,8 +126,14 @@ export function makeResidentCeoHaBroker(
 ): ResidentCeoHaCommandPort {
   const nowIso = (): string => bridge.now?.() ?? new Date().toISOString();
 
-  const taskLeaseOwnership = async (taskId: string, principalPersonId: string): Promise<ResidentCeoLeaseOwnership | null> => {
-    const shown = (await bridge.host.run(repoId, { kind: "task-show", taskId }, auth)) as unknown as Record<string, unknown>;
+  const taskLeaseOwnership = async (
+    taskId: string,
+    principalPersonId: string,
+  ): Promise<ResidentCeoLeaseOwnership | null> => {
+    const shown = (await bridge.host.run(repoId, { kind: "task-show", taskId }, auth)) as unknown as Record<
+      string,
+      unknown
+    >;
     if (shown.outcome !== "applied" && shown.outcome !== "no_changes") return null;
     const evidence = parseEvidence(shown.evidence);
     if (!evidence?.task || typeof evidence.task !== "object") return null;
@@ -212,7 +227,10 @@ export function makeResidentCeoHaBroker(
   const execute: ResidentCeoHaCommandPort["execute"] = async (input): Promise<ResidentCeoHaCommandExecution> => {
     const entry = catalogEntry(input.command);
     if (entry === null || !isRoutable(entry, bridge.host))
-      throw bridge.codedError("resident_ceo_ha_command_unroutable", `${input.command} has no Resident CEO broker route.`);
+      throw bridge.codedError(
+        "resident_ceo_ha_command_unroutable",
+        `${input.command} has no Resident CEO broker route.`,
+      );
     const args = input.args as JsonObject;
     const targetRef = targetRefOf(input.args);
     if (repoActionMethods.has(entry.method)) {
@@ -229,7 +247,9 @@ export function makeResidentCeoHaBroker(
       const evidence = typeof receipt.evidence === "string" ? receipt.evidence : "";
       const parsed = entry.method === "repo.task.create" ? parseEvidence(evidence) : null;
       const createdTask =
-        parsed?.task && typeof parsed.task === "object" && typeof (parsed.task as { taskId?: unknown }).taskId === "string"
+        parsed?.task &&
+        typeof parsed.task === "object" &&
+        typeof (parsed.task as { taskId?: unknown }).taskId === "string"
           ? (parsed.task as { taskId: string }).taskId
           : null;
       return {
@@ -243,12 +263,7 @@ export function makeResidentCeoHaBroker(
       };
     }
     if (repoReadMethods.has(entry.method)) {
-      const read = await bridge.host.read(
-        repoId,
-        entry.method as Parameters<DaemonHost["read"]>[1],
-        args,
-        auth,
-      );
+      const read = await bridge.host.read(repoId, entry.method as Parameters<DaemonHost["read"]>[1], args, auth);
       return {
         resultRef: targetRef,
         detail: boundDetail(`${input.command}: ${JSON.stringify(read)}`),

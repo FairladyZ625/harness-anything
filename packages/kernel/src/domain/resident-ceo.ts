@@ -529,7 +529,10 @@ export function evaluateResidentCeoHaCommandGateDecision(input: {
   });
   if (gate.mode === "off" || !isValidGateMinConfidence(gate.minConfidence)) {
     const confidence = selected !== null ? readOptionProbability(input.observation.distribution, selected) : null;
-    return { allowAutoPromote: false, verdict: buildVerdict(gate.mode === "off" ? "gate_mode_off" : "invalid_min_confidence", confidence) };
+    return {
+      allowAutoPromote: false,
+      verdict: buildVerdict(gate.mode === "off" ? "gate_mode_off" : "invalid_min_confidence", confidence),
+    };
   }
   return scoreResidentCeoGateObservation(input.observation, gate.minConfidence, "", buildVerdict);
 }
