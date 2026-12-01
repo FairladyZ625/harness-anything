@@ -312,22 +312,27 @@ export const daemonRuntimeSessionPolicySources = [
 
 export const daemonResidentCeoPolicySources = [
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-host-runtime-api.ts#createDaemonHostRuntimeApi.residentCeoService.service.runtime.run.receipt.mcpPolicy:10b79b4f8c0b0052d770c191c1551d40",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#WATCHER_RETRY_DELAY_MS:a475cdc82efd581ee76044914908638b",
+    "residentCeoInbox",
+    "Resident CEO inbox watcher retries recoverable errors on a bounded 5-second interval unless nudged earlier.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.residentCeoService.service.runtime.run.receipt.mcpPolicy:10b79b4f8c0b0052d770c191c1551d40",
     "residentCeoRuntime",
     "Resident CEO runtime turns use the disabled MCP policy.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-host-runtime-api.ts#createDaemonHostRuntimeApi.watchResidentCeoInbox.run.page.limit:0dd585c292e12f6bf0b47a1d330750d6",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.page.limit:0dd585c292e12f6bf0b47a1d330750d6",
     "residentCeoInbox",
     "Resident CEO inbox reads use the bounded page limit.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-host-runtime-api.ts#createDaemonHostRuntimeApi.watchResidentCeoInbox.run.receipt.limit:5fe71253427187a597c501af26bb9f84",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.receipt.limit:5fe71253427187a597c501af26bb9f84",
     "residentCeoInbox",
     "Resident CEO peer inbox scans use the bounded 20-item page limit.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-host-runtime-api.ts#createDaemonHostRuntimeApi.watchResidentCeoInbox.run.waitForEvents.page.limit:bf38217595aafee0d2b364031d7e7000",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.waitForEvents.limit:bf38217595aafee0d2b364031d7e7000",
     "residentCeoInbox",
     "Resident CEO event reads use the bounded page limit.",
   ],
@@ -756,10 +761,7 @@ export const residentCeoJudgments = [
     output: "void or ResidentCeoProfileError",
     failureCodes: ["resident_ceo_principal_mismatch"],
     explain: "A resident CEO profile may only be read or updated by its anchored principal person.",
-    consumers: [
-      "packages/application/src/resident-ceo.ts",
-      "packages/daemon/src/daemon-host/daemon-host-runtime-api.ts",
-    ],
+    consumers: ["packages/application/src/resident-ceo.ts", "packages/daemon/src/daemon-host/resident-ceo-runtime.ts"],
     sources: [
       {
         candidateId:

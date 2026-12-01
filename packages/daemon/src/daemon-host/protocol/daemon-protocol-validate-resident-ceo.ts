@@ -54,6 +54,28 @@ function isValidHistoryEntry(value: unknown): boolean {
   );
 }
 
+function isValidWatcherStatus(value: unknown): boolean {
+  if (!isJsonObject(value)) return false;
+  return (
+    (value.state === "starting" ||
+      value.state === "active" ||
+      value.state === "retrying" ||
+      value.state === "inactive" ||
+      value.state === "repo_mismatch") &&
+    typeof value.active === "boolean" &&
+    typeof value.repoId === "string" &&
+    isNullableString(value.profileRepoId) &&
+    isNullableString(value.startedAt) &&
+    isNullableString(value.lastCheckedAt) &&
+    typeof value.consecutiveFailures === "number" &&
+    Number.isSafeInteger(value.consecutiveFailures) &&
+    value.consecutiveFailures >= 0 &&
+    isNullableString(value.lastErrorCode) &&
+    isNullableString(value.lastErrorMessage) &&
+    isNullableString(value.lastErrorAt)
+  );
+}
+
 /**
  * Validates `repo.residentCeo.*` RPC responses without forcing them through `command-receipt/v2`.
  * Preserves N/N-1 compatibility by accepting absent optional Phase 2/3 fields from older daemons
@@ -66,6 +88,8 @@ export function validateResidentCeoRpcResult(method: string, value: unknown): re
     return [validationError(method, "profile", value.profile, "must be null or a valid resident-ceo-profile/v1")];
   if (value.summary !== undefined && typeof value.summary !== "string")
     return [validationError(method, "summary", value.summary, "must be a string")];
+  if (value.watcher !== undefined && !isValidWatcherStatus(value.watcher))
+    return [validationError(method, "watcher", value.watcher, "must be a valid resident CEO watcher status")];
   if (method === "repo.residentCeo.chat" && value.response !== undefined && !isNullableString(value.response))
     return [validationError(method, "response", value.response, "must be a string or null")];
   if (

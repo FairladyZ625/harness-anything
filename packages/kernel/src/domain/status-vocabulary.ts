@@ -117,6 +117,7 @@ import {
   residentCeoProfileStatuses,
   residentCeoProposalStatuses,
   residentCeoWakeStatuses,
+  residentCeoWatcherStates,
 } from "./resident-ceo.ts";
 
 export { statusWordRegister } from "./status-word-register.ts";
@@ -184,6 +185,15 @@ export const statusVocabularies: readonly StatusVocabulary[] = [
     words: ["done", "cancelled"],
     subsetOf: "task.status",
     note: "Terminal task statuses propagated back to a promoted PeerRequest by the resident CEO watcher.",
+  },
+  {
+    id: "resident-ceo.watcher-state",
+    entity: "RuntimeSession",
+    field: "resident CEO watcher state",
+    module: "packages/kernel/src/domain/resident-ceo.ts",
+    anchor: "residentCeoWatcherStates",
+    words: residentCeoWatcherStates,
+    note: "Live in-memory inbox watcher health reported alongside persisted resident CEO status.",
   },
   {
     id: "daemon.resident-ceo.proposal-status",

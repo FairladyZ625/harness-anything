@@ -24,6 +24,7 @@ export const RESIDENT_CEO_DEFAULT_GATE_MIN_CONFIDENCE = 0.85;
 export const RESIDENT_CEO_GATE_ABSTAIN_OPTION_ID = "insufficient_information" as const;
 export const residentCeoWakeCauses = ["heartbeat", "peer-request", "human-chat"] as const;
 export const residentCeoProfileStatuses = ["stopped", "running"] as const;
+export const residentCeoWatcherStates = ["starting", "active", "retrying", "inactive", "repo_mismatch"] as const;
 export const residentCeoWakeStatuses = ["running", "succeeded", "failed"] as const;
 export const residentCeoExecutionPolicies = ["advisory-only", "approval-gated"] as const;
 export const residentCeoProposalStatuses = ["pending_approval", "promoted", "rejected", "failed"] as const;
@@ -37,6 +38,7 @@ export const residentCeoGateOptionIds = [
 
 export type ResidentCeoWakeCause = (typeof residentCeoWakeCauses)[number];
 export type ResidentCeoProfileStatus = (typeof residentCeoProfileStatuses)[number];
+export type ResidentCeoWatcherState = (typeof residentCeoWatcherStates)[number];
 export type ResidentCeoWakeStatus = (typeof residentCeoWakeStatuses)[number];
 export type ResidentCeoExecutionPolicy = (typeof residentCeoExecutionPolicies)[number];
 export type ResidentCeoProposalStatus = (typeof residentCeoProposalStatuses)[number];

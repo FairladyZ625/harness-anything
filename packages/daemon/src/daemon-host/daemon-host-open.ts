@@ -1083,6 +1083,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         latchUnavailable(repoId, unavailableStatus(repoId, registeredRoot, registered.repo.mode, error));
       }
     startReplicaSyncs();
+    restoreResidentCeos({ repoId: id });
     return registered;
   };
   const point = () => ({
@@ -1606,7 +1607,20 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         })
           .then(() => managedRbac.run(request))
           .then(identityReadiness.observeConfigured, identityReadiness.observeConfigureFailure);
-      })();
+      })().then((result) => {
+        if (
+          request.operation === "edge-join" ||
+          ((request.operation === "login-poll" ||
+            request.operation === "login-complete" ||
+            request.operation === "session") &&
+            result !== null &&
+            typeof result === "object" &&
+            "authenticated" in result &&
+            (result as { authenticated?: unknown }).authenticated === true)
+        )
+          restoreResidentCeos();
+        return result;
+      });
     },
     close: async () => {
       closeController.abort(new Error("daemon closed"));
@@ -1662,6 +1676,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     repointStreamHooks: replicaTransitions.repointStreamHooks,
     startReplicaSyncs: (repoId) => startReplicaSyncs(repoId),
     refreshEdgeReplicaStatus: refreshRepoReplicaStatus,
+    onRepointCommitted: (repoId) => restoreResidentCeos({ repoId, resetEventCursor: true }),
     recordLifecycle: input.recordLifecycle,
   });
   const startReplicaSyncs = (admittedRepoId?: string): void => {
@@ -1897,10 +1912,16 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   }
   async function refreshRegistry(): Promise<void> {
     await refreshRegistryImpl(extracted);
-    if (!closing) startReplicaSyncs();
+    if (!closing) {
+      startReplicaSyncs();
+      restoreResidentCeos();
+    }
   }
   function attemptHostRecovery(repoId: string): Promise<void> {
-    return attemptHostRecoveryImpl(extracted, repoId);
+    const hadCell = cells.has(repoId);
+    return attemptHostRecoveryImpl(extracted, repoId).then(() => {
+      if (!closing && !hadCell && cells.has(repoId)) restoreResidentCeos({ repoId });
+    });
   }
   function waitForWarming(repoId: string): Promise<void> {
     return waitForWarmingImpl(extracted, repoId);

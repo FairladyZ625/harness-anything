@@ -1612,12 +1612,23 @@
         ]
       },
       {
+        "id": "daemon/src/protocol/daemon-protocol-validate-resident-ceo.ts#isValidWatcherStatus",
+        "symbol": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidWatcherStatus",
+        "explain": "N/N-1 wire-response structural validator for optional live Resident CEO watcher health returned by repo.residentCeo.status.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidWatcherStatus:e4fd9f9ed7c009a9c82694a8424e3fd8",
+            "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidWatcherStatus"
+          }
+        ]
+      },
+      {
         "id": "daemon/src/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult",
         "symbol": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult",
         "explain": "Daemon protocol result validator for all repo.residentCeo.* JSON-RPC methods so custom Resident CEO responses do not fall through to command-receipt/v2 validation.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:1e1735f2e7aaf4d397c6b56c7b7a9350",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:bf8c972109e189de0900c1d9219cef6e",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult"
           }
         ]
