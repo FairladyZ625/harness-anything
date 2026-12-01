@@ -30,6 +30,8 @@ export interface OidcSessionStorePort {
   readonly write: (value: string) => void;
   readonly delete: () => void;
   readonly retireBootstrap: () => void;
+  /** Serializes cross-process session mutations (refresh/logout) on the backing store when supported. */
+  readonly withLock?: <T>(operation: () => Promise<T>) => Promise<T>;
 }
 
 export interface OidcSessionPorts {
@@ -52,6 +54,8 @@ export interface StoredSession {
   readonly personId: string;
   /** When the access token lapses; a use at or near this moment renews it first. */
   readonly expiresAt: number;
+  /** Issued access-token lifespan in milliseconds, used to bound renewal margins for short-lived tokens. */
+  readonly accessTokenLifespanMs?: number;
   /** Ordinary SSO expiry; offline sessions have no locally inferred deadline. Keycloak decides on refresh. */
   readonly sessionExpiresAt: number | null;
   readonly roles: readonly string[];

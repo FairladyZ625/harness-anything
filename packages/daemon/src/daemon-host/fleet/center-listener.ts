@@ -95,6 +95,7 @@ import {
   BASEBACKUP_V4_CAPABILITY,
   CENTER_MOVED_DETAILS_CAPABILITY,
   OBJECT_MANIFEST_TOTALS_CAPABILITY,
+  REPLICA_TOKEN_REFRESH_CAPABILITY,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
   SNAPSHOT_RESUME_CAPABILITY,
@@ -533,6 +534,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       });
       throw new FleetFault(failure.code, failure.message);
     }
+    let currentAccessToken = accessToken;
     const acceptedCapabilities = [
       ...(frame.capabilities?.includes(SNAPSHOT_RESUME_CAPABILITY) ? [SNAPSHOT_RESUME_CAPABILITY] : []),
       ...(frame.capabilities?.includes(SNAPSHOT_BINARY_WIRE_CAPABILITY) ? [SNAPSHOT_BINARY_WIRE_CAPABILITY] : []),
@@ -540,6 +542,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       ...(frame.capabilities?.includes(BASEBACKUP_V4_CAPABILITY) ? [BASEBACKUP_V4_CAPABILITY] : []),
       ...(supportsCenterMovedDetails ? [CENTER_MOVED_DETAILS_CAPABILITY] : []),
       ...(frame.capabilities?.includes(OBJECT_MANIFEST_TOTALS_CAPABILITY) ? [OBJECT_MANIFEST_TOTALS_CAPABILITY] : []),
+      ...(frame.capabilities?.includes(REPLICA_TOKEN_REFRESH_CAPABILITY) ? [REPLICA_TOKEN_REFRESH_CAPABILITY] : []),
     ];
     await peer.send({
       type: "replica.accept",
@@ -573,10 +576,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       };
     };
     const source = {
+      updateAccessToken: (nextAccessToken: string) => {
+        currentAccessToken = nextAccessToken;
+      },
       authorize: async () => {
         try {
           writerEpoch.assert(frame.repoId, owned.epoch, owned.holderId);
-          await admitReplica(nodeId, frame.repoId, accessToken);
+          await admitReplica(nodeId, frame.repoId, currentAccessToken);
         } catch (error) {
           if (error instanceof FleetFault && error.code === "authorization_denied")
             await peer.send({ type: "replica.resync", reason: "authorization_denied" });

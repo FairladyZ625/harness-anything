@@ -133,6 +133,7 @@
     "packages/authorization/src/keycloak/managed-rbac-listener-certificate.ts",
     "packages/authorization/src/keycloak/managed-rbac-relocation.ts",
     "packages/authorization/src/keycloak/managed-rbac-service.ts",
+    "packages/authorization/src/keycloak/oidc-session-store-lock.ts",
     "packages/authorization/src/builtin/builtin-session-service.ts",
     "packages/authorization/src/builtin/state.ts",
     "packages/daemon/src/daemon-host/access-admin-state.ts",

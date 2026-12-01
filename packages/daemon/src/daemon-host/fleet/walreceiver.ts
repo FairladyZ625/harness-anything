@@ -21,6 +21,7 @@ import {
   CENTER_MOVED_DETAILS_CAPABILITY,
   isBaseBackupMetadata,
   OBJECT_MANIFEST_TOTALS_CAPABILITY,
+  REPLICA_TOKEN_REFRESH_CAPABILITY,
   ReplicationError,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
@@ -399,6 +400,8 @@ export async function runWalReceiver(input: {
   /** Bounds parser scratch space; events stream to a replayable staging file. */
   readonly maxBufferedBytes: number;
   readonly signal: AbortSignal;
+  /** Supplies a refreshed access token for `replica.ack` when the center supports `replica-token-refresh/v1`. */
+  readonly refreshAccessToken?: () => Promise<string | undefined>;
 }): Promise<void> {
   let frameSize: number | null = null;
   const { peer, target, signal } = input;
@@ -453,6 +456,7 @@ export async function runWalReceiver(input: {
         BASEBACKUP_V4_CAPABILITY,
         CENTER_MOVED_DETAILS_CAPABILITY,
         OBJECT_MANIFEST_TOTALS_CAPABILITY,
+        REPLICA_TOKEN_REFRESH_CAPABILITY,
         ...(input.resumeOnly ? [REPOINT_RESUME_ONLY] : []),
       ],
       ...(stagedResume ? { resumeSnapshot: { snapshotId: stagedResume.snapshotId, offset: stagedResume.offset } } : {}),
@@ -483,6 +487,7 @@ export async function runWalReceiver(input: {
         new Error(`Center requires task event shape ${handshake.taskEventShapeVersion}; upgrade this edge.`),
         { code: "edge_upgrade_required" },
       );
+    const supportsTokenRefresh = handshake.capabilities?.includes(REPLICA_TOKEN_REFRESH_CAPABILITY) ?? false;
     const reportFailure = async (error: unknown): Promise<void> => {
       const failure = contextualize(error) as Error & { code?: unknown };
       if (typeof failure.code !== "string") failure.code = "replica_apply_failed";
@@ -500,6 +505,17 @@ export async function runWalReceiver(input: {
         }
       }
     };
+    const readRefreshedAccessToken = async (): Promise<
+      { readonly refreshed: true; readonly token: string } | { readonly refreshed: false }
+    > => {
+      if (!supportsTokenRefresh || !input.refreshAccessToken) return { refreshed: false };
+      try {
+        const token = await input.refreshAccessToken();
+        return token ? { refreshed: true, token } : { refreshed: false };
+      } catch {
+        return { refreshed: false };
+      }
+    };
     const ack = async (position: ReplicationPosition) => {
       try {
         await target.project(position);
@@ -507,7 +523,13 @@ export async function runWalReceiver(input: {
         await reportFailure(error);
         throw error;
       }
-      await peer.send({ type: "replica.ack", durable: position, applied: position });
+      const refresh = await readRefreshedAccessToken();
+      await peer.send({
+        type: "replica.ack",
+        durable: position,
+        applied: position,
+        ...(refresh.refreshed ? { accessToken: refresh.token } : {}),
+      });
     };
     const expect = async (
       type: "replica.backup.end" | "replica.commit.end" | "replica.object.end" | "replica.objects.pack.end",

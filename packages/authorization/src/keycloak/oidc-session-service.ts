@@ -16,12 +16,15 @@ import {
   clientFields,
   coded,
   decodeJwtPayload,
+  extractTransientTransportCode,
   realmRoles,
   requiredNumber,
   requiredString,
   transientTransportFailure,
   unavailable,
+  withBoundedLoginTransportRetry,
 } from "./oidc-session-helpers.ts";
+import { withSessionStoreLock } from "./oidc-session-store-lock.ts";
 import type { IdentityAuthenticationContext } from "@harness-anything/kernel";
 import type { KeycloakSessionHost } from "./session-host.ts";
 import { keycloakConsoleUrl, managedRbacListenerUrl, managedRbacSessionStore } from "./managed-rbac-service.ts";
@@ -215,31 +218,33 @@ export class OidcSessionService {
       await this.#closeDeviceGateway(previous);
       await this.#reportDevice(previous, false);
     }
-    const authority = authorityOverride ?? (await this.#loginAuthority(loginTarget)),
-      verifier = this.#ports.randomBytes(32).toString("base64url");
+    const verifier = this.#ports.randomBytes(32).toString("base64url");
+    let authority: OidcLoginAuthority;
     let issuer: string;
     let response: Response;
     try {
-      issuer = await this.#issuer(authority);
+      authority = authorityOverride ?? (await withBoundedLoginTransportRetry(() => this.#loginAuthority(loginTarget)));
+      issuer = await withBoundedLoginTransportRetry(() => this.#issuer(authority));
       this.#centers.write(loginTarget, { authority, issuer });
-      response = await this.#fetchAuthority(
-        authority,
-        `${authority.url}/realms/${encodeURIComponent(authority.realm)}/protocol/openid-connect/auth/device`,
-        {
-          method: "POST",
-          body: new URLSearchParams({
-            ...clientFields(authority),
-            scope: authority.clientId.startsWith("harness-node-")
-              ? "openid profile email offline_access"
-              : "openid profile email",
-            code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-            code_challenge_method: "S256",
-          }),
-        },
+      response = await withBoundedLoginTransportRetry(() =>
+        this.#fetchAuthority(
+          authority,
+          `${authority.url}/realms/${encodeURIComponent(authority.realm)}/protocol/openid-connect/auth/device`,
+          {
+            method: "POST",
+            body: new URLSearchParams({
+              ...clientFields(authority),
+              scope: authority.clientId.startsWith("harness-node-")
+                ? "openid profile email offline_access"
+                : "openid profile email",
+              code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+              code_challenge_method: "S256",
+            }),
+          },
+        ),
       );
     } catch (error) {
-      tagDeviceTransportFailure(error);
-      throw error;
+      throw normalizeDeviceTransportFailure(error);
     }
     if (!response.ok)
       throw coded("oidc_device_rejected", `Keycloak device authorization returned HTTP ${response.status}.`);
@@ -271,7 +276,11 @@ export class OidcSessionService {
       ...(gateway ? { gateway } : {}),
     };
     this.#centers.write(loginTarget, { authority, issuer });
-    await this.#reportDevice(this.#device, true);
+    try {
+      await withBoundedLoginTransportRetry(() => this.#reportDevice(this.#device!, true));
+    } catch (error) {
+      throw normalizeDeviceTransportFailure(error);
+    }
     return {
       ok: true,
       pending: true,
@@ -439,10 +448,12 @@ export class OidcSessionService {
     if (actualIssuer !== issuer)
       throw coded("oidc_issuer_mismatch", "The Keycloak token issuer does not match the selected center.");
     const store = this.#sessionStore(issuer, authority.realm),
-      userResponse = await this.#fetchAuthority(
-        authority,
-        `${authority.url}/realms/${encodeURIComponent(authority.realm)}/protocol/openid-connect/userinfo`,
-        { headers: { authorization: `Bearer ${accessToken}` } },
+      userResponse = await withBoundedLoginTransportRetry(() =>
+        this.#fetchAuthority(
+          authority,
+          `${authority.url}/realms/${encodeURIComponent(authority.realm)}/protocol/openid-connect/userinfo`,
+          { headers: { authorization: `Bearer ${accessToken}` } },
+        ),
       );
     if (!userResponse.ok)
       throw coded("oidc_identity_rejected", `Keycloak userinfo returned HTTP ${userResponse.status}.`);
@@ -457,14 +468,18 @@ export class OidcSessionService {
     );
     this.#centers.write(loginTarget, { authority, issuer });
     if (generation === undefined) {
-      this.#writeSession(session, store);
-      ++this.#sessionGeneration;
+      await withSessionStoreLock(store, async () => {
+        this.#writeSession(session, store);
+        ++this.#sessionGeneration;
+      });
     } else
       await this.serialize(async () => {
         // Serialize with renewal/logout; a late exchange must not replace the newer session.
         this.#assertLoginGeneration(generation);
-        this.#writeSession(session, store);
-        ++this.#sessionGeneration;
+        await withSessionStoreLock(store, async () => {
+          this.#writeSession(session, store);
+          ++this.#sessionGeneration;
+        });
       });
     return { ok: true, authenticated: true, personId: session.personId, expiresAt: session.sessionExpiresAt };
   }
@@ -516,9 +531,12 @@ export class OidcSessionService {
     this.#device = undefined;
     return this.serialize(async () => {
       if (device) await this.#closeDeviceGateway(device);
-      const { authority: targetAuthority, sessionStore } = await this.#centerIdentity(loginTarget),
+      const { authority: targetAuthority, sessionStore } = await this.#centerIdentity(loginTarget);
+      let session: StoredSession | undefined;
+      await withSessionStoreLock(sessionStore, async () => {
         session = this.#session(sessionStore);
-      sessionStore.delete();
+        sessionStore.delete();
+      });
       if (session) {
         const authority = session.authority?.clientId ? (session.authority as OidcLoginAuthority) : targetAuthority,
           response = await this.#fetchAuthority(
@@ -1253,8 +1271,10 @@ export class OidcSessionService {
   }
 
   async #useCurrent(sessionStore: OidcSessionStorePort): Promise<SessionUse> {
-    const current = this.#session(sessionStore);
-    return current && this.#lapsing(current) ? this.#renew(current, sessionStore) : { session: current };
+    return withSessionStoreLock(sessionStore, async () => {
+      const current = this.#session(sessionStore);
+      return current && this.#lapsing(current) ? this.#renew(current, sessionStore) : { session: current };
+    });
   }
 
   #lapsing(session: StoredSession): boolean {
@@ -1265,12 +1285,24 @@ export class OidcSessionService {
       session.authority?.clientId === undefined &&
       session.loginTarget !== undefined &&
       Boolean(this.#host.readFleetEdgeConfig(session.loginTarget));
-    const marginMs = hasNodeClient || hasLegacyNodeAuthority ? nodeRenewalMarginMs : renewalMarginMs;
+    const baseMarginMs = hasNodeClient || hasLegacyNodeAuthority ? nodeRenewalMarginMs : renewalMarginMs;
+    const lifespanMs = session.accessTokenLifespanMs;
+    const marginMs =
+      hasNodeClient && typeof lifespanMs === "number" && Number.isFinite(lifespanMs) && lifespanMs > 0
+        ? Math.min(
+            baseMarginMs,
+            Math.max(Math.min(renewalMarginMs, Math.floor(lifespanMs / 2)), Math.floor(lifespanMs / 3)),
+          )
+        : baseMarginMs;
     return session.expiresAt - this.#ports.now() <= marginMs;
   }
 
-  /** One refresh grant runs at a time; only an explicit invalid_grant ends the session. */
-  async #renew(session: StoredSession, sessionStore: OidcSessionStorePort): Promise<SessionUse> {
+  /** One refresh grant runs at a time; only an explicit invalid_grant with unchanged disk state ends the session. */
+  async #renew(
+    session: StoredSession,
+    sessionStore: OidcSessionStorePort,
+    allowAdoptedRetry = true,
+  ): Promise<SessionUse> {
     const generation = this.#sessionGeneration,
       edge = session.loginTarget ? this.#host.readFleetEdgeConfig(session.loginTarget) : null,
       authority =
@@ -1311,6 +1343,20 @@ export class OidcSessionService {
     if (response.status === 400) {
       const rejection = (await response.json()) as { readonly error?: unknown };
       if (rejection.error === "invalid_grant") {
+        // Under single-use refresh tokens (revoke_refresh_token=true), a sibling process may have
+        // rotated and persisted a newer refresh token while this request was in flight. Re-read
+        // before deleting so a concurrent renewal adopts the sibling's session instead of wiping it.
+        const latest = this.#session(sessionStore);
+        if (
+          latest &&
+          latest.issuer === session.issuer &&
+          latest.subject === session.subject &&
+          latest.personId === session.personId &&
+          latest.refreshToken !== session.refreshToken
+        ) {
+          if (!this.#lapsing(latest)) return { session: latest };
+          return allowAdoptedRetry ? this.#renew(latest, sessionStore, false) : { session: latest };
+        }
         sessionStore.delete();
         return { session: undefined, rejected: true };
       }
@@ -1330,6 +1376,16 @@ export class OidcSessionService {
     if (requiredString(decodeJwtPayload(accessToken).iss, "iss") !== session.issuer)
       throw coded("oidc_issuer_mismatch", "The renewed token issuer does not match the selected center.");
     if (session.sessionExpiresAt !== null && session.sessionExpiresAt <= this.#ports.now()) {
+      const latest = this.#session(sessionStore);
+      if (
+        latest &&
+        latest.issuer === session.issuer &&
+        latest.subject === session.subject &&
+        latest.personId === session.personId &&
+        latest.refreshToken !== session.refreshToken &&
+        (latest.sessionExpiresAt === null || latest.sessionExpiresAt > this.#ports.now())
+      )
+        return { session: latest };
       sessionStore.delete();
       return { session: undefined };
     }
@@ -1345,7 +1401,8 @@ export class OidcSessionService {
     issuer: string,
   ): StoredSession {
     const accessToken = requiredString(tokens.access_token, "access_token"),
-      now = this.#ports.now();
+      now = this.#ports.now(),
+      accessTokenLifespanMs = requiredNumber(tokens.expires_in, "expires_in") * 1_000;
     return {
       schema: "harness-oidc-session/v3",
       issuer,
@@ -1353,7 +1410,8 @@ export class OidcSessionService {
       refreshToken: requiredString(tokens.refresh_token, "refresh_token"),
       subject: identity.subject,
       personId: identity.personId,
-      expiresAt: now + requiredNumber(tokens.expires_in, "expires_in") * 1_000,
+      expiresAt: now + accessTokenLifespanMs,
+      accessTokenLifespanMs,
       sessionExpiresAt:
         typeof tokens.scope === "string" && tokens.scope.split(" ").includes("offline_access")
           ? null
@@ -1396,6 +1454,35 @@ function deviceVerificationUri(authority: OidcLoginAuthority, fallback: string, 
  */
 function tagDeviceTransportFailure(error: unknown): boolean {
   if (!transientTransportFailure(error)) return false;
-  (error as TypeError & { code?: string }).code = "oidc_device_transport_unavailable";
+  (error as Error & { code?: string }).code = "oidc_device_transport_unavailable";
   return true;
+}
+
+const normalizedTransportErrors = new WeakSet<object>();
+
+/** Normalizes both undici fetch TypeErrors and direct node:tls socket resets with clear retry diagnostics. */
+function normalizeDeviceTransportFailure(error: unknown): unknown {
+  const transportCode = extractTransientTransportCode(error);
+  if (transportCode === undefined) return error;
+  const count =
+    typeof error === "object" && error !== null && "loginTransportAttempts" in error
+      ? (error as { readonly loginTransportAttempts?: unknown }).loginTransportAttempts
+      : undefined;
+  const countNote = typeof count === "number" && count > 1 ? ` after ${count} attempts` : "";
+  if (error instanceof TypeError) {
+    (error as TypeError & { code?: string }).code = "oidc_device_transport_unavailable";
+    if (countNote && !normalizedTransportErrors.has(error)) {
+      normalizedTransportErrors.add(error);
+      error.message = `Keycloak device login transport failed${countNote} (${transportCode}): ${error.message}`;
+    }
+    return error;
+  }
+  const detail = error instanceof Error ? error.message : String(error);
+  const normalized = coded(
+    "oidc_device_transport_unavailable",
+    `Keycloak device login transport failed${countNote} (${transportCode}): ${detail}. ` +
+      "Check network connectivity and retry `ha bootstrap --operation login`.",
+  ) as Error & { cause?: unknown };
+  normalized.cause = error;
+  return normalized;
 }

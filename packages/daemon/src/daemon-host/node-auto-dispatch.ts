@@ -61,6 +61,70 @@ export function parseNodeAutoDispatchSnapshot(value: unknown): NodeAutoDispatchS
   return { schema: "node-auto-dispatch-candidates/v1", candidates };
 }
 
+const backgroundHumanAuthCodes = new Set([
+  "authentication_required",
+  "human_confirmation_required",
+  "oidc_session_unavailable",
+]);
+
+function isBackgroundHumanSessionAuthCode(code: string | null | undefined): boolean {
+  return typeof code === "string" && backgroundHumanAuthCodes.has(code);
+}
+
+/**
+ * Guards unattended Edge background auto-dispatch polling against hammering Center's `verifyFleetHuman`
+ * when no active personal OIDC session is present or when Center has already rejected the current token.
+ * The rejection latch is keyed to the exact access token string, so re-login or refresh resumes immediately.
+ */
+export function createBackgroundAutoDispatchSessionGuard(input: {
+  readonly readPersonalAccessToken: (rootDir: string) => Promise<string | undefined>;
+  readonly errorCode: (error: unknown) => string | null | undefined;
+}) {
+  const rejectedTokensByRepo = new Map<string, string | undefined>();
+  const lastTokensByRepo = new Map<string, string>();
+  return {
+    async readIfAuthenticated<T>(
+      repo: { readonly repoId: string; readonly rootDir: string },
+      read: () => Promise<readonly T[]>,
+    ): Promise<readonly T[]> {
+      let accessToken: string | undefined;
+      try {
+        accessToken = await input.readPersonalAccessToken(repo.rootDir);
+      } catch (error) {
+        if (isBackgroundHumanSessionAuthCode(input.errorCode(error))) return [];
+        throw error;
+      }
+      if (!accessToken) return [];
+      lastTokensByRepo.set(repo.repoId, accessToken);
+      if (rejectedTokensByRepo.get(repo.repoId) === accessToken) return [];
+      try {
+        const result = await read();
+        rejectedTokensByRepo.set(repo.repoId, undefined);
+        return result;
+      } catch (error) {
+        const code = input.errorCode(error);
+        if (isBackgroundHumanSessionAuthCode(code)) {
+          if (code === "human_confirmation_required" || code === "authentication_required")
+            rejectedTokensByRepo.set(repo.repoId, accessToken);
+          return [];
+        }
+        throw error;
+      }
+    },
+    observeFailure(repoId: string, error: unknown): boolean {
+      const code = input.errorCode(error);
+      if (!isBackgroundHumanSessionAuthCode(code)) return false;
+      const lastToken = lastTokensByRepo.get(repoId);
+      if (lastToken && (code === "human_confirmation_required" || code === "authentication_required"))
+        rejectedTokensByRepo.set(repoId, lastToken);
+      return true;
+    },
+    clearAll(): void {
+      rejectedTokensByRepo.clear();
+    },
+  };
+}
+
 export interface NodeAutoDispatchLoop {
   readonly trigger: (reason: string) => Promise<void>;
   readonly close: () => Promise<void>;

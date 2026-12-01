@@ -31,6 +31,7 @@ export const SNAPSHOT_OBJECT_PACK_CAPABILITY = "snapshot-object-pack/v1";
 export const BASEBACKUP_V4_CAPABILITY = "fleet-basebackup/v4";
 export const CENTER_MOVED_DETAILS_CAPABILITY = "center-moved-details/v1";
 export const OBJECT_MANIFEST_TOTALS_CAPABILITY = "object-manifest-totals/v1";
+export const REPLICA_TOKEN_REFRESH_CAPABILITY = "replica-token-refresh/v1";
 export const BINARY_DATA_FRAME_TAG = 0x00;
 export const BINARY_DATA_HEADER_BYTES = 13;
 
@@ -101,7 +102,12 @@ export type ReplicationFrame =
   | { readonly type: "replica.object"; readonly sha256: string; readonly size: number }
   | { readonly type: "replica.object.end" }
   | { readonly type: "replica.commit.end" }
-  | { readonly type: "replica.ack"; readonly durable: ReplicationPosition; readonly applied: ReplicationPosition }
+  | {
+      readonly type: "replica.ack";
+      readonly durable: ReplicationPosition;
+      readonly applied: ReplicationPosition;
+      readonly accessToken?: string;
+    }
   | { readonly type: "replica.progress"; readonly head: ReplicationPosition }
   | { readonly type: "replica.resync"; readonly reason: string };
 
@@ -233,6 +239,20 @@ function isManifestObjectEntry(value: unknown): boolean {
   return optionalShape(value, { sha256: hash, size: uint }, { tier: (v) => v === "hot" || v === "cold" });
 }
 
+const isAccessToken = (value: unknown): boolean =>
+  typeof value === "string" && value.length > 0 && value.length <= 16_384;
+const isReplicaAck = (value: unknown): boolean =>
+  optionalShape(
+    value,
+    {
+      type: (v: unknown) => v === "replica.ack",
+      durable: isReplicationPosition,
+      applied: isReplicationPosition,
+    },
+    {
+      accessToken: isAccessToken,
+    },
+  );
 const isReplicaObjectsManifest = (value: unknown): boolean =>
   optionalShape(
     value,
@@ -303,7 +323,6 @@ function parseReplicationFrameValue(value: unknown): ReplicationFrame {
     "replica.object": { sha256: hash, size: uint },
     "replica.object.end": {},
     "replica.commit.end": {},
-    "replica.ack": { durable: isReplicationPosition, applied: isReplicationPosition },
     "replica.progress": { head: isReplicationPosition },
     "replica.resync": { reason: text },
   };
@@ -321,7 +340,9 @@ function parseReplicationFrameValue(value: unknown): ReplicationFrame {
               ? isReplicaBackup(value)
               : value.type === "replica.objects.manifest"
                 ? isReplicaObjectsManifest(value)
-                : Boolean(fields && shape(value, { type: (v) => v === value.type, ...fields }));
+                : value.type === "replica.ack"
+                  ? isReplicaAck(value)
+                  : Boolean(fields && shape(value, { type: (v) => v === value.type, ...fields }));
   if (!valid) throw new Error("invalid replication frame");
   return value as unknown as ReplicationFrame;
 }

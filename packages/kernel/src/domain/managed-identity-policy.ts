@@ -332,6 +332,31 @@ export const identitySessionLifetimePolicy = {
         "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-session-lifetime.ts#readRealm:2332317e09298fda487cf343418da5ab",
       route: "read-session-lifetime",
     },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-session-helpers.ts#DEFAULT_LOGIN_RETRY_ATTEMPTS:011dd62b9d0083d2e3d8d1b7ed08b79a",
+      route: "device-login-retry-attempts",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-session-helpers.ts#DEFAULT_LOGIN_RETRY_BASE_DELAY_MS:90893ac834e4bebf90ba00992ba415f9",
+      route: "device-login-retry-base-delay",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-session-helpers.ts#attemptLoginTransport:6d6c5b16b3c924cb65dfbb70d2db42ee",
+      route: "device-login-retry-attempt-annotation",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-session-helpers.ts#withBoundedLoginTransportRetry.attempt:450888f43aea70c3bce6ed2f0e4136fa",
+      route: "device-login-retry-loop",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-session-store-lock.ts#CORRUPT_LOCK_GRACE_MS:1fdbc71f802fc96a6499a806d049695b",
+      route: "session-store-corrupt-lock-grace",
+    },
   ],
 } as const satisfies OntologyPolicyDeclaration;
 

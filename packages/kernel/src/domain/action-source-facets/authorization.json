@@ -601,6 +601,13 @@
         "order": 332
       },
       {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#managedRbacSessionStore.write:29be47d1c7f7ca8fa45b89107a12c0c2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 360
+      },
+      {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#managedRbacSessionStore.write:d488e0bc6ae1ef3a88d4230937e419d0",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -711,6 +718,27 @@
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
         "order": 358
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-store-lock.ts#releaseOwnedLock:6774ecf12fb5678f02fba9610035ed93",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 361
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-store-lock.ts#tryCreateLockFile:34b5f5b3365021aa9bec920e51c31ec7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 362
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-store-lock.ts#unlinkIfUnchanged:6774ecf12fb5678f02fba9610035ed93",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 363
       }
     ],
     "rbac-bootstrap": [

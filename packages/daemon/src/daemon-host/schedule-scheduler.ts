@@ -50,6 +50,12 @@ type MissedOccurrences = {
 
 const HUMAN_BLOCK_RETRY_MS = 60_000;
 
+function isHumanSessionBlockCode(code: string | null | undefined): boolean {
+  return (
+    code === "authentication_required" || code === "human_confirmation_required" || code === "oidc_session_unavailable"
+  );
+}
+
 export function makeScheduleScheduler(input: {
   readonly cells: ReadonlyMap<string, RepoCell>;
   readonly localBinding: (
@@ -225,7 +231,7 @@ export function makeScheduleScheduler(input: {
           continue;
         }
         if (mode === "remote-edge") {
-          if (cellErrorCode(error) === "authentication_required") {
+          if (isHumanSessionBlockCode(cellErrorCode(error))) {
             const retryAt = Date.parse(observedAt) + HUMAN_BLOCK_RETRY_MS;
             if (!sessionBlocked.has(repoId))
               console.warn(
@@ -534,11 +540,11 @@ async function recordMissed(input: MissedOccurrences): Promise<MissedOutcome> {
   const receipt = makeDaemonCommandReceipt("schedule-missed", result),
     rejectionCode = daemonCommandReceiptRejectionCode(receipt);
   if (rejectionCode) {
-    if (rejectionCode !== "authentication_required")
+    if (!isHumanSessionBlockCode(rejectionCode))
       console.warn(
         `[schedule-scheduler] ${input.target.repoId}/${input.scheduleId} missed settlement rejected: ${rejectionCode}.`,
       );
-    return rejectionCode === "authentication_required" ? "human-blocked" : "rejected";
+    return isHumanSessionBlockCode(rejectionCode) ? "human-blocked" : "rejected";
   }
   return "settled";
 }
@@ -559,7 +565,7 @@ async function applyMissed(
       key = missedKey(input),
       blocked =
         outcome.status === "rejected"
-          ? cellErrorCode(outcome.reason) === "authentication_required"
+          ? isHumanSessionBlockCode(cellErrorCode(outcome.reason))
           : outcome.value === "human-blocked";
     if (outcome.status === "rejected") consumeKnownError(outcome.reason);
     if (blocked) {

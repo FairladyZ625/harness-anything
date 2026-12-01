@@ -25,7 +25,11 @@ export interface ReplicaSyncOptions extends Omit<FleetReplicaStreamOptions, "onA
    * later replicated commit cannot block the stream that applies that commit.
    * Stopping the sync joins the active confirmation after withdrawing its sequence waiters.
    */
-  readonly onConfirmed?: (changedPaths?: readonly string[], signal?: AbortSignal) => void | Promise<void>;
+  readonly onConfirmed?: (
+    changedPaths?: readonly string[],
+    signal?: AbortSignal,
+    meta?: { readonly heartbeatOnly: boolean },
+  ) => void | Promise<void>;
   readonly onConfirmedFailure?: (error: unknown) => void;
   readonly onFailure?: (error: unknown) => void;
   readonly onCenterMoved?: (details: CenterMovedDetails) => void;
@@ -337,12 +341,15 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
               }
             };
             options.signal?.addEventListener("abort", onStreamStop, { once: true });
+            const roundHeartbeatOnly = heartbeatOnly && !unconfirmedCut;
             const run = runDaemonRetry({
               signal: roundController.signal,
               run: async () => {
                 inCallback = true;
                 try {
-                  await options.onConfirmed!(roundChangedPaths, confirmController.signal);
+                  await options.onConfirmed!(roundChangedPaths, confirmController.signal, {
+                    heartbeatOnly: roundHeartbeatOnly,
+                  });
                 } finally {
                   inCallback = false;
                 }
