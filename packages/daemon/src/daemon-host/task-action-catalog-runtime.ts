@@ -219,6 +219,7 @@ export async function runTaskActionCatalogRuntime(
             return { path: change.path, body: blob.body };
           })()
         : undefined,
+      cell.projection,
     );
   } catch (error) {
     const rejection = taskActionFailure(

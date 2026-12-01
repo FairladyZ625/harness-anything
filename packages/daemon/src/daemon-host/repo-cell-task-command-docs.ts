@@ -374,6 +374,8 @@ export async function runTaskCommandWithDocs(
       cell.rootDir,
       current.snapshot,
       current.packagePath,
+      undefined,
+      cell.projection,
     ),
     command = cell.withServerMeta(
       normalized,

@@ -1,10 +1,17 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
+import {
+  classifyTextualArtifactPath,
+  resolveHarnessLayout,
+  serializeEventHead,
+  serializePersistedCanonicalEvent,
+  sha256Text,
+} from "@harness-anything/kernel";
 import { makeTaskEventReader } from "@harness-anything/storage";
 
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
@@ -415,6 +422,182 @@ test("review-execution and review-consent require a substantive physical report 
     removeTempRepository(rootDir);
   }
 });
+
+test("review-consent reads a ledger report when authored-tree materialization is off", async () => {
+  const rootDir = workspace("canonical-report"),
+    repoId = workspaceId("canonical-report"),
+    taskId = "task-canonical-report",
+    executionId = "exec-canonical-report",
+    owner = binding("canonical-owner"),
+    reviewer = withPolicyGroup(
+      {
+        actor: { principal: { personId: "person-canonical-reviewer" }, executor: null },
+        source: "local" as const,
+      },
+      "maintainer",
+    );
+  let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+  try {
+    cell = await openRepoCell({
+      repoId,
+      rootDir: canonicalRoot(rootDir),
+      ownerId: "canonical-report",
+    });
+    const created = await cell.run({ kind: "task-create", taskId, title: "Canonical report" }, owner);
+    await waitForFixturePublication(cell, created.opId, owner);
+    const packagePath = String((created as Record<string, unknown>).packagePath);
+    await realizeTaskPlanFixture(rootDir, packagePath, (planPath) =>
+      cell!.run({ kind: "doc-submit", paths: [planPath] }, owner),
+    );
+    assert.equal((await cell.run({ kind: "task-start", taskId, executionId }, owner)).outcome, "applied");
+    // Lands an invalid report in the ledger while the lease can still publish artifacts.
+    // Consent later deletes the disk copy and must still reject the ledger body.
+    const degraded = await cell.run(
+      {
+        kind: "task-artifact-add",
+        taskId,
+        content: "turn.failed: rate_limit\n",
+        destination: "reports/degraded.md",
+      },
+      owner,
+    );
+    assert.equal(degraded.outcome, "applied", JSON.stringify(degraded));
+    writeCloseout(rootDir, packagePath);
+    const submitted = await cell.run({ kind: "task-submit", taskId, executionId }, owner);
+    assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+    await waitForFixturePublication(cell, submitted.opId, owner);
+    await cell.close();
+    cell = await openRepoCell({
+      repoId,
+      rootDir: canonicalRoot(rootDir),
+      ownerId: "canonical-report",
+      storage: { nodeTaskMaterializationPolicy: "none" },
+    });
+
+    const report = `${packagePath}/artifacts/reports/canonical.md`,
+      body = "# Canonical review\n\nThe submitted cut was checked against the ledger copy.\n",
+      ref = "doc-sync-claims/0123456789abcdef0123456789abcdef",
+      claim = path.join(resolveHarnessLayout(canonicalRoot(rootDir)).localRoot, ...ref.split("/")),
+      classification = classifyTextualArtifactPath(report);
+    assert.ok(classification);
+    mkdirSync(path.dirname(claim), { recursive: true });
+    writeFileSync(claim, body);
+    const recorded = await cell.run(
+      {
+        kind: "task-review-execution",
+        taskId,
+        executionId,
+        reviewId: "review-canonical",
+        verdict: "approved",
+        reason: "The ledger copy is the review credential.",
+        evidenceChecked: ["ledger report"],
+        findings: [],
+        resolutions: [],
+        docChanges: [
+          {
+            path: report,
+            baseBlobSha256: null,
+            policyId: classification.policyId,
+            candidate: {
+              ref,
+              sha256: sha256Text(body),
+              size: Buffer.byteLength(body),
+              mediaType: "text/markdown",
+            },
+          },
+        ],
+        mirrorBaseCut: mirrorCut(repoId, rootDir),
+      },
+      reviewer,
+    );
+    assert.equal(recorded.outcome, "applied", JSON.stringify(recorded));
+    const authoredReport = path.join(resolveHarnessLayout(canonicalRoot(rootDir)).authoredRoot, ...report.split("/"));
+    assert.equal(existsSync(authoredReport), false, "none policy must not materialize the carried report");
+
+    writeFileSync(
+      path.join(rootDir, "review.json"),
+      JSON.stringify({
+        verdict: "approved",
+        reason: "Independent review passed.",
+        evidenceChecked: ["tests"],
+        findings: [],
+        resolutions: [],
+      }),
+    );
+    // The ledger still holds the degraded artifact body. A valid disk file lets the record
+    // succeed without publishing a replacement; deleting it leaves consent on that body.
+    const degradedPath = writeReviewReport(rootDir, packagePath, "review-degraded");
+    const degradedReview = await cell.run(
+      {
+        kind: "task-review-execution",
+        taskId,
+        executionId,
+        reviewId: "review-degraded",
+        fromFile: "review.json",
+      },
+      reviewer,
+    );
+    assert.equal(degradedReview.outcome, "applied", JSON.stringify(degradedReview));
+    rmSync(degradedPath);
+    const unledgered = writeReviewReport(rootDir, packagePath, "review-unledgered");
+    const diskOnly = await cell.run(
+      {
+        kind: "task-review-execution",
+        taskId,
+        executionId,
+        reviewId: "review-unledgered",
+        fromFile: "review.json",
+      },
+      reviewer,
+    );
+    assert.equal(diskOnly.outcome, "applied", JSON.stringify(diskOnly));
+    rmSync(unledgered);
+
+    const invalid = await cell.run(
+      { kind: "task-review-consent", taskId, executionId, reviewId: "review-degraded" },
+      owner,
+    );
+    assert.deepEqual(
+      { outcome: invalid.outcome, code: invalid.code },
+      { outcome: "op_rejected", code: "review_report_invalid" },
+      JSON.stringify(invalid),
+    );
+    const missing = await cell.run(
+      { kind: "task-review-consent", taskId, executionId, reviewId: "review-unledgered" },
+      owner,
+    );
+    assert.deepEqual(
+      { outcome: missing.outcome, code: missing.code },
+      { outcome: "op_rejected", code: "review_report_missing" },
+      JSON.stringify(missing),
+    );
+    assert.equal(
+      (await cell.run({ kind: "task-review-consent", taskId, executionId, reviewId: "review-canonical" }, owner))
+        .outcome,
+      "applied",
+    );
+  } finally {
+    await cell?.close();
+    removeTempRepository(rootDir);
+  }
+});
+
+function mirrorCut(repoId: string, rootDir: string) {
+  const reader = makeTaskEventReader({ repoId, rootDir: canonicalRoot(rootDir) }),
+    head = reader.readHead(),
+    event = head ? reader.readEvent(head.opId) : null;
+  if (!head || !event) throw new Error("fixture ledger has no head event");
+  return {
+    revision: event.workspaceRevision,
+    headDigest: `sha256:${sha256Text(
+      serializeEventHead({
+        revision: event.workspaceRevision,
+        opId: event.opId,
+        eventDigest: `sha256:${sha256Text(serializePersistedCanonicalEvent(event))}`,
+      }),
+    )}`,
+  };
+}
 
 function binding(executorId: string) {
   return withPolicyGroup(
