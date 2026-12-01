@@ -1,5 +1,6 @@
 import type { RepoCellBinding } from "./repo-cell-types.ts";
 import { makeRepoReadRuntime } from "./repo-read-runtime.ts";
+import { isPoisonedReaderError } from "./pg-reader-poison.ts";
 import { withBorrowedReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
 import type { RepoReadPayload, RepoWriterRequestV1 } from "./repo-writer-protocol.ts";
 
@@ -7,8 +8,13 @@ let runtime: ReturnType<typeof makeRepoReadRuntime> | null = null;
 let configKey: string | null = null;
 let frame: RepoReadPayload;
 
+type ReadRuntimeFactory = (input: Parameters<typeof makeRepoReadRuntime>[0]) => ReturnType<typeof makeRepoReadRuntime>;
+
 /** Executed by the existing worker request handler, with its shared receipt/error boundary. */
-export async function executeRepoReadRequest(request: RepoWriterRequestV1): Promise<unknown> {
+export async function executeRepoReadRequest(
+  request: RepoWriterRequestV1,
+  createRuntime: ReadRuntimeFactory = makeRepoReadRuntime,
+): Promise<unknown> {
   frame = request.payload as RepoReadPayload;
   if (frame.method === "close") {
     await runtime?.close();
@@ -16,19 +22,40 @@ export async function executeRepoReadRequest(request: RepoWriterRequestV1): Prom
     configKey = null;
     return;
   }
-  const key = JSON.stringify([frame.readerId, frame.config]);
-  if (key !== configKey) {
-    await runtime?.close();
-    runtime = makeRepoReadRuntime({
-      ...frame.config,
-      now: () => frame.now ?? new Date().toISOString(),
-      fleetCursorSecret: () => frame.cursorSecret,
-      runtimeInstances: () => frame.runtimeInstances ?? [],
-      edgeConfig: () => frame.edge?.config ?? null,
-    });
-    configKey = key;
+  try {
+    const key = JSON.stringify([frame.readerId, frame.config]);
+    if (key !== configKey) {
+      const previous = runtime;
+      runtime = null;
+      configKey = null;
+      await previous?.close();
+      runtime = createRuntime({
+        ...frame.config,
+        now: () => frame.now ?? new Date().toISOString(),
+        fleetCursorSecret: () => frame.cursorSecret,
+        runtimeInstances: () => frame.runtimeInstances ?? [],
+        edgeConfig: () => frame.edge?.config ?? null,
+      });
+      configKey = key;
+    }
+    return await withBorrowedReplicaGeneration(frame.edge?.pin, () => executeRead(request));
+  } catch (error) {
+    if (isPoisonedReaderError(error)) await discardRuntime();
+    throw error;
   }
-  return withBorrowedReplicaGeneration(frame.edge?.pin, () => executeRead(request));
+}
+
+async function discardRuntime(): Promise<{ readonly closed: boolean; readonly error?: unknown }> {
+  const current = runtime;
+  runtime = null;
+  configKey = null;
+  if (!current) return { closed: true };
+  try {
+    await current.close();
+    return { closed: true };
+  } catch (error) {
+    return { closed: false, error };
+  }
 }
 
 function executeRead(request: RepoWriterRequestV1): unknown {
