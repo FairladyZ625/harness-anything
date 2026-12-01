@@ -1314,7 +1314,7 @@
         "explain": "Physical worktree file check ensuring reviewer report markdown files exist and are non-empty before bundling carried review artifacts.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/reviewer-artifact-publication.ts#assertPhysicalReviewReport:749c080e0a9baa6199247d3bd73cc4f2",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/reviewer-artifact-publication.ts#assertPhysicalReviewReport:a7d977da3decb730f4d4aef9766b2f44",
             "route": "packages/daemon/src/daemon-host/reviewer-artifact-publication.ts#assertPhysicalReviewReport"
           }
         ],
