@@ -9,6 +9,7 @@ import {
   sha256Text,
   type DocEventChange,
   type DocWriteIntent,
+  type TaskProjectionQueries,
 } from "@harness-anything/kernel";
 import { claimBytes } from "./doc-sync-details.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
@@ -30,6 +31,14 @@ export function reviewReportRelativePath(packagePath: string, reviewId: string):
   return /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(stem) ? `${packagePath}/artifacts/reports/${stem}.md` : null;
 }
 
+type ReviewReportCredential = {
+  readonly path: string;
+  readonly sha256: string;
+  readonly size: DocEventChange["candidate"]["size"];
+  readonly mediaType: "text/markdown";
+  readonly body: string;
+};
+
 export function assertPhysicalReviewReport(input: {
   readonly rootDir: string;
   readonly packagePath: string | null;
@@ -39,13 +48,14 @@ export function assertPhysicalReviewReport(input: {
   readonly carriedReport?: { readonly path: string; readonly body: string };
   /** Absolute report the action named; absent means the canonical authored root. */
   readonly physicalReport?: string;
-}): {
-  readonly path: string;
-  readonly sha256: string;
-  readonly size: DocEventChange["candidate"]["size"];
-  readonly mediaType: "text/markdown";
-  readonly body: string;
-} {
+  /**
+   * Ledger read used only when the authored file is absent. A pure PG center with
+   * `nodeTaskMaterializationPolicy === "none"` persists the report here and never
+   * writes the file. A file that is present stays the credential, so a local
+   * overwrite is still rejected.
+   */
+  readonly projection?: Pick<TaskProjectionQueries, "readDocument">;
+}): ReviewReportCredential {
   const retry = input.retry,
     report = input.packagePath === null ? null : reviewReportRelativePath(input.packagePath, input.reviewId);
   if (report === null)
@@ -63,12 +73,9 @@ export function assertPhysicalReviewReport(input: {
   if (!input.carriedReport) {
     const entry = lstatSync(absolute, { throwIfNoEntry: false });
     if (!entry)
-      throw cellCodedError(
-        "review_report_missing",
-        `Review ${input.reviewId} has no physical report on disk: expected ${display}. ` +
-          `Write the reviewer-authored Markdown report there, then retry ${retry}. ` +
-          "A Review recorded without its landed report cannot be consented.",
-      );
+      return input.projection
+        ? canonicalReviewReport(input.projection, report, display, input.reviewId, retry)
+        : missingReviewReport(input.reviewId, display, retry);
     if (!entry.isFile() || entry.isSymbolicLink())
       throw cellCodedError(
         "review_report_invalid",
@@ -92,6 +99,20 @@ export function assertPhysicalReviewReport(input: {
         `reviewer-authored Markdown report, then retry ${retry}.`,
     );
   }
+  return substantiveReviewReport(report, body, display, retry);
+}
+
+function missingReviewReport(reviewId: string, display: string, retry: string): never {
+  throw cellCodedError(
+    "review_report_missing",
+    `Review ${reviewId} has no physical report on disk: expected ${display}. ` +
+      `Write the reviewer-authored Markdown report there, then retry ${retry}. ` +
+      "A Review recorded without its landed report cannot be consented.",
+  );
+}
+
+/** Same non-empty and Markdown-heading bar the on-disk credential uses. */
+function substantiveReviewReport(report: string, body: string, display: string, retry: string): ReviewReportCredential {
   if (!body.trim())
     throw cellCodedError(
       "review_report_invalid",
@@ -112,6 +133,20 @@ export function assertPhysicalReviewReport(input: {
     mediaType: "text/markdown",
     body,
   };
+}
+
+function canonicalReviewReport(
+  projection: Pick<TaskProjectionQueries, "readDocument">,
+  report: string,
+  display: string,
+  reviewId: string,
+  retry: string,
+): ReviewReportCredential {
+  const read = projection.readDocument(report),
+    document =
+      read.status === "ready" && read.watermark >= read.sourceRevision && read.document !== null ? read.document : null;
+  if (document === null) return missingReviewReport(reviewId, display, retry);
+  return substantiveReviewReport(report, document.body, display, retry);
 }
 
 function insideAnyWorkspaceRoot(roots: readonly string[], candidate: string): boolean {

@@ -17,6 +17,7 @@ import {
   type ReviewReverifyMode,
   type ReviewFindingV1,
   type TaskLifecycleCommand,
+  type TaskProjectionQueries,
 } from "@harness-anything/kernel";
 import { type DaemonGuiReadResultMap } from "./protocol/daemon-protocol.contract.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
@@ -83,6 +84,7 @@ export function buildCommand(
   snapshot: Snapshot,
   packagePath: string | null,
   carriedReport?: { readonly path: string; readonly body: string },
+  projection?: Pick<TaskProjectionQueries, "readDocument">,
 ): Omit<TaskLifecycleCommand, "eventId" | "workspaceRevision" | "occurredAt"> {
   const bound = {
       workspaceId,
@@ -296,6 +298,7 @@ export function buildCommand(
       reviewId,
       subject: `Task ${taskId}`,
       retry: `ha task review-consent ${taskId} --execution-id ${executionId} --review-id ${reviewId}`,
+      ...(projection ? { projection } : {}),
     });
     return normalizeTaskLifecycleCommand(bound, {
       type: "RecordReviewConsent",
