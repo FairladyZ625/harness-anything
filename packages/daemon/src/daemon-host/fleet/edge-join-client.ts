@@ -20,6 +20,11 @@ import {
   isSupportedFleetGitRemote,
   normalizeFleetGitRemote,
 } from "../fleet-edge-git-preflight.ts";
+import {
+  probeWindowsDefenderExclusions,
+  WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
+  type WindowsDefenderPreflightResult,
+} from "../windows-defender-preflight.ts";
 
 const DEFAULT_QUOTA_FRACTION = daemonProtocolFleetPolicy.defaultValue.fleet.edgeJoinQuotaFraction;
 
@@ -96,6 +101,37 @@ export interface EdgeJoinClientPorts {
     readonly joinId: string;
     readonly repository: EdgeJoinRepositoryProgress;
   }) => void;
+  /** Optional preflight probe seam for Windows Defender exclusions before heavy clone/sync. */
+  readonly probeWindowsDefender?: (input: {
+    readonly userRoot: string;
+    readonly repoRoot: string;
+  }) => Promise<WindowsDefenderPreflightResult>;
+}
+
+async function probeEdgeJoinDefender(
+  probe: NonNullable<EdgeJoinClientPorts["probeWindowsDefender"]>,
+  userRoot: string,
+  repoRoot: string,
+): Promise<WindowsDefenderPreflightResult | null> {
+  try {
+    const probed = await probe({ userRoot, repoRoot });
+    return probed.skipped ? null : probed;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : `${error}`;
+    return {
+      schema: WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
+      platform: process.platform,
+      skipped: false,
+      status: "probe_failed",
+      isAdmin: null,
+      realTimeProtectionEnabled: null,
+      paths: [],
+      missingPaths: [],
+      remediationCommand: null,
+      probeError: message,
+      summary: `Windows Defender preflight probe failed (${message}).`,
+    };
+  }
 }
 
 export async function joinFleetEdge(
@@ -260,6 +296,10 @@ export async function joinFleetEdge(
       readonly defaultBranch?: string;
       readonly centerOrigin?: string;
     }[];
+  const windowsDefenderPreflight =
+    process.platform === "win32" || ports.probeWindowsDefender
+      ? await probeEdgeJoinDefender(ports.probeWindowsDefender ?? probeWindowsDefenderExclusions, userRoot, loginTarget)
+      : null;
 
   for (const repository of admitted.repositories) {
     const originUrl =
@@ -385,6 +425,7 @@ export async function joinFleetEdge(
     repositories,
     nodeId: admitted.nodeId,
     personId: admitted.personId,
+    ...(windowsDefenderPreflight ? { windowsDefenderPreflight } : {}),
   };
 }
 

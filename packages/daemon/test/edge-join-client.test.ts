@@ -14,6 +14,7 @@ import {
   joinFleetEdge,
   type EdgeJoinClientPorts,
 } from "../src/daemon-host/fleet/edge-join-client.ts";
+import { WINDOWS_DEFENDER_PREFLIGHT_SCHEMA } from "../src/daemon-host/windows-defender-preflight.ts";
 import { readFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { createEdgeJoinStore, encodeEdgeJoinLink } from "../src/daemon-host/fleet/edge-join.ts";
 import { reportFleetDeviceLogin } from "../src/daemon-host/fleet/peer.ts";
@@ -1051,4 +1052,110 @@ test("ssh-reverse IP servername verifies X.509 iPAddress SAN without sending an 
     ),
     (error: unknown) => (error as { code?: string })?.code === "ERR_TLS_CERT_ALTNAME_INVALID",
   );
+});
+
+test("joinFleetEdge runs Windows Defender preflight before sync without blocking completion", async (t) => {
+  const temp = mkdtempSync(path.join(tmpdir(), "ha-edge-join-defender-")),
+    certFile = path.join(temp, "center.crt"),
+    keyFile = path.join(temp, "center.key");
+  t.after(() => removeTempRepository(temp));
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+      "-subj",
+      "/CN=c",
+      "-days",
+      "1",
+    ],
+    { stdio: "ignore" },
+  );
+  const cert = readFileSync(certFile),
+    invite = createEdgeJoinStore({ randomToken: () => "token" }).create({
+      centerOrigin: "https://center.example:8443",
+      repoIds: ["repo-a"],
+      personId: "person-edge",
+      permissionSnapshot: [{ groupId: "viewer", version: "v1" }],
+      spkiSha256: "a".repeat(64),
+      loginUrl: "https://login.example",
+      loginRealm: "harness",
+      loginClientId: "edge-client",
+      loginCertificate: cert.toString("utf8"),
+      createdBy: "person-admin",
+      ttlMs: 60_000,
+    }),
+    events: string[] = [];
+
+  const receipt = await joinFleetEdge(
+    { link: encodeEdgeJoinLink(invite.link), workspaceRoot: path.join(temp, "ws") },
+    {
+      homeDir: temp,
+      probeCenter: async () => undefined,
+      probeLogin: async () => undefined,
+      session: async () => ({
+        accessToken: "token",
+        authority: { url: "https://login.example", realm: "harness", certificate: cert.toString("utf8") },
+      }),
+      beginLogin: async () => assert.fail("session already valid"),
+      join: async () => ({
+        schema: "fleet.edge.join.result/v1",
+        messageId: "m1",
+        inReplyTo: "r1",
+        joinId: invite.record.joinId,
+        nodeId: "edge-node",
+        personId: "person-edge",
+        credential: "cred",
+        repositories: [
+          {
+            repoId: "repo-a",
+            harnessYaml: "schema: harness-anything/v1\nname: A\n",
+            originUrl: null,
+            originPushUrls: [],
+            defaultBranch: null,
+            defaultBranchCommit: null,
+          },
+        ],
+        certificate: cert.toString("base64"),
+      }),
+      probeWindowsDefender: async ({ userRoot, repoRoot }) => {
+        events.push(`defender:${userRoot}:${repoRoot}`);
+        return {
+          schema: WINDOWS_DEFENDER_PREFLIGHT_SCHEMA,
+          platform: "win32",
+          skipped: false,
+          status: "unverifiable_non_admin",
+          isAdmin: false,
+          realTimeProtectionEnabled: true,
+          paths: [],
+          missingPaths: [],
+          remediationCommand: `Add-MpPreference -ExclusionPath '${userRoot}','${repoRoot}'`,
+          probeError: "N/A: Must be an administrator to view exclusions",
+          summary: "Non-admin session cannot read Windows Defender ExclusionPath.",
+        };
+      },
+      register: async () => {
+        events.push("register");
+        return { ok: true };
+      },
+      sync: async () => {
+        events.push("sync");
+        return { ok: true };
+      },
+      availableBytes: () => 10_000_000_000,
+    },
+  );
+
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.state, "synced");
+  assert.ok(events[0]?.startsWith("defender:"));
+  assert.deepEqual(events.slice(1), ["register", "sync"]);
+  assert.equal((receipt.windowsDefenderPreflight as { readonly status?: string })?.status, "unverifiable_non_admin");
 });

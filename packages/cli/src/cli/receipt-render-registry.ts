@@ -200,7 +200,11 @@ function renderCliReceiptBase(
   if (receipt.command === "edge-join" && Array.isArray(receipt.repositories))
     return {
       stream: receipt.state === "synced" ? "stdout" : "stderr",
-      text: renderEdgeJoinReceipt(receipt.state, receipt.repositories.filter(isRecord)),
+      text: renderEdgeJoinReceipt(
+        receipt.state,
+        receipt.repositories.filter(isRecord),
+        isRecord(receipt.windowsDefenderPreflight) ? receipt.windowsDefenderPreflight : undefined,
+      ),
     };
   const preOutcomeRenderer =
     typeof receipt.command === "string" ? preOutcomeCommandRenderers.get(receipt.command) : undefined;
@@ -227,7 +231,11 @@ function renderCliReceiptBase(
   return { stream: "stdout", text: renderSuccessfulReceipt(receipt) };
 }
 
-function renderEdgeJoinReceipt(state: unknown, repositories: readonly Record<string, unknown>[]): string {
+function renderEdgeJoinReceipt(
+  state: unknown,
+  repositories: readonly Record<string, unknown>[],
+  windowsDefenderPreflight?: Record<string, unknown>,
+): string {
   const lines = [`edge-join: ${String(state)}`];
   const missingOrigins: string[] = [];
   for (const row of repositories) {
@@ -247,6 +255,17 @@ function renderEdgeJoinReceipt(state: unknown, repositories: readonly Record<str
       `Retry: ha edge join "<invite-link>" ${missingOrigins.join(" ")}`,
       "Use the original --root and --quota-bytes options if supplied.",
     );
+  if (
+    windowsDefenderPreflight &&
+    windowsDefenderPreflight.skipped !== true &&
+    windowsDefenderPreflight.status !== "covered" &&
+    windowsDefenderPreflight.realTimeProtectionEnabled !== false &&
+    typeof windowsDefenderPreflight.summary === "string"
+  ) {
+    lines.push(`  windows-defender: ${windowsDefenderPreflight.summary}`);
+    if (typeof windowsDefenderPreflight.remediationCommand === "string")
+      lines.push(`    Elevated PowerShell: ${windowsDefenderPreflight.remediationCommand}`);
+  }
   return lines.join("\n");
 }
 

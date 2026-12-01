@@ -42,6 +42,10 @@ import { writeFileDurably } from "../packages/storage/src/durable-file.ts";
 import { cloneImmutableTree } from "../packages/storage/src/immutable-tree-clone.ts";
 import { locateFleetEdgeConfig } from "../packages/daemon/src/daemon-host/client/fleet-edge-config.ts";
 import {
+  formatWindowsDefenderAdvisory,
+  probeWindowsDefenderExclusions,
+} from "../packages/daemon/src/daemon-host/windows-defender-preflight.ts";
+import {
   copyFilesIntoDirectoryWithRunner,
   copyTreeArgs,
   copyTreeMethod,
@@ -1341,6 +1345,18 @@ export async function main(argv, session = {}) {
     await awaitDaemonDown(daemonHandle.pid);
   };
   try {
+    if (process.platform === "win32") {
+      const defenderPreflight = await probeWindowsDefenderExclusions({
+        userRoot,
+        repoRoot: sourceRoot,
+        tmpDir: tempParent,
+      });
+      if (!defenderPreflight.skipped) {
+        receipt.windowsDefenderPreflight = defenderPreflight;
+        const advisory = formatWindowsDefenderAdvisory(defenderPreflight);
+        if (advisory) reportProgress(`windows-defender-preflight: ${advisory}`);
+      }
+    }
     // 1. Build resolution and daemon dist. A stale dist (older HEAD than the checkout) is
     //    rebuilt here, before anything can run it. When a Windows worktree's workspace links
     //    point outside the worktree (or a historical archive shares our lockfile), mirror an

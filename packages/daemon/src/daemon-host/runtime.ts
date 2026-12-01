@@ -26,6 +26,7 @@ import {
 } from "./build-identity.ts";
 import { firstWorkspaceLinkFinding, workspaceLinkFailure } from "./workspace-link-integrity.ts";
 import { runtimePidIsAlive } from "../runtime-engine/runtime-process-liveness.ts";
+import { formatWindowsDefenderAdvisory, probeWindowsDefenderExclusions } from "./windows-defender-preflight.ts";
 import { createUnixSocketTransportServer } from "./transport/unix-socket.ts";
 import type { DaemonHostOpenInput } from "./daemon-host-types.ts";
 import type { DaemonLifecycleEntry, DaemonLifecycleRecorder } from "./lifecycle-log.ts";
@@ -499,6 +500,27 @@ export async function startDaemon(input: {
     }
     lifecycle.record({ event: "socket_bound", endpoint });
     diagnostics.state("running");
+    if (process.platform === "win32" && !process.env.NODE_TEST_CONTEXT) {
+      const enabledRoots = readDaemonRegistry({ userRoot: input.userRoot })
+        .repos.filter((repo) => repo.state === "enabled" && repo.canonicalRoot !== null)
+        .map((repo, index) => ({ label: `repoRoot[${index}]`, path: repo.canonicalRoot! }));
+      void probeWindowsDefenderExclusions({
+        userRoot: input.userRoot,
+        additionalPaths: enabledRoots,
+      })
+        .then((report) => {
+          if (stopping) return;
+          const advisory = formatWindowsDefenderAdvisory(report);
+          if (!advisory) return;
+          lifecycle.record({
+            event: "diagnostics",
+            service: "windows-defender-preflight",
+            outcome: report.status,
+            reason: advisory,
+          });
+        })
+        .catch(consumeKnownError);
+    }
     observation.withDaemonObservation(diagnostics.observer, () => host!.startAttachments());
   } catch (error) {
     clearInterval(buildDrainRecheck);

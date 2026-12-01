@@ -19,6 +19,7 @@ import { parseAssignmentExpiry, type TaskClaimScope } from "@harness-anything/ke
 import { doctorBuildDrift, fleetVersionDoctorCheck, type DoctorCheck } from "./repo-cell-doctor.ts";
 import { decisionProviderDoctorCheck } from "./decision-provider-doctor.ts";
 import { hostedCredentialDoctorCheck } from "./hosting-credential-readiness.ts";
+import { windowsDefenderDoctorCheck } from "./windows-defender-preflight.ts";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import {
@@ -1065,6 +1066,10 @@ export function createDaemonHostRepositoryApi(
         );
         if (edge?.canonicalRoot) {
           const receipt = edgeReplicaDoctor(edge.canonicalRoot, repoId, undefined, context.input.userRoot);
+          const defenderCheck =
+            process.platform === "win32"
+              ? [await windowsDefenderDoctorCheck({ userRoot: context.input.userRoot, repoRoot: edge.canonicalRoot })]
+              : [];
           return {
             ...receipt,
             checks: [
@@ -1072,6 +1077,7 @@ export function createDaemonHostRepositoryApi(
               fleetVersionDoctorCheck(
                 context.fleetVersionWarnings.has(repoId) ? [context.fleetVersionWarnings.get(repoId)!.message] : [],
               ),
+              ...defenderCheck,
             ],
           };
         }
@@ -1206,6 +1212,14 @@ export function createDaemonHostRepositoryApi(
               ...(context.fleetCenter?.versionWarnings(repoId) ?? []),
               ...(context.fleetVersionWarnings.has(repoId) ? [context.fleetVersionWarnings.get(repoId)!.message] : []),
             ]),
+            ...(process.platform === "win32"
+              ? [
+                  await windowsDefenderDoctorCheck({
+                    userRoot: context.input.userRoot,
+                    repoRoot: cell.status().rootDir,
+                  }),
+                ]
+              : []),
           ];
           return { ...health, checks, evidence: JSON.stringify({ ...JSON.parse(health.evidence!), checks }) };
         }
