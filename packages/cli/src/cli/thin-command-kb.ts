@@ -19,7 +19,9 @@ export function parseKb(
         ? "query"
         : route.id === "kb-trace"
           ? "target"
-          : null;
+          : route.id === "kb-publish"
+            ? "sourceRef"
+            : null;
   const positionalValue = positionalField !== null ? args[2] : undefined;
   if (positionalField !== null && (!nonEmpty(positionalValue) || positionalValue!.startsWith("--"))) {
     return rejected("missing_field", `Use ${route.usage}.`, json);
@@ -191,5 +193,53 @@ export function kbCommandRenderers(
     ["kb-trace", (receipt) => renderKbTrace(receipt, parseEvidence(receipt))],
     ["kb-put", (receipt) => renderKbPut(receipt, parseEvidence(receipt))],
     ["kb-mount", (receipt) => renderKbMount(receipt, parseEvidence(receipt))],
+    ["kb-publish", (receipt) => renderKbPublish(receipt, parseEvidence(receipt))],
   ];
+}
+
+export function renderKbPublish(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
+  if (!payload || payload.schema !== "kb-publish/v1") {
+    return String(receipt.summary ?? "kb-publish: applied");
+  }
+  const mode = String(payload.mode ?? "publish");
+  const changeKind = String(payload.changeKind ?? "updated");
+  const docId = String(payload.docId ?? "");
+  const targetRepoId = String(payload.targetRepoId ?? "");
+  const publishAs = String(payload.publishAs ?? "doc");
+  const revision = String(payload.revision ?? 0);
+  const sha256 = typeof payload.sha256 === "string" ? payload.sha256.slice(0, 12) : "";
+  const lines = [
+    `kb-publish [${mode}]: ${docId} -> ${targetRepoId} (${changeKind}, as=${publishAs}, rev=${revision}, sha256=${sha256})`,
+  ];
+  if (Array.isArray(payload.redactions) && payload.redactions.length > 0) {
+    const summary = payload.redactions
+      .filter(isRecord)
+      .map((entry) => `${String(entry.kind)}=${String(entry.count)}`)
+      .join(", ");
+    if (summary) lines.push(`redactions: ${summary}`);
+  }
+  if (Array.isArray(payload.strippedFrontmatterKeys) && payload.strippedFrontmatterKeys.length > 0) {
+    lines.push(`stripped-frontmatter: ${payload.strippedFrontmatterKeys.map(String).join(", ")}`);
+  }
+  const diff = isRecord(payload.diff) ? payload.diff : null;
+  if (diff) {
+    if (diff.unchanged === true) {
+      lines.push("diff: unchanged (matches published sha256)");
+    } else {
+      lines.push(`diff: +${String(diff.addedLines ?? 0)} / -${String(diff.removedLines ?? 0)}`);
+    }
+  }
+  if (mode === "dry-run") {
+    if (diff && typeof diff.unified === "string" && diff.unified.length > 0) {
+      lines.push("", "--- diff ---", diff.unified);
+    }
+    if (typeof payload.sanitizedMarkdown === "string") {
+      lines.push("", "--- sanitized ---", payload.sanitizedMarkdown.trimEnd());
+    }
+  } else {
+    lines.push(
+      `center-write=${String(payload.centerWritePerformed === true)} local-pointer-updated=${String(payload.localPointerUpdated === true)}`,
+    );
+  }
+  return lines.join("\n");
 }

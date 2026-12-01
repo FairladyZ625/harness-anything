@@ -144,6 +144,12 @@ function resolveCallerPaths(result: ThinParseResult, workspaceRoot: SafePath, cw
   };
   for (const field of workspacePathFields[action.kind] ?? []) resolve(field, workspaceRoot);
   resolve("packageSource", cwd);
+  if (action.kind === "kb-publish" && typeof action.sourceRef === "string") {
+    if (!/^doc_[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u.test(action.sourceRef)) {
+      resolved.sourceRef = path.resolve(cwd, action.sourceRef);
+      changed = true;
+    }
+  }
   if (action.kind === "task-push" && typeof action.bodyFile === "string") {
     const absolute = path.resolve(workspaceRoot, action.bodyFile),
       relative = path.relative(workspaceRoot, absolute);

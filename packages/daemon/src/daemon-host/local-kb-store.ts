@@ -54,7 +54,7 @@ function normalizeForContainment(inputPath: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-function isPathInsideRoot(canonicalRoot: string, candidatePath: string): boolean {
+export function isPathInsideRoot(canonicalRoot: string, candidatePath: string): boolean {
   const root = normalizeForContainment(canonicalRoot);
   const candidate = normalizeForContainment(candidatePath);
   if (candidate === root) return true;

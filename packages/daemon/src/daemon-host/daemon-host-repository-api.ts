@@ -5,6 +5,7 @@ import { materializeFleetEdgeDocuments, reconcileFleetNodeMaterialization } from
 import { runFleetEdgeRepositoryRead } from "./fleet-edge-task.ts";
 import { runEdgeAgentScopeAction } from "./edge-agent-scope-adapter.ts";
 import { runEdgeLocalKbAction } from "./kb-action.ts";
+import { runHostKbPublishAction } from "./kb-publish-action.ts";
 import { edgeReplicaDoctor } from "./edge-replica-doctor.ts";
 import { openGuiCatalog } from "./gui-catalog.ts";
 import type { RepositoryReadFrame } from "./protocol/repository-read-frame.ts";
@@ -986,6 +987,28 @@ export function createDaemonHostRepositoryApi(
               }),
           });
           if (edgeScopeReceipt !== null) return edgeScopeReceipt;
+        } catch (error) {
+          return context.rejectHostAction(
+            action,
+            context.code(error),
+            context.daemonErrorMessage(error),
+            context.diagnosticForError?.(error),
+            extractCenterMoved(error),
+          );
+        }
+      }
+      if (action.kind === "kb-publish") {
+        try {
+          return await runHostKbPublishAction({
+            userRoot: relocationUserRoot,
+            repoId,
+            action: action as RepoTaskAction,
+            auth,
+            now: context.now,
+            codedError: context.hostCodedError,
+            runOnRepo: async (targetRepoId, nextAction) =>
+              (await context.host.run(targetRepoId, nextAction, auth)) as unknown as Record<string, unknown>,
+          });
         } catch (error) {
           return context.rejectHostAction(
             action,

@@ -81,6 +81,7 @@ export const actionExecutionClasses: Readonly<Record<string, ActionExecutionClas
     ["fact-unassign", "repo-write"],
     ["fleet-overview-read", "repo-read"],
     ["kb-mount", "repo-write"],
+    ["kb-publish", "repo-write"],
     ["kb-put", "repo-write"],
     ["ledger-backup", "admin"],
     ["ledger-restore-drill", "admin"],
