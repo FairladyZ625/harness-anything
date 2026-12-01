@@ -1083,6 +1083,13 @@
         "order": 1099
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-repository-api.ts#createDaemonHostRepositoryApi.run.runOnRepo:7a88dddede6697d78715f5f38aa1c6c3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/daemon-host-types.ts#DaemonHost.run",
+        "order": 10016
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-writer-epoch.ts#openDaemonWriterEpochs.retireWriterEpoch:2de65850aa71cd0e3e01ab259d4bacad",
         "route": "daemon-local-state",
         "role": "support",
@@ -6585,14 +6592,6 @@
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/dossier-actions.ts#runDossierAction:3f59762dc7d2b18ec71a86a7dac3a222",
         "route": "dossier-synthesize",
-        "role": "effect",
-        "order": 0
-      }
-    ],
-    "kb-publish": [
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-repository-api.ts#createDaemonHostRepositoryApi.run.runOnRepo:7a88dddede6697d78715f5f38aa1c6c3",
-        "route": "kb-publish",
         "role": "effect",
         "order": 0
       }
