@@ -8,6 +8,49 @@ export type ResidentCeoProposalStatus = "pending_approval" | "promoted" | "rejec
 export type ResidentCeoPromotedTaskStatus = "done" | "cancelled";
 export type ResidentCeoApprovalMode = "manual" | "allowlist-auto" | "decider-auto" | "owner-direct";
 export type ResidentCeoApprovalGateMode = "off" | "secondary-guard" | "auto-promote";
+export type ResidentCeoSenderTrustLevel = "delegation-only" | "ha-operational" | "ha-full-trusted";
+export type ResidentCeoHaCommandRiskTier =
+  | "read_only"
+  | "operational"
+  | "high_impact_governance"
+  | "host_admin_forbidden";
+
+export interface ResidentCeoTrustedSenderRead {
+  readonly personId: string;
+  readonly trust: ResidentCeoSenderTrustLevel;
+}
+
+export interface ResidentCeoHaCommandProposalRead {
+  readonly command: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly riskTier: ResidentCeoHaCommandRiskTier | null;
+  readonly senderTrust: ResidentCeoSenderTrustLevel | "untrusted";
+  readonly targetRef: string | null;
+  readonly triggerPeerRequestId: string | null;
+  readonly resultRef?: string | null;
+  readonly receiptOutcome?: string | null;
+}
+
+export interface ResidentCeoActionAuditEntryRead {
+  readonly auditId: string;
+  readonly wakeId: string;
+  readonly channel: ResidentCeoWakeCause;
+  readonly tier: "tier0" | "tier1" | "tier2" | "ha_command";
+  readonly actionKind: string;
+  readonly outcome: string;
+  readonly approvalMode: ResidentCeoApprovalMode | null;
+  readonly actorPersonId: string;
+  readonly targetRef: string | null;
+  readonly resultRef: string | null;
+  readonly proposalId: string | null;
+  readonly errorCode: string | null;
+  readonly detail: string;
+  readonly recordedAt: string;
+  readonly triggerPeerRequestId?: string | null;
+  readonly commandKind?: string | null;
+  readonly riskTier?: ResidentCeoHaCommandRiskTier | null;
+  readonly senderTrust?: ResidentCeoSenderTrustLevel | "untrusted" | null;
+}
 
 export interface ResidentCeoApprovalGateConfigRead {
   readonly mode: ResidentCeoApprovalGateMode;
@@ -46,10 +89,12 @@ export interface ResidentCeoDelegationProposalRead {
     | "promote_and_dispatch"
     | "start_and_dispatch_existing"
     | "archive_or_cancel_unleased"
-    | "doc_sync_plan";
+    | "doc_sync_plan"
+    | "ha_command";
   readonly sourceChannel?: "peer-request" | "human-chat";
   readonly targetTaskId?: string | null;
   readonly cleanupMode?: "archive" | "cancel" | null;
+  readonly haCommand?: ResidentCeoHaCommandProposalRead | null;
   readonly proposedTitle: string;
   readonly proposedWorkId: string | null;
   readonly proposedAgentId: string | null;
@@ -113,17 +158,19 @@ export interface ResidentCeoProfileRead {
   readonly defaultWorkId?: string | null;
   readonly defaultAgentId?: string | null;
   readonly autoApproveSenders?: readonly string[];
+  readonly trustedSenders?: readonly ResidentCeoTrustedSenderRead[];
   readonly approvalGate?: ResidentCeoApprovalGateConfigRead;
   readonly persistentSessionId: string | null;
   readonly status: ResidentCeoProfileStatus;
   readonly lastWake: ResidentCeoWakeReceiptRead | null;
   readonly proposals?: readonly ResidentCeoDelegationProposalRead[];
   readonly history?: readonly ResidentCeoHistoryEntryRead[];
+  readonly actionAudit?: readonly ResidentCeoActionAuditEntryRead[];
   readonly updatedAt: string;
 }
 
 export interface ResidentCeoActionReceiptRead {
-  readonly tier: "tier0" | "tier1" | "tier2";
+  readonly tier: "tier0" | "tier1" | "tier2" | "ha_command";
   readonly actionKind: string;
   readonly outcome: string;
   readonly approvalMode: string | null;
@@ -179,6 +226,7 @@ export interface ResidentCeoConfigureInput {
   readonly defaultWorkId?: string | null;
   readonly defaultAgentId?: string | null;
   readonly autoApproveSenders?: readonly string[];
+  readonly trustedSenders?: readonly string[];
   readonly gateMode?: ResidentCeoApprovalGateMode;
   readonly gateProviderId?: string | null;
   readonly gateMinConfidence?: number;
@@ -268,6 +316,14 @@ export function isResidentCeoProfile(value: unknown): value is ResidentCeoProfil
     (!Array.isArray(value.autoApproveSenders) || !value.autoApproveSenders.every((entry) => typeof entry === "string"))
   )
     return false;
+  if (
+    value.trustedSenders !== undefined &&
+    (!Array.isArray(value.trustedSenders) ||
+      !value.trustedSenders.every(
+        (entry) => isRendererRecord(entry) && typeof entry.personId === "string" && typeof entry.trust === "string",
+      ))
+  )
+    return false;
   if (value.approvalGate !== undefined && !isRendererRecord(value.approvalGate)) return false;
   if (
     value.proposals !== undefined &&
@@ -275,6 +331,8 @@ export function isResidentCeoProfile(value: unknown): value is ResidentCeoProfil
   )
     return false;
   if (value.history !== undefined && (!Array.isArray(value.history) || !value.history.every(isResidentCeoHistoryEntry)))
+    return false;
+  if (value.actionAudit !== undefined && (!Array.isArray(value.actionAudit) || !value.actionAudit.every(isRendererRecord)))
     return false;
   return true;
 }

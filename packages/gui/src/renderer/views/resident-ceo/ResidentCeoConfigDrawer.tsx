@@ -12,6 +12,27 @@ import { Drawer } from "../../components/primitives/Drawer.tsx";
 import { TextInput } from "../../components/primitives/TextInput.tsx";
 import { ActionError } from "../../components/runtime/ActionError.tsx";
 
+const TRUST_LEVELS = new Set(["delegation-only", "ha-operational", "ha-full-trusted"]);
+
+function formatTrustedSenders(profile: ResidentCeoProfileRead | null): string {
+  return (profile?.trustedSenders ?? []).map((entry) => `${entry.personId}=${entry.trust}`).join(", ");
+}
+
+/** Parses `person=level` rows; returns null when any row is malformed so the drawer refuses to save. */
+function parseTrustedSenders(text: string): ResidentCeoConfigureInput["trustedSenders"] | null {
+  const rows = text
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  const parsed = rows.map((row) => {
+    const separator = row.indexOf("=");
+    const personId = separator > 0 ? row.slice(0, separator).trim() : "";
+    const trust = separator > 0 ? row.slice(separator + 1).trim() : "";
+    return personId.length > 0 && TRUST_LEVELS.has(trust) ? `${personId}=${trust}` : null;
+  });
+  return parsed.every((entry): entry is string => entry !== null) ? parsed : null;
+}
+
 export interface ResidentCeoRuntimeInstanceOption {
   readonly instanceId: string;
   readonly providerId?: string;
@@ -55,6 +76,7 @@ export function ResidentCeoConfigDrawer({
   const [defaultWorkId, setDefaultWorkId] = useState(profile?.defaultWorkId ?? "");
   const [defaultAgentId, setDefaultAgentId] = useState(profile?.defaultAgentId ?? "");
   const [autoApproveSendersText, setAutoApproveSendersText] = useState((profile?.autoApproveSenders ?? []).join(", "));
+  const [trustedSendersText, setTrustedSendersText] = useState(formatTrustedSenders(profile));
   const [gateMode, setGateMode] = useState<ResidentCeoApprovalGateMode>(profile?.approvalGate?.mode ?? "off");
   const [gateProviderId, setGateProviderId] = useState(profile?.approvalGate?.providerId ?? "");
   const [gateMinConfidence, setGateMinConfidence] = useState(String(profile?.approvalGate?.minConfidence ?? 0.85));
@@ -68,6 +90,7 @@ export function ResidentCeoConfigDrawer({
     setDefaultWorkId(profile?.defaultWorkId ?? "");
     setDefaultAgentId(profile?.defaultAgentId ?? "");
     setAutoApproveSendersText((profile?.autoApproveSenders ?? []).join(", "));
+    setTrustedSendersText(formatTrustedSenders(profile));
     setGateMode(profile?.approvalGate?.mode ?? "off");
     setGateProviderId(profile?.approvalGate?.providerId ?? "");
     setGateMinConfidence(String(profile?.approvalGate?.minConfidence ?? 0.85));
@@ -94,7 +117,9 @@ export function ResidentCeoConfigDrawer({
   const parsedMinConfidence = Number(gateMinConfidence);
   const confidenceValid =
     gateMode === "off" || (Number.isFinite(parsedMinConfidence) && parsedMinConfidence > 0 && parsedMinConfidence <= 1);
-  const canSave = Boolean(selectedInstance) && Boolean(selectedModel) && heartbeatValid && confidenceValid;
+  const trustedSenders = parseTrustedSenders(trustedSendersText);
+  const canSave =
+    Boolean(selectedInstance) && Boolean(selectedModel) && heartbeatValid && confidenceValid && trustedSenders !== null;
 
   const handleSubmit = () => {
     if (!canSave || !selectedInstance) return;
@@ -111,6 +136,9 @@ export function ResidentCeoConfigDrawer({
       defaultWorkId: defaultWorkId.trim() || null,
       defaultAgentId: defaultAgentId.trim() || null,
       autoApproveSenders,
+      ...(trustedSenders !== null && (trustedSenders.length > 0 || (profile?.trustedSenders?.length ?? 0) > 0)
+        ? { trustedSenders }
+        : {}),
       gateMode,
       gateProviderId: gateProviderId.trim() || null,
       ...(gateMode !== "off" ? { gateMinConfidence: parsedMinConfidence } : {}),
@@ -264,6 +292,26 @@ export function ResidentCeoConfigDrawer({
               testId="resident-ceo-config-allowlist"
             />
           </label>
+
+          <div className="flex flex-col gap-1">
+            <label className="flex flex-col gap-1 ui-meta text-text-muted">
+              {t("residentCeo.trustedSenders")}
+              <TextInput
+                label={t("residentCeo.trustedSenders")}
+                placeholder={t("residentCeo.trustedSendersPlaceholder")}
+                value={trustedSendersText}
+                mono
+                onChange={setTrustedSendersText}
+                testId="resident-ceo-config-trusted-senders"
+              />
+            </label>
+            <p
+              data-testid="resident-ceo-config-trusted-senders-hint"
+              className={trustedSenders === null ? "ui-micro text-status-blocked" : "ui-micro text-text-faint"}
+            >
+              {trustedSenders === null ? t("residentCeo.trustedSendersInvalid") : t("residentCeo.trustedSendersHint")}
+            </p>
+          </div>
 
           <div className="flex flex-col gap-3 border-t border-border pt-3">
             <span className="font-mono ui-micro uppercase tracking-wide text-text-faint">

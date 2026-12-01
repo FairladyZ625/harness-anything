@@ -67,6 +67,7 @@ export const daemonActionRoutes = Object.freeze([
         defaultWorkId: "string-null?",
         defaultAgentId: "string-null?",
         autoApproveSenders: "array?",
+        trustedSenders: "array?",
         gateMode: optionalEnum(residentCeoApprovalGateModeWords),
         gateProviderId: "string-null?",
         gateMinConfidence: "number?",

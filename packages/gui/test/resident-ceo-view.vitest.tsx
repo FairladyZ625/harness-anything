@@ -648,4 +648,135 @@ describe("resident CEO cockpit view", () => {
       }),
     );
   });
+
+  it("renders trustedSenders badge/config validation, ha_command proposal one-click approve without workId, and actionAudit log", async () => {
+    const trustedProfile: ResidentCeoProfileRead = {
+      ...phase3Profile,
+      defaultWorkId: null,
+      trustedSenders: [
+        { personId: "person_chenyirun", trust: "ha-operational" },
+        { personId: "person_zeyu", trust: "ha-full-trusted" },
+      ],
+      actionAudit: [
+        {
+          auditId: "aud_ha_1",
+          wakeId: "wake-peer-1",
+          channel: "peer-request",
+          tier: "ha_command",
+          actionKind: "ha_command",
+          commandKind: "runtime-cancel",
+          riskTier: "operational",
+          senderTrust: "ha-operational",
+          triggerPeerRequestId: "peer_req_42",
+          outcome: "executed",
+          approvalMode: "allowlist-auto",
+          actorPersonId: "person_chenyirun",
+          targetRef: "session/rs_1",
+          resultRef: "session/rs_1",
+          proposalId: null,
+          errorCode: null,
+          detail: "runtime-cancel on session/rs_1: ok",
+          recordedAt: "2026-12-01T12:00:00.000Z",
+        },
+      ],
+    };
+    const haCommandProposal: ResidentCeoDelegationProposalRead = {
+      ...pendingProposal,
+      proposalId: "prop_ha_200",
+      actionKind: "ha_command",
+      proposedTitle: "task-delete task/task_old",
+      proposedWorkId: null,
+      proposedAgentId: null,
+      proposedTargetNodeId: null,
+      haCommand: {
+        command: "task-delete",
+        args: { taskId: "task_old", reason: "Obsolete" },
+        riskTier: "high_impact_governance",
+        senderTrust: "ha-operational",
+        targetRef: "task/task_old",
+        triggerPeerRequestId: "peer_req_42",
+      },
+    };
+    expect(isResidentCeoProfile(trustedProfile)).toBe(true);
+
+    const { container } = await mountCockpit({
+      profile: trustedProfile,
+      proposals: [haCommandProposal],
+    });
+
+    // Status bar shows HA trust badge.
+    expect(container.querySelector('[data-testid="resident-ceo-trust-badge"]')?.textContent).toContain(
+      "HA trust: 2 (1 full)",
+    );
+
+    // HA command proposal renders command, trust, args, and enables Approve WITHOUT requiring workId.
+    expect(container.querySelector('[data-testid="resident-ceo-proposal-command-prop_ha_200"]')?.textContent).toContain(
+      "task-delete",
+    );
+    expect(container.querySelector('[data-testid="resident-ceo-proposal-trust-prop_ha_200"]')?.textContent).toContain(
+      "ha-operational",
+    );
+    expect(container.querySelector('[data-testid="resident-ceo-proposal-args-prop_ha_200"]')?.textContent).toContain(
+      "task_old",
+    );
+    expect(container.querySelector('[data-testid="resident-ceo-proposal-work-input-prop_ha_200"]')).toBeNull();
+
+    api.approveResidentCeoProposal.mockResolvedValue({
+      ok: true,
+      profile: trustedProfile,
+      proposal: { ...haCommandProposal, status: "promoted" },
+    });
+    const approveBtn = container.querySelector('[data-testid="resident-ceo-approve-prop_ha_200"]') as HTMLButtonElement;
+    expect(approveBtn.disabled).toBe(false);
+    await act(async () => {
+      approveBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(api.approveResidentCeoProposal).toHaveBeenCalledWith({
+      repoId: "repo-one",
+      proposalId: "prop_ha_200",
+    });
+
+    // Action audit log expands and displays brokered command audit entry.
+    const auditToggle = container.querySelector('[data-testid="resident-ceo-audit-toggle"]') as HTMLButtonElement;
+    await act(async () => {
+      auditToggle.click();
+    });
+    const auditRow = container.querySelector('[data-testid="resident-ceo-audit-row-aud_ha_1"]');
+    expect(auditRow?.textContent).toContain("runtime-cancel");
+    expect(auditRow?.textContent).toContain("person_chenyirun");
+    expect(auditRow?.textContent).toContain("ha-operational");
+
+    // Config drawer validates trustedSenders format and submits valid rows.
+    const openBtn = container.querySelector('[data-testid="resident-ceo-open-config"]') as HTMLButtonElement;
+    await act(async () => {
+      openBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    const trustInput = container.querySelector(
+      '[data-testid="resident-ceo-config-trusted-senders"]',
+    ) as HTMLInputElement;
+    const saveBtn = container.querySelector('[data-testid="resident-ceo-config-save"]') as HTMLButtonElement;
+    expect(trustInput.value).toBe("person_chenyirun=ha-operational, person_zeyu=ha-full-trusted");
+
+    await act(async () => {
+      setInputValue(trustInput, "person_bad=root");
+    });
+    expect(saveBtn.disabled).toBe(true);
+
+    await act(async () => {
+      setInputValue(trustInput, "person_chenyirun=ha-full-trusted");
+    });
+    expect(saveBtn.disabled).toBe(false);
+    api.configureResidentCeo.mockResolvedValue({ ok: true, profile: trustedProfile });
+    await act(async () => {
+      saveBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(api.configureResidentCeo).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trustedSenders: ["person_chenyirun=ha-full-trusted"],
+      }),
+    );
+  });
 });
