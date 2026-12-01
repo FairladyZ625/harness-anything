@@ -28,8 +28,10 @@ import {
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { readDaemonRegistry } from "../packages/kernel/src/daemon/registry.ts";
+import { canonicalLedgerCut } from "../packages/kernel/src/ports/canonical-event-store.ts";
 import {
   INITIAL_SETTINGS_V1,
   localSettings,
@@ -79,6 +81,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const HARNESS_COPY_DIRS = ["wal", "generated", "presets"];
 const HARNESS_COPY_FILES = ["settings.local.json"];
 const VALID_TIERS = new Set(["golden", "full"]);
+const SUPPORTED_REPLICA_SCHEMAS = new Set(["fleet-basebackup/v3", "fleet-basebackup/v4"]);
 const MIN_ATTACH_TIMEOUT_MS = 1000;
 const MAX_ATTACH_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_TIMEOUT_MS = 4 * 60 * 60 * 1000;
@@ -326,8 +329,8 @@ export function copyLayout(sourceRoot) {
 /** On a remote-edge mirror (registered as `remote-edge` with `<userRoot>/fleet/edge/<repoId>/fleet-edge.json`),
  *  the workspace's own `<localRoot>` carries no replicated ledger (or only an empty pre-sync shell); the live
  *  generation-3 ledger, content-addressed objects, and warm projection live inside `<viewRoot>/repos/<repoId>/views/<nodeId>`
- *  under the published `fleet-basebackup/v3` pointer (`current.json`). Resolve that store read-only
- *  without ever reading, copying, or logging the edge machine credential. */
+ *  under the published `fleet-basebackup/v3` or `fleet-basebackup/v4` pointer (`current.json`). Resolve that store
+ *  read-only without ever reading, copying, or logging the edge machine credential. */
 export function resolveSourceDataRoot(
   sourceProjectRoot,
   localRoot,
@@ -375,47 +378,132 @@ export function resolveSourceDataRoot(
     );
   }
   const generationId = typeof pointer?.id === "string" && /^[A-Za-z0-9-]+$/u.test(pointer.id) ? pointer.id : null;
-  if (!generationId || pointer?.metadata?.schema !== "fleet-basebackup/v3")
-    throw new Error(`replica pointer at ${pointerPath} does not name an active fleet-basebackup/v3 generation`);
+  const schema = typeof pointer?.metadata?.schema === "string" ? pointer.metadata.schema : null;
+  if (!generationId || !schema || !SUPPORTED_REPLICA_SCHEMAS.has(schema))
+    throw new Error(
+      `replica pointer at ${pointerPath} does not name an active fleet-basebackup/v3 or fleet-basebackup/v4 generation`,
+    );
+  const pointerRepoId =
+    typeof pointer?.metadata?.repoId === "string" && pointer.metadata.repoId.length > 0
+      ? pointer.metadata.repoId
+      : null;
+  if (pointerRepoId !== repoId)
+    throw new Error(
+      `replica pointer at ${pointerPath} repoId (${String(pointerRepoId ?? "missing")}) does not match fleet-edge.json repoId (${repoId})`,
+    );
+  const ledgerGeneration = pointer?.metadata?.ledgerGeneration;
+  if (ledgerGeneration !== 3)
+    throw new Error(
+      `replica pointer at ${pointerPath} names unsupported ledgerGeneration ${String(ledgerGeneration)}; expected 3`,
+    );
+  const replicaRevision = pointer?.metadata?.position?.revision;
+  if (typeof replicaRevision !== "number" || !Number.isSafeInteger(replicaRevision) || replicaRevision < 0)
+    throw new Error(`replica pointer at ${pointerPath} has invalid position.revision (${String(replicaRevision)})`);
   const replicaLocalRoot = path.join(viewDir, "generations", generationId, ".harness");
   if (!existsSync(path.join(replicaLocalRoot, "store", "generations")))
     throw new Error(`replica generation ${generationId} has no store/generations under ${replicaLocalRoot}`);
   return {
     dataLocalRoot: replicaLocalRoot,
     replica: {
+      schema,
       repoId,
       generationId,
-      replicaRevision:
-        typeof pointer.metadata?.position?.revision === "number" ? pointer.metadata.position.revision : null,
+      ledgerGeneration,
+      replicaRevision,
     },
   };
 }
 
-/** The ledger's own identity, read from the generation-3 activation certificate the store wrote.
+/** Synthesize a strict generation-activation/v3 certificate strictly read-only from a copied or
+ *  published fleet-basebackup/v4 generation-3 ledger's own `ledger_meta` and head `event` row.
+ *  Never writes to the source ledger; callers may write the result only inside an isolated temp copy. */
+export function synthesizeReplicaActivationCertificate(ledgerPath, expectedRepoId) {
+  if (!existsSync(ledgerPath))
+    throw new Error(`cannot derive generation-3 activation: missing ledger at ${ledgerPath}`);
+  if (statSync(ledgerPath).size === 0)
+    throw new Error(`cannot derive generation-3 activation: empty ledger at ${ledgerPath}`);
+  const db = new DatabaseSync(ledgerPath, { readOnly: true });
+  try {
+    const hasMeta = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='ledger_meta'").get();
+    const metadata = hasMeta
+      ? db.prepare("SELECT repo_id, generation, revision FROM ledger_meta WHERE singleton=1").get()
+      : undefined;
+    if (!metadata) throw new Error(`cannot derive generation-3 activation: ledger has no ledger_meta at ${ledgerPath}`);
+    const repoId = typeof metadata.repo_id === "string" ? metadata.repo_id : "";
+    const generation = Number(metadata.generation);
+    const revision = Number(metadata.revision);
+    if (!repoId || generation !== 3 || !Number.isSafeInteger(revision) || revision < 0)
+      throw new Error(
+        `cannot derive generation-3 activation: invalid ledger_meta at ${ledgerPath} (repo_id=${String(metadata.repo_id)}, generation=${String(metadata.generation)}, revision=${String(metadata.revision)})`,
+      );
+    if (expectedRepoId !== undefined && repoId !== expectedRepoId)
+      throw new Error(`ledger metadata repo_id (${repoId}) differs from replica pointer repoId (${expectedRepoId})`);
+    let head = null;
+    if (revision > 0) {
+      const row = db.prepare("SELECT revision, op_id, digest FROM event WHERE revision = ?").get(revision);
+      if (!row || typeof row.op_id !== "string" || typeof row.digest !== "string")
+        throw new Error(`cannot derive generation-3 activation: head event at revision ${revision} is absent`);
+      head = {
+        revision: Number(row.revision),
+        opId: row.op_id,
+        eventDigest: row.digest,
+      };
+    }
+    return {
+      schema: "generation-activation/v3",
+      repoId,
+      generation: 3,
+      sourceCut: null,
+      importedPrefixRevision: 0,
+      acceptedCut: canonicalLedgerCut(repoId, head),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/** The ledger's own identity, read from the generation-3 activation certificate the store wrote,
+ *  or (for `fleet-basebackup/v4` edge replicas that do not ship an activation file) derived strictly
+ *  read-only from the validated `current.json` pointer and generation-3 `ledger.sqlite` head cut.
  *  A copy registered under any other id is a different repository to the attach path: the
  *  certificate's repoId is checked against the registered one and attach fails closed with
  *  "generation 3 activation certificate differs". The copy therefore has to keep the identity it
  *  was written with — the id a node happens to use is not part of the data being reviewed. */
 export function copyRepoId(sourceRoot, userRoot) {
   const layout = copyLayout(sourceRoot),
-    { dataLocalRoot } = resolveSourceDataRoot(layout.projectRoot, layout.localRoot, userRoot),
-    certificate = `${path.join(dataLocalRoot, "store", "generations", "3", "ledger.sqlite")}.activation.json`;
-  if (!existsSync(certificate))
-    throw new Error(`no generation-3 activation certificate at ${certificate}; the ledger would not attach`);
-  let value;
-  try {
-    value = JSON.parse(readFileSync(certificate, "utf8"));
-  } catch (error) {
-    throw new Error(`${certificate} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+    { dataLocalRoot, replica } = resolveSourceDataRoot(layout.projectRoot, layout.localRoot, userRoot),
+    ledgerPath = path.join(dataLocalRoot, "store", "generations", "3", "ledger.sqlite"),
+    certificate = `${ledgerPath}.activation.json`;
+  if (existsSync(certificate)) {
+    let value;
+    try {
+      value = JSON.parse(readFileSync(certificate, "utf8"));
+    } catch (error) {
+      throw new Error(`${certificate} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (typeof value?.repoId !== "string" || value.repoId.length === 0)
+      throw new Error(`${certificate} carries no repoId`);
+    if (replica !== null && value.repoId !== replica.repoId)
+      throw new Error(
+        `${certificate} repoId (${value.repoId}) differs from replica pointer repoId (${replica.repoId})`,
+      );
+    return {
+      repoId: value.repoId,
+      certificate,
+      // The cut the certificate was published with; the live head is read from the store later.
+      activationRevision: value.acceptedCut?.revision ?? null,
+    };
   }
-  if (typeof value?.repoId !== "string" || value.repoId.length === 0)
-    throw new Error(`${certificate} carries no repoId`);
-  return {
-    repoId: value.repoId,
-    certificate,
-    // The cut the certificate was published with; the live head is read from the store later.
-    activationRevision: value.acceptedCut?.revision ?? null,
-  };
+  if (replica?.schema === "fleet-basebackup/v4") {
+    const synthesized = synthesizeReplicaActivationCertificate(ledgerPath, replica.repoId);
+    return {
+      repoId: synthesized.repoId,
+      certificate: null,
+      activationRevision: synthesized.acceptedCut.revision,
+      synthesizedFrom: "fleet-basebackup/v4",
+    };
+  }
+  throw new Error(`no generation-3 activation certificate at ${certificate}; the ledger would not attach`);
 }
 
 /** A harness sub-repository in the copy serves exactly two consumers: `resolveHarnessLayout`
@@ -489,7 +577,7 @@ export async function snapshotRepository(sourceRoot, workspace, options = {}) {
   if (replica !== null) {
     steps.push({
       item: "fleet-edge-replica",
-      method: "active fleet-basebackup/v3 replica generation",
+      method: `active ${replica.schema} replica generation`,
       generationId: replica.generationId,
       replicaRevision: replica.replicaRevision,
     });
@@ -564,6 +652,18 @@ export async function snapshotRepository(sourceRoot, workspace, options = {}) {
   rmSync(`${copiedLedger}-shm`, { force: true });
   mkdirSync(path.dirname(copiedLedger), { recursive: true });
   renameSync(ledgerSnapshot, copiedLedger);
+  const copiedActivation = `${copiedLedger}.activation.json`;
+  if (replica?.schema === "fleet-basebackup/v4" && !existsSync(copiedActivation)) {
+    // fleet-basebackup/v4 does not ship ledger.sqlite.activation.json; synthesize a strict
+    // generation-activation/v3 certificate inside the isolated temp copy only (never in source).
+    const synthesized = synthesizeReplicaActivationCertificate(copiedLedger, replica.repoId);
+    writeFileDurably(copiedActivation, `${JSON.stringify(synthesized)}\n`, 0o600);
+    steps.push({
+      item: `store/generations/${generation}/ledger.sqlite.activation.json`,
+      method: "synthesized in isolated copy from fleet-basebackup/v4 ledger head",
+      activationRevision: synthesized.acceptedCut.revision,
+    });
+  }
   const mutableCopied = cloneStats.clonedFiles + cloneStats.copiedFiles;
   const generationsCopyMethod =
     cloneStats.hardlinkedFiles > 0
@@ -609,6 +709,7 @@ export async function snapshotRepository(sourceRoot, workspace, options = {}) {
   configureIsolatedMaterializationPolicy(workspaceLocalRoot, steps);
   return {
     generation,
+    replicaSchema: replica?.schema ?? null,
     localRootRelative: layout.localRootRelative,
     configRelative: layout.configRelative,
     steps,
@@ -1100,9 +1201,104 @@ try {
     configPath: layout.configPath ?? null,
     taskProjectionPath: layout.taskProjectionPath,
   });
+  const REPLICA_SCHEMA = process.env.OLD_DATA_COPY_REPLICA_SCHEMA || null;
   const store = storage.makeTaskEventReader({ repoId: REPO_ID, rootDir: WORKSPACE });
   record("store-head", store.readHead() ?? null);
-  projection = storage.makeTaskProjection({ rootDir: WORKSPACE, eventStore: store, catchUpLimit: 32 });
+  let v4ColdState = null;
+  let projectionEventStore = store;
+  if (REPLICA_SCHEMA === "fleet-basebackup/v4") {
+    const { registerBatchContentReader } = await import(
+      toUrl(path.join(BUILD_ROOT, "packages/storage/src/store/content-objects.ts"))
+    );
+    const resolveV4DeferredColdBlobs = () => {
+      if (v4ColdState !== null) return v4ColdState;
+      const tracker = storage.createHotSetTracker();
+      const ledgerDb = new DatabaseSync(path.join(layout.localRoot, "store/generations/3/ledger.sqlite"), { readOnly: true });
+      try {
+        for (const row of ledgerDb.prepare("SELECT event_json FROM event ORDER BY revision").iterate()) {
+          tracker.observeEvent(JSON.parse(String(row.event_json)));
+        }
+      } finally {
+        ledgerDb.close();
+      }
+      const { entries, hotCount, coldCount } = tracker.finalize();
+      const deferredSizes = new Map();
+      let missingHotObjects = 0;
+      let presentColdObjects = 0;
+      const missingHotSample = [];
+      for (const entry of entries) {
+        const diskSize = store.readContentBlobSize(entry.sha256);
+        if (entry.tier === "cold") {
+          if (diskSize === null) deferredSizes.set(entry.sha256, entry.size);
+          else presentColdObjects += 1;
+        } else if (diskSize === null || diskSize !== entry.size) {
+          missingHotObjects += 1;
+          if (missingHotSample.length < 5) missingHotSample.push(entry.sha256);
+        }
+      }
+      if (missingHotObjects > 0) {
+        throw new Error(
+          "fleet-basebackup/v4 replica is missing or has size-mismatched hot object(s) (" +
+            missingHotObjects +
+            "): " +
+            missingHotSample.join(", "),
+        );
+      }
+      v4ColdState = {
+        hotObjects: hotCount,
+        coldObjects: coldCount,
+        presentColdObjects,
+        deferredMissingColdObjects: deferredSizes.size,
+        missingHotObjects,
+        deferredSizes,
+        deferredMissesResolved: 0,
+      };
+      return v4ColdState;
+    };
+    const readContentBlobSizeWithV4Cold = (sha256) => {
+      const diskSize = store.readContentBlobSize(sha256);
+      if (diskSize !== null) return diskSize;
+      const state = resolveV4DeferredColdBlobs();
+      const deferredSize = state.deferredSizes.get(sha256);
+      if (deferredSize === undefined) return null;
+      state.deferredMissesResolved += 1;
+      return deferredSize;
+    };
+    projectionEventStore = {
+      ...store,
+      // readContentBlob is never faked: interpreted digests and archived Facts must read real disk bytes.
+      readContentBlobSize: readContentBlobSizeWithV4Cold,
+      readBatch: (cursor, maxItems) => {
+        const batch = store.readBatch(cursor, maxItems);
+        if (batch.prefetchContent === undefined) return batch;
+        const wrappedPrefetch = (replay) => batch.prefetchContent(replay);
+        registerBatchContentReader(wrappedPrefetch, {
+          prefetchBytes: (digests) => {
+            const map = new Map();
+            for (const sha256 of digests) map.set(sha256, store.readContentBlob(sha256));
+            return map;
+          },
+          prefetchSizes: (digests) => {
+            const map = new Map();
+            for (const sha256 of digests) map.set(sha256, readContentBlobSizeWithV4Cold(sha256));
+            return map;
+          },
+        });
+        return { ...batch, prefetchContent: wrappedPrefetch };
+      },
+    };
+  }
+  const v4ColdSummary = () => ({
+    replicaSchema: REPLICA_SCHEMA,
+    scanned: v4ColdState !== null,
+    hotObjects: v4ColdState?.hotObjects ?? null,
+    coldObjects: v4ColdState?.coldObjects ?? null,
+    presentColdObjects: v4ColdState?.presentColdObjects ?? null,
+    deferredMissingColdObjects: v4ColdState?.deferredMissingColdObjects ?? 0,
+    missingHotObjects: v4ColdState?.missingHotObjects ?? 0,
+    deferredMissesResolved: v4ColdState?.deferredMissesResolved ?? 0,
+  });
+  projection = storage.makeTaskProjection({ rootDir: WORKSPACE, eventStore: projectionEventStore, catchUpLimit: 32 });
   record("attach-catch-up", projection.catchUp?.() ?? "async-only");
   const index = projection.readTaskIndex({ limit: 5 });
   const rows = index.rows ?? [];
@@ -1141,6 +1337,7 @@ try {
     metrics: rebuilt.metrics,
     elapsedMs: Date.now() - startedAt,
   });
+  if (REPLICA_SCHEMA === "fleet-basebackup/v4") record("v4-deferred-cold-blobs", v4ColdSummary());
   const after = projection.readTaskIndex({ limit: 5 });
   record("post-rebuild-task-index", { count: (after.rows ?? []).length, watermark: rebuilt.watermark });
   const coldArchivedFacts = archivedFactDocuments();
@@ -1556,8 +1753,11 @@ export async function main(argv, session = {}) {
     daemonStopReceipt = stopped.receipt;
     if (await awaitDaemonDown(pid)) daemonHandle = null;
     // 6. Direct reads and full cold rebuild through the build's own production functions.
+    const directEnv = receipt.copy?.replicaSchema
+      ? { ...env, OLD_DATA_COPY_REPLICA_SCHEMA: receipt.copy.replicaSchema }
+      : env;
     const direct = await withProgressHeartbeat("direct-evidence+cold-rebuild", () =>
-      runDirectEvidence(build.root, workspace, tempRoot, env, receipt.source.repository),
+      runDirectEvidence(build.root, workspace, tempRoot, directEnv, receipt.source.repository),
     );
     const byStep = new Map(direct.steps.map((step) => [step.step, step]));
     const observedLayout = byStep.get("layout")?.value ?? null;
@@ -1570,6 +1770,8 @@ export async function main(argv, session = {}) {
       events: byStep.get("event-read")?.value ?? null,
     };
     receipt.coldRebuild = byStep.get("cold-rebuild-receipt")?.value ?? null;
+    const deferredColdBlobs = byStep.get("v4-deferred-cold-blobs")?.value ?? null;
+    if (deferredColdBlobs !== null) receipt.deferredColdBlobs = deferredColdBlobs;
     receipt.archivedFactHistory = byStep.get("archived-fact-warm-cold")?.value ?? null;
     const before =
       receipt.copy.steps?.find((step) => step.item === "cache/task.sqlite" && step.witness)?.witness ?? null;
