@@ -272,21 +272,25 @@ test("brokered HA command authorization matrix enforces trust x risk x ownership
 });
 
 test("parseResidentCeoTurnActions parses ha_command actions and rejects malformed or oversized payloads", () => {
+  const opts = { channel: "peer-request" as const, fallback: { summary: "test" } };
   const valid = parseResidentCeoTurnActions(
-    JSON.stringify([
-      {
-        action: "ha_command",
-        command: "runtime-cancel",
-        args: { runtimeSessionId: "rs_1" },
-        rationale: "Stop my worker before cutover",
-      },
-      {
-        action: "ha_command",
-        command: "task-release",
-        args: { taskId: "task_1", reason: "Handing off" },
-        rationale: "Release own lease",
-      },
-    ]),
+    JSON.stringify({
+      actions: [
+        {
+          action: "ha_command",
+          command: "runtime-cancel",
+          args: { runtimeSessionId: "rs_1" },
+          rationale: "Stop my worker before cutover",
+        },
+        {
+          action: "ha_command",
+          command: "task-release",
+          args: { taskId: "task_1", reason: "Handing off" },
+          rationale: "Release own lease",
+        },
+      ],
+    }),
+    opts,
   );
   assert.equal(valid.actions.length, 2);
   assert.equal(valid.actions[0]?.tier, "ha_command");
@@ -298,10 +302,14 @@ test("parseResidentCeoTurnActions parses ha_command actions and rejects malforme
   // Reject kind inside args, non-object args, bad command id, and oversized args.
   const badKind = parseResidentCeoTurnActions(
     JSON.stringify({ action: "ha_command", command: "task-release", args: { kind: "daemon-stop", taskId: "task_1" } }),
+    opts,
   );
   assert.equal(badKind.actions[0]?.tier, "rejected");
 
-  const badId = parseResidentCeoTurnActions(JSON.stringify({ action: "ha_command", command: "rm -rf /", args: {} }));
+  const badId = parseResidentCeoTurnActions(
+    JSON.stringify({ action: "ha_command", command: "rm -rf /", args: {} }),
+    opts,
+  );
   assert.equal(badId.actions[0]?.tier, "rejected");
 
   const oversized = parseResidentCeoTurnActions(
@@ -310,6 +318,7 @@ test("parseResidentCeoTurnActions parses ha_command actions and rejects malforme
       command: "task-annotate",
       args: { taskId: "task_1", note: "x".repeat(RESIDENT_CEO_MAX_HA_COMMAND_ARGS_CHARS + 10) },
     }),
+    opts,
   );
   assert.equal(oversized.actions[0]?.tier, "rejected");
 });
@@ -354,7 +363,7 @@ test("evaluateResidentCeoHaCommandGateDecision scores decision model verdicts fa
     },
   });
   assert.equal(held.allowAutoPromote, false);
-  assert.equal(held.verdict.fallbackReason, "require_human_approval");
+  assert.equal(held.verdict.fallbackReason, "selected_require_human_approval");
 
   const abstained = evaluateResidentCeoHaCommandGateDecision({
     profile,
@@ -367,5 +376,5 @@ test("evaluateResidentCeoHaCommandGateDecision scores decision model verdicts fa
     },
   });
   assert.equal(abstained.allowAutoPromote, false);
-  assert.equal(abstained.verdict.fallbackReason, "insufficient_information");
+  assert.equal(abstained.verdict.fallbackReason, "abstained_insufficient_information");
 });

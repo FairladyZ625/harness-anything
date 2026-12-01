@@ -657,7 +657,7 @@ describe("resident CEO cockpit view", () => {
         { personId: "person_chenyirun", trust: "ha-operational" },
         { personId: "person_zeyu", trust: "ha-full-trusted" },
       ],
-      actionAudit: [
+      actionAuditLog: [
         {
           auditId: "aud_ha_1",
           wakeId: "wake-peer-1",

@@ -165,7 +165,7 @@ export interface ResidentCeoProfileRead {
   readonly lastWake: ResidentCeoWakeReceiptRead | null;
   readonly proposals?: readonly ResidentCeoDelegationProposalRead[];
   readonly history?: readonly ResidentCeoHistoryEntryRead[];
-  readonly actionAudit?: readonly ResidentCeoActionAuditEntryRead[];
+  readonly actionAuditLog?: readonly ResidentCeoActionAuditEntryRead[];
   readonly updatedAt: string;
 }
 
@@ -333,8 +333,8 @@ export function isResidentCeoProfile(value: unknown): value is ResidentCeoProfil
   if (value.history !== undefined && (!Array.isArray(value.history) || !value.history.every(isResidentCeoHistoryEntry)))
     return false;
   if (
-    value.actionAudit !== undefined &&
-    (!Array.isArray(value.actionAudit) || !value.actionAudit.every(isRendererRecord))
+    value.actionAuditLog !== undefined &&
+    (!Array.isArray(value.actionAuditLog) || !value.actionAuditLog.every(isRendererRecord))
   )
     return false;
   return true;

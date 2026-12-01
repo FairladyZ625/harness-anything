@@ -139,7 +139,7 @@ test("executeHaCommand executes operational commands for ha-operational peers, d
   assert.equal(ok.outcome, "executed");
   assert.equal(ok.approvalMode, "allowlist-auto");
   assert.equal(fx.executed.length, 1);
-  const lastAudit = fx.getProfile()?.actionAudit?.at(-1);
+  const lastAudit = fx.getProfile()?.actionAuditLog?.at(-1);
   assert.equal(lastAudit?.commandKind, "task-release");
   assert.equal(lastAudit?.triggerPeerRequestId, "peer_req_1");
   assert.equal(lastAudit?.senderTrust, "ha-operational");

@@ -19,7 +19,7 @@ function formatTrustedSenders(profile: ResidentCeoProfileRead | null): string {
 }
 
 /** Parses `person=level` rows; returns null when any row is malformed so the drawer refuses to save. */
-function parseTrustedSenders(text: string): ResidentCeoConfigureInput["trustedSenders"] | null {
+function parseTrustedSenders(text: string): readonly string[] | null {
   const rows = text
     .split(",")
     .map((entry) => entry.trim())

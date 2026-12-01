@@ -191,7 +191,7 @@ export function ResidentCeoView({
 
       <ResidentCeoProposalsPanel
         proposals={proposals}
-        actionAudit={profile?.actionAudit ?? []}
+        actionAudit={profile?.actionAuditLog ?? []}
         defaultWorkId={profile?.defaultWorkId ?? null}
         approvingId={approvingId}
         rejectingId={rejectingId}

@@ -10,6 +10,7 @@ import {
   transitionResidentCeoProposal,
   upsertResidentCeoProposal,
   type ResidentCeoActionAuditEntry,
+  type ResidentCeoActionAuditOutcome,
   type ResidentCeoApprovalGateMode,
   type ResidentCeoApprovalMode,
   type ResidentCeoDelegationProposal,
@@ -68,7 +69,7 @@ export interface ResidentCeoHaCommandInput {
 export interface ResidentCeoHaCommandReceipt {
   readonly tier: "ha_command";
   readonly actionKind: string;
-  readonly outcome: "executed" | "proposed" | "denied" | "failed";
+  readonly outcome: ResidentCeoActionAuditOutcome;
   readonly approvalMode: ResidentCeoApprovalMode | null;
   readonly targetRef: string | null;
   readonly resultRef: string | null;

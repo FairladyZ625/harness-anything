@@ -214,14 +214,14 @@ test(
     const userRoot = path.join(parent, "user");
     const repoId = "ceo-ha-broker";
 
-    // Seed frozen providerHealth for Scenario F (instance codex-frozen stuck in frozen:true, cooldownUntil:null).
+    // Seed frozen providerHealth for Scenario F (instance codex-cancel stuck in frozen:true, cooldownUntil:null).
     mkdirSync(userRoot, { recursive: true });
     writeFileSync(
       path.join(userRoot, "runtime-provider-health.json"),
       JSON.stringify(
         {
-          "codex-frozen": {
-            instanceId: "codex-frozen",
+          "codex-cancel": {
+            instanceId: "codex-cancel",
             failureStreak: 3,
             cooldownUntil: null,
             frozen: true,
@@ -263,7 +263,7 @@ test(
     });
 
     await host.attachmentsSettled();
-    for (const instanceId of ["codex-provider", "codex-frozen"]) {
+    for (const instanceId of ["codex-provider", "codex-cancel"]) {
       await registerFixtureRuntimeInstance(host, repoId, auth, {
         instanceId,
         name: `Fixture ${instanceId}`,
@@ -382,10 +382,10 @@ test(
       "applied",
     );
 
-    // Verify Scenario F precondition: codex-frozen is frozen with cooldownUntil=null.
+    // Verify Scenario F precondition: codex-cancel is frozen with cooldownUntil=null.
     const frozenBefore = (await host.runtimeInstance(
       "daemon.runtimeInstance.show",
-      { instanceId: "codex-frozen" },
+      { instanceId: "codex-cancel" },
       zeyuAuth,
       repoId,
     )) as {
@@ -558,13 +558,13 @@ test(
     // --- Scenario F: Real ops loop — clear-freeze on frozen instance + task-start & agent-run on active unleased task ---
     setNextResponses([
       JSON.stringify({
-        reply: "Unfreezing codex-frozen and resuming active task_active_resume in place.",
+        reply: "Unfreezing codex-cancel and resuming active task_active_resume in place.",
         actions: [
           {
             action: "ha_command",
             command: "runtime-instance-update",
-            args: { instanceId: "codex-frozen", clearFreeze: true },
-            rationale: "Clear stale freeze on codex-frozen",
+            args: { instanceId: "codex-cancel", clearFreeze: true },
+            rationale: "Clear stale freeze on codex-cancel",
           },
           {
             action: "ha_command",
@@ -587,7 +587,7 @@ test(
         ],
       }),
     ]);
-    const reqF = await sendPeerAsk("person_chenyirun", "Unfreeze codex-frozen and resume active task_active_resume.");
+    const reqF = await sendPeerAsk("person_chenyirun", "Unfreeze codex-cancel and resume active task_active_resume.");
     const peerF = await waitForPeerSettled(host, repoId, reqF, zeyuAuth);
     const replyTextF = peerF.replies?.map((r) => r.claim).join("\n") ?? "";
     assert.ok(replyTextF.includes("[ha:runtime-instance-update] executed"), replyTextF);
@@ -596,7 +596,7 @@ test(
 
     const frozenAfter = (await host.runtimeInstance(
       "daemon.runtimeInstance.show",
-      { instanceId: "codex-frozen" },
+      { instanceId: "codex-cancel" },
       zeyuAuth,
       repoId,
     )) as {
@@ -620,9 +620,9 @@ test(
 
     // Verify full audit trail on profile contains triggerPeerRequestId, commandKind, riskTier, senderTrust.
     const finalStatus = (await ceo("status")) as {
-      readonly profile?: { readonly actionAudit?: readonly ResidentCeoActionAuditEntry[] };
+      readonly profile?: { readonly actionAuditLog?: readonly ResidentCeoActionAuditEntry[] };
     };
-    const audit = finalStatus.profile?.actionAudit ?? [];
+    const audit = finalStatus.profile?.actionAuditLog ?? [];
     assert.ok(
       audit.some(
         (entry) =>
@@ -721,6 +721,10 @@ test(
       });
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    t.after(() => {
+      server.close();
+      removeTempRepository(parent);
+    });
     const { port } = server.address() as AddressInfo;
 
     const stub = writeBrokerCodexStub(parent, [
@@ -773,9 +777,7 @@ test(
       credentialPort: vault,
     });
     t.after(async () => {
-      server.close();
       await host.close();
-      removeTempRepository(parent);
     });
 
     await host.attachmentsSettled();
@@ -909,9 +911,11 @@ test(
     assert.ok((g5.replies?.map((r) => r.claim).join("\n") ?? "").includes("[ha:task-annotate] executed"));
 
     const allProposals = (await ceo("proposals")) as { readonly proposals: readonly ResidentCeoDelegationProposal[] };
-    assert.ok(allProposals.proposals.some((p) => p.gateVerdict?.fallbackReason === "require_human_approval"));
+    assert.ok(allProposals.proposals.some((p) => p.gateVerdict?.fallbackReason === "selected_require_human_approval"));
     assert.ok(allProposals.proposals.some((p) => p.gateVerdict?.fallbackReason === "confidence_below_threshold"));
-    assert.ok(allProposals.proposals.some((p) => p.gateVerdict?.fallbackReason === "insufficient_information"));
+    assert.ok(
+      allProposals.proposals.some((p) => p.gateVerdict?.fallbackReason === "abstained_insufficient_information"),
+    );
     assert.ok(allProposals.proposals.some((p) => p.status === "promoted" && p.approvalMode === "decider-auto"));
   },
 );
