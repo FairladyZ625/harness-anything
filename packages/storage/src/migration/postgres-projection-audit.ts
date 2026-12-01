@@ -5,7 +5,11 @@ import { createTextDigestAccumulator } from "@harness-anything/kernel/internal/i
 import { getClientDialectCapabilities } from "../postgres/dialect.ts";
 import type { PostgresEventStoreScope } from "../postgres/pg-event-store.ts";
 import { ensurePgProjectionSchema, PG_PROJECTION_AUDIT_TABLES } from "../pg/pg-projection-schema.ts";
-import { pgProjectionStoredRows } from "../pg/pg-projection-stored-rows.ts";
+import {
+  mergeRawProjectionColumns,
+  pgProjectionRawSelectSql,
+  pgProjectionRowSource,
+} from "../pg/pg-projection-stored-rows.ts";
 import { rebuildPgProjectionStream, type PgProjectionRebuildStreamBatch } from "../pg/pg-task-event-materialize.ts";
 import { withPostgresTransaction } from "../postgres/transaction.ts";
 import { assertMigrationValue } from "./manifest.ts";
@@ -20,6 +24,13 @@ interface TableMultisetDigest {
   readonly count: number;
   readonly sum: string;
   readonly xor: string;
+}
+
+function withoutExcluded(row: Record<string, unknown>, columns: readonly string[]): Record<string, unknown> {
+  const excluded = new Set<string>(columns),
+    next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) if (!excluded.has(key)) next[key] = value;
+  return next;
 }
 
 function normalizeStoredRow(
@@ -44,18 +55,18 @@ async function digestTable(
   scope: PostgresEventStoreScope,
 ): Promise<TableMultisetDigest> {
   const capabilities = getClientDialectCapabilities(client),
-    stored = pgProjectionStoredRows(table),
+    source = await pgProjectionRowSource(client, table, {
+      capabilities,
+      excludeColumns: capabilities.supportsExtendedJsonb ? EXCLUDE_COLUMNS : [],
+    }),
     cursorName = `ha_audit_${randomUUID().replaceAll("-", "")}`,
     whereSql = "projection.tenant_id=$1 AND projection.project_id=$2 AND projection.policy_epoch=$3",
-    params = [scope.tenantId, scope.projectId, scope.policyEpoch];
-  let querySql: string;
-  if (capabilities.supportsExtendedJsonb) {
-    const subtractSql = `(${stored.row})-${EXCLUDE_COLUMNS.map((col) => `'${col}'`).join("-")}`;
-    querySql = `SELECT ${subtractSql} AS row_value FROM ${stored.from} WHERE ${whereSql}`;
-  } else {
-    const extraSelect = table === "ha_decision_positions" ? ", dictionary.term AS resolved_term" : "";
-    querySql = `SELECT row_to_json(projection) AS row_value${extraSelect} FROM ${stored.from} WHERE ${whereSql}`;
-  }
+    params = [scope.tenantId, scope.projectId, scope.policyEpoch],
+    extraSelect =
+      !capabilities.supportsExtendedJsonb && table === "ha_decision_positions"
+        ? ", dictionary.term AS resolved_term"
+        : "",
+    querySql = `SELECT (${source.rowExpr}) AS row_value${pgProjectionRawSelectSql(source.rawColumns)}${extraSelect} FROM ${source.fromSql} WHERE ${whereSql}`;
 
   // Order-independent 256-bit modular sum + XOR multiset hash over per-row canonical SHA-256 digests:
   // O(1) memory regardless of table size while catching any added, deleted, duplicated, or mutated row.
@@ -67,14 +78,15 @@ async function digestTable(
   await client.query(`DECLARE "${cursorName}" NO SCROLL CURSOR FOR ${querySql}`, params);
   try {
     for (;;) {
-      const page = await client.query<{ row_value: Record<string, unknown>; resolved_term?: string | null }>(
-        `FETCH ${fetchBatchSize} FROM "${cursorName}"`,
-      );
+      const page = await client.query<
+        Record<string, unknown> & { row_value: Record<string, unknown>; resolved_term?: string | null }
+      >(`FETCH ${fetchBatchSize} FROM "${cursorName}"`);
       if (page.rows.length === 0) break;
       for (const entry of page.rows) {
-        const normalized = capabilities.supportsExtendedJsonb
-            ? entry.row_value
-            : normalizeStoredRow(table, entry.row_value, entry.resolved_term),
+        const merged = mergeRawProjectionColumns(entry.row_value, entry, source.rawColumns),
+          normalized = capabilities.supportsExtendedJsonb
+            ? withoutExcluded(merged, EXCLUDE_COLUMNS)
+            : normalizeStoredRow(table, merged, entry.resolved_term),
           rowAcc = createTextDigestAccumulator("sha256");
         feedCanonicalJson(rowAcc.feed, normalized);
         const digestHex = rowAcc.digest().slice("sha256:".length),

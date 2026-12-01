@@ -1568,7 +1568,7 @@ export function projectionStateDigest(snapshots: readonly TaskLifecycleSnapshot[
   const ordered = [...snapshots].sort((left, right) => {
     const leftId = left.task?.taskId ?? "";
     const rightId = right.task?.taskId ?? "";
-    return leftId.localeCompare(rightId);
+    return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
   });
   return `sha256:${sha256Text(JSON.stringify(ordered))}`;
 }
