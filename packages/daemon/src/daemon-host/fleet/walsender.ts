@@ -32,6 +32,7 @@ import {
 
 export interface ReplicationSource {
   readonly authorize?: () => Promise<void>;
+  readonly updateAccessToken?: (accessToken: string) => void;
   readonly read: (after: ReplicationPosition) => {
     readonly commits: readonly ReplicationCommit[];
     readonly done: boolean;
@@ -155,6 +156,8 @@ export async function runWalSender(input: {
       frame.applied.revision !== sent.revision
     )
       throw new Error("replication ACK does not match completed page");
+    if (typeof frame.accessToken === "string" && frame.accessToken.length > 0)
+      source.updateAccessToken?.(frame.accessToken);
     slots.acknowledge(lease, frame, sent);
     await source.acknowledged(sent.sequence);
     input.onAcknowledged?.();

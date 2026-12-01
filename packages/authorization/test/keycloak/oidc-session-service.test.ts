@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { OidcSessionService } from "../../src/keycloak/oidc-session-service.ts";
-import type { OidcLoginAuthority, OidcSessionPorts } from "@harness-anything/kernel";
+import { managedRbacSessionStore } from "../../src/keycloak/managed-rbac-service.ts";
+import { withSessionFileLock } from "../../src/keycloak/oidc-session-store-lock.ts";
+import type { OidcLoginAuthority, OidcSessionPorts, OidcSessionStorePort } from "@harness-anything/kernel";
 import type { KeycloakEdgeLogin, KeycloakSessionHost } from "../../src/keycloak/session-host.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -169,4 +171,392 @@ test("renewal preserves an explicit login client after Fleet edge configuration 
       assert.equal(JSON.parse(fixture.store.read()!).refreshToken, "refresh-next");
     });
   }
+});
+
+function rotatingRefreshFixture(
+  t: TestContext,
+  options: { readonly useFileStore: boolean; readonly expiresIn?: number },
+) {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-oidc-rotating-race-")),
+    issuer = "https://identity.example.test/realms/harness",
+    authority: OidcLoginAuthority = {
+      url: "https://identity.example.test",
+      realm: "harness",
+      clientId: "harness-node-edge-1",
+      clientSecret: "node-secret",
+    },
+    expiresIn = options.expiresIn ?? 300;
+  mkdirSync(path.join(root, "rbac"), { recursive: true });
+  writeFileSync(
+    path.join(root, "rbac", "config.json"),
+    JSON.stringify({ mode: "external", url: authority.url, realm: authority.realm }),
+  );
+  t.after(() => removeTempRepository(root));
+
+  let now = 10_000,
+    serial = 1,
+    activeRefreshToken = "refresh-1",
+    revokedAll = false,
+    refreshCalls = 0,
+    refreshDelayGate: (() => Promise<void>) | undefined;
+  let memoryPayload: string | undefined;
+
+  const initialSession = JSON.stringify({
+    schema: "harness-oidc-session/v3",
+    issuer,
+    accessToken: `x.${Buffer.from(JSON.stringify({ iss: issuer, serial: 1 })).toString("base64url")}.x`,
+    refreshToken: activeRefreshToken,
+    subject: "subject-edge",
+    personId: "person-edge",
+    expiresAt: now - 1_000,
+    accessTokenLifespanMs: expiresIn * 1_000,
+    sessionExpiresAt: null,
+    roles: [],
+    loginTarget: root,
+    authority: { url: authority.url, realm: authority.realm, clientId: authority.clientId },
+  });
+
+  if (options.useFileStore) {
+    managedRbacSessionStore(root, issuer, authority.realm).write(initialSession);
+  } else {
+    memoryPayload = initialSession;
+  }
+
+  const makeService = () => {
+    const selections = new Map<string, { readonly authority: OidcLoginAuthority; readonly issuer: string }>([
+      [root, { authority, issuer }],
+    ]);
+    // Separate store wrapper per service when testing unlocked in-memory race fallback.
+    const memoryStore: OidcSessionStorePort = {
+      read: () => memoryPayload,
+      write: (value) => {
+        memoryPayload = value;
+      },
+      delete: () => {
+        memoryPayload = undefined;
+      },
+      retireBootstrap: () => {},
+    };
+    const host: KeycloakSessionHost = {
+      centers: {
+        read: (target) => selections.get(target ?? ""),
+        write: (target, selection) => selections.set(target ?? "", selection),
+      },
+      readFleetEdgeConfig: () => ({
+        repoId: "repo-a",
+        host: "127.0.0.1",
+        port: 443,
+        caPath: path.join(root, "ca.pem"),
+        nodeId: "edge-1",
+        credential: "node-secret",
+      }),
+      readFleetLoginAuthorityClient: async () => authority,
+      reportFleetDeviceLogin: async () => {},
+      errorMessageWithCause: (error) => String(error),
+      rootCaFromCertificateChain: () => undefined,
+      systemCaCertificates: () => [],
+      probeSystemCaTrust: async () => true,
+      fetchWithTlsCa: (fetcher, _ca, input, init) => fetcher(input, init),
+    };
+    return new OidcSessionService(root, host, {
+      now: () => now,
+      ...(options.useFileStore ? {} : { sessionStore: () => memoryStore }),
+      fetch: async (input, init) => {
+        if (String(input).endsWith("/.well-known/openid-configuration")) return Response.json({ issuer });
+        const form = init?.body as URLSearchParams;
+        assert.equal(form.get("grant_type"), "refresh_token");
+        refreshCalls += 1;
+        if (refreshDelayGate) await refreshDelayGate();
+        const presented = form.get("refresh_token");
+        // Simulate Keycloak revoke_refresh_token = true (single-use rotating refresh tokens).
+        if (revokedAll || presented !== activeRefreshToken) {
+          return Response.json({ error: "invalid_grant", error_description: "Token is not active" }, { status: 400 });
+        }
+        serial += 1;
+        activeRefreshToken = `refresh-${serial}`;
+        return Response.json({
+          access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, serial })).toString("base64url")}.x`,
+          refresh_token: activeRefreshToken,
+          expires_in: expiresIn,
+          refresh_expires_in: 0,
+          scope: "openid profile email offline_access",
+        });
+      },
+    });
+  };
+
+  return {
+    root,
+    issuer,
+    realm: authority.realm,
+    makeService,
+    readStored: () =>
+      options.useFileStore ? managedRbacSessionStore(root, issuer, authority.realm).read() : memoryPayload,
+    setNow: (value: number) => {
+      now = value;
+    },
+    getNow: () => now,
+    getRefreshCalls: () => refreshCalls,
+    revokeAll: () => {
+      revokedAll = true;
+    },
+    setRefreshDelayGate: (gate: (() => Promise<void>) | undefined) => {
+      refreshDelayGate = gate;
+    },
+  };
+}
+
+test("concurrent OidcSessionService instances share file lock and rotate refresh token once", async (t) => {
+  const f = rotatingRefreshFixture(t, { useFileStore: true }),
+    serviceA = f.makeService(),
+    serviceB = f.makeService();
+  let releaseRefresh!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    f.setRefreshDelayGate(async () => {
+      resolve();
+      await new Promise<void>((done) => {
+        releaseRefresh = done;
+      });
+    });
+  });
+
+  const bindA = serviceA.bind({ transportKind: "unix-socket" }, f.root);
+  await entered;
+  const bindB = serviceB.bind({ transportKind: "unix-socket" }, f.root);
+  releaseRefresh();
+
+  const [boundA, boundB] = await Promise.all([bindA, bindB]);
+  assert.equal(
+    f.getRefreshCalls(),
+    1,
+    "cross-process lock must coalesce concurrent rotating refresh into one Keycloak call",
+  );
+  assert.equal(boundA.oidcPrincipal?.personId, "person-edge");
+  assert.equal(boundB.oidcPrincipal?.personId, "person-edge");
+  assert.equal(boundA.oidcPrincipal?.accessToken, boundB.oidcPrincipal?.accessToken);
+  const stored = JSON.parse(f.readStored()!);
+  assert.equal(stored.refreshToken, "refresh-2");
+  assert.equal(stored.sessionExpiresAt, null, "90-day offline session must remain intact");
+});
+
+test("unlocked racing instance receiving invalid_grant adopts sibling rotated session", async (t) => {
+  const f = rotatingRefreshFixture(t, { useFileStore: false }),
+    serviceA = f.makeService(),
+    serviceB = f.makeService();
+  let calls = 0;
+  let releaseBoth!: () => void;
+  const bothInFlight = new Promise<void>((resolve) => {
+    const barrier = new Promise<void>((done) => {
+      releaseBoth = done;
+    });
+    f.setRefreshDelayGate(async () => {
+      calls += 1;
+      if (calls === 2) resolve();
+      await barrier;
+      if (calls === 2) {
+        // Ensure serviceB observes Keycloak's invalid_grant AFTER serviceA writes refresh-2 to disk.
+        await new Promise((done) => setImmediate(done));
+      }
+    });
+  });
+
+  const bindA = serviceA.bind({ transportKind: "unix-socket" }, f.root);
+  const bindB = serviceB.bind({ transportKind: "unix-socket" }, f.root);
+  await bothInFlight;
+  releaseBoth();
+
+  const [boundA, boundB] = await Promise.all([bindA, bindB]);
+  assert.equal(f.getRefreshCalls(), 2, "both unlocked instances entered Keycloak concurrently");
+  assert.equal(boundA.oidcPrincipal?.personId, "person-edge");
+  assert.equal(boundB.oidcPrincipal?.personId, "person-edge");
+  assert.equal(boundA.oidcPrincipal?.accessToken, boundB.oidcPrincipal?.accessToken);
+  assert.equal(
+    JSON.parse(f.readStored()!).refreshToken,
+    "refresh-2",
+    "session must not be deleted on sibling rotation",
+  );
+});
+
+test("genuinely revoked refresh token with unchanged disk state deletes session and fails closed", async (t) => {
+  const f = rotatingRefreshFixture(t, { useFileStore: true }),
+    service = f.makeService();
+  f.revokeAll();
+  const status = await service.status(f.root);
+  assert.deepEqual(status, { ok: true, authenticated: false });
+  assert.equal(f.readStored(), undefined, "revoked refresh token with unchanged disk state must delete session");
+});
+
+test("an offline node session with a 300s access_token_lifespan does not refresh on every call", async (t) => {
+  const f = rotatingRefreshFixture(t, { useFileStore: true, expiresIn: 300 }),
+    service = f.makeService();
+  const first = await service.bind({ transportKind: "unix-socket" }, f.root);
+  assert.ok(first.oidcPrincipal);
+  assert.equal(f.getRefreshCalls(), 1);
+
+  // 10s later (290s remaining out of 300s): must reuse the valid access token without refreshing.
+  f.setNow(f.getNow() + 10_000);
+  const reused = await service.bind({ transportKind: "unix-socket" }, f.root);
+  assert.equal(reused.oidcPrincipal?.accessToken, first.oidcPrincipal?.accessToken);
+  assert.equal(f.getRefreshCalls(), 1, "300s token must not trigger immediate renewal on every bind");
+
+  // 210s after issue (90s remaining <= 100s bounded margin): renews proactively before expiry.
+  f.setNow(f.getNow() + 200_000);
+  const renewed = await service.bind({ transportKind: "unix-socket" }, f.root);
+  assert.notEqual(renewed.oidcPrincipal?.accessToken, first.oidcPrincipal?.accessToken);
+  assert.equal(f.getRefreshCalls(), 2);
+});
+
+test("withSessionFileLock recovers stale dead-PID and expired locks on Windows/POSIX", async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "ha-oidc-lock-"));
+  t.after(() => removeTempRepository(dir));
+  const lockFile = path.join(dir, "session.json.lock");
+
+  // Dead PID stale lock is reclaimed immediately.
+  writeFileSync(lockFile, JSON.stringify({ pid: 999_999_999, token: "dead-owner", acquiredAt: Date.now() }));
+  const deadResult = await withSessionFileLock(lockFile, async () => "reclaimed-dead");
+  assert.equal(deadResult, "reclaimed-dead");
+  assert.equal(existsSync(lockFile), false, "lockfile must be removed after release");
+
+  // Expired-age lock (even with current live PID) is reclaimed once past staleLockMs.
+  writeFileSync(lockFile, JSON.stringify({ pid: process.pid, token: "aged-owner", acquiredAt: Date.now() - 60_000 }));
+  const agedResult = await withSessionFileLock(lockFile, async () => "reclaimed-aged", { staleLockMs: 1_000 });
+  assert.equal(agedResult, "reclaimed-aged");
+  assert.equal(existsSync(lockFile), false);
+});
+
+test("beginDevice retries transient pre-response ECONNRESET and fails fast on TLS cert errors", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-oidc-login-econnreset-"));
+  t.after(() => removeTempRepository(root));
+  mkdirSync(path.join(root, "rbac"), { recursive: true });
+  writeFileSync(path.join(root, "rbac", "config.json"), JSON.stringify({ mode: "external" }));
+
+  const issuer = "https://identity.example.test/realms/harness",
+    authority: OidcLoginAuthority = {
+      url: "https://identity.example.test",
+      realm: "harness",
+      clientId: "harness-node-edge-1",
+      clientSecret: "node-secret",
+    },
+    selections = new Map<string, { readonly authority: OidcLoginAuthority; readonly issuer: string }>();
+
+  let now = 1_000,
+    authorityAttempts = 0,
+    discoveryAttempts = 0,
+    deviceAttempts = 0,
+    reportAttempts = 0,
+    userinfoAttempts = 0;
+
+  const tlsResetError = () =>
+    Object.assign(new Error("Client network socket disconnected before secure TLS connection was established"), {
+      code: "ECONNRESET",
+    });
+
+  const host: KeycloakSessionHost = {
+    centers: {
+      read: (target) => selections.get(target ?? ""),
+      write: (target, selection) => selections.set(target ?? "", selection),
+    },
+    readFleetEdgeConfig: () => ({
+      repoId: "repo-a",
+      host: "10.0.0.1",
+      port: 443,
+      caPath: path.join(root, "ca.pem"),
+      nodeId: "edge-1",
+      credential: "node-secret",
+    }),
+    readFleetLoginAuthorityClient: async () => {
+      authorityAttempts += 1;
+      if (authorityAttempts <= 2) throw tlsResetError();
+      return authority;
+    },
+    reportFleetDeviceLogin: async () => {
+      reportAttempts += 1;
+      if (reportAttempts === 1) throw tlsResetError();
+    },
+    errorMessageWithCause: (error) => String(error),
+    rootCaFromCertificateChain: () => undefined,
+    systemCaCertificates: () => [],
+    probeSystemCaTrust: async () => true,
+    fetchWithTlsCa: (fetcher, _ca, input, init) => fetcher(input, init),
+  };
+
+  writeFileSync(path.join(root, "ca.pem"), "test-ca");
+  const service = new OidcSessionService(root, host, {
+    now: () => now,
+    fetch: async (input) => {
+      const url = String(input);
+      if (url.endsWith("/.well-known/openid-configuration")) {
+        discoveryAttempts += 1;
+        if (discoveryAttempts === 1) throw new TypeError("fetch failed", { cause: tlsResetError() });
+        return Response.json({ issuer });
+      }
+      if (url.endsWith("/auth/device")) {
+        deviceAttempts += 1;
+        if (deviceAttempts === 1) throw new TypeError("fetch failed", { cause: tlsResetError() });
+        return Response.json({
+          device_code: "dev-1",
+          user_code: "EASY-TIER",
+          verification_uri: `${issuer}/device`,
+          expires_in: 600,
+          interval: 1,
+        });
+      }
+      if (url.endsWith("/token")) {
+        return Response.json({
+          access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer })).toString("base64url")}.x`,
+          refresh_token: "refresh-login-1",
+          expires_in: 300,
+          refresh_expires_in: 0,
+          scope: "openid profile email offline_access",
+        });
+      }
+      if (url.endsWith("/userinfo")) {
+        userinfoAttempts += 1;
+        if (userinfoAttempts === 1) throw new TypeError("fetch failed", { cause: tlsResetError() });
+        return Response.json({ sub: "sub-1", harness_person_id: "person-1" });
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    },
+  });
+
+  const begun = await service.beginDevice(root);
+  assert.equal(begun.ok, true);
+  assert.equal(begun.userCode, "EASY-TIER");
+  assert.equal(authorityAttempts, 3, "readFleetLoginAuthorityClient retried transient TLS ECONNRESET");
+  assert.equal(discoveryAttempts, 2, "OIDC discovery retried transient ECONNRESET");
+  assert.equal(deviceAttempts, 2, "device authorization retried transient ECONNRESET");
+  assert.equal(reportAttempts, 2, "reportFleetDeviceLogin retried transient TLS ECONNRESET");
+
+  now += 2_000;
+  const completed = await service.pollDevice();
+  assert.equal(completed.authenticated, true);
+  assert.equal(completed.personId, "person-1");
+  assert.equal(userinfoAttempts, 2, "userinfo retried transient ECONNRESET");
+
+  // Exhausting retries on persistent TLS ECONNRESET surfaces oidc_device_transport_unavailable with diagnostics.
+  const alwaysResetHost: KeycloakSessionHost = {
+    ...host,
+    readFleetLoginAuthorityClient: async () => {
+      throw tlsResetError();
+    },
+  };
+  const failingService = new OidcSessionService(root, alwaysResetHost, { now: () => now });
+  await assert.rejects(failingService.beginDevice(root), (error: unknown) => {
+    const codedError = error as Error & { code?: string };
+    assert.equal(codedError.code, "oidc_device_transport_unavailable");
+    assert.match(codedError.message, /4 attempts.*ECONNRESET/u);
+    return true;
+  });
+
+  // TLS certificate errors must NEVER retry and must fail fast with keycloak_tls_certificate_error.
+  let certAttempts = 0;
+  const certService = new OidcSessionService(root, host, {
+    now: () => now,
+    fetch: async () => {
+      certAttempts += 1;
+      throw Object.assign(new Error("certificate has expired"), { code: "CERT_HAS_EXPIRED" });
+    },
+  });
+  await assert.rejects(certService.beginDevice(root, authority), { code: "keycloak_tls_certificate_error" });
+  assert.equal(certAttempts, 1, "TLS certificate errors must fail closed on first attempt without retrying");
 });

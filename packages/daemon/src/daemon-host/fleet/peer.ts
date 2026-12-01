@@ -187,6 +187,27 @@ const queuedFrameBytes = (frame: ReplicationFrame): number =>
     : frame.type === "replica.data"
       ? Buffer.byteLength(frame.data, "base64")
       : 1024;
+/** Local scheduling hint only: checks JWT exp/iat to refresh before the center's authorize check sees an expired token. */
+function jwtAccessTokenNeedsRefresh(token: string | undefined, nowMs = Date.now()): boolean {
+  if (!token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return false;
+  let claims: Record<string, unknown>;
+  try {
+    const decoded = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as unknown;
+    if (decoded === null || typeof decoded !== "object" || Array.isArray(decoded)) return false;
+    claims = decoded as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  const exp = claims.exp;
+  if (typeof exp !== "number" || !Number.isFinite(exp)) return false;
+  const expiresAtMs = exp * 1_000,
+    iat = claims.iat,
+    lifespanMs = typeof iat === "number" && Number.isFinite(iat) && exp > iat ? (exp - iat) * 1_000 : 300_000,
+    marginMs = Math.min(60_000, Math.max(15_000, Math.floor(lifespanMs / 3)));
+  return nowMs >= expiresAtMs - marginMs;
+}
 /**
  * One resident replication stream for this node and repository: base backup when needed, then
  * ordered commits until the connection fails or the signal aborts. It never returns normally;
@@ -262,6 +283,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
       }
     })();
     const accessToken = tokenOutcome.failed ? undefined : tokenOutcome.token;
+    let activeAccessToken = accessToken;
     signal.throwIfAborted();
     if (closed) throw closed;
     try {
@@ -487,6 +509,17 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
       // Parser scratch only; the commit envelope and objects stream to staging files.
       maxBufferedBytes: 16 * 1024 * 1024,
       signal,
+      ...(options.readAccessToken
+        ? {
+            refreshAccessToken: async () => {
+              if (!jwtAccessTokenNeedsRefresh(activeAccessToken)) return undefined;
+              const next = await options.readAccessToken?.();
+              if (!next || next === activeAccessToken) return undefined;
+              activeAccessToken = next;
+              return next;
+            },
+          }
+        : {}),
     });
     throw new Error("replication stream ended");
   } finally {

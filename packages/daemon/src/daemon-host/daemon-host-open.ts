@@ -58,6 +58,7 @@ import {
   type NodeAutoClaimDiagnosticRow,
 } from "./node-auto-claim.ts";
 import {
+  createBackgroundAutoDispatchSessionGuard,
   openNodeAutoDispatchLoop,
   parseNodeAutoDispatchSnapshot,
   type NodeAutoDispatchCandidate,
@@ -514,19 +515,25 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       });
     },
   });
+  const autoDispatchSessionGuard = createBackgroundAutoDispatchSessionGuard({
+    readPersonalAccessToken: async (rootDir) =>
+      resolveBoundAccessToken(await oidc.bind({ transportKind: "unix-socket" }, rootDir)),
+    errorCode: (error) => runtimeErrorCode(error),
+  });
   const readAutoDispatchCandidates = async (
     repo: AutoClaimRepo,
     signal: AbortSignal,
-  ): Promise<readonly NodeAutoDispatchCandidate[]> => {
-    const result = await forwardRuntime({
-      repoId: repo.repoId,
-      method: "repo.tasks.autoDispatchCandidates",
-      action: {},
-      auth: { transportKind: "unix-socket", connectionSignal: signal },
+  ): Promise<readonly NodeAutoDispatchCandidate[]> =>
+    autoDispatchSessionGuard.readIfAuthenticated(repo, async () => {
+      const result = await forwardRuntime({
+        repoId: repo.repoId,
+        method: "repo.tasks.autoDispatchCandidates",
+        action: {},
+        auth: { transportKind: "unix-socket", connectionSignal: signal },
+      });
+      if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
+      return parseNodeAutoDispatchSnapshot(result).candidates;
     });
-    if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
-    return parseNodeAutoDispatchSnapshot(result).candidates;
-  };
   const autoDispatchLoop = openNodeAutoDispatchLoop({
     read: async (signal) =>
       (await Promise.all(autoClaimRepos().map((repo) => readAutoDispatchCandidates(repo, signal)))).flat(),
@@ -571,6 +578,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       };
     },
     onFailure: async (candidate, error, signal) => {
+      if (autoDispatchSessionGuard.observeFailure(candidate.repoId, error)) return "continue" as const;
       if (candidate.kind !== "review") return;
       const failure = {
         executionId: candidate.executionId,
@@ -1608,17 +1616,20 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           .then(() => managedRbac.run(request))
           .then(identityReadiness.observeConfigured, identityReadiness.observeConfigureFailure);
       })().then((result) => {
-        if (
-          request.operation === "edge-join" ||
-          ((request.operation === "login-poll" ||
+        const authenticated =
+          (request.operation === "login-poll" ||
             request.operation === "login-complete" ||
             request.operation === "session") &&
-            result !== null &&
-            typeof result === "object" &&
-            "authenticated" in result &&
-            (result as { authenticated?: unknown }).authenticated === true)
-        )
-          restoreResidentCeos();
+          result !== null &&
+          typeof result === "object" &&
+          "authenticated" in result &&
+          (result as { authenticated?: unknown }).authenticated === true;
+        if (request.operation === "edge-join" || authenticated) restoreResidentCeos();
+        if (authenticated && (request.operation === "login-poll" || request.operation === "login-complete")) {
+          autoDispatchSessionGuard.clearAll();
+          extracted.onAutoClaimTrigger("oidc-login");
+          void scheduleScheduler.refresh();
+        }
         return result;
       });
     },
@@ -1774,7 +1785,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         onReplicaHealthChange: () => {
           refreshEdgeReplicaStatus();
         },
-        onConfirmed: async (changedPaths, signal) => {
+        onConfirmed: async (changedPaths, signal, meta) => {
           refreshEdgeReplicaStatus();
           await runReplicaConfirmedRound({
             materialize: () => {
@@ -1819,12 +1830,15 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
                 throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
             },
             observeRecovery: (failures) => runtimeRecoveryWatch.observe(config.repoId, failures, now()),
-            triggers: [
-              () => {
-                extracted.onAutoClaimTrigger("replica-confirmed");
-                return Promise.resolve();
-              },
-            ],
+            triggers:
+              meta?.heartbeatOnly === true
+                ? []
+                : [
+                    () => {
+                      extracted.onAutoClaimTrigger("replica-confirmed");
+                      return Promise.resolve();
+                    },
+                  ],
           });
           refreshEdgeReplicaStatus();
           standbyCandidateAnnouncer.announceIfReady(repo.repoId, rootDir);

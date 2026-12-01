@@ -28,6 +28,7 @@ import type { ManagedRbacRequest, ManagedRbacListener, CertificateMode } from "@
 import { KeycloakPolicyAdapter, type KeycloakLegacyRoleMigrationReceipt } from "./keycloak-policy-adapter.ts";
 import { keycloakLoginAttributes, keycloakLoginMappers } from "./keycloak-login-client.ts";
 import { transientTransportFailure } from "./oidc-session-helpers.ts";
+import { withSessionFileLock } from "./oidc-session-store-lock.ts";
 import {
   alignSessionLifetime,
   sessionLifetimeBounds,
@@ -1602,6 +1603,7 @@ export function managedRbacSessionStore(
   readonly write: (value: string) => void;
   readonly delete: () => void;
   readonly retireBootstrap: () => void;
+  readonly withLock: <T>(operation: () => Promise<T>) => Promise<T>;
 } {
   const root = path.join(userRoot, "rbac"),
     key = createHash("sha256")
@@ -1609,6 +1611,7 @@ export function managedRbacSessionStore(
       .digest("hex"),
     directory = path.join(root, "oidc-sessions"),
     file = path.join(directory, `${key}.json`),
+    lockFile = `${file}.lock`,
     legacyFile = path.join(root, "oidc-session.json");
   return {
     // A pre-keyed edge kept one session at this path. Read it until the first
@@ -1625,11 +1628,16 @@ export function managedRbacSessionStore(
         recursive: true,
         mode: 0o700,
       });
-      const temporary = `${file}.tmp`;
-      /* @gate-identity state-store/runtime-instance.authorization-session */ writeFileSync(temporary, value, {
-        mode: 0o600,
-      });
-      /* @gate-identity state-store/runtime-instance.authorization-session */ renameSync(temporary, file);
+      const temporary = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+      try {
+        /* @gate-identity state-store/runtime-instance.authorization-session */ writeFileSync(temporary, value, {
+          mode: 0o600,
+        });
+        /* @gate-identity state-store/runtime-instance.authorization-session */ renameSync(temporary, file);
+      } catch (error) {
+        /* @gate-identity state-store/runtime-instance.authorization-session */ rmSync(temporary, { force: true });
+        throw error;
+      }
       chmodSync(file, 0o600);
       /* @gate-identity state-store/runtime-instance.authorization-session */ rmSync(legacyFile, { force: true });
     },
@@ -1644,6 +1652,7 @@ export function managedRbacSessionStore(
           force: true,
         },
       ),
+    withLock: (operation) => withSessionFileLock(lockFile, operation),
   };
 }
 

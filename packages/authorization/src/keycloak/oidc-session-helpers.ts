@@ -45,6 +45,7 @@ export function coded(code: string, message: string): Error {
 
 const transientTransportCodes = new Set([
   "ECONNRESET",
+  "ECONNABORTED",
   "ECONNREFUSED",
   "EHOSTUNREACH",
   "ENETUNREACH",
@@ -57,22 +58,81 @@ const transientTransportCodes = new Set([
   "UND_ERR_BODY_TIMEOUT",
 ]);
 
-/** Recognizes Node fetch's structured network failures so lifecycle callers can use their existing bounded waits. */
-export function transientTransportFailure(error: unknown): boolean {
-  if (!(error instanceof TypeError)) return false;
+const retryablePreResponseTransportCodes = new Set([
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "EAI_AGAIN",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+const DEFAULT_LOGIN_RETRY_ATTEMPTS = 4;
+const DEFAULT_LOGIN_RETRY_BASE_DELAY_MS = 150;
+
+/** Extracts a transient socket/TLS transport code while strictly excluding certificate and pin failures. */
+export function extractTransientTransportCode(error: unknown): string | undefined {
+  if (keycloakTlsFailure(error)) return undefined;
   let cause: unknown = error,
     depth = 0;
-  while (cause !== undefined && depth < 4) {
-    if (
-      typeof cause === "object" &&
-      cause !== null &&
-      "code" in cause &&
-      typeof cause.code === "string" &&
-      transientTransportCodes.has(cause.code)
-    )
-      return true;
+  while (cause !== undefined && depth < 5) {
+    if (typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string") {
+      if (cause.code === "pin_mismatch" || cause.code === "keycloak_tls_certificate_error") return undefined;
+      if (transientTransportCodes.has(cause.code)) return cause.code;
+    }
     cause = cause instanceof Error ? cause.cause : undefined;
     depth += 1;
   }
-  return false;
+  return undefined;
+}
+
+/** Recognizes Node fetch and TLS socket network failures so lifecycle callers can use their bounded waits. */
+export function transientTransportFailure(error: unknown): boolean {
+  return extractTransientTransportCode(error) !== undefined;
+}
+
+async function attemptLoginTransport<T>(
+  operation: () => Promise<T>,
+  attempt: number,
+  maxAttempts: number,
+): Promise<{ readonly done: true; readonly value: T } | { readonly done: false }> {
+  try {
+    return { done: true, value: await operation() };
+  } catch (error) {
+    const code = extractTransientTransportCode(error);
+    if (code === undefined || !retryablePreResponseTransportCodes.has(code) || attempt >= maxAttempts) {
+      if (attempt > 1 && code !== undefined && error instanceof Error) {
+        (error as Error & { loginTransportAttempts?: number }).loginTransportAttempts = attempt;
+      }
+      throw error;
+    }
+    return { done: false };
+  }
+}
+
+/**
+ * Bounded idempotent retry for transient pre-response socket/TLS resets (such as EasyTier ECONNRESET)
+ * during device-login discovery and authorization handshakes.
+ */
+export async function withBoundedLoginTransportRetry<T>(
+  operation: () => Promise<T>,
+  options: {
+    readonly maxAttempts?: number;
+    readonly baseDelayMs?: number;
+  } = {},
+): Promise<T> {
+  const maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_LOGIN_RETRY_ATTEMPTS),
+    baseDelayMs = Math.max(0, options.baseDelayMs ?? DEFAULT_LOGIN_RETRY_BASE_DELAY_MS);
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const outcome = await attemptLoginTransport(operation, attempt, maxAttempts);
+    if (outcome.done) return outcome.value;
+    const delayMs = baseDelayMs * 2 ** (attempt - 1);
+    if (delayMs > 0)
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delayMs);
+        timer.unref?.();
+      });
+  }
+  throw new Error("Login transport retry loop exhausted unexpectedly.");
 }
