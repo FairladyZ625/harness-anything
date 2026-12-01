@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -13,6 +14,7 @@ import {
   applyGithubLaunchCredential,
   githubCredentialUnavailableNotice,
   resolveOperatorGithubToken,
+  resolvePublicationGitEnvironment,
 } from "../src/daemon-host/runtime-github-credentials.ts";
 import { scrubProviderValue } from "../src/runtime-engine/secret-scrub.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -259,3 +261,80 @@ test(
     }
   },
 );
+
+const closedOperator = { PATH: "" };
+
+test("owner publication uses the repository binding and does not read the operator login", async () => {
+  let operatorReads = 0;
+  const env = await resolvePublicationGitEnvironment({
+    provider: "github",
+    repoId: "repo-a",
+    instances: [
+      {
+        instanceId: "zeta",
+        enabled: true,
+        hostingCredentialRefsByRepo: { "repo-a": { github: "credential:v1:zeta" } },
+      },
+      {
+        instanceId: "alpha",
+        enabled: true,
+        hostingCredentialRefsByRepo: { "repo-a": { github: "credential:v1:alpha" } },
+      },
+      { instanceId: "disabled", enabled: false, hostingCredentialState: "configured" },
+      {
+        instanceId: "other-repo",
+        enabled: true,
+        hostingCredentialRefsByRepo: { "repo-b": { github: "credential:v1:other" } },
+      },
+    ],
+    prepareInstanceEnvironment: async (instanceId) => ({ GH_TOKEN: `bound-${instanceId}` }),
+    operatorEnvironment: { ...closedOperator, GH_TOKEN: "operator-must-not-win" },
+    resolveOperatorToken: async () => {
+      operatorReads += 1;
+      return "operator-must-not-win";
+    },
+  });
+  assert.equal(env?.GH_TOKEN, "bound-alpha");
+  assert.equal(operatorReads, 0);
+});
+
+test("owner publication uses the operator login only when this repository has no binding", async () => {
+  const env = await resolvePublicationGitEnvironment({
+    provider: "github",
+    repoId: "repo-a",
+    instances: [{ instanceId: "plain", enabled: true }],
+    prepareInstanceEnvironment: async () => {
+      throw new Error("unbound instances are not probed");
+    },
+    operatorEnvironment: closedOperator,
+    resolveOperatorToken: async () => "operator-publication-token",
+  });
+  assert.equal(env?.GH_TOKEN, "operator-publication-token");
+  assert.equal(env?.HARNESS_GITHUB_TOKEN, "operator-publication-token");
+  assert.equal(String(scrubProviderValue("saw operator-publication-token")), "saw [REDACTED]");
+});
+
+test("a worker publication identity does not fall through to the operator login", async () => {
+  const env = await resolvePublicationGitEnvironment({
+    provider: "github",
+    repoId: "repo-a",
+    instanceId: "worker-instance",
+    instances: [{ instanceId: "owner-instance", enabled: true, hostingCredentialState: "configured" }],
+    prepareInstanceEnvironment: async (instanceId) => (instanceId === "worker-instance" ? null : { GH_TOKEN: "owner" }),
+    operatorEnvironment: { ...closedOperator, GH_TOKEN: "operator-must-not-win" },
+    resolveOperatorToken: async () => "operator-must-not-win",
+  });
+  assert.equal(env, null);
+});
+
+test("publication source obtains hosting credentials only through resolvePublicationGitEnvironment", () => {
+  const root = fileURLToPath(new URL("../src/daemon-host/", import.meta.url)),
+    publication = readFileSync(path.join(root, "runtime-task-publication.ts"), "utf8");
+  assert.match(publication, /publicationHostingToken/u);
+  assert.doesNotMatch(publication, /process\.env/u);
+  for (const name of ["write-queue-external-reads.ts", "submitted-cut-publication.ts", "runtime-spawn-settlement.ts"]) {
+    const source = readFileSync(path.join(root, name), "utf8");
+    assert.match(source, /resolvePublicationGitEnvironment/u, name);
+    assert.doesNotMatch(source, /process\.env/u, name);
+  }
+});

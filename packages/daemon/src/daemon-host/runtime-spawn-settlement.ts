@@ -29,6 +29,7 @@ import { scheduleOutcomeFromRuntime } from "./schedule-runtime-outcome.ts";
 import type { RuntimeSpawnerContext, RuntimeTerminalReplay } from "./runtime-spawn-context.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import { presetSnapshotReader, taskOutputShape } from "./task-worktree.ts";
+import { resolvePublicationGitEnvironment } from "./runtime-github-credentials.ts";
 import { publishTaskWorkerBranch } from "./runtime-task-publication.ts";
 import { taskPrBodyRenderer } from "./task-pr-body-render.ts";
 import { detectHostingProvider } from "./hosting-provider.ts";
@@ -373,7 +374,15 @@ export async function publishExit(
           )?.submission,
           submittedCommitSha = submission?.commitSha,
           hosting = await detectHostingProvider(context.input.rootDir, undefined, true),
-          env = hosting ? await context.prepareDaemonGitEnvironment(active.instanceId, hosting.kind) : undefined,
+          env = hosting
+            ? ((await resolvePublicationGitEnvironment({
+                provider: hosting.kind,
+                repoId: context.input.repoId,
+                instanceId: active.instanceId,
+                prepareInstanceEnvironment: async (instanceId, provider) =>
+                  (await context.prepareDaemonGitEnvironment(instanceId, provider)) ?? null,
+              })) ?? undefined)
+            : undefined,
           renderBody = submission
             ? await taskPrBodyRenderer({
                 rootDir: context.input.rootDir,
@@ -395,6 +404,7 @@ export async function publishExit(
               ? {
                   pullRequest: {
                     hosting,
+                    repoId: context.input.repoId,
                     taskTitle: snapshot.task?.title ?? active.task.taskId,
                     submission,
                     ...(renderBody ? { renderBody } : {}),

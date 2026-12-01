@@ -1,6 +1,9 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import type { HostingCredentialRefs } from "./agent-runtime-instance-types.ts";
+import { hostingCredentialReference } from "./runtime-hosting-credentials.ts";
+import type { HostingProviderKind } from "./hosting-provider.ts";
 import { runProcessExitAsync } from "./process-port.ts";
 import { registerSecretValue } from "../runtime-engine/secret-scrub.ts";
 
@@ -118,6 +121,91 @@ export function applyGithubLaunchCredential(
   environment[`GIT_CONFIG_KEY_${count + 1}`] = credentialHelperKey;
   environment[`GIT_CONFIG_VALUE_${count + 1}`] = credentialHelperCommand;
   return undefined;
+}
+
+/**
+ * One row the publication port can see. A public instance summary only carries
+ * `hostingCredentialState`; a host-side config carries the per-repository refs.
+ * The opaque reference stays inside `prepareInstanceEnvironment`.
+ */
+export interface PublicationCredentialInstance {
+  readonly instanceId: string;
+  readonly enabled: boolean;
+  readonly hostingCredentialRefsByRepo?: Readonly<Record<string, HostingCredentialRefs>>;
+  readonly hostingCredentialState?: "configured";
+}
+
+/**
+ * The only credential port for task publication.
+ *
+ * A worker identity is the dispatching runtime instance. An owner identity (no
+ * instance) is a repository hosting credential bound on this daemon, then the
+ * operator login of this daemon process. Callers do not read `process.env`;
+ * the operator login is resolved here, on the daemon, never from the caller's machine.
+ */
+export async function resolvePublicationGitEnvironment(input: {
+  readonly provider: HostingProviderKind;
+  readonly repoId: string;
+  /** Set for the worker bound to an execution. Absent for the repository owner. */
+  readonly instanceId?: string;
+  readonly instances?: readonly PublicationCredentialInstance[];
+  readonly prepareInstanceEnvironment?: (
+    instanceId: string,
+    provider: HostingProviderKind,
+    repoId: string,
+  ) => Promise<NodeJS.ProcessEnv | null>;
+  /**
+   * Operator environment of this daemon. Omitted callers use the daemon process
+   * environment. Tests pass a closed environment so a machine login cannot leak in.
+   */
+  readonly operatorEnvironment?: NodeJS.ProcessEnv;
+  readonly resolveOperatorToken?: (environment: NodeJS.ProcessEnv) => Promise<string | null>;
+}): Promise<NodeJS.ProcessEnv | null> {
+  if (typeof input.instanceId === "string")
+    return (await input.prepareInstanceEnvironment?.(input.instanceId, input.provider, input.repoId)) ?? null;
+  for (const row of publicationCredentialInstances(input.instances ?? [], input.provider, input.repoId)) {
+    const env = await input.prepareInstanceEnvironment?.(row.instanceId, input.provider, input.repoId);
+    if (env) return env;
+  }
+  if (input.provider !== "github") return null;
+  const operatorEnvironment = input.operatorEnvironment ?? process.env,
+    token = await (input.resolveOperatorToken ?? resolveOperatorGithubToken)(operatorEnvironment);
+  if (!token) return null;
+  registerSecretValue(token);
+  return {
+    GH_TOKEN: token,
+    HARNESS_GITHUB_TOKEN: token,
+    GIT_ASKPASS_REQUIRE: "force",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+}
+
+function publicationCredentialInstances(
+  instances: readonly PublicationCredentialInstance[],
+  provider: HostingProviderKind,
+  repoId: string,
+): readonly PublicationCredentialInstance[] {
+  return instances
+    .filter((row) => row.enabled && publicationInstanceBinds(row, provider, repoId))
+    .sort((left, right) => (left.instanceId < right.instanceId ? -1 : left.instanceId > right.instanceId ? 1 : 0));
+}
+
+/** Reads the token the publication port already resolved. It never consults `process.env`. */
+export function publicationHostingToken(
+  env: NodeJS.ProcessEnv | undefined,
+  provider: HostingProviderKind,
+): string | null {
+  return usableToken(provider === "github" ? (env?.GH_TOKEN ?? env?.GITHUB_TOKEN) : env?.GITLAB_TOKEN);
+}
+
+function publicationInstanceBinds(
+  row: PublicationCredentialInstance,
+  provider: HostingProviderKind,
+  repoId: string,
+): boolean {
+  if (row.hostingCredentialRefsByRepo !== undefined)
+    return hostingCredentialReference(row, provider, repoId) !== undefined;
+  return row.hostingCredentialState === "configured";
 }
 
 function usableToken(value: string | undefined): string | null {

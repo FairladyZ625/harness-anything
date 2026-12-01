@@ -1,6 +1,7 @@
 import { inWorktreeTurn } from "./task-worktree.ts";
 import type { SubmissionV1 } from "@harness-anything/kernel";
 import { detectHostingProvider } from "./hosting-provider.ts";
+import { resolvePublicationGitEnvironment, type PublicationCredentialInstance } from "./runtime-github-credentials.ts";
 import { publishTaskPullRequest, publishTaskWorkerBranch } from "./runtime-task-publication.ts";
 import { workerPushFailureCode } from "./runtime-worker-push.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
@@ -23,6 +24,8 @@ export async function publishSubmittedCut(input: {
     provider: "github" | "gitlab",
     repoId: string,
   ) => Promise<NodeJS.ProcessEnv | null>;
+  /** Enabled instances on this daemon. The owner identity selects a repository binding from them. */
+  readonly instances?: readonly PublicationCredentialInstance[];
   readonly renderBody?: (body: string | undefined) => string;
   /** Canonical submission fence, checked after preparation within the local publication turn. */
   readonly isCurrentCut?: () => boolean;
@@ -33,11 +36,17 @@ export async function publishSubmittedCut(input: {
   if (!hosting) return true;
   if (input.workerRoot === null)
     throw cellCodedError("delivery_publish_failed", `Task ${input.taskId} has no managed task branch to publish.`);
-  const env = input.instanceId
-      ? await input.prepareDaemonGitEnvironment?.(input.instanceId, hosting.kind, input.repoId)
-      : undefined,
+  const env =
+      (await resolvePublicationGitEnvironment({
+        provider: hosting.kind,
+        repoId: input.repoId,
+        ...(input.instanceId ? { instanceId: input.instanceId } : {}),
+        instances: input.instances,
+        prepareInstanceEnvironment: input.prepareDaemonGitEnvironment,
+      })) ?? undefined,
     pullRequest = {
       hosting,
+      repoId: input.repoId,
       taskTitle: input.taskTitle,
       submission: input.submission,
       ...(input.renderBody ? { renderBody: input.renderBody } : {}),

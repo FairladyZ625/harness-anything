@@ -13,6 +13,7 @@ import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { publishTaskWorkerBranch } from "./runtime-task-publication.ts";
 import { taskPrBodyRenderer } from "./task-pr-body-render.ts";
 import { detectHostingProvider } from "./hosting-provider.ts";
+import { resolvePublicationGitEnvironment } from "./runtime-github-credentials.ts";
 
 type QueuedPublication = ((
   action: RepoTaskAction,
@@ -142,10 +143,15 @@ export function readBeforeWriteQueue(
           ? context.projection.readRuntimeDispatch(binding.executionPrincipal.runtimeSessionId)?.payload.instanceId
           : undefined,
         hosting = await detectHostingProvider(context.rootDir, undefined, true),
-        daemonGitEnvironment =
-          hosting && typeof instanceId === "string"
-            ? await context.input.prepareDaemonGitEnvironment?.(instanceId, hosting.kind, context.input.repoId)
-            : undefined;
+        daemonGitEnvironment = hosting
+          ? await resolvePublicationGitEnvironment({
+              provider: hosting.kind,
+              repoId: context.input.repoId,
+              ...(typeof instanceId === "string" ? { instanceId } : {}),
+              instances: context.input.runtimeInstances?.(),
+              prepareInstanceEnvironment: context.input.prepareDaemonGitEnvironment,
+            })
+          : undefined;
       const gitEnvironment = daemonGitEnvironment
         ? {
             ...daemonGitEnvironment,
@@ -184,6 +190,7 @@ export function readBeforeWriteQueue(
               ? {
                   pullRequest: {
                     hosting,
+                    repoId: context.input.repoId,
                     taskTitle: latest.task?.title ?? taskId,
                     submission,
                     ...(typeof action.body === "string" ? { body: action.body } : {}),

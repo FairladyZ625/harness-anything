@@ -433,3 +433,37 @@ test("terminal settlement persists the PR URL or publication failure without wor
   assert.match(bodies[2]!, /Branch pushed; PR publication failed: Hosting GET returned HTTP 403/u);
   assert.match(bodies[2]!, new RegExp(`Retry: ha task push ${fixtureTaskId}`, "u"));
 });
+
+test("publication names the missing daemon credential and does not read process.env", async (context) => {
+  const { input } = publicationFixture(context, "publication-no-process-env"),
+    saved = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = "process-env-must-not-publish";
+  let called = false;
+  context.mock.method(globalThis, "fetch", async () => {
+    called = true;
+    return Response.json({ default_branch: "main" });
+  });
+  const { env: _env, ...withoutEnv } = input;
+  try {
+    await assert.rejects(
+      () =>
+        publishTaskWorkerBranch({
+          ...withoutEnv,
+          pullRequest: { ...withoutEnv.pullRequest, repoId: "repo-a" },
+        }),
+      (error: unknown) => {
+        assert.equal((error as { code?: string }).code, "runtime_credential_unavailable");
+        assert.match(
+          (error as Error).message,
+          /ha runtime instance hosting-credential set <instance-id> --repo-id repo-a --provider github/u,
+        );
+        assert.match((error as Error).message, /Branch pushed/u);
+        return true;
+      },
+    );
+  } finally {
+    if (saved === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = saved;
+  }
+  assert.equal(called, false, "a process environment token must not reach the hosting API");
+});
