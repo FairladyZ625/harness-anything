@@ -597,6 +597,7 @@ async function submittedCutReview(
         workerRoot: worktree ? path.join(cell.rootDir, worktree.path) : null,
         personId: binding.actor.principal.personId,
         ...(typeof instanceId === "string" ? { instanceId } : {}),
+        instances: cell.input.runtimeInstances?.(),
         prepareDaemonGitEnvironment: cell.input.prepareDaemonGitEnvironment,
         ...(renderBody ? { renderBody } : {}),
         isCurrentCut: () =>

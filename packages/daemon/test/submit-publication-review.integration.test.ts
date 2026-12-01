@@ -460,7 +460,7 @@ test(
           entered.resolve();
           await release.promise;
         }
-        return null;
+        return { GH_TOKEN: "fixture-hosting-token" };
       }),
       worker = await startPublicationWorker(f),
       executionPrincipal = await readRuntimeExecutionPrincipal(await policyTestCenter(), worker.dispatchId),

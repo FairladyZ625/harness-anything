@@ -7,7 +7,9 @@ import {
   renderSubmissionFacts,
   replaceSubmissionFacts,
 } from "@harness-anything/kernel";
-import type { HostingProvider } from "./hosting-provider.ts";
+import { publicationHostingToken } from "./runtime-github-credentials.ts";
+import { hostingCredentialConfigurationAdvice, type HostingProvider } from "./hosting-provider.ts";
+import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { pushTaskWorkerBranch } from "./runtime-worker-push.ts";
 import { scrubProviderValue } from "./dispatch-stream.ts";
 import { isJsonObject } from "./protocol/json-rpc-types.ts";
@@ -29,6 +31,8 @@ type PullRequestInput = {
    * without Harness's PR template and gate manifest.
    */
   readonly renderBody?: (body: string | undefined) => string;
+  /** Repository id printed in the credential configuration command. */
+  readonly repoId?: string;
 };
 /** The only task publication port: both explicit push and terminal settlement use it. */
 export async function publishTaskWorkerBranch(
@@ -53,12 +57,16 @@ export async function publishTaskWorkerBranch(
       const pullRequest = await publishTaskPullRequest(push.branch, input.pullRequest, input.env);
       return { push, pullRequest };
     } catch (error) {
-      const detail = String(scrubProviderValue(error instanceof Error ? error.message : String(error))).slice(0, 512);
+      const detail = String(scrubProviderValue(error instanceof Error ? error.message : String(error))).slice(0, 512),
+        code =
+          runtimeErrorCode(error) === "runtime_credential_unavailable"
+            ? "runtime_credential_unavailable"
+            : "delivery_publish_failed";
       throw Object.assign(
         new Error(`Branch pushed; PR publication failed: ${detail} Retry: ha task push ${input.taskId}.`, {
           cause: error,
         }),
-        { code: "delivery_publish_failed" },
+        { code },
       );
     }
   });
@@ -71,12 +79,11 @@ export async function publishTaskPullRequest(
   env?: NodeJS.ProcessEnv,
 ): Promise<{ readonly url: string; readonly headSha: string | null }> {
   const github = input.hosting.kind === "github",
-    token = github
-      ? (env?.GH_TOKEN ?? env?.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN)
-      : (env?.GITLAB_TOKEN ?? process.env.GITLAB_TOKEN);
+    token = publicationHostingToken(env, input.hosting.kind);
   if (!token)
-    throw new Error(
-      "PR publication requires the daemon-held hosting credential; retry ha task push after configuring it.",
+    throw cellCodedError(
+      "runtime_credential_unavailable",
+      `PR publication requires the daemon-held hosting credential. ${hostingCredentialConfigurationAdvice(input.hosting.kind, "<instance-id>", input.repoId ?? "<repo-id>")}.`,
     );
   const hosting = input.hosting,
     api =
