@@ -15,14 +15,12 @@ import {
   type LocalKbStorePort,
 } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import {
-  kbDocumentPageLimit,
-  matchesKbDocumentListFilter,
-} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
-import {
   createKbReadRef,
   isKbDocumentAllowedForPrincipals,
+  kbDocumentPageLimit,
+  matchesKbDocumentListFilter,
   type KbReadRefV1,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import type { TaskProjectionQueries } from "@harness-anything/kernel";
 
 export class KbQueryError extends Error {

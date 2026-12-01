@@ -12,7 +12,7 @@ import type { ProductionDeltaCounts } from "./production-delta.ts";
 import { validateTaskReviewResponseV1 } from "./review.ts";
 import type { TaskReviewResponseV1 } from "./review.ts";
 import { isTaskRiskTierAssessmentV1 } from "./task-risk-tier-assessment.ts";
-import { validateKbReadRefV1, type KbReadRefV1 } from "./kb-search.ts";
+import { validateKbReadRefV1, type KbReadRefV1 } from "./kb-document-event.ts";
 
 export const executionStates = ["active", "submitted", "accepted", "changes_requested", "abandoned"] as const;
 export type ExecutionState = (typeof executionStates)[number];

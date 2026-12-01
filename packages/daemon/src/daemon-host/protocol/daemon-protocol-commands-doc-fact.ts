@@ -605,7 +605,7 @@ export const docFactProtocolCommands = Object.freeze([
   defineEdgeReplicaQueryOnlyReadCommand({
     id: "kb-search",
     repositoryRead: true,
-    phase: "KB-S2",
+    phase: "KB-S1",
     path: ["kb", "search", "<query>"],
     summary: "Run tiered BM25 full-text search across KB documents with pre-filter ACL and active-status shielding.",
     method: "repo.task.read",
@@ -682,7 +682,7 @@ export const docFactProtocolCommands = Object.freeze([
   defineEdgeReplicaQueryOnlyReadCommand({
     id: "kb-trace",
     repositoryRead: true,
-    phase: "KB-S2",
+    phase: "KB-S1",
     path: ["kb", "trace", "<target>"],
     summary: "Trace 1–2 hops along explicit KB directed edges and code-path causal lineage.",
     method: "repo.task.read",

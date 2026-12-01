@@ -8,11 +8,15 @@ import type { Pool, PoolClient } from "pg";
 import {
   KB_DOCUMENT_EVENT_SCHEMA,
   KB_DOCUMENT_MODEL_VERSION,
+  computeTieredBm25Score,
+  isKbDocumentAllowedForPrincipals,
   isKbDocumentEvent,
   kbDocumentCursor,
   kbDocumentEventTypes,
   kbDocumentNextCursor,
   kbDocumentPageLimit,
+  kbSearchLimit,
+  locateKbSearchHit,
   matchesKbDocumentListFilter,
   reduceKbDocumentEvent,
   type KbDocumentEventV1,
@@ -21,14 +25,8 @@ import {
   type KbDocumentRecord,
   type KbDocumentSearchQuery,
   type KbDocumentSearchRead,
-} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
-import {
-  computeTieredBm25Score,
-  isKbDocumentAllowedForPrincipals,
-  kbSearchLimit,
-  locateKbSearchHit,
   type KbSearchBackendHit,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { dialectUpsertValuesSql, getClientDialectCapabilities } from "../postgres/dialect.ts";
 import { withPostgresTransaction, type PostgresScopeClaims } from "../postgres/transaction.ts";

@@ -33,7 +33,7 @@ import {
 import {
   DISABLED_SEMANTIC_RECALL_PROVIDER,
   type KbReadRefV1,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { recordExecutionKbReadRef } from "./kb-read-audit.ts";
 import { createLocalKbStorePort } from "./local-kb-store.ts";
 import { makeWorkspaceGitHistoryPort } from "./repo-cell-trace-view.ts";

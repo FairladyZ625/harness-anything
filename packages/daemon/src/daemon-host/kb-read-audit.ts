@@ -3,7 +3,7 @@ import {
   dedupeKbReadRefs,
   validateKbReadRefV1,
   type KbReadRefV1,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { appendDispatchStreamRecord, dispatchStreamPath, readDispatchStream } from "./dispatch-stream.ts";
 
 const MAX_TRACKED_DISPATCHES = 256;

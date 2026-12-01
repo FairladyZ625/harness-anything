@@ -13,7 +13,7 @@ import {
   locateKbSearchHit,
   tokenizeKbQueryTerms,
   validateKbReadRefV1,
-} from "../src/domain/kb-search.ts";
+} from "../src/domain/kb-document-event.ts";
 
 test("KB S2 relation types include explicit directed trace edges alongside S1 types", () => {
   for (const rel of ["supersedes", "supports", "contradicts", "related_work", "related_decision"] as const) {

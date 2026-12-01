@@ -10,7 +10,7 @@ import {
 import {
   DISABLED_SEMANTIC_RECALL_PROVIDER,
   type OptionalSemanticRecallProvider,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { searchKbDocuments } from "../src/queries/kb-search.ts";
 import { traceKbGraph } from "../src/queries/kb-trace.ts";
 import type { KbSearchPorts } from "../src/queries/kb-search.ts";
@@ -211,7 +211,7 @@ test("traceKbGraph traverses 1-2 hops along explicit directed edges, respects AC
     docId: "doc_guide",
     scope: "shared",
     title: "Storage Guide",
-    relations: [{ type: "references", target: "packages/kernel/src/domain/kb-search.ts" }],
+    relations: [{ type: "references", target: "packages/kernel/src/domain/kb-document-event.ts" }],
     viewMarkdown: "# Guide\n",
   });
   const docSecretRival = makeBundle({
@@ -301,7 +301,7 @@ test("traceKbGraph traverses 1-2 hops along explicit directed edges, respects AC
 
   // 2-hop trace from doc_v2 as viewer:
   // hop 1: doc_v1 (supersedes), doc_guide (supports), task_111... (related_work); doc_secret_rival HIDDEN by ACL!
-  // hop 2: decision/dec_KB_CHARTER (from doc_v1), file:packages/kernel/src/domain/kb-search.ts (from doc_guide)!
+  // hop 2: decision/dec_KB_CHARTER (from doc_v1), file:packages/kernel/src/domain/kb-document-event.ts (from doc_guide)!
   const docTrace = traceKbGraph(
     { projection, gitHistory: null },
     { target: "doc_v2", scope: "shared", depth: 2, aclPrincipals: ["person:viewer"] },
@@ -314,18 +314,23 @@ test("traceKbGraph traverses 1-2 hops along explicit directed edges, respects AC
   assert.ok(nodeIds.has("kb/doc_guide"));
   assert.ok(nodeIds.has("task/task_11111111111111111111111111"));
   assert.ok(nodeIds.has("decision/dec_KB_CHARTER"));
-  assert.ok(nodeIds.has("file:packages/kernel/src/domain/kb-search.ts"));
+  assert.ok(nodeIds.has("file:packages/kernel/src/domain/kb-document-event.ts"));
   assert.ok(!nodeIds.has("kb/doc_secret_rival"), "ACL-restricted KB document must not appear in trace");
   assert.ok(docTrace.codeLineage !== null);
-  assert.equal(docTrace.codeLineage?.path, "packages/kernel/src/domain/kb-search.ts");
+  assert.equal(docTrace.codeLineage?.path, "packages/kernel/src/domain/kb-document-event.ts");
 
   // File-path trace via file-trace-read.ts links file -> decision/dec_KB_CHARTER + kb/doc_guide (hop 1) -> kb/doc_v2 (hop 2)
   const fileTrace = traceKbGraph(
     { projection, gitHistory: null },
-    { target: "packages/kernel/src/domain/kb-search.ts", scope: "shared", depth: 2, aclPrincipals: ["person:viewer"] },
+    {
+      target: "packages/kernel/src/domain/kb-document-event.ts",
+      scope: "shared",
+      depth: 2,
+      aclPrincipals: ["person:viewer"],
+    },
   );
   assert.equal(fileTrace.targetKind, "file_path");
-  assert.equal(fileTrace.codeLineage?.path, "packages/kernel/src/domain/kb-search.ts");
+  assert.equal(fileTrace.codeLineage?.path, "packages/kernel/src/domain/kb-document-event.ts");
   const fileNodeIds = new Set(fileTrace.nodes.map((n) => n.id));
   assert.ok(fileNodeIds.has("decision/dec_KB_CHARTER"));
   assert.ok(fileNodeIds.has("kb/doc_guide"));

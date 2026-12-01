@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { openPersistentWriterEpoch } from "@harness-anything/storage";
-import { containsHostAbsolutePath } from "@harness-anything/kernel/internal/domain/kb-search.ts";
+import { containsHostAbsolutePath } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { dispatchStreamPath } from "../src/daemon-host/dispatch-stream.ts";
 import { readExecutionKbReadRefs, recordExecutionKbReadRef } from "../src/daemon-host/kb-read-audit.ts";

@@ -11,7 +11,7 @@ import {
   locateKbSearchHit,
   tokenizeKbQueryTerms,
   type KbSearchBackendHit,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { openInMemoryLocalKbFtsDatabase } from "./rebuildable-task-projection-database.ts";
 
 export interface LocalKbIndexSyncStats {

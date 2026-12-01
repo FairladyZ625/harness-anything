@@ -7,19 +7,20 @@ import {
   type KbScope,
   type LocalKbStorePort,
 } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
-import { matchesKbDocumentListFilter } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import {
   DISABLED_SEMANTIC_RECALL_PROVIDER,
   KB_SEARCH_DEFAULT_LIMIT,
   KB_SEARCH_SCHEMA,
   computeTieredBm25Score,
+  isKbDocumentAllowedForPrincipals,
   kbSearchLimit,
   locateKbSearchHit,
+  matchesKbDocumentListFilter,
   tokenizeKbQueryTerms,
   type KbSearchBackendHit,
   type KbSearchHitV1,
   type OptionalSemanticRecallProvider,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import type { TaskProjectionQueries } from "@harness-anything/kernel";
 import { KbQueryError } from "./kb-read.ts";
 
@@ -183,7 +184,13 @@ function resolveAuthorizedBundle(
 ): { readonly bundle: KbDocumentBundleV1; readonly viewMarkdown: string } | null {
   if (scope === "local") {
     const bundle = ports.localStore?.getBundle(docId) ?? null;
-    if (!bundle || !matchesKbDocumentListFilter(bundle, filters)) return null;
+    if (
+      !bundle ||
+      !isKbDocumentAllowedForPrincipals(bundle.manifest.allowedReaders, filters.aclPrincipals) ||
+      !matchesKbDocumentListFilter(bundle, filters)
+    ) {
+      return null;
+    }
     return { bundle, viewMarkdown: ports.localStore?.readView(docId) ?? "" };
   }
   if (!ports.projection) return null;
@@ -194,7 +201,12 @@ function resolveAuthorizedBundle(
   });
   if (read.status !== "ready" || !read.records[0]) return null;
   const bundle = read.records[0];
-  if (!matchesKbDocumentListFilter(bundle, filters)) return null;
+  if (
+    !isKbDocumentAllowedForPrincipals(bundle.manifest.allowedReaders, filters.aclPrincipals) ||
+    !matchesKbDocumentListFilter(bundle, filters)
+  ) {
+    return null;
+  }
   const bytes = ports.readContentBlob?.(bundle.view.sha256) ?? null;
   const viewMarkdown = bytes ? new TextDecoder("utf-8", { fatal: false }).decode(bytes) : "";
   return { bundle, viewMarkdown };

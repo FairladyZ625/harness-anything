@@ -161,7 +161,7 @@ export interface LocalKbStorePort {
     readonly includeArchived?: boolean;
     readonly limit?: number;
     readonly aclPrincipals?: readonly string[];
-  }) => readonly import("./kb-search.ts").KbSearchBackendHit[];
+  }) => readonly import("./kb-document-event.ts").KbSearchBackendHit[];
   readonly putBundle: (input: LocalKbWriteInput) => KbDocumentBundleV1;
   readonly removeBundle: (docId: string, options?: { readonly expectedVersion?: number }) => boolean;
   readonly listMounts: () => readonly KbMountDeclarationV1[];

@@ -5,30 +5,28 @@
 // is refolded from event rows on open.
 import type { DatabaseSync } from "node:sqlite";
 import {
+  KB_BM25_WEIGHTS,
   KB_DOCUMENT_MODEL_VERSION,
+  buildKbFtsMatchQuery,
+  isKbDocumentAllowedForPrincipals,
   isKbDocumentEvent,
   kbDocumentCursor,
   kbDocumentEventTypes,
   kbDocumentNextCursor,
   kbDocumentPageLimit,
+  kbSearchLimit,
+  locateKbSearchHit,
   matchesKbDocumentListFilter,
   reduceKbDocumentEvent,
+  tokenizeKbQueryTerms,
   type KbDocumentEventV1,
   type KbDocumentQuery,
   type KbDocumentRead,
   type KbDocumentRecord,
   type KbDocumentSearchQuery,
   type KbDocumentSearchRead,
-} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
-import {
-  KB_BM25_WEIGHTS,
-  buildKbFtsMatchQuery,
-  isKbDocumentAllowedForPrincipals,
-  kbSearchLimit,
-  locateKbSearchHit,
-  tokenizeKbQueryTerms,
   type KbSearchBackendHit,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import type { EventStreamPort } from "@harness-anything/kernel/internal/ports/task-projection-source.ts";
 import { hydrateEventsByRevisions, type BatchEventsByRevisionsReader } from "./rebuildable-task-projection-sql.ts";
 import { prepareQuery, queryRows, runSql, transaction } from "./rebuildable-task-projection-sql.ts";

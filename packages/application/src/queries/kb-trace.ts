@@ -12,7 +12,7 @@ import {
   KB_TRACE_MAX_DEPTH,
   KB_TRACE_SCHEMA,
   isKbDocumentAllowedForPrincipals,
-} from "@harness-anything/kernel/internal/domain/kb-search.ts";
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import type { TaskProjectionQueries } from "@harness-anything/kernel";
 import {
   normalizeTraceTargetPath,
