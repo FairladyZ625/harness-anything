@@ -15,10 +15,11 @@ import type { PoolClient, QueryResult } from "pg";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../fleet-basebackup-layout.ts";
 import type { HotSetTracker } from "../fleet-basebackup-hotset.ts";
 import { taskProjectionSchemaVersion } from "../projection/projection-schema.ts";
+import { requiresEventShapeReplay } from "../projection/event-shape-replay.ts";
 import { partitionBatchContentClaims } from "../projection/rebuildable-task-projection-event-application.ts";
 import { catchUpProjectionRound } from "../projection/rebuildable-task-projection-reads.ts";
 import { ProjectionContentBlobError } from "../projection/rebuildable-task-projection-sql.ts";
-import { closeDatabase } from "../projection/rebuildable-task-projection-database.ts";
+import { closeDatabase, discardDatabase } from "../projection/rebuildable-task-projection-database.ts";
 import { registerBatchContentReader } from "../store/content-objects.ts";
 import { sqliteDatabasePath } from "../store/sqlite-ledger-layout.ts";
 import { openSqliteEventStore } from "../store/sqlite-event-store.ts";
@@ -110,6 +111,7 @@ export async function materializeSqliteBaseBackup(input: {
       deferMissingObjects: true,
       offlineBaseBackupBuild: true,
     });
+  let replayProjectionFromZero = false;
   try {
     if (prior) {
       for (let afterRevision = 0; afterRevision < prior.revision; ) {
@@ -126,13 +128,21 @@ export async function materializeSqliteBaseBackup(input: {
       input.scope,
       input.repoId,
       input.position.sequence,
-      prior?.sequence ?? 0,
+      prior ? prior.sequence : -1,
     )) {
       const eventsByRevision = await loadOutcomeBatchEvents(input.client, input.scope, input.repoId, batch);
       // One bounded commit per page. This unpublished scratch ledger uses synchronous=OFF.
       importer.runWriteTransaction(() => {
-        for (const outcome of batch)
-          appendImportedOutcome(importer, input.writer, input.tracker, outcome, eventsByRevision);
+        for (const outcome of batch) {
+          const importedEvents = appendImportedOutcome(
+            importer,
+            input.writer,
+            input.tracker,
+            outcome,
+            eventsByRevision,
+          );
+          if (prior && requiresEventShapeReplay(importedEvents, prior.revision)) replayProjectionFromZero = true;
+        }
       });
     }
     const continuity = importer.verifyRevisionContinuity(input.position.revision);
@@ -159,6 +169,7 @@ export async function materializeSqliteBaseBackup(input: {
     projectionPath,
     revision: input.position.revision,
     startRevision: prior?.revision ?? 0,
+    discardPriorProjection: replayProjectionFromZero,
   });
   rejectSqliteSidecars(ledgerPath);
   rejectSqliteSidecars(projectionPath);
@@ -224,6 +235,8 @@ async function installVerifiedPriorBase(
       ledgerState.history !== input.position.history ||
       Number(ledgerState.revision) > input.position.revision ||
       Number(ledgerState.sequence) > input.position.sequence ||
+      (Number(ledgerState.sequence) === input.position.sequence &&
+        Number(ledgerState.revision) !== input.position.revision) ||
       !replicationAnchor ||
       Number(replicationAnchor.revision) !== Number(ledgerState.revision) ||
       Number(projectionState.watermark) !== Number(ledgerState.revision) ||
@@ -296,20 +309,43 @@ async function* iteratePgEventBatches(
   }
 }
 
+interface PgOutcomeCursor {
+  readonly sequence: number;
+  readonly firstRevisionIsNull: boolean;
+  readonly firstRevision: number;
+  readonly opId: string;
+}
+
 async function* iteratePgOutcomeBatches(
   client: PoolClient,
   scope: PostgresEventStoreScope,
   repoId: string,
   throughSequence: number,
-  afterSequence = 0,
+  afterSequence = -1,
   batchSize = SQLITE_IMPORT_BATCH_SIZE,
 ): AsyncGenerator<readonly SqliteCommandOutcome[]> {
-  let cursorSequence = afterSequence;
+  let cursor: PgOutcomeCursor | null = null;
   for (;;) {
-    const result: QueryResult<PgOutcomeQueryRow> = await client.query<PgOutcomeQueryRow>(
-      `SELECT op_id,status,first_revision,last_revision,intent_digest,intent_summary,rejection_code,member_op_ids,COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS recorded_at,replication_sequence FROM ha_command_outcomes WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND replication_sequence>$4 AND replication_sequence<=$5 ORDER BY replication_sequence,op_id LIMIT $6`,
-      [scope.tenantId, scope.projectId, repoId, cursorSequence, throughSequence, batchSize],
-    );
+    const result: QueryResult<PgOutcomeQueryRow> =
+      cursor === null
+        ? await client.query<PgOutcomeQueryRow>(
+            `SELECT op_id,status,first_revision,last_revision,intent_digest,intent_summary,rejection_code,member_op_ids,COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS recorded_at,replication_sequence FROM ha_command_outcomes WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND replication_sequence>$4 AND replication_sequence<=$5 ORDER BY replication_sequence,(first_revision IS NULL),COALESCE(first_revision,0),op_id LIMIT $6`,
+            [scope.tenantId, scope.projectId, repoId, afterSequence, throughSequence, batchSize],
+          )
+        : await client.query<PgOutcomeQueryRow>(
+            `SELECT op_id,status,first_revision,last_revision,intent_digest,intent_summary,rejection_code,member_op_ids,COALESCE(recorded_at_text,to_char(recorded_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS recorded_at,replication_sequence FROM ha_command_outcomes WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND replication_sequence<=$5 AND (replication_sequence>$4 OR (replication_sequence=$4 AND ((first_revision IS NULL),COALESCE(first_revision,0),op_id)>($7::boolean,$8::bigint,$9::text))) ORDER BY replication_sequence,(first_revision IS NULL),COALESCE(first_revision,0),op_id LIMIT $6`,
+            [
+              scope.tenantId,
+              scope.projectId,
+              repoId,
+              cursor.sequence,
+              throughSequence,
+              batchSize,
+              cursor.firstRevisionIsNull,
+              cursor.firstRevision,
+              cursor.opId,
+            ],
+          );
     if (result.rows.length === 0) break;
     const rows: SqliteCommandOutcome[] = result.rows.map((row) => ({
       opId: row.op_id,
@@ -322,7 +358,13 @@ async function* iteratePgOutcomeBatches(
       recordedAt: row.recorded_at,
       memberOpIds: row.member_op_ids ?? [],
     }));
-    cursorSequence = Number(result.rows.at(-1)!.replication_sequence);
+    const last = result.rows.at(-1)!;
+    cursor = {
+      sequence: Number(last.replication_sequence),
+      firstRevisionIsNull: last.first_revision === null,
+      firstRevision: last.first_revision === null ? 0 : Number(last.first_revision),
+      opId: last.op_id,
+    };
     yield rows;
     if (rows.length < batchSize) break;
   }
@@ -351,7 +393,7 @@ function appendImportedOutcome(
   tracker: HotSetTracker,
   outcome: SqliteCommandOutcome,
   eventsByRevision: ReadonlyMap<number, SqliteEventRow>,
-): void {
+): readonly PersistedCanonicalEventV1[] {
   const slice: SqliteEventRow[] = [];
   if (outcome.firstRevision !== null && outcome.lastRevision !== null) {
     for (let revision = outcome.firstRevision; revision <= outcome.lastRevision; revision += 1) {
@@ -381,6 +423,7 @@ function appendImportedOutcome(
     },
     slice.map((row) => row.eventJson),
   );
+  return events;
 }
 
 async function projectLedgerSnapshot(input: {
@@ -391,6 +434,7 @@ async function projectLedgerSnapshot(input: {
   readonly projectionPath: string;
   readonly revision: number;
   readonly startRevision: number;
+  readonly discardPriorProjection?: boolean;
 }): Promise<void> {
   const reader = openSqliteEventStore({
     repoId: input.repoId,
@@ -412,10 +456,24 @@ async function projectLedgerSnapshot(input: {
       readEventsByRevisions: reader.eventsByRevisions,
       verifyRevisionContinuity: reader.verifyRevisionContinuity,
     };
+    let replayStart = input.startRevision;
     let cursor = input.startRevision;
     let watermark = input.startRevision;
-    for (let guard = 0; guard <= input.revision + 1; guard += 1) {
+    if (input.discardPriorProjection && replayStart > 0) {
+      discardDatabase(input.projectionPath, eventStore, "event_shape_migration");
+      replayStart = 0;
+      cursor = 0;
+      watermark = 0;
+    }
+    for (let guard = 0; guard <= input.revision + 2; guard += 1) {
       prepared = await prefetchProjectionWindow(input.client, input.scope, reader, cache, cursor);
+      if (replayStart > 0 && requiresEventShapeReplay(prepared.events, replayStart)) {
+        discardDatabase(input.projectionPath, eventStore, "event_shape_migration");
+        replayStart = 0;
+        cursor = 0;
+        watermark = 0;
+        continue;
+      }
       const round = await catchUpPreparedWindow({
         client: input.client,
         scope: input.scope,
