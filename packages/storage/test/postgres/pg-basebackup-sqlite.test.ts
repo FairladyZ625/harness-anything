@@ -40,6 +40,7 @@ import { sqliteDatabasePath } from "../../src/store/sqlite-ledger-layout.ts";
 import { openReplicaProjection } from "../../src/replica-projection.ts";
 import { openSqliteEventStore } from "../../src/store/sqlite-event-store.ts";
 import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
+import { assertSealedSqlite } from "./assert-sealed-sqlite.ts";
 
 const scope = { tenantId: "tenant-sqlite-backup", projectId: "project-sqlite-backup", readers: [], policyEpoch: 1 };
 const recordedAt = "2026-11-28T00:00:00.000Z";
@@ -351,6 +352,26 @@ async function seedRepository(input: {
   return { headDigest, headEventDigest: head.eventDigest };
 }
 
+async function clearSeedRepository(repoId: string, blobSha256s: readonly string[] = []): Promise<void> {
+  for (const table of [
+    "ha_repo_sync_watermarks",
+    "ha_replication_positions",
+    "ha_command_outcomes",
+    "ha_events",
+    "ha_repo_heads",
+  ])
+    await fixture.adminPool.query(`DELETE FROM ${table} WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3`, [
+      scope.tenantId,
+      scope.projectId,
+      repoId,
+    ]);
+  if (blobSha256s.length > 0)
+    await fixture.adminPool.query(
+      "DELETE FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
+      [scope.tenantId, scope.projectId, blobSha256s],
+    );
+}
+
 function observePool(pool: Pool, observe: (sql: string, params: readonly unknown[], rowCount: number) => void): Pool {
   return new Proxy(pool, {
     get(target, property, receiver) {
@@ -395,12 +416,6 @@ function listObjectHashes(generationDir: string): string[] {
     for (const name of readdirSync(path.join(root, prefix))) hashes.push(`${prefix}${name}`);
   }
   return hashes.sort();
-}
-
-function assertSealedSqlite(filePath: string): void {
-  assert.equal(existsSync(filePath), true, filePath);
-  assert.equal(existsSync(`${filePath}-wal`), false, `${filePath}-wal`);
-  assert.equal(existsSync(`${filePath}-shm`), false, `${filePath}-shm`);
 }
 
 async function installLikeOldEdge(
@@ -729,9 +744,29 @@ test("sqlite materialization pages a multi-batch PostgreSQL cut without loading 
       lastRevision: revision,
       rejectionCode: null,
       memberOpIds: [opId],
-      sequence: revision,
+      sequence: revision < 1000 ? revision : revision + 2,
     });
   }
+  outcomes.push(
+    {
+      opId: "op_batch_empty",
+      status: "accepted_durable",
+      firstRevision: null,
+      lastRevision: null,
+      rejectionCode: null,
+      memberOpIds: [],
+      sequence: 1000,
+    },
+    {
+      opId: "op_batch_rejected",
+      status: "rejected",
+      firstRevision: null,
+      lastRevision: null,
+      rejectionCode: "command_rejected",
+      memberOpIds: [],
+      sequence: 1001,
+    },
+  );
   const head = await seedRepository({
     repoId,
     history: "batch-history",
@@ -741,6 +776,8 @@ test("sqlite materialization pages a multi-batch PostgreSQL cut without loading 
   });
   const observed: { sql: string; rowCount: number }[] = [];
   const directory = path.join(fixture.root, "batch-v4-split");
+  const rollingCacheDirectory = path.join(fixture.root, "batch-rolling-cache"),
+    coldBuildStartedAt = performance.now();
   const metadata = await prepareSqlBaseBackup(
     {
       repoId,
@@ -748,24 +785,30 @@ test("sqlite materialization pages a multi-batch PostgreSQL cut without loading 
       format: "v4",
       mode: "split",
       storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+      sqliteBaseBackupCacheDirectory: rollingCacheDirectory,
     },
     () => undefined,
     observePool(fixture.pool, (sql, _params, rowCount) => observed.push({ sql, rowCount })),
   );
+  const coldBuildMs = performance.now() - coldBuildStartedAt;
   const eventPages = observed.filter((query) => query.sql.includes("FROM ha_events") && query.sql.includes("LIMIT"));
   const outcomePages = observed.filter(
     (query) => query.sql.includes("FROM ha_command_outcomes") && query.sql.includes("LIMIT"),
   );
-  assert.equal(eventPages.length, 3);
+  assert.ok(eventPages.length >= 3);
   assert.equal(outcomePages.length, 3);
+  assert.ok(outcomePages.every((query) => !/\bOFFSET\b/iu.test(query.sql)));
   assert.ok([...eventPages, ...outcomePages].every((query) => query.rowCount <= pageLimit));
-  assert.ok(eventPages.some((query) => query.rowCount === pageLimit));
+  assert.equal(
+    eventPages.reduce((total, query) => total + query.rowCount, 0),
+    batchCount,
+  );
   assert.equal(observed.filter((query) => query.sql.includes("SELECT sha256, body")).length, 0);
   const payload = path.join(directory, "payload");
   const generationDir = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3");
   assert.deepEqual(listObjectHashes(generationDir), []);
   assert.deepEqual(JSON.parse(readFileSync(path.join(payload, "objects.json"), "utf8")), []);
-  assert.deepEqual(metadata.position, { history: "batch-history", sequence: batchCount, revision: batchCount });
+  assert.deepEqual(metadata.position, { history: "batch-history", sequence: batchCount + 2, revision: batchCount });
   const ledger = openSqliteEventStore({
     databasePath: path.join(generationDir, "ledger.sqlite"),
     repoId,
@@ -774,6 +817,9 @@ test("sqlite materialization pages a multi-batch PostgreSQL cut without loading 
   });
   try {
     assert.equal(ledger.revision(), batchCount);
+    assert.equal(ledger.outcomes().length, batchCount + 2);
+    assert.equal(ledger.outcome("op_batch_empty")?.firstRevision, null);
+    assert.equal(ledger.outcome("op_batch_rejected")?.status, "rejected");
     assert.equal(ledger.eventsAfter(0, 1)[0]?.opId, "op_batch_1");
     assert.equal(ledger.eventsAfter(pageLimit, 1)[0]?.opId, `op_batch_${pageLimit + 1}`);
     assert.equal(ledger.eventsAfter(batchCount - 1, 1)[0]?.opId, `op_batch_${batchCount}`);
@@ -781,7 +827,87 @@ test("sqlite materialization pages a multi-batch PostgreSQL cut without loading 
   } finally {
     ledger.close();
   }
-  assert.equal(typeof (await installLikeOldEdge(payload, metadata, head.headDigest)), "string");
+  const installPayload = path.join(fixture.root, "batch-install-check");
+  cpSync(path.join(payload, BASE_BACKUP_ARCHIVE_ROOT), path.join(installPayload, BASE_BACKUP_ARCHIVE_ROOT), {
+    recursive: true,
+  });
+  assert.equal(typeof (await installLikeOldEdge(installPayload, metadata, head.headDigest)), "string");
+
+  await clearSeedRepository(repoId);
+  const deltaEvents = Array.from({ length: 200 }, (_, index) => {
+    const revision = batchCount + index + 1;
+    return persistedEvent(makeTaskCreatedEvent(revision, `task_batch_${revision}`, `op_batch_${revision}`));
+  });
+  const targetEvents = [...events, ...deltaEvents],
+    deltaOutcomes = deltaEvents.map((event) => ({
+      opId: event.opId,
+      status: "accepted_durable" as const,
+      firstRevision: event.revision,
+      lastRevision: event.revision,
+      rejectionCode: null,
+      memberOpIds: [event.opId],
+      sequence: event.revision + 2,
+    }));
+  await seedRepository({
+    repoId,
+    history: "batch-history",
+    epoch: 5,
+    events: targetEvents,
+    outcomes: [...outcomes, ...deltaOutcomes],
+  });
+  const incrementalObserved: { sql: string; rowCount: number }[] = [],
+    incrementalStartedAt = performance.now();
+  await prepareSqlBaseBackup(
+    {
+      repoId,
+      directory: path.join(fixture.root, "batch-incremental-v4"),
+      format: "v4",
+      mode: "split",
+      storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+      sqliteBaseBackupCacheDirectory: rollingCacheDirectory,
+    },
+    () => undefined,
+    observePool(fixture.pool, (sql, _params, rowCount) => incrementalObserved.push({ sql, rowCount })),
+  );
+  const incrementalBuildMs = performance.now() - incrementalStartedAt,
+    incrementalEventRows = incrementalObserved
+      .filter((query) => query.sql.includes("FROM ha_events") && query.sql.includes("LIMIT"))
+      .reduce((total, query) => total + query.rowCount, 0),
+    incrementalOutcomeRows = incrementalObserved
+      .filter((query) => query.sql.includes("FROM ha_command_outcomes") && query.sql.includes("LIMIT"))
+      .reduce((total, query) => total + query.rowCount, 0);
+  assert.equal(incrementalEventRows, deltaEvents.length);
+  assert.equal(incrementalOutcomeRows, deltaEvents.length);
+  const coldTargetStartedAt = performance.now();
+  await prepareSqlBaseBackup(
+    {
+      repoId,
+      directory: path.join(fixture.root, "batch-cold-target-v3"),
+      format: "v3",
+      mode: "split",
+      storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+    },
+    () => undefined,
+    fixture.pool,
+  );
+  const coldTargetBuildMs = performance.now() - coldTargetStartedAt;
+  const maxRssKb = process.resourceUsage().maxRSS;
+  assert.ok(maxRssKb < 1_048_576, `basebackup test process peak RSS was ${maxRssKb} KiB`);
+  console.log(
+    `BASEBACKUP_BENCHMARK ${JSON.stringify({
+      initialRevision: batchCount,
+      targetRevision: batchCount + deltaEvents.length,
+      deltaRevisions: deltaEvents.length,
+      coldBuildMs: Math.round(coldBuildMs),
+      incrementalBuildMs: Math.round(incrementalBuildMs),
+      coldTargetBuildMs: Math.round(coldTargetBuildMs),
+      incrementalEventRows,
+      incrementalOutcomeRows,
+      maxRssKb,
+      heapUsedBytes: process.memoryUsage().heapUsed,
+      pageLimit,
+    })}`,
+  );
 });
 
 const decisionActor = { principal: { personId: "owner" }, executor: null };
@@ -943,6 +1069,32 @@ test("cross-window decision review re-reads an earlier decision.md and fails clo
   const outcomes = events.map((event) => acceptedOutcome(event.opId, event.revision));
   assert.ok(fillerCount > SQLITE_IMPORT_BATCH_SIZE);
   assert.ok(relationRevision > SQLITE_IMPORT_BATCH_SIZE);
+  const baseEvents = events.slice(0, 2),
+    baseOutcomes = baseEvents.map((event) => acceptedOutcome(event.opId, event.revision)),
+    priorDirectory = path.join(fixture.root, "cross-window-prior");
+  await seedRepository({
+    repoId,
+    history: "cross-window-history",
+    epoch: 4,
+    events: baseEvents,
+    outcomes: baseOutcomes,
+    blobs: [
+      { sha256: proposed.event.payload.decisionDocumentClaim.sha256, body: Buffer.from(proposed.body, "utf8") },
+      { sha256: factWrite.blobs[0]!.sha256, body: Buffer.from(factWrite.body, "utf8") },
+    ],
+  });
+  const priorMetadata = await prepareSqlBaseBackup(
+    {
+      repoId,
+      directory: priorDirectory,
+      format: "v3",
+      mode: "split",
+      storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+    },
+    () => undefined,
+    fixture.pool,
+  );
+  await clearSeedRepository(repoId, [proposed.event.payload.decisionDocumentClaim.sha256, factWrite.blobs[0]!.sha256]);
   const head = await seedRepository({
     repoId,
     history: "cross-window-history",
@@ -956,6 +1108,7 @@ test("cross-window decision review re-reads an earlier decision.md and fails clo
     ],
   });
   const directory = path.join(fixture.root, "cross-window-v4-split");
+  const incrementalQueries: { sql: string; params: readonly unknown[]; rowCount: number }[] = [];
   const metadata = await prepareSqlBaseBackup(
     {
       repoId,
@@ -963,9 +1116,20 @@ test("cross-window decision review re-reads an earlier decision.md and fails clo
       format: "v4",
       mode: "split",
       storage: { backend: "postgres", connectionString: fixture.connectionString, scope },
+      priorSqliteBaseBackupDirectory: path.join(priorDirectory, "payload"),
     },
     () => undefined,
-    fixture.pool,
+    observePool(fixture.pool, (sql, params, rowCount) => incrementalQueries.push({ sql, params, rowCount })),
+  );
+  const crossWindowBlobReads = incrementalQueries.filter(
+    (query) =>
+      query.sql.includes("SELECT body FROM ha_content_blobs") &&
+      query.params[2] === proposed.event.payload.decisionDocumentClaim.sha256,
+  );
+  assert.equal(priorMetadata.position.revision, 2);
+  assert.ok(
+    crossWindowBlobReads.length > 0,
+    "incremental projection catches up using PostgreSQL fallback for an earlier-window blob",
   );
   assert.deepEqual(metadata.position, {
     history: "cross-window-history",

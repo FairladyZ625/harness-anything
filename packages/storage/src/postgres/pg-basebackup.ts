@@ -1,9 +1,10 @@
 import path from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { createPostgresPool, resolveConfirmedRepoCut, withPostgresTransaction } from "./transaction.ts";
 import { resolvePostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
-import { writeFileDurably } from "../durable-file.ts";
+import { linkFileDurablyReplacing, writeFileDurably } from "../durable-file.ts";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../fleet-basebackup-layout.ts";
 import { createHotSetTracker } from "../fleet-basebackup-hotset.ts";
 import { taskProjectionSchemaVersion } from "../projection/projection-schema.ts";
@@ -71,6 +72,11 @@ export async function prepareSqlBaseBackup(
         coldThresholdBytes: input.hotSetThresholdBytes,
         requireTextDocumentsHot: true,
       });
+      const priorSqliteBaseBackupDirectory =
+        input.priorSqliteBaseBackupDirectory ??
+        (input.sqliteBaseBackupCacheDirectory
+          ? readPriorSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory)
+          : undefined);
       await materializeSqliteBaseBackup({
         client,
         scope,
@@ -79,7 +85,10 @@ export async function prepareSqlBaseBackup(
         position,
         writer,
         tracker,
+        priorSqliteBaseBackupDirectory,
       });
+      if (input.sqliteBaseBackupCacheDirectory && !input.deferSqliteBaseBackupCachePublish)
+        publishSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory, payload, position);
 
       // Only objects claimed by this repository's events belong to its archive.
       const claimed = tracker.claimedSha256s();
@@ -123,4 +132,37 @@ export async function prepareSqlBaseBackup(
     scope,
     { isolationLevel: "repeatable read" },
   );
+}
+
+interface SqliteBaseBackupCacheManifest {
+  readonly schema: "sqlite-basebackup-cache/v1";
+  readonly history: string;
+  readonly sequence: number;
+  readonly revision: number;
+}
+
+function readPriorSqliteBaseBackupCache(cacheDirectory: string): string | undefined {
+  const manifestPath = path.join(cacheDirectory, "current.json");
+  if (!existsSync(manifestPath)) return undefined;
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Partial<SqliteBaseBackupCacheManifest>;
+  if (manifest.schema !== "sqlite-basebackup-cache/v1") return undefined;
+  return cacheDirectory;
+}
+
+export function publishSqliteBaseBackupCache(
+  cacheDirectory: string,
+  payloadRoot: string,
+  position: BaseBackupMetadata["position"],
+): void {
+  const files = [
+    path.join(BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3", "ledger.sqlite"),
+    path.join(BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite"),
+  ];
+  for (const relativePath of files) {
+    const destination = path.join(cacheDirectory, relativePath);
+    /* @gate-identity state-store/task.backup-postgres */ mkdirSync(path.dirname(destination), { recursive: true });
+    linkFileDurablyReplacing(path.join(payloadRoot, relativePath), destination);
+  }
+  const manifest: SqliteBaseBackupCacheManifest = { schema: "sqlite-basebackup-cache/v1", ...position };
+  writeFileDurably(path.join(cacheDirectory, "current.json"), `${JSON.stringify(manifest)}\n`);
 }

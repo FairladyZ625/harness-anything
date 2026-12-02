@@ -54,6 +54,12 @@ export interface PostgresBaseBackupInput {
   readonly mode?: BaseBackupMode;
   readonly format?: BaseBackupFormat;
   readonly hotSetThresholdBytes?: number;
+  /** A sealed prior PostgreSQL SQLite basebackup payload, when one is available for this repo. */
+  readonly priorSqliteBaseBackupDirectory?: string;
+  /** Center-owned rolling directory for the next sealed SQLite pair. */
+  readonly sqliteBaseBackupCacheDirectory?: string;
+  /** Publish hard links only after the archive has read the scratch files. */
+  readonly deferSqliteBaseBackupCachePublish?: boolean;
 }
 export type BaseBackupInput = SqliteBaseBackupInput | PostgresBaseBackupInput;
 /** Observational span lasts through archive completion, beyond the earlier writer-barrier release. */

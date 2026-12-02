@@ -87,6 +87,15 @@ if (format === "v4") {
   sha256 = digest.digest("hex");
   archiveSize = (await stat(file)).size;
 }
+if (
+  "storage" in input &&
+  input.storage.backend === "postgres" &&
+  input.sqliteBaseBackupCacheDirectory &&
+  input.deferSqliteBaseBackupCachePublish
+) {
+  const { publishSqliteBaseBackupCache } = await import("./postgres/pg-basebackup.ts");
+  publishSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory, payload, metadata.position);
+}
 await /* @gate-identity state-store/task.backup-sqlite */ rm(payload, { recursive: true, force: true });
 const hotObjectCount =
   mode === "split" && splitObjects !== undefined
