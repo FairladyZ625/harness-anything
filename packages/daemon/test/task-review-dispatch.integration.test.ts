@@ -10,19 +10,34 @@ const reviewDispatchTimeoutMs = process.platform === "win32" ? 120_000 : 20_000;
  * owner's permissions this file's other tests rely on. A reviewer never needs to spawn. */
 const REWORK_REVIEWER_PERSON = "completion-rework-reviewer";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import type { AgentDefinitionSnapshot } from "@harness-anything/kernel";
 import {
   classifyTextualArtifactPath,
+  resolveHarnessLayout,
   serializeEventHead,
   serializePersistedCanonicalEvent,
   sha256Text,
   submissionDigest,
 } from "@harness-anything/kernel";
-import { dispatchStreamPath, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
-import { reviewerArtifactFiles } from "../src/daemon-host/reviewer-artifact-publication.ts";
+import { type DaemonStorageConfig } from "@harness-anything/storage";
+import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
+import { pgliteIntegrationSuite } from "../../storage/test/pglite/pglite-runtime.fixture.ts";
+import { initRepo } from "../../storage/test/store/task-event-store.fixtures.ts";
+import { dispatchStreamPath, openDispatchStream, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
+import { decisionReviewerArtifact, reviewerArtifactFiles } from "../src/daemon-host/reviewer-artifact-publication.ts";
 import { oldDataCopyReceiptPath } from "../src/daemon-host/submit-old-data-copy.ts";
 import { realizedDecisionBody, realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import {
@@ -33,7 +48,13 @@ import {
   reviewerExecutionBinding,
   taskId,
 } from "./task-completion-review.fixture.ts";
-import { makeDaemonCommandReceipt } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { fixtureRuntimeProcess } from "./fixtures/runtime-process.ts";
+import { openBootstrappedRepoCell, setFixtureAgentBinding } from "./repo-settings.fixture.ts";
+import {
+  makeDaemonCommandReceipt,
+  canonicalRoot,
+  workspaceId,
+} from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { parseDaemonActionResult } from "../src/daemon-host/protocol/daemon-result-validation.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -1886,3 +1907,89 @@ test(
     }
   },
 );
+
+// prettier-ignore
+async function assertUnmaterializedDecisionReviewLoop(t: test.TestContext, rootDir: string, repoName: string, storage: DaemonStorageConfig) {
+  const repoId = workspaceId(repoName), launches: { cwd: string; prompt: string }[] = [],
+    adminOwner = withPolicyGroup({ actor: { principal: owner.actor.principal, executor: null }, source: "local" as const }, "admin"),
+    humanReviewer = withPolicyGroup({ actor: { principal: { personId: "person-human-reviewer" }, executor: null }, source: "local" as const }, "admin"),
+    nodeSubmitter = withPolicyGroup({ actor: { principal: { personId: "person-node-reviewer" }, executor: null }, source: { kind: "node", nodeId: "edge-reviewer" } }, "admin");
+  mkdirSync(rootDir, { recursive: true });
+  setFixtureAgentBinding(rootDir, "closeout-reviewer", "review-first");
+  const cell = await openBootstrappedRepoCell({
+    repoId, rootDir: canonicalRoot(rootDir), ownerId: repoName, storage,
+    runtimeDaemonRoute: { userRoot: path.join(rootDir, "user"), daemonId: "fixture", endpoint: path.join(rootDir, "user.sock") },
+    runtimeInstances: () => [{ schemaVersion: 2, instanceId: "review-first", name: "review-first", kindId: "codex", installationId: "installation-review", providerId: "openai", models: ["review-model"], defaultModel: "review-model", enabled: true, permissionMode: "read-only", codex: { reasoningEffort: null, fast: false, baseUrl: null, baseUrlConfigured: false, wire_api: null, requires_openai_auth: null, http_headers: null }, authMode: "subscription", authState: "configured", authReadiness: { status: "ready", code: null, hint: null }, isolationState: "enforced" }],
+    prepareRuntimeLaunch: (instanceId, request) => ({
+      definition: { schema: "agent-definition-snapshot/v1", configVersion: 1, instanceId, installationId: "installation-review", kindId: "codex", providerId: "openai", model: request.model ?? "review-model", reasoningEffort: null, fast: false, endpointKind: "official", baseUrlHash: null, authMode: "subscription" } satisfies AgentDefinitionSnapshot,
+      installation: { installationId: "installation-review", kindId: "codex", executablePath: "/fixture/reviewer", version: "1.0.0", observedAt: "2026-09-12T00:00:00.000Z" },
+      executablePath: "/fixture/reviewer", args: ["exec", "-"], env: {}, cwd: request.cwd, prompt: request.prompt,
+    }),
+    runtimeLaunch: (prepared, persistence) => { launches.push({ cwd: prepared.cwd, prompt: prepared.prompt }); const runtime = fixtureRuntimeProcess(t, persistence); return { pid: runtime.pid, onOutput: () => undefined, onErrorOutput: () => undefined, terminate: runtime.terminate, terminateTree: runtime.terminateTree, onExit: () => undefined }; },
+  });
+  try {
+    assert.equal((await cell.run({ kind: "agent-install", declaration: { schema: "agent-declaration/v1", id: "closeout-reviewer", name: "Reviewer", instructions: "Review.", runtimes: [{ type: "codex", model: "review-model" }], role: "reviewer" } }, adminOwner)).outcome, "applied");
+    const proposed = await cell.run({ kind: "decision-propose", body: realizedDecisionBody("Unmaterialized PG decision review"), jsonInput: JSON.stringify({ title: "Unmaterialized PG decision review", question: "Does review work without disk checkout?", riskTier: "high", urgency: "high", vertical: "software/coding", preset: "standard-task", decisionClass: "ordinary", appliesTo: { modules: ["daemon"], productLines: [] }, chosen: [{ id: "CH1", text: "Read from projection" }], rejected: [{ id: "RJ1", text: "Require disk directory", whyNot: "Pure PG centers have no checkout" }], claims: [{ id: "C1", text: "Decision review closes without disk checkout.", loadBearing: true }], fulfillments: [] }) }, adminOwner);
+    assert.equal(proposed.outcome, "applied", JSON.stringify(proposed));
+    const decisionId = JSON.parse(String(proposed.evidence)).decisionId as string, digest = JSON.parse(String((await cell.run({ kind: "decision-show", decisionId }, adminOwner)).evidence)).decision.currentReviewContentDigest as string, decisionDir = path.join(rootDir, "harness", "decisions", `decision-${decisionId}`);
+    assert.equal(existsSync(decisionDir), false, "unmaterialized center must not create decision directory on disk");
+    const dispatched = await cell.run({ kind: "decision-dispatch-review", decisionId, expectedDigest: digest }, adminOwner);
+    assert.equal(dispatched.outcome, "applied", JSON.stringify(dispatched));
+    const step = dispatchesOf(dispatched)[0]!;
+    assert.equal(step.outcome, "dispatched");
+    assert.equal(launches.length, 1);
+    assert.equal(path.resolve(launches[0]!.cwd), path.resolve(rootDir));
+    const submitDoc = async (logicalPath: string, body: string) => {
+      const ref = `doc-sync-claims/${sha256Text(logicalPath).slice(0, 32)}`, claim = path.join(resolveHarnessLayout(canonicalRoot(rootDir)).localRoot, ...ref.split("/")), classification = classifyTextualArtifactPath(logicalPath)!;
+      mkdirSync(path.dirname(claim), { recursive: true });
+      writeFileSync(claim, body);
+      const res = await cell.run({ kind: "doc-submit", executionId: null, baseLedgerSha: cell.replica.ledgerCut()!, changes: [{ path: logicalPath, baseBlobSha256: null, policyId: classification.policyId, candidate: { ref, sha256: sha256Text(body), size: Buffer.byteLength(body), mediaType: classification.mediaType } }] }, nodeSubmitter);
+      assert.equal(res.outcome, "applied", JSON.stringify(res));
+    };
+    const reportRef = `decisions/decision-${decisionId}/artifacts/reports/${step.dispatchId}.md`, humanReportRef = `decisions/decision-${decisionId}/artifacts/reports/human-canonical.md`;
+    await expectCoded(cell.run({ kind: "decision-review", decisionId, reviewId: `review-${step.dispatchId}`, reviewContentDigest: digest, verdict: "approved", reason: "Missing report must still fail.", findings: [], evidenceChecked: [], reportRef }, reviewerActor(step.runtimeSessionId!)), "review_report_missing");
+    await submitDoc(reportRef, "# Dispatched review\n\nApproved from canonical projection.\n");
+    await submitDoc(humanReportRef, "# Human review\n\nApproved from canonical projection.\n");
+    assert.equal(existsSync(decisionDir), false, "doc-submit on unmaterialized center must not write disk directory");
+    const r1 = await cell.run({ kind: "decision-review", decisionId, reviewId: `review-${step.dispatchId}`, reviewContentDigest: digest, verdict: "approved", reason: "Dispatched review reads canonical report.", findings: [], evidenceChecked: ["decision.md"], reportRef }, reviewerActor(step.runtimeSessionId!));
+    assert.equal(r1.outcome, "applied", JSON.stringify(r1));
+    const r2 = await cell.run({ kind: "decision-review", decisionId, reviewId: "review-human-canonical", reviewContentDigest: digest, verdict: "approved", reason: "Human review reads canonical report.", findings: [], evidenceChecked: ["decision.md"], reportRef: humanReportRef }, humanReviewer);
+    assert.equal(r2.outcome, "applied", JSON.stringify(r2));
+    const acc = await cell.run({ kind: "decision-accept", decisionId, reviewId: `review-${step.dispatchId}`, expectedDigest: digest, rationale: "Approved from canonical projection.", judgmentOnlyRationale: "Verified unmaterialized lifecycle." }, adminOwner);
+    assert.equal(acc.outcome, "applied", JSON.stringify(acc));
+  } finally { await cell.close(); }
+}
+
+// prettier-ignore
+test("unmaterialized PG and policy-none centers dispatch and record decision reviews from canonical projection", { timeout: reviewDispatchTimeoutMs }, async (t) => {
+  const policyRoot = mkdtempSync(path.join(tmpdir(), "ha-decision-none-")), pg = await pgRuntimeFixture();
+  try {
+    initRepo(policyRoot);
+    await assertUnmaterializedDecisionReviewLoop(t, policyRoot, "decision-none-policy", { nodeTaskMaterializationPolicy: "none" });
+    await assertUnmaterializedDecisionReviewLoop(t, path.join(pg.root, "repo"), "decision-pg-unmaterialized", { backend: "postgres", connectionString: pg.connectionString, authorityConnectionString: pg.managementConnectionString, materialize: false, scope: { tenantId: "t", projectId: "p", readers: [], policyEpoch: 1 } });
+  } finally { removeTempRepository(policyRoot); await pg.pool.end(); await pg.close(); }
+  const packetRoot = mkdtempSync(path.join(tmpdir(), "ha-decision-packet-fallback-")), decisionId = "dec_packet_fallback", dispatchId = `dispatch_${"a".repeat(24)}`,
+    reportRef = `decisions/decision-${decisionId}/artifacts/reports/${dispatchId}.md`, packetRef = `decisions/decision-${decisionId}/artifacts/reports/${dispatchId}.json`,
+    reportBody = "# Packet fallback review\n\nVerified.\n", packetBody = JSON.stringify({ reviewId: `review-${dispatchId}`, verdict: "approved" }),
+    docs = new Map([[reportRef, { body: reportBody, blobSha256: sha256Text(reportBody) }]]),
+    projection = { readRuntimeSession: () => ({ definitionSnapshotRef: "snap" }), readRuntimeDispatch: () => ({ payload: { dispatchId } }), readDocument: (target: string) => ({ status: "ready", watermark: 1, sourceRevision: 1, document: docs.get(target) ?? null }) } as never;
+  try {
+    openDispatchStream(packetRoot, { dispatchId, taskId: null, executionId: null, reviewTarget: { kind: "decision", decisionId, digest: "sha256:abc" }, runtimeSessionId: "rs-1", instanceId: "review-first", startedAt: "2026-12-01T00:00:00.000Z" });
+    const baseInput = { rootDir: packetRoot, projection, binding: { actor: { principal: owner.actor.principal, executor: { kind: "agent" as const, id: "runtime-session:rs-1" } }, source: "local" as const }, action: { kind: "decision-review", decisionId, reviewId: `review-${dispatchId}`, reviewContentDigest: "sha256:abc", reportRef, fromFile: `harness/${packetRef}` } };
+    assert.throws(() => decisionReviewerArtifact(baseInput), (err: { code?: string }) => err.code === "review_report_missing");
+    docs.set(packetRef, { body: packetBody, blobSha256: sha256Text(packetBody) });
+    assert.equal(decisionReviewerArtifact(baseInput)?.blobs[1]?.body, packetBody);
+    const diskPacket = path.join(packetRoot, "harness", packetRef);
+    mkdirSync(path.dirname(diskPacket), { recursive: true });
+    writeFileSync(diskPacket, "   ");
+    assert.throws(() => decisionReviewerArtifact(baseInput), (err: { code?: string }) => err.code === "review_report_invalid");
+  } finally { removeTempRepository(packetRoot); }
+});
+
+// prettier-ignore
+pgliteIntegrationSuite("unmaterialized PGlite center completes decision review loop", () => {
+  test("PGlite materialize=false dispatches to repo-root and closes decision review from projection", async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-decision-pglite-"));
+    try { await assertUnmaterializedDecisionReviewLoop(t, rootDir, "decision-pglite-unmaterialized", { backend: "pglite", dataDir: path.join(rootDir, "db"), materialize: false, scope: { tenantId: "t", projectId: "p", readers: [], policyEpoch: 1 } }); } finally { removeTempRepository(rootDir); }
+  });
+});

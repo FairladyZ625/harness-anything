@@ -2,8 +2,15 @@ import { statSync } from "node:fs";
 import path from "node:path";
 import { resolveHarnessLayout, type CanonicalEventStore } from "@harness-anything/kernel";
 import { cellCodedError } from "./repo-cell-errors.ts";
-import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
+import type { RepoCellActionContext, RepoCellOperationalContext } from "./repo-cell-types.ts";
 import { presetSnapshotReader, taskWorktreeBinding } from "./task-worktree.ts";
+
+/** True when this daemon node intentionally leaves the authored tree unmaterialized on disk. */
+export function isAuthoredTreeUnmaterialized(cell: {
+  readonly input: Pick<RepoCellActionContext["input"], "nodeTaskMaterializationPolicy" | "authoredTreeMaterialized">;
+}): boolean {
+  return cell.input.nodeTaskMaterializationPolicy === "none" || cell.input.authoredTreeMaterialized === false;
+}
 
 /** The background request completes after an attempt. Disk readers need a covered revision. */
 export function settleAuthoredMaterialization(

@@ -58,7 +58,7 @@ import {
 } from "./runtime-execution-credential.ts";
 import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { dispatchTaskReview, prepareTaskReviewDispatch } from "./task-review-dispatch.ts";
-import { settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
+import { isAuthoredTreeUnmaterialized, settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
 
 const taskWritesWithProjectionSpecificNotFound = new Set(["task-annotate", "task-attest", "task-declare-executor"]);
 
@@ -686,7 +686,12 @@ export function makeRepoCellCommandRunner(
       if (rerunDecision.outcome !== "allowed") return receipt;
       return await appendCompletionWarnings(receipt, { ...binding, authorizationDecision: rerunDecision });
     }
-    const needsWorktree = readsAuthoredWorktree(action, binding.source, context.projection);
+    const needsWorktree = readsAuthoredWorktree(
+      action,
+      binding.source,
+      context.projection,
+      isAuthoredTreeUnmaterialized(context.extracted),
+    );
     const runAfterWorktreeReady = async () => {
       const pending = needsWorktree ? settleAuthoredMaterialization(context.store, action.kind) : null,
         failedSettlement = pending
