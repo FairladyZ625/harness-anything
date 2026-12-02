@@ -21,7 +21,9 @@ export function parseKb(
           ? "target"
           : route.id === "kb-publish"
             ? "sourceRef"
-            : null;
+            : route.id === "kb-import"
+              ? "file"
+              : null;
   const positionalValue = positionalField !== null ? args[2] : undefined;
   if (positionalField !== null && (!nonEmpty(positionalValue) || positionalValue!.startsWith("--"))) {
     return rejected("missing_field", `Use ${route.usage}.`, json);
@@ -107,14 +109,39 @@ export function renderKbOutline(receipt: Record<string, unknown>, payload: Recor
 }
 
 export function renderKbRead(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
-  if (!payload || payload.schema !== "kb-read/v1" || typeof payload.content !== "string") {
+  if (!payload || payload.schema !== "kb-read/v1") {
+    return String(receipt.summary ?? "kb-read: applied");
+  }
+  if (payload.mode === "image") {
+    const dims =
+      typeof payload.width === "number" && typeof payload.height === "number"
+        ? ` ${payload.width}x${payload.height}`
+        : "";
+    const cachedLabel = payload.cached === true ? " cached" : "";
+    const readRefLabel =
+      isRecord(payload.readRef) && typeof payload.readRef.ref === "string" ? ` ref=${payload.readRef.ref}` : "";
+    return `${String(payload.docId)} [${String(payload.scope)}] (image page=${String(payload.page)} ${String(payload.mediaType ?? "image/png")}${dims} ${String(payload.byteLength ?? 0)} bytes renderer=${String(payload.renderer ?? "unknown")}${cachedLabel} sha256=${String(payload.sha256 ?? "").slice(0, 12)}${readRefLabel})`;
+  }
+  if (typeof payload.content !== "string") {
     return String(receipt.summary ?? "kb-read: applied");
   }
   const sectionLabel = typeof payload.section === "string" ? ` section=${JSON.stringify(payload.section)}` : "";
+  const pageLabel = typeof payload.page === "number" ? ` page=${payload.page}` : "";
   const readRefLabel =
     isRecord(payload.readRef) && typeof payload.readRef.ref === "string" ? ` ref=${payload.readRef.ref}` : "";
-  const header = `${String(payload.docId)} [${String(payload.scope)}] (${String(payload.mode)}${sectionLabel} L${String(payload.startLine)}..L${String(payload.endLine)}/${String(payload.totalLines)}${readRefLabel})`;
-  return `${header}\n${payload.content}`;
+  const header = `${String(payload.docId)} [${String(payload.scope)}] (${String(payload.mode)}${sectionLabel}${pageLabel} L${String(payload.startLine)}..L${String(payload.endLine)}/${String(payload.totalLines)}${readRefLabel})`;
+  const handleNote =
+    isRecord(payload.sourceHandle) && typeof payload.sourceHandle.filename === "string"
+      ? `\n[readonly source handle: ${payload.sourceHandle.filename} sha256=${String(payload.sourceHandle.sha256 ?? "").slice(0, 12)} bytes=${String(payload.sourceHandle.byteLength ?? 0)}]`
+      : "";
+  return `${header}\n${payload.content}${handleNote}`;
+}
+
+export function renderKbImport(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
+  if (!payload || payload.schema !== "kb-import/v1") {
+    return String(receipt.summary ?? "kb-import: applied");
+  }
+  return `kb-import: ${String(payload.docId)} [${String(payload.scope)}] format=${String(payload.format)} adapter=${String(payload.adapterId)} source=${String(payload.sourceFilename)} (${String(payload.sourceByteLength)} bytes, sha256=${String(payload.sourceSha256 ?? "").slice(0, 12)}) view=${String(payload.viewByteLength)} bytes assets=${String(payload.assetCount ?? 0)}`;
 }
 
 export function renderKbTrace(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
@@ -194,6 +221,7 @@ export function kbCommandRenderers(
     ["kb-put", (receipt) => renderKbPut(receipt, parseEvidence(receipt))],
     ["kb-mount", (receipt) => renderKbMount(receipt, parseEvidence(receipt))],
     ["kb-publish", (receipt) => renderKbPublish(receipt, parseEvidence(receipt))],
+    ["kb-import", (receipt) => renderKbImport(receipt, parseEvidence(receipt))],
   ];
 }
 

@@ -37,6 +37,7 @@ import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.
 import type { RepositoryReadFrame } from "./protocol/repository-read-frame.ts";
 import { createRepoCellActionContext } from "./repo-cell-action-context.ts";
 import { executeRepoReadAction } from "./repo-cell-action-dispatch.ts";
+import { completeKbReadImageAction, prepareKbReadImageAction } from "./kb-action.ts";
 import { createRepoCellApi, repoCellSynchronousRead } from "./repo-cell-api.ts";
 import {
   bindVerifiedExecutorClaim,
@@ -208,8 +209,22 @@ export function makeRepoReadRuntime(
       },
     );
   };
-  const edgeReplicaRun = (action: RepoTaskAction, binding: RepoCellBinding) =>
-    edgeReplicaRead(
+  const edgeReplicaRun = (action: RepoTaskAction, binding: RepoCellBinding) => {
+    if (action.kind === "kb-read" && typeof action.mode === "string" && action.mode.trim() === "image") {
+      const prepared = edgeReplicaRead(binding, (projection, frame) => {
+        const stamp = (receipt: WriteReceiptDraft): WriteReceiptDraft => ({
+          ...receipt,
+          cut: { repoId: input.repoId, ...frame.cut, opId: receipt.opId },
+          freshness: frame.freshness,
+          ...(frame.warning === null ? {} : { warnings: [...(receipt.warnings ?? []), frame.warning] }),
+        });
+        return prepareKbReadImageAction(readRuntime(projection).actionContext, action, binding, stamp);
+      });
+      return (prepared.kind === "receipt" ? prepared.receipt : completeKbReadImageAction(prepared)) as Awaited<
+        ReturnType<RepoCell["run"]>
+      >;
+    }
+    return edgeReplicaRead(
       binding,
       (projection, frame, view) => {
         const stamp = (receipt: WriteReceiptDraft): WriteReceiptDraft => ({
@@ -226,6 +241,7 @@ export function makeRepoReadRuntime(
       },
       { includeEntries: action.kind === "doc-status" || action.kind === "doc-dry-run" },
     );
+  };
   type ReadRuntime = NonNullable<typeof cachedRuntime>;
   const readRuntime = (projection: TaskProjectionQueries): ReadRuntime => {
     if (cachedRuntime?.projection === projection) return cachedRuntime;
@@ -430,6 +446,20 @@ export function makeRepoReadRuntime(
       commandDescriptorForAction(action.kind).admission["remote-edge"] === "edge-replica"
     )
       return edgeReplicaRun(action, binding);
+    if (action.kind === "kb-read" && typeof action.mode === "string" && action.mode.trim() === "image") {
+      const prepared = query((projection) => {
+        const verified = bindVerifiedExecutorClaim({
+          action,
+          binding,
+          projection,
+          now: readRuntime(projection).actionContext.now(),
+        });
+        return prepareKbReadImageAction(readRuntime(projection).actionContext, verified.action, verified.binding);
+      });
+      return (prepared.kind === "receipt" ? prepared.receipt : completeKbReadImageAction(prepared)) as Awaited<
+        ReturnType<RepoCell["run"]>
+      >;
+    }
     return query((projection) => runReadAtCut(projection, action, binding));
   };
   return {

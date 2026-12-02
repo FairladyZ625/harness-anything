@@ -1,6 +1,7 @@
 import {
   defineEdgeReplicaQueryOnlyReadCommand,
   defineCenterForwardWriteCommand,
+  defineRepoReadCommand,
   cliInput,
   defineLedgerWriteCommand,
   defineCliCommand,
@@ -652,7 +653,8 @@ export const docFactProtocolCommands = Object.freeze([
     repositoryRead: true,
     phase: "KB-S1",
     path: ["kb", "read", "<doc-id>"],
-    summary: "Read a KB document by complete section, line range, or full view without fixed chunking.",
+    summary:
+      "Read a KB document by complete section, line range, page anchor (text or on-demand PNG image), or full view without fixed chunking.",
     method: "repo.task.read",
     inputs: [
       cliInput(
@@ -667,16 +669,35 @@ export const docFactProtocolCommands = Object.freeze([
         "single",
         false,
         { code: "invalid_field" },
-        { pathKind: "non-path", conflictsWith: ["--lines", "--full"] },
+        { pathKind: "non-path", conflictsWith: ["--lines", "--page", "--full"] },
       ),
       cliInput(
         "--lines",
         "single",
         false,
         { code: "invalid_field" },
-        { pathKind: "non-path", conflictsWith: ["--section", "--full"] },
+        { pathKind: "non-path", conflictsWith: ["--section", "--page", "--full"] },
       ),
-      cliInput("--full", "boolean", false, { code: "invalid_field" }, { conflictsWith: ["--section", "--lines"] }),
+      cliInput(
+        "--page",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          pathKind: "non-path",
+          regex: "^[1-9][0-9]*$",
+          projection: "number",
+          conflictsWith: ["--section", "--lines", "--full"],
+        },
+      ),
+      cliInput("--mode", "single", false, { code: "invalid_field" }, { pathKind: "non-path", enum: ["text", "image"] }),
+      cliInput(
+        "--full",
+        "boolean",
+        false,
+        { code: "invalid_field" },
+        { conflictsWith: ["--section", "--lines", "--page"] },
+      ),
     ],
   }),
   defineEdgeReplicaQueryOnlyReadCommand({
@@ -855,6 +876,51 @@ export const docFactProtocolCommands = Object.freeze([
       cliInput("--title", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
       cliInput("--domain", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
       cliInput("--tag", "repeated", false, { code: "invalid_field" }, { pathKind: "non-path", field: "tags" }),
+      cliInput(
+        "--expected-version",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", field: "expectedVersion", projection: "number" },
+      ),
+    ],
+  }),
+  // `ha kb import <file>` is a shell-core separated CLI composition over `kb-put`: the CLI runs
+  // the pluggable `kb-ingest-adapter/v1` adapter against the caller-local file, enforces format
+  // guardrails (including Excel <8 KiB / <=5 sample rows), and submits the resulting Document
+  // Bundle through `kb-put` (preserving dual-scope isolation, CAS, and RBAC without a second write path).
+  defineRepoReadCommand({
+    id: "kb-import",
+    actionKind: "kb-import",
+    phase: "KB-S1",
+    path: ["kb", "import", "<file>"],
+    summary:
+      "Import an Office (.docx/.pdf/.pptx/.xlsx/.csv) or Markdown file into a KB Document Bundle via a pluggable kb-ingest-adapter/v1 adapter.",
+    method: "repo.task.read",
+    positional: "file",
+    positionalInputs: [{ name: "<file>", pathKind: "cli-local", pathReader: "cli-local" }],
+    inputs: [
+      cliInput("--doc-id", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "docId" }),
+      cliInput(
+        "--scope",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", enum: ["local", "shared"] },
+      ),
+      cliInput("--title", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+      cliInput("--domain", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+      cliInput("--summary", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+      cliInput("--alias", "repeated", false, { code: "invalid_field" }, { pathKind: "non-path", field: "aliases" }),
+      cliInput("--tag", "repeated", false, { code: "invalid_field" }, { pathKind: "non-path", field: "tags" }),
+      cliInput(
+        "--status",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", enum: ["active", "superseded", "rejected"] },
+      ),
+      cliInput("--adapter", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
       cliInput(
         "--expected-version",
         "single",
