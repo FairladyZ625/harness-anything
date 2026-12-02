@@ -6,10 +6,14 @@ import type { RepoCellActionContext, RepoCellOperationalContext } from "./repo-c
 import { presetSnapshotReader, taskWorktreeBinding } from "./task-worktree.ts";
 
 /** True when this daemon node intentionally leaves the authored tree unmaterialized on disk. */
-export function isAuthoredTreeUnmaterialized(cell: {
-  readonly input: Pick<RepoCellActionContext["input"], "nodeTaskMaterializationPolicy" | "authoredTreeMaterialized">;
-}): boolean {
-  return cell.input.nodeTaskMaterializationPolicy === "none" || cell.input.authoredTreeMaterialized === false;
+export function isAuthoredTreeUnmaterialized(
+  cell?: {
+    readonly input?: Partial<
+      Pick<RepoCellActionContext["input"], "nodeTaskMaterializationPolicy" | "authoredTreeMaterialized">
+    >;
+  } | null,
+): boolean {
+  return cell?.input?.nodeTaskMaterializationPolicy === "none" || cell?.input?.authoredTreeMaterialized === false;
 }
 
 /** The background request completes after an attempt. Disk readers need a covered revision. */
