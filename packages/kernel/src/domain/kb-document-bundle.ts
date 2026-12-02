@@ -150,6 +150,13 @@ export interface LocalKbWriteInput {
   readonly now: string;
 }
 
+export interface LocalKbSourceRead {
+  readonly filename: string;
+  readonly mediaType: string;
+  readonly bytes: Uint8Array;
+  readonly localPath?: string;
+}
+
 export interface LocalKbStorePort {
   readonly listBundles: () => readonly KbDocumentBundleV1[];
   readonly getBundle: (docId: string) => KbDocumentBundleV1 | null;
@@ -162,6 +169,8 @@ export interface LocalKbStorePort {
     readonly limit?: number;
     readonly aclPrincipals?: readonly string[];
   }) => readonly import("./kb-document-event.ts").KbSearchBackendHit[];
+  readonly readSource?: (docId: string) => LocalKbSourceRead | null;
+  readonly readAsset?: (docId: string, assetPath: string) => Uint8Array | null;
   readonly putBundle: (input: LocalKbWriteInput) => KbDocumentBundleV1;
   readonly removeBundle: (docId: string, options?: { readonly expectedVersion?: number }) => boolean;
   readonly listMounts: () => readonly KbMountDeclarationV1[];
@@ -206,14 +215,16 @@ export interface KbCatalogCardV1 {
 export interface KbReadOptions {
   readonly section?: string;
   readonly lines?: { readonly start: number; readonly end: number };
+  readonly page?: number;
   readonly full?: boolean;
 }
 
 export type KbReadSliceResult =
   | {
       readonly ok: true;
-      readonly mode: "section" | "lines" | "full";
+      readonly mode: "section" | "lines" | "page" | "full";
       readonly section?: string;
+      readonly page?: number;
       readonly startLine: number;
       readonly endLine: number;
       readonly totalLines: number;
@@ -221,7 +232,7 @@ export type KbReadSliceResult =
     }
   | {
       readonly ok: false;
-      readonly code: "kb_section_not_found" | "kb_section_ambiguous" | "invalid_field";
+      readonly code: "kb_section_not_found" | "kb_section_ambiguous" | "kb_page_out_of_range" | "invalid_field";
       readonly message: string;
       readonly matches?: readonly string[];
     };
@@ -480,19 +491,82 @@ export function parseLineRangeSpec(raw: string): { readonly start: number; reado
 
 /**
  * Pure deterministic KB document reader: complete section (`--section`), exact line range (`--lines`),
- * or full document (`--full`). Strictly zero 500-token chunking.
+ * exact page anchor (`--page N` via `<!-- page:N -->`), or full document (`--full`). Strictly zero 500-token chunking.
  */
 export function readKbViewContent(viewMarkdown: string, options: KbReadOptions = {}): KbReadSliceResult {
   const lines = splitMarkdownLines(viewMarkdown);
   const totalLines = lines.length;
-  const modeCount = [options.section !== undefined, options.lines !== undefined, options.full === true].filter(
-    Boolean,
-  ).length;
+  const modeCount = [
+    options.section !== undefined,
+    options.lines !== undefined,
+    options.page !== undefined,
+    options.full === true,
+  ].filter(Boolean).length;
   if (modeCount > 1) {
     return {
       ok: false,
       code: "invalid_field",
-      message: "Choose at most one of --section, --lines, or --full.",
+      message: "Choose at most one of --section, --lines, --page, or --full.",
+    };
+  }
+
+  if (options.page !== undefined) {
+    const requestedPage = options.page;
+    if (!Number.isSafeInteger(requestedPage) || requestedPage < 1) {
+      return {
+        ok: false,
+        code: "invalid_field",
+        message: "--page must be a positive 1-based page integer.",
+      };
+    }
+    const markers: Array<{ readonly page: number; readonly lineIndex: number }> = [];
+    let fenceChar: "`" | "~" | null = null;
+    let fenceLen = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]!;
+      const fenceMatch = /^[ \t]{0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1]!;
+        const char = marker[0] as "`" | "~";
+        if (fenceChar === null) {
+          fenceChar = char;
+          fenceLen = marker.length;
+          continue;
+        }
+        if (fenceChar === char && marker.length >= fenceLen && fenceMatch[2]!.trim() === "") {
+          fenceChar = null;
+          fenceLen = 0;
+          continue;
+        }
+      }
+      if (fenceChar !== null) continue;
+      const pageMatch = /<!--\s*page:([1-9][0-9]*)\s*-->/iu.exec(line);
+      if (pageMatch) {
+        markers.push({ page: Number(pageMatch[1]), lineIndex: i });
+      }
+    }
+    const idx = markers.findIndex((entry) => entry.page === requestedPage);
+    if (idx < 0) {
+      const available = markers.map((entry) => entry.page);
+      return {
+        ok: false,
+        code: "kb_page_out_of_range",
+        message:
+          available.length === 0
+            ? `Document does not contain page anchors (<!-- page:N -->); cannot slice page ${requestedPage}.`
+            : `Page ${requestedPage} was not found (available pages: ${available.join(", ")}).`,
+      };
+    }
+    const startIdx = markers[idx]!.lineIndex;
+    const endIdx = idx + 1 < markers.length ? markers[idx + 1]!.lineIndex - 1 : lines.length - 1;
+    return {
+      ok: true,
+      mode: "page",
+      page: requestedPage,
+      startLine: startIdx + 1,
+      endLine: Math.max(startIdx + 1, endIdx + 1),
+      totalLines,
+      content: lines.slice(startIdx, Math.max(startIdx + 1, endIdx + 1)).join("\n"),
     };
   }
 

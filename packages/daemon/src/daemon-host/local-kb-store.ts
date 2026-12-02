@@ -675,6 +675,45 @@ export function createLocalKbStorePort(userRoot: string, repoId: string): LocalK
       index.sync(listBundles(), readView);
       return index.search(query);
     },
+    readSource: (docId) => {
+      if (!isValidKbDocId(docId)) return null;
+      const managed = readManagedBundle(userRoot, repoId, docId);
+      if (managed) {
+        const bundleDir = path.join(localKbBundlesDir(userRoot, repoId), docId);
+        const sourcePath = assertNoSymlinkSegments(bundleDir, managed.source.filename);
+        if (!existsSync(sourcePath)) return null;
+        return {
+          filename: managed.source.filename,
+          mediaType: managed.source.mediaType,
+          bytes: new Uint8Array(readFileSync(sourcePath)),
+          localPath: sourcePath,
+        };
+      }
+      const mounted = scanAllMountEntries(userRoot, repoId).find((entry) => entry.bundle.docId === docId);
+      if (!mounted) return null;
+      assertNotSymlink(mounted.absolutePath, `Mounted KB source ${docId}`);
+      const realFile = realpathSync.native(mounted.absolutePath);
+      if (!isPathInsideRoot(mounted.canonicalRoot, realFile)) {
+        throw new LocalKbStoreError("kb_path_escape", `Mounted KB source ${docId} escapes its mount root.`);
+      }
+      return {
+        filename: mounted.bundle.source.filename,
+        mediaType: mounted.bundle.source.mediaType,
+        bytes: new Uint8Array(readFileSync(realFile)),
+        localPath: realFile,
+      };
+    },
+    readAsset: (docId, assetPath) => {
+      if (!isValidKbDocId(docId)) return null;
+      const normalized = tryNormalizeRelativePosixPath(assetPath);
+      if (!normalized || !normalized.startsWith("assets/")) return null;
+      const managed = readManagedBundle(userRoot, repoId, docId);
+      if (!managed) return null;
+      const bundleDir = path.join(localKbBundlesDir(userRoot, repoId), docId);
+      const targetPath = assertNoSymlinkSegments(bundleDir, normalized);
+      if (!existsSync(targetPath)) return null;
+      return new Uint8Array(readFileSync(targetPath));
+    },
     putBundle: (input) => putLocalKbBundle(userRoot, repoId, input),
     removeBundle: (docId, options) => removeLocalKbBundle(userRoot, repoId, docId, options),
     listMounts: () => readMountDeclarations(userRoot, repoId),

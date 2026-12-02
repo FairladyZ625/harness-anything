@@ -385,6 +385,7 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
   }> = [];
   const outcomeRows: Array<{
     op_id: string;
+    replication_sequence: string;
     status: "accepted_durable";
     first_revision: string;
     last_revision: string;
@@ -435,6 +436,7 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
     });
     outcomeRows.push({
       op_id: opId,
+      replication_sequence: String(rev),
       status: "accepted_durable",
       first_revision: String(rev),
       last_revision: String(rev),
@@ -492,9 +494,28 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
       }
       if (sql.includes("FROM ha_command_outcomes")) {
         outcomeQueryPages += 1;
-        const limit = Number(params[4]);
-        const offset = Number(params[5]);
-        return { rows: outcomeRows.slice(offset, offset + limit) };
+        const afterSequence = Number(params[3]);
+        const throughSequence = Number(params[4]);
+        const limit = Number(params[5]);
+        const hasCompositeCursor = params.length >= 9;
+        const cursorNullRev = hasCompositeCursor ? Boolean(params[6]) : false;
+        const cursorFirstRev = hasCompositeCursor ? Number(params[7]) : 0;
+        const cursorOpId = hasCompositeCursor ? String(params[8]) : "";
+        return {
+          rows: outcomeRows
+            .filter((row) => {
+              const sequence = Number(row.replication_sequence);
+              if (sequence > throughSequence) return false;
+              if (sequence > afterSequence) return true;
+              if (!hasCompositeCursor || sequence !== afterSequence) return false;
+              const rowNullRev = row.first_revision === null;
+              if (rowNullRev !== cursorNullRev) return rowNullRev > cursorNullRev;
+              const rowFirstRev = row.first_revision === null ? 0 : Number(row.first_revision);
+              if (rowFirstRev !== cursorFirstRev) return rowFirstRev > cursorFirstRev;
+              return row.op_id > cursorOpId;
+            })
+            .slice(0, limit),
+        };
       }
       if (sql.includes("FROM ha_content_blobs")) {
         const wanted = new Set(params[2] as string[]);

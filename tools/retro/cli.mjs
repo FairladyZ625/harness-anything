@@ -14,11 +14,6 @@
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
-import { runAuditCli } from "./audit.mjs";
-import { runDistillCli } from "./distill.mjs";
-import { runEvalCli } from "./eval.mjs";
-import { runExtractCli } from "./extract.mjs";
-import { runPruneCli } from "./prune.mjs";
 
 const BUDGET_EXIT_CODE = 3;
 
@@ -29,15 +24,16 @@ export const EXIT_CODES = Object.freeze({
   BUDGET_EXCEEDED: BUDGET_EXIT_CODE,
 });
 
-export const SUBCOMMANDS = Object.freeze(["extract", "eval", "distill", "audit", "prune"]);
+export const SUBCOMMANDS = Object.freeze(["extract", "eval", "kb-eval", "distill", "audit", "prune"]);
 
 export function formatCliUsage() {
   return [
-    "Usage: node tools/retro/cli.mjs <extract|eval|distill|audit|prune> [options]",
+    "Usage: node tools/retro/cli.mjs <extract|eval|kb-eval|distill|audit|prune> [options]",
     "",
     "Subcommands:",
     "  extract   Extract sanitized positive/negative cases from read-only projection & Git history",
     "  eval      Replay cases in isolated checkouts with three-stage funnel scoring",
+    "  kb-eval   Run offline sanitized knowledge base retrieval benchmark (Recall@10, stale guard, synonym miss)",
     "  distill   Cluster failures and distill semantic rules or static gates (Slice S3)",
     "  audit     Run read-only offline governance audits and export rolling baselines (Slice S4)",
     "  prune     Audit retired/stale rules and quarantine entries (Slice S4)",
@@ -66,22 +62,32 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
   }
 
   if (command === "extract") {
+    const { runExtractCli } = await import("./extract.mjs");
     return runExtractCli(rest, { stdout, stderr });
   }
 
   if (command === "eval") {
+    const { runEvalCli } = await import("./eval.mjs");
     return runEvalCli(rest, { stdout, stderr });
   }
 
+  if (command === "kb-eval") {
+    const { runKbEvalCli } = await import("./kb-eval.mjs");
+    return runKbEvalCli(rest, { stdout, stderr });
+  }
+
   if (command === "distill") {
+    const { runDistillCli } = await import("./distill.mjs");
     return runDistillCli(rest, { stdout, stderr });
   }
 
   if (command === "audit") {
+    const { runAuditCli } = await import("./audit.mjs");
     return runAuditCli(rest, { stdout, stderr });
   }
 
   if (command === "prune") {
+    const { runPruneCli } = await import("./prune.mjs");
     return runPruneCli(rest, { stdout, stderr });
   }
 

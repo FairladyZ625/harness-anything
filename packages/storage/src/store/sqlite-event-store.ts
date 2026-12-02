@@ -314,6 +314,10 @@ function openSqliteEventStoreInternal(
     configureLedgerConnection((sql) => {
       /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.exec(sql);
     }, options.readOnly);
+    if (options.offlineBaseBackupBuild && !options.readOnly)
+      /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.exec(
+        "PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF; PRAGMA cache_size=-65536; PRAGMA temp_store=FILE",
+      );
     if (!options.readOnly) {
       createSchema(db, query, options.repoId!, generation);
       ensureSqliteMigrationControl(db);

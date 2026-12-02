@@ -26,6 +26,10 @@ export const thinCliLocalErrorCodes = Object.freeze([
   // `ha agent rollback` reads a retained declaration body before it writes, so this receipt can
   // be answered without the daemon (a corrupt version payload names the same code).
   "agent_version_unavailable",
+  // `ha kb import` invokes pluggable external `kb-ingest-adapter/v1` adapters on caller-local files.
+  "kb_adapter_unavailable",
+  "kb_ingest_failed",
+  "kb_excel_full_table_forbidden",
 ]);
 
 export { cliCapabilities } from "./thin-command-help.ts";

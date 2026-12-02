@@ -478,12 +478,19 @@ export function containsHostAbsolutePath(value: string): boolean {
 }
 
 function formatKbReadRange(input: {
-  readonly mode: "section" | "lines" | "full";
+  readonly mode: "section" | "lines" | "page" | "image" | "full";
   readonly section?: string;
-  readonly startLine: number;
-  readonly endLine: number;
+  readonly page?: number;
+  readonly startLine?: number;
+  readonly endLine?: number;
 }): string {
-  const lineSpan = `L${input.startLine}..L${input.endLine}`;
+  if (input.mode === "image" && typeof input.page === "number") {
+    return `image:page:${input.page}`;
+  }
+  const lineSpan = `L${input.startLine ?? 0}..L${input.endLine ?? 0}`;
+  if (input.mode === "page" && typeof input.page === "number") {
+    return `page:${input.page} (${lineSpan})`;
+  }
   if (input.mode === "section" && input.section && input.section.trim().length > 0) {
     const cleanSection = input.section.trim().replace(/\s+/gu, " ");
     return `section:${cleanSection} (${lineSpan})`;
@@ -498,14 +505,19 @@ export function createKbReadRef(input: {
   readonly scope: KbScope;
   readonly docId: string;
   readonly revision: number;
-  readonly mode: "section" | "lines" | "full";
+  readonly mode: "section" | "lines" | "page" | "image" | "full";
   readonly section?: string;
-  readonly startLine: number;
-  readonly endLine: number;
+  readonly page?: number;
+  readonly startLine?: number;
+  readonly endLine?: number;
   readonly mountId?: string;
 }): KbReadRefV1 {
   const rawRange = formatKbReadRange(input);
-  const safeRange = containsHostAbsolutePath(rawRange) ? `L${input.startLine}..L${input.endLine}` : rawRange;
+  const safeRange = containsHostAbsolutePath(rawRange)
+    ? typeof input.page === "number"
+      ? `page:${input.page}`
+      : `L${input.startLine ?? 0}..L${input.endLine ?? 0}`
+    : rawRange;
   const mountId =
     input.scope === "local" && input.mountId && isValidKbMountId(input.mountId) ? input.mountId : undefined;
   return {
@@ -804,6 +816,57 @@ export const kbDocumentJudgments = [
         candidateId:
           "judgment:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#validateKbReadRefV1:431f900934eeb9d23c86094c761c1a48",
         route: "validateKbReadRefV1",
+      },
+    ],
+  },
+  {
+    id: "kb-spreadsheet-view-validation",
+    symbol: "packages/kernel/src/domain/kb-ingest-adapter.ts#validateSpreadsheetViewMarkdown",
+    inputs: ["spreadsheet view.md Markdown", "immutable source.<ext> filename"],
+    output: "SpreadsheetViewValidationResult",
+    failureCodes: ["kb_excel_full_table_forbidden"],
+    explain:
+      "Enforce the Excel/CSV anti-bloat invariant: view.md must remain a <=8 KiB Schema card with <=5 sample rows per table and reference readonly source.<ext>.",
+    consumers: ["packages/kernel/src/domain/kb-ingest-adapter.ts", "packages/application/src/commands/kb-write.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/kb-ingest-adapter.ts#validateSpreadsheetViewMarkdown:b54bb1f84673cbd07cff9e3078002539",
+        route: "validateSpreadsheetViewMarkdown",
+      },
+    ],
+  },
+  {
+    id: "kb-ingest-adapter-ingest-validation",
+    symbol: "packages/kernel/src/domain/kb-ingest-adapter.ts#validateKbIngestAdapterIngestResultV1",
+    inputs: ["unknown kb-ingest-adapter/v1 ingest response payload"],
+    output: "structured ok/code/issues validation result",
+    failureCodes: ["kb_ingest_failed", "kb_excel_full_table_forbidden"],
+    explain:
+      "Validate pluggable kb-ingest-adapter/v1 ingest responses and delegate spreadsheet view.md ceiling verification to validateSpreadsheetViewMarkdown.",
+    consumers: [],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/kb-ingest-adapter.ts#validateKbIngestAdapterIngestResultV1:a54533884ff61072a90a7a2963226c07",
+        route: "validateKbIngestAdapterIngestResultV1",
+      },
+    ],
+  },
+  {
+    id: "kb-ingest-adapter-render-validation",
+    symbol: "packages/kernel/src/domain/kb-ingest-adapter.ts#validateKbIngestAdapterRenderPageResultV1",
+    inputs: ["unknown kb-ingest-adapter/v1 render-page response payload"],
+    output: "structured ok/code/issues validation result",
+    failureCodes: ["kb_page_renderer_unavailable", "kb_page_out_of_range", "kb_page_render_failed"],
+    explain:
+      "Validate pluggable kb-ingest-adapter/v1 single-page PNG render responses and preserve deterministic degradation codes when renderers are absent.",
+    consumers: ["packages/daemon/src/daemon-host/kb-ingest-runner.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/kb-ingest-adapter.ts#validateKbIngestAdapterRenderPageResultV1:cbf763656fd1cb51a5ff1427fd8e2e34",
+        route: "validateKbIngestAdapterRenderPageResultV1",
       },
     ],
   },

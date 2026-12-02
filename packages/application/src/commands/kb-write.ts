@@ -18,6 +18,11 @@ import {
   type KbDocumentEventV1,
   type KbDocumentRecord,
 } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
+import {
+  detectKbIngestFormat,
+  isKbSpreadsheetMediaType,
+  validateSpreadsheetViewMarkdown,
+} from "@harness-anything/kernel/internal/domain/kb-ingest-adapter.ts";
 import type { ActorIdentity, CanonicalEventStore, TaskProjection, WriteSource } from "@harness-anything/kernel";
 
 export class KbCommandError extends Error {
@@ -123,6 +128,21 @@ export function executeKbPut(ports: KbPutPorts, request: KbPutRequest): KbPutRes
     (!Number.isSafeInteger(request.expectedVersion) || request.expectedVersion < 0)
   ) {
     throw new KbCommandError("invalid_field", "expectedVersion must be a non-negative integer.");
+  }
+
+  const detectedSourceFormat =
+    request.sourceFilename !== undefined ? detectKbIngestFormat(request.sourceFilename) : null;
+  const isSpreadsheet =
+    (request.sourceMediaType !== undefined && isKbSpreadsheetMediaType(request.sourceMediaType)) ||
+    detectedSourceFormat?.isSpreadsheet === true;
+  if (isSpreadsheet) {
+    const expectedSourceFilename =
+      request.sourceFilename?.trim() ||
+      (request.sourceMediaType?.trim().toLowerCase() === "text/csv" ? "source.csv" : "source.xlsx");
+    const spreadsheetCheck = validateSpreadsheetViewMarkdown(request.viewMarkdown, expectedSourceFilename);
+    if (!spreadsheetCheck.ok) {
+      throw new KbCommandError("kb_excel_full_table_forbidden", spreadsheetCheck.issues.join("; "));
+    }
   }
 
   const manifestInput = {

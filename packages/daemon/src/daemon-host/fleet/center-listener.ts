@@ -122,7 +122,7 @@ import { createNodeRetirementAdmission } from "./node-retirement.ts";
 import { createNodeSessionStatus } from "./node-session-status.ts";
 import { createReplicaStatusTracker } from "./replica-status.ts";
 import { readFleetCenterGitMetadata } from "../fleet-edge-git-preflight.ts";
-import { createBaseBackupQueue } from "../../fleet-sync/fleet/basebackup-queue.ts";
+import { acquireBaseBackupForRepo, createBaseBackupQueue } from "../../fleet-sync/fleet/basebackup-queue.ts";
 import { forwardingIntentForAction, forwardingIntentIssue } from "./forwarding-intent.ts";
 import {
   fleetErrorCode,
@@ -130,6 +130,7 @@ import {
   sendCenterMovedReplicaReject,
 } from "./center-listener-errors.ts";
 import { readCenterRepointLineage } from "./center-listener-repoint.ts";
+import { centerSqliteBaseBackupCacheDirectory } from "./center-sqlite-basebackup-cache.ts";
 import { awaitWithSignal, bindTlsServer, closeFleetListenerResources, delay } from "./center-listener-async.ts";
 import { fleetFrameBusinessOutcome } from "./frame-business-outcome.ts";
 import { handleSwitchoverFleetFrame, resolveListenerSwitchoverControl } from "./center-switchover-transport.ts";
@@ -729,11 +730,11 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           };
         listenForBackupQueue(cachedArchive, nodeId, frame.repoId);
         backupCache.set(cacheKey, cachedArchive);
-        let releaseSlot: ((completed?: boolean) => void) | undefined,
+        let releaseBuild: ((completed?: boolean) => void) | undefined,
           completed = false;
         void (async () => {
           const buildSignal = AbortSignal.any([closing.signal, cachedArchive.controller.signal]);
-          releaseSlot = await backupBuildQueue.acquire(buildSignal, (status) =>
+          releaseBuild = await acquireBaseBackupForRepo(backupBuildQueue, frame.repoId, buildSignal, (status) =>
             reportBackupQueue(cachedArchive, status),
           );
           buildSignal.throwIfAborted();
@@ -754,6 +755,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
                 epoch: owned.epoch,
                 holderId: owned.holderId,
               },
+              sqliteBaseBackupCacheDirectory: centerSqliteBaseBackupCacheDirectory(options.stateRoot, frame.repoId),
+              deferSqliteBaseBackupCachePublish: true,
             },
             buildSignal,
           );
@@ -791,7 +794,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           })
           .finally(() => {
             cachedArchive.building = false;
-            releaseSlot?.(completed);
+            releaseBuild?.(completed);
             if (cachedArchive.users === 0) {
               if (cachedArchive.format === "v4") cachedArchive.releaseRetention();
               if (!completed) retireBackup(cachedArchive);
