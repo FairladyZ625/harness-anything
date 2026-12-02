@@ -1606,7 +1606,7 @@
         "explain": "N/N-1 wire-response structural validator for Resident CEO profile payloads across Phase 1 and Phase 2/3 daemons; domain invariants remain kernel-owned.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:862769c8f80faac8ab4aeb22b4d39e85",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:267fe3caf18bbcbcb51cbdeca0d8500b",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue"
           }
         ]

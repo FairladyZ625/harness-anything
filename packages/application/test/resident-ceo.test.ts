@@ -495,6 +495,52 @@ test("proposal rejection retries profile CAS cleanly if a concurrent wake update
   assert.equal(rejected.proposal.rejectionReason, "Superseded");
 });
 
+test("start and stop retry profile CAS cleanly if a concurrent wake updates updatedAt mid-flight", async () => {
+  let profile: ResidentCeoProfile | null = null;
+  let stopConflictInjected = false;
+  let startConflictInjected = false;
+  let seq = 0;
+  const service = makeResidentCeoService({
+    profiles: {
+      read: async () => profile,
+      write: async (next, expectedUpdatedAt) => {
+        if (!startConflictInjected && next.status === "running") {
+          startConflictInjected = true;
+          profile = { ...profile!, updatedAt: "2026-11-24T00:05:00.000Z" };
+        }
+        if (!stopConflictInjected && next.status === "stopped" && profile?.status === "running") {
+          stopConflictInjected = true;
+          profile = { ...profile!, updatedAt: "2026-11-24T00:06:00.000Z" };
+        }
+        if ((profile?.updatedAt ?? null) !== expectedUpdatedAt) {
+          throw new Error(`Resident CEO profile for ${next.principalPersonId} changed before write.`);
+        }
+        profile = next;
+      },
+    },
+    runtime: {
+      run: async () => ({
+        runtimeSessionId: "session-1",
+        awaitResponse: async () => ({ response: "ok", persistentSessionId: "p-1" }),
+      }),
+    },
+    now: () => "2026-11-24T00:00:00.000Z",
+    createId: () => `cas${++seq}abcdef0123456789`,
+  });
+  await service.configure("person_owner", {
+    runtimeInstanceId: "instance-one",
+    model: "model-one",
+    heartbeatIntervalSec: 60,
+  });
+  const started = await service.start("person_owner");
+  assert.equal(startConflictInjected, true);
+  assert.equal(started.status, "running");
+
+  const stopped = await service.stop("person_owner");
+  assert.equal(stopConflictInjected, true);
+  assert.equal(stopped.status, "stopped");
+});
+
 test("Phase 3 approvalGate supports auto-promote, secondary-guard interception, fail-closed fallbacks, and mode=off zero-regression", async () => {
   let profile: ResidentCeoProfile | null = null;
   let seq = 0;

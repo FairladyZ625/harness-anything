@@ -100,6 +100,14 @@
         "route": "ceo-config"
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.execute.receipt:982f5db603ba46335cbf45ec15ed7ec8",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.taskLeaseOwnership.shown:0fa2259f3cd3731be852b27a49246995",
+        "route": "ceo-config"
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-profile-store.ts#openResidentCeoProfileStore.write:95dc514598a4657c1c4ae3480de2f19b",
         "route": "ceo-config"
       },

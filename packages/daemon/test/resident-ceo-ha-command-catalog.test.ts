@@ -1,0 +1,447 @@
+// harness-test-tier: fast
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  evaluateResidentCeoHaCommandAuthorization,
+  isResidentCeoHaCommandRiskTier,
+} from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import { daemonProtocolCommands } from "../src/daemon-host/protocol/daemon-protocol-commands.ts";
+import {
+  residentCeoHaCommandCatalog,
+  residentCeoHaCommandCatalogEntry,
+  staleResidentCeoRiskDeclarations,
+} from "../src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts";
+import {
+  makeResidentCeoHaBroker,
+  parseResidentCeoTrustedSendersPayload,
+  residentCeoHaCommandProtocolLines,
+  type ResidentCeoHaBrokerBridge,
+} from "../src/daemon-host/resident-ceo-ha-broker.ts";
+import type { DaemonAuthenticationContext } from "../src/daemon-host/transport/auth-context.ts";
+
+test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk tier coverage and zero stale entries", () => {
+  const catalog = residentCeoHaCommandCatalog();
+  assert.equal(catalog.length, daemonProtocolCommands.length);
+  assert.ok(catalog.length > 200, `expected full protocol registry, got ${catalog.length}`);
+
+  const unclassified = catalog.filter((entry) => entry.riskTier === null).map((entry) => entry.command);
+  assert.deepEqual(
+    unclassified,
+    [],
+    `Every registered daemonProtocolCommand must declare a Resident CEO risk tier; missing: ${unclassified.join(", ")}`,
+  );
+
+  for (const entry of catalog) {
+    assert.equal(
+      isResidentCeoHaCommandRiskTier(entry.riskTier),
+      true,
+      `Invalid risk tier for ${entry.command}: ${String(entry.riskTier)}`,
+    );
+  }
+
+  assert.deepEqual(
+    staleResidentCeoRiskDeclarations(),
+    [],
+    "Declared Resident CEO risk tiers must not contain stale command IDs absent from daemonProtocolCommands.",
+  );
+
+  // Critical safety invariants: self-escalation and host-admin commands remain forbidden.
+  for (const forbiddenId of [
+    "daemon-stop",
+    "daemon-start",
+    "daemon-service-status",
+    "ceo-config",
+    "ceo-chat",
+    "ceo-approve",
+    "ceo-reject",
+    "runtime-run",
+    "runtime-batch",
+    "script-run",
+    "rbac-bootstrap",
+    "migrate-storage",
+    "kb-import",
+  ]) {
+    const entry = residentCeoHaCommandCatalogEntry(forbiddenId);
+    assert.ok(entry, `expected ${forbiddenId} in catalog`);
+    assert.equal(entry.riskTier, "host_admin_forbidden", `${forbiddenId} must be host_admin_forbidden`);
+  }
+
+  // Operational commands for routine coordination and recovery.
+  for (const operationalId of [
+    "runtime-cancel",
+    "task-release",
+    "task-start",
+    "agent-run",
+    "runtime-instance-update",
+    "ceo-stop",
+    "ceo-start",
+  ]) {
+    const entry = residentCeoHaCommandCatalogEntry(operationalId);
+    assert.ok(entry, `expected ${operationalId} in catalog`);
+    assert.equal(entry.riskTier, "operational", `${operationalId} must be operational`);
+  }
+
+  // High-impact governance commands require ha-full-trusted or owner approval.
+  for (const governanceId of [
+    "task-review-consent",
+    "task-complete",
+    "peer-takeover",
+    "task-delete",
+    "decision-accept",
+    "agent-rollback",
+  ]) {
+    const entry = residentCeoHaCommandCatalogEntry(governanceId);
+    assert.ok(entry, `expected ${governanceId} in catalog`);
+    assert.equal(entry.riskTier, "high_impact_governance", `${governanceId} must be high_impact_governance`);
+  }
+
+  // Read-only commands must be explicitly declared rather than derived from commandClass.
+  for (const readOnlyId of ["task-dispatches", "task-list", "peer-inbox", "daemon-status", "preset-list"]) {
+    const entry = residentCeoHaCommandCatalogEntry(readOnlyId);
+    assert.ok(entry, `expected ${readOnlyId} in catalog`);
+    assert.equal(entry.riskTier, "read_only", `${readOnlyId} must be explicitly declared read_only`);
+  }
+});
+
+test("negative control: an unclassified synthetic repo-read command resolves to riskTier=null, is unroutable, and fails closed", async () => {
+  const syntheticRead = {
+    id: "synthetic-unclassified-read",
+    commandClass: "repo-read",
+    method: "repo.task.dispatches",
+    path: ["synthetic", "read"],
+    usage: "ha synthetic read",
+    phase: "test",
+    summary: "Synthetic unclassified repo-read command",
+    inputs: [],
+  } as unknown as (typeof daemonProtocolCommands)[number];
+
+  const syntheticRegistry = new Map([[syntheticRead.id, syntheticRead]]);
+  const lookup = (commandId: string) => residentCeoHaCommandCatalogEntry(commandId, syntheticRegistry);
+  const entry = lookup("synthetic-unclassified-read");
+  assert.ok(entry);
+  assert.equal(entry.riskTier, null);
+
+  const host: ResidentCeoHaBrokerBridge["host"] = {
+    run: async () => ({ outcome: "applied", evidence: "{}" }) as never,
+    read: async () => ({ ok: true }) as never,
+    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
+    cancelRuntime: async () => ({ ok: true }),
+    residentCeo: async () => ({ ok: true }),
+    runtimeInstance: async () => ({ ok: true }),
+  };
+  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth, lookup);
+
+  const prep = await broker.prepare({
+    command: "synthetic-unclassified-read",
+    args: {},
+    principalPersonId: "person_owner",
+  });
+  assert.equal(prep.known, true);
+  assert.equal(prep.riskTier, null);
+  assert.equal(prep.routable, false);
+
+  await assert.rejects(
+    () => broker.execute({ command: "synthetic-unclassified-read", args: {}, idempotencyKey: "deny-read-1" }),
+    { code: "resident_ceo_ha_command_unroutable" },
+  );
+
+  // Even a legacy delegation-only sender under gateMode=off or an owner on human-chat must be denied fail-closed.
+  for (const scenario of [
+    { channel: "peer-request" as const, actorIsPrincipal: false, trust: "delegation-only" as const },
+    { channel: "human-chat" as const, actorIsPrincipal: true, trust: "ha-full-trusted" as const },
+  ]) {
+    const authz = evaluateResidentCeoHaCommandAuthorization({
+      approvalGated: true,
+      channel: scenario.channel,
+      actorIsPrincipal: scenario.actorIsPrincipal,
+      trust: scenario.trust,
+      riskTier: entry.riskTier,
+      ownership: "none",
+      gateMode: "off",
+    });
+    assert.equal(authz.decision, "deny");
+    if (authz.decision === "deny") {
+      assert.equal(authz.code, "resident_ceo_ha_command_unclassified");
+    }
+  }
+});
+
+test("broker task-release treats already-released executed task as truthful no_changes while keeping lease_not_found for never-started tasks", async () => {
+  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
+  const snapshots: Record<string, { readonly executions: readonly unknown[]; readonly lease: unknown }> = {
+    task_settled: { executions: [{ executionId: "exe_1" }], lease: null },
+    task_planned: { executions: [], lease: null },
+  };
+  const host: ResidentCeoHaBrokerBridge["host"] = {
+    run: async (_repoId, action) => {
+      if (action.kind === "task-release") {
+        return {
+          outcome: "op_rejected",
+          code: "lease_not_found",
+          rejectionExplanation: `Start task ${String(action.taskId)} before releasing its lease.`,
+        } as never;
+      }
+      if (action.kind === "task-show") {
+        const snap = snapshots[String(action.taskId)];
+        return {
+          outcome: "applied",
+          evidence: JSON.stringify({ task: { taskId: action.taskId }, ...snap }),
+        } as never;
+      }
+      return { outcome: "applied", evidence: "{}" } as never;
+    },
+    read: async () => ({ ok: true }) as never,
+    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
+    cancelRuntime: async () => ({ ok: true }),
+    residentCeo: async () => ({ ok: true }),
+    runtimeInstance: async () => ({ ok: true }),
+  };
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth);
+
+  const settled = await broker.execute({
+    command: "task-release",
+    args: { taskId: "task_settled", reason: "Post-cancel release" },
+    idempotencyKey: "rel-settled",
+  });
+  assert.equal(settled.taskId, "task_settled");
+  assert.equal(settled.resultRef, "task/task_settled");
+  assert.ok(settled.detail.includes("no_changes") && settled.detail.includes("lease already released"), settled.detail);
+
+  await assert.rejects(
+    () =>
+      broker.execute({
+        command: "task-release",
+        args: { taskId: "task_planned", reason: "Never started" },
+        idempotencyKey: "rel-planned",
+      }),
+    { code: "lease_not_found" },
+  );
+});
+
+test("negative control: an unclassified synthetic write command resolves to riskTier=null and fails closed", () => {
+  const syntheticCommand = {
+    id: "synthetic-unclassified-write",
+    commandClass: "repo-write",
+    method: "repo.task.run",
+    path: ["synthetic", "write"],
+    usage: "ha synthetic write",
+    phase: "test",
+    summary: "Synthetic unclassified write command",
+    inputs: [],
+  } as unknown as (typeof daemonProtocolCommands)[number];
+
+  const syntheticRegistry = new Map([[syntheticCommand.id, syntheticCommand]]);
+  const entry = residentCeoHaCommandCatalogEntry("synthetic-unclassified-write", syntheticRegistry);
+  assert.ok(entry);
+  assert.equal(entry.riskTier, null);
+
+  const authz = evaluateResidentCeoHaCommandAuthorization({
+    approvalGated: true,
+    channel: "human-chat",
+    actorIsPrincipal: true,
+    trust: "ha-full-trusted",
+    riskTier: entry.riskTier,
+    ownership: "own",
+    gateMode: "off",
+  });
+  assert.equal(authz.decision, "deny");
+  if (authz.decision === "deny") {
+    assert.equal(authz.code, "resident_ceo_ha_command_unclassified");
+  }
+});
+
+test("residentCeoHaCommandProtocolLines derives advertised commands directly from the catalog", () => {
+  const lines = residentCeoHaCommandProtocolLines();
+  const joined = lines.join("\n");
+  assert.ok(joined.includes("runtime-cancel"));
+  assert.ok(joined.includes("task-release"));
+  assert.ok(joined.includes("runtime-instance-update"));
+  assert.ok(joined.includes("task-complete"));
+  // Forbidden host-admin commands must never be listed as operational or governance.
+  const operationalLine = lines.find((line) => line.startsWith("Operational commands")) ?? "";
+  const governanceLine = lines.find((line) => line.startsWith("Governance commands")) ?? "";
+  assert.equal(operationalLine.includes("daemon-stop"), false);
+  assert.equal(governanceLine.includes("daemon-stop"), false);
+  assert.equal(operationalLine.includes("ceo-config"), false);
+});
+
+test("parseResidentCeoTrustedSendersPayload parses CLI strings and object rows and rejects malformed inputs", () => {
+  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  assert.equal(parseResidentCeoTrustedSendersPayload(undefined, codedError), undefined);
+  assert.deepEqual(
+    parseResidentCeoTrustedSendersPayload(
+      ["person_a=ha-operational", { personId: "person_b", trust: "ha-full-trusted" }],
+      codedError,
+    ),
+    [
+      { personId: "person_a", trust: "ha-operational" },
+      { personId: "person_b", trust: "ha-full-trusted" },
+    ],
+  );
+  assert.throws(() => parseResidentCeoTrustedSendersPayload("not-an-array", codedError), { code: "invalid_field" });
+  assert.throws(() => parseResidentCeoTrustedSendersPayload(["person_a=root"], codedError), { code: "invalid_field" });
+  assert.throws(() => parseResidentCeoTrustedSendersPayload(["=ha-operational"], codedError), {
+    code: "invalid_field",
+  });
+});
+
+test("single-source broker route coverage: 100% of non-internal non-forbidden commands are routable and all internal/forbidden commands fail closed", async () => {
+  const calls: { readonly surface: string; readonly detail: Record<string, unknown> }[] = [];
+  const host: ResidentCeoHaBrokerBridge["host"] = {
+    run: async (repoId, action) => {
+      calls.push({ surface: "run", detail: { repoId, action } });
+      return { outcome: "applied", evidence: JSON.stringify({ ok: true, kind: action.kind }) } as never;
+    },
+    read: async (repoId, method, payload) => {
+      calls.push({ surface: "read", detail: { repoId, method, payload } });
+      return { ok: true, method } as never;
+    },
+    spawnRuntime: async (repoId, payload) => {
+      calls.push({ surface: "spawnRuntime", detail: { repoId, payload } });
+      return { runtimeSessionId: "rt_1" };
+    },
+    cancelRuntime: async (repoId, payload) => {
+      calls.push({ surface: "cancelRuntime", detail: { repoId, payload } });
+      return { ok: true };
+    },
+    steerRuntime: async (repoId, payload) => {
+      calls.push({ surface: "steerRuntime", detail: { repoId, payload } });
+      return { ok: true };
+    },
+    handoffRuntime: async (repoId, payload) => {
+      calls.push({ surface: "handoffRuntime", detail: { repoId, payload } });
+      return { ok: true };
+    },
+    residentCeo: async (repoId, operation, payload) => {
+      calls.push({ surface: "residentCeo", detail: { repoId, operation, payload } });
+      return { ok: true, summary: `ceo-${operation}` };
+    },
+    runtimeInstance: async (method, payload, _auth, repoId) => {
+      calls.push({ surface: "runtimeInstance", detail: { method, payload, repoId } });
+      return { ok: true, summary: method };
+    },
+    decisionProvider: async (method, payload) => {
+      calls.push({ surface: "decisionProvider", detail: { method, payload } });
+      return { ok: true, method };
+    },
+    status: () => {
+      calls.push({ surface: "status", detail: {} });
+      return {
+        daemonId: "d1",
+        pid: 1,
+        startedAt: "2026-12-01T00:00:00.000Z",
+        entry: "dev",
+        build: { commit: "abc", version: "0.1.0" },
+        connections: [],
+        repos: [],
+        summary: "daemon healthy",
+      } as never;
+    },
+    configureNodeAutoClaim: async (policy) => {
+      calls.push({ surface: "configureNodeAutoClaim", detail: { policy } });
+      return { ok: true };
+    },
+  };
+  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth);
+
+  const catalog = residentCeoHaCommandCatalog();
+  const unroutableBrokerable: string[] = [];
+  const leakedDenied: string[] = [];
+
+  for (const entry of catalog) {
+    const prep = await broker.prepare({ command: entry.command, args: {}, principalPersonId: "person_owner" });
+    if (entry.internal || entry.riskTier === "host_admin_forbidden") {
+      if (prep.routable) leakedDenied.push(`${entry.command} (${entry.method})`);
+      await assert.rejects(
+        () => broker.execute({ command: entry.command, args: {}, idempotencyKey: `deny-${entry.command}` }),
+        { code: "resident_ceo_ha_command_unroutable" },
+        `Denied command ${entry.command} must fail closed on direct execute`,
+      );
+    } else {
+      if (!prep.routable) unroutableBrokerable.push(`${entry.command} (${entry.method})`);
+    }
+  }
+
+  assert.deepEqual(
+    unroutableBrokerable,
+    [],
+    `Every non-internal, non-host_admin_forbidden command must have a real broker route; unroutable: ${unroutableBrokerable.join(", ")}`,
+  );
+  assert.deepEqual(
+    leakedDenied,
+    [],
+    `Internal and host_admin_forbidden commands must never be routable: ${leakedDenied.join(", ")}`,
+  );
+
+  // Spot-check real routed execution for the previously unroutable command families.
+  calls.length = 0;
+  await broker.execute({
+    command: "task-witness-run",
+    args: { taskId: "task_1", executionId: "exe_1", gateId: "g1" },
+    idempotencyKey: "k1",
+  });
+  await broker.execute({
+    command: "dossier-synthesize",
+    args: { slotId: "slot_1", expectedWatermark: 1, watermark: 2, body: "summary" },
+    idempotencyKey: "k2",
+  });
+  await broker.execute({ command: "task-dispatches", args: { taskId: "task_1" }, idempotencyKey: "k3" });
+  await broker.execute({ command: "preset-list", args: {}, idempotencyKey: "k4" });
+  await broker.execute({ command: "event-subscribe", args: { afterRevision: 0, limit: 10 }, idempotencyKey: "k5" });
+  await broker.execute({ command: "provider-list", args: {}, idempotencyKey: "k6" });
+  await broker.execute({ command: "provider-show", args: { providerId: "decider-1" }, idempotencyKey: "k7" });
+  const daemonStatus = await broker.execute({ command: "daemon-status", args: {}, idempotencyKey: "k8" });
+  await broker.execute({
+    command: "daemon-node-auto-claim",
+    args: { policy: { enabled: false } },
+    idempotencyKey: "k9",
+  });
+  await broker.execute({
+    command: "runtime-handoff-export",
+    args: { dispatchId: "dispatch_1" },
+    idempotencyKey: "k10",
+  });
+  await broker.execute({ command: "vertical-list", args: {}, idempotencyKey: "k11" });
+  await broker.execute({ command: "template-list", args: {}, idempotencyKey: "k12" });
+  await broker.execute({ command: "script-list", args: {}, idempotencyKey: "k13" });
+  await broker.execute({ command: "work-create", args: { title: "Work A" }, idempotencyKey: "k14" });
+
+  assert.equal(daemonStatus.detail, "daemon-status: daemon healthy");
+  assert.deepEqual(
+    calls.map((c) => c.surface),
+    [
+      "run",
+      "run",
+      "read",
+      "run",
+      "read",
+      "decisionProvider",
+      "decisionProvider",
+      "status",
+      "configureNodeAutoClaim",
+      "handoffRuntime",
+      "run",
+      "run",
+      "run",
+      "run",
+    ],
+  );
+  assert.equal((calls[0]!.detail.action as { kind: string }).kind, "task-witness-run");
+  assert.equal((calls[1]!.detail.action as { kind: string }).kind, "dossier-synthesize");
+  assert.equal(calls[2]!.detail.method, "repo.task.dispatches");
+  assert.equal((calls[3]!.detail.action as { kind: string }).kind, "preset-list");
+  assert.equal(calls[4]!.detail.method, "repo.events.read");
+  assert.equal(calls[5]!.detail.method, "daemon.provider.list");
+  assert.equal(calls[6]!.detail.method, "daemon.provider.show");
+  assert.deepEqual(calls[8]!.detail.policy, { enabled: false });
+  assert.equal((calls[9]!.detail.payload as { operation: string }).operation, "export");
+  assert.equal((calls[10]!.detail.action as { kind: string }).kind, "vertical-list");
+  assert.equal((calls[11]!.detail.action as { kind: string }).kind, "template-list");
+  assert.equal((calls[12]!.detail.action as { kind: string }).kind, "script-list");
+  assert.equal((calls[13]!.detail.action as { kind: string; taskClass?: string }).taskClass, "work");
+});

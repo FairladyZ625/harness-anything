@@ -31,6 +31,14 @@ function isValidResidentCeoProfileValue(value: unknown): boolean {
     (!Array.isArray(value.autoApproveSenders) || !value.autoApproveSenders.every((entry) => typeof entry === "string"))
   )
     return false;
+  if (
+    value.trustedSenders !== undefined &&
+    (!Array.isArray(value.trustedSenders) ||
+      !value.trustedSenders.every(
+        (entry) => isJsonObject(entry) && typeof entry.personId === "string" && typeof entry.trust === "string",
+      ))
+  )
+    return false;
   if (value.approvalGate !== undefined && !isJsonObject(value.approvalGate)) return false;
   if (value.proposals !== undefined && (!Array.isArray(value.proposals) || !value.proposals.every(isJsonObject)))
     return false;

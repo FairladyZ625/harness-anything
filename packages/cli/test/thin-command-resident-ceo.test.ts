@@ -239,3 +239,59 @@ test("resident CEO Phase 3 CLI parses approval gate flags and rejects invalid mo
     assert.equal(badConfidence.ok, false, `expected --gate-min-confidence ${invalidConfidence} to be rejected`);
   }
 });
+
+test("resident CEO CLI parses --trust-sender trust tiers and runtime instance --clear-freeze", () => {
+  const configured = parseThinCommand([
+    "ceo",
+    "config",
+    "--instance",
+    "instance_owner",
+    "--model",
+    "model-a",
+    "--heartbeat-interval-sec",
+    "0",
+    "--policy",
+    "approval-gated",
+    "--trust-sender",
+    "person_chenyirun=ha-operational",
+    "--trust-sender",
+    "person_zeyu=ha-full-trusted",
+  ]);
+  assert.equal(configured.ok, true);
+  if (!configured.ok) return;
+  assert.equal(configured.command.method, "repo.residentCeo.config");
+  assert.deepEqual(configured.command.action, {
+    kind: "ceo-config",
+    runtimeInstanceId: "instance_owner",
+    model: "model-a",
+    heartbeatIntervalSec: 0,
+    executionPolicy: "approval-gated",
+    trustedSenders: ["person_chenyirun=ha-operational", "person_zeyu=ha-full-trusted"],
+  });
+
+  for (const invalidTrust of ["person_a", "person_a=root", "=ha-operational", "bad id=ha-operational"]) {
+    const rejected = parseThinCommand([
+      "ceo",
+      "config",
+      "--instance",
+      "instance_owner",
+      "--model",
+      "model-a",
+      "--heartbeat-interval-sec",
+      "0",
+      "--trust-sender",
+      invalidTrust,
+    ]);
+    assert.equal(rejected.ok, false, `expected --trust-sender ${invalidTrust} to be rejected`);
+  }
+
+  const clearFreeze = parseThinCommand(["runtime", "instance", "update", "inst_codex", "--clear-freeze"]);
+  assert.equal(clearFreeze.ok, true);
+  if (!clearFreeze.ok) return;
+  assert.equal(clearFreeze.command.method, "daemon.runtimeInstance.update");
+  assert.deepEqual(clearFreeze.command.action, {
+    kind: "runtime-instance-update",
+    instanceId: "inst_codex",
+    clearFreeze: true,
+  });
+});

@@ -5,11 +5,19 @@ import {
   isValidResidentCeoTargetNodeId,
   type ResidentCeoActionAuditEntry,
   type ResidentCeoCleanupMode,
+  type ResidentCeoProposalActionKind,
   type ResidentCeoProposalSourceChannel,
-  type ResidentCeoTier1ActionKind,
 } from "./resident-ceo-actions.ts";
+import {
+  isResidentCeoSenderTrustLevel,
+  residentCeoDelegationAllowlist,
+  type ResidentCeoEffectiveTrust,
+  type ResidentCeoHaCommandRiskTier,
+  type ResidentCeoTrustedSender,
+} from "./resident-ceo-auth-policy.ts";
 
 export * from "./resident-ceo-actions.ts";
+export * from "./resident-ceo-auth-policy.ts";
 
 export const RESIDENT_CEO_PROFILE_SCHEMA = "resident-ceo-profile/v1" as const;
 export const RESIDENT_CEO_HEARTBEAT_DISABLED_SEC = 0;
@@ -133,11 +141,12 @@ export interface ResidentCeoDelegationProposal {
   readonly peerRequestId: string;
   readonly fromPersonId: string;
   readonly summary: string;
-  readonly actionKind?: ResidentCeoTier1ActionKind;
+  readonly actionKind?: ResidentCeoProposalActionKind;
   readonly sourceChannel?: ResidentCeoProposalSourceChannel;
   readonly targetTaskId?: string | null;
   readonly cleanupMode?: ResidentCeoCleanupMode | null;
   readonly planContent?: string | null;
+  readonly haCommand?: ResidentCeoHaCommandProposal | null;
   readonly proposedTitle: string;
   readonly proposedWorkId: string | null;
   readonly proposedAgentId: string | null;
@@ -164,6 +173,18 @@ export interface ResidentCeoDelegationProposal {
 
 export type ResidentCeoActionProposal = ResidentCeoDelegationProposal;
 
+/** The brokered HA command a pending or settled `ha_command` proposal carries. */
+export interface ResidentCeoHaCommandProposal {
+  readonly command: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly riskTier: ResidentCeoHaCommandRiskTier | null;
+  readonly senderTrust: ResidentCeoEffectiveTrust;
+  readonly targetRef: string | null;
+  readonly triggerPeerRequestId: string | null;
+  readonly resultRef?: string | null;
+  readonly receiptOutcome?: string | null;
+}
+
 export interface ResidentCeoProfile {
   readonly schema: typeof RESIDENT_CEO_PROFILE_SCHEMA;
   readonly principalPersonId: string;
@@ -175,6 +196,7 @@ export interface ResidentCeoProfile {
   readonly defaultWorkId?: string | null;
   readonly defaultAgentId?: string | null;
   readonly autoApproveSenders?: readonly string[];
+  readonly trustedSenders?: readonly ResidentCeoTrustedSender[];
   readonly approvalGate?: ResidentCeoApprovalGateConfig;
   readonly persistentSessionId: string | null;
   readonly status: ResidentCeoProfileStatus;
@@ -196,6 +218,7 @@ export type ResidentCeoProfileInput = Pick<
   | "defaultWorkId"
   | "defaultAgentId"
   | "autoApproveSenders"
+  | "trustedSenders"
   | "approvalGate"
 >;
 
@@ -210,7 +233,10 @@ export type ResidentCeoErrorCode =
   | "resident_ceo_tier0_limit_exceeded"
   | "resident_ceo_active_lease_blocked"
   | "resident_ceo_foreign_lease_blocked"
-  | "resident_ceo_task_not_planned";
+  | "resident_ceo_task_not_planned"
+  | "resident_ceo_ha_command_unclassified"
+  | "resident_ceo_ha_command_forbidden"
+  | "resident_ceo_ha_command_target_unresolved";
 
 export class ResidentCeoProfileError extends Error {
   readonly code: ResidentCeoErrorCode;
@@ -246,6 +272,31 @@ function normalizeAutoApproveSenders(senders: readonly string[] | undefined): re
     if (!ENTITY_ID_PATTERN.test(trimmed))
       throw new ResidentCeoProfileError("resident_ceo_invalid_profile", `Invalid auto-approve sender id: ${sender}.`);
     if (!normalized.includes(trimmed)) normalized.push(trimmed);
+  }
+  return Object.freeze(normalized);
+}
+
+function normalizeTrustedSenders(
+  senders: readonly ResidentCeoTrustedSender[] | undefined,
+): readonly ResidentCeoTrustedSender[] | undefined {
+  if (senders === undefined) return undefined;
+  const normalized: ResidentCeoTrustedSender[] = [];
+  for (const sender of senders) {
+    const personId = typeof sender?.personId === "string" ? sender.personId.trim() : "";
+    if (!ENTITY_ID_PATTERN.test(personId))
+      throw new ResidentCeoProfileError(
+        "resident_ceo_invalid_profile",
+        `Invalid trusted sender id: ${String(sender?.personId)}.`,
+      );
+    if (!isResidentCeoSenderTrustLevel(sender.trust))
+      throw new ResidentCeoProfileError(
+        "resident_ceo_invalid_profile",
+        `Invalid trust level for ${personId}: ${String(sender.trust)}. Expected delegation-only, ha-operational, or ha-full-trusted.`,
+      );
+    const existing = normalized.findIndex((entry) => entry.personId === personId);
+    const entry = Object.freeze({ personId, trust: sender.trust });
+    if (existing >= 0) normalized[existing] = entry;
+    else normalized.push(entry);
   }
   return Object.freeze(normalized);
 }
@@ -320,14 +371,15 @@ export function effectiveResidentCeoApprovalGate(profile: Pick<ResidentCeoProfil
 }
 
 export function evaluateResidentCeoAutoApproval(
-  profile: Pick<ResidentCeoProfile, "executionPolicy" | "autoApproveSenders" | "defaultWorkId">,
+  profile: Pick<ResidentCeoProfile, "executionPolicy" | "autoApproveSenders" | "defaultWorkId"> &
+    Partial<Pick<ResidentCeoProfile, "principalPersonId" | "trustedSenders">>,
   proposal: Pick<
     ResidentCeoDelegationProposal,
     "fromPersonId" | "proposedWorkId" | "actionKind" | "targetTaskId" | "planContent"
   >,
 ): { readonly autoApprove: true; readonly workId: string } | { readonly autoApprove: false } {
   if (effectiveResidentCeoExecutionPolicy(profile) !== "approval-gated") return { autoApprove: false };
-  const allowlist = profile.autoApproveSenders ?? [];
+  const allowlist = residentCeoDelegationAllowlist(profile);
   if (!allowlist.includes(proposal.fromPersonId)) return { autoApprove: false };
   const actionKind = effectiveResidentCeoProposalActionKind(proposal);
   if (!isResidentCeoTier1ActionKind(actionKind)) return { autoApprove: false };
@@ -355,7 +407,8 @@ export function checkResidentCeoGatePreconditions(
   profile: Pick<
     ResidentCeoProfile,
     "executionPolicy" | "autoApproveSenders" | "defaultWorkId" | "defaultAgentId" | "approvalGate"
-  >,
+  > &
+    Partial<Pick<ResidentCeoProfile, "principalPersonId" | "trustedSenders">>,
   proposal: Pick<
     ResidentCeoDelegationProposal,
     | "fromPersonId"
@@ -373,7 +426,7 @@ export function checkResidentCeoGatePreconditions(
     return { ok: false, reason: "execution_policy_not_approval_gated" };
   if (!isResidentCeoApprovalGateMode(gate.mode) || gate.mode === "off") return { ok: false, reason: "gate_mode_off" };
   if (!isValidGateMinConfidence(gate.minConfidence)) return { ok: false, reason: "invalid_min_confidence" };
-  if (gate.mode === "secondary-guard" && !(profile.autoApproveSenders ?? []).includes(proposal.fromPersonId))
+  if (gate.mode === "secondary-guard" && !residentCeoDelegationAllowlist(profile).includes(proposal.fromPersonId))
     return { ok: false, reason: "sender_not_allowlisted" };
   const actionKind = effectiveResidentCeoProposalActionKind(proposal);
   if (!isResidentCeoTier1ActionKind(actionKind)) return { ok: false, reason: "forbidden_action_kind" };
@@ -418,7 +471,8 @@ export function evaluateResidentCeoGateDecision(input: {
   readonly profile: Pick<
     ResidentCeoProfile,
     "executionPolicy" | "autoApproveSenders" | "defaultWorkId" | "defaultAgentId" | "approvalGate"
-  >;
+  > &
+    Partial<Pick<ResidentCeoProfile, "principalPersonId" | "trustedSenders">>;
   readonly proposal: Pick<
     ResidentCeoDelegationProposal,
     | "fromPersonId"
@@ -435,7 +489,6 @@ export function evaluateResidentCeoGateDecision(input: {
   const gate = effectiveResidentCeoApprovalGate(input.profile);
   const selected = isResidentCeoGateOptionId(input.observation.selected) ? input.observation.selected : null;
   const selectedConfidence = selected !== null ? readOptionProbability(input.observation.distribution, selected) : null;
-  const approveConfidence = readOptionProbability(input.observation.distribution, "approve_low_risk");
   const buildVerdict = (fallbackReason: string | null, confidence: number | null): ResidentCeoGateVerdict => ({
     mode: gate.mode,
     selected,
@@ -451,7 +504,49 @@ export function evaluateResidentCeoGateDecision(input: {
   if (!precheck.ok) {
     return { allowAutoPromote: false, verdict: buildVerdict(precheck.reason, selectedConfidence) };
   }
-  const errorReason = input.observation.errorReason?.trim() ?? "";
+  return scoreResidentCeoGateObservation(input.observation, gate.minConfidence, precheck.workId, buildVerdict);
+}
+
+/**
+ * Gate verdict for a brokered `ha_command` proposal. Trust, tier and ownership were judged by the
+ * authorization matrix before the gate ran; the gate only adds the decision model's three-way answer.
+ */
+export function evaluateResidentCeoHaCommandGateDecision(input: {
+  readonly profile: Pick<ResidentCeoProfile, "approvalGate">;
+  readonly observation: ResidentCeoGateObservation;
+}): ResidentCeoGateEvaluation {
+  const gate = effectiveResidentCeoApprovalGate(input.profile);
+  const selected = isResidentCeoGateOptionId(input.observation.selected) ? input.observation.selected : null;
+  const buildVerdict = (fallbackReason: string | null, confidence: number | null): ResidentCeoGateVerdict => ({
+    mode: gate.mode,
+    selected,
+    confidence,
+    minConfidence: gate.minConfidence,
+    providerId: input.observation.providerId,
+    model: input.observation.model,
+    evaluatedAt: input.observation.evaluatedAt,
+    fallbackReason,
+  });
+  if (gate.mode === "off" || !isValidGateMinConfidence(gate.minConfidence)) {
+    const confidence = selected !== null ? readOptionProbability(input.observation.distribution, selected) : null;
+    return {
+      allowAutoPromote: false,
+      verdict: buildVerdict(gate.mode === "off" ? "gate_mode_off" : "invalid_min_confidence", confidence),
+    };
+  }
+  return scoreResidentCeoGateObservation(input.observation, gate.minConfidence, "", buildVerdict);
+}
+
+function scoreResidentCeoGateObservation(
+  observation: ResidentCeoGateObservation,
+  minConfidence: number,
+  workId: string,
+  buildVerdict: (fallbackReason: string | null, confidence: number | null) => ResidentCeoGateVerdict,
+): ResidentCeoGateEvaluation {
+  const selected = isResidentCeoGateOptionId(observation.selected) ? observation.selected : null;
+  const selectedConfidence = selected !== null ? readOptionProbability(observation.distribution, selected) : null;
+  const approveConfidence = readOptionProbability(observation.distribution, "approve_low_risk");
+  const errorReason = observation.errorReason?.trim() ?? "";
   if (errorReason.length > 0) {
     return { allowAutoPromote: false, verdict: buildVerdict(errorReason, selectedConfidence) };
   }
@@ -467,14 +562,10 @@ export function evaluateResidentCeoGateDecision(input: {
   if (approveConfidence === null) {
     return { allowAutoPromote: false, verdict: buildVerdict("missing_confidence", null) };
   }
-  if (approveConfidence < gate.minConfidence) {
+  if (approveConfidence < minConfidence) {
     return { allowAutoPromote: false, verdict: buildVerdict("confidence_below_threshold", approveConfidence) };
   }
-  return {
-    allowAutoPromote: true,
-    workId: precheck.workId,
-    verdict: buildVerdict(null, approveConfidence),
-  };
+  return { allowAutoPromote: true, workId, verdict: buildVerdict(null, approveConfidence) };
 }
 
 export type ParsedResidentCeoDelegationDecision =
@@ -585,6 +676,7 @@ export function createResidentCeoProfile(input: ResidentCeoProfileInput, updated
   const defaultWorkId = normalizeOptionalEntityId(input.defaultWorkId, "defaultWorkId");
   const defaultAgentId = normalizeOptionalEntityId(input.defaultAgentId, "defaultAgentId");
   const autoApproveSenders = normalizeAutoApproveSenders(input.autoApproveSenders);
+  const trustedSenders = normalizeTrustedSenders(input.trustedSenders);
   const approvalGate = normalizeApprovalGate(input.approvalGate);
   return {
     schema: RESIDENT_CEO_PROFILE_SCHEMA,
@@ -597,6 +689,7 @@ export function createResidentCeoProfile(input: ResidentCeoProfileInput, updated
     ...(defaultWorkId === undefined ? {} : { defaultWorkId }),
     ...(defaultAgentId === undefined ? {} : { defaultAgentId }),
     ...(autoApproveSenders === undefined ? {} : { autoApproveSenders }),
+    ...(trustedSenders === undefined ? {} : { trustedSenders }),
     ...(approvalGate === undefined ? {} : { approvalGate }),
     persistentSessionId: null,
     status: "stopped",

@@ -337,9 +337,9 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO event reads use the bounded page limit.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#buildResidentCeoPeerPrompt:11661183103d11112a6e7623dadf7ebe",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#buildResidentCeoPeerPrompt:ccaccacce2b66c9b012149ef5a1eb49b",
     "residentCeoDelegation",
-    "Resident CEO emits structured delegation proposal prompts only under approval-gated policy.",
+    "Resident CEO emits structured delegation and brokered HA command prompts only under approval-gated policy.",
   ],
   [
     "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#lookupOpenPeerRequest.receipt.limit:5fe71253427187a597c501af26bb9f84",
@@ -387,9 +387,19 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO supersedeTask includes execution id detail when surfacing active-lease refusal.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#settleResidentCeoPeerTurn:e4023be11ba35917effadb3f203700a6",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#settleResidentCeoPeerTurn:f4cc29e69cb6bfa1b9e18b24a059e1b5",
     "residentCeoDelegation",
-    "Resident CEO records structured proposals instead of advisory replies only under approval-gated policy.",
+    "Resident CEO settles structured actions and proposals on peer turns only under approval-gated policy.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#settleResidentCeoPeerTurn:e43b88a73497694d0a0c8e1b4acc2d7f",
+    "residentCeoTieredActions",
+    "Resident CEO dispatches structured ha_command actions through the brokered authorization flow on peer turns.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#settleResidentCeoPeerTurn.tier:765f9a7ef521bd8afab4081f4f17de63",
+    "residentCeoTieredActions",
+    "Resident CEO tags ha_command action receipts on peer turns.",
   ],
   [
     "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#settleResidentCeoPeerTurn.tier0Count:662083f8cc10560db44035f318683c64",
@@ -702,44 +712,244 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO approval gate preconditions require explicit approval-gated execution policy.",
   ],
   [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#checkResidentCeoGatePreconditions:5461a753978f6246e26dcd2d2f56345a",
+    "residentCeoApprovalGate",
+    "Resident CEO secondary-guard mode requires the sender to be present on the delegation allowlist.",
+  ],
+  [
     "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoGateDecision.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa",
     "residentCeoApprovalGate",
     "Resident CEO approval gate fails closed when deterministic preconditions are unmet.",
   ],
   [
-    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoGateDecision.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:2",
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoHaCommandGateDecision.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa",
+    "residentCeoApprovalGate",
+    "Resident CEO ha_command approval gate fails closed when deterministic preconditions are unmet.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#scoreResidentCeoGateObservation.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa",
     "residentCeoApprovalGate",
     "Resident CEO approval gate fails closed on provider or transport errors.",
   ],
   [
-    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoGateDecision.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:3",
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#scoreResidentCeoGateObservation.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:2",
     "residentCeoApprovalGate",
     "Resident CEO approval gate fails closed when selected option is unrecognized.",
   ],
   [
-    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoGateDecision.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:4",
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#scoreResidentCeoGateObservation.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:3",
     "residentCeoApprovalGate",
     "Resident CEO approval gate fails closed on abstain option insufficient_information.",
   ],
   [
-    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoGateDecision.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:5",
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#scoreResidentCeoGateObservation.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:4",
     "residentCeoApprovalGate",
     "Resident CEO approval gate fails closed when Decider selects require_human_approval.",
   ],
   [
-    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoGateDecision.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:6",
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#scoreResidentCeoGateObservation.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:5",
     "residentCeoApprovalGate",
     "Resident CEO approval gate fails closed when approve_low_risk confidence is missing.",
   ],
   [
-    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoGateDecision.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:7",
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#scoreResidentCeoGateObservation.allowAutoPromote:ecae9f54f5851a040147a46f3f70a8fa:6",
     "residentCeoApprovalGate",
     "Resident CEO approval gate fails closed when approve_low_risk confidence is below minConfidence.",
   ],
   [
-    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#evaluateResidentCeoGateDecision.allowAutoPromote:7b92a32a854808f8f3ce383852ccd840",
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#scoreResidentCeoGateObservation.allowAutoPromote:7b92a32a854808f8f3ce383852ccd840",
     "residentCeoApprovalGate",
     "Resident CEO approval gate permits auto-promotion only when deterministic preconditions and calibrated confidence threshold hold.",
+  ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo-ha-command.ts#preparationDenial:7ec251d51fffd8383a0840821a78ef8b",
+    "residentCeoTieredActions",
+    "Resident CEO HA command flow denies unroutable non-forbidden commands before authorization.",
+  ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo-ha-command.ts#makeResidentCeoHaCommandFlow.execute.deny.tier:765f9a7ef521bd8afab4081f4f17de63",
+    "residentCeoTieredActions",
+    "Resident CEO HA command flow tags denied execution receipts with ha_command tier.",
+  ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo-ha-command.ts#makeResidentCeoHaCommandFlow.execute.tier:765f9a7ef521bd8afab4081f4f17de63",
+    "residentCeoTieredActions",
+    "Resident CEO HA command flow tags executed command receipts with ha_command tier.",
+  ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo-ha-command.ts#makeResidentCeoHaCommandFlow.execute.proposedReceipt.tier:765f9a7ef521bd8afab4081f4f17de63",
+    "residentCeoTieredActions",
+    "Resident CEO HA command flow tags proposed command receipts with ha_command tier.",
+  ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo-ha-command.ts#makeResidentCeoHaCommandFlow.settleProposal.blocked:ac88e13ecb62e50644d5e657bd378c9a",
+    "residentCeoTieredActions",
+    "Resident CEO HA command proposal settlement re-checks host_admin_forbidden commands fail-closed.",
+  ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo-ha-command.ts#makeResidentCeoHaCommandFlow.settleProposal.receipt.tier:765f9a7ef521bd8afab4081f4f17de63",
+    "residentCeoTieredActions",
+    "Resident CEO HA command proposal settlement tags receipts with ha_command tier.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn:43351e5055360bc879ac9b62f52c0770",
+    "residentCeoTieredActions",
+    "Resident CEO dispatches structured ha_command actions through the brokered authorization flow on human-chat turns.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#settleResidentCeoHumanChatTurn.tier:765f9a7ef521bd8afab4081f4f17de63",
+    "residentCeoTieredActions",
+    "Resident CEO tags ha_command action receipts on human-chat turns.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#resolveBrokerRoute:34e936639fe05f538aea8000f6726957",
+    "residentCeoTieredActions",
+    "Resident CEO HA broker refuses internal, unclassified, and host_admin_forbidden commands before transport routing.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.taskLeaseOwnership.lease:cf14086839363c222cdca268300ebcdf",
+    "residentCeoTieredActions",
+    "Resident CEO HA broker extracts task lease records for own-vs-foreign ownership checks.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.prepare:d86eddf74af47351c088cc4d7d989853",
+    "residentCeoTieredActions",
+    "Resident CEO HA broker rejects internal, unclassified, and host_admin_forbidden commands during preparation.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.prepare:fe9c353accd7af00abf002d4fe70a1de",
+    "residentCeoTieredActions",
+    "Resident CEO HA broker skips mutation lease checks for read_only, unroutable, or argument-invalid commands.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.execute.detail:047c771ca4618e3240c44d4b7f2de7a6",
+    "residentCeoTieredActions",
+    "Resident CEO HA broker attaches compact read-only command evidence summaries to audit receipts.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.task-witness-claim:1dbda412500e05de38f66aa3d3f6e978",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies task-witness-claim.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.task-release:70ce5a923851f3cce7097425ab57a7bb",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies task-release.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.task-contract-migrate:fb682035258df0defc210687c9f27f05",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies task-contract-migrate.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.runtime-handoff-claim:cf4295a4ba4413a806b771137b3d0432",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies runtime-handoff-claim.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.schedule-claim:96e1735bbeb758ac393419ee600b8789",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies schedule-claim.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.decision-claim-add:d50e4d0dddcc1cf267eaa15b27cac46f",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies decision-claim-add.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.decision-claim-fulfill:13ba7ae9920bd38e9d3c0ef41b15e6d5",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies decision-claim-fulfill.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.daemon-node-auto-claim:81e46605d3df397db094b835954aebe0",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies daemon-node-auto-claim.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.migrate-storage:fee3c79a13bfa1222c182af8bdddba5f",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies migrate-storage.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.migrate-import:8615e3939adda21f585380fc12ba0624",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies migrate-import.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.assignment-migrate:c22e1ddcbcd8191f7bdcbae0db943ab4",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies assignment-migrate.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#declaredResidentCeoRiskTiers.vertical-declaration-migrate:3d8e7e24e2869e93ffb4b313c2de5b4e",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog classifies vertical-declaration-migrate.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-resident-ceo-risk.ts#residentCeoArgumentGuards.task-release:82c827c1153960dc3c424f7e85362b3d",
+    "residentCeoTieredActions",
+    "Single-source daemon command risk catalog blocks force flag on task-release.",
+  ],
+  [
+    "policy:packages/gui:packages/gui/src/renderer/views/resident-ceo/ResidentCeoProposalsPanel.tsx#riskTierTone:dfd46efbd1b6d3a3b841aede9689acc4",
+    "residentCeoTieredActions",
+    "GUI proposals panel renders read_only risk tier badge tone.",
+  ],
+  [
+    "policy:packages/gui:packages/gui/src/renderer/views/resident-ceo/ResidentCeoProposalsPanel.tsx#riskTierTone:45687c0f8e2292a2a630523505ac0587",
+    "residentCeoTieredActions",
+    "GUI proposals panel renders operational risk tier badge tone.",
+  ],
+  [
+    "policy:packages/gui:packages/gui/src/renderer/views/resident-ceo/ResidentCeoProposalsPanel.tsx#riskTierTone:edba023e7c8b001cbbae7fc88183da46",
+    "residentCeoTieredActions",
+    "GUI proposals panel renders high_impact_governance risk tier badge tone.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-actions.ts#parseHaCommandRecord.tier:765f9a7ef521bd8afab4081f4f17de63",
+    "residentCeoTieredActions",
+    "Resident CEO turn parser classifies ha_command actions explicitly.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#classifyResidentCeoLeaseOwnership:df6de413d67ece852d4d4a62a806c1f7",
+    "residentCeoTieredActions",
+    "Resident CEO lease ownership classifier treats null or released leases as none.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#classifyResidentCeoLeaseOwnership.expiresMs:e716a230031c441ad80da702d3a59f51",
+    "residentCeoTieredActions",
+    "Resident CEO lease ownership classifier parses lease expiration timestamps.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#classifyResidentCeoLeaseOwnership.holder:a8a04919db3307cfce9f7dc438d53dfe",
+    "residentCeoTieredActions",
+    "Resident CEO lease ownership classifier inspects principal holder attribution.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#aggregateResidentCeoLeaseOwnership:c55a91f541d0d74778884e863b1fe0b8",
+    "residentCeoTieredActions",
+    "Resident CEO lease ownership aggregator prioritizes foreign or unattributed leases fail-closed.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#aggregateResidentCeoLeaseOwnership:4e0c77a3fd950a007c3b88989d125f79",
+    "residentCeoTieredActions",
+    "Resident CEO lease ownership aggregator permits own leases when no foreign lease exists.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#evaluateResidentCeoHaCommandAuthorization:1b8dcf0611f0707396726062b1913eb8",
+    "residentCeoTieredActions",
+    "Resident CEO HA command authorization fails closed on host_admin_forbidden commands.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#evaluateResidentCeoHaCommandAuthorization.floor:e761bc56f766ab736147a8d3a4bfa109",
+    "residentCeoTieredActions",
+    "Resident CEO HA command authorization resolves minimum trust level for operational commands.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#evaluateResidentCeoHaCommandAuthorization.floor:1cf154a250c0fb9a3204e04d327b17db",
+    "residentCeoTieredActions",
+    "Resident CEO HA command authorization resolves minimum trust level for read_only commands.",
   ],
   [
     "policy:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.commitProfileMutation.attempt:11ab76e8d0c02192aa2b1be4c6731dd8",

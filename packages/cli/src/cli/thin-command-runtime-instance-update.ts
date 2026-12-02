@@ -14,6 +14,7 @@ export function parseRuntimeInstanceUpdate(
 ): ThinParseResult {
   const enable = flags.booleans.has("--enable"),
     disable = flags.booleans.has("--disable"),
+    clearFreeze = flags.booleans.has("--clear-freeze"),
     models = flags.many.get("--model") ?? [];
   if (enable && disable) return rejectInput(inputs, route.id, "--enable", json);
   if (
@@ -33,13 +34,14 @@ export function parseRuntimeInstanceUpdate(
     !flags.one.has("--isolation") &&
     !flags.one.has("--credential-source") &&
     !flags.booleans.has("--fast") &&
+    !clearFreeze &&
     !enable &&
     !disable
   )
     return rejected(
       "invalid_field",
       "Runtime instance update requires --name, --installation, --model, --default-model, " +
-        "--base-url, --effort, --web-search, --permission-mode, --mcp-policy, --clear-mcp-policy, --isolation, --credential-source, --fast, --enable, --disable, --api-key-stdin, or --api-key-file.",
+        "--base-url, --effort, --web-search, --permission-mode, --mcp-policy, --clear-mcp-policy, --isolation, --credential-source, --fast, --clear-freeze, --enable, --disable, --api-key-stdin, or --api-key-file.",
       json,
     );
   return accepted(
@@ -68,6 +70,7 @@ export function parseRuntimeInstanceUpdate(
       ...(flags.one.has("--tier") ? { tier: Number(flags.one.get("--tier")) } : {}),
       ...(flags.one.get("--credential-source") ? { credentialSource: flags.one.get("--credential-source") } : {}),
       ...(flags.booleans.has("--fast") ? { fast: true } : {}),
+      ...(clearFreeze ? { clearFreeze: true } : {}),
       ...(enable || disable ? { enabled: enable } : {}),
     },
     route.method,
