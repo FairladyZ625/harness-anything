@@ -5,9 +5,16 @@ import type {
   ResidentCeoProfile,
   ResidentCeoWakeCause,
 } from "./resident-ceo.ts";
+import {
+  residentCeoDelegationAllowlist,
+  type ResidentCeoEffectiveTrust,
+  type ResidentCeoHaCommandRiskTier,
+} from "./resident-ceo-auth-policy.ts";
 
 export const RESIDENT_CEO_MAX_TIER0_ACTIONS_PER_TURN = 3;
 export const RESIDENT_CEO_MAX_ACTION_AUDIT_ENTRIES = 100;
+export const RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN = 6;
+export const RESIDENT_CEO_MAX_HA_COMMAND_ARGS_CHARS = 16_000;
 
 const residentCeoTier1ActionKinds = [
   "promote_and_dispatch",
@@ -31,9 +38,10 @@ const residentCeoTier2ForbiddenActions = [
   "modify_gates",
 ] as const;
 
-export type ResidentCeoActionTier = "tier0" | "tier1" | "tier2";
+export type ResidentCeoActionTier = "tier0" | "tier1" | "tier2" | "ha_command";
 export type ResidentCeoTier0ActionKind = "peer_ask" | "peer_reply" | "runtime_steer";
 export type ResidentCeoTier1ActionKind = (typeof residentCeoTier1ActionKinds)[number];
+export type ResidentCeoProposalActionKind = ResidentCeoTier1ActionKind | "ha_command";
 export type ResidentCeoCleanupMode = (typeof residentCeoCleanupModes)[number];
 export type ResidentCeoActionAuditOutcome = (typeof residentCeoActionAuditOutcomes)[number];
 export type ResidentCeoPeerReplyOutcome = (typeof residentCeoPeerReplyOutcomes)[number];
@@ -112,6 +120,10 @@ export interface ResidentCeoActionAuditEntry {
   readonly errorCode: string | null;
   readonly detail: string;
   readonly recordedAt: string;
+  readonly triggerPeerRequestId?: string | null;
+  readonly commandKind?: string | null;
+  readonly riskTier?: ResidentCeoHaCommandRiskTier | null;
+  readonly senderTrust?: ResidentCeoEffectiveTrust | null;
 }
 
 type ResidentCeoClassifiedAction =
@@ -119,6 +131,7 @@ type ResidentCeoClassifiedAction =
   | { readonly kind: "tier0"; readonly actionKind: ResidentCeoTier0ActionKind }
   | { readonly kind: "tier1"; readonly actionKind: ResidentCeoTier1ActionKind }
   | { readonly kind: "tier2"; readonly rawAction: string; readonly canonicalAction: ResidentCeoTier2ForbiddenAction }
+  | { readonly kind: "ha_command" }
   | { readonly kind: "unknown"; readonly rawAction: string };
 
 type ParsedResidentCeoTier0Action =
@@ -193,9 +206,17 @@ type ParsedResidentCeoTier1Action =
       readonly rationale: string;
     };
 
+export interface ParsedResidentCeoHaCommandAction {
+  readonly tier: "ha_command";
+  readonly command: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly rationale: string;
+}
+
 type ParsedResidentCeoAction =
   | ParsedResidentCeoTier0Action
   | ParsedResidentCeoTier1Action
+  | ParsedResidentCeoHaCommandAction
   | {
       readonly tier: "tier2";
       readonly rawAction: string;
@@ -231,7 +252,7 @@ function isResidentCeoCleanupMode(value: unknown): value is ResidentCeoCleanupMo
 
 export function effectiveResidentCeoProposalActionKind(
   proposal: Pick<ResidentCeoDelegationProposal, "actionKind">,
-): ResidentCeoTier1ActionKind {
+): ResidentCeoProposalActionKind {
   return proposal.actionKind ?? "promote_and_dispatch";
 }
 
@@ -254,6 +275,7 @@ export function classifyResidentCeoAction(rawAction: string): ResidentCeoClassif
   if (normalized === "peer_ask") return { kind: "tier0", actionKind: "peer_ask" };
   if (normalized === "peer_reply") return { kind: "tier0", actionKind: "peer_reply" };
   if (normalized === "runtime_steer") return { kind: "tier0", actionKind: "runtime_steer" };
+  if (normalized === "ha_command") return { kind: "ha_command" };
   if (normalized === "propose_task" || normalized === "promote_and_dispatch") {
     return { kind: "tier1", actionKind: "promote_and_dispatch" };
   }
@@ -365,6 +387,7 @@ function parseSingleActionRecord(
       rationale,
     );
   }
+  if (classified.kind === "ha_command") return parseHaCommandRecord(record, rawAction, rationale);
   if (classified.kind === "tier0") {
     if (classified.actionKind === "peer_ask") {
       const toPersonId = optionalEntityId(record.toPersonId ?? record.to);
@@ -528,6 +551,50 @@ function parseSingleActionRecord(
   };
 }
 
+const HA_COMMAND_ID_PATTERN = /^[a-z][a-z0-9-]{0,95}$/u;
+
+function parseHaCommandRecord(
+  record: Record<string, unknown>,
+  rawAction: string,
+  rationale: string,
+): ParsedResidentCeoAction {
+  const command = optionalText(record.command ?? record.commandKind);
+  const rawArgs = record.args ?? {};
+  if (command === null || !HA_COMMAND_ID_PATTERN.test(command)) {
+    return rejectedAction(
+      rawAction,
+      "resident_ceo_invalid_action",
+      "ha_command requires a registered command id (for example runtime-cancel or task-release).",
+      rationale,
+    );
+  }
+  if (rawArgs === null || typeof rawArgs !== "object" || Array.isArray(rawArgs)) {
+    return rejectedAction(
+      rawAction,
+      "resident_ceo_invalid_action",
+      "ha_command args must be a JSON object.",
+      rationale,
+    );
+  }
+  if (Object.hasOwn(rawArgs, "kind")) {
+    return rejectedAction(
+      rawAction,
+      "resident_ceo_invalid_action",
+      "ha_command args must not carry kind; the command id selects the action.",
+      rationale,
+    );
+  }
+  if (JSON.stringify(rawArgs).length > RESIDENT_CEO_MAX_HA_COMMAND_ARGS_CHARS) {
+    return rejectedAction(
+      rawAction,
+      "resident_ceo_invalid_action",
+      `ha_command args exceed ${RESIDENT_CEO_MAX_HA_COMMAND_ARGS_CHARS} characters.`,
+      rationale,
+    );
+  }
+  return { tier: "ha_command", command, args: rawArgs as Readonly<Record<string, unknown>>, rationale };
+}
+
 export function parseResidentCeoTurnActions(
   responseText: string,
   options: {
@@ -607,7 +674,7 @@ function allowTier0Access(approvalMode: ResidentCeoApprovalMode): {
 }
 
 export function evaluateResidentCeoTier0Access(
-  profile: Pick<ResidentCeoProfile, "principalPersonId" | "executionPolicy" | "autoApproveSenders">,
+  profile: Pick<ResidentCeoProfile, "principalPersonId" | "executionPolicy" | "autoApproveSenders" | "trustedSenders">,
   input: {
     readonly channel: ResidentCeoWakeCause;
     readonly actorPersonId: string;
@@ -634,7 +701,7 @@ export function evaluateResidentCeoTier0Access(
     }
     return allowTier0Access("owner-direct");
   }
-  const allowedTargets = new Set([profile.principalPersonId, ...(profile.autoApproveSenders ?? [])]);
+  const allowedTargets = new Set([profile.principalPersonId, ...residentCeoDelegationAllowlist(profile)]);
   if (input.actionKind === "peer_ask") {
     if (!input.targetPersonId || !allowedTargets.has(input.targetPersonId)) {
       return denyTier0Access(

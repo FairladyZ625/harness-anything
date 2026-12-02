@@ -1,0 +1,321 @@
+// harness-test-tier: fast
+import assert from "node:assert/strict";
+import test from "node:test";
+import type {
+  ResidentCeoGateObservation,
+  ResidentCeoProfile,
+} from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import {
+  makeResidentCeoService,
+  type ResidentCeoHaCommandPort,
+  type ResidentCeoHaCommandPreparation,
+} from "../src/commands/resident-ceo.ts";
+
+const NOW = "2026-12-01T12:00:00.000Z";
+
+function makeFixture(options?: {
+  readonly prepare?: ResidentCeoHaCommandPort["prepare"];
+  readonly execute?: ResidentCeoHaCommandPort["execute"];
+  readonly gate?: (input: { readonly command: string }) => Promise<ResidentCeoGateObservation>;
+}) {
+  let profile: ResidentCeoProfile | null = null;
+  let seq = 0;
+  const executed: { readonly command: string; readonly args: Readonly<Record<string, unknown>> }[] = [];
+  const rejectedPeers: string[] = [];
+
+  const service = makeResidentCeoService({
+    profiles: {
+      read: async () => profile,
+      write: async (next, expectedUpdatedAt) => {
+        assert.equal(expectedUpdatedAt, profile?.updatedAt ?? null);
+        profile = next;
+      },
+    },
+    runtime: {
+      run: async () => ({
+        runtimeSessionId: "session-1",
+        awaitResponse: async () => ({ response: "ok", persistentSessionId: "p-1" }),
+      }),
+    },
+    delegation: {
+      promote: async () => ({ promotedTaskId: "task_promoted_1" }),
+      rejectPeerRequest: async (req) => {
+        rejectedPeers.push(req.peerRequestId);
+      },
+      reportTerminalOutcome: async () => undefined,
+      haCommands: {
+        prepare:
+          options?.prepare ??
+          (async ({ command, args }): Promise<ResidentCeoHaCommandPreparation> => ({
+            known: true,
+            internal: false,
+            routable: true,
+            riskTier:
+              command === "task-complete"
+                ? "high_impact_governance"
+                : command === "daemon-stop"
+                  ? "host_admin_forbidden"
+                  : "operational",
+            argErrors: [],
+            ownership: "own",
+            targetRef: typeof args.taskId === "string" ? `task/${args.taskId}` : null,
+          })),
+        execute:
+          options?.execute ??
+          (async ({ command, args }) => {
+            executed.push({ command, args });
+            return {
+              resultRef: typeof args.taskId === "string" ? `task/${args.taskId}` : "ok",
+              detail: `${command} applied.`,
+              taskId: typeof args.taskId === "string" ? args.taskId : null,
+            };
+          }),
+      },
+    },
+    ...(options?.gate
+      ? {
+          approvalGate: {
+            evaluate: async ({ proposal }) => options.gate!({ command: proposal.haCommand?.command ?? "" }),
+          },
+        }
+      : {}),
+    now: () => NOW,
+    createId: () => `ha${String(++seq).padStart(4, "0")}abcdef0123456789`,
+  });
+
+  return {
+    service,
+    getProfile: () => profile,
+    executed,
+    rejectedPeers,
+  };
+}
+
+test("executeHaCommand executes operational commands for ha-operational peers, denies forbidden/foreign, and queues governance for approval", async () => {
+  let ownership: ResidentCeoHaCommandPreparation["ownership"] = "own";
+  const fx = makeFixture({
+    prepare: async ({ command, args }) => ({
+      known: command !== "unknown-cmd",
+      internal: false,
+      routable: true,
+      riskTier:
+        command === "unclassified-cmd"
+          ? null
+          : command === "daemon-stop"
+            ? "host_admin_forbidden"
+            : command === "task-complete"
+              ? "high_impact_governance"
+              : "operational",
+      argErrors: [],
+      ownership,
+      targetRef: typeof args.taskId === "string" ? `task/${args.taskId}` : null,
+    }),
+  });
+
+  await fx.service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    executionPolicy: "approval-gated",
+    autoApproveSenders: ["person_legacy"],
+    trustedSenders: [
+      { personId: "person_ops", trust: "ha-operational" },
+      { personId: "person_full", trust: "ha-full-trusted" },
+    ],
+  });
+
+  // 1. Operational command by ha-operational peer executes directly and writes full audit entry.
+  const ok = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_1",
+    channel: "peer-request",
+    actorPersonId: "person_ops",
+    triggerPeerRequestId: "peer_req_1",
+    sequence: 0,
+    command: "task-release",
+    args: { taskId: "task_1", reason: "Cutover quiesce" },
+    rationale: "Release own lease",
+    summary: "Stop workers before cutover",
+  });
+  assert.equal(ok.outcome, "executed");
+  assert.equal(ok.approvalMode, "allowlist-auto");
+  assert.equal(fx.executed.length, 1);
+  const lastAudit = fx.getProfile()?.actionAuditLog?.at(-1);
+  assert.equal(lastAudit?.commandKind, "task-release");
+  assert.equal(lastAudit?.triggerPeerRequestId, "peer_req_1");
+  assert.equal(lastAudit?.senderTrust, "ha-operational");
+  assert.equal(lastAudit?.riskTier, "operational");
+
+  // 2. Host-admin forbidden and unclassified commands fail closed even for ha-full-trusted.
+  const forbidden = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_2",
+    channel: "peer-request",
+    actorPersonId: "person_full",
+    sequence: 0,
+    command: "daemon-stop",
+    args: {},
+    rationale: "Stop daemon",
+    summary: "Stop daemon",
+  });
+  assert.equal(forbidden.outcome, "denied");
+  assert.equal(forbidden.errorCode, "resident_ceo_ha_command_forbidden");
+
+  const unclassified = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_2",
+    channel: "peer-request",
+    actorPersonId: "person_full",
+    sequence: 1,
+    command: "unclassified-cmd",
+    args: {},
+    rationale: "Unclassified",
+    summary: "Unclassified",
+  });
+  assert.equal(unclassified.outcome, "denied");
+  assert.equal(unclassified.errorCode, "resident_ceo_ha_command_unclassified");
+
+  // 3. Foreign lease fails closed with zero side effects.
+  ownership = "foreign";
+  const foreign = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_3",
+    channel: "peer-request",
+    actorPersonId: "person_full",
+    sequence: 0,
+    command: "task-release",
+    args: { taskId: "task_foreign" },
+    rationale: "Try foreign release",
+    summary: "Release foreign lease",
+  });
+  assert.equal(foreign.outcome, "denied");
+  assert.equal(foreign.errorCode, "resident_ceo_foreign_lease_blocked");
+  assert.equal(fx.executed.length, 1);
+
+  // 4. Governance command by ha-operational peer queues pending_approval; owner manual approval executes it.
+  ownership = "own";
+  const proposed = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_4",
+    channel: "peer-request",
+    actorPersonId: "person_ops",
+    triggerPeerRequestId: "peer_req_4",
+    sequence: 0,
+    command: "task-complete",
+    args: { taskId: "task_1" },
+    rationale: "Complete task",
+    summary: "Complete task_1",
+  });
+  assert.equal(proposed.outcome, "proposed");
+  assert.ok(proposed.proposalId);
+
+  const approved = await fx.service.approveProposal("person_owner", { proposalId: proposed.proposalId! });
+  assert.equal(approved.proposal.status, "promoted");
+  assert.equal(approved.proposal.haCommand?.receiptOutcome, "executed");
+  assert.equal(fx.executed.length, 2);
+
+  // 5. Rejecting a pending ha_command proposal does not call rejectPeerRequest on synthetic id.
+  const proposed2 = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_5",
+    channel: "peer-request",
+    actorPersonId: "person_legacy",
+    triggerPeerRequestId: "peer_req_5",
+    sequence: 0,
+    command: "task-release",
+    args: { taskId: "task_2" },
+    rationale: "Legacy allowlist sender",
+    summary: "Release task_2",
+  });
+  assert.equal(proposed2.outcome, "proposed");
+  const rejected = await fx.service.rejectProposal("person_owner", {
+    proposalId: proposed2.proposalId!,
+    reason: "Not ready yet",
+  });
+  assert.equal(rejected.proposal.status, "rejected");
+  assert.deepEqual(fx.rejectedPeers, []);
+});
+
+test("executeHaCommand integrates Decision Model Approval Gate in secondary-guard and auto-promote modes", async () => {
+  let nextObservation: ResidentCeoGateObservation = {
+    selected: "approve_low_risk",
+    distribution: { approve_low_risk: 0.94, require_human_approval: 0.04, insufficient_information: 0.02 },
+    providerId: "decider-1",
+    model: "decider-v1",
+    evaluatedAt: NOW,
+  };
+  const fx = makeFixture({ gate: async () => nextObservation });
+
+  await fx.service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    executionPolicy: "approval-gated",
+    trustedSenders: [{ personId: "person_ops", trust: "ha-operational" }],
+    approvalGate: { mode: "secondary-guard", providerId: "decider-1", minConfidence: 0.85 },
+  });
+
+  // secondary-guard + approve_low_risk (0.94 >= 0.85) -> auto-executes with decider-auto
+  const r1 = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_g1",
+    channel: "peer-request",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "task-release",
+    args: { taskId: "task_g1" },
+    rationale: "Routine release",
+    summary: "Release task_g1",
+  });
+  assert.equal(r1.outcome, "executed");
+  assert.equal(r1.approvalMode, "decider-auto");
+
+  // secondary-guard + require_human_approval -> held as pending_approval with gateVerdict recorded
+  nextObservation = {
+    selected: "require_human_approval",
+    distribution: { approve_low_risk: 0.1, require_human_approval: 0.85, insufficient_information: 0.05 },
+    providerId: "decider-1",
+    model: "decider-v1",
+    evaluatedAt: NOW,
+  };
+  const r2 = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_g2",
+    channel: "peer-request",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "task-release",
+    args: { taskId: "task_g2" },
+    rationale: "Unclear release",
+    summary: "Release task_g2",
+  });
+  assert.equal(r2.outcome, "proposed");
+  const heldProposal = fx.getProfile()?.proposals?.find((p) => p.proposalId === r2.proposalId);
+  assert.equal(heldProposal?.gateVerdict?.selected, "require_human_approval");
+
+  // auto-promote + untrusted sender + confidence below threshold -> held
+  await fx.service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    executionPolicy: "approval-gated",
+    approvalGate: { mode: "auto-promote", providerId: "decider-1", minConfidence: 0.85 },
+  });
+  // Verify previous trustedSenders was preserved when omitted in configure.
+  assert.deepEqual(fx.getProfile()?.trustedSenders, [{ personId: "person_ops", trust: "ha-operational" }]);
+
+  nextObservation = {
+    selected: "approve_low_risk",
+    distribution: { approve_low_risk: 0.72, require_human_approval: 0.2, insufficient_information: 0.08 },
+    providerId: "decider-1",
+    model: "decider-v1",
+    evaluatedAt: NOW,
+  };
+  const r3 = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_g3",
+    channel: "peer-request",
+    actorPersonId: "person_stranger",
+    sequence: 0,
+    command: "task-annotate",
+    args: { taskId: "task_g3", note: "Note" },
+    rationale: "Annotate",
+    summary: "Annotate task_g3",
+  });
+  assert.equal(r3.outcome, "proposed");
+  assert.equal(
+    fx.getProfile()?.proposals?.find((p) => p.proposalId === r3.proposalId)?.gateVerdict?.fallbackReason,
+    "confidence_below_threshold",
+  );
+});

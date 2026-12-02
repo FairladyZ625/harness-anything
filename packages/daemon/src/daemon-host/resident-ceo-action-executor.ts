@@ -6,6 +6,7 @@ import {
   effectiveResidentCeoExecutionPolicy,
   evaluateResidentCeoLeaseBlock,
   parseResidentCeoTurnActions,
+  RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN,
   RESIDENT_CEO_MAX_TIER0_ACTIONS_PER_TURN,
   type ResidentCeoLeaseSnapshot,
   type ResidentCeoProfile,
@@ -13,14 +14,31 @@ import {
 import type {
   ResidentCeoActionReceipt,
   ResidentCeoDelegationExecutor,
+  ResidentCeoHaCommandInput,
+  ResidentCeoHaCommandReceipt,
   ResidentCeoProposalDraft,
   ResidentCeoTier0ActionInput,
 } from "@harness-anything/application/internal/commands/resident-ceo.ts";
 import type { DaemonHost } from "./daemon-host-types.ts";
+import { residentCeoHaCommandProtocolLines } from "./resident-ceo-ha-broker.ts";
 import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 
 export interface ResidentCeoActionBridge {
-  readonly host: Pick<DaemonHost, "run" | "spawnRuntime"> & Partial<Pick<DaemonHost, "steerRuntime">>;
+  readonly host: Pick<DaemonHost, "run" | "spawnRuntime"> &
+    Partial<
+      Pick<
+        DaemonHost,
+        | "steerRuntime"
+        | "read"
+        | "cancelRuntime"
+        | "residentCeo"
+        | "runtimeInstance"
+        | "handoffRuntime"
+        | "decisionProvider"
+        | "status"
+        | "configureNodeAutoClaim"
+      >
+    >;
   readonly codedError: (code: string, message: string) => Error;
   readonly resolveLocalNodeId?: () => string | null;
   readonly resolveRepoRoot?: () => string | null;
@@ -93,6 +111,7 @@ export function buildResidentCeoHumanChatPrompt(profile: ResidentCeoProfile, mes
     "Supported Tier 0 actions (max 3 per turn): peer_ask {action,toPersonId,summary,requestKind?,claim?,requestedAction?,workId?}, peer_reply {action,requestId,claim,requestedAction?,outcome?,reason?}, runtime_steer {action,runtimeSessionId|dispatchId,prompt}.",
     'Supported Tier 1 actions (owner-direct auto-executed on human-chat): promote_and_dispatch {action,title,workId?,agentId?,targetNodeId?,prompt?,rationale}, start_and_dispatch_existing {action,taskId,agentId?,targetNodeId?,prompt?,rationale}, archive_or_cancel_unleased {action,taskId,cleanupMode?:"archive"|"cancel",rationale}, doc_sync_plan {action,taskId,planContent,rationale}.',
     "Tier 2 actions (review_consent, task_complete, force_takeover, merge_pr, modify_ci_gate) are strictly forbidden and always fail-closed rejected.",
+    ...residentCeoHaCommandProtocolLines(),
     ...(profile.defaultWorkId ? [`Configured default workId: ${profile.defaultWorkId}`] : []),
     ...(profile.defaultAgentId ? [`Configured default agentId: ${profile.defaultAgentId}`] : []),
     "Owner message:",
@@ -456,6 +475,7 @@ export function makeResidentCeoExtendedActionMethods(
 
 interface ResidentCeoTurnActionServicePort {
   readonly executeTier0Action: (input: ResidentCeoTier0ActionInput) => Promise<ResidentCeoActionReceipt>;
+  readonly executeHaCommand?: (input: ResidentCeoHaCommandInput) => Promise<ResidentCeoHaCommandReceipt>;
   readonly recordProposal: (draft: ResidentCeoProposalDraft) => Promise<{
     readonly proposal: {
       readonly proposalId: string;
@@ -480,7 +500,7 @@ interface ResidentCeoTurnActionServicePort {
   readonly recordDeniedAction: (input: {
     readonly wakeId: string;
     readonly channel: "human-chat" | "peer-request" | "heartbeat";
-    readonly tier: "tier0" | "tier1" | "tier2";
+    readonly tier: "tier0" | "tier1" | "tier2" | "ha_command";
     readonly actionKind: string;
     readonly actorPersonId: string;
     readonly errorCode: string;
@@ -522,8 +542,42 @@ export async function settleResidentCeoHumanChatTurn(input: {
   }
   const receipts: ResidentCeoActionReceipt[] = [];
   let tier0Count = 0;
+  let haCount = 0;
   for (let index = 0; index < parsed.actions.length; index += 1) {
     const action = parsed.actions[index]!;
+    if (action.tier === "ha_command") {
+      const limited = haCount >= RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN;
+      haCount += 1;
+      if (limited || !input.service.executeHaCommand) {
+        receipts.push(
+          await input.service.recordDeniedAction({
+            wakeId: input.wakeId,
+            channel: "human-chat",
+            tier: "ha_command",
+            actionKind: action.command,
+            actorPersonId: input.principalPersonId,
+            errorCode: limited ? "resident_ceo_ha_command_limit_exceeded" : "resident_ceo_delegation_unavailable",
+            detail: limited
+              ? `HA command ${action.command} exceeded per-turn limit (${RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN}).`
+              : "HA command broker is not available.",
+          }),
+        );
+        continue;
+      }
+      receipts.push(
+        await input.service.executeHaCommand({
+          wakeId: input.wakeId,
+          channel: "human-chat",
+          actorPersonId: input.principalPersonId,
+          sequence: index,
+          command: action.command,
+          args: action.args,
+          rationale: action.rationale,
+          summary: cleanUserMessage,
+        }),
+      );
+      continue;
+    }
     if (action.tier === "tier2") {
       receipts.push(
         await input.service.recordTier2Rejection({

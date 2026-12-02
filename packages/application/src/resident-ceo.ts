@@ -44,6 +44,12 @@ import {
   type ResidentCeoWakeCause,
   type ResidentCeoWakeStatus,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import {
+  makeResidentCeoHaCommandFlow,
+  type ResidentCeoHaCommandInput,
+  type ResidentCeoHaCommandPort,
+  type ResidentCeoHaCommandReceipt,
+} from "./resident-ceo-ha-command.ts";
 
 export interface ResidentCeoProfileStore {
   readonly read: (principalPersonId: string) => Promise<ResidentCeoProfile | null>;
@@ -182,6 +188,8 @@ export interface ResidentCeoDelegationExecutor {
     readonly prompt: string;
     readonly dispatchKey: string;
   }) => Promise<{ readonly runtimeSessionId: string }>;
+  /** Brokered HA command surface; absent on executors that only serve the legacy actions. */
+  readonly haCommands?: ResidentCeoHaCommandPort;
   readonly rejectPeerRequest: (input: {
     readonly peerRequestId: string;
     readonly reason: string;
@@ -418,6 +426,16 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
     ...entry,
   });
 
+  const haCommandFlow = makeResidentCeoHaCommandFlow({
+    now: input.now,
+    createId: input.createId,
+    port: () => input.delegation?.haCommands ?? null,
+    ...(input.approvalGate ? { approvalGate: input.approvalGate } : {}),
+    requiredProfile,
+    commitProfileMutation,
+    buildAuditEntry,
+  });
+
   const errorCodeOf = (error: unknown, fallback: string): string =>
     error !== null && typeof error === "object" && "code" in error && typeof error.code === "string"
       ? error.code
@@ -439,6 +457,15 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       );
     }
     const actionKind = effectiveResidentCeoProposalActionKind(proposal);
+    if (actionKind === "ha_command") {
+      const settled = await haCommandFlow.settleProposal(
+        principalPersonId,
+        proposal,
+        approveInput.approvalMode ?? "manual",
+        { decidedByPersonId: principalPersonId, repoId },
+      );
+      return { profile: settled.profile, proposal: settled.proposal };
+    }
     if (!isResidentCeoTier1ActionKind(actionKind)) {
       throw new ResidentCeoProfileError(
         "resident_ceo_tier2_forbidden",
@@ -786,6 +813,9 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         ...(configuration.autoApproveSenders === undefined && previous?.autoApproveSenders !== undefined
           ? { autoApproveSenders: previous.autoApproveSenders }
           : {}),
+        ...(configuration.trustedSenders === undefined && previous?.trustedSenders !== undefined
+          ? { trustedSenders: previous.trustedSenders }
+          : {}),
         ...(configuration.approvalGate === undefined && previous?.approvalGate !== undefined
           ? { approvalGate: previous.approvalGate }
           : {}),
@@ -811,14 +841,18 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       await input.profiles.write(next, null);
       return next;
     },
-    start: async (principalPersonId: string, repoId?: string) => {
-      const profile = await requiredProfile(principalPersonId, repoId);
-      return update(profile, { ...profile, status: "running", updatedAt: input.now() });
-    },
-    stop: async (principalPersonId: string, repoId?: string) => {
-      const profile = await requiredProfile(principalPersonId, repoId);
-      return update(profile, { ...profile, status: "stopped", updatedAt: input.now() });
-    },
+    start: async (principalPersonId: string, repoId?: string) =>
+      commitProfileMutation(principalPersonId, repoId, (profile) => ({
+        ...profile,
+        status: "running",
+        updatedAt: input.now(),
+      })),
+    stop: async (principalPersonId: string, repoId?: string) =>
+      commitProfileMutation(principalPersonId, repoId, (profile) => ({
+        ...profile,
+        status: "stopped",
+        updatedAt: input.now(),
+      })),
     status: requiredProfile,
     listHistory: async (
       principalPersonId: string,
@@ -868,6 +902,11 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       const proposals = profile.proposals ?? [];
       return filter?.status ? proposals.filter((entry) => entry.status === filter.status) : proposals;
     },
+    executeHaCommand: (
+      principalPersonId: string,
+      haInput: ResidentCeoHaCommandInput,
+      repoId?: string,
+    ): Promise<ResidentCeoHaCommandReceipt> => haCommandFlow.execute(principalPersonId, haInput, repoId),
     executeTier0Action: async (
       principalPersonId: string,
       tier0Input: ResidentCeoTier0ActionInput,
@@ -1346,7 +1385,11 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           `Proposal ${proposal.proposalId} is already ${proposal.status}.`,
         );
       }
-      if (effectiveResidentCeoProposalSourceChannel(proposal) === "peer-request") {
+      // An ha_command proposal already acknowledged its trigger; its synthetic id names no PeerRequest.
+      if (
+        effectiveResidentCeoProposalSourceChannel(proposal) === "peer-request" &&
+        effectiveResidentCeoProposalActionKind(proposal) !== "ha_command"
+      ) {
         await delegation.rejectPeerRequest({
           peerRequestId: proposal.peerRequestId,
           reason,

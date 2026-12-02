@@ -267,7 +267,7 @@
         "explain": "Renderer IPC wire-response N/N-1 shape guard for Resident CEO profile payloads; execution policy and approval gate semantics remain kernel-owned.",
         "sources": [
           {
-            "candidateId": "judgment:packages/gui:packages/gui/src/renderer/api-client-resident-ceo.ts#isResidentCeoProfile:e85ae6bdca8cc20e6e37f50c4436c711",
+            "candidateId": "judgment:packages/gui:packages/gui/src/renderer/api-client-resident-ceo.ts#isResidentCeoProfile:27db2f097d216e713b1fc3684f5d2143",
             "route": "packages/gui/src/renderer/api-client-resident-ceo.ts#isResidentCeoProfile"
           }
         ]

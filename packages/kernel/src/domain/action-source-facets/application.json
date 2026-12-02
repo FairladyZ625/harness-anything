@@ -10,6 +10,14 @@
     ],
     "ceo-config": [
       {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo-ha-command.ts#codedError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo-ha-command.ts#makeResidentCeoHaCommandFlow.runCommand:02e63212cddca837254e12ef3ba437bd",
+        "route": "ceo-config"
+      },
+      {
         "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#codedError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
         "route": "ceo-config"
       },
@@ -26,15 +34,11 @@
         "route": "ceo-config"
       },
       {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.executeHaCommand:56dc8955092a0c50cba4085adbe5ab74",
+        "route": "ceo-config"
+      },
+      {
         "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.reconcileWake:adf8d8cb52eed91dbc26f3beb1d1c06f",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.start:9856e66b68f74a37a5e3be74792febad",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.stop:d71178959a95782291e4d22e1a44dfae",
         "route": "ceo-config"
       },
       {

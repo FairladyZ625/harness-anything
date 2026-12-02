@@ -583,6 +583,19 @@ const residentCeoProtocolCommands = Object.freeze([
         { field: "autoApproveSenders", pathKind: "non-path" },
       ),
       cliInput(
+        "--trust-sender",
+        "repeated",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "trustedSenders",
+          pathKind: "non-path",
+          regex: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}=(?:delegation-only|ha-operational|ha-full-trusted)$",
+          description:
+            "Per-sender HA command trust as <person-id>=<delegation-only|ha-operational|ha-full-trusted>; naming yourself sets your own human-chat trust (default ha-operational).",
+        },
+      ),
+      cliInput(
         "--gate-mode",
         "single",
         false,

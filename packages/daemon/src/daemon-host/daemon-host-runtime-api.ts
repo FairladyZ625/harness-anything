@@ -80,6 +80,7 @@ import {
 import { buildResidentCeoHumanChatPrompt } from "./resident-ceo-action-executor.ts";
 import { formatResidentCeoHistorySummary, formatResidentCeoProposalsSummary } from "./resident-ceo-delegation.ts";
 import { createResidentCeoRuntimeController, type ResidentCeoRestoreOptions } from "./resident-ceo-runtime.ts";
+import { parseResidentCeoTrustedSendersPayload } from "./resident-ceo-ha-broker.ts";
 
 export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
   readonly restoreResidentCeos: (options?: ResidentCeoRestoreOptions) => void;
@@ -221,6 +222,10 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             : gate.mode === "off"
               ? " · gate=off"
               : ` · gate=${gate.mode}${gate.providerId ? `(${gate.providerId})` : ""}@${gate.minConfidence}`;
+        const trustedText =
+          saved?.trustedSenders && saved.trustedSenders.length > 0
+            ? ` · trusted=${saved.trustedSenders.map((entry) => `${entry.personId}=${entry.trust}`).join(",")}`
+            : "";
         const statusHeadline = !saved
           ? "Resident CEO is not configured."
           : saved.status === "running" && !watcher.active
@@ -230,7 +235,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           ...receipt(
             saved,
             saved
-              ? `${statusHeadline} · ${saved.runtimeInstanceId} · ${saved.model} · ${saved.heartbeatIntervalSec === 0 ? "0s (event-only)" : `${saved.heartbeatIntervalSec}s`} · policy=${effectiveResidentCeoExecutionPolicy(saved)}${gateText}${pendingProposals > 0 ? ` · pendingProposals=${pendingProposals}` : ""}${saved.lastWake ? `\nLast wake: ${saved.lastWake.cause} · ${saved.lastWake.status} · ${saved.lastWake.requestedAt}` : ""}${!watcher.active && saved.status === "running" && watcher.lastErrorMessage ? `\nWatcher diagnostic: ${watcher.lastErrorMessage}` : ""}`
+              ? `${statusHeadline} · ${saved.runtimeInstanceId} · ${saved.model} · ${saved.heartbeatIntervalSec === 0 ? "0s (event-only)" : `${saved.heartbeatIntervalSec}s`} · policy=${effectiveResidentCeoExecutionPolicy(saved)}${gateText}${trustedText}${pendingProposals > 0 ? ` · pendingProposals=${pendingProposals}` : ""}${saved.lastWake ? `\nLast wake: ${saved.lastWake.cause} · ${saved.lastWake.status} · ${saved.lastWake.requestedAt}` : ""}${!watcher.active && saved.status === "running" && watcher.lastErrorMessage ? `\nWatcher diagnostic: ${watcher.lastErrorMessage}` : ""}`
               : "Resident CEO is not configured.",
           ),
           watcher: watcher as unknown as JsonObject,
@@ -296,6 +301,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
                   throw context.hostCodedError("invalid_field", "autoApproveSenders must be an array of person ids.");
                 })()
             : undefined;
+        const trustedSenders = parseResidentCeoTrustedSendersPayload(payload.trustedSenders, context.hostCodedError);
         const gateMode = payload.gateMode;
         if (gateMode !== undefined && !isResidentCeoApprovalGateMode(gateMode))
           throw context.hostCodedError("invalid_field", "gateMode must be off, secondary-guard, or auto-promote.");
@@ -344,6 +350,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             ? { defaultAgentId: payload.defaultAgentId }
             : {}),
           ...(autoApproveSenders === undefined ? {} : { autoApproveSenders }),
+          ...(trustedSenders === undefined ? {} : { trustedSenders }),
           ...(approvalGate === undefined ? {} : { approvalGate }),
         });
         if (profile.status === "running") residentCeoRuntime.startWatcher(repoId, principalPersonId);
@@ -377,16 +384,18 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           },
           repoId,
         );
+        const approveSummary = approved.proposal.haCommand
+          ? `Approved proposal ${approved.proposal.proposalId} -> ha_command ${approved.proposal.haCommand.command}` +
+            `${approved.proposal.haCommand.resultRef ? ` (${approved.proposal.haCommand.resultRef})` : ""}` +
+            `${approved.proposal.dispatchError ? ` (error: ${approved.proposal.dispatchError})` : ""}.`
+          : `Approved proposal ${approved.proposal.proposalId} -> task/${approved.proposal.promotedTaskId}` +
+            `${approved.proposal.supersededTaskId ? ` (superseded task/${approved.proposal.supersededTaskId})` : ""}` +
+            `${approved.proposal.supersedeError ? ` (supersede error: ${approved.proposal.supersedeError})` : ""}` +
+            `${approved.proposal.dispatchedTargetNodeId ? ` (assigned to node/${approved.proposal.dispatchedTargetNodeId})` : ""}` +
+            `${approved.proposal.dispatchRuntimeSessionId ? ` (dispatched ${approved.proposal.dispatchRuntimeSessionId})` : ""}` +
+            `${approved.proposal.dispatchError ? ` (dispatch error: ${approved.proposal.dispatchError})` : ""}.`;
         return {
-          ...receipt(
-            approved.profile,
-            `Approved proposal ${approved.proposal.proposalId} -> task/${approved.proposal.promotedTaskId}` +
-              `${approved.proposal.supersededTaskId ? ` (superseded task/${approved.proposal.supersededTaskId})` : ""}` +
-              `${approved.proposal.supersedeError ? ` (supersede error: ${approved.proposal.supersedeError})` : ""}` +
-              `${approved.proposal.dispatchedTargetNodeId ? ` (assigned to node/${approved.proposal.dispatchedTargetNodeId})` : ""}` +
-              `${approved.proposal.dispatchRuntimeSessionId ? ` (dispatched ${approved.proposal.dispatchRuntimeSessionId})` : ""}` +
-              `${approved.proposal.dispatchError ? ` (dispatch error: ${approved.proposal.dispatchError})` : ""}.`,
-          ),
+          ...receipt(approved.profile, approveSummary),
           proposal: approved.proposal as unknown as JsonObject,
           promotedTaskId: approved.proposal.promotedTaskId,
           supersededTaskId: approved.proposal.supersededTaskId ?? null,
@@ -1134,10 +1143,18 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           (actionKind === "runtime-instance-list" && context.instances.recordedInstallations() === null));
       if (needsInstallationWitness) await context.instances.refreshInstallations();
       const commandPayload = parsedReadOnlyList ?? payload;
-      const receipt = (await context.instances.command({
+      const clearFreezeOnly =
+        operation === "update" &&
+        payload.clearFreeze === true &&
+        typeof payload.instanceId === "string" &&
+        Object.keys(payload).every((key) => key === "kind" || key === "instanceId" || key === "clearFreeze");
+      const rawReceipt = (await context.instances.command({
         ...commandPayload,
-        kind: actionKind,
+        kind: clearFreezeOnly ? "runtime-instance-show" : actionKind,
       })) as JsonObject;
+      const receipt: JsonObject = clearFreezeOnly
+        ? { ...rawReceipt, summary: `runtime-instance-update: ${String(payload.instanceId)} (freeze cleared)` }
+        : rawReceipt;
       if (operation === "update" && payload.clearFreeze === true && typeof payload.instanceId === "string")
         context.runtimePorts.runtimeProviderHealth.reset(payload.instanceId, context.now());
       const withHealth = (value: unknown): unknown => {

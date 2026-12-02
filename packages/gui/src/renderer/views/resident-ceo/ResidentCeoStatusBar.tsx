@@ -6,7 +6,10 @@ import { StatusTag, type StatusTone } from "../../components/primitives/StatusTa
 function executionModeBadge(profile: ResidentCeoProfileRead): { readonly label: string; readonly tone: StatusTone } {
   const mode = profile.executionPolicy ?? "advisory-only";
   if (mode === "approval-gated") {
-    const senderCount = profile.autoApproveSenders?.length ?? 0;
+    const mergedSenders = new Set(profile.autoApproveSenders ?? []);
+    for (const entry of profile.trustedSenders ?? [])
+      if (entry.personId !== profile.principalPersonId) mergedSenders.add(entry.personId);
+    const senderCount = mergedSenders.size;
     if (senderCount > 0) {
       return {
         label: `${t("residentCeo.policy.allowlistAuto")} (${senderCount})`,
@@ -16,6 +19,15 @@ function executionModeBadge(profile: ResidentCeoProfileRead): { readonly label: 
     return { label: t("residentCeo.policy.approvalGated"), tone: "wait" };
   }
   return { label: t("residentCeo.policy.advisoryOnly"), tone: "neutral" };
+}
+
+function trustDisplay(profile: ResidentCeoProfileRead): string | null {
+  const trusted = (profile.trustedSenders ?? []).filter(
+    (entry) => entry.personId !== profile.principalPersonId && entry.trust !== "delegation-only",
+  );
+  if (trusted.length === 0) return null;
+  const fullTrusted = trusted.filter((entry) => entry.trust === "ha-full-trusted").length;
+  return t("residentCeo.trustBadge", { count: trusted.length, full: fullTrusted });
 }
 
 function gateDisplay(profile: ResidentCeoProfileRead): { readonly label: string; readonly tone: StatusTone } {
@@ -52,6 +64,7 @@ export function ResidentCeoStatusBar({
       : t("residentCeo.stopped");
   const modeBadge = profile ? executionModeBadge(profile) : null;
   const gate = profile ? gateDisplay(profile) : null;
+  const trust = profile ? trustDisplay(profile) : null;
   const lastWake = profile?.lastWake ?? null;
 
   return (
@@ -73,6 +86,7 @@ export function ResidentCeoStatusBar({
             <StatusTag tone={modeBadge.tone} label={modeBadge.label} testId="resident-ceo-policy-badge" />
           ) : null}
           {gate ? <StatusTag tone={gate.tone} label={gate.label} testId="resident-ceo-gate-badge" mono /> : null}
+          {trust ? <StatusTag tone="active" label={trust} testId="resident-ceo-trust-badge" /> : null}
           <span
             className="font-mono tabular-nums text-text-faint"
             data-testid="resident-ceo-heartbeat-meta"

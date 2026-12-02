@@ -375,6 +375,7 @@ export function createResidentCeoRuntimeController(input: {
                     recordProposal: (draft) => service.recordProposal(request.principalPersonId, draft, repoId),
                     executeTier0Action: (actionInput) =>
                       service.executeTier0Action(request.principalPersonId, actionInput, repoId),
+                    executeHaCommand: (haInput) => service.executeHaCommand(request.principalPersonId, haInput, repoId),
                     recordTier2Rejection: (rejection) =>
                       service.recordTier2Rejection(request.principalPersonId, rejection, repoId),
                     recordDeniedAction: (denied) =>
@@ -397,6 +398,8 @@ export function createResidentCeoRuntimeController(input: {
                     service: {
                       executeTier0Action: (actionInput) =>
                         service.executeTier0Action(request.principalPersonId, actionInput, repoId),
+                      executeHaCommand: (haInput) =>
+                        service.executeHaCommand(request.principalPersonId, haInput, repoId),
                       recordProposal: (draft) => service.recordProposal(request.principalPersonId, draft, repoId),
                       recordTier2Rejection: (rejection) =>
                         service.recordTier2Rejection(request.principalPersonId, rejection, repoId),
@@ -528,6 +531,7 @@ export function createResidentCeoRuntimeController(input: {
         acknowledgePeer: (reqId, text) => acknowledgeResidentCeoPeer(repoId, reqId, auth, boundPeerReplyText(text)),
         recordProposal: (draft) => service.recordProposal(principalPersonId, draft, repoId),
         executeTier0Action: (actionInput) => service.executeTier0Action(principalPersonId, actionInput, repoId),
+        executeHaCommand: (haInput) => service.executeHaCommand(principalPersonId, haInput, repoId),
         recordTier2Rejection: (rejection) => service.recordTier2Rejection(principalPersonId, rejection, repoId),
         recordDeniedAction: (denied) => service.recordDeniedAction(principalPersonId, denied, repoId),
       });
