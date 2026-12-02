@@ -417,8 +417,9 @@ function auditAuthorization(rootDir, inputs, options) {
     stamp = now;
     return ms;
   };
+  const emitLog = options.log ?? console.log;
   const record = (label, data) => {
-    if (options.profile) console.log("AUTH_PROFILE", JSON.stringify({ shard: options.shard, label, ...data }));
+    if (options.profile) emitLog("AUTH_PROFILE", JSON.stringify({ shard: options.shard, label, ...data }));
   };
   const preparedGraph = options.graph;
   const sourceProjection = options.sourceIds === undefined ? null : new Set(options.sourceIds);
@@ -918,6 +919,7 @@ export async function shardedAudit(rootDir, changedFiles, options = {}) {
 export async function auditAuthorizationPart(rootDir, inputs, changedFiles, options = {}) {
   if (productionFilesInScope(changedFiles)?.length === 0) return { rows: [], sourceProofs: [] };
   const { sourceRoot, only, partition, shardCount, concurrency: requestedConcurrency } = options,
+    emitLog = options.log ?? console.log,
     workerBudget = shardWorkerCount(),
     slots = Math.max(1, Math.min(workerBudget, requestedConcurrency ?? workerBudget)),
     count = shardCount ?? slots,
@@ -960,7 +962,11 @@ export async function auditAuthorizationPart(rootDir, inputs, changedFiles, opti
             },
           },
         });
-        worker.once("message", (payload) => {
+        worker.on("message", (payload) => {
+          if (payload && typeof payload === "object" && Object.hasOwn(payload, "authWorkerLog")) {
+            emitLog(...payload.authWorkerLog);
+            return;
+          }
           message = payload;
           hasMessage = true;
         });
@@ -971,9 +977,15 @@ export async function auditAuthorizationPart(rootDir, inputs, changedFiles, opti
         });
         worker.once("exit", (code) => {
           port1.close();
-          if (code !== 0) reject(new Error(`authorization shard ${index} exited with ${code}`));
-          else if (!hasMessage) reject(new Error(`authorization shard ${index} exited without result`));
-          else resolve(message);
+          if (code !== 0) {
+            failed = true;
+            Atomics.store(groupQueue, 1, 1);
+            reject(new Error(`authorization shard ${index} exited with ${code}`));
+          } else if (!hasMessage) {
+            failed = true;
+            Atomics.store(groupQueue, 1, 1);
+            reject(new Error(`authorization shard ${index} exited without result`));
+          } else resolve(message);
         });
       });
     }
@@ -987,7 +999,7 @@ export async function auditAuthorizationPart(rootDir, inputs, changedFiles, opti
   } finally {
     graph.releaseQueries();
   }
-  if (options.profile) console.log("SHARED_TYPES", Object.fromEntries(owner.counts));
+  if (options.profile) emitLog("SHARED_TYPES", Object.fromEntries(owner.counts));
   return mergeAuthorizationProofs(shards);
 }
 
@@ -1114,13 +1126,15 @@ if (!isMainThread && workerData?.durableAuthorizationShard) {
   const { groupQueue, profile, rootDir, sourceRoot, only, shard, partition, scope, today } =
     workerData.durableAuthorizationShard;
   const start = performance.now();
+  const emitLog = (...args) => parentPort.postMessage({ authWorkerLog: args });
   const inputs = await loadAuthorizationInputs(rootDir);
-  if (profile) console.log("AUTH_INPUTS", JSON.stringify({ shard, ms: Math.round(performance.now() - start) }));
+  if (profile) emitLog("AUTH_INPUTS", JSON.stringify({ shard, ms: Math.round(performance.now() - start) }));
   const shared = readAuthorizationTypes(workerData.sharedTypes);
   const graph = buildFlowGraph(sourceRoot ?? rootDir, { shared });
   const proof = auditAuthorization(rootDir, inputs, {
     groupQueue,
     graph,
+    log: emitLog,
     profile,
     sourceRoot,
     only,
