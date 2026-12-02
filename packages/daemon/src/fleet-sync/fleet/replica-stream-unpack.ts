@@ -78,41 +78,54 @@ export function createStreamingZstdUnpacker(input: StreamingZstdUnpackInput): St
   });
 
   const zstd = createZstdDecompress();
-  const unpack = new tar.Unpack({
-    cwd: input.stagingDir,
-    strict: true,
-    preservePaths: false,
-    filter: (name, entry) => {
-      const segments = name.split("/");
-      if (
-        name.startsWith("/") ||
-        name.includes("\\") ||
-        segments.includes("..") ||
-        !("type" in entry) ||
-        !["File", "Directory"].includes(entry.type)
-      ) {
-        unpack.abort(new Error("invalid base backup archive member"));
-        return false;
-      }
-      if (
-        name !== "backup.json" &&
-        name !== BASE_BACKUP_ARCHIVE_ROOT &&
-        !name.startsWith(`${BASE_BACKUP_ARCHIVE_ROOT}/`)
-      ) {
-        unpack.abort(new Error("unexpected base backup archive member"));
-        return false;
-      }
-      expandedBytes += entry.size;
-      if (expandedBytes > input.quotaBytes) {
-        unpack.abort(new Error("base backup exceeds disk quota"));
-        return false;
-      }
-      return true;
-    },
-  });
-
   const sourceStream = Readable.from(chunkSource(), { highWaterMark: 2 });
-  const pipelinePromise = pipeline(sourceStream, hashTee, zstd, unpack).catch((error: unknown) => {
+  const pipelinePromise = pipeline(sourceStream, hashTee, zstd, async (tarStream: AsyncIterable<Uint8Array>) => {
+    // tar@8 TarReader.next() calls input.return() as soon as it parses the two 512-byte zero EOF
+    // blocks. Calling tarStream.return() before finish() closes sourceStream (e.g. while walreceiver
+    // awaits replica.backup.end) aborts Node's pipeline() with ABORT_ERR. Shield the upstream
+    // iterator from tar's normal-EOF return() and drain zstd to EOF after extraction completes.
+    const iterator = tarStream[Symbol.asyncIterator]();
+    const nonClosingInput: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => iterator.next(),
+        return: async () => ({ value: undefined, done: true }),
+      }),
+    };
+    await tar.extract({
+      cwd: input.stagingDir,
+      strict: true,
+      preservePaths: false,
+      input: nonClosingInput,
+      filter: (name, entry) => {
+        const segments = name.split("/");
+        if (
+          name.startsWith("/") ||
+          name.includes("\\") ||
+          segments.includes("..") ||
+          !("type" in entry) ||
+          !["File", "Directory"].includes(entry.type)
+        ) {
+          throw new Error("invalid base backup archive member");
+        }
+        if (
+          name !== "backup.json" &&
+          name !== BASE_BACKUP_ARCHIVE_ROOT &&
+          !name.startsWith(`${BASE_BACKUP_ARCHIVE_ROOT}/`)
+        ) {
+          throw new Error("unexpected base backup archive member");
+        }
+        expandedBytes += entry.size;
+        if (expandedBytes > input.quotaBytes) {
+          throw new Error("base backup exceeds disk quota");
+        }
+        return true;
+      },
+    });
+    for (;;) {
+      const trailing = await iterator.next();
+      if (trailing.done) break;
+    }
+  }).catch((error: unknown) => {
     pipelineError = error;
     const pending = pendingChunk;
     pendingChunk = null;
@@ -165,7 +178,6 @@ export function createStreamingZstdUnpacker(input: StreamingZstdUnpackInput): St
       wakeConsumer();
       sourceStream.destroy(err);
       zstd.destroy(err);
-      unpack.abort(err);
       await pipelinePromise.catch(() => undefined);
     },
   };
