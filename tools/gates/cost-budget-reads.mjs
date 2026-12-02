@@ -59,13 +59,12 @@ export function readProbeAppliesTo(probe, backend, dimension) {
   return true;
 }
 // Protocol methods are enumerated below. These non-RPC entry points were traced from
-// repo-cell-open, daemon-host-open/recovery, squad-coordinator and schedule-scheduler.
+// repo-cell-open, daemon-host-open/recovery and schedule-scheduler.
 // Keep coverage at their actual readers, so startup and timer work cannot hide behind
 // a measured GUI endpoint that happens to call a different projection query.
 export const BACKGROUND_READ_PATHS = Object.freeze([
   "startup-adopt",
   "startup-temp-sweep",
-  "squad-recovery",
   "schedule-poll",
   "in-flight-work",
   "node-auto-claim-assignments",
@@ -73,7 +72,6 @@ export const BACKGROUND_READ_PATHS = Object.freeze([
   "projection-recovery",
   "host-reattach",
   "archive-maintenance",
-  "squad-reconcile",
   "worktree-reconcile",
 ]);
 // G1's observed flat-operation noise applies to host-side reads too: no scale-dependent

@@ -143,17 +143,17 @@ test("entity import wire input is exact and projected from its executable Action
 });
 
 test("an undeclared inner write outcome becomes a diagnostic rejection with its summary intact", () => {
-  const receipt = makeDaemonCommandReceipt("squad-run", {
+  const receipt = makeDaemonCommandReceipt("task-start", {
     outcome: "running",
-    opId: "op-squad-run",
-    summary: "squad-run debug-squad: squad_0123456789abcdef01234567",
+    opId: "op-task-start",
+    summary: "task-start task_0123456789abcdef01234567",
   });
   assert.equal(receipt.ok, false);
   assert.equal(receipt.outcome, "op_rejected");
   assert.equal(receipt.code, "write_rejected");
   assert.equal(receipt.origin, "daemon");
   assert.match(String(receipt.rejectionExplanation), /not a declared write outcome.*instead of retrying/iu);
-  assert.equal(receipt.summary, "squad-run debug-squad: squad_0123456789abcdef01234567");
+  assert.equal(receipt.summary, "task-start task_0123456789abcdef01234567");
 });
 
 const relationGraph = {

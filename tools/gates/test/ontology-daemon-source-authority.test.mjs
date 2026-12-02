@@ -157,12 +157,7 @@ test("local maintenance sources require exact technical ports and cannot claim a
       { only: [action.kind] },
     );
   const canonical = inputs.constants.actionDeclarations.find((action) => action.kind === "task-transition");
-  for (const symbol of [
-    "decision-annotations.ts#openDecisionAnnotationStore.export:",
-    "squad-coordinator-publication.ts#makeSquadPublicationController.publishState:",
-    "squad-coordinator.ts#makeSquadCoordinator.continueLeader:",
-    "squad-run-state.ts#cancelRejectedSquadChildren:",
-  ]) {
+  for (const symbol of ["decision-annotations.ts#openDecisionAnnotationStore.export:"]) {
     const source = local.ontology.sources.find((row) => row.candidateId.includes(symbol));
     assert.ok(source, symbol);
     assert.equal(source.role, "technical-port");
@@ -233,27 +228,6 @@ test("daemon source declarations preserve actual driver and business owners", ()
     ),
   );
   for (const [candidateId, kind, route, role, port] of [
-    [
-      "action:packages/daemon:packages/daemon/src/daemon-host/squad-coordinator-publication.ts#makeSquadPublicationController.publishState:ea198c0ae8e28c5df56304a635c8ee6b",
-      "daemon-local-state",
-      "daemon-local-state",
-      "technical-port",
-      "packages/daemon/src/daemon-host/squad-coordinator-publication.ts#makeSquadPublicationController.input.runtimeSpawner.cancel",
-    ],
-    [
-      "action:packages/daemon:packages/daemon/src/daemon-host/squad-coordinator.ts#makeSquadCoordinator.continueLeader:38b1bb3e40bdc47cc1a7037af6cda8e2",
-      "daemon-local-state",
-      "daemon-local-state",
-      "technical-port",
-      "packages/daemon/src/daemon-host/squad-coordinator.ts#makeSquadCoordinator.cancel",
-    ],
-    [
-      "action:packages/daemon:packages/daemon/src/daemon-host/squad-run-state.ts#cancelRejectedSquadChildren:f2d2fea1c2a61b39b32d718b5ad786f1",
-      "daemon-local-state",
-      "daemon-local-state",
-      "technical-port",
-      "packages/daemon/src/daemon-host/squad-run-state.ts#SquadOrphanCancellation.cancel",
-    ],
     [
       "action:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#dispatchDecisionReview.spawned:5ebd47e4ea03bc9beb63e82ad5fd4a5e",
       "decision-dispatch-review",

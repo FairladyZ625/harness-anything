@@ -11,12 +11,9 @@ export const taskLeaseGuidancePolicy = {
     "Released or expired leases reconnect; expiry retains the recorded holder. Effective lease guidance names holder release. Return-to-planned retains the existing lifecycle graph and unleased-task guard.",
   defaultValue: null,
   version: 1,
-  scope: "task completion, squad continuation and return-to-planned receipts",
+  scope: "task completion and return-to-planned receipts",
   reason: "Receipts narrate one projected lease without changing TTL, reservation CAS or release authority.",
-  fixtures: [
-    "packages/daemon/test/squad-coordinator.test.ts",
-    "packages/daemon/test/lease-dead-zone-recovery.integration.test.ts",
-  ],
+  fixtures: ["packages/daemon/test/lease-dead-zone-recovery.integration.test.ts"],
   sources: [
     {
       candidateId:

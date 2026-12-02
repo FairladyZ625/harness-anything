@@ -1023,7 +1023,7 @@
         "explain": "Wire-response validator for `command-receipt/v2` GUI mutation receipts across entity commands, checking cut fidelity and optional boolean steerSupported only on runtime-spawn, and delegating committed acceptance intervals to kernel `validateReceiptAcceptance`.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:ea5981f0cb3fc098b67f9341e70fd1a8",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:21aec7726d2d58ebc04bcec2b42218c5",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt"
           }
         ],
@@ -1644,18 +1644,6 @@
           }
         ],
         "order": 16
-      },
-      {
-        "id": "daemon/src/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt",
-        "symbol": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt",
-        "explain": "Wire-response validator for squad control command receipts and embedded authorization decision records.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt:b88c13711a3be2e69a539ba8ca546f66",
-            "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt"
-          }
-        ],
-        "order": 17
       },
       {
         "id": "daemon/src/protocol/daemon-protocol-validate-task.ts#validateSessionEnvironment",

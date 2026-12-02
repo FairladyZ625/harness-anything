@@ -30,30 +30,30 @@ Direct execution and delegation are executor choices, not lifecycle choices: cre
 3. Has the same method failed twice without new evidence? Change the method, assignment, or contract before retrying. Past the review return budget and the one owner return it invites, `ha task rework` refuses a return, and from a task's second escalation `ha agenda` flags a shape signal until a Fact recorded with `--source review:premise` after the last return or escalation answers whether the task would start today, its simplest alternative, and whether sunk cost drives the call, concluding `continue`, `narrow`, or `stop` (both print the exact `ha fact record` command). Rulings narrow the contract rather than expand exceptions.
 4. Does the work require long-running exploration, measurement, or repeated trials? Delegate when it preserves the CEO's attention and gives the worker a clear result to own.
 
-When delegating, choose the identity before the model. First inspect `ha squad list` and the relevant `ha squad inspect <id>` for a matching domain team. If coordination across several workers is useful, use that squad. Otherwise inspect `ha agent list` and `ha agent inspect <id>` and select one suitable declared role. The declarations are the live roster; do not copy a personal model lineup into this skill. Choose among available identities by demonstrated capability, task fit, tool access, cost, and current availability. See [models and identity selection](references/models.md).
+When delegating, choose the identity before the model. Inspect `ha agent list` and `ha agent inspect <id>` and select one suitable declared role—either a single implementation/research worker or a Commander (`role: commander`) when coordination across several child tasks is useful. The declarations are the live roster; do not copy a personal model lineup into this skill. Choose among available identities by demonstrated capability, task fit, tool access, cost, and current availability. See [models and identity selection](references/models.md).
 
-Use a squad when it provides real coordination across at least three independent work streams or when a leader must integrate worker results. Use a direct CEO-to-worker assignment for a narrow task. If no declaration fits, create a follow-up task to add a suitable reusable identity or revise the task plan to a result the CEO can safely own. On a fresh `ha init` repository, first use `ha agent list`; if it has no implementation worker, follow [first-time worker and runtime setup](references/initialization.md) before dispatch. Do not bypass a missing role through an unbound runtime prompt, and do not invent a permanent squad for a one-time task.
+Use a persistent Commander thread (`--thread`) when it provides real coordination across multiple independent child work streams or when a leader must integrate child task results. Use a direct CEO-to-worker assignment for a narrow task. If no declaration fits, create a follow-up task to add a suitable reusable identity or revise the task plan to a result the CEO can safely own. On a fresh `ha init` repository, first use `ha agent list`; if it has no implementation worker, follow [first-time worker and runtime setup](references/initialization.md) before dispatch. Do not bypass a missing role through an unbound runtime prompt.
 
 The current task-bound entry points are:
 
 ```bash
 ha agent run <agent-id> --task <task-id> --detach
-ha squad run <squad-id> --instance <runtime-instance> --task <task-id> --detach
+ha agent run <commander-id> --task <task-id> --thread --detach
 ```
 
-Use the task's Harness-managed worktree. Do not pass `--cwd` or build a parallel working copy unless the task contract requires it. A runtime instance is execution capacity; it does not replace the agent or squad role. If task creation, worktree setup, or dispatch help differs on the installed CLI, follow that help and record the actual contract.
+Use the task's Harness-managed worktree. Do not pass `--cwd` or build a parallel working copy unless the task contract requires it. A runtime instance is execution capacity; it does not replace the agent role. If task creation, worktree setup, or dispatch help differs on the installed CLI, follow that help and record the actual contract.
 
 ## Write a complete delegation contract
 
 Every delegated task must answer five questions in its authoritative task plan:
 
-| Question | Required content |
-| --- | --- |
-| Context | Why the work matters; source material; current state; callers; evidence and assumptions the worker can challenge. |
-| Request | One observable outcome, including permission to report that a premise or task contract is false. |
-| Output | Concrete artifact or code result, recipient, location, verification, and report format. |
-| Constraints | Applicable policy, authority, budget, and only the paths another active owner or a protected boundary forbids changing. |
-| Checkpoint | When to report, what counts as a stop, how to raise a risk, and how to challenge the request with an evidence-backed alternative. |
+| Question    | Required content                                                                                                                  |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Context     | Why the work matters; source material; current state; callers; evidence and assumptions the worker can challenge.                 |
+| Request     | One observable outcome, including permission to report that a premise or task contract is false.                                  |
+| Output      | Concrete artifact or code result, recipient, location, verification, and report format.                                           |
+| Constraints | Applicable policy, authority, budget, and only the paths another active owner or a protected boundary forbids changing.           |
+| Checkpoint  | When to report, what counts as a stop, how to raise a risk, and how to challenge the request with an evidence-backed alternative. |
 
 Give a worker enough repository context to find the root cause and actual callers. Expected paths are navigation hints, not an allowlist. For file ownership, write the deny list: paths an active worker is changing and protected surfaces. Establish active ownership from live task/dispatch/PR evidence; a dirty worktree alone does not prove someone is still working. If no owner or active execution can be found, do not reserve a dead path indefinitely. Resolve real conflicts before dispatch.
 
@@ -63,7 +63,7 @@ See [roles and the three-tier contract](references/roles.md), [delegation packet
 
 ## Supervise durable work, not just a command response
 
-Start a supervisory tick from `ha agenda`, then inspect durable state with `ha task show <task-id>`, `ha task dispatches <task-id>`, `ha runtime status --task <task-id>`, or `ha squad status <squad-run-id>`. A dispatch receipt is not completion; a quiet log or absent local process is not remote failure.
+Start a supervisory tick from `ha agenda`, then inspect durable state with `ha task show <task-id>`, `ha task dispatches <task-id>`, `ha runtime status --task <task-id>`, or `ha runtime collect <task-id>`. A dispatch receipt is not completion; a quiet log or absent local process is not remote failure.
 
 **Liveness != Convergence:** Heartbeats, active process status, or scrolling logs show budget spend, not forward progress. On every check, inspect durable convergence signals—`git rev-parse HEAD` (or artifact version), changed files, and failing gate/test counts—against the plan, then take one useful authorized action and record material progress with its next owner and trigger (created tasks or promised actions are not progress). If the same `Execution` goes through `>= 3` consecutive dispatches or `--recover-dispatch` attempts without advancing `HEAD` and monotonically shrinking failing gate/test counts, forbid further `--recover-dispatch` or blind re-dispatches: stop immediately, run a root-cause audit, re-cut the contract, or finish the work directly.
 
@@ -95,13 +95,13 @@ For PR queues, stacked changes, post-merge failures, or release status, read [in
 
 ## Reference map
 
-| Situation | Read |
-| --- | --- |
-| Choose the executor and identity, choose a slice, challenge overengineering | [management](references/management.md), [models](references/models.md) |
-| Create a task, choose a declaration, handle concurrent write ownership | [dispatch](references/dispatch.md), [roles](references/roles.md), [delegation packet](assets/delegation-packet.md) |
-| Monitor work, recover a lost turn, or hand off | [supervision](references/supervision.md), [continuation packet](assets/continuation.md) |
-| Validate claims, investigate a misleading status or failed check | [evidence](references/evidence.md), [verification](references/verification.md) |
-| Review a delivery or close a milestone | [acceptance](references/acceptance.md), [review packet](assets/review-packet.md), [audit packet](assets/audit-packet.md) |
-| Create a pull request, diagnose integration, handle a post-merge issue | [integration](references/integration.md) |
-| Locate user knowledge or record a new observation | [initialization](references/initialization.md), [knowledge map](assets/knowledge-map.md), [observation](assets/observation.md) |
-| Change this skill after a recurring cross-project lesson | [maintenance](references/maintenance.md), [skill iteration guide](references/iteration-tutorial.md) |
+| Situation                                                                   | Read                                                                                                                           |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Choose the executor and identity, choose a slice, challenge overengineering | [management](references/management.md), [models](references/models.md)                                                         |
+| Create a task, choose a declaration, handle concurrent write ownership      | [dispatch](references/dispatch.md), [roles](references/roles.md), [delegation packet](assets/delegation-packet.md)             |
+| Monitor work, recover a lost turn, or hand off                              | [supervision](references/supervision.md), [continuation packet](assets/continuation.md)                                        |
+| Validate claims, investigate a misleading status or failed check            | [evidence](references/evidence.md), [verification](references/verification.md)                                                 |
+| Review a delivery or close a milestone                                      | [acceptance](references/acceptance.md), [review packet](assets/review-packet.md), [audit packet](assets/audit-packet.md)       |
+| Create a pull request, diagnose integration, handle a post-merge issue      | [integration](references/integration.md)                                                                                       |
+| Locate user knowledge or record a new observation                           | [initialization](references/initialization.md), [knowledge map](assets/knowledge-map.md), [observation](assets/observation.md) |
+| Change this skill after a recurring cross-project lesson                    | [maintenance](references/maintenance.md), [skill iteration guide](references/iteration-tutorial.md)                            |

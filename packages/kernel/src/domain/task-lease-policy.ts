@@ -55,8 +55,6 @@ export const taskLeasePolicy = {
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-proof.ts#completeProof.noActiveLease:7a2d1202b14404915124f1fd3c39de29",
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-proof.ts#completeProof.noActiveLease:7a2d1202b14404915124f1fd3c39de29:2",
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-proof.ts#completeProof.noActiveLease:7a2d1202b14404915124f1fd3c39de29:3",
-    "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-squad-child.ts#settleSquadChildAssignment.release:2991c295bc25420e69d71f74c505b837",
-    "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-squad-child.ts#settleSquadChildAssignment:a4f0a8f9f7c5d827695be49cd05073e6",
     "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-task-maintenance.ts#supersedeWithNewTask:81c4b83f01cadd693b648e6f8420a82a",
     "policy:packages/application:packages/application/src/commands/task-mutation.ts#terminalExecutionRuntimeBinding:ea5eac8b5b51037492fb4ab946496412",
     "policy:packages/application:packages/application/src/commands/task-progress-append.ts#appendProgress.recoverySnapshot:a22f1b86a9270d69a51019d7fab3c976",
