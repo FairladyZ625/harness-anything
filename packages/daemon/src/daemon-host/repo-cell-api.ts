@@ -1052,7 +1052,7 @@ export function createRepoCellApi(
       if (
         typeof authorizedBinding.source === "object" &&
         authorizedBinding.source.kind === "node" &&
-        dispatch?.payload.taskId &&
+        (dispatch?.payload.taskId || dispatch?.payload.reviewTarget?.kind === "decision") &&
         (action.kind === "archive" ||
           (runtimeSessionActionIds.includes(action.type as never) &&
             action.type !== "runtime_session_started" &&
@@ -1100,11 +1100,13 @@ export function createRepoCellApi(
                 : dispatch.payload.role === "coordinator"
                   ? ("coordinator" as const)
                   : ("implementation" as const)
-              : dispatch.payload.reviewTarget
-                ? null
-                : dispatch.payload.role === "read-only"
-                  ? "read-only"
-                  : "session";
+              : dispatch.payload.reviewTarget?.kind === "decision" && dispatch.payload.role === "reviewer"
+                ? ("reviewer" as const)
+                : dispatch.payload.reviewTarget
+                  ? null
+                  : dispatch.payload.role === "read-only"
+                    ? "read-only"
+                    : "session";
         const execution: RuntimeExecutionPrincipal | null =
           receipt.outcome === "applied" &&
           dispatch &&
@@ -1135,7 +1137,11 @@ export function createRepoCellApi(
             : null;
         if (execution)
           requireCurrentExecutionScope({
-            action: execution.taskId ? { kind: "task-show", taskId: execution.taskId } : { kind: "runtime-status" },
+            action: execution.taskId
+              ? { kind: "task-show", taskId: execution.taskId }
+              : execution.reviewDecisionId
+                ? { kind: "decision-show", decisionId: execution.reviewDecisionId }
+                : { kind: "runtime-status" },
             binding: { ...authorizedBinding, actor: runtimeExecutionActor(execution), executionPrincipal: execution },
             projection: context.projection,
             now: context.now(),

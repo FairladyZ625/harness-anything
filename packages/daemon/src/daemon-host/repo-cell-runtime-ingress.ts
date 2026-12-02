@@ -24,6 +24,13 @@ import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RepoCellBinding, RuntimeIngressAction } from "./repo-cell-types.ts";
 import type { RepoCellActionContext } from "./repo-cell-types.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
+import { reviewDispatchGroupSettled } from "./review-dispatch-state.ts";
+import {
+  rejectOtherDecisionReviewInFlight,
+  decisionReviewAlreadyRecorded,
+  decisionReviewDispatchKey,
+  readDecisionReviewCut,
+} from "./task-review-dispatch.ts";
 import { noChanges } from "@harness-anything/application/internal/commands/entity-action-write-helpers.ts";
 import { requireTaskWriterAdmission, requireDispatchLifecycleAdmission } from "./runtime-dispatch-admission.ts";
 import {
@@ -175,6 +182,55 @@ export function appendAuxiliaryRuntimeIngress(
               "Implementation dispatch requires this node's canonical task lease.",
             );
         }
+      } else if (dispatch.role === "reviewer" || action.payload.reviewTarget !== undefined) {
+        const target = action.payload.reviewTarget as
+          | { readonly kind?: unknown; readonly decisionId?: unknown; readonly digest?: unknown }
+          | undefined;
+        if (
+          dispatch.executionId !== null ||
+          dispatch.role !== "reviewer" ||
+          target?.kind !== "decision" ||
+          typeof target.decisionId !== "string" ||
+          !target.decisionId ||
+          typeof target.digest !== "string" ||
+          !target.digest
+        )
+          throw cell.cellCodedError(
+            "runtime_scope_mismatch",
+            "Decision reviewer dispatch requires a reviewer role and decision review target.",
+          );
+        const cut = readDecisionReviewCut(cell.projection, target.decisionId, target.digest);
+        rejectOtherDecisionReviewInFlight(cell.projection, cut.decisionId, cut.digest, cut.current.reviews);
+        const baseKey = decisionReviewDispatchKey(cut.decisionId, cut.digest),
+          dispatchKey = action.payload.dispatchKey,
+          attemptSuffix =
+            typeof dispatchKey === "string" && dispatchKey.startsWith(`${baseKey}:attempt`)
+              ? dispatchKey.slice(baseKey.length + ":attempt".length)
+              : null;
+        if (dispatchKey !== baseKey && (!attemptSuffix || !/^\d+$/u.test(attemptSuffix)))
+          throw cell.cellCodedError(
+            "runtime_scope_mismatch",
+            `Decision review dispatch key ${String(dispatchKey)} does not match ${cut.decisionId}:${cut.digest}.`,
+          );
+        const conflictingSameDigest = cell.projection
+          .readRuntimeDispatchesByDecision(cut.decisionId)
+          .find(({ event }) => {
+            const eventTarget = event.payload.reviewTarget as
+              | { readonly kind?: unknown; readonly digest?: unknown }
+              | undefined;
+            return (
+              eventTarget?.kind === "decision" &&
+              eventTarget.digest === cut.digest &&
+              event.payload.dispatchKey !== dispatchKey &&
+              !reviewDispatchGroupSettled({ projection: cell.projection }, event.payload) &&
+              !decisionReviewAlreadyRecorded(cut.current.reviews, cut.digest, event.payload.runtimeSessionId)
+            );
+          });
+        if (conflictingSameDigest)
+          throw cell.cellCodedError(
+            "review_dispatch_failed",
+            `Decision ${cut.decisionId} already has active review dispatch ${conflictingSameDigest.event.payload.dispatchId} for digest ${cut.digest}.`,
+          );
       }
     }
     admitHandoffDispatch(cell, action.payload, binding);

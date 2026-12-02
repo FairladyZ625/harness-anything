@@ -85,22 +85,7 @@ export async function runTaskCommandWithDocs(
   // A carried base must be a real cut in this center's history. Unrelated
   // events may advance the head; the document adjudication below compares
   // each carried path's base against its current blob in the same queue turn.
-  if (mirrorBaseCut !== undefined) {
-    const baseEvent = cell.store.readEventAtRevision?.(mirrorBaseCut.revision);
-    if (
-      mirrorBaseCut.revision > headRevision ||
-      !baseEvent ||
-      mirrorBaseCut.headDigest !==
-        `sha256:${sha256Text(
-          serializeEventHead({
-            revision: baseEvent.workspaceRevision,
-            opId: baseEvent.opId,
-            eventDigest: `sha256:${sha256Text(serializePersistedCanonicalEvent(baseEvent))}`,
-          }),
-        )}`
-    )
-      return cell.rejected(opId, "mirror_behind_center");
-  }
+  if (!mirrorBaseCutMatches(cell, mirrorBaseCut)) return cell.rejected(opId, "mirror_behind_center");
   const reservingTaskId =
     getExecutableEntityAction(taskAction.kind)?.execution?.lifecycle?.coordination === "reserve" ? taskId : undefined;
   if (reservingTaskId !== undefined) {
@@ -669,4 +654,31 @@ export function acceptPreparedTaskSurfaceWrites(
   cell.input.killpoint?.("before_response_write");
   cell.input.killpoint?.("after_response_write");
   return receipts;
+}
+
+export function mirrorBaseCutMatches(cell: Pick<RepoCellActionContext, "store">, mirrorBaseCut: unknown): boolean {
+  if (mirrorBaseCut === undefined) return true;
+  if (
+    mirrorBaseCut === null ||
+    typeof mirrorBaseCut !== "object" ||
+    typeof (mirrorBaseCut as { readonly revision?: unknown }).revision !== "number" ||
+    typeof (mirrorBaseCut as { readonly headDigest?: unknown }).headDigest !== "string"
+  )
+    return false;
+  const cut = mirrorBaseCut as { readonly revision: number; readonly headDigest: string },
+    headRevision = cell.store.readHead()?.revision ?? 0,
+    baseEvent = cell.store.readEventAtRevision?.(cut.revision);
+  return (
+    cut.revision <= headRevision &&
+    baseEvent !== undefined &&
+    baseEvent !== null &&
+    cut.headDigest ===
+      `sha256:${sha256Text(
+        serializeEventHead({
+          revision: baseEvent.workspaceRevision,
+          opId: baseEvent.opId,
+          eventDigest: `sha256:${sha256Text(serializePersistedCanonicalEvent(baseEvent))}`,
+        }),
+      )}`
+  );
 }

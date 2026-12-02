@@ -45,6 +45,8 @@ import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
 import { runFactAction } from "./repo-cell-fact-action.ts";
 import { deriveActionResult } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
 import type { TaskCommandWithDocsAction } from "./repo-cell-task-command-docs.ts";
+import { mirrorBaseCutMatches } from "./repo-cell-task-command-docs.ts";
+import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { runVerticalDeclarationAction } from "./vertical-declaration-action.ts";
 import { attestGateWitness } from "./repo-cell-witness-adapters.ts";
 import { projectedTaskWriteRefusal } from "./projection-readiness.ts";
@@ -306,6 +308,32 @@ export function executeRepoAction(
       }
       const { docChanges: _droppedDocs, mirrorBaseCut: _droppedBase, ...cleaned } = action;
       action = cleaned as RepoTaskAction;
+    } else if (action.kind === "decision-review") {
+      const intent = parseDocWriteIntent(
+        {
+          schema: "doc-write-intent/v1",
+          executionId: null,
+          baseLedgerSha: cell.store.currentCut(),
+          changes: action.docChanges,
+        },
+        cell.input.repoId,
+      );
+      return (async () => {
+        try {
+          if (!mirrorBaseCutMatches(cell, action.mirrorBaseCut))
+            return cell.rejected(cell.operationId(action, binding, cell.input.repoId, 0), "mirror_behind_center");
+          const resolved = cell.decisionProposalAction(cell.rootDir, action, () => cell.settings.read());
+          if (binding.executionPrincipal)
+            requireCurrentExecutionScope({ action: resolved, binding, projection: cell.projection, now: cell.now() });
+          return await cell.entityActionExecutor.run(
+            resolved,
+            binding,
+            cell.operationId(resolved, binding, cell.input.repoId, 0),
+          );
+        } finally {
+          recycleClaims(cell.rootDir, intent);
+        }
+      })();
     } else {
       return cell.runTaskCommandWithDocs(action as TaskCommandWithDocsAction, binding);
     }
@@ -425,6 +453,16 @@ export function executeRepoAction(
   if (action.kind.startsWith("fact-")) return runFactAction(cell, action, binding);
   if (action.kind.startsWith("decision-")) {
     const resolved = cell.decisionProposalAction(cell.rootDir, action, () => cell.settings.read());
+    if (binding.executionPrincipal && action.kind === "decision-review")
+      requireCurrentExecutionScope({
+        action:
+          typeof action.fromFile === "string" && resolved.fromFile === undefined
+            ? { ...resolved, fromFile: action.fromFile }
+            : resolved,
+        binding,
+        projection: cell.projection,
+        now: cell.now(),
+      });
     return cell.entityActionExecutor.run(
       resolved,
       binding,

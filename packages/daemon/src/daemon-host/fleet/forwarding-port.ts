@@ -127,28 +127,55 @@ export async function forward(input: {
   }
   const action = input.intent.inputs as RepoTaskAction;
   const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule",
-    squadControl = action.kind === "squad-run" || action.kind === "squad-cancel";
-  if (scheduleAction || squadControl) {
+    squadControl = action.kind === "squad-run" || action.kind === "squad-cancel",
+    decisionDispatchReview = action.kind === "decision-dispatch-review";
+  if (scheduleAction || squadControl || decisionDispatchReview) {
+    if (input.auth.executionPrincipal && !input.auth.executionCredential) throw executionCredentialRejected();
     if (scheduleAction && (input.auth.executionPrincipal || input.auth.executionCredential))
       throw executionCredentialRejected();
-    const bound = scheduleAction ? await bindPersonSession(input, workspaceRoot) : runtimeAuth;
+    if (decisionDispatchReview && input.auth.executionPrincipal && input.auth.executionPrincipal.role !== "session")
+      throw executionCredentialRejected("self-approval");
+    const bound =
+      scheduleAction || decisionDispatchReview ? await bindPersonSession(input, workspaceRoot) : runtimeAuth;
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+    if (
+      decisionDispatchReview &&
+      input.auth.executionPrincipal &&
+      input.auth.executionPrincipal.personId !== localDefaultBinding(bound).actor.principal.personId
+    )
+      throw executionCredentialRejected();
     const {
       kind: _kind,
       executor: _executor,
       wait: _wait,
       noStream: _noStream,
       detach: _detach,
+      createMode: _createMode,
+      verb: _verb,
+      commandType: _commandType,
+      planSource: _planSource,
       ...runtimeAction
     } = action;
+    const forwardedAuth = {
+      ...bound,
+      ...(input.auth.executionPrincipal ? { executionPrincipal: input.auth.executionPrincipal } : {}),
+      ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
+      ...(signal ? { connectionSignal: signal } : {}),
+    };
     return raceLifetime(
-      input.runRuntime(
-        {
-          ...config,
-          method: scheduleAction ? "repo.schedule.run" : "repo.squad.control",
-          action: { ...runtimeAction, kind: action.kind } as JsonObject,
-        },
-        { ...bound, ...(signal ? { connectionSignal: signal } : {}) },
+      forwardedRuntimeAuthContext.run(forwardedAuth, () =>
+        input.runRuntime(
+          {
+            ...config,
+            method: scheduleAction
+              ? "repo.schedule.run"
+              : decisionDispatchReview
+                ? "repo.decision.dispatchReview"
+                : "repo.squad.control",
+            action: { ...runtimeAction, kind: action.kind } as JsonObject,
+          },
+          forwardedAuth,
+        ),
       ),
       signal,
     );

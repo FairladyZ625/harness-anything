@@ -1856,6 +1856,27 @@
         "order": 1354
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-runtime.ts#openFleetEdgeRuntime.run.launchSession:1bc29a02447fa059dcf519b27996439a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/runtime-spawner.ts#makeRuntimeSpawner.spawn",
+        "order": 10026
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-runtime.ts#openFleetEdgeRuntime.run.launchSession:3d353fe2184a296543d5df747e6d8ee3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+        "order": 10027
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-runtime.ts#openFleetEdgeRuntime.run.launchSession:7b4b55172cecab2a9231c13445f72c59",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+        "order": 10028
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-runtime.ts#openFleetEdgeRuntime.run.receipt:1459b3858c0fb8b9d4747af85836ca05",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -2484,6 +2505,13 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
         "order": 1383
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/forwarding-port.ts#forward:2fedf3bb14000c2cba8edc954f84b88d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+        "order": 10029
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/node-retirement.ts#createNodeRetirement.inspect:447ce0f832f0ee3c92c64857184c1fe2",
@@ -3479,6 +3507,13 @@
         "role": "technical-port",
         "port": "packages/application/src/commands/entity-action-catalog-executor.ts#makeEntityActionCatalogExecutor.run",
         "order": 374
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-action-dispatch.ts#executeRepoAction:2f41c1cfaee90be4a5bdf958e71350c6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/application/src/commands/entity-action-catalog-executor.ts#makeEntityActionCatalogExecutor.run",
+        "order": 10030
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-action-dispatch.ts#executeRepoAction:52611581169a40a1e2837621f5283a0e",

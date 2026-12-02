@@ -1541,7 +1541,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
               },
             }
           : {}),
-        ...(!taskId && !reviewerBinding && !decisionReviewTarget && daemonRoute
+        ...(!taskId &&
+        daemonRoute &&
+        ((Boolean(input.remote) && decisionReviewTarget && reviewerBinding) ||
+          (!reviewerBinding && !decisionReviewTarget))
           ? {
               execution: {
                 repoId: input.repoId,
@@ -1551,7 +1554,8 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                 dispatchId: newDispatchId,
                 taskId: null,
                 executionId: null,
-                role: dispatchRole === "read-only" ? "read-only" : "session",
+                role: decisionReviewTarget ? "reviewer" : dispatchRole === "read-only" ? "read-only" : "session",
+                ...(decisionReviewTarget ? { surfaces: [], reviewDecisionId: decisionReviewTarget.decisionId } : {}),
               },
             }
           : {}),

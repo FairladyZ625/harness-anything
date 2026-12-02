@@ -37,6 +37,11 @@ import { validateFleetOverview, type FleetOverviewResult } from "../src/daemon-h
 import { executeRepoAction } from "../src/daemon-host/repo-cell-action-dispatch.ts";
 import { bindVerifiedExecutorClaim } from "../src/daemon-host/repo-cell-authorization.ts";
 import { BuiltinPolicyAdapter } from "@harness-anything/authorization/builtin";
+import { openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
+import {
+  findPersistedRuntimeExecutionPrincipal,
+  recordRuntimeExecutionPrincipal,
+} from "../src/daemon-host/runtime-execution-principal-store.ts";
 import { fakeKeycloak } from "./keycloak.fixtures.ts";
 
 import { center, principal, executionLifecycle } from "./runtime-execution-credential.fixtures.ts";
@@ -1535,5 +1540,195 @@ test("read-only projections strip secrets, headers, credentialRefs, baseUrls, ho
     "~/secrets/token.txt",
   ]) {
     assert.equal(serializedOverview.includes(forbidden), false, `fleet overview must not leak ${forbidden}`);
+  }
+});
+
+test("decision reviewer credentials enforce strict single-decision and carried artifact scope while persisting null task bindings", () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "decision-reviewer-credential-"));
+  try {
+    const p = {
+        ...principal(),
+        dispatchId: "dispatch_0123456789abcdef01234567",
+        runtimeSessionId: "runtime_0123456789abcdef01234567",
+        taskId: null,
+        executionId: null,
+        role: "reviewer" as const,
+        reviewDecisionId: "dec_bound",
+        source: { kind: "node" as const, nodeId: "edge-one" },
+      },
+      actor = {
+        principal: { personId: p.personId },
+        executor: { kind: "agent" as const, id: `runtime-session:${p.runtimeSessionId}` },
+      },
+      targetDigest = "sha256:decision-cut-1",
+      expectedReportPath = `decisions/decision-dec_bound/artifacts/reports/${p.dispatchId}.md`,
+      expectedPacketPath = `decisions/decision-dec_bound/artifacts/reports/${p.dispatchId}.json`;
+    openDispatchStream(rootDir, {
+      repoId: p.repoId,
+      dispatchId: p.dispatchId,
+      runtimeSessionId: p.runtimeSessionId,
+      taskId: null,
+      executionId: null,
+      reviewTarget: { kind: "decision", decisionId: "dec_bound", digest: targetDigest },
+      agentId: "closeout-reviewer",
+      role: "reviewer",
+      instanceId: "codex-edge",
+      model: "gpt-5.6-sol",
+      cwd: `harness/decisions/decision-dec_bound`,
+      prompt: "Review decision dec_bound",
+      startedAt: new Date().toISOString(),
+      binding: { actor: { principal: { personId: p.personId }, executor: null }, source: p.source },
+    });
+    recordRuntimeExecutionPrincipal(
+      rootDir,
+      p.repoId,
+      p.runtimeSessionId,
+      "exec-cred-decision-reviewer",
+      p.personId,
+      p.expiresAt,
+      [],
+    );
+    const persisted = findPersistedRuntimeExecutionPrincipal(rootDir, p.runtimeSessionId, p.dispatchId);
+    assert.ok(persisted);
+    assert.equal(persisted.role, "reviewer");
+    assert.equal(persisted.taskId, null);
+    assert.equal(persisted.executionId, null);
+    assert.equal(persisted.reviewDecisionId, "dec_bound");
+
+    const projection = {
+        read: () => {
+          throw new Error("decision reviewer scope must not read a null task");
+        },
+        readDispatchLifecycle(query: unknown) {
+          return executionLifecycle(this, query);
+        },
+        readRuntimeSession: () => ({
+          liveness: "live",
+          outcome: null,
+          taskBindings: [],
+        }),
+        readRuntimeDispatch: () => ({
+          actor,
+          source: p.source,
+          payload: {
+            dispatchId: p.dispatchId,
+            taskId: null,
+            executionId: null,
+            role: "reviewer",
+            reviewTarget: { kind: "decision", decisionId: "dec_bound", digest: targetDigest },
+          },
+        }),
+        readDecision: () => ({ decision: { status: "proposed", reviews: [] } }),
+        currentLease: () => null,
+      } as never,
+      binding = { executionPrincipal: p, actor, source: p.source },
+      now = new Date().toISOString(),
+      validDocChange = (docPath: string) => ({
+        path: docPath,
+        baseBlobSha256: null,
+        policyId: "decision-report",
+        candidate: {
+          ref: "doc-sync-claims/0123456789abcdef0123456789abcdef",
+          sha256: "a".repeat(64),
+          size: 42,
+          mediaType: "text/markdown",
+        },
+      }),
+      validCarriedAction = {
+        kind: "decision-review",
+        decisionId: "dec_bound",
+        reviewId: `review-${p.dispatchId}`,
+        reviewContentDigest: targetDigest,
+        reportRef: `harness/${expectedReportPath}`,
+        docChanges: [validDocChange(expectedReportPath), validDocChange(expectedPacketPath)],
+      };
+
+    assert.doesNotThrow(() => requireExecutionActionScope(p, { kind: "decision-review", decisionId: "dec_bound" }));
+    assert.doesNotThrow(() => requireCurrentExecutionScope({ action: validCarriedAction, binding, projection, now }));
+    assert.doesNotThrow(() =>
+      requireCurrentExecutionScope({
+        action: {
+          kind: "decision-review",
+          decisionId: "dec_bound",
+          fromFile: `harness/${expectedPacketPath}`,
+        },
+        binding,
+        projection,
+        now,
+      }),
+    );
+    assert.doesNotThrow(() =>
+      requireCurrentExecutionScope({
+        action: {
+          kind: "runtime-run",
+          executionRuntimeIngress: { kind: "archive", archive: { runtimeSessionId: p.runtimeSessionId } },
+        },
+        binding: { ...binding, actor: { principal: { personId: p.personId }, executor: null } },
+        projection,
+        hostSettlement: true,
+        now,
+      }),
+    );
+
+    // Negative cases: cross-decision, arbiter/admin, re-dispatch, task review, forged reviewId/digest, out-of-bounds docChanges, inline JSON
+    assert.throws(() => requireExecutionActionScope(p, { kind: "decision-review", decisionId: "dec_other" }), {
+      code: "execution_credential_rejected",
+    });
+    assert.throws(() => requireExecutionActionScope(p, { kind: "decision-accept", decisionId: "dec_bound" }), {
+      code: "execution_credential_rejected",
+    });
+    assert.throws(() => requireExecutionActionScope(p, { kind: "decision-dispatch-review", decisionId: "dec_bound" }), {
+      code: "execution_credential_rejected",
+    });
+    assert.throws(() => requireExecutionActionScope(p, { kind: "task-review-execution", taskId: "task-1" }), {
+      code: "execution_credential_rejected",
+    });
+    assert.throws(
+      () =>
+        requireCurrentExecutionScope({
+          action: { ...validCarriedAction, reviewId: "review-forged" },
+          binding,
+          projection,
+          now,
+        }),
+      { code: "execution_credential_rejected" },
+    );
+    assert.throws(
+      () =>
+        requireCurrentExecutionScope({
+          action: { ...validCarriedAction, reviewContentDigest: "sha256:stale-cut" },
+          binding,
+          projection,
+          now,
+        }),
+      { code: "execution_credential_rejected" },
+    );
+    assert.throws(
+      () =>
+        requireCurrentExecutionScope({
+          action: { ...validCarriedAction, docChanges: [validDocChange("decisions/decision-dec_bound/decision.md")] },
+          binding,
+          projection,
+          now,
+        }),
+      { code: "execution_credential_rejected" },
+    );
+    assert.throws(
+      () =>
+        requireCurrentExecutionScope({
+          action: {
+            kind: "decision-review",
+            decisionId: "dec_bound",
+            reviewId: `review-${p.dispatchId}`,
+            reviewContentDigest: targetDigest,
+          },
+          binding,
+          projection,
+          now,
+        }),
+      { code: "execution_credential_rejected" },
+    );
+  } finally {
+    removeTempRepository(rootDir);
   }
 });

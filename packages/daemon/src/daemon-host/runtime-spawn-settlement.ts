@@ -1247,9 +1247,18 @@ async function reviewerReviewRegistered(
             review.reviewId === reviewId || review.actor.executor?.id === `runtime-session:${active.runtimeSessionId}`,
         )
     );
-  return active.decisionReviewTarget !== null && active.decisionReviewTarget !== undefined
-    ? decisionReviewRegistered(context, active.decisionReviewTarget, active.dispatchId)
-    : false;
+  if (active.decisionReviewTarget !== null && active.decisionReviewTarget !== undefined) {
+    if (context.input.remote?.decisionReviewRegistered)
+      return context.input.remote.decisionReviewRegistered({
+        decisionId: active.decisionReviewTarget.decisionId,
+        digest: active.decisionReviewTarget.digest,
+        dispatchId: active.dispatchId,
+      });
+    return context.input.projection !== undefined
+      ? decisionReviewRegistered(context, active.decisionReviewTarget, active.dispatchId)
+      : false;
+  }
+  return false;
 }
 
 /** The registration witness for a dispatched Decision review: the Decision carries a review by
