@@ -75,13 +75,13 @@ import {
   runtimeTaskLeaseRequiredMessage,
 } from "../runtime-engine/runtime-spawn-errors.ts";
 import {
-  assembleAgentPrompt,
-  assembleUnboundPrompt,
+  assembleDispatchPrompt,
   assembleScheduledMission,
   assembleTaskMission,
   dispatchMissionForPermission,
   decisionReviewTarget as parseDecisionReviewTarget,
   prepareRuntimeInstance,
+  resolveRuntimeDispatchRole,
   resolveRuntimeInstanceCandidates,
   runtimeMissionName,
   resolveRuntimeMission,
@@ -127,7 +127,7 @@ import { runtimeDispatchRequestedPayload } from "../runtime-engine/runtime-spawn
 import { daemonCliBinDirectory, prepareBoundRuntimeLaunch } from "./runtime-spawn-context.ts";
 import type { RuntimeEventOf, RuntimeEventType, RuntimeSpawnerContext } from "./runtime-spawn-context.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
-import { runtimeExecutionRoleForLaunch, taskExecutionSurfaces } from "./runtime-execution-scope.ts";
+import { taskExecutionSurfaces } from "./runtime-execution-scope.ts";
 import {
   assertReviewerTarget,
   parseTaskReviewTarget,
@@ -898,6 +898,16 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                       })
                     : mission,
               readOnlyDispatch = effectivePermissionMode === "read-only",
+              resolvedRole = resolveRuntimeDispatchRole({
+                agentRole: agent?.role,
+                requestedRole: role,
+                taskId,
+                readOnlyAttach,
+                trustedSchedule: Boolean(trustedSchedule),
+                reviewerBinding,
+                decisionReviewTarget: Boolean(decisionReviewTarget),
+                readOnlyCeiling: readOnlyDispatch || unboundReadOnlyAgent,
+              }),
               // The mounted skill opts both delivery and review dispatches in (`dec_43F5EA40143C5BD729EF90D030` CH1).
               // Delivery proposals go in the task package, review proposals in the review report, and read-only dispatches omit them.
               selfIteration =
@@ -936,23 +946,17 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                   }),
                 }),
               ),
-              assembledPrompt = agent
-                ? assembleAgentPrompt(
-                    role === "reviewer" ? { ...agent, role } : agent,
-                    dispatchMission,
-                    preset,
-                    resolvedSkills,
-                    privateReads,
-                    outputShape,
-                  )
-                : taskMission || role === "reviewer"
-                  ? assembleUnboundPrompt(
-                      dispatchMission,
-                      role === "reviewer" ? role : undefined,
-                      privateReads,
-                      outputShape,
-                    )
-                  : dispatchMission,
+              assembledPrompt = assembleDispatchPrompt({
+                agent,
+                mission: dispatchMission,
+                hasTaskMission: Boolean(taskMission),
+                requestedRole: role,
+                promptRole: resolvedRole.promptRole,
+                preset,
+                resolvedSkills,
+                privateReads,
+                outputShape,
+              }),
               // Scheduled Squad leaders answer the squad decision protocol; the run settles
               // the occurrence. Every dispatch still receives its own rendered dispatch id.
               prompt = renderDispatchPrompt(
@@ -1026,6 +1030,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
               effectiveMcpPolicy,
               callbackRelay,
               readOnlyDispatch,
+              resolvedRole,
               prompt,
               prepared,
               cloudRelay,
@@ -1049,6 +1054,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         effectiveMcpPolicy,
         callbackRelay,
         readOnlyDispatch,
+        resolvedRole,
         prompt,
         preview,
         cloudRelay,
@@ -1094,20 +1100,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
     const executionTarget = runtimeSpawnerDelegates.runtimeExecutionTarget(input.cloudRuntime, definition.instanceId);
     const cloudTarget = executionTarget.kind === "cloud" ? executionTarget : undefined;
     const executionAttempt = fallbackAttempt?.attemptIndex ?? 0;
-    const tasklessExecutionRole =
-        !taskId && !trustedSchedule && !reviewerBinding && !decisionReviewTarget
-          ? runtimeExecutionRoleForLaunch({
-              taskId: null,
-              role: role === "reviewer" ? "reviewer" : "session",
-              readOnlyCeiling: launchedPermissionMode === "read-only" || unboundReadOnlyAgent,
-            })
-          : null,
-      dispatchRole =
-        tasklessExecutionRole === "read-only"
-          ? "read-only"
-          : taskId && !readOnlyAttach && !reviewerBinding && agent?.role === "commander" && role === undefined
-            ? "coordinator"
-            : role;
+    const dispatchRole = resolvedRole.dispatchRole;
     if (dispatchRole === "read-only" && !daemonRoute)
       throw runtimeSpawnError(
         "runtime_preconditions_unavailable",
@@ -1533,11 +1526,8 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                 dispatchId: newDispatchId,
                 taskId,
                 executionId: taskBinding!.executionId,
-                role: reviewerBinding ? "reviewer" : dispatchRole === "coordinator" ? "coordinator" : "implementation",
-                surfaces: taskExecutionSurfaces(
-                  taskSnapshot?.task ?? null,
-                  reviewerBinding ? "reviewer" : dispatchRole === "coordinator" ? "coordinator" : "implementation",
-                ),
+                role: resolvedRole.taskExecutionRole,
+                surfaces: taskExecutionSurfaces(taskSnapshot?.task ?? null, resolvedRole.taskExecutionRole),
               },
             }
           : {}),
@@ -1664,6 +1654,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         runtimeInstances,
         selectionStrategy: input.readSettings?.().runtime.selectionStrategy,
         githubCredentialNotice: prepared.githubCredentialNotice,
+        roleMismatchNotice: resolvedRole.roleMismatchNotice,
         readOnlyDispatch,
         authorizationDecision,
       });
@@ -1940,30 +1931,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       binding: RuntimeBinding,
       options?: { readonly remoteControlRequestId?: string; readonly remoteControlOpId?: string },
     ) => steerRuntime(extracted, payload, binding, options),
-    activeRuntimeSessionIds: (): readonly string[] => [...activeRuntimeHandles.keys()],
-    activeRuntimeCount: (): number => activeRuntimeHandles.size,
-    isRuntimeActive: (runtimeSessionId: string): boolean => {
-      const runtimeHandles = activeRuntimeHandles;
-      return runtimeHandles.has(runtimeSessionId);
-    },
-    activeDispatchId: (runtimeSessionId: string): string | null => {
-      const runtimeHandles = activeRuntimeHandles;
-      return runtimeHandles.get(runtimeSessionId)?.dispatchId ?? null;
-    },
-    activeRuntimeForSelector: (
-      selector: { readonly dispatchId: string } | { readonly runtimeSessionId: string },
-    ): { readonly runtimeSessionId: string; readonly dispatchId: string } | null => {
-      const runtimeHandles = activeRuntimeHandles;
-      if ("runtimeSessionId" in selector) {
-        const active = runtimeHandles.get(selector.runtimeSessionId);
-        return active ? { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId } : null;
-      }
-      for (const active of runtimeHandles.values()) {
-        if (active.dispatchId === selector.dispatchId)
-          return { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId };
-      }
-      return null;
-    },
+    ...runtimeSpawnerDelegates.activeRuntimeSurface(activeRuntimeHandles),
     flushPendingSteerReceipts: async (defaultBinding?: RuntimeBinding): Promise<void> => {
       const { flushAllPendingSteerReceipts } = await import("./runtime-spawn-active.ts");
       await flushAllPendingSteerReceipts(extracted, (id) => activeRuntimeHandles.get(id)?.binding, defaultBinding);

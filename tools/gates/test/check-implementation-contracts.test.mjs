@@ -204,6 +204,36 @@ test("daemon status-branch rule judges by protocol handler landing site, not com
   }
 });
 
+test("implementation gate rejects passing agent.role directly into agentRolePrompt and accepts dispatchRole", () => {
+  const fixture = mkdtempSync(path.join(os.tmpdir(), "implementation-role-source-"));
+  try {
+    copyRepositoryInto(fixture);
+    const run = () =>
+      spawnSync(process.execPath, [path.join(root, "tools/check-implementation-contracts.mjs")], {
+        cwd: fixture,
+        encoding: "utf8",
+      });
+    const baseline = run();
+    assert.equal(baseline.status, 0, baseline.stderr);
+    const missionPath = path.join(fixture, "packages/daemon/src/daemon-host/runtime-spawn-mission.ts");
+    const original = readFileSync(missionPath, "utf8");
+    const reverted = original.replace(
+      "agentRolePrompt(dispatchRole, agent.hostAccess, outputShape)",
+      "agentRolePrompt(agent.role, agent.hostAccess, outputShape)",
+    );
+    assert.notEqual(reverted, original);
+    writeFileSync(missionPath, reverted);
+    const directAgentRole = run();
+    assert.equal(directAgentRole.status, 1, directAgentRole.stdout);
+    assert.match(
+      directAgentRole.stderr,
+      /runtime-spawn-mission\.ts: agentRolePrompt callers must pass the resolved dispatch role rather than declared agent\.role/,
+    );
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 test("real implementation gate accepts renamed titles and rejects each missing or misplaced contract marker", () => {
   const fixture = mkdtempSync(path.join(os.tmpdir(), "implementation-contract-"));
   try {

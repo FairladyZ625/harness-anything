@@ -671,6 +671,7 @@ test(
       .events.find((e) => isTaskEvent(e) && e.type === "execution_submitted" && e.taskId === taskId);
     assert.ok(frozenEvent && isTaskEvent(frozenEvent) && frozenEvent.type === "execution_submitted");
     assert.ok(frozenEvent.payload.execution.submission?.artifacts?.some((a) => a.path === artifactPath));
+    await waitForFleetPublication(f.host, repoId, frozenEvent.opId, f.auth);
     assert.equal(
       readFileSync(path.join(f.repo, "harness", packagePath, "closeout.md"), "utf8"),
       readFileSync(path.join(workerRoot, "harness", packagePath, "closeout.md"), "utf8"),

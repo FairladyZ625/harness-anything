@@ -471,6 +471,9 @@ for (const file of files) {
     ) {
       record(`${rel}: daemon protocol handlers must not perform write coordination or authored writes directly`);
     }
+    if (/\bagentRolePrompt\s*\(\s*[^,)]*\bagent\??\.role\b/.test(text)) {
+      record(`${rel}: agentRolePrompt callers must pass the resolved dispatch role rather than declared agent.role`);
+    }
   }
 
   // The status-branch contract guards the JSON-RPC handler surface: method dispatch and
