@@ -59,6 +59,7 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
     "script-run",
     "rbac-bootstrap",
     "migrate-storage",
+    "kb-import",
   ]) {
     const entry = residentCeoHaCommandCatalogEntry(forbiddenId);
     assert.ok(entry, `expected ${forbiddenId} in catalog`);

@@ -154,6 +154,9 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "kb-put": "operational",
   "kb-mount": "high_impact_governance",
   "kb-publish": "high_impact_governance",
+  // `ha kb import <file>` reads caller-local host files (`cli-local`) and spawns an external
+  // ingest adapter in the CLI rather than on a daemon RPC route; brokered KB writes use `kb-put`.
+  "kb-import": "host_admin_forbidden",
   "dossier-synthesize": "operational",
   // Decisions: proposing and routing is operational, rulings are governance.
   "decision-assign": "operational",
