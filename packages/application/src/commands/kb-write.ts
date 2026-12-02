@@ -41,6 +41,7 @@ export interface KbPutRequest {
   readonly supersededBy?: string | null;
   readonly validFrom?: string | null;
   readonly validTo?: string | null;
+  readonly allowedReaders?: readonly string[];
   readonly relations?: readonly KbDocumentRelation[];
   readonly viewMarkdown: string;
   readonly sourceFilename?: string;
@@ -134,6 +135,9 @@ export function executeKbPut(ports: KbPutPorts, request: KbPutRequest): KbPutRes
     ...(request.supersededBy === undefined ? {} : { supersededBy: request.supersededBy }),
     ...(request.validFrom === undefined ? {} : { validFrom: request.validFrom }),
     ...(request.validTo === undefined ? {} : { validTo: request.validTo }),
+    ...(request.allowedReaders !== undefined && request.allowedReaders.length > 0
+      ? { allowedReaders: [...request.allowedReaders] }
+      : {}),
     relations: [...(request.relations ?? [])],
   };
 

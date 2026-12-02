@@ -32,6 +32,7 @@ import { dispatchInReviewCutReview } from "./task-review-dispatch.ts";
 import { presetSnapshotReader, taskOutputShape, taskWorktreeBinding } from "./task-worktree.ts";
 import { taskWorktreeCandidateInventory, taskWorktreeRoot } from "./task-worktree-candidates.ts";
 import { isReviewerDispatch, readTaskLineageDispatches } from "./dispatch-read.ts";
+import { readExecutionKbReadRefs } from "./kb-read-audit.ts";
 import { assertOldDataCopyReceipt, oldDataCopyReceiptPath } from "./submit-old-data-copy.ts";
 import { publishSubmittedCut } from "./submitted-cut-publication.ts";
 import { scrubProviderValue } from "./dispatch-stream.ts";
@@ -156,6 +157,10 @@ export function finalizeCloseoutSubmission(
   // Deliverables stay paths of the delivery commit: anchored in-package artifacts ride in the
   // artifacts field so commit-based gates never verify ledger paths against
   // the public cut.
+  const executionDispatchIds = cell.projection
+    .readRuntimeDispatchesByTaskExecution(taskId, executionId)
+    .map(({ event }) => event.payload.dispatchId);
+  const frozenReadRefs = readExecutionKbReadRefs(cell.rootDir, executionDispatchIds);
   const delivery = {
     ...prose,
     ...(artifacts.length ? { artifacts } : {}),
@@ -164,6 +169,7 @@ export function finalizeCloseoutSubmission(
     outputs: commitOutputs,
     ...(productionDelta ? { productionDelta } : {}),
     ...(frozenReviewResponses === undefined ? {} : { reviewResponses: frozenReviewResponses }),
+    ...(frozenReadRefs.length > 0 ? { readRefs: frozenReadRefs } : {}),
   };
   const contractBase = frozen?.completionContract ?? freezeCompletionContract(cell, snapshot),
     assessedDelivery: SubmissionV1 = { ...delivery, completionContract: contractBase };

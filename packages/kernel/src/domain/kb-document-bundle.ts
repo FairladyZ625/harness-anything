@@ -39,6 +39,10 @@ export type KbMountMode = (typeof kbMountModes)[number];
 
 export const kbRelationTypes = Object.freeze([
   "supersedes",
+  "supports",
+  "contradicts",
+  "related_work",
+  "related_decision",
   "references",
   "derived-from",
   "related-to",
@@ -75,6 +79,8 @@ export interface KbDocumentManifestV1 {
   readonly supersededBy?: string | null;
   readonly validFrom?: string | null;
   readonly validTo?: string | null;
+  /** Optional pre-filter ACL reader principals (e.g. `role:admin`, `person:<id>`). Empty/omitted = repo-readable. */
+  readonly allowedReaders?: readonly string[];
   readonly relations: readonly KbDocumentRelation[];
   readonly outline: readonly KbOutlineHeading[];
 }
@@ -148,6 +154,14 @@ export interface LocalKbStorePort {
   readonly listBundles: () => readonly KbDocumentBundleV1[];
   readonly getBundle: (docId: string) => KbDocumentBundleV1 | null;
   readonly readView: (docId: string) => string | null;
+  readonly searchBundles?: (query: {
+    readonly query: string;
+    readonly domain?: string;
+    readonly tag?: string;
+    readonly includeArchived?: boolean;
+    readonly limit?: number;
+    readonly aclPrincipals?: readonly string[];
+  }) => readonly import("./kb-document-event.ts").KbSearchBackendHit[];
   readonly putBundle: (input: LocalKbWriteInput) => KbDocumentBundleV1;
   readonly removeBundle: (docId: string, options?: { readonly expectedVersion?: number }) => boolean;
   readonly listMounts: () => readonly KbMountDeclarationV1[];
@@ -223,6 +237,7 @@ export interface ParsedKbFrontmatter {
   readonly supersededBy?: string | null;
   readonly validFrom?: string | null;
   readonly validTo?: string | null;
+  readonly allowedReaders?: readonly string[];
   readonly relations: readonly KbDocumentRelation[];
   readonly frontmatterEndLine: number;
 }
@@ -433,6 +448,7 @@ export function parseKbMarkdownFrontmatter(markdown: string): ParsedKbFrontmatte
   const supersededBy = scalars.get("supersededBy") ?? scalars.get("superseded_by");
   const validFrom = scalars.get("validFrom") ?? scalars.get("valid_from");
   const validTo = scalars.get("validTo") ?? scalars.get("valid_to");
+  const allowedReaders = lists.get("allowedReaders") ?? lists.get("allowed_readers");
   const rawRelations = lists.get("relations") ?? [];
   const relations = rawRelations.map(parseRelationToken).filter((entry): entry is KbDocumentRelation => entry !== null);
 
@@ -447,6 +463,7 @@ export function parseKbMarkdownFrontmatter(markdown: string): ParsedKbFrontmatte
     ...(supersededBy && supersededBy !== "null" ? { supersededBy } : {}),
     ...(validFrom && validFrom !== "null" ? { validFrom } : {}),
     ...(validTo && validTo !== "null" ? { validTo } : {}),
+    ...(allowedReaders && allowedReaders.length > 0 ? { allowedReaders } : {}),
     relations,
     frontmatterEndLine: fmEnd + 1,
   };
@@ -644,7 +661,7 @@ function validateRelationEntry(value: unknown, allowUnknownFields: boolean): rea
 export function validateKbDocumentManifestV1(value: unknown, allowUnknownFields = false): readonly string[] {
   if (!isRecord(value)) return ["kb manifest must be an object"];
   const required = ["title", "aliases", "summary", "domain", "tags", "status", "relations", "outline"];
-  const allowed = [...required, "supersededBy", "validFrom", "validTo"];
+  const allowed = [...required, "supersededBy", "validFrom", "validTo", "allowedReaders"];
   if (
     !hasRequiredFields(value, required) ||
     (!allowUnknownFields && Object.keys(value).some((key) => !allowed.includes(key)))
@@ -666,6 +683,8 @@ export function validateKbDocumentManifestV1(value: unknown, allowUnknownFields 
     issues.push("kb manifest validFrom must be an ISO-8601 UTC timestamp or null");
   if (value.validTo !== undefined && value.validTo !== null && !timestamp(value.validTo))
     issues.push("kb manifest validTo must be an ISO-8601 UTC timestamp or null");
+  if (value.allowedReaders !== undefined && !isStringArray(value.allowedReaders))
+    issues.push("kb manifest allowedReaders must be a string array");
   if (!Array.isArray(value.relations)) issues.push("kb manifest relations must be an array");
   else for (const rel of value.relations) issues.push(...validateRelationEntry(rel, allowUnknownFields));
   if (!Array.isArray(value.outline)) issues.push("kb manifest outline must be an array");

@@ -41,6 +41,7 @@ export const PG_TASK_QUERY_METHODS = [
   "readInbox",
   "readPeerRequests",
   "readKbDocuments",
+  "searchKbDocuments",
   "readSettingsEvent",
   "listFactDomainTypes",
   "listEntities",

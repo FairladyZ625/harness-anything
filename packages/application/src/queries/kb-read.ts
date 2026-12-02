@@ -15,8 +15,11 @@ import {
   type LocalKbStorePort,
 } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import {
+  createKbReadRef,
+  isKbDocumentAllowedForPrincipals,
   kbDocumentPageLimit,
   matchesKbDocumentListFilter,
+  type KbReadRefV1,
 } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import type { TaskProjectionQueries } from "@harness-anything/kernel";
 
@@ -43,6 +46,7 @@ export interface KbCatalogQueryInput {
   readonly limit?: number;
   readonly cursor?: string;
   readonly maxSummaryChars?: number;
+  readonly aclPrincipals?: readonly string[];
 }
 
 export interface KbCatalogResult {
@@ -58,6 +62,7 @@ export interface KbCatalogResult {
 export interface KbOutlineQueryInput {
   readonly docId: string;
   readonly scope?: KbQueryScope;
+  readonly aclPrincipals?: readonly string[];
 }
 
 export interface KbOutlineResult {
@@ -78,6 +83,7 @@ export interface KbDocumentReadInput {
   readonly section?: string;
   readonly lines?: string | { readonly start: number; readonly end: number };
   readonly full?: boolean;
+  readonly aclPrincipals?: readonly string[];
 }
 
 export interface KbDocumentReadResult {
@@ -93,6 +99,7 @@ export interface KbDocumentReadResult {
   readonly endLine: number;
   readonly totalLines: number;
   readonly content: string;
+  readonly readRef: KbReadRefV1;
 }
 
 function resolveQueryScope(raw: unknown): KbQueryScope {
@@ -109,7 +116,12 @@ function catalogSortKey(bundle: Pick<KbDocumentBundleV1, "scope" | "docId">): st
 
 function readAllSharedBundles(
   projection: Pick<TaskProjectionQueries, "readKbDocuments">,
-  filters: { readonly domain?: string; readonly tag?: string; readonly includeArchived?: boolean },
+  filters: {
+    readonly domain?: string;
+    readonly tag?: string;
+    readonly includeArchived?: boolean;
+    readonly aclPrincipals?: readonly string[];
+  },
 ): { readonly bundles: readonly KbDocumentBundleV1[]; readonly watermark: number; readonly sourceRevision: number } {
   const bundles: KbDocumentBundleV1[] = [];
   let cursor: string | undefined;
@@ -121,6 +133,7 @@ function readAllSharedBundles(
       ...(filters.domain === undefined ? {} : { domain: filters.domain }),
       ...(filters.tag === undefined ? {} : { tag: filters.tag }),
       includeArchived: filters.includeArchived === true,
+      ...(filters.aclPrincipals === undefined ? {} : { aclPrincipals: filters.aclPrincipals }),
       limit: KB_CATALOG_MAX_LIMIT,
       ...(cursor === undefined ? {} : { cursor }),
     });
@@ -158,6 +171,7 @@ export function readKbCatalog(ports: KbReadPorts, input: KbCatalogQueryInput = {
           domain: input.domain,
           tag: input.tag,
           includeArchived,
+          ...(input.aclPrincipals === undefined ? {} : { aclPrincipals: input.aclPrincipals }),
         })
       ) {
         bundles.push(bundle);
@@ -176,6 +190,7 @@ export function readKbCatalog(ports: KbReadPorts, input: KbCatalogQueryInput = {
         ...(input.domain === undefined ? {} : { domain: input.domain }),
         ...(input.tag === undefined ? {} : { tag: input.tag }),
         includeArchived,
+        ...(input.aclPrincipals === undefined ? {} : { aclPrincipals: input.aclPrincipals }),
         limit,
         ...(sharedCursor ? { cursor: sharedCursor } : {}),
       });
@@ -199,6 +214,7 @@ export function readKbCatalog(ports: KbReadPorts, input: KbCatalogQueryInput = {
       domain: input.domain,
       tag: input.tag,
       includeArchived,
+      ...(input.aclPrincipals === undefined ? {} : { aclPrincipals: input.aclPrincipals }),
     });
     watermark = shared.watermark;
     sourceRevision = shared.sourceRevision;
@@ -226,18 +242,29 @@ export function readKbCatalog(ports: KbReadPorts, input: KbCatalogQueryInput = {
   };
 }
 
-function resolveBundleById(ports: KbReadPorts, docId: string, scope: KbQueryScope): KbDocumentBundleV1 {
+function resolveBundleById(
+  ports: KbReadPorts,
+  docId: string,
+  scope: KbQueryScope,
+  aclPrincipals?: readonly string[],
+): KbDocumentBundleV1 {
   if (!isValidKbDocId(docId)) {
     throw new KbQueryError("invalid_field", `Invalid KB docId "${docId}". Expected doc_<id>.`);
   }
   if (scope === "local") {
     const local = ports.localStore?.getBundle(docId) ?? null;
-    if (!local) throw new KbQueryError("entity_not_found", `Local KB document ${docId} was not found.`);
+    if (!local || !isKbDocumentAllowedForPrincipals(local.manifest.allowedReaders, aclPrincipals)) {
+      throw new KbQueryError("entity_not_found", `Local KB document ${docId} was not found.`);
+    }
     return local;
   }
   if (scope === "shared") {
     if (!ports.projection) throw new KbQueryError("repo_unavailable", "Shared KB projection is unavailable.");
-    const read = ports.projection.readKbDocuments({ by: "id", docId });
+    const read = ports.projection.readKbDocuments({
+      by: "id",
+      docId,
+      ...(aclPrincipals === undefined ? {} : { aclPrincipals }),
+    });
     if (read.status !== "ready") {
       throw new KbQueryError(
         "projection_pending",
@@ -250,7 +277,11 @@ function resolveBundleById(ports: KbReadPorts, docId: string, scope: KbQueryScop
   }
 
   if (ports.projection) {
-    const read = ports.projection.readKbDocuments({ by: "id", docId });
+    const read = ports.projection.readKbDocuments({
+      by: "id",
+      docId,
+      ...(aclPrincipals === undefined ? {} : { aclPrincipals }),
+    });
     if (read.status !== "ready") {
       throw new KbQueryError(
         "projection_pending",
@@ -260,13 +291,13 @@ function resolveBundleById(ports: KbReadPorts, docId: string, scope: KbQueryScop
     if (read.records[0]) return read.records[0];
   }
   const local = ports.localStore?.getBundle(docId) ?? null;
-  if (local) return local;
+  if (local && isKbDocumentAllowedForPrincipals(local.manifest.allowedReaders, aclPrincipals)) return local;
   throw new KbQueryError("entity_not_found", `KB document ${docId} was not found in shared or local scope.`);
 }
 
 export function readKbOutline(ports: KbReadPorts, input: KbOutlineQueryInput): KbOutlineResult {
   const scope = resolveQueryScope(input.scope);
-  const bundle = resolveBundleById(ports, input.docId, scope);
+  const bundle = resolveBundleById(ports, input.docId, scope, input.aclPrincipals);
   return {
     schema: "kb-outline/v1",
     docId: bundle.docId,
@@ -282,7 +313,7 @@ export function readKbOutline(ports: KbReadPorts, input: KbOutlineQueryInput): K
 
 export function readKbDocument(ports: KbReadPorts, input: KbDocumentReadInput): KbDocumentReadResult {
   const scope = resolveQueryScope(input.scope);
-  const bundle = resolveBundleById(ports, input.docId, scope);
+  const bundle = resolveBundleById(ports, input.docId, scope, input.aclPrincipals);
   let viewMarkdown: string | null = null;
   if (bundle.scope === "local") {
     viewMarkdown = ports.localStore?.readView(bundle.docId) ?? null;
@@ -318,6 +349,16 @@ export function readKbDocument(ports: KbReadPorts, input: KbDocumentReadInput): 
   if (!sliced.ok) {
     throw new KbQueryError(sliced.code, sliced.message);
   }
+  const readRef = createKbReadRef({
+    scope: bundle.scope,
+    docId: bundle.docId,
+    revision: bundle.revision,
+    mode: sliced.mode,
+    ...(sliced.section === undefined ? {} : { section: sliced.section }),
+    startLine: sliced.startLine,
+    endLine: sliced.endLine,
+    ...(bundle.mountId === undefined ? {} : { mountId: bundle.mountId }),
+  });
   return {
     schema: "kb-read/v1",
     docId: bundle.docId,
@@ -331,5 +372,6 @@ export function readKbDocument(ports: KbReadPorts, input: KbDocumentReadInput): 
     endLine: sliced.endLine,
     totalLines: sliced.totalLines,
     content: sliced.content,
+    readRef,
   };
 }

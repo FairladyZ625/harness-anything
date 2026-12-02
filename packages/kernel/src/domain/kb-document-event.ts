@@ -7,18 +7,23 @@ import {
   KB_DOCUMENT_BUNDLE_SCHEMA,
   countMarkdownLines,
   isValidKbDocId,
+  isValidKbMountId,
+  kbScopes,
   parseMarkdownOutline,
   validateKbAssetRefV1,
   validateKbDocumentManifestV1,
   validateKbSourceRefV1,
   validateKbViewRefV1,
   type KbAssetWriteInput,
+  type KbCatalogCardV1,
   type KbDocumentAssetRefV1,
   type KbDocumentBundleV1,
   type KbDocumentManifestV1,
   type KbDocumentSourceRefV1,
   type KbDocumentViewRefV1,
   type KbOutlineHeading,
+  type KbQueryScope,
+  type KbScope,
 } from "./kb-document-bundle.ts";
 import {
   freezeDeclaredWritePlan,
@@ -33,7 +38,7 @@ import {
 } from "./write-chain.contract.ts";
 
 export const KB_DOCUMENT_EVENT_SCHEMA = "kb-document-event/v1";
-export const KB_DOCUMENT_MODEL_VERSION = 1;
+export const KB_DOCUMENT_MODEL_VERSION = 2;
 export const kbDocumentEventTypes = Object.freeze(["kb_document_upserted"] as const);
 export type KbDocumentEventType = (typeof kbDocumentEventTypes)[number];
 
@@ -60,7 +65,7 @@ export interface KbDocumentRecord extends KbDocumentBundleV1 {
 }
 
 export type KbDocumentQuery =
-  | { readonly by: "id"; readonly docId: string }
+  | { readonly by: "id"; readonly docId: string; readonly aclPrincipals?: readonly string[] }
   | {
       readonly by: "list";
       readonly domain?: string;
@@ -68,6 +73,30 @@ export type KbDocumentQuery =
       readonly includeArchived?: boolean;
       readonly limit?: number;
       readonly cursor?: string;
+      readonly aclPrincipals?: readonly string[];
+    };
+
+export interface KbDocumentSearchQuery {
+  readonly query: string;
+  readonly domain?: string;
+  readonly tag?: string;
+  readonly includeArchived?: boolean;
+  readonly limit?: number;
+  /** Optional caller principals for pre-filter ACL against `manifest.allowedReaders`. */
+  readonly aclPrincipals?: readonly string[];
+}
+
+export type KbDocumentSearchRead =
+  | {
+      readonly status: "pending";
+      readonly watermark: number;
+      readonly sourceRevision: number;
+    }
+  | {
+      readonly status: "ready";
+      readonly watermark: number;
+      readonly sourceRevision: number;
+      readonly hits: readonly KbSearchBackendHit[];
     };
 
 export type KbDocumentRead =
@@ -233,6 +262,9 @@ export function compileKbDocumentUpserted(input: {
     ...(input.manifest.supersededBy === undefined ? {} : { supersededBy: input.manifest.supersededBy }),
     ...(input.manifest.validFrom === undefined ? {} : { validFrom: input.manifest.validFrom }),
     ...(input.manifest.validTo === undefined ? {} : { validTo: input.manifest.validTo }),
+    ...(input.manifest.allowedReaders !== undefined && input.manifest.allowedReaders.length > 0
+      ? { allowedReaders: [...input.manifest.allowedReaders] }
+      : {}),
     relations: [...input.manifest.relations],
     outline: [...outline],
   };
@@ -343,10 +375,376 @@ export function kbDocumentNextCursor(matched: readonly { readonly docId: string 
   return matched.length > limit ? matched[limit - 1]!.docId : null;
 }
 
+export const KB_SEARCH_SCHEMA = "kb-search/v1";
+export const KB_TRACE_SCHEMA = "kb-trace/v1";
+export const KB_SEARCH_DEFAULT_LIMIT = 20;
+export const KB_SEARCH_MAX_LIMIT = 100;
+export const KB_TRACE_DEFAULT_DEPTH = 2;
+export const KB_TRACE_MAX_DEPTH = 2;
+
+/**
+ * Tiered BM25 column weights mandated by dec_D75C5F36D3E0C4D2346D4B3961 CH1:
+ * title(4) > aliases(3) > summary(2) > body(1).
+ */
+export const KB_BM25_WEIGHTS = Object.freeze({
+  title: 4,
+  aliases: 3,
+  summary: 2,
+  body: 1,
+} as const);
+
+const KB_BM25_K1 = 1.2;
+const KB_BM25_B = 0.75;
+
+export type KbSearchMatchField = "title" | "aliases" | "summary" | "body";
+
+export interface KbReadRefV1 {
+  /** Compact audit locator `<docId>@<revision>` (zero local filesystem paths). */
+  readonly ref: string;
+  readonly scope: KbScope;
+  readonly docId: string;
+  readonly revision: number;
+  readonly range: string;
+  /** Logical mount identifier only (validated slug; never a filesystem path). */
+  readonly mountId?: string;
+}
+
+export interface KbSearchHitLocation {
+  readonly matchedFields: readonly KbSearchMatchField[];
+  readonly hitHeading: string | null;
+  readonly hitLine: number | null;
+  readonly hitPage: number | null;
+}
+
+export interface KbSearchHitV1 {
+  readonly scope: KbScope;
+  readonly score: number;
+  readonly card: KbCatalogCardV1;
+  readonly matchedFields: readonly KbSearchMatchField[];
+  readonly hitHeading: string | null;
+  readonly hitLine: number | null;
+  readonly hitPage: number | null;
+}
+
+export interface KbSearchBackendHit {
+  readonly bundle: KbDocumentBundleV1;
+  readonly score: number;
+  readonly matchedFields: readonly KbSearchMatchField[];
+  readonly hitHeading: string | null;
+  readonly hitLine: number | null;
+  readonly hitPage: number | null;
+}
+
+export interface KbSemanticRecallRequest {
+  readonly query: string;
+  readonly scope: KbQueryScope;
+  readonly domain?: string;
+  readonly tag?: string;
+  readonly includeArchived: boolean;
+  readonly limit: number;
+  /** Optional pre-authorized document keys (`${scope}:${docId}`) after ACL filtering. */
+  readonly allowedDocKeys?: readonly string[];
+}
+
+export interface KbSemanticRecallCandidate {
+  readonly scope: KbScope;
+  readonly docId: string;
+  readonly score: number;
+  readonly hitHeading?: string | null;
+  readonly hitLine?: number | null;
+  readonly hitPage?: number | null;
+}
+
+/**
+ * Optional semantic recall extension slot (dec_D75C5F36D3E0C4D2346D4B3961 CH1 / RJ1).
+ * Disabled (`null`) by default so zero-config operation has zero vector DB or model dependencies.
+ */
+export interface OptionalSemanticRecallProvider {
+  readonly id: string;
+  readonly enabled: boolean;
+  readonly recall: (request: KbSemanticRecallRequest) => readonly KbSemanticRecallCandidate[];
+}
+
+export const DISABLED_SEMANTIC_RECALL_PROVIDER: OptionalSemanticRecallProvider | null = null;
+
+const ABSOLUTE_PATH_LEAK_PATTERNS: readonly RegExp[] = [
+  /(?:^|[\s"'([])[A-Za-z]:[\\/]/u,
+  /(?:^|[\s"'([])\/(?:Users|home|var|tmp|etc|opt|srv|private|Volumes|mnt)\//u,
+  /(?:^|[\s"'([])\\\\[^\\]/u,
+];
+
+export function containsHostAbsolutePath(value: string): boolean {
+  return ABSOLUTE_PATH_LEAK_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+function formatKbReadRange(input: {
+  readonly mode: "section" | "lines" | "full";
+  readonly section?: string;
+  readonly startLine: number;
+  readonly endLine: number;
+}): string {
+  const lineSpan = `L${input.startLine}..L${input.endLine}`;
+  if (input.mode === "section" && input.section && input.section.trim().length > 0) {
+    const cleanSection = input.section.trim().replace(/\s+/gu, " ");
+    return `section:${cleanSection} (${lineSpan})`;
+  }
+  if (input.mode === "full") {
+    return `full:${lineSpan}`;
+  }
+  return lineSpan;
+}
+
+export function createKbReadRef(input: {
+  readonly scope: KbScope;
+  readonly docId: string;
+  readonly revision: number;
+  readonly mode: "section" | "lines" | "full";
+  readonly section?: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly mountId?: string;
+}): KbReadRefV1 {
+  const rawRange = formatKbReadRange(input);
+  const safeRange = containsHostAbsolutePath(rawRange) ? `L${input.startLine}..L${input.endLine}` : rawRange;
+  const mountId =
+    input.scope === "local" && input.mountId && isValidKbMountId(input.mountId) ? input.mountId : undefined;
+  return {
+    ref: `${input.docId}@${input.revision}`,
+    scope: input.scope,
+    docId: input.docId,
+    revision: input.revision,
+    range: safeRange,
+    ...(mountId === undefined ? {} : { mountId }),
+  };
+}
+
+export function validateKbReadRefV1(value: unknown, allowUnknownFields = false): readonly string[] {
+  if (!isRecord(value)) return ["kb readRef must be an object"];
+  const required = ["ref", "scope", "docId", "revision", "range"];
+  const allowed = [...required, "mountId"];
+  if (
+    !hasRequiredFields(value, required) ||
+    (!allowUnknownFields && Object.keys(value).some((key) => !allowed.includes(key)))
+  ) {
+    return ["kb readRef fields are invalid"];
+  }
+  const issues: string[] = [];
+  if (typeof value.scope !== "string" || !(kbScopes as readonly string[]).includes(value.scope)) {
+    issues.push("kb readRef scope must be local or shared");
+  }
+  if (!isValidKbDocId(value.docId)) {
+    issues.push("kb readRef docId must match doc_<id>");
+  }
+  if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 1) {
+    issues.push("kb readRef revision must be a positive safe integer");
+  }
+  if (typeof value.ref !== "string" || value.ref !== `${String(value.docId)}@${String(value.revision)}`) {
+    issues.push("kb readRef ref must equal <docId>@<revision>");
+  }
+  if (typeof value.range !== "string" || !value.range.trim() || containsHostAbsolutePath(value.range)) {
+    issues.push("kb readRef range must be a non-empty sanitized locator without host absolute paths");
+  }
+  if (value.mountId !== undefined && !isValidKbMountId(value.mountId)) {
+    issues.push("kb readRef mountId must be a valid mount slug");
+  }
+  return issues;
+}
+
+export function dedupeKbReadRefs(refs: readonly KbReadRefV1[]): readonly KbReadRefV1[] {
+  const seen = new Set<string>();
+  const out: KbReadRefV1[] = [];
+  for (const entry of refs) {
+    const key = `${entry.scope}\0${entry.ref}\0${entry.range}\0${entry.mountId ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
+}
+
+export function kbSearchLimit(limit?: number): number {
+  if (limit === undefined) return KB_SEARCH_DEFAULT_LIMIT;
+  if (!Number.isSafeInteger(limit) || limit < 1) return KB_SEARCH_DEFAULT_LIMIT;
+  return Math.min(limit, KB_SEARCH_MAX_LIMIT);
+}
+
+/**
+ * Deterministic unicode61-compatible query term tokenizer (pure JS fallback & hit-locator).
+ * Strips diacritics (NFD combining marks), folds case, and splits on non-letter/number characters.
+ */
+export function tokenizeKbQueryTerms(raw: string): readonly string[] {
+  const normalized = raw
+    .normalize("NFD")
+    .replace(/\p{Mn}+/gu, "")
+    .toLowerCase();
+  const matches = normalized.match(/[\p{L}\p{N}]+/gu);
+  if (!matches) return [];
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const token of matches) {
+    if (!token || seen.has(token)) continue;
+    seen.add(token);
+    terms.push(token);
+  }
+  return terms;
+}
+
+/** Build an FTS5 MATCH expression matching all normalized query terms across columns. */
+export function buildKbFtsMatchQuery(rawQuery: string): string | null {
+  const terms = tokenizeKbQueryTerms(rawQuery);
+  if (terms.length === 0) return null;
+  return terms.map((term) => `"${term.replaceAll('"', '""')}"`).join(" ");
+}
+
+/**
+ * Pure deterministic BM25 scorer with column weights title(4) > aliases(3) > summary(2) > body(1).
+ * Uses the exact SQLite FTS5 weighted-TF BM25 formulation (`k1 = 1.2`, `b = 0.75`) so PG/PGlite
+ * and SQLite FTS5 produce parity ranking order and scores.
+ */
+export function computeTieredBm25Score(input: {
+  readonly corpusSize: number;
+  readonly avgDocLength: number;
+  readonly docTotalLength: number;
+  readonly terms: readonly {
+    readonly docFreq: number;
+    readonly tfTitle: number;
+    readonly tfAliases: number;
+    readonly tfSummary: number;
+    readonly tfBody: number;
+  }[];
+}): number {
+  const N = Math.max(1, input.corpusSize);
+  const avgdl = Math.max(1, input.avgDocLength);
+  const dl = Math.max(0, input.docTotalLength);
+  const lengthNorm = KB_BM25_K1 * (1 - KB_BM25_B + KB_BM25_B * (dl / avgdl));
+  let total = 0;
+  for (const term of input.terms) {
+    const df = Math.max(0, term.docFreq);
+    const idf = Math.max(1e-6, Math.log((N - df + 0.5) / (df + 0.5)));
+    const weightedTf =
+      KB_BM25_WEIGHTS.title * term.tfTitle +
+      KB_BM25_WEIGHTS.aliases * term.tfAliases +
+      KB_BM25_WEIGHTS.summary * term.tfSummary +
+      KB_BM25_WEIGHTS.body * term.tfBody;
+    if (weightedTf <= 0) continue;
+    total += (idf * weightedTf * (KB_BM25_K1 + 1)) / (weightedTf + lengthNorm);
+  }
+  return total;
+}
+
+function foldForMatch(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/\p{Mn}+/gu, "")
+    .toLowerCase();
+}
+
+function textMatchesAnyTerm(text: string, terms: readonly string[]): boolean {
+  if (!text || terms.length === 0) return false;
+  const folded = foldForMatch(text);
+  const tokens = new Set(folded.match(/[\p{L}\p{N}]+/gu) ?? []);
+  return terms.some((term) => tokens.has(term) || folded.includes(term));
+}
+
+function findEnclosingHeading(outline: readonly KbOutlineHeading[], line: number): KbOutlineHeading | null {
+  let best: KbOutlineHeading | null = null;
+  for (const node of outline) {
+    if (line >= node.startLine && line <= node.endLine) {
+      if (best === null || node.level >= best.level || node.startLine >= best.startLine) {
+        best = node;
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Locate the exact matched fields, deepest enclosing Markdown heading, 1-based line number,
+ * and optional `<!-- page:N -->` page anchor for a search hit — strictly zero 500-token chunking.
+ */
+export function locateKbSearchHit(input: {
+  readonly manifest: Pick<KbDocumentManifestV1, "title" | "aliases" | "summary" | "outline">;
+  readonly viewMarkdown: string;
+  readonly queryTerms: readonly string[];
+}): KbSearchHitLocation {
+  const { manifest, viewMarkdown, queryTerms } = input;
+  const matchedFields: KbSearchMatchField[] = [];
+  if (textMatchesAnyTerm(manifest.title, queryTerms)) matchedFields.push("title");
+  if (manifest.aliases.some((alias) => textMatchesAnyTerm(alias, queryTerms))) matchedFields.push("aliases");
+  if (textMatchesAnyTerm(manifest.summary, queryTerms)) matchedFields.push("summary");
+
+  const rawLines =
+    viewMarkdown.length === 0 ? [] : viewMarkdown.replace(/\r\n/gu, "\n").replace(/\r/gu, "\n").split("\n");
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") rawLines.pop();
+
+  let currentPage: number | null = null;
+  let bestLine: number | null = null;
+  let bestLinePage: number | null = null;
+  let bestTermHits = 0;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i]!;
+    const pageMatch = /<!--\s*page:([1-9][0-9]*)\s*-->/iu.exec(line);
+    if (pageMatch) {
+      currentPage = Number(pageMatch[1]);
+    }
+    if (queryTerms.length === 0) continue;
+    const foldedLine = foldForMatch(line);
+    const lineTokens = new Set(foldedLine.match(/[\p{L}\p{N}]+/gu) ?? []);
+    let hits = 0;
+    for (const term of queryTerms) {
+      if (lineTokens.has(term) || foldedLine.includes(term)) hits += 1;
+    }
+    if (hits > bestTermHits) {
+      bestTermHits = hits;
+      bestLine = i + 1;
+      bestLinePage = currentPage;
+      if (bestTermHits === queryTerms.length) break;
+    }
+  }
+
+  if (bestLine !== null) {
+    matchedFields.push("body");
+    const heading = findEnclosingHeading(manifest.outline, bestLine);
+    return {
+      matchedFields,
+      hitHeading: heading?.heading ?? manifest.outline[0]?.heading ?? null,
+      hitLine: bestLine,
+      hitPage: bestLinePage ?? heading?.page ?? null,
+    };
+  }
+
+  const firstHeading = manifest.outline[0] ?? null;
+  return {
+    matchedFields: matchedFields.length > 0 ? matchedFields : ["body"],
+    hitHeading: firstHeading?.heading ?? null,
+    hitLine: firstHeading?.startLine ?? (rawLines.length > 0 ? 1 : null),
+    hitPage: firstHeading?.page ?? null,
+  };
+}
+
+/** Check whether a document's optional `allowedReaders` ACL allows a caller holding `aclPrincipals`. */
+export function isKbDocumentAllowedForPrincipals(
+  allowedReaders: readonly string[] | undefined,
+  aclPrincipals: readonly string[] | undefined,
+): boolean {
+  if (!allowedReaders || allowedReaders.length === 0) return true;
+  if (aclPrincipals === undefined) return true;
+  if (aclPrincipals.length === 0) return false;
+  const principalSet = new Set(aclPrincipals);
+  return allowedReaders.some((entry) => principalSet.has(entry));
+}
+
 export function matchesKbDocumentListFilter(
   record: Pick<KbDocumentBundleV1, "manifest">,
-  query: { readonly domain?: string; readonly tag?: string; readonly includeArchived?: boolean },
+  query: {
+    readonly domain?: string;
+    readonly tag?: string;
+    readonly includeArchived?: boolean;
+    readonly aclPrincipals?: readonly string[];
+  },
 ): boolean {
+  if (!isKbDocumentAllowedForPrincipals(record.manifest.allowedReaders, query.aclPrincipals)) return false;
   if (query.includeArchived !== true && record.manifest.status !== "active") return false;
   if (query.domain !== undefined && record.manifest.domain !== query.domain) return false;
   if (query.tag !== undefined && !record.manifest.tags.includes(query.tag)) return false;
@@ -367,6 +765,45 @@ export const kbDocumentJudgments = [
         candidateId:
           "judgment:packages/kernel:packages/kernel/src/domain/kb-document-bundle.ts#validateKbDocumentBundleV1:2b96258d327854a2e2e3b1a5e669b4bd",
         route: "validateKbDocumentBundleV1",
+      },
+    ],
+  },
+  {
+    id: "kb-document-acl-eligibility",
+    symbol: "packages/kernel/src/domain/kb-document-event.ts#isKbDocumentAllowedForPrincipals",
+    inputs: ["manifest.allowedReaders", "caller aclPrincipals"],
+    output: "boolean",
+    failureCodes: ["authorization_denied"],
+    explain:
+      "Determine whether a caller principal set satisfies a KB document's allowedReaders ACL (empty/undefined means unrestricted repository reader access).",
+    consumers: [
+      "packages/kernel/src/domain/kb-document-event.ts",
+      "packages/application/src/queries/kb-search.ts",
+      "packages/application/src/queries/kb-trace.ts",
+      "packages/application/src/queries/kb-read.ts",
+    ],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#isKbDocumentAllowedForPrincipals:cf0967b92308d72766a06eb079b7c68c",
+        route: "isKbDocumentAllowedForPrincipals",
+      },
+    ],
+  },
+  {
+    id: "kb-read-ref-validation",
+    symbol: "packages/kernel/src/domain/kb-document-event.ts#validateKbReadRefV1",
+    inputs: ["unknown kb-read-ref/v1 audit payload"],
+    output: "readonly string[] validation issues",
+    failureCodes: ["invalid_field"],
+    explain:
+      "Validate sanitized execution readRefs entries and fail closed if any host absolute path or malformed docId@revision reference appears.",
+    consumers: ["packages/kernel/src/domain/execution.ts", "packages/daemon/src/daemon-host/kb-read-audit.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#validateKbReadRefV1:431f900934eeb9d23c86094c761c1a48",
+        route: "validateKbReadRefV1",
       },
     ],
   },
@@ -406,6 +843,80 @@ export const kbDocumentPolicies = [
         candidateId:
           "policy:packages/application:packages/application/src/queries/kb-read.ts#readKbCatalog.nextCursor:57aacbac364260f0e179e818544d8643",
         route: "readKbCatalog",
+      },
+    ],
+  },
+  {
+    id: "kb-search-limit",
+    ownerRef: "document",
+    unit: "search hits per query",
+    bounds:
+      "1..100 ranked hits per search query (default 20), applied after SQL/index pre-filter ACL and active-status shielding.",
+    defaultValue: KB_SEARCH_DEFAULT_LIMIT,
+    version: 1,
+    scope: "Tiered BM25 KB search across SQLite, PostgreSQL/PGlite, and local-private backends",
+    reason:
+      "Bounded ranked search results keep tool responses compact and deterministic without truncating raw passages.",
+    fixtures: ["packages/kernel/test/kb-search.test.ts", "packages/storage/test/store/kb-search-projection.test.ts"],
+    sources: [
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#KB_SEARCH_DEFAULT_LIMIT:cc412395f89714056e958f4702146ed7",
+        route: "KB_SEARCH_DEFAULT_LIMIT",
+      },
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#KB_SEARCH_MAX_LIMIT:219414458f417328dbf02bde9ee72e94",
+        route: "KB_SEARCH_MAX_LIMIT",
+      },
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#kbSearchLimit:efe3faec7f6110ceca37cad0e580749b",
+        route: "kbSearchLimit",
+      },
+    ],
+  },
+  {
+    id: "kb-document-acl-readers",
+    ownerRef: "document",
+    unit: "allowed reader principal identifiers",
+    bounds:
+      "Empty/omitted allowedReaders permits any repository-read principal; non-empty allowedReaders restricts read, search, and trace visibility to matching caller principals.",
+    defaultValue: "unrestricted",
+    version: 1,
+    scope: "Pre-filter document-level ACL normalization and checks across KB writers, manifests, and queries",
+    reason:
+      "Empty allowedReaders is omitted consistently across writers so pre-filter ACL checks and projections agree on unrestricted vs restricted documents.",
+    fixtures: [
+      "packages/kernel/test/kb-search.test.ts",
+      "packages/storage/test/store/kb-search-projection.test.ts",
+      "packages/daemon/test/kb-search-trace-audit.integration.test.ts",
+    ],
+    sources: [
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#isKbDocumentAllowedForPrincipals:5796cf4ca1311ed3e8763865d4660c1e",
+        route: "isKbDocumentAllowedForPrincipals",
+      },
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-document-bundle.ts#parseKbMarkdownFrontmatter:e22970069a3acd5046f3da33be91aa5b",
+        route: "parseKbMarkdownFrontmatter",
+      },
+      {
+        candidateId:
+          "policy:packages/kernel:packages/kernel/src/domain/kb-document-event.ts#compileKbDocumentUpserted.manifest:9e5100d983d525cfaab0009e7e92c470",
+        route: "compileKbDocumentUpserted",
+      },
+      {
+        candidateId:
+          "policy:packages/application:packages/application/src/commands/kb-write.ts#executeKbPut.manifestInput:88483490afb82726a25c5ce9305a96a0",
+        route: "executeKbPut",
+      },
+      {
+        candidateId:
+          "policy:packages/daemon:packages/daemon/src/daemon-host/local-kb-store.ts#putLocalKbBundle.manifest:9e5100d983d525cfaab0009e7e92c470",
+        route: "putLocalKbBundle",
       },
     ],
   },

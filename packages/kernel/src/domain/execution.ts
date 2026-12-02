@@ -12,6 +12,7 @@ import type { ProductionDeltaCounts } from "./production-delta.ts";
 import { validateTaskReviewResponseV1 } from "./review.ts";
 import type { TaskReviewResponseV1 } from "./review.ts";
 import { isTaskRiskTierAssessmentV1 } from "./task-risk-tier-assessment.ts";
+import { validateKbReadRefV1, type KbReadRefV1 } from "./kb-document-event.ts";
 
 export const executionStates = ["active", "submitted", "accepted", "changes_requested", "abandoned"] as const;
 export type ExecutionState = (typeof executionStates)[number];
@@ -68,6 +69,8 @@ export type SubmissionV1 = SubmissionDelivery & {
   readonly completionContract: FrozenCompletionContract;
   /** Worker responses frozen into the next submission after a returned review cut. */
   readonly reviewResponses?: readonly TaskReviewResponseV1[];
+  /** Lightweight sanitized KB read citations recorded during this task execution. */
+  readonly readRefs?: readonly KbReadRefV1[];
 };
 export const SUBMISSION_V1_SCHEMA = Object.freeze({
   id: "Submission/v1",
@@ -332,6 +335,7 @@ export function validateSubmissionV1(value: unknown, allowUnknownFields = false)
       ...(value.productionDelta !== undefined ? ["productionDelta"] : []),
       ...(value.riskTierAssessment !== undefined ? ["riskTierAssessment"] : []),
       ...(value.reviewResponses !== undefined ? ["reviewResponses"] : []),
+      ...(value.readRefs !== undefined ? ["readRefs"] : []),
     ]) ||
     !isNonEmptyString(value.completionClaim) ||
     !stringArray(value.deliverables) ||
@@ -356,7 +360,10 @@ export function validateSubmissionV1(value: unknown, allowUnknownFields = false)
           value.reviewResponses.map((response) =>
             isRecord(response) ? `${String(response.reviewId)}\0${String(response.findingId)}` : "",
           ),
-        ).size !== value.reviewResponses.length))
+        ).size !== value.reviewResponses.length)) ||
+    (value.readRefs !== undefined &&
+      (!Array.isArray(value.readRefs) ||
+        value.readRefs.some((entry) => validateKbReadRefV1(entry, allowUnknownFields).length > 0)))
   ) {
     return [{ code: "invalid_submission", message: "Submission must name a commit or accepted artifact revisions" }];
   }

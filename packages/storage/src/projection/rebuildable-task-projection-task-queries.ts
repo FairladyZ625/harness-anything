@@ -52,7 +52,7 @@ import { readEntityVersionWitness } from "./entity-freshness-projection.ts";
 import { readDispatchLifecycleRows } from "./dispatch-lifecycle-projection.ts";
 import { readInboxRows } from "./inbox-projection.ts";
 import { readPeerRequestRows } from "./inbox-projection.ts";
-import { readKbDocumentRows } from "./kb-document-projection.ts";
+import { readKbDocumentRows, searchKbDocumentRows } from "./kb-document-projection.ts";
 import { hydrateEventsByRevisions } from "./rebuildable-task-projection-sql.ts";
 export type {
   ProjectionPage,
@@ -166,6 +166,7 @@ export function taskQueryApi(
   | "readInbox"
   | "readPeerRequests"
   | "readKbDocuments"
+  | "searchKbDocuments"
 > {
   const { eventStore, limit, now, projectionPath, readHead } = context;
   return {
@@ -478,6 +479,13 @@ export function taskQueryApi(
         const cut = readProjectionCut(db, readHead);
         return cut.status === "ready"
           ? readKbDocumentRows(db, query, cut)
+          : { status: "pending", watermark: cut.watermark, sourceRevision: cut.sourceRevision };
+      }),
+    searchKbDocuments: (query) =>
+      withDatabase(projectionPath, readHead, (db) => {
+        const cut = readProjectionCut(db, readHead);
+        return cut.status === "ready"
+          ? searchKbDocumentRows(db, query, cut)
           : { status: "pending", watermark: cut.watermark, sourceRevision: cut.sourceRevision };
       }),
     readProgress: (taskId, options) =>

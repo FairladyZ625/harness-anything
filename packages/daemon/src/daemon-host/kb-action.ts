@@ -6,7 +6,13 @@ import {
   settleHostLocalReceipt,
   type KbMountRequest,
 } from "@harness-anything/application/commands";
-import { readKbCatalog, readKbDocument, readKbOutline } from "@harness-anything/application/queries";
+import {
+  readKbCatalog,
+  readKbDocument,
+  readKbOutline,
+  searchKbDocuments,
+  traceKbGraph,
+} from "@harness-anything/application/queries";
 import {
   readDaemonRegistry,
   sha256Text,
@@ -14,18 +20,26 @@ import {
   type WriteReceipt,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
-import type {
-  KbAssetWriteInput,
-  KbDocumentRelation,
-  KbDocumentStatus,
-  KbMountMode,
-  KbQueryScope,
-  KbScope,
+import {
+  kbRelationTypes,
+  type KbAssetWriteInput,
+  type KbDocumentRelation,
+  type KbDocumentStatus,
+  type KbMountMode,
+  type KbQueryScope,
+  type KbRelationType,
+  type KbScope,
 } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
+import {
+  DISABLED_SEMANTIC_RECALL_PROVIDER,
+  type KbReadRefV1,
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
+import { recordExecutionKbReadRef } from "./kb-read-audit.ts";
 import { createLocalKbStorePort } from "./local-kb-store.ts";
+import { makeWorkspaceGitHistoryPort } from "./repo-cell-trace-view.ts";
 import type { RepoCellBinding, RepoCellOperationalContext, RepoTaskAction } from "./repo-cell-types.ts";
 
-const KB_ACTION_KINDS = new Set(["kb-catalog", "kb-outline", "kb-read", "kb-put", "kb-mount"]);
+const KB_ACTION_KINDS = new Set(["kb-catalog", "kb-search", "kb-outline", "kb-read", "kb-trace", "kb-put", "kb-mount"]);
 
 export function isKbAction(kind: string): boolean {
   return KB_ACTION_KINDS.has(kind);
@@ -44,6 +58,73 @@ function optionalStringArray(value: unknown): readonly string[] | undefined {
 
 function optionalNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function resolveKbAclPrincipals(binding: RepoCellBinding): readonly string[] {
+  const principals = new Set<string>();
+  const personId = binding.actor.principal.personId?.trim();
+  if (personId) {
+    principals.add(personId);
+    principals.add(`person:${personId}`);
+  }
+  if (binding.actor.executor?.id) {
+    principals.add(`executor:${binding.actor.executor.id}`);
+  }
+  if (binding.executionPrincipal?.role) {
+    principals.add(`role:${binding.executionPrincipal.role}`);
+  }
+  for (const teamId of binding.personalReadScope?.teamIds ?? []) {
+    if (teamId.trim()) principals.add(`team:${teamId.trim()}`);
+  }
+  for (const used of binding.authorizationDecision?.bindingsUsed ?? []) {
+    if (typeof used.role === "string" && used.role.trim()) principals.add(`role:${used.role.trim()}`);
+    if (typeof used.groupId === "string" && used.groupId.trim()) principals.add(`group:${used.groupId.trim()}`);
+  }
+  return [...principals];
+}
+
+function parsePutRelations(
+  value: unknown,
+  codedError: (code: string, message: string) => Error,
+): readonly KbDocumentRelation[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const relations: KbDocumentRelation[] = [];
+  for (const entry of value) {
+    if (typeof entry === "string") {
+      const idx = entry.indexOf(":");
+      if (idx <= 0) {
+        throw codedError("invalid_field", `Invalid --relation "${entry}". Expected <type>:<target>.`);
+      }
+      const type = entry.slice(0, idx).trim();
+      const target = entry.slice(idx + 1).trim();
+      if (!(kbRelationTypes as readonly string[]).includes(type) || !target) {
+        throw codedError(
+          "invalid_field",
+          `Invalid --relation "${entry}". Supported types: ${kbRelationTypes.join(", ")}.`,
+        );
+      }
+      relations.push({ type: type as KbRelationType, target });
+      continue;
+    }
+    if (typeof entry === "object" && entry !== null) {
+      const record = entry as Record<string, unknown>;
+      if (
+        typeof record.type === "string" &&
+        (kbRelationTypes as readonly string[]).includes(record.type) &&
+        typeof record.target === "string" &&
+        record.target.trim().length > 0
+      ) {
+        relations.push({
+          type: record.type as KbRelationType,
+          target: record.target.trim(),
+          ...(typeof record.label === "string" ? { label: record.label } : {}),
+        });
+        continue;
+      }
+    }
+    throw codedError("invalid_field", `Invalid KB relation entry: ${JSON.stringify(entry)}.`);
+  }
+  return relations;
 }
 
 function resolvePutMarkdown(
@@ -158,16 +239,21 @@ function hostLocalReceipt(
   };
 }
 
+export type KbActionReceipt = WriteReceiptDraft & {
+  readonly readRefs?: readonly KbReadRefV1[];
+};
+
 export function runKbAction(
   cell: RepoCellOperationalContext,
   action: RepoTaskAction,
   binding: RepoCellBinding,
-): WriteReceiptDraft {
+): KbActionReceipt {
   const userRoot = cell.input.userRoot ?? cell.input.runtimeDaemonRoute?.userRoot;
   const localStore =
     typeof userRoot === "string" && userRoot.length > 0
       ? createLocalKbStorePort(userRoot, cell.input.repoId)
       : undefined;
+  const aclPrincipals = resolveKbAclPrincipals(binding);
 
   if (action.kind === "kb-catalog") {
     const result = readKbCatalog(
@@ -186,6 +272,60 @@ export function runKbAction(
         ...(optionalNumber(action.maxSummaryChars) === undefined
           ? {}
           : { maxSummaryChars: optionalNumber(action.maxSummaryChars)! }),
+        aclPrincipals,
+      },
+    );
+    return cell.readResult(
+      cell.operationId(action, binding, cell.input.repoId, result.sourceRevision),
+      result,
+      result.sourceRevision,
+      null,
+    );
+  }
+
+  if (action.kind === "kb-search") {
+    const query = cell.requiredCellText(action.query, "query");
+    const result = searchKbDocuments(
+      {
+        projection: cell.projection,
+        readContentBlob: (sha256) => cell.store.readContentBlob(sha256),
+        localStore,
+        semanticProvider: DISABLED_SEMANTIC_RECALL_PROVIDER,
+      },
+      {
+        query,
+        ...(optionalString(action.scope) ? { scope: optionalString(action.scope) as KbQueryScope } : {}),
+        ...(optionalString(action.domain) ? { domain: optionalString(action.domain)! } : {}),
+        ...(optionalString(action.tag) ? { tag: optionalString(action.tag)! } : {}),
+        includeArchived: action.includeArchived === true,
+        ...(optionalNumber(action.limit) === undefined ? {} : { limit: optionalNumber(action.limit)! }),
+        ...(optionalNumber(action.maxSummaryChars) === undefined
+          ? {}
+          : { maxSummaryChars: optionalNumber(action.maxSummaryChars)! }),
+        aclPrincipals,
+      },
+    );
+    return cell.readResult(
+      cell.operationId(action, binding, cell.input.repoId, result.sourceRevision),
+      result,
+      result.sourceRevision,
+      null,
+    );
+  }
+
+  if (action.kind === "kb-trace") {
+    const target = cell.requiredCellText(action.target, "target");
+    const result = traceKbGraph(
+      {
+        projection: cell.projection,
+        localStore,
+        gitHistory: makeWorkspaceGitHistoryPort(cell.rootDir),
+      },
+      {
+        target,
+        ...(optionalString(action.scope) ? { scope: optionalString(action.scope) as KbQueryScope } : {}),
+        ...(optionalNumber(action.depth) === undefined ? {} : { depth: optionalNumber(action.depth)! }),
+        aclPrincipals,
       },
     );
     return cell.readResult(
@@ -203,6 +343,7 @@ export function runKbAction(
       {
         docId,
         ...(optionalString(action.scope) ? { scope: optionalString(action.scope) as KbQueryScope } : {}),
+        aclPrincipals,
       },
     );
     const revision = cell.projection.readCut().sourceRevision;
@@ -223,10 +364,24 @@ export function runKbAction(
         ...(optionalString(action.section) ? { section: optionalString(action.section)! } : {}),
         ...(typeof action.lines === "string" ? { lines: action.lines } : {}),
         ...(action.full === true ? { full: true } : {}),
+        aclPrincipals,
       },
     );
+    const recordedRefs =
+      binding.executionPrincipal !== undefined
+        ? recordExecutionKbReadRef(cell.rootDir, binding.executionPrincipal.dispatchId, result.readRef, cell.now())
+        : [result.readRef];
     const revision = cell.projection.readCut().sourceRevision;
-    return cell.readResult(cell.operationId(action, binding, cell.input.repoId, revision), result, revision, null);
+    const baseReceipt = cell.readResult(
+      cell.operationId(action, binding, cell.input.repoId, revision),
+      result,
+      revision,
+      null,
+    );
+    return {
+      ...baseReceipt,
+      readRefs: recordedRefs,
+    };
   }
 
   if (action.kind === "kb-mount") {
@@ -254,6 +409,8 @@ export function runKbAction(
     typeof action.sourceBytesBase64 === "string"
       ? new Uint8Array(Buffer.from(action.sourceBytesBase64, "base64"))
       : undefined;
+  const relations = parsePutRelations(action.relations, cell.cellCodedError);
+  const allowedReaders = optionalStringArray(action.allowedReaders);
   const putRequest = {
     docId,
     scope,
@@ -268,7 +425,8 @@ export function runKbAction(
       : {}),
     ...(action.validFrom === null || typeof action.validFrom === "string" ? { validFrom: action.validFrom } : {}),
     ...(action.validTo === null || typeof action.validTo === "string" ? { validTo: action.validTo } : {}),
-    ...(Array.isArray(action.relations) ? { relations: action.relations as readonly KbDocumentRelation[] } : {}),
+    ...(allowedReaders !== undefined ? { allowedReaders } : {}),
+    ...(relations !== undefined ? { relations } : {}),
     viewMarkdown,
     ...(optionalString(action.sourceFilename) ? { sourceFilename: optionalString(action.sourceFilename)! } : {}),
     ...(optionalString(action.sourceMediaType) ? { sourceMediaType: optionalString(action.sourceMediaType)! } : {}),
@@ -371,6 +529,8 @@ export async function runEdgeLocalKbAction(input: {
     typeof action.sourceBytesBase64 === "string"
       ? new Uint8Array(Buffer.from(action.sourceBytesBase64, "base64"))
       : undefined;
+  const relations = parsePutRelations(action.relations, input.codedError);
+  const allowedReaders = optionalStringArray(action.allowedReaders);
   const result = executeKbPut(
     { localStore, now: input.now() },
     {
@@ -387,7 +547,8 @@ export async function runEdgeLocalKbAction(input: {
         : {}),
       ...(action.validFrom === null || typeof action.validFrom === "string" ? { validFrom: action.validFrom } : {}),
       ...(action.validTo === null || typeof action.validTo === "string" ? { validTo: action.validTo } : {}),
-      ...(Array.isArray(action.relations) ? { relations: action.relations as readonly KbDocumentRelation[] } : {}),
+      ...(allowedReaders !== undefined ? { allowedReaders } : {}),
+      ...(relations !== undefined ? { relations } : {}),
       viewMarkdown,
       ...(optionalString(action.sourceFilename) ? { sourceFilename: optionalString(action.sourceFilename)! } : {}),
       ...(optionalString(action.sourceMediaType) ? { sourceMediaType: optionalString(action.sourceMediaType)! } : {}),
