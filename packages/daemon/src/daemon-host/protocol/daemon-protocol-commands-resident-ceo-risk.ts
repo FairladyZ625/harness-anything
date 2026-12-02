@@ -153,6 +153,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "fact-type-register": "high_impact_governance",
   "kb-put": "operational",
   "kb-mount": "high_impact_governance",
+  "kb-publish": "high_impact_governance",
   "dossier-synthesize": "operational",
   // Decisions: proposing and routing is operational, rulings are governance.
   "decision-assign": "operational",
