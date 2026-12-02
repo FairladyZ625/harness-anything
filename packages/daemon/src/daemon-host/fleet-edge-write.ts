@@ -11,6 +11,7 @@ import {
   runFleetScheduleCommandClient as peerRunFleetScheduleCommandClient,
   runFleetTaskCommandClient as peerRunFleetTaskCommandClient,
   runFleetUploadClient as peerRunFleetUploadClient,
+  runFleetFileUploadClient as peerRunFleetFileUploadClient,
   runFleetWriteClient as peerRunFleetWriteClient,
 } from "./fleet/peer.ts";
 // The edge write port is the only production composition root for Fleet write
@@ -114,7 +115,15 @@ export async function runFleetEdgeUploadClient(
   });
 }
 
-// Peer clients are composed here so production callers cannot import the wire
+export async function runFleetEdgeFileUploadClient(
+  options: Parameters<typeof peerRunFleetFileUploadClient>[0] & { readonly timeoutMs: number },
+): Promise<import("./fleet/command-protocol.ts").FleetDescriptor> {
+  return runFleetEdgeRetry({
+    timeoutMs: options.timeoutMs,
+    ...(options.signal ? { signal: options.signal } : {}),
+    write: () => peerRunFleetFileUploadClient(options),
+  });
+}
 // implementation from `fleet/peer.ts` through a re-export.
 export const runFleetWriteClient = peerRunFleetWriteClient;
 export const runFleetRuntimeEventClient = peerRunFleetRuntimeEventClient;
