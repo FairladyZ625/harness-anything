@@ -34,6 +34,7 @@ export async function executeRepoReadRequest(
         now: () => frame.now ?? new Date().toISOString(),
         fleetCursorSecret: () => frame.cursorSecret,
         runtimeInstances: () => frame.runtimeInstances ?? [],
+        fleetRuntimeInstances: () => frame.fleetRuntimeInstances ?? [],
         edgeConfig: () => frame.edge?.config ?? null,
       });
       configKey = key;

@@ -48,11 +48,13 @@ export interface TestEntityAction {
   readonly declaration?: Record<string, unknown>;
   readonly agentId?: string;
   readonly squadId?: string;
+  readonly scope?: "local" | "shared";
   readonly runtimeInstances?: readonly {
     readonly kindId: string;
     readonly models: readonly string[];
     readonly enabled: boolean;
   }[];
+  readonly fleetRuntimeInstances?: TestEntityAction["runtimeInstances"];
 }
 
 export function run(input: TestEntityAction): unknown {
@@ -61,7 +63,12 @@ export function run(input: TestEntityAction): unknown {
   initRepo(input.rootDir);
   const action = entityAction(input);
   if (input.kind.endsWith("-validate"))
-    return validateAgentEntityAction({ rootDir: input.rootDir, runtimeInstances: input.runtimeInstances, action });
+    return validateAgentEntityAction({
+      rootDir: input.rootDir,
+      runtimeInstances: input.runtimeInstances,
+      fleetRuntimeInstances: input.fleetRuntimeInstances,
+      action,
+    });
   const entityStore = openEntityStore(input.rootDir);
   if (input.kind === "agent-list")
     return {
@@ -100,6 +107,7 @@ export async function install(input: TestEntityAction): Promise<unknown> {
     prepared = prepareAgentEntityInstall({
       rootDir: input.rootDir,
       runtimeInstances: input.runtimeInstances,
+      fleetRuntimeInstances: input.fleetRuntimeInstances,
       action,
     }),
     store = makeTaskEventStore({ repoId: "agent-entities", rootDir: input.rootDir }),
@@ -126,6 +134,7 @@ function entityAction(input: TestEntityAction): Readonly<Record<string, unknown>
     ...(input.declaration ? { declaration: input.declaration } : {}),
     ...(input.agentId ? { agentId: input.agentId } : {}),
     ...(input.squadId ? { squadId: input.squadId } : {}),
+    ...(input.scope ? { scope: input.scope } : {}),
   };
 }
 

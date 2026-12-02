@@ -10,6 +10,7 @@ import { getExecutableEntityAction, readDaemonRegistry, type IdentitySessionPort
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { readFileSync } from "node:fs";
+import type { FleetRuntimeInstanceSummary } from "./command-protocol.ts";
 import type { FleetPeerOptions } from "./peer.ts";
 import { unregisterFleetNodeClient } from "./peer.ts";
 import { text } from "../access-admin-utils.ts";
@@ -53,6 +54,7 @@ export async function forward(input: {
   readonly oidc: IdentitySessionPort;
   /** Daemon-close lifetime; combined with the request connection lifetime and carried into retries. */
   readonly signal?: AbortSignal;
+  readonly runtimeInstances?: () => readonly FleetRuntimeInstanceSummary[];
   readonly runRuntime: (
     payload: JsonObject,
     auth: DaemonAuthenticationContext,
@@ -168,6 +170,7 @@ export async function forward(input: {
   const receipt = await runFleetEdgeTask(
     {
       ...(signal ? { signal } : {}),
+      ...(input.runtimeInstances === undefined ? {} : { runtimeInstances: input.runtimeInstances() }),
       payload: {
         ...config,
         principalId: personId,

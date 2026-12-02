@@ -48,8 +48,10 @@ import {
   type FleetDescriptor,
   type FleetFrameV1,
   type FleetLoginAuthority,
+  type FleetRuntimeInstanceSummary,
   type FleetTaskAction,
 } from "./command-protocol.ts";
+import { toAgentRuntimeInstanceView } from "../agent-entities.ts";
 import { daemonBuildStamp } from "../build-identity.ts";
 import type { ResourceBudget } from "./resource-budget.ts";
 import { createResourceBudget, DOC_SHOW_BUDGET_LIMITS } from "./resource-budget.ts";
@@ -65,6 +67,7 @@ export interface FleetPeerOptions {
   readonly readAccessToken?: () => Promise<string | undefined>;
   readonly sessionCapabilities?: readonly string[];
   readonly executionCredential?: string;
+  readonly runtimeInstances?: readonly FleetRuntimeInstanceSummary[] | (() => readonly FleetRuntimeInstanceSummary[]);
   readonly hostname?: string;
   readonly port: number;
   readonly ca: string | Buffer;
@@ -208,6 +211,13 @@ function jwtAccessTokenNeedsRefresh(token: string | undefined, nowMs = Date.now(
     marginMs = Math.min(60_000, Math.max(15_000, Math.floor(lifespanMs / 3)));
   return nowMs >= expiresAtMs - marginMs;
 }
+function helloRuntimeInstances(
+  source: FleetPeerOptions["runtimeInstances"],
+): readonly FleetRuntimeInstanceSummary[] | undefined {
+  if (source === undefined) return undefined;
+  const instances = typeof source === "function" ? source() : source;
+  return instances.map(toAgentRuntimeInstanceView);
+}
 /**
  * One resident replication stream for this node and repository: base backup when needed, then
  * ordered commits until the connection fails or the signal aborts. It never returns normally;
@@ -341,6 +351,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         const onClose = () => reject(closed ?? new Error("replication session was not authenticated"));
         socket.on("data", onData);
         socket.once("close", onClose);
+        const helloInstances = helloRuntimeInstances(options.runtimeInstances);
         socket.write(
           serializeFleetFrame({
             schema: "fleet.session.hello/v1",
@@ -349,6 +360,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
             nodeId: options.nodeId,
             credential: options.credential,
             buildCommit: daemonBuildStamp().commit,
+            ...(helloInstances === undefined ? {} : { runtimeInstances: helloInstances }),
             ...(accessToken ? { accessToken } : {}),
           }),
         );
@@ -1052,6 +1064,7 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
         if (timer) clearTimeout(timer);
       }
     };
+  const helloInstances = helloRuntimeInstances(options.runtimeInstances);
   try {
     const ready = await request({
       schema: "fleet.session.hello/v1",
@@ -1060,6 +1073,7 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
       nodeId: options.nodeId,
       credential: options.credential,
       buildCommit: options.buildCommit === undefined ? daemonBuildStamp().commit : options.buildCommit,
+      ...(helloInstances === undefined ? {} : { runtimeInstances: helloInstances }),
       ...(options.sessionCapabilities?.length ? { capabilities: options.sessionCapabilities } : {}),
     });
     if (ready.schema !== "fleet.session.ready/v1") throw new Error("session ready expected");

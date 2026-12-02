@@ -1744,12 +1744,10 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   // hello was dispatched, so it cannot be the close() cut: a peer that completes the handshake and
   // stalls before its hello — or one still in the handshake — is owned by this listener and by no
   // session row, and `server.close()` waits for it indefinitely.
-  const connections = new Set<TLSSocket>();
-  const replicationOwners = new Map<string, TLSSocket>();
-  const nodeSessions = createNodeSessionStatus({
-    file: path.join(options.stateRoot, "node-sessions.json"),
-    now,
-  });
+  const connections = new Set<TLSSocket>(),
+    replicationOwners = new Map<string, TLSSocket>(),
+    { stateRoot, host } = options,
+    nodeSessions = createNodeSessionStatus({ file: path.join(stateRoot, "node-sessions.json"), now, host });
   // Slot ACKs against each repository's log head; a slot on another history must base-backup again.
   const replicaStatus = createReplicaStatusTracker({
     slots: replicationSlots,
@@ -1965,6 +1963,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     close: async () => {
       if (closed) return;
       closed = true;
+      nodeSessions.close();
       await closeResources();
     },
     replicaReceipt: () => {

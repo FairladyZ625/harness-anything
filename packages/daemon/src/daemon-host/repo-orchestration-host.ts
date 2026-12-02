@@ -222,6 +222,9 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           ...(bootstrap.capabilities.runtimeInstances
             ? { runtimeInstances: () => syncCapability("runtimeInstances", null) }
             : {}),
+          ...(bootstrap.capabilities.fleetRuntimeInstances
+            ? { fleetRuntimeInstances: () => syncCapability("fleetRuntimeInstances", null) }
+            : {}),
           ...(bootstrap.capabilities.runtimeInstanceScheduling
             ? {
                 runtimeInstanceDispatchState: {

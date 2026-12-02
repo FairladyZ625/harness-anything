@@ -1,6 +1,7 @@
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import type { PostgresTaskEventStoreRequest, PostgresTaskEventStoreResult } from "@harness-anything/storage";
 import type { DaemonRepoMode, EventPublicationKillpoint, ReceiptDiagnostic } from "@harness-anything/kernel";
+import type { AgentRuntimeInstanceView } from "./agent-entities.ts";
 import type { PreparedRuntimeLaunch, RuntimeInstanceSummary } from "./agent-runtime-instances.ts";
 import type { AgentRuntimeNativeSignal } from "./agent-runtime-stream.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
@@ -52,6 +53,7 @@ export interface RepoWriterBootstrapV1 {
     readonly killpoint: boolean;
     readonly shouldStop: boolean;
     readonly runtimeInstances: boolean;
+    readonly fleetRuntimeInstances?: boolean;
     readonly keycloakCenter: boolean;
     readonly keycloakSession: boolean;
     readonly prepareRuntimeLaunch: boolean;
@@ -203,6 +205,7 @@ export type RepoWriterCapabilityName =
   | "killpoint"
   | "shouldStop"
   | "runtimeInstances"
+  | "fleetRuntimeInstances"
   | "runtimeInstanceScheduling"
   | "channelOutbound"
   | "keycloakCenter"
@@ -287,6 +290,7 @@ export type RepoWriterPrepareLaunchPayload = {
 export interface RepoWriterInputPorts {
   readonly cloudRuntime?: import("./runtime-spawn-types.ts").RuntimeSpawnerInput["cloudRuntime"];
   readonly runtimeInstances?: () => readonly RuntimeInstanceSummary[];
+  readonly fleetRuntimeInstances?: () => readonly AgentRuntimeInstanceView[];
   readonly prepareRuntimeLaunch?: (
     instanceId: string,
     request: {
@@ -365,4 +369,5 @@ export interface RepoReadPayload {
   readonly now?: string;
   readonly cursorSecret?: string | Uint8Array;
   readonly runtimeInstances?: readonly RuntimeInstanceSummary[];
+  readonly fleetRuntimeInstances?: readonly AgentRuntimeInstanceView[];
 }

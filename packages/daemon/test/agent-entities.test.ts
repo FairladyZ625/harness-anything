@@ -1191,3 +1191,74 @@ test("Agent install rejects a different model with a shared version prefix", asy
     removeTempRepository(rootDir);
   }
 });
+
+test("Agent install and validate use fleetRuntimeInstances only for shared scope and reject local/disabled mismatches", async () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-agent-fleet-scope-")),
+    sharedAgent = {
+      ...agent,
+      id: "fleet-shared",
+      scope: "shared" as const,
+      runtimes: [{ type: "codex", model: "gpt-5.6-sol" }],
+    },
+    localAgent = { ...sharedAgent, id: "fleet-local", scope: "local" as const },
+    enabledFleet = [{ instanceId: "edge-codex", kindId: "codex", models: ["gpt-5.6-sol"], enabled: true }],
+    disabledFleet = [{ instanceId: "edge-codex", kindId: "codex", models: ["gpt-5.6-sol"], enabled: false }],
+    source = path.join(rootDir, "source");
+  try {
+    writeEntity(source, sharedAgent.id, "agent", sharedAgent);
+    writeEntity(source, localAgent.id, "agent", localAgent);
+    await install({
+      rootDir,
+      kind: "agent-install",
+      declaration: sharedAgent,
+      runtimeInstances: [],
+      fleetRuntimeInstances: enabledFleet,
+    });
+
+    const validatedShared = run({
+      rootDir,
+      kind: "agent-validate",
+      packageSource: path.join(source, sharedAgent.id),
+      runtimeInstances: [],
+      fleetRuntimeInstances: enabledFleet,
+    }) as { valid: boolean };
+    assert.equal(validatedShared.valid, true);
+
+    await assert.rejects(
+      () =>
+        install({
+          rootDir,
+          kind: "agent-install",
+          scope: "local",
+          declaration: localAgent,
+          runtimeInstances: [],
+          fleetRuntimeInstances: enabledFleet,
+        }),
+      (error: unknown) => (error as { readonly code?: string }).code === "agent_runtime_type_unavailable",
+    );
+
+    const validatedLocal = run({
+      rootDir,
+      kind: "agent-validate",
+      packageSource: path.join(source, localAgent.id),
+      runtimeInstances: [],
+      fleetRuntimeInstances: enabledFleet,
+    }) as { valid: boolean; issues: readonly { readonly code: string }[] };
+    assert.equal(validatedLocal.valid, false);
+    assert.equal(validatedLocal.issues[0]?.code, "agent_runtime_type_unavailable");
+
+    await assert.rejects(
+      () =>
+        install({
+          rootDir,
+          kind: "agent-install",
+          declaration: sharedAgent,
+          runtimeInstances: [],
+          fleetRuntimeInstances: disabledFleet,
+        }),
+      (error: unknown) => (error as { readonly code?: string }).code === "agent_runtime_type_unavailable",
+    );
+  } finally {
+    removeTempRepository(rootDir);
+  }
+});

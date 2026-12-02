@@ -102,7 +102,8 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
         return Promise.reject(readError("read_overloaded", "Repository read queue is full; retry the read.", true));
       const requestId = randomUUID(),
         now = input.now?.(),
-        runtimeInstances = input.runtimeInstances?.();
+        runtimeInstances = input.runtimeInstances?.(),
+        fleetRuntimeInstances = input.fleetRuntimeInstances?.();
       // The receiver and collector live on the host. Worker-local Maps cannot protect its files.
       const userRoot = input.userRoot ?? input.runtimeDaemonRoute?.userRoot ?? daemonUserRoot(),
         edgeConfig = input.mode === "remote-edge" ? readFleetEdgeConfig(userRoot, input.repoId) : undefined,
@@ -126,6 +127,7 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
         now,
         ...(cursorSecret !== undefined ? { cursorSecret } : {}),
         runtimeInstances,
+        ...(fleetRuntimeInstances !== undefined ? { fleetRuntimeInstances } : {}),
         ...(edgeConfig !== undefined
           ? {
               edge: {

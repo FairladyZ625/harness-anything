@@ -1,6 +1,7 @@
 import { reviewDispatchDiagnostic } from "@harness-anything/application/internal/queries/review-dispatch-failure-read.ts";
 import { configuredDaemonAttachTimeoutMs } from "./attach-timeout.ts";
 import type { DaemonHostOpenInput } from "./daemon-host-types.ts";
+import { readHostFleetRuntimeInstances } from "./fleet/node-session-status.ts";
 import { createFleetMemberDeviceLink } from "./fleet/peer.ts";
 import { forward, resolveRuntimeLocation, type RuntimeForwardingRequest } from "./fleet/forwarding-port.ts";
 import {
@@ -262,7 +263,12 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       isCredentialInUse: (reference) =>
         instanceStore.list().some((config) => runtimeInstanceUsesCredential(config, reference)),
     }),
-    runtimePorts = { ...openDaemonRuntimePorts({ instances }), cloudRuntime: input.cloudRuntime },
+    fleetHostRef = { current: null as object | null },
+    runtimePorts = {
+      ...openDaemonRuntimePorts({ instances }),
+      fleetRuntimeInstances: () => (fleetHostRef.current ? readHostFleetRuntimeInstances(fleetHostRef.current) : []),
+      cloudRuntime: input.cloudRuntime,
+    },
     startedAt = input.startedAt ?? new Date().toISOString(),
     now = input.now ?? (() => new Date().toISOString()),
     initialRegistry = readDaemonRegistry({ userRoot: input.userRoot }),
@@ -792,6 +798,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       auth: request.auth,
       oidc,
       signal: closeController.signal,
+      runtimeInstances: runtimePorts.runtimeInstances,
       runRuntime: async (value, requestAuth, operation) => {
         const payload = value as unknown as FleetEdgeRuntimeRequest["payload"],
           runtime = runtimeOwnerFor(payload),
@@ -1770,6 +1777,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         nodeId: config.nodeId,
         credential: config.credential,
         repoId: config.repoId,
+        runtimeInstances: runtimePorts.runtimeInstances,
         viewRoot,
         diskQuotaBytes: config.quotaBytes,
         signal: controller.signal,
@@ -1888,6 +1896,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       runtimeRecoveryWatch.observeConfirm(repoId, null, now());
     }
   };
+  fleetHostRef.current = host;
   const restoredCenter = await restoreSavedFleetCenter(hostContext, (repoId, rootDir) =>
     standbyCandidateAnnouncer.announceIfReady(repoId, rootDir),
   );

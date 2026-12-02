@@ -811,6 +811,7 @@ export async function openRepoWriterCell(
           entityStore: createEntityStore(store),
           projection,
           runtimeInstances: input.runtimeInstances?.(),
+          fleetRuntimeInstances: input.fleetRuntimeInstances?.(),
           ...(input.userRoot
             ? {
                 localAgent: (agentId: string) => readLocalAgentRecord(input.userRoot!, input.repoId, agentId),

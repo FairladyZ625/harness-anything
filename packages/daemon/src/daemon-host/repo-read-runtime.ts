@@ -72,6 +72,7 @@ export function makeRepoReadRuntime(
     | "authoredBranch"
     | "now"
     | "runtimeInstances"
+    | "fleetRuntimeInstances"
     | "fleetCursorSecret"
   > & {
     readonly edgeConfig?: () => FleetEdgeConfig | null;
@@ -312,6 +313,7 @@ export function makeRepoReadRuntime(
             return input.storage?.nodeTaskMaterializationPolicy;
           },
           ...(input.runtimeInstances ? { runtimeInstances: input.runtimeInstances } : {}),
+          ...(input.fleetRuntimeInstances ? { fleetRuntimeInstances: input.fleetRuntimeInstances } : {}),
         },
         rootDir: input.rootDir,
         now,
@@ -377,6 +379,7 @@ export function makeRepoReadRuntime(
           edgeConfig,
           ...(input.fleetCursorSecret ? { fleetCursorSecret: input.fleetCursorSecret } : {}),
           ...(input.runtimeInstances ? { runtimeInstances: input.runtimeInstances } : {}),
+          ...(input.fleetRuntimeInstances ? { fleetRuntimeInstances: input.fleetRuntimeInstances } : {}),
         },
         state: "attached",
         rootDir: input.rootDir,

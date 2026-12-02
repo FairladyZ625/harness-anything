@@ -182,6 +182,7 @@ export function validateAgentEntityAction(input: {
   readonly entityStore?: EntityStore;
   readonly action: Readonly<Record<string, unknown>> & { readonly kind: string };
   readonly runtimeInstances?: readonly AgentRuntimeInstanceView[];
+  readonly fleetRuntimeInstances?: readonly AgentRuntimeInstanceView[];
 }): EntityValidationReport {
   const action = input.action,
     kind = entityKind(action.kind);
@@ -192,6 +193,7 @@ export function validateAgentEntityAction(input: {
     source: readAgentEntityDeclarationSource(action),
     kind,
     runtimeInstances: input.runtimeInstances,
+    fleetRuntimeInstances: input.fleetRuntimeInstances,
   });
 }
 export function readAgentEntityGuiProjection<
@@ -649,22 +651,28 @@ function validateEntityDeclarationSource(input: {
     | { readonly issues: readonly { readonly code: string; readonly message: string }[]; readonly source?: string };
   readonly kind: AgentEntityKind;
   readonly runtimeInstances?: readonly AgentRuntimeInstanceView[];
+  readonly fleetRuntimeInstances?: readonly AgentRuntimeInstanceView[];
 }): EntityValidationReport {
   const source = "source" in input.source && input.source.source ? input.source.source : "runtime-result",
     decoded = input.source;
   if ("issues" in decoded) return { schema: "entity-validate-report/v1", valid: false, source, issues: decoded.issues };
   if (input.kind === "agent") {
-    const issue =
-        agentRuntimeSelectionIssue(decoded.declaration, input.runtimeInstances) ??
+    const effectiveRuntimeInstances = resolveValidationRuntimeInstances({
+        scope: decoded.declaration.scope,
+        runtimeInstances: input.runtimeInstances,
+        fleetRuntimeInstances: input.fleetRuntimeInstances,
+      }),
+      issue =
+        agentRuntimeSelectionIssue(decoded.declaration, effectiveRuntimeInstances) ??
         // Dispatch resolves the same paths at spawn time; validate answers before install instead.
         agentSkillResolutionIssue(input.rootDir, decoded.declaration),
       warnings =
-        input.runtimeInstances === undefined
+        effectiveRuntimeInstances === undefined
           ? []
           : [
               agentRuntimeAmbiguityWarning({
                 agent: decoded.declaration,
-                runtimeInstances: input.runtimeInstances,
+                runtimeInstances: effectiveRuntimeInstances,
               }),
             ].filter((warning): warning is { readonly code: string; readonly message: string } => warning !== null);
     if (issue) return { schema: "entity-validate-report/v1", valid: false, source, issues: [issue], warnings };
@@ -707,6 +715,7 @@ export function prepareAgentEntityInstall(input: {
   readonly rootDir: string;
   readonly entityStore?: EntityStore;
   readonly runtimeInstances?: readonly AgentRuntimeInstanceView[];
+  readonly fleetRuntimeInstances?: readonly AgentRuntimeInstanceView[];
   readonly projection?: Pick<TaskProjection, "getEntity">;
   readonly replay?: boolean;
   readonly localAgent?: (agentId: string) => LocalAgentRecord | null;
@@ -797,6 +806,7 @@ export function prepareAgentEntityInstall(input: {
       action: input.action,
       rootDir: input.rootDir,
       runtimeInstances: input.runtimeInstances,
+      fleetRuntimeInstances: input.fleetRuntimeInstances,
       replay: input.replay,
     });
   }
@@ -853,6 +863,7 @@ export function prepareAgentEntityInstall(input: {
     action: input.action,
     rootDir: input.rootDir,
     runtimeInstances: input.runtimeInstances,
+    fleetRuntimeInstances: input.fleetRuntimeInstances,
     replay: input.replay,
   });
 }
@@ -868,6 +879,7 @@ function finalizePreparedEntityInstall(input: {
   readonly action: Readonly<Record<string, unknown>>;
   readonly rootDir: string;
   readonly runtimeInstances?: readonly AgentRuntimeInstanceView[];
+  readonly fleetRuntimeInstances?: readonly AgentRuntimeInstanceView[];
   readonly replay?: boolean;
   readonly hasLocal?: boolean;
   readonly sharedAgentRevision?: number;
@@ -907,8 +919,16 @@ function finalizePreparedEntityInstall(input: {
         `current revision is ${String(current.workspaceRevision ?? 0)}.`,
       `${kind}/entity-revision`,
     );
+  const effectiveRuntimeInstances =
+    kind !== "agent"
+      ? undefined
+      : resolveValidationRuntimeInstances({
+          scope: (declaration as AgentDeclarationV1).scope,
+          runtimeInstances: input.runtimeInstances,
+          fleetRuntimeInstances: input.fleetRuntimeInstances,
+        });
   if (kind === "agent") {
-    const runtimeIssue = agentRuntimeSelectionIssue(declaration as AgentDeclarationV1, input.runtimeInstances);
+    const runtimeIssue = agentRuntimeSelectionIssue(declaration as AgentDeclarationV1, effectiveRuntimeInstances);
     if (runtimeIssue)
       throw agentInstallError("agent", runtimeIssue.code, runtimeIssue.message, "agent/runtime-compatibility");
     // Validate resolves declared skill paths against the repository; install is the last write
@@ -923,12 +943,12 @@ function finalizePreparedEntityInstall(input: {
     // Install is the last moment the author can state a preference before dispatch guesses, so the
     // ambiguity rides the receipt as a warning instead of failing an otherwise valid declaration.
     warnings =
-      kind !== "agent" || input.runtimeInstances === undefined
+      kind !== "agent" || effectiveRuntimeInstances === undefined
         ? []
         : [
             agentRuntimeAmbiguityWarning({
               agent: declaration as AgentDeclarationV1,
-              runtimeInstances: input.runtimeInstances,
+              runtimeInstances: effectiveRuntimeInstances,
             }),
           ].filter((warning): warning is { readonly code: string; readonly message: string } => warning !== null);
   return {
@@ -1275,6 +1295,27 @@ export interface AgentRuntimeInstanceView {
   readonly kindId: string;
   readonly models: readonly string[];
   readonly enabled: boolean;
+}
+/** Project any runtime instance DTO/summary down to its capability-validation surface. */
+export function toAgentRuntimeInstanceView(instance: AgentRuntimeInstanceView): AgentRuntimeInstanceView {
+  return {
+    instanceId: instance.instanceId,
+    kindId: instance.kindId,
+    models: [...instance.models],
+    enabled: instance.enabled,
+  };
+}
+/** Local declarations stay scoped to this node; shared declarations on a fleet center also see fleet instances. */
+function resolveValidationRuntimeInstances(input: {
+  readonly scope?: AgentDeclarationV1["scope"];
+  readonly runtimeInstances?: readonly AgentRuntimeInstanceView[];
+  readonly fleetRuntimeInstances?: readonly AgentRuntimeInstanceView[];
+}): readonly AgentRuntimeInstanceView[] | undefined {
+  if (resolveAgentScope(input.scope) === "local" || input.fleetRuntimeInstances === undefined)
+    return input.runtimeInstances;
+  return input.runtimeInstances === undefined
+    ? input.fleetRuntimeInstances
+    : [...input.runtimeInstances, ...input.fleetRuntimeInstances];
 }
 /** The declared model of each runtime kind that binds one, as the `kind:model` pair authors write. */
 function agentRuntimeModelSummary(runtimes: readonly { readonly type: string; readonly model?: string }[]): string {

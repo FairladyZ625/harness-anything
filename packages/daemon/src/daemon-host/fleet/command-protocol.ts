@@ -115,6 +115,12 @@ type Msg<S extends string, P extends object = object> = S extends string
 export type { FleetDeviceLoginNotice } from "@harness-anything/kernel";
 import type { FleetDeviceLoginNotice } from "@harness-anything/kernel";
 
+export interface FleetRuntimeInstanceSummary {
+  readonly instanceId: string;
+  readonly kindId: string;
+  readonly models: readonly string[];
+  readonly enabled: boolean;
+}
 export type FleetFrameV1 =
   | Msg<"fleet.edge.link.create/v1", { repoId: string; repoIds: readonly string[] }>
   | Msg<"fleet.edge.link.created/v1", { inReplyTo: string; result: import("./edge-join.ts").EdgeJoinCreated }>
@@ -174,6 +180,7 @@ export type FleetFrameV1 =
         credential: string;
         buildCommit?: string | null;
         capabilities?: readonly string[];
+        runtimeInstances?: readonly FleetRuntimeInstanceSummary[];
       }
     >
   | Msg<
@@ -1157,6 +1164,15 @@ const schemas: Readonly<Record<string, Check>> = {
       credential: text,
       buildCommit: nullable(gitCommitSha),
       capabilities: array(id, 64),
+      runtimeInstances: array(
+        shape({
+          instanceId: text,
+          kindId: text,
+          models: array(text, 256),
+          enabled: boolean,
+        }),
+        256,
+      ),
     },
     ["schema", "messageId", "protocolVersion", "nodeId", "credential"],
   ),

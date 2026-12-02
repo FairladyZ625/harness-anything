@@ -2,6 +2,7 @@ import type { DaemonHomeOverviewResult } from "./home/home-overview-types.ts";
 import type { CommandTopology } from "@harness-anything/preset/internal/preset-command-contract";
 import type { DaemonRepoMode, InvalidDaemonRegistryRepo } from "@harness-anything/kernel";
 import type { registerDaemonRepo } from "@harness-anything/storage";
+import type { AgentRuntimeInstanceView } from "./agent-entities.ts";
 import type { RuntimeInstanceSummary, openRuntimeInstanceStore } from "./agent-runtime-instances.ts";
 import type { DaemonBuildObserver } from "./build-identity.ts";
 import type { DaemonHostOpenInput } from "./daemon-host-types.ts";
@@ -34,6 +35,7 @@ export interface DaemonRuntimePorts {
   readonly cloudRuntime?: DaemonHostOpenInput["cloudRuntime"];
   readonly runtimeInstanceDispatchState?: import("@harness-anything/kernel/internal/domain/runtime-instance-scheduling.ts").RuntimeInstanceDispatchState;
   readonly runtimeInstances: () => readonly RuntimeInstanceSummary[];
+  readonly fleetRuntimeInstances?: () => readonly AgentRuntimeInstanceView[];
   readonly runtimeProviderHealth: RuntimeProviderHealthStore;
   readonly prepareRuntimeLaunch: ReturnType<typeof openRuntimeInstanceStore>["prepareLaunch"];
   readonly prepareCloudRelay: ReturnType<typeof openRuntimeInstanceStore>["prepareCloudRelay"];
