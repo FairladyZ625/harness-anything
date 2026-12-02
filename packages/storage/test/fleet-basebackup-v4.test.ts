@@ -370,6 +370,7 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
   }> = [];
   const outcomeRows: Array<{
     op_id: string;
+    replication_sequence: string;
     status: "accepted_durable";
     first_revision: string;
     last_revision: string;
@@ -420,6 +421,7 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
     });
     outcomeRows.push({
       op_id: opId,
+      replication_sequence: String(rev),
       status: "accepted_durable",
       first_revision: String(rev),
       last_revision: String(rev),
@@ -477,9 +479,17 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
       }
       if (sql.includes("FROM ha_command_outcomes")) {
         outcomeQueryPages += 1;
-        const limit = Number(params[4]);
-        const offset = Number(params[5]);
-        return { rows: outcomeRows.slice(offset, offset + limit) };
+        const afterSequence = Number(params[3]);
+        const throughSequence = Number(params[4]);
+        const limit = Number(params[5]);
+        return {
+          rows: outcomeRows
+            .filter(
+              (row) =>
+                Number(row.replication_sequence) > afterSequence && Number(row.replication_sequence) <= throughSequence,
+            )
+            .slice(0, limit),
+        };
       }
       if (sql.includes("FROM ha_content_blobs")) {
         const wanted = new Set(params[2] as string[]);

@@ -559,6 +559,7 @@ export async function openRepoCellProxy(
           format: request.format,
           hotSetThresholdBytes: request.hotSetThresholdBytes,
           sqliteBaseBackupCacheDirectory: request.sqliteBaseBackupCacheDirectory,
+          deferSqliteBaseBackupCachePublish: request.deferSqliteBaseBackupCachePublish,
         });
         return await backup.complete;
       } finally {

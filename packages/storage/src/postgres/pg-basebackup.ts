@@ -87,7 +87,7 @@ export async function prepareSqlBaseBackup(
         tracker,
         priorSqliteBaseBackupDirectory,
       });
-      if (input.sqliteBaseBackupCacheDirectory)
+      if (input.sqliteBaseBackupCacheDirectory && !input.deferSqliteBaseBackupCachePublish)
         publishSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory, payload, position);
 
       // Only objects claimed by this repository's events belong to its archive.
@@ -149,7 +149,7 @@ function readPriorSqliteBaseBackupCache(cacheDirectory: string): string | undefi
   return cacheDirectory;
 }
 
-function publishSqliteBaseBackupCache(
+export function publishSqliteBaseBackupCache(
   cacheDirectory: string,
   payloadRoot: string,
   position: BaseBackupMetadata["position"],

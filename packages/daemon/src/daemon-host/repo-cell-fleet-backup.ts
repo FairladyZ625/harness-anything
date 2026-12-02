@@ -34,6 +34,7 @@ export function makeRepoCellFleetBackup(
             format: request.format,
             hotSetThresholdBytes: request.hotSetThresholdBytes,
             sqliteBaseBackupCacheDirectory: request.sqliteBaseBackupCacheDirectory,
+            deferSqliteBaseBackupCachePublish: request.deferSqliteBaseBackupCachePublish,
           });
         } finally {
           source.close();

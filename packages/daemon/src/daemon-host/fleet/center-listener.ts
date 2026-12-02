@@ -754,7 +754,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
                 epoch: owned.epoch,
                 holderId: owned.holderId,
               },
-              sqliteBaseBackupCacheDirectory: path.join(backupsRoot, "sqlite-base", encodeURIComponent(frame.repoId)),
+              sqliteBaseBackupCacheDirectory: path.join(
+                path.dirname(path.resolve(options.stateRoot)),
+                ".harness-replication-sqlite-base",
+                sha256Bytes(new TextEncoder().encode(path.resolve(options.stateRoot))),
+                encodeURIComponent(frame.repoId),
+              ),
+              deferSqliteBaseBackupCachePublish: true,
             },
             buildSignal,
           );
