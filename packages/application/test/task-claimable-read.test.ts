@@ -83,7 +83,10 @@ test("assessCandidateTaskBlocking reuses kernel blockingOf across depends-on, aw
   assert.deepEqual(assessCandidateTaskBlocking({ candidateTasks: [], relations: [] }), []);
 
   const blockedDependsOn = assessCandidateTaskBlocking({
-    candidateTasks: [{ taskId: "task_down", status: "planned" }, { taskId: "task_free", status: "planned" }],
+    candidateTasks: [
+      { taskId: "task_down", status: "planned" },
+      { taskId: "task_free", status: "planned" },
+    ],
     targetTasks: [{ taskId: "task_up", status: "in_review" }],
     relations: [
       makeEdge({
@@ -162,125 +165,124 @@ test("assessCandidateTaskBlocking reuses kernel blockingOf across depends-on, aw
   assert.equal(loadingProjection[0]?.state, "unknown");
 });
 
-test(
-  "readClaimableTasks excludes blocked and unknown rows from row.blockingAssessment or readBlockingAssessments",
-  async () => {
-    const baseRow = (taskId: string, blockingAssessment?: BlockingAssessment) => ({
-      taskId,
-      packagePath: `tasks/${taskId}`,
-      generation: "v1" as const,
-      workspaceRevision: 1,
-      createdAt: NOW,
-      completedAt: null,
-      updatedAt: NOW,
-      snapshot: makeSnapshot(makeTask(taskId)),
-      ...(blockingAssessment ? { blockingAssessment } : {}),
-    });
-    const clearAssessment = (taskId: string): BlockingAssessment => ({
-      taskId,
-      state: "clear",
-      label: "none",
-      blockers: [],
-      warnings: [],
-    });
-    const blockedAssessment = (taskId: string): BlockingAssessment => ({
-      taskId,
-      state: "blocked",
-      label: "relations",
-      blockers: [{ relationId: "rel_1", kind: "depends-on", sourceTaskId: taskId, targetTaskId: "task_up" }],
-      warnings: [],
-    });
-    const unknownAssessment = (taskId: string): BlockingAssessment => ({
-      taskId,
-      state: "unknown",
-      label: "unresolved",
-      blockers: [],
-      warnings: ["relation query loading"],
-    });
+test("readClaimableTasks excludes blocked and unknown rows from row.blockingAssessment or readBlockingAssessments", async () => {
+  const baseRow = (taskId: string, blockingAssessment?: BlockingAssessment) => ({
+    taskId,
+    packagePath: `tasks/${taskId}`,
+    generation: "v1" as const,
+    workspaceRevision: 1,
+    createdAt: NOW,
+    completedAt: null,
+    updatedAt: NOW,
+    snapshot: makeSnapshot(makeTask(taskId)),
+    ...(blockingAssessment ? { blockingAssessment } : {}),
+  });
+  const clearAssessment = (taskId: string): BlockingAssessment => ({
+    taskId,
+    state: "clear",
+    label: "none",
+    blockers: [],
+    warnings: [],
+  });
+  const blockedAssessment = (taskId: string): BlockingAssessment => ({
+    taskId,
+    state: "blocked",
+    label: "relations",
+    blockers: [{ relationId: "rel_1", kind: "depends-on", sourceTaskId: taskId, targetTaskId: "task_up" }],
+    warnings: [],
+  });
+  const unknownAssessment = (taskId: string): BlockingAssessment => ({
+    taskId,
+    state: "unknown",
+    label: "unresolved",
+    blockers: [],
+    warnings: ["relation query loading"],
+  });
 
-    // 1. Pre-computed row.blockingAssessment (as returned by repo.tasks.list)
-    const fromRowAssessment = await readClaimableTasks({
-      settings: INITIAL_SETTINGS_V1,
-      now: NOW,
-      page: async () => ({
-        status: "ready",
-        rows: [
-          baseRow("task_clear", clearAssessment("task_clear")),
-          baseRow("task_blocked", blockedAssessment("task_blocked")),
-          baseRow("task_unknown", unknownAssessment("task_unknown")),
-        ],
-        watermark: 1,
-        sourceRevision: 1,
-        warnings: [],
-      }),
-      readAssignments: async () => [
-        makeAssignment("task_clear"),
-        makeAssignment("task_blocked"),
-        makeAssignment("task_unknown"),
+  // 1. Pre-computed row.blockingAssessment (as returned by repo.tasks.list)
+  const fromRowAssessment = await readClaimableTasks({
+    settings: INITIAL_SETTINGS_V1,
+    now: NOW,
+    page: async () => ({
+      status: "ready",
+      rows: [
+        baseRow("task_clear", clearAssessment("task_clear")),
+        baseRow("task_blocked", blockedAssessment("task_blocked")),
+        baseRow("task_unknown", unknownAssessment("task_unknown")),
       ],
-      claimant: { personId: "person_owner", nodeId: "node-one", teamIds: [] },
-      authorizeRepository: async () => ({ outcome: "allowed" }),
-      authorizeTask: async () => ({ outcome: "allowed" }),
-      codedError: (code, message) => Object.assign(new Error(message), { code }),
-    });
-    assert.deepEqual(fromRowAssessment.tasks.map((t) => t.taskId), ["task_clear"]);
+      watermark: 1,
+      sourceRevision: 1,
+      warnings: [],
+    }),
+    readAssignments: async () => [
+      makeAssignment("task_clear"),
+      makeAssignment("task_blocked"),
+      makeAssignment("task_unknown"),
+    ],
+    claimant: { personId: "person_owner", nodeId: "node-one", teamIds: [] },
+    authorizeRepository: async () => ({ outcome: "allowed" }),
+    authorizeTask: async () => ({ outcome: "allowed" }),
+    codedError: (code, message) => Object.assign(new Error(message), { code }),
+  });
+  assert.deepEqual(
+    fromRowAssessment.tasks.map((t) => t.taskId),
+    ["task_clear"],
+  );
 
-    // 2. Callback readBlockingAssessments (when page rows do not carry blockingAssessment)
-    let callbackCalledWith: readonly string[] = [];
-    const fromCallback = await readClaimableTasks({
-      settings: INITIAL_SETTINGS_V1,
-      now: NOW,
-      page: async () => ({
-        status: "ready",
-        rows: [baseRow("task_clear"), baseRow("task_blocked"), baseRow("task_other_node")],
-        watermark: 1,
-        sourceRevision: 1,
-        warnings: [],
-      }),
-      readAssignments: async () => [
-        makeAssignment("task_clear"),
-        makeAssignment("task_blocked"),
-        makeAssignment("task_other_node", "node-other"),
-      ],
-      readBlockingAssessments: async (tasks) => {
-        callbackCalledWith = tasks.map((t) => t.taskId);
-        return [clearAssessment("task_clear"), blockedAssessment("task_blocked")];
-      },
-      claimant: { personId: "person_owner", nodeId: "node-one", teamIds: [] },
-      authorizeRepository: async () => ({ outcome: "allowed" }),
-      authorizeTask: async () => ({ outcome: "allowed" }),
-      codedError: (code, message) => Object.assign(new Error(message), { code }),
-    });
-    assert.deepEqual(
-      callbackCalledWith,
-      ["task_clear", "task_blocked"],
-      "only claimant-matched candidates are assessed",
-    );
-    assert.deepEqual(fromCallback.tasks.map((t) => t.taskId), ["task_clear"]);
+  // 2. Callback readBlockingAssessments (when page rows do not carry blockingAssessment)
+  let callbackCalledWith: readonly string[] = [];
+  const fromCallback = await readClaimableTasks({
+    settings: INITIAL_SETTINGS_V1,
+    now: NOW,
+    page: async () => ({
+      status: "ready",
+      rows: [baseRow("task_clear"), baseRow("task_blocked"), baseRow("task_other_node")],
+      watermark: 1,
+      sourceRevision: 1,
+      warnings: [],
+    }),
+    readAssignments: async () => [
+      makeAssignment("task_clear"),
+      makeAssignment("task_blocked"),
+      makeAssignment("task_other_node", "node-other"),
+    ],
+    readBlockingAssessments: async (tasks) => {
+      callbackCalledWith = tasks.map((t) => t.taskId);
+      return [clearAssessment("task_clear"), blockedAssessment("task_blocked")];
+    },
+    claimant: { personId: "person_owner", nodeId: "node-one", teamIds: [] },
+    authorizeRepository: async () => ({ outcome: "allowed" }),
+    authorizeTask: async () => ({ outcome: "allowed" }),
+    codedError: (code, message) => Object.assign(new Error(message), { code }),
+  });
+  assert.deepEqual(callbackCalledWith, ["task_clear", "task_blocked"], "only claimant-matched candidates are assessed");
+  assert.deepEqual(
+    fromCallback.tasks.map((t) => t.taskId),
+    ["task_clear"],
+  );
 
-    // 3. Zero matching candidates skips readBlockingAssessments completely
-    let zeroCalls = 0;
-    const emptyResult = await readClaimableTasks({
-      settings: INITIAL_SETTINGS_V1,
-      now: NOW,
-      page: async () => ({
-        status: "ready",
-        rows: [baseRow("task_other_node")],
-        watermark: 1,
-        sourceRevision: 1,
-        warnings: [],
-      }),
-      readAssignments: async () => [makeAssignment("task_other_node", "node-other")],
-      readBlockingAssessments: async () => {
-        zeroCalls += 1;
-        return [];
-      },
-      claimant: { personId: "person_owner", nodeId: "node-one", teamIds: [] },
-      authorizeRepository: async () => ({ outcome: "allowed" }),
-      authorizeTask: async () => ({ outcome: "allowed" }),
-      codedError: (code, message) => Object.assign(new Error(message), { code }),
-    });
-    assert.deepEqual(emptyResult.tasks, []);
-    assert.equal(zeroCalls, 0);
-  },
-);
+  // 3. Zero matching candidates skips readBlockingAssessments completely
+  let zeroCalls = 0;
+  const emptyResult = await readClaimableTasks({
+    settings: INITIAL_SETTINGS_V1,
+    now: NOW,
+    page: async () => ({
+      status: "ready",
+      rows: [baseRow("task_other_node")],
+      watermark: 1,
+      sourceRevision: 1,
+      warnings: [],
+    }),
+    readAssignments: async () => [makeAssignment("task_other_node", "node-other")],
+    readBlockingAssessments: async () => {
+      zeroCalls += 1;
+      return [];
+    },
+    claimant: { personId: "person_owner", nodeId: "node-one", teamIds: [] },
+    authorizeRepository: async () => ({ outcome: "allowed" }),
+    authorizeTask: async () => ({ outcome: "allowed" }),
+    codedError: (code, message) => Object.assign(new Error(message), { code }),
+  });
+  assert.deepEqual(emptyResult.tasks, []);
+  assert.equal(zeroCalls, 0);
+});
