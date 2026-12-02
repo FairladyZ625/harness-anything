@@ -15,6 +15,7 @@ import {
   type TaskV2,
 } from "@harness-anything/kernel";
 import { emptyTaskLifecycleSnapshot } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract";
+import type { TaskRelationProjectionRow } from "@harness-anything/kernel/internal/ports/projection-contracts.ts";
 import { createDaemonHostRepositoryApi } from "../src/daemon-host/daemon-host-repository-api.ts";
 import { readNodeAutoClaimTaskBasisFromProjection } from "../src/daemon-host/node-auto-claim-basis.ts";
 import type { DaemonHostApiContext } from "../src/daemon-host/daemon-host-context.ts";
@@ -164,6 +165,7 @@ function buildAutoClaimScaleFixture(options: {
   readonly repoTaskStartAllowed?: boolean;
   readonly allowedWorkIds?: ReadonlySet<string>;
   readonly personTeams?: Readonly<Record<string, readonly string[]>>;
+  readonly relations?: readonly TaskRelationProjectionRow[];
 }) {
   const repoId = options.repoId ?? "scale-repo";
   const nodeId = options.nodeId ?? "node-target";
@@ -197,6 +199,8 @@ function buildAutoClaimScaleFixture(options: {
     taskBasisReads: 0,
     projectionListReads: 0,
     projectionRowsHydrated: 0,
+    relationBySourceReads: 0,
+    taskStatusReads: 0,
     personTeamsCalls: new Map<string, number>(),
   };
 
@@ -287,9 +291,32 @@ function buildAutoClaimScaleFixture(options: {
     };
   };
 
+  const relations = options.relations ?? [];
   const projection = {
     readCut: () => ({ status: "ready" as const, watermark: 100, sourceRevision: 100 }),
     list: listFromProjection,
+    readTaskRelationsBySources: (sourceRefs: readonly string[], relationType: string) => {
+      counts.relationBySourceReads += 1;
+      const requested = new Set(sourceRefs);
+      return {
+        status: "ready" as const,
+        rows: relations.filter((edge) => edge.relationType === relationType && requested.has(edge.sourceRef)),
+        watermark: 100,
+        sourceRevision: 100,
+      };
+    },
+    readTaskStatuses: (taskIds?: readonly string[]) => {
+      counts.taskStatusReads += 1;
+      const requested = taskIds ? new Set(taskIds) : null;
+      return {
+        status: "ready" as const,
+        rows: orderedRows
+          .filter((row) => requested === null || requested.has(row.taskId))
+          .map((row) => ({ taskId: row.taskId, status: row.snapshot.task?.status ?? null })),
+        watermark: 100,
+        sourceRevision: 100,
+      };
+    },
   };
 
   const cell = {
@@ -505,6 +532,9 @@ test("ratchet: O(1) projection read count stays constant when scaling from 50 to
   assert.equal(large.counts.taskBasisReads, small.counts.taskBasisReads);
   assert.equal(large.counts.projectionListReads, small.counts.projectionListReads);
   assert.equal(large.counts.projectionRowsHydrated, small.counts.projectionRowsHydrated);
+  assert.equal(large.counts.relationBySourceReads, small.counts.relationBySourceReads);
+  assert.equal(large.counts.taskStatusReads, small.counts.taskStatusReads);
+  assert.equal(small.counts.taskStatusReads, 0, "tasks without depends-on edges skip readTaskStatuses");
 });
 
 test("ratchet: empty or unmatched assignments short-circuit task scans and skip dispatch lifecycle when node holds no leases", async () => {
@@ -523,6 +553,8 @@ test("ratchet: empty or unmatched assignments short-circuit task scans and skip 
   assert.equal(emptyFixture.counts.runtimeContextReads, 0);
   assert.equal(emptyFixture.counts.tasksListReads, 0);
   assert.equal(emptyFixture.counts.dispatchLifecycleReads, 0);
+  assert.equal(emptyFixture.counts.relationBySourceReads, 0);
+  assert.equal(emptyFixture.counts.taskStatusReads, 0);
   assert.equal(emptyFixture.counts.personTeamsCalls.size, 0);
 
   // Case B: assignments exist, but only for another node under scope="node"
@@ -542,6 +574,8 @@ test("ratchet: empty or unmatched assignments short-circuit task scans and skip 
   assert.equal(unmatchedFixture.counts.runtimeContextReads, 0);
   assert.equal(unmatchedFixture.counts.tasksListReads, 0);
   assert.equal(unmatchedFixture.counts.dispatchLifecycleReads, 0);
+  assert.equal(unmatchedFixture.counts.relationBySourceReads, 0);
+  assert.equal(unmatchedFixture.counts.taskStatusReads, 0);
   assert.equal(unmatchedFixture.counts.personTeamsCalls.size, 0);
 });
 
@@ -860,4 +894,126 @@ test("excludes active executions parked by stopped or cancelled implementation d
     result.candidates.map((candidate) => candidate.taskId),
     [freshActiveTask.taskId, plannedTask.taskId],
   );
+});
+
+function makeRelationRow(
+  overrides: Partial<TaskRelationProjectionRow> &
+    Pick<TaskRelationProjectionRow, "relationId" | "sourceRef" | "targetRef" | "relationType">,
+): TaskRelationProjectionRow {
+  return {
+    workspaceRevision: 1,
+    direction: "directed",
+    strength: "strong",
+    origin: "declared",
+    state: "active",
+    targetObservedVersion: null,
+    currentTargetVersion: null,
+    freshness: "current",
+    rationale: "test relation",
+    ownerRef: overrides.sourceRef,
+    sourcePath: "harness/relations.json",
+    recordIndex: 0,
+    ...overrides,
+  };
+}
+
+test("excludes depends-on and awaits blocked tasks from auto-claim candidates and unlocks when upstream reaches done", async () => {
+  const upstreamPlanned = makeTask("task_up_planned", { status: "planned" });
+  const upstreamActive = makeTask("task_up_active", { status: "active" });
+  const upstreamReview = makeTask("task_up_review", { status: "in_review" });
+  const upstreamDone = makeTask("task_up_done", { status: "done" });
+
+  const tasks = [
+    { task: upstreamPlanned },
+    { task: upstreamActive },
+    { task: upstreamReview },
+    { task: upstreamDone },
+    { task: makeTask("task_down_from_planned", { status: "planned" }) },
+    { task: makeTask("task_down_from_active", { status: "planned" }) },
+    { task: makeTask("task_down_from_review", { status: "planned" }) },
+    { task: makeTask("task_down_from_done", { status: "planned" }) },
+    { task: makeTask("task_awaits_active", { status: "planned" }) },
+    { task: makeTask("task_awaits_retired", { status: "planned" }) },
+    { task: makeTask("task_independent", { status: "planned" }) },
+  ];
+
+  const candidateIds = [
+    "task_down_from_planned",
+    "task_down_from_active",
+    "task_down_from_review",
+    "task_down_from_done",
+    "task_awaits_active",
+    "task_awaits_retired",
+    "task_independent",
+  ];
+  const assignments = candidateIds.map((taskId) =>
+    makeAssignment({ taskId, targetRef: "node/node-target", assignedByPersonId: "person_owner" }),
+  );
+  const relations: TaskRelationProjectionRow[] = [
+    makeRelationRow({
+      relationId: "rel_planned",
+      sourceRef: "task/task_down_from_planned",
+      targetRef: "task/task_up_planned",
+      relationType: "depends-on",
+    }),
+    makeRelationRow({
+      relationId: "rel_active",
+      sourceRef: "task/task_down_from_active",
+      targetRef: "task/task_up_active",
+      relationType: "depends-on",
+    }),
+    makeRelationRow({
+      relationId: "rel_review",
+      sourceRef: "task/task_down_from_review",
+      targetRef: "task/task_up_review",
+      relationType: "depends-on",
+    }),
+    makeRelationRow({
+      relationId: "rel_done",
+      sourceRef: "task/task_down_from_done",
+      targetRef: "task/task_up_done",
+      relationType: "depends-on",
+    }),
+    makeRelationRow({
+      relationId: "rel_awaits_active",
+      sourceRef: "task/task_awaits_active",
+      targetRef: "person/person_owner",
+      relationType: "awaits",
+      rationale: "acceptance: wait for owner",
+    }),
+    makeRelationRow({
+      relationId: "rel_awaits_retired",
+      sourceRef: "task/task_awaits_retired",
+      targetRef: "person/person_owner",
+      relationType: "awaits",
+      state: "retired",
+      rationale: "acceptance: answered",
+    }),
+  ];
+
+  const fixture = buildAutoClaimScaleFixture({
+    tasks,
+    assignments,
+    activeAttempts: [],
+    relations,
+  });
+  const result = await fixture.api.readNodeAutoClaimCandidates(fixture.repoId, fixture.fleetAuth);
+  assert.deepEqual(
+    result.candidates.map((c) => c.taskId),
+    ["task_awaits_retired", "task_down_from_done", "task_independent"],
+  );
+  assert.equal(fixture.counts.relationBySourceReads, 2, "one depends-on batch + one awaits batch");
+  assert.equal(fixture.counts.taskStatusReads, 1, "one batched readTaskStatuses for target tasks");
+
+  // Pending relation projection fails closed so blocked tasks are never auto-claimed prematurely.
+  const pendingRelationsBasis = readNodeAutoClaimTaskBasisFromProjection(
+    {
+      readCut: () => ({ status: "ready", watermark: 100, sourceRevision: 100 }),
+      list: fixture.listFromProjection,
+      readTaskRelationsBySources: () => ({ status: "pending", rows: [], watermark: 100, sourceRevision: 100 }),
+      readTaskStatuses: () => ({ status: "ready", rows: [], watermark: 100, sourceRevision: 100 }),
+    },
+    { repoId: fixture.repoId, nodeId: "node-target", candidateTaskIds: ["task_independent"] },
+  );
+  assert.deepEqual(pendingRelationsBasis.blockedTaskIds, ["task_independent"]);
 });

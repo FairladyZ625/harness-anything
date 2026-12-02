@@ -272,7 +272,10 @@ export function createDaemonHostRepositoryApi(
         } | null;
       }[] = [];
       const parkedActiveTaskIds = new Set(basis.parkedActiveTaskIds ?? []),
-        candidateRows = basis.candidates.rows.filter((row) => !parkedActiveTaskIds.has(row.taskId));
+        blockedTaskIds = new Set(basis.blockedTaskIds ?? []),
+        candidateRows = basis.candidates.rows.filter(
+          (row) => !parkedActiveTaskIds.has(row.taskId) && !blockedTaskIds.has(row.taskId),
+        );
       if (candidateTaskIds.length > 0 && (basis.candidates.status !== "ready" || candidateRows.length > 0)) {
         let ancestorReaderPromise:
           | Promise<((taskId: string) => TaskAncestorAuthorizationMetadata | null) | undefined>
