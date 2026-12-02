@@ -322,19 +322,34 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO runtime turns use the disabled MCP policy.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.page.limit:0dd585c292e12f6bf0b47a1d330750d6",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onIteration.page.limit:0dd585c292e12f6bf0b47a1d330750d6",
     "residentCeoInbox",
     "Resident CEO inbox reads use the bounded page limit.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.receipt.limit:5fe71253427187a597c501af26bb9f84",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onIteration.receipt.limit:5fe71253427187a597c501af26bb9f84",
     "residentCeoInbox",
     "Resident CEO peer inbox scans use the bounded 20-item page limit.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.waitForEvents.limit:bf38217595aafee0d2b364031d7e7000",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onIteration.waitForEvents.limit:bf38217595aafee0d2b364031d7e7000",
     "residentCeoInbox",
     "Resident CEO event reads use the bounded page limit.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-report-routing.ts#parseResidentCeoCommanderReportDecision:dbce2e8f5bcb5b92b3e5cb49ac886fe3",
+    "residentCeoCommanderReportRouting",
+    "Commander question|blocker triage escalates forbidden Tier 2 actions to human approval.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-report-routing.ts#parseResidentCeoCommanderReportDecision:80ccad4e75c5bcedceca876dcd5aa371",
+    "residentCeoCommanderReportRouting",
+    "Commander question|blocker triage allows autonomous Tier 0 runtime_steer back into task:<taskId>.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-report-routing.ts#parseResidentCeoCommanderReportDecision:e88de5ed80b98a63f99b6a6494012b56",
+    "residentCeoCommanderReportRouting",
+    "Commander question|blocker triage escalates brokered HA commands to human approval.",
   ],
   [
     "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#buildResidentCeoPeerPrompt:ccaccacce2b66c9b012149ef5a1eb49b",

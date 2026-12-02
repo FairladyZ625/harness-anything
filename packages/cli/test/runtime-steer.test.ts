@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { serializeFleetAction, materializeCommandFileInputs } from "../src/daemon/fleet-payload-serializer.ts";
 import { parseThinCommand } from "../src/cli/thin-command.ts";
+import { SQUAD_RUN_DEPRECATION_WARNING } from "../src/cli-squad-run.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 test("runtime steer accepts --prompt-file and materializes it into the steer prompt", () => {
@@ -274,4 +275,54 @@ test("runtime report, runtime collect, and runtime status --cursor parse cleanly
   assert.equal(statusCursor.command.method, "repo.agentRuntime.overview");
   assert.equal(statusCursor.command.action.limit, 64);
   assert.equal(statusCursor.command.action.cursor, "runtime-session:runtime_abc");
+});
+
+test("PR2 CLI: agent run --thread, runtime report --summary-file, squad run deprecation, and no MCP server", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "pr2-cli-thread-"));
+  try {
+    const threadRun = parseThinCommand(
+      ["agent", "run", "neon-commander", "--task", "task_abcdef0123456789abcdef01", "--thread"],
+      root,
+    );
+    assert.equal(threadRun.ok, true, JSON.stringify(threadRun));
+    if (!threadRun.ok) throw new Error(threadRun.nextAction);
+    assert.equal(threadRun.command.method, "repo.agentRuntime.spawn");
+    assert.equal(threadRun.command.action.thread, true);
+    assert.equal(threadRun.command.action.taskId, "task_abcdef0123456789abcdef01");
+
+    // --thread requires --task
+    const threadNoTask = parseThinCommand(["agent", "run", "neon-commander", "--thread"], root);
+    assert.equal(threadNoTask.ok, false);
+
+    // runtime report supports --summary-file for long shell-safe bodies
+    writeFileSync(path.join(root, "report.md"), "Milestone: package A green\nwith quotes ' and `backticks`");
+    const reportFile = parseThinCommand(
+      [
+        "runtime",
+        "report",
+        "--task",
+        "task_abcdef0123456789abcdef01",
+        "--kind",
+        "milestone",
+        "--summary-file",
+        "report.md",
+      ],
+      root,
+    );
+    assert.equal(reportFile.ok, true, JSON.stringify(reportFile));
+    if (!reportFile.ok) throw new Error(reportFile.nextAction);
+    const materializedReport = materializeCommandFileInputs(reportFile.command);
+    assert.equal(materializedReport.action.summary, "Milestone: package A green\nwith quotes ' and `backticks`");
+    assert.equal(materializedReport.action.summaryFile, undefined);
+
+    // squad run deprecation notice points to --thread
+    assert.match(SQUAD_RUN_DEPRECATION_WARNING, /deprecated/iu);
+    assert.match(SQUAD_RUN_DEPRECATION_WARNING, /--thread/u);
+
+    // Explicitly no `ha mcp serve` command
+    const mcpServe = parseThinCommand(["mcp", "serve"], root);
+    assert.equal(mcpServe.ok, false);
+  } finally {
+    removeTempRepository(root);
+  }
 });

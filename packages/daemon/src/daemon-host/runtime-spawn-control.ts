@@ -864,15 +864,83 @@ export async function steerRuntime(
     processAlive = Boolean(active && view?.policy.processAlive === true),
     targetRole = active?.role ?? header.role ?? null,
     targetPermissionMode = active?.permissionMode ?? header.permissionMode ?? null,
+    useRemoteEdgeQueueAck =
+      context.input.remote !== undefined &&
+      (steerMode === "queue" || (steerMode === "auto" && boundTaskId !== null && !providerSupportsLiveSteer)),
     useQueueMode =
       !context.input.remote &&
       (steerMode === "queue" ||
         (steerMode === "auto" && boundTaskId !== null && (!providerSupportsLiveSteer || !processAlive)));
-  if (context.input.remote !== undefined && steerMode === "queue")
-    throw refuse(
-      "runtime_steer_unsupported",
-      "Queue steer is only supported on center-local runtimes in this release; remote edge runtimes support live interrupt steer only.",
+  if (useRemoteEdgeQueueAck) {
+    if (boundTaskId === null)
+      throw refuse(
+        "runtime_steer_unavailable",
+        "Queue steer requires a task-bound runtime with a canonical task inbox.",
+      );
+    const nonConsumableReason = queuedSteerTargetRefusalReason({
+      role: targetRole,
+      permissionMode: targetPermissionMode,
+    });
+    if (nonConsumableReason !== null) throw refuse("runtime_steer_unsupported", nonConsumableReason);
+    const queueTarget = runtimeSteerTarget(
+      rootDir,
+      repoId,
+      header,
+      processAlive ? "running" : view?.attempt.phase === "starting" ? "starting" : "stopped",
+      undefined,
+      view?.controlLeafDispatchId,
     );
+    const mismatch = expected ? runtimeSteerMismatch(expected, queueTarget) : null;
+    if (mismatch)
+      throw runtimeSteerRefusal(
+        "runtime_steer_target_changed",
+        `The steer target no longer matches expected.${mismatch.field}.`,
+        queueTarget,
+        mismatch.field,
+        mismatch.expected,
+      );
+    // Remote Edge queue steer is non-destructive: Center already persisted the item into
+    // `task:<boundTaskId>`. Never interrupt a running process; if the turn already stopped,
+    // immediately trigger Edge-local continuation from the replicated inbox.
+    if (!processAlive && context.input.remote?.consumeRemoteQueuedSteers) {
+      const trigger = {
+        taskId: boundTaskId,
+        previousDispatchId: header.dispatchId,
+        previousRuntimeSessionId: runtimeSessionId,
+        previousKindId: activeKindId,
+        previousProviderSessionId: active?.providerSessionId ?? header.resumeProviderSessionId ?? null,
+        previousAgentId: active?.agent?.id ?? header.agentId ?? null,
+        previousRole: targetRole,
+        previousInstanceId: active?.instanceId ?? header.instanceId,
+        previousModel: active?.model ?? header.model ?? null,
+        previousPermissionMode: targetPermissionMode,
+        previousMcpPolicy: active?.mcpPolicy ?? header.mcpPolicy ?? null,
+        previousFinalText: active?.finalText ?? null,
+      };
+      context.input.schedule(
+        () => context.input.remote!.consumeRemoteQueuedSteers!(trigger).then(() => undefined),
+        binding,
+      );
+    }
+    return {
+      schema: "command-receipt/v2",
+      ok: true,
+      command: "runtime-steer",
+      outcome: "queued",
+      mode: "queue",
+      origin: "runtime-steer",
+      opId: options?.remoteControlOpId ?? `runtime-steer-edge-queue-${header.dispatchId}`,
+      taskId: boundTaskId,
+      inboxId: `task:${boundTaskId}`,
+      runtimeSessionId,
+      dispatchId: header.dispatchId,
+      status: "settled_no_write",
+      visibility: "edge",
+      evidence: `inbox:task:${boundTaskId}`,
+      summary: `Remote queued steer acknowledged on owning edge for task ${boundTaskId} without interrupting active turn.`,
+      steerTarget: runtimeSteerReceiptTarget(queueTarget) as unknown as JsonObject,
+    };
+  }
   if (useQueueMode) {
     if (boundTaskId === null)
       throw refuse(
@@ -1122,19 +1190,90 @@ async function requestRemoteEdgeSteer(
       context.runtimeSpawnError,
     ),
     session = projection.readRuntimeSession(runtimeSessionId),
-    kindId = view?.attempt.kindId ?? dispatchEvent.payload.kindId;
-  if (input.mode === "queue") {
+    kindId = view?.attempt.kindId ?? dispatchEvent.payload.kindId,
+    boundTaskId = dispatchEvent.payload.taskId ?? null,
+    targetRole = dispatchEvent.payload.role ?? null,
+    targetPermissionMode = dispatchEvent.payload.launchedPermissionMode ?? null,
+    liveSupported = runtimeKindForId(kindId as never).steerSupported,
+    canLiveSteer = Boolean(
+      view?.policy.canSteer && session && session.outcome === null && session.providerSessionId && liveSupported,
+    ),
+    useRemoteQueueMode =
+      input.mode === "queue" ||
+      ((input.mode === undefined || input.mode === "auto") &&
+        boundTaskId !== null &&
+        (!liveSupported || !canLiveSteer));
+  if (useRemoteQueueMode) {
+    if (boundTaskId === null)
+      throw runtimeSpawnError(
+        "runtime_steer_unavailable",
+        "Queue steer requires a task-bound runtime with a canonical task inbox.",
+      );
     const nonConsumableReason = queuedSteerTargetRefusalReason({
-      role: dispatchEvent.payload.role ?? null,
-      permissionMode: dispatchEvent.payload.launchedPermissionMode ?? null,
+      role: targetRole,
+      permissionMode: targetPermissionMode,
     });
-    throw runtimeSpawnError(
-      "runtime_steer_unsupported",
-      nonConsumableReason ??
-        `Queue steer is only supported on center-local runtimes in this release; remote edge queue steer on node ${targetNodeId} (${runtimeSessionId}) is not supported (use --mode interrupt or omit --mode for live remote steering).`,
+    if (nonConsumableReason !== null) throw runtimeSpawnError("runtime_steer_unsupported", nonConsumableReason);
+    if (input.expected) {
+      assertTaskTargetExpectationWithoutLocalHeader({
+        expected: input.expected,
+        repoId,
+        taskId: boundTaskId,
+        executionId: dispatchEvent.payload.executionId ?? null,
+        dispatchId: dispatchEvent.payload.dispatchId,
+        controlLeafDispatchId: view?.controlLeafDispatchId ?? null,
+      });
+    }
+    const queued = await enqueueQueuedSteer(
+      context,
+      {
+        taskId: boundTaskId,
+        prompt: input.prompt,
+        dispatchId: dispatchEvent.payload.dispatchId,
+        runtimeSessionId,
+        agentId: dispatchEvent.payload.agentId ?? null,
+        role: targetRole,
+        permissionMode: targetPermissionMode,
+        idempotencyKey: input.idempotencyKey,
+      },
+      binding,
     );
+    // Notify the owning Edge (`targetNodeId`) via additive Fleet control frame so it drains
+    // `task:<boundTaskId>` at turn settlement (or immediately if already stopped) without ever
+    // spawning a duplicate turn on Center.
+    if (!queued.deduplicated && session !== null) {
+      await context.publishRuntimeEvent(
+        "runtime_session_liveness_changed",
+        {
+          runtimeSessionId,
+          liveness: runtimeSessionCarrierLiveness(session),
+          controlRequest: {
+            action: "steer",
+            controlRequestId,
+            targetNodeId,
+            dispatchId: view?.attempt.dispatchId ?? dispatchEvent.payload.dispatchId,
+            prompt: input.prompt,
+            mode: "queue",
+            ...(input.expected ? { expected: input.expected } : {}),
+          },
+        },
+        eventOpId,
+        binding,
+      );
+    }
+    return {
+      ...buildQueuedSteerReceipt({
+        queued,
+        taskId: boundTaskId,
+        runtimeSessionId,
+        dispatchId: view?.attempt.dispatchId ?? dispatchEvent.payload.dispatchId,
+      }),
+      detail: "steer_queued_remote",
+      controlRequestId,
+      targetNodeId,
+    };
   }
-  if (!runtimeKindForId(kindId as never).steerSupported)
+  if (!liveSupported)
     throw runtimeSpawnError("runtime_steer_unsupported", `${kindId} does not support runtime steering.`);
   if (!view?.policy.canSteer || !session || session.outcome !== null)
     throw runtimeSpawnError("runtime_steer_unavailable", "The canonical lifecycle has no running control target.");

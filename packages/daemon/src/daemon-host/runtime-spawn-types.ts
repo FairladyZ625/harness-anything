@@ -244,6 +244,7 @@ export type ActiveRuntime = {
   readonly mcpPolicy?: RuntimeMcpPolicy | null;
   readonly agent: Pick<RuntimeAgent, "id" | "name"> | null;
   readonly role: string | null;
+  readonly threadMode?: boolean;
   readonly delegatedBy: Pick<RuntimeAgent, "id" | "name"> | null;
   readonly squadId: string | null;
   readonly publicationOwner: "runtime" | "commander";
@@ -479,6 +480,10 @@ export interface RemoteRuntimePersistence {
     readonly receipt: JsonObject;
   }>;
   readonly archive: (archive: RuntimeDispatchArchive) => Promise<{ readonly outcome: string }>;
+  /** Edge-side turn-end continuation consumer for Center-persisted `task:<id>` queued steers. */
+  readonly consumeRemoteQueuedSteers?: (
+    trigger: import("./runtime-remote-queued-steer.ts").RemoteQueuedSteerTrigger,
+  ) => Promise<void>;
 }
 
 export interface RuntimeDispatchOwnerEvidence {
@@ -595,6 +600,8 @@ export interface RuntimeSpawnerInput {
     readonly fromRuntimeSessionId: string | null;
     readonly binding: RuntimeBinding;
   }) => Promise<{ readonly binding: RuntimeBinding; readonly releaseUnadmittedLease: () => Promise<void> }>;
+  /** Releases a persistent Commander thread's parent task lease when a waiting TTL converges/expires. */
+  readonly releaseParentTaskLease?: (taskId: string, reason: string, binding: RuntimeBinding) => Promise<void>;
   /** Re-authorizes a persisted provider continuation before admitting its next attempt. */
   readonly authorizeRuntimeContinuation?: (
     payload: JsonObject,

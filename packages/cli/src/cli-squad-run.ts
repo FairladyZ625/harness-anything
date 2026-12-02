@@ -4,7 +4,11 @@ import type { ThinCommand } from "./cli/thin-command.ts";
 import { runCommandThroughDaemon } from "./daemon/client.ts";
 import { detachedWaitGuidance, waitForSquadRun } from "./cli-runtime-wait.ts";
 
-export async function runSquadRun(command: ThinCommand, _writeActivity: (text: string) => void): Promise<JsonObject> {
+export const SQUAD_RUN_DEPRECATION_WARNING =
+  "WARNING: `ha squad run` is deprecated and scheduled for removal; use `ha agent run <commander> --task <task-id> --thread` with `ha runtime steer` / `ha runtime report` / `ha runtime collect` instead.";
+
+export async function runSquadRun(command: ThinCommand, writeActivity: (text: string) => void): Promise<JsonObject> {
+  writeActivity(`${SQUAD_RUN_DEPRECATION_WARNING}\n`);
   const action = command.action as SquadRunAction;
   const spawned = await runCommandThroughDaemon({
     ...command,
@@ -16,9 +20,16 @@ export async function runSquadRun(command: ThinCommand, _writeActivity: (text: s
     const nextAction = `ha squad status ${spawned.squadRunId} --wait`;
     return {
       ...spawned,
+      deprecated: true,
+      deprecationWarning: SQUAD_RUN_DEPRECATION_WARNING,
       nextAction,
       summary: `${String(spawned.summary)}\n${detachedWaitGuidance(nextAction, action.taskId, true)}`,
     };
   }
-  return waitForSquadRun(command, spawned.squadRunId);
+  const awaited = await waitForSquadRun(command, spawned.squadRunId);
+  return {
+    ...awaited,
+    deprecated: true,
+    deprecationWarning: SQUAD_RUN_DEPRECATION_WARNING,
+  };
 }

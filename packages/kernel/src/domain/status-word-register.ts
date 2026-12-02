@@ -9,6 +9,7 @@ import { dispatchStatusWordRegister } from "./status-word-register-dispatch.ts";
 import { inboxStatusWordRegister } from "./status-word-register-inbox.ts";
 import { centerSwitchoverPhases } from "./center-switchover.ts";
 import { channelDeliveryStatuses } from "./channel-adapter.ts";
+import { taskThreadStatuses } from "./task-thread.ts";
 
 export const rbacBackupStatuses = ["verified", "unavailable", "unknown"] as const;
 export type RbacBackupStatus = (typeof rbacBackupStatuses)[number];
@@ -24,6 +25,21 @@ export const statusWordRegister: readonly StatusWordRegistration[] = [
       word === "running"
         ? "The resident CEO accepts scheduled and event-driven wakeups."
         : "The resident CEO is stopped and does not accept wakeups.",
+    divergence: "entity-scoped" as const,
+  })),
+  ...taskThreadStatuses.map((word) => ({
+    word,
+    entity: "RuntimeSession" as const,
+    field: "task thread status",
+    meaning: {
+      running: "A persistent task-scoped Commander thread currently has an active turn executing.",
+      thread_waiting:
+        "The persistent task thread released its provider slot (proven_stopped) and sleeps under bounded dual TTLs while preserving its parent task lease.",
+      converging:
+        "A waiting TTL expired and the persistent task thread was woken for a final convergence turn before releasing its parent task lease.",
+      closed:
+        "The persistent task thread has converged, submitted, or closed and no longer subscribes to task inbox wakeups.",
+    }[word],
     divergence: "entity-scoped" as const,
   })),
   ...(["running", "succeeded", "failed"] as const).map((word) => ({

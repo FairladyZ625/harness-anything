@@ -42,6 +42,10 @@ const auxiliaryEventTypes = Object.freeze([
   "runtime_handoff_revoked",
   "runtime_cancel_requested",
   "runtime_steer_requested",
+  "inbox_item_claimed",
+  "inbox_item_completed",
+  "inbox_item_failed",
+  "inbox_item_dropped_stale",
 ] as const satisfies readonly AgentRuntimeEventV1["type"][]);
 
 /**
@@ -403,12 +407,20 @@ export function appendAuxiliaryRuntimeIngress(
       event: value,
     } as unknown as JsonObject;
   }
+  const isInboxSettlement =
+    value.type === "inbox_item_claimed" ||
+    value.type === "inbox_item_completed" ||
+    value.type === "inbox_item_failed" ||
+    value.type === "inbox_item_dropped_stale";
+  const plan = isInboxSettlement
+    ? canonicalEventWritePlan(value, "inbox", value.payload.inboxId)
+    : canonicalEventWritePlan(value, "agent-runtime/v1", value.opId);
   cell.store.append({
     event: value,
-    plan: canonicalEventWritePlan(value, "agent-runtime/v1", value.opId),
+    plan,
     blobs,
   });
-  cell.projection.apply(value);
+  cell.projection.apply(value, plan);
   return runtimeIngressReceipt(cell, value);
 }
 

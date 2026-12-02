@@ -36,6 +36,8 @@ export type PriorTerminalKind =
   | "unreachable"
   | "none";
 
+export const DEFAULT_POISONED_BRANCH_FAILURE_THRESHOLD = 2;
+
 export interface SessionContinuationFenceInput {
   readonly origin: SessionLaunchOrigin;
   readonly requestedAgentId: string | null;
@@ -48,6 +50,9 @@ export interface SessionContinuationFenceInput {
   readonly priorStopProof: PriorAttemptStopProof;
   readonly priorTerminalKind: PriorTerminalKind;
   readonly hasHandoffPacket: boolean;
+  /** Consecutive failed turns or rework returns; at or above threshold forces fresh with POISONED_BRANCH. */
+  readonly consecutiveFailures?: number;
+  readonly poisonedBranchThreshold?: number;
 }
 
 export type SessionContinuationFenceVerdict =
@@ -61,6 +66,7 @@ export type SessionContinuationFenceVerdict =
         | "same_employee_clean_continuation"
         | "employee_switched_with_handoff"
         | "lineage_mismatch"
+        | "poisoned_branch"
         | "unclean_prior_terminal"
         | "no_prior_session"
         | "provider_resume_unavailable";
@@ -108,6 +114,8 @@ export function assertSessionContinuationFence(input: SessionContinuationFenceIn
     if (!input.hasHandoffPacket) throw new SessionContinuationFenceError("unattended_handoff_packet_missing");
     return verdict("handoff", "employee_switched_with_handoff");
   }
+  const threshold = Math.max(1, Math.trunc(input.poisonedBranchThreshold ?? DEFAULT_POISONED_BRANCH_FAILURE_THRESHOLD));
+  if ((input.consecutiveFailures ?? 0) >= threshold) return verdict("fresh", "poisoned_branch");
   if (input.taskId !== input.previousTaskId || !input.dispatchLineageMatches)
     return verdict("fresh", "lineage_mismatch");
   if (input.priorTerminalKind === "none") return verdict("fresh", "no_prior_session");
@@ -116,4 +124,33 @@ export function assertSessionContinuationFence(input: SessionContinuationFenceIn
   if (input.providerSessionId === null || !input.runtimeSupportsResume)
     return verdict("fresh", "provider_resume_unavailable");
   return verdict("continue", "same_employee_clean_continuation");
+}
+
+/** Build a condensed `POISONED_BRANCH` fresh-start block when consecutive failures/rework hit the ceiling. */
+export function buildPoisonedBranchSummary(input: {
+  readonly taskId: string;
+  readonly consecutiveFailures: number;
+  readonly reworkCount: number;
+  readonly failureReasons: readonly string[];
+  readonly previousTurnSummary: string | null;
+}): string {
+  const reasons = input.failureReasons
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .slice(-5);
+  const lines: string[] = [
+    `## POISONED_BRANCH (fresh session reset for task:${input.taskId})`,
+    `Provider --resume was forcibly disabled after ${String(input.consecutiveFailures)} consecutive failure/rework rounds (reworkCount=${String(input.reworkCount)}).`,
+    "Do NOT continue stale assumptions from prior failed attempts; re-verify repository state from first principles.",
+  ];
+  if (reasons.length > 0) {
+    lines.push("Condensed failure/rework trail:");
+    reasons.forEach((reason, index) => {
+      lines.push(`- [${String(index + 1)}] ${reason.slice(0, 300)}`);
+    });
+  }
+  if (input.previousTurnSummary && input.previousTurnSummary.trim().length > 0) {
+    lines.push(`Last observed summary: ${input.previousTurnSummary.trim().slice(0, 400)}`);
+  }
+  return lines.join("\n");
 }

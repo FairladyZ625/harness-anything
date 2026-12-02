@@ -976,6 +976,7 @@ export const agentProtocolCommands = Object.freeze([
     phase: "Runtime-B",
     path: ["squad", "run", "<id>"],
     summary: [
+      "[DEPRECATED: use ha agent run <commander> --task <task-id> --thread] ",
       "Start a durable task-derived Squad run; the selected instance and model apply only to its leader. ",
       "Without --cwd the run uses the task's worktree; Harness creates and reclaims worker worktrees itself.",
     ].join(""),

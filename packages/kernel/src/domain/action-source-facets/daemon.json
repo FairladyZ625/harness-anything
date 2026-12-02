@@ -120,11 +120,11 @@
         "route": "ceo-config"
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.receipt:1f2b4d7b8ecc40d945ea7977d78a9e79",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onIteration.receipt:1f2b4d7b8ecc40d945ea7977d78a9e79",
         "route": "ceo-config"
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox:5d93495c314b2642dad4340b4b7b0bb6",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onStopped:5d93495c314b2642dad4340b4b7b0bb6",
         "route": "ceo-config"
       }
     ],
@@ -1835,7 +1835,14 @@
         "order": 524
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-runtime.ts#openFleetEdgeRuntime.reconcile:d9a5abc8dda6b4c8530a50426ce174f3",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-runtime.ts#openFleetEdgeRuntime.edgeQueuedSteer.spawnLocalContinuation:72f5c00bcd9cda4893d0f5dcac8d1cc6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/runtime-spawner.ts#makeRuntimeSpawner.spawn",
+        "order": 10018
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-runtime.ts#openFleetEdgeRuntime.reconcile:dd708514b957c10d1d1f3fb5f536d2d3",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
@@ -3169,6 +3176,34 @@
         "order": 1303
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/mailbox-wake-pump.ts#createMailboxWakePump.runSingleFlight:0436cb41b750f9fce1521c7d550acdf8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10019
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/mailbox-wake-pump.ts#createMailboxWakePump.runSingleFlight:d6415f1a4d03ccae36ee7c6e75ff5ebb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10020
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/mailbox-wake-pump.ts#createMailboxWakePump.startWatcher:c97e0eac2b74dafe2e008218358d98b3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10021
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/mailbox-wake-pump.ts#createMailboxWakePump.stopWatcher:c20f2fd70781fa0401f18efac234938e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10022
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/observe-jsonl-tail.ts#tailError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
         "route": "daemon-local-state",
         "role": "support",
@@ -3631,7 +3666,7 @@
         "order": 3
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-open.ts#openRepoWriterCell.runtimeContext:f5668e2eb8baf8d04bf00c18075c7d36",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-open.ts#openRepoWriterCell.runtimeContext:e2d0971741dff5e4e24ea0eb8217c981",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
@@ -3793,7 +3828,7 @@
         "order": 418
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-runtime-ingress.ts#appendAuxiliaryRuntimeIngress:7a543ba57f398207d00fde0347b460a8",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-runtime-ingress.ts#appendAuxiliaryRuntimeIngress:7f08ecec2413c5903f1051b8f6895744",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
@@ -4357,6 +4392,27 @@
         "order": 504
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-remote-queued-steer.ts#consumeRemoteQueuedSteersOnEdge:072fd90aa898c6ec9fce1ed3b2a583cc",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 10023
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-report-collect-action.ts#registerTaskThreadCommitObserver:dba21c2f71e9d23d0935eae12cd56bd1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 10024
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-report-collect-action.ts#registerTaskThreadCommitObserver:e1b1d6317ac4117a8dc9432112ca62dd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10025
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-result-read.ts#readEdgeRuntimeResult:fe52197bc07b80bdd3ece44a33378632",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -4679,6 +4735,13 @@
         "order": 811
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-settlement.ts#releaseFailedTaskClaim:a4c79400f8bbc7780ad07b314430de1e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/runtime-spawn-settlement.ts#releaseFailedTaskClaim.spawn",
+        "order": 812
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-settlement.ts#runtimeProcessTreeStopped:76a0be1c9e1a2a9678fec15a632a872f",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -4698,13 +4761,6 @@
         "role": "technical-port",
         "port": "packages/daemon/src/daemon-host/runtime-spawn-types.ts#RuntimeProcess.terminate",
         "order": 813
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-spawner.ts#releaseFailedTaskClaim:a4c79400f8bbc7780ad07b314430de1e",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/daemon-host/runtime-spawner.ts#releaseFailedTaskClaim.spawn",
-        "order": 812
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/runtime-steer-target.ts#readRuntimeSteerVersion.lines:6a2fc0754d15aa103a2b93408e9777ba",
