@@ -10,7 +10,6 @@ import {
   type ForwardingIntent,
 } from "./fleet/forwarding-intent.ts";
 import { runtimeInstanceUsesCredential } from "./runtime-hosting-credentials.ts";
-import { markDaemonOperationPhase } from "./daemon-operation.ts";
 import type { TaskReviewDispatchFailureV1 } from "@harness-anything/kernel";
 import { readHomeOverview } from "./home/home-overview-read.ts";
 import {
@@ -104,7 +103,9 @@ import {
 import {
   createDaemonHostLifecycleApi,
   createIdentityReadinessController,
+  createRbacResumeCoordinator,
   instrumentTrackedRepoMaps,
+  runDaemonHostTeardown,
 } from "./daemon-host-lifecycle-api.ts";
 import {
   attachInitial as attachInitialImpl,
@@ -288,33 +289,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       closeDaemonWriterEpoch,
       daemonWriterBinding,
     } = openDaemonWriterEpochs({ userRoot: input.userRoot, daemonId: input.daemonId, now, storage: input.storage });
-  let rbacResumeSucceeded = false,
-    rbacResumeInFlight: Promise<void> | null = null;
   // host/managed-identity-lifecycle: a later request retries a failed resume; concurrent requests share it.
-  const ensureRbacResumed = (): Promise<void> => {
-    if (rbacResumeSucceeded) return Promise.resolve();
-    if (rbacResumeInFlight) return rbacResumeInFlight;
-    const attempt = Promise.resolve().then(() => managedRbac.resume());
-    const inFlight = attempt
-      .then(() => {
-        rbacResumeSucceeded = true;
-      })
-      .finally(() => {
-        if (rbacResumeInFlight === inFlight) rbacResumeInFlight = null;
-      });
-    rbacResumeInFlight = inFlight;
-    void inFlight
-      .then(
-        () => input.recordLifecycle?.({ event: "identity_ready" }),
-        (error: unknown) =>
-          input.recordLifecycle?.({
-            event: "rbac_resume_failed",
-            error: error instanceof Error ? error.message : String(error),
-          }),
-      )
-      .catch(consumeKnownError);
-    return inFlight;
-  };
+  const { ensureResumed: ensureRbacResumed, waitInFlight: waitRbacResumeInFlight } = createRbacResumeCoordinator({
+    resume: () => managedRbac.resume(),
+    ...(input.recordLifecycle ? { recordLifecycle: input.recordLifecycle } : {}),
+  });
   const identityCenter: import("@harness-anything/kernel").IdentitySessionPort["center"] = async (
     rejectedAccessToken,
   ) => {
@@ -553,6 +532,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       return parseNodeAutoDispatchSnapshot(result).candidates;
     });
   const autoDispatchLoop = openNodeAutoDispatchLoop({
+    signal: closeController.signal,
     read: async (signal) =>
       (await Promise.all(autoClaimRepos().map((repo) => readAutoDispatchCandidates(repo, signal)))).flat(),
     spawn: async (candidate, signal) => {
@@ -596,6 +576,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       };
     },
     onFailure: async (candidate, error, signal) => {
+      if (signal.aborted || closeController.signal.aborted) return "continue" as const;
       if (autoDispatchSessionGuard.observeFailure(candidate.repoId, error)) return "continue" as const;
       if (candidate.kind !== "review") return;
       const failure = {
@@ -611,6 +592,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         await writeNodeReviewDispatchFailure(candidate, failure, signal);
         triggerCenterReviewFallback("edge-review-dispatch-failed");
       } catch (publicationError) {
+        if (signal.aborted || closeController.signal.aborted) throw publicationError;
         throw runtimeSpawnError(
           failure.code,
           `review dispatch failed: ${failure.code}; ${failure.message} ` +
@@ -619,6 +601,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       }
     },
     onSuccess: async (candidate, signal) => {
+      if (signal.aborted || closeController.signal.aborted) return;
       if (candidate.kind === "review") await writeNodeReviewDispatchFailure(candidate, null, signal);
     },
   });
@@ -663,6 +646,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     return cell;
   };
   const centerReviewLoop = openNodeAutoDispatchLoop({
+    signal: closeController.signal,
     read: async (signal) => {
       const center = fleetCenter;
       if (!center) return [];
@@ -699,7 +683,12 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         );
     },
     onFailure: async (candidate, error, signal) => {
-      if (signal.aborted || runtimeErrorCode(error) === "execution_scope_mismatch") return "continue" as const;
+      if (
+        signal.aborted ||
+        closeController.signal.aborted ||
+        runtimeErrorCode(error) === "execution_scope_mismatch"
+      )
+        return "continue" as const;
       const failure = {
         executionId: candidate.executionId,
         dispatchKey: candidate.dispatchKey,
@@ -713,6 +702,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       return "continue" as const;
     },
     onSuccess: async (candidate) => {
+      if (closeController.signal.aborted) return;
       if (candidate.edgeDispatchFailed) await writeCenterReviewDispatchFailure(candidate, null);
     },
   });
@@ -1659,8 +1649,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       closeController.abort(new Error("daemon closed"));
       // Run every teardown step even when one fails: a rejected step must not strand the rest of
       // the daemon's handles. The first failure still surfaces once teardown has completed.
-      let failure: unknown;
-      const teardown: readonly (readonly [phase: string, step: () => Promise<unknown>])[] = [
+      await runDaemonHostTeardown([
         ["auto-claim.close", () => autoClaimLoop.close()],
         ["edge-auto-upgrade.close", () => edgeAutoUpgradeService.loop.close()],
         ["auto-dispatch.close", () => autoDispatchLoop.close()],
@@ -1679,23 +1668,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         [
           "rbac-resume-and-access-admin.close",
           async () => {
-            await rbacResumeInFlight?.catch(consumeKnownError);
+            await waitRbacResumeInFlight();
             await accessAdmin.close();
           },
         ],
         ["managed-rbac.stop", () => managedRbac.stop()],
         ["lifecycle.close", () => lifecycle.close()],
-      ];
-      for (const [phase, step] of teardown) {
-        markDaemonOperationPhase(phase);
-        await step().then(
-          () => undefined,
-          (error: unknown) => {
-            failure = failure === undefined ? error : failure;
-          },
-        );
-      }
-      if (failure !== undefined) throw failure;
+      ]);
     },
   };
   const refreshRepoReplicaStatus = (repoId: string): void => {

@@ -135,6 +135,7 @@ export interface NodeAutoDispatchSpawn {
 }
 
 export function openNodeAutoDispatchLoop(input: {
+  readonly signal?: AbortSignal;
   readonly read: (signal: AbortSignal) => Promise<readonly NodeAutoDispatchCandidate[]>;
   readonly spawn: (candidate: NodeAutoDispatchCandidate, signal: AbortSignal) => Promise<void | NodeAutoDispatchSpawn>;
   readonly onFailure?: (
@@ -150,7 +151,7 @@ export function openNodeAutoDispatchLoop(input: {
   let pending: Promise<void> | null = null;
   let queued = false;
   const scan = async (): Promise<void> => {
-    if (closed) return;
+    if (closed || input.signal?.aborted) return;
     const controller = new AbortController();
     controllers.add(controller);
     try {
@@ -158,13 +159,19 @@ export function openNodeAutoDispatchLoop(input: {
         current = new Set(candidates.map((candidate) => candidate.dispatchKey));
       for (const key of accepted) if (!current.has(key)) accepted.delete(key);
       for (const candidate of candidates) {
-        if (closed) return;
+        if (closed || input.signal?.aborted) return;
         if (accepted.has(candidate.dispatchKey)) continue;
         let spawned: void | NodeAutoDispatchSpawn;
         try {
           spawned = await input.spawn(candidate, controller.signal);
           if (spawned) await spawned.completion;
         } catch (error) {
+          const ownAbort =
+            closed &&
+            controller.signal.aborted &&
+            (error === controller.signal.reason || (error instanceof Error && error.name === "AbortError"));
+          const lifetimeAbort = Boolean(input.signal?.aborted && error === input.signal.reason);
+          if (ownAbort || lifetimeAbort) throw error;
           if ((await input.onFailure?.(candidate, error, controller.signal)) === "continue") continue;
           throw error;
         }
@@ -172,19 +179,24 @@ export function openNodeAutoDispatchLoop(input: {
         accepted.add(candidate.dispatchKey);
       }
     } catch (error) {
-      if (!closed || !controller.signal.aborted) throw error;
+      const closedByOwnController =
+        closed &&
+        controller.signal.aborted &&
+        (error === controller.signal.reason || (error instanceof Error && error.name === "AbortError"));
+      const closedByLifetime = Boolean(input.signal?.aborted && error === input.signal.reason);
+      if (!closedByOwnController && !closedByLifetime) throw error;
       consumeKnownError(error);
     } finally {
       controllers.delete(controller);
     }
   };
   const trigger = async (_reason: string): Promise<void> => {
-    if (closed) return;
+    if (closed || input.signal?.aborted) return;
     queued = true;
     if (pending !== null) return pending;
     pending = (async () => {
       try {
-        while (queued && !closed) {
+        while (queued && !closed && !input.signal?.aborted) {
           queued = false;
           await scan();
         }

@@ -301,3 +301,50 @@ test("remote-edge schedule scheduler pauses on human_confirmation_required with 
 
   assert.deepEqual(scheduledDelays, [60_000], "human_confirmation_required must use 60s human-block retry backoff");
 });
+
+test("node auto-dispatch loop consumes lifetime signal abort before close while preserving unrelated scan failures", async () => {
+  const gatedLoop = (signal: AbortSignal, failure: () => Error) => {
+    let readingResolved = false;
+    let markReading!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      markReading = () => {
+        if (!readingResolved) {
+          readingResolved = true;
+          resolve();
+        }
+      };
+    });
+    let releaseRead!: () => void;
+    const waitRead = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const loop = openNodeAutoDispatchLoop({
+      signal,
+      read: async () => {
+        markReading();
+        await waitRead;
+        throw failure();
+      },
+      spawn: async () => undefined,
+    });
+    return { loop, reading, releaseRead, scan: loop.trigger("replica-confirmed") };
+  };
+
+  const cancelledLifetime = new AbortController();
+  const cancelled = gatedLoop(cancelledLifetime.signal, () => cancelledLifetime.signal.reason as Error);
+  await cancelled.reading;
+  cancelledLifetime.abort(new Error("daemon closed"));
+  const closingCancelled = cancelled.loop.close();
+  cancelled.releaseRead();
+  await closingCancelled;
+  await cancelled.scan;
+
+  const failedLifetime = new AbortController();
+  const failed = gatedLoop(failedLifetime.signal, () => new Error("unrelated dispatch scan failure"));
+  await failed.reading;
+  failedLifetime.abort(new Error("daemon closed"));
+  const closingFailed = failed.loop.close();
+  failed.releaseRead();
+  await assert.rejects(closingFailed, /unrelated dispatch scan failure/u);
+  await assert.rejects(failed.scan, /unrelated dispatch scan failure/u);
+});

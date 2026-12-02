@@ -4,7 +4,12 @@ import { observeDaemonOperation, markDaemonOperationPhase } from "./daemon-opera
 import type { DaemonHost } from "./daemon-host-types.ts";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import type { RepoCell, RepoCellStatus } from "./repo-cell-types.ts";
-import { readDaemonRegistry, type RepoMetricsAggregates, type RepoMetricsSnapshot } from "@harness-anything/kernel";
+import {
+  consumeKnownError,
+  readDaemonRegistry,
+  type RepoMetricsAggregates,
+  type RepoMetricsSnapshot,
+} from "@harness-anything/kernel";
 
 export interface TrackedRepoObservability {
   readonly sortedRepoIds: () => readonly string[];
@@ -777,4 +782,65 @@ export function createDaemonHostLifecycleApi(
       if (rejected) throw rejected.reason;
     },
   };
+}
+
+/**
+ * Coordinates single-flight managed RBAC resume attempts and retries failed resumes on later calls.
+ */
+export function createRbacResumeCoordinator(input: {
+  readonly resume: () => Promise<void>;
+  readonly recordLifecycle?: (event: { readonly event: "identity_ready" | "rbac_resume_failed"; readonly error?: string }) => void;
+}) {
+  let succeeded = false,
+    inFlight: Promise<void> | null = null;
+  const ensureResumed = (): Promise<void> => {
+    if (succeeded) return Promise.resolve();
+    if (inFlight) return inFlight;
+    const attempt = Promise.resolve().then(() => input.resume());
+    const tracked = attempt
+      .then(() => {
+        succeeded = true;
+      })
+      .finally(() => {
+        if (inFlight === tracked) inFlight = null;
+      });
+    inFlight = tracked;
+    void tracked
+      .then(
+        () => input.recordLifecycle?.({ event: "identity_ready" }),
+        (error: unknown) =>
+          input.recordLifecycle?.({
+            event: "rbac_resume_failed",
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      )
+      .catch(consumeKnownError);
+    return tracked;
+  };
+  return {
+    ensureResumed,
+    waitInFlight: async (): Promise<void> => {
+      await inFlight?.catch(consumeKnownError);
+    },
+  };
+}
+
+/**
+ * Runs every daemon teardown phase in sequence without stranding downstream handles on failure,
+ * rethrowing the first observed rejection after all phases settle.
+ */
+export async function runDaemonHostTeardown(
+  phases: readonly (readonly [phase: string, step: () => Promise<unknown>])[],
+): Promise<void> {
+  let failure: unknown;
+  for (const [phase, step] of phases) {
+    markDaemonOperationPhase(phase);
+    await step().then(
+      () => undefined,
+      (error: unknown) => {
+        failure = failure === undefined ? error : failure;
+      },
+    );
+  }
+  if (failure !== undefined) throw failure;
 }
