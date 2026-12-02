@@ -1286,3 +1286,50 @@ test("center token expiry starts before acquisition and leaves a clock margin", 
   );
   assert.equal(calls, 2);
 });
+
+test("center token HTTP timeout bounds hung Keycloak endpoints and surfaces keycloak_unavailable at authorization", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let aborted = 0;
+  const hangingFetch: typeof fetch = (_input, init) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          aborted += 1;
+          reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+        },
+        { once: true },
+      );
+    });
+  const active = fixture(1_000, { fetch: hangingFetch }, t);
+  writeFileSync(path.join(active.root, "rbac", "center-client-secret"), "fixture-secret");
+
+  const centerCall = active.service.center();
+  t.mock.timers.tick(9_999);
+  assert.equal(aborted, 0, "center token must not abort before the 10s authority timeout");
+  t.mock.timers.tick(1);
+  assert.equal(aborted, 1, "center token must abort hung Keycloak requests at 10s");
+
+  await assert.rejects(centerCall, { code: "daemon_error" });
+
+  const authCall = evaluateKeycloakPerson({
+    credential: {
+      session: {
+        personId: "person-1",
+        accessToken: "user-token",
+        url: "http://127.0.0.1:8080",
+        realm: "harness",
+        clientId: "harness-center",
+      },
+      center: () => active.service.center(),
+    },
+    personId: "person-1",
+    action: "task-create",
+    resource: { kind: "repository", repoId: "repo-1" },
+    fetchPort: hangingFetch,
+  });
+  // Advance past the 10s timeout for the #centerToken() call inside evaluateKeycloakPerson.
+  await Promise.resolve();
+  t.mock.timers.tick(10_000);
+  await assert.rejects(authCall, { code: "keycloak_unavailable" });
+});

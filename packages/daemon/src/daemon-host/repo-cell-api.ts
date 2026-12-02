@@ -906,27 +906,28 @@ export function createRepoCellApi(
     queueObservation,
     onExecutionStart,
   ) => {
-    const { executor: _claim, ...spawn } = payload,
+    const admission = admitRepoMode(context.mode, commandDescriptorForAction("runtime-run"), binding.source);
+    if (!admission.ok) throw context.cellCodedError(admission.code, admission.nextAction);
+    const { executor: _claim, ...spawn } = payload;
+    // Fetch the pinned review commit, check out its immutable worktree, and settle/collect workspace
+    // inputs before entering the single-writer queue (dec_9979850C7CE87C17271D78E4D1 CH1).
+    const fallback = await prepareCenterReviewFallback(context.extracted, spawn, binding),
+      worktree = await context.runtimeSpawner.prepareWorktree(spawn, fallback.commitSha);
+    if (worktree === null && fallback.commitSha !== null)
+      throw context.cellCodedError("review_checkout_commit_unavailable", "Center review requires a pinned checkout.");
+    const authoredTask = worktree === null && typeof spawn.taskId === "string" ? spawn.taskId : null;
+    if (authoredTask !== null) {
+      await settleAuthoredMaterialization(context.store, "spawn runtime");
+      requireTaskPackageMaterialization(context, authoredTask);
+    }
+    const progress = await context.runtimeSpawner.prepareProgress(spawn, worktree),
       causalGitHistory = await prepareCausalGitHistory(spawn);
     return enqueueRuntimePublication(
       context,
       "runtime-run",
       { kind: "runtime-spawn", ...payload, executionRuntimeIngress: { kind: "runtime-run", ...payload } },
       binding,
-      async (authorizedBinding) => {
-        const fallback = await prepareCenterReviewFallback(context.extracted, spawn, authorizedBinding),
-          worktree = await context.runtimeSpawner.prepareWorktree(spawn, fallback.commitSha);
-        if (worktree === null && fallback.commitSha !== null)
-          throw context.cellCodedError(
-            "review_checkout_commit_unavailable",
-            "Center review requires a pinned checkout.",
-          );
-        const authoredTask = worktree === null && typeof spawn.taskId === "string" ? spawn.taskId : null;
-        if (authoredTask !== null) {
-          await settleAuthoredMaterialization(context.store, "spawn runtime");
-          requireTaskPackageMaterialization(context, authoredTask);
-        }
-        const progress = await context.runtimeSpawner.prepareProgress(spawn, worktree);
+      (authorizedBinding) => {
         fallback.recheckReviewCut();
         if (authoredTask !== null) requireTaskPackageMaterialization(context, authoredTask);
         return context.runtimeSpawner.spawnTask(

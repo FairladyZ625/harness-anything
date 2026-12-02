@@ -40,9 +40,30 @@ import {
   writeTerminalInputAck,
   writeTerminalSessionList,
 } from "./gui-s3-control.ts";
-import { openWriterSupervisor } from "./writer-supervisor.ts";
+import { openWriterSupervisor, type WriterRequestTimeoutOptions } from "./writer-supervisor.ts";
 
 const writerAttached = (cell: { readonly state: string }): boolean => cell.state === "attached";
+const DEFAULT_WRITER_REQUEST_TIMEOUT_MS = 60_000;
+const UNBOUNDED_LONG_WRITE_KINDS = new Set(["projection-rebuild", "migrate-import", "entity-import", "repo-restore"]);
+const STAGED_LONG_PREP_WRITE_KINDS = new Set([
+  "task-start",
+  "task-submit",
+  "task-settle",
+  "task-push",
+  "task-dispatch-review",
+  "script-run",
+]);
+
+function timeoutOptionsForAction(
+  kind: string,
+  explicitTimeoutMs: number | undefined,
+): WriterRequestTimeoutOptions | undefined {
+  if (explicitTimeoutMs !== undefined) return undefined;
+  if (UNBOUNDED_LONG_WRITE_KINDS.has(kind)) return { requestTimeoutMs: null, slotTimeoutMs: null };
+  if (STAGED_LONG_PREP_WRITE_KINDS.has(kind))
+    return { requestTimeoutMs: null, slotTimeoutMs: DEFAULT_WRITER_REQUEST_TIMEOUT_MS };
+  return undefined;
+}
 
 /** Host-side RepoCell boundary: admission, bounded read RPC, writer proxy and live streams. */
 export async function openRepoCellProxy(
@@ -50,6 +71,7 @@ export async function openRepoCellProxy(
   options: {
     readonly createReadWorker?: RepoReadWorkerFactory;
     readonly createWriterWorker?: NonNullable<Parameters<typeof openWriterSupervisor>[1]>["createWorker"];
+    readonly requestTimeoutMs?: number;
   } = {},
 ): Promise<RepoCell> {
   const lock = await acquireRepoStorageLock(input.storage, () => acquireWorkspaceLock(input.rootDir), input.repoId);
@@ -100,6 +122,8 @@ export async function openRepoCellProxy(
       },
       {
         createWorker: options.createWriterWorker,
+        requestTimeoutMs: options.requestTimeoutMs ?? DEFAULT_WRITER_REQUEST_TIMEOUT_MS,
+        ...(options.requestTimeoutMs !== undefined ? { slotTimeoutMs: options.requestTimeoutMs } : {}),
         onAttachStatus: input.onStatus,
         onPublishedStatus: (status) => {
           eventWait.observeCommit(status.ledgerRevision);
@@ -314,7 +338,13 @@ export async function openRepoCellProxy(
         code: "repo_unavailable",
       } as never;
     if (action.kind === "projection-rebuild") return rebuildProjection(action, binding, signal);
-    return supervisor.request("run", { action }, binding, signal);
+    return supervisor.request(
+      "run",
+      { action },
+      binding,
+      signal,
+      timeoutOptionsForAction(action.kind, options.requestTimeoutMs),
+    );
   };
   const rebuildProjection = (
     action: RepoTaskAction,
@@ -330,7 +360,13 @@ export async function openRepoCellProxy(
         // delete even though the writer projection owner has been closed.
         try {
           await currentReads.close();
-          return (await supervisor.request("run", { action }, binding, signal)) as Awaited<ReturnType<RepoCell["run"]>>;
+          return (await supervisor.request(
+            "run",
+            { action },
+            binding,
+            signal,
+            timeoutOptionsForAction(action.kind, options.requestTimeoutMs),
+          )) as Awaited<ReturnType<RepoCell["run"]>>;
         } finally {
           if (!closed) reads = openRepoReadClient(input, options.createReadWorker);
         }
@@ -409,12 +445,42 @@ export async function openRepoCellProxy(
       );
     },
     presetRun: (action, binding) => supervisor.request("presetRun", { action }, binding),
-    spawnRuntime: (payload, binding) => supervisor.request("spawnRuntime", payload, binding),
-    spawnCenterReview: (payload, binding) => supervisor.request("spawnCenterReview", payload, binding),
-    handoffRuntime: (payload, binding) => supervisor.request("handoffRuntime", payload, binding),
-    cancelRuntime: (payload, binding) => supervisor.request("cancelRuntime", payload, binding),
-    steerRuntime: (payload, binding) => supervisor.request("steerRuntime", payload, binding),
-    runtimeIngress: (action, binding) => supervisor.request("runtimeIngress", { action }, binding),
+    spawnRuntime: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
+      supervisor.request(
+        "spawnRuntime",
+        payload,
+        binding,
+        signal,
+        options.requestTimeoutMs === undefined
+          ? { requestTimeoutMs: null, slotTimeoutMs: DEFAULT_WRITER_REQUEST_TIMEOUT_MS }
+          : undefined,
+      ),
+    spawnCenterReview: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
+      supervisor.request(
+        "spawnCenterReview",
+        payload,
+        binding,
+        signal,
+        options.requestTimeoutMs === undefined
+          ? { requestTimeoutMs: null, slotTimeoutMs: DEFAULT_WRITER_REQUEST_TIMEOUT_MS }
+          : undefined,
+      ),
+    handoffRuntime: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
+      supervisor.request(
+        "handoffRuntime",
+        payload,
+        binding,
+        signal,
+        options.requestTimeoutMs === undefined
+          ? { requestTimeoutMs: null, slotTimeoutMs: DEFAULT_WRITER_REQUEST_TIMEOUT_MS }
+          : undefined,
+      ),
+    cancelRuntime: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
+      supervisor.request("cancelRuntime", payload, binding, signal),
+    steerRuntime: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
+      supervisor.request("steerRuntime", payload, binding, signal),
+    runtimeIngress: (action, binding, _queueObservation, _onExecutionStart, signal) =>
+      supervisor.request("runtimeIngress", { action }, binding, signal),
     catalog: {
       snapshot: () => supervisor.request("catalog", { method: "snapshot", args: [] }),
       preset: (payload) => supervisor.request("catalog", { method: "preset", args: [payload] }),
@@ -543,11 +609,24 @@ export async function openRepoCellProxy(
     },
     inFlightWork: () => query("inFlightWork", [supervisor.status().queueDepth ?? 0]),
     settlePendingMaterialization: (context) => supervisor.request("settlePendingMaterialization", context),
-    backup: (request) => supervisor.request("backup", request),
+    backup: (request) =>
+      supervisor.request(
+        "backup",
+        request,
+        undefined,
+        undefined,
+        options.requestTimeoutMs === undefined ? { requestTimeoutMs: null, slotTimeoutMs: null } : undefined,
+      ),
     pruneReplicationLog: (beforeSequence) => supervisor.request("pruneReplicationLog", beforeSequence),
     fleetBackup: async (request, signal) => {
       if (fleetBackupRequiresWriter(input.storage))
-        return supervisor.request("fleetBackup", request, undefined, signal);
+        return supervisor.request(
+          "fleetBackup",
+          request,
+          undefined,
+          signal,
+          options.requestTimeoutMs === undefined ? { requestTimeoutMs: null, slotTimeoutMs: null } : undefined,
+        );
       signal?.throwIfAborted();
       if (closed || !writerAttached(supervisor.status())) throw cellCodedError("repo_unavailable", latched());
       configureWriterEpochStorage(request.writerEpochFence, input.storage);

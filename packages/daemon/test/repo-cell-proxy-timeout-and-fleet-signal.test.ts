@@ -1,0 +1,381 @@
+// harness-test-tier: contract
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, mkdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { connect } from "node:tls";
+import type { Worker } from "node:worker_threads";
+import { CONTRACT_VERSION_1_0 } from "@harness-anything/kernel";
+import { openRepoCellProxy } from "../src/daemon-host/repo-cell-proxy.ts";
+import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import type {
+  RepoWriterCancelV1,
+  RepoWriterCapabilityResultV1,
+  RepoWriterControlV1,
+  RepoWriterRequestV1,
+} from "../src/daemon-host/repo-writer-protocol.ts";
+import { createNodeRetirement } from "../src/daemon-host/fleet/node-retirement.ts";
+import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
+import { serializeFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+
+class ProxyMockWriter extends EventEmitter {
+  readonly writes: RepoWriterRequestV1[] = [];
+  readonly cancels: string[] = [];
+  terminated = 0;
+  posted = Promise.withResolvers<void>();
+  readonly capabilities = new Map<string, PromiseWithResolvers<RepoWriterCapabilityResultV1>>();
+  private readonly respondImmediately: boolean;
+
+  constructor(respondImmediately: boolean) {
+    super();
+    this.respondImmediately = respondImmediately;
+  }
+
+  capability(capability: string, payload: unknown) {
+    const callId = `call-${this.capabilities.size}`;
+    const done = Promise.withResolvers<RepoWriterCapabilityResultV1>();
+    this.capabilities.set(callId, done);
+    this.emit("message", { schema: "harness-repo-writer-capability-call/v1", callId, capability, payload });
+    return done.promise;
+  }
+
+  postMessage(message: RepoWriterRequestV1 | RepoWriterControlV1 | RepoWriterCancelV1 | RepoWriterCapabilityResultV1) {
+    if (message.schema === "harness-repo-writer-capability-result/v1") {
+      this.capabilities.get(message.callId)?.resolve(message);
+      return;
+    }
+    if (message.schema === "harness-repo-writer-control/v1") {
+      this.emit("message", {
+        schema: "harness-repo-writer-receipt/v1",
+        requestId: message.requestId,
+        outcome: "ok",
+        value: null,
+      });
+      return;
+    }
+    if (message.schema === "harness-repo-writer-cancel/v1") {
+      this.cancels.push(message.requestId);
+      return;
+    }
+    this.writes.push(message);
+    this.posted.resolve();
+    if (this.respondImmediately) {
+      this.emit("message", {
+        schema: "harness-repo-writer-receipt/v1",
+        requestId: message.requestId,
+        outcome: "ok",
+        value: { outcome: "applied", opId: `op-${message.requestId}`, revision: 1 },
+      });
+    }
+  }
+
+  terminate() {
+    this.terminated += 1;
+    this.emit("exit", 0);
+    return Promise.resolve(0);
+  }
+
+  unref() {}
+}
+
+function makeReadWorkerFactory() {
+  return () => {
+    const worker = new EventEmitter() as EventEmitter & {
+      postMessage: (msg: unknown) => void;
+      terminate: () => Promise<number>;
+      unref: () => void;
+    };
+    worker.postMessage = () => {};
+    worker.terminate = () => Promise.resolve(0);
+    worker.unref = () => {};
+    queueMicrotask(() => worker.emit("message", { kind: "ready" }));
+    return worker as never;
+  };
+}
+
+test("openRepoCellProxy cancels a wedged write via requestTimeoutMs and recovers subsequent writes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = mkdtempSync(path.join(tmpdir(), "ha-proxy-timeout-"));
+  mkdirSync(path.join(root, "harness"), { recursive: true });
+  t.after(() => removeTempRepository(root));
+
+  const writers: ProxyMockWriter[] = [];
+  const input = {
+    repoId: workspaceId("proxy-timeout"),
+    rootDir: canonicalRoot(root),
+    ownerId: "test",
+  };
+  const cell = await openRepoCellProxy(input, {
+    requestTimeoutMs: 100,
+    createReadWorker: makeReadWorkerFactory(),
+    createWriterWorker: () => {
+      const worker = new ProxyMockWriter(writers.length > 0);
+      writers.push(worker);
+      queueMicrotask(() => {
+        worker.emit("message", {
+          schema: "harness-repo-writer-status/v1",
+          kind: "ready",
+          stagedWriteSlot: false,
+          status: { ...input, state: "attached", generation: writers.length, queueDepth: 0 },
+        });
+      });
+      return worker as unknown as Worker;
+    },
+  });
+
+  const binding = { actor: { principal: { personId: "person-1" }, executor: null }, source: "local" as const };
+  const wedged = cell.run({ kind: "task-amend", taskId: "task-1", patches: [] }, binding);
+  await writers[0]!.posted.promise;
+
+  // Advance to requestTimeoutMs (100ms) -> triggers cancelSlot + rollbackTimer (5000ms).
+  t.mock.timers.tick(100);
+  assert.equal(writers[0]!.cancels.length, 1);
+
+  // Advance rollbackGraceMs (5000ms) -> terminates wedged worker and starts replacement.
+  t.mock.timers.tick(5_000);
+  await assert.rejects(wedged, { code: "writer_rollback_timeout" });
+  assert.equal(writers[0]!.terminated, 1);
+
+  const next = await cell.run({ kind: "task-amend", taskId: "task-1", patches: [] }, binding);
+  assert.equal(next.outcome, "applied");
+  assert.equal(writers.length, 2);
+  await cell.close();
+});
+
+test("openRepoCellProxy default requestTimeoutMs bounds ordinary and staged in-slot writes without killing bulk imports/prep", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const root = mkdtempSync(path.join(tmpdir(), "ha-proxy-default-timeout-"));
+  mkdirSync(path.join(root, "harness"), { recursive: true });
+  t.after(() => removeTempRepository(root));
+
+  const writers: ProxyMockWriter[] = [];
+  const input = {
+    repoId: workspaceId("proxy-default-timeout"),
+    rootDir: canonicalRoot(root),
+    ownerId: "test",
+    storage: {
+      backend: "postgres" as const,
+      connectionString: "postgres://test",
+      authorityConnectionString: "postgres://test",
+    },
+  };
+  const cell = await openRepoCellProxy(input, {
+    createReadWorker: makeReadWorkerFactory(),
+    createWriterWorker: () => {
+      const worker = new ProxyMockWriter(false);
+      writers.push(worker);
+      queueMicrotask(() => {
+        worker.emit("message", {
+          schema: "harness-repo-writer-status/v1",
+          kind: "ready",
+          stagedWriteSlot: true,
+          status: { ...input, state: "attached", generation: writers.length, queueDepth: 0 },
+        });
+      });
+      return worker as unknown as Worker;
+    },
+  });
+
+  const binding = { actor: { principal: { personId: "person-1" }, executor: null }, source: "local" as const };
+
+  // 1. Bulk/recovery actions (e.g. entity-import) are NOT cancelled at 60s.
+  const bulk = cell.run({ kind: "entity-import", mode: "snapshot", source: "bundle.json" } as never, binding);
+  await writers[0]!.posted.promise;
+  t.mock.timers.tick(65_000);
+  assert.equal(writers[0]!.cancels.length, 0, "bulk import must not be killed by default 60s timeout");
+  writers[0]!.emit("message", {
+    schema: "harness-repo-writer-receipt/v1",
+    requestId: writers[0]!.writes[0]!.requestId,
+    outcome: "ok",
+    value: { outcome: "applied", opId: "op-bulk" },
+  });
+  assert.equal((await bulk).outcome, "applied");
+
+  // 2. Staged long-prep (spawnCenterReview) is NOT killed during off-slot prep at 60s,
+  //    but IS cancelled 60s after acquiring the exclusive write slot.
+  writers[0]!.posted = Promise.withResolvers<void>();
+  const review = cell.spawnCenterReview({ taskId: "task-1", executionId: "exec-1", dispatchKey: "k" }, binding);
+  await writers[0]!.posted.promise;
+  const reviewReqId = writers[0]!.writes[1]!.requestId;
+  t.mock.timers.tick(70_000);
+  assert.equal(writers[0]!.cancels.length, 0, "off-slot prep must not be killed by 60s request timeout");
+
+  // Now enter activeWriteSlot -> 60s slotTimeoutMs begins.
+  await writers[0]!.capability("acquireWriteSlot", { requestId: reviewReqId });
+  t.mock.timers.tick(59_999);
+  assert.equal(writers[0]!.cancels.length, 0);
+  t.mock.timers.tick(1);
+  assert.deepEqual(writers[0]!.cancels, [reviewReqId], "in-slot hang must trigger cancelSlot after 60s");
+  t.mock.timers.tick(5_000);
+  await assert.rejects(review, { code: "writer_rollback_timeout" });
+
+  // 3. Ordinary write on the recovered worker IS bounded at 60s from dispatch.
+  const ordinary = cell.run({ kind: "task-amend", taskId: "task-1", patches: [] }, binding);
+  await writers[1]!.posted.promise;
+  t.mock.timers.tick(60_000);
+  assert.equal(writers[1]!.cancels.length, 1);
+  await assert.rejects(ordinary, { code: "writer_request_timeout" });
+
+  await cell.close();
+});
+
+test("listenFleetTls propagates connectionSignal to writerAuth and host writes on disconnect", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-fleet-write-signal-"));
+  const stateRoot = path.join(root, "state");
+  const keyFile = path.join(root, "tls.key");
+  const certFile = path.join(root, "tls.crt");
+  mkdirSync(stateRoot, { recursive: true });
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+      "-subj",
+      "/CN=localhost",
+      "-days",
+      "1",
+      "-addext",
+      "subjectAltName=DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
+  const key = readFileSync(keyFile);
+  const cert = readFileSync(certFile);
+  t.after(() => removeTempRepository(root));
+
+  const seenSignals: { readonly method: string; readonly signal: AbortSignal | undefined }[] = [];
+  const entered = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
+
+  const host = {
+    replica: () => ({ ledgerCut: () => ({ revision: 1, headDigest: "sha256:head" }) }),
+    pruneReplicationLog: async () => {},
+    run: async (_repoId: string, action: { kind: string }, auth: { connectionSignal?: AbortSignal }) => {
+      seenSignals.push({ method: `run:${action.kind}`, signal: auth.connectionSignal });
+      entered.resolve();
+      auth.connectionSignal?.addEventListener("abort", () => aborted.resolve(), { once: true });
+      await new Promise<void>(() => {});
+      return { outcome: "applied", opId: "never" } as never;
+    },
+    read: async () => ({}) as never,
+    awaitRuntimeSessions: async () => ({}) as never,
+    runtimeIngress: async (_repoId: string, _action: unknown, auth: { connectionSignal?: AbortSignal }) => {
+      seenSignals.push({ method: "runtimeIngress", signal: auth.connectionSignal });
+      return {
+        outcome: "applied",
+        opId: "op-ingress",
+        event: { schema: "agent-runtime-event/v1", type: "runtime_session_exited" },
+      } as never;
+    },
+    settleMaterialization: async () => {},
+    status: () => ({
+      repos: [{ repoId: "fleet-repo", rootDir: root, state: "attached" as const, mode: "local" as const }],
+    }),
+    authorize: async () => ({ outcome: "allowed" as const }),
+    readDispatchLifecycle: async () => ({ dispatches: [] }) as never,
+    readNodeAutoClaimCandidates: async () => [],
+    readNodeAutoDispatchCandidates: async () => [],
+  };
+
+  const center = await listenFleetTls({
+    host: host as never,
+    stateRoot,
+    key,
+    cert,
+    writerId: "center-test",
+    writerEpochLease: () => ({ repoId: "fleet-repo", epoch: 1, holderId: "center-test" }),
+    authenticate: () => true,
+    nodeOwner: () => "person-owner",
+    verifyHuman: async (auth) => ({
+      ...auth,
+      oidcPrincipal: {
+        personId: "person-owner",
+        subject: "sub-owner",
+        expiresAt: Date.now() + 60_000,
+        accessToken: "human-token",
+        provider: {} as never,
+        authority: { url: "http://127.0.0.1:8080", realm: "harness", clientId: "harness-center" },
+      },
+    }),
+  });
+  t.after(() => center.close());
+
+  const socket = connect({ host: "127.0.0.1", port: center.port, ca: cert, servername: "localhost" });
+  t.after(() => socket.destroy());
+  await new Promise<void>((resolve, reject) => {
+    socket.once("secureConnect", resolve);
+    socket.once("error", reject);
+  });
+
+  // 1. Send hello frame.
+  socket.write(
+    serializeFleetFrame({
+      schema: "fleet.session.hello/v1",
+      messageId: "m-hello",
+      protocolVersion: CONTRACT_VERSION_1_0,
+      nodeId: "node-one",
+      credential: "node-cred",
+    }),
+  );
+  await new Promise<void>((resolve) => {
+    socket.once("data", () => resolve());
+  });
+
+  // 2. Send fleet.runtime.event/v1 (short write) -> verifies runtimeIngress receives connectionSignal.
+  socket.write(
+    serializeFleetFrame({
+      schema: "fleet.runtime.event/v1",
+      messageId: "m-event",
+      repoId: "fleet-repo",
+      accessToken: "human-token",
+      writerEpoch: 1,
+      opId: "op-evt-1",
+      eventType: "runtime_session_exited",
+      payload: { runtimeSessionId: "rt-1", exitCode: 0 },
+      result: null,
+      dispatchContext: null,
+    } as never),
+  );
+  await new Promise<void>((resolve) => {
+    socket.once("data", () => resolve());
+  });
+  assert.equal(seenSignals[0]?.method, "runtimeIngress");
+  assert.ok(seenSignals[0]?.signal instanceof AbortSignal);
+  assert.equal(seenSignals[0]?.signal?.aborted, false);
+
+  // 3. Send fleet.task.command/v1 (held write) -> destroy socket -> connectionSignal must abort immediately.
+  socket.write(
+    serializeFleetFrame({
+      schema: "fleet.task.command/v1",
+      messageId: "m-cmd",
+      repoId: "fleet-repo",
+      accessToken: "human-token",
+      writerEpoch: 1,
+      opId: "op-cmd-1",
+      taskId: "task-1",
+      action: { kind: "task-amend", taskId: "task-1", patches: [] },
+      docChanges: null,
+      mirrorBaseCut: null,
+    } as never),
+  );
+  await entered.promise;
+  assert.equal(seenSignals[1]?.method, "run:task-amend");
+  assert.ok(seenSignals[1]?.signal instanceof AbortSignal);
+  assert.equal(seenSignals[1]?.signal?.aborted, false);
+
+  socket.destroy();
+  await aborted.promise;
+  assert.equal(seenSignals[1]?.signal?.aborted, true);
+  void createNodeRetirement;
+});

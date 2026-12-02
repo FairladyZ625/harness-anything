@@ -47,12 +47,18 @@ import { resolveRuntimeInstanceCandidates } from "./runtime-spawn-mission.ts";
 import { resolveCustomChannelOutboundAdapter } from "./channel-outbox.ts";
 import type { RuntimeInstanceSchedulingCall } from "./repo-writer-protocol.ts";
 
+export interface WriterRequestTimeoutOptions {
+  readonly requestTimeoutMs?: number | null;
+  readonly slotTimeoutMs?: number | null;
+}
+
 export interface WriterSupervisor {
   readonly request: <T>(
     method: RepoWriterRequestV1["method"],
     payload: unknown,
     binding?: RepoCellBinding,
     signal?: AbortSignal,
+    timeoutOptions?: WriterRequestTimeoutOptions,
   ) => Promise<T>;
   readonly control: (command: Exclude<RepoWriterControlV1["command"], "hibernate">) => Promise<void>;
   readonly status: () => RepoCellStatus;
@@ -99,6 +105,7 @@ export async function openWriterSupervisor(
     readonly rollbackGraceMs?: number;
     readonly syncRepDrainGraceMs?: number;
     readonly requestTimeoutMs?: number;
+    readonly slotTimeoutMs?: number;
     readonly onWarning?: (warning: { event: string; repoId: string; opId: string; code?: string }) => void;
     readonly onAttachStatus?: (status: RepoCellStatus) => void;
     readonly onPublishedStatus?: (status: RepoCellStatus) => void;
@@ -171,6 +178,7 @@ export async function openWriterSupervisor(
     rollbackGraceMs: options.rollbackGraceMs,
     syncRepDrainGraceMs: options.syncRepDrainGraceMs,
     requestTimeoutMs: options.requestTimeoutMs,
+    slotTimeoutMs: options.slotTimeoutMs,
     warn: options.onWarning,
     ...(options.onMetricsStatus ? { onDepthChange: publishMetricsStatus } : {}),
     terminateAborted: async (error) => {
@@ -323,6 +331,7 @@ export async function openWriterSupervisor(
       payload: unknown,
       binding?: RepoCellBinding,
       signal?: AbortSignal,
+      timeoutOptions?: WriterRequestTimeoutOptions,
     ) => {
       users++;
       clearTimeout(idleTimer);
@@ -345,6 +354,7 @@ export async function openWriterSupervisor(
               ),
             "harness-repo-writer-request",
           ),
+          timeoutOptions,
         );
       } finally {
         users--;
@@ -558,6 +568,7 @@ export async function openWriterSupervisor(
           reject(error);
         }
         failActive(error);
+        if (!expectedExits.has(candidate)) void candidate.terminate();
       });
       candidate.once("exit", (code) => {
         clearTimeout(readyWatchdog);

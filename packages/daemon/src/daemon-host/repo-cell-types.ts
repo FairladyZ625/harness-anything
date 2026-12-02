@@ -423,6 +423,7 @@ export interface RepoCell {
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   readonly spawnCenterReview: RepoCell["spawnRuntime"];
   readonly handoffRuntime: (
@@ -430,18 +431,21 @@ export interface RepoCell {
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   readonly cancelRuntime: (
     payload: JsonObject,
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   readonly steerRuntime: (
     payload: JsonObject,
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   /** Resolves when the session's projected outcome is settled per the domain settle predicate. */
   readonly awaitRuntimeOutcome: (runtimeSessionId: string) => Promise<void>;
@@ -453,6 +457,7 @@ export interface RepoCell {
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   readonly catalog: ReturnType<typeof openGuiCatalog>;
   readonly terminal: RepoCellTerminal;

@@ -9,12 +9,14 @@ interface WriteSlot {
   opId: string;
   readonly done: PromiseWithResolvers<void>;
   rollbackTimer?: ReturnType<typeof setTimeout>;
+  slotTimer?: ReturnType<typeof setTimeout>;
 }
 interface Request {
   readonly requestId: string;
   readonly opId: string;
   readonly abort: AbortController;
   readonly staged: boolean;
+  readonly slotTimeoutMs?: number | null;
   readonly run: (request: Request) => Promise<unknown>;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
@@ -35,6 +37,7 @@ export function createWriterRequestQueue(options: {
   readonly abortInFlightOnClose?: boolean;
   readonly syncRepDrainGraceMs?: number;
   readonly requestTimeoutMs?: number;
+  readonly slotTimeoutMs?: number;
   readonly terminateAborted: (error: Error) => Promise<void>;
   readonly warn?: (warning: { event: string; repoId: string; opId: string; code?: string }) => void;
   readonly onDepthChange?: (depth: number) => void;
@@ -54,18 +57,28 @@ export function createWriterRequestQueue(options: {
     const state = new Int32Array(new SharedArrayBuffer(12)),
       id = (sequence = (sequence + 1) | 0);
     Atomics.store(state, 2, id);
-    return (activeWriteSlot = {
-      state,
-      id,
-      requestId,
-      opId: (requestId && requests.get(requestId)?.opId) || `writer_turn_${id}`,
-      done: Promise.withResolvers<void>(),
-    });
+    const slot: WriteSlot = {
+        state,
+        id,
+        requestId,
+        opId: (requestId && requests.get(requestId)?.opId) || `writer_turn_${id}`,
+        done: Promise.withResolvers<void>(),
+      },
+      effectiveSlotTimeoutMs = request?.slotTimeoutMs !== undefined ? request.slotTimeoutMs : options.slotTimeoutMs;
+    if (request?.staged && effectiveSlotTimeoutMs !== undefined && effectiveSlotTimeoutMs !== null) {
+      slot.slotTimer = setTimeout(() => {
+        if (activeWriteSlot === slot)
+          cancelSlot(slot, queueError("writer_request_timeout", "Repository write timed out"));
+      }, effectiveSlotTimeoutMs);
+      slot.slotTimer.unref?.();
+    }
+    return (activeWriteSlot = slot);
   };
   const release = (id: number) => {
     const slot = activeWriteSlot;
     if (!slot || slot.id !== id) return;
     clearTimeout(slot.rollbackTimer);
+    clearTimeout(slot.slotTimer);
     Atomics.compareExchange(slot.state, 0, 0, 1);
     Atomics.notify(slot.state, 0);
     activeWriteSlot = undefined;
@@ -142,6 +155,7 @@ export function createWriterRequestQueue(options: {
       signal: AbortSignal | undefined,
       staged: boolean,
       run: (request: Request) => Promise<T>,
+      requestOptions?: { readonly requestTimeoutMs?: number | null; readonly slotTimeoutMs?: number | null },
     ): Promise<T> => {
       if (closed) return Promise.reject(queueError("daemon_closing", "Repository writer is closed"));
       if (signal?.aborted) return Promise.reject(signal.reason);
@@ -155,7 +169,9 @@ export function createWriterRequestQueue(options: {
         );
       return new Promise<T>((resolve, reject) => {
         let requestTimer: ReturnType<typeof setTimeout> | undefined;
-        const onAbort = () => request.cancel(signal!.reason),
+        const effectiveRequestTimeoutMs =
+            requestOptions?.requestTimeoutMs !== undefined ? requestOptions.requestTimeoutMs : options.requestTimeoutMs,
+          onAbort = () => request.cancel(signal!.reason),
           request: Request = {
             requestId,
             dispatched: false,
@@ -164,16 +180,17 @@ export function createWriterRequestQueue(options: {
             enteredTurn: false,
             opId,
             staged,
+            slotTimeoutMs: requestOptions?.slotTimeoutMs,
             run,
             resolve: resolve as (value: unknown) => void,
             reject,
             abort: new AbortController(),
             markDispatched: () => {
               request.dispatched = true;
-              if (options.requestTimeoutMs === undefined) return;
+              if (effectiveRequestTimeoutMs === undefined || effectiveRequestTimeoutMs === null) return;
               requestTimer = setTimeout(
                 () => request.cancel(queueError("writer_request_timeout", "Repository write timed out")),
-                options.requestTimeoutMs,
+                effectiveRequestTimeoutMs,
               );
               requestTimer.unref?.();
             },
