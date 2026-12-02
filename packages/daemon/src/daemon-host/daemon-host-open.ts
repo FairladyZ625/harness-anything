@@ -683,11 +683,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         );
     },
     onFailure: async (candidate, error, signal) => {
-      if (
-        signal.aborted ||
-        closeController.signal.aborted ||
-        runtimeErrorCode(error) === "execution_scope_mismatch"
-      )
+      if (signal.aborted || closeController.signal.aborted || runtimeErrorCode(error) === "execution_scope_mismatch")
         return "continue" as const;
       const failure = {
         executionId: candidate.executionId,

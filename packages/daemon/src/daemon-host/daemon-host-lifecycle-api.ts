@@ -789,7 +789,10 @@ export function createDaemonHostLifecycleApi(
  */
 export function createRbacResumeCoordinator(input: {
   readonly resume: () => Promise<void>;
-  readonly recordLifecycle?: (event: { readonly event: "identity_ready" | "rbac_resume_failed"; readonly error?: string }) => void;
+  readonly recordLifecycle?: (event: {
+    readonly event: "identity_ready" | "rbac_resume_failed";
+    readonly error?: string;
+  }) => void;
 }) {
   let succeeded = false,
     inFlight: Promise<void> | null = null;
