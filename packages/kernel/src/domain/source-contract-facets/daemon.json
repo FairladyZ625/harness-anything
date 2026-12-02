@@ -315,7 +315,7 @@
         "explain": "Daemon ingress adapter validating agent/squad install dry-run package paths, runtime compatibility inventory, and local SKILL.md resolution.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#validateAgentEntityAction:ddbe64fc3b0ff61a35dfc6bae73f2fa6",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#validateAgentEntityAction:174745d22e7c06d403c0b7514daea73f",
             "route": "packages/daemon/src/daemon-host/agent-entities.ts#validateAgentEntityAction"
           }
         ],
@@ -327,7 +327,7 @@
         "explain": "Daemon declaration-source ingress adapter decoding raw agent or squad JSON/package manifests and checking local skill and runtime inventory bindings.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#validateEntityDeclarationSource:ba314f83088f5c2cf43f4dd873887b79",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#validateEntityDeclarationSource:49f5ae80a2dd57bc18a755d6297d4db1",
             "route": "packages/daemon/src/daemon-host/agent-entities.ts#validateEntityDeclarationSource"
           }
         ],

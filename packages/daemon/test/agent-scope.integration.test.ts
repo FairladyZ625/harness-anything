@@ -1,10 +1,12 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { openSqliteEventStore } from "@harness-anything/storage";
+import { openSqliteEventStore, registerDaemonRepo } from "@harness-anything/storage";
 import { agentDeclarationContentDigest } from "@harness-anything/kernel";
 import { executeAgentScopeInstall } from "@harness-anything/application/commands";
 import {
@@ -14,8 +16,13 @@ import {
   writeLocalAgentDeclaration,
 } from "../src/daemon-host/local-agent-store.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
+import { runEdgeAgentScopeAction } from "../src/daemon-host/edge-agent-scope-adapter.ts";
+import { listenFleetTls, type FleetTlsCenter } from "../src/daemon-host/fleet/center.ts";
+import { runFleetTaskCommandClient } from "../src/daemon-host/fleet/peer.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { readAgentDeclaration } from "../src/daemon-host/agent-entities.ts";
+import { fleetHostWriterOptions, fleetNodeOwners } from "./fleet-store.fixture.ts";
+import { localAuthFixture } from "./fleet-tls-session.fixture.ts";
 import {
   openBootstrappedRepoCell,
   registerBootstrappedDaemonRepo,
@@ -24,7 +31,12 @@ import {
 } from "./repo-settings.fixture.ts";
 import { initRepo } from "./task-surface.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
-import { policyTestRealm, signInPolicyTestUser, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
+import {
+  policyTestRealm,
+  provisionPolicyTestRepository,
+  signInPolicyTestUser,
+  withPolicyGroup,
+} from "./keycloak-policy.fixtures.ts";
 import { auth as unixSocketAuth } from "./daemon-host-recovery.fixture.ts";
 
 const binding = withPolicyGroup(
@@ -676,3 +688,539 @@ test("registered daemon host passes userRoot end-to-end for local Agents (F-ROOT
     removeTempRepository(rootDir);
   }
 });
+
+const headlessSharedDeclaration = {
+  schema: "agent-declaration/v1" as const,
+  id: "closeout-reviewer",
+  name: "Closeout Reviewer",
+  instructions: "Verify task evidence and review readiness.",
+  scope: "shared" as const,
+  runtimes: [
+    { type: "codex", model: "gpt-5.6-sol" },
+    { type: "claude", model: "claude-sonnet-4-6" },
+    { type: "cursor", model: "composer-1.5" },
+  ],
+};
+
+function createHeadlessSelfSignedCert(root: string): { readonly key: Buffer; readonly cert: Buffer } {
+  const keyFile = path.join(root, "tls.key"),
+    certFile = path.join(root, "tls.crt");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+      "-subj",
+      "/CN=localhost",
+      "-days",
+      "1",
+      "-addext",
+      "subjectAltName=DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
+  return { key: readFileSync(keyFile), cert: readFileSync(certFile) };
+}
+
+test(
+  "headless remote-center accepts shared agent-install from fleet edge and rejects when no fleet instance matches",
+  { timeout: 60_000 },
+  async (t) => {
+    const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ha-headless-center-agent-"))),
+      repo = path.join(root, "center-repo"),
+      userRoot = path.join(root, "center-user"),
+      stateRoot = path.join(root, "center-state"),
+      repoId = "headless-center-repo";
+    mkdirSync(repo, { recursive: true });
+    initRepo(repo);
+    registerBootstrappedDaemonRepo({
+      canonicalRoot: repo,
+      repoId,
+      mode: "remote-center",
+      userRoot,
+      createConvenienceLinks: false,
+    });
+    const { key, cert } = createHeadlessSelfSignedCert(root);
+    const owners = await fleetNodeOwners({
+      userRoot,
+      owners: { "edge-8b": "person-one" },
+      repoIds: [repoId],
+      localPersonId: "center-owner",
+    });
+    // Headless center: runtimeDiscover returns [] -> center local runtimeInstances() === [].
+    const host = await openDaemonHost({
+      daemonId: "headless-center",
+      userRoot,
+      runtimeDiscover: async () => [],
+    });
+    let center: FleetTlsCenter | null = null;
+    t.after(async () => {
+      if (center) await center.close();
+      await host.close();
+      await owners.close();
+      removeTempRepository(root);
+    });
+    await host.attachmentsSettled();
+    assert.deepEqual((await host.runtimeInstance("daemon.runtimeInstance.list", {}, localAuthFixture())).instances, []);
+
+    center = await listenFleetTls({
+      host,
+      stateRoot,
+      ...fleetHostWriterOptions(userRoot, [repoId]),
+      key,
+      cert,
+      replicaDiskQuotaBytes: 64 * 1024 * 1024,
+      authenticate: (nodeId, credential) => credential === `secret-${nodeId}`,
+      nodeOwner: owners.nodeOwner,
+      verifyHuman: owners.verifyHuman,
+    });
+
+    const resultNoEdgeRuntime = await runFleetTaskCommandClient({
+      port: center.port,
+      ca: cert,
+      servername: "localhost",
+      nodeId: "edge-8b",
+      credential: "secret-edge-8b",
+      readAccessToken: owners.readAccessToken("edge-8b"),
+      runtimeInstances: [],
+      opId: randomUUID(),
+      repoId,
+      taskId: null,
+      action: {
+        kind: "agent-install",
+        declaration: headlessSharedDeclaration,
+        expectedVersion: 0,
+        idempotencyKey: "headless-shared-install-no-runtime",
+      },
+      waitMs: 5_000,
+    });
+    assert.equal(resultNoEdgeRuntime.outcome, "op_rejected", JSON.stringify(resultNoEdgeRuntime));
+    assert.equal(resultNoEdgeRuntime.code, "agent_runtime_type_unavailable", JSON.stringify(resultNoEdgeRuntime));
+
+    const edgeReportedInstances = [
+      {
+        instanceId: "edge-codex",
+        kindId: "codex",
+        models: ["gpt-5.6-sol"],
+        enabled: true,
+        source: "discovered" as const,
+        capabilities: {
+          available: true,
+          models: ["gpt-5.6-sol"],
+          supportsSteer: false,
+        },
+        auth: { status: "authenticated" as const },
+      },
+    ];
+    const result = await runFleetTaskCommandClient({
+      port: center.port,
+      ca: cert,
+      servername: "localhost",
+      nodeId: "edge-8b",
+      credential: "secret-edge-8b",
+      readAccessToken: owners.readAccessToken("edge-8b"),
+      runtimeInstances: edgeReportedInstances,
+      opId: randomUUID(),
+      repoId,
+      taskId: null,
+      action: {
+        kind: "agent-install",
+        declaration: headlessSharedDeclaration,
+        expectedVersion: 0,
+        idempotencyKey: "headless-shared-install",
+      },
+      waitMs: 5_000,
+    });
+    assert.equal(result.outcome, "applied", JSON.stringify(result));
+
+    // Once an edge has reported its enabled instances, center shared updates (agentId) succeed too.
+    const updateResult = await runFleetTaskCommandClient({
+      port: center.port,
+      ca: cert,
+      servername: "localhost",
+      nodeId: "edge-8b",
+      credential: "secret-edge-8b",
+      readAccessToken: owners.readAccessToken("edge-8b"),
+      runtimeInstances: edgeReportedInstances,
+      opId: randomUUID(),
+      repoId,
+      taskId: null,
+      action: {
+        kind: "agent-install",
+        agentId: "closeout-reviewer",
+        selectionStrategy: "lru",
+        expectedVersion: result.revision!,
+        idempotencyKey: "headless-shared-update",
+      },
+      waitMs: 5_000,
+    });
+    assert.equal(updateResult.outcome, "applied", JSON.stringify(updateResult));
+
+    // Persisted edge runtime instances in node-sessions.json also allow direct center shared installs.
+    const centerShared = await host.run(
+      repoId,
+      {
+        kind: "agent-install",
+        scope: "shared",
+        declaration: {
+          ...headlessSharedDeclaration,
+          id: "shared-via-persisted-session",
+          runtimes: [{ type: "codex", model: "gpt-5.6-sol" }],
+        },
+        expectedVersion: 0,
+        idempotencyKey: "headless-center-local-shared-after-hello",
+      },
+      localAuthFixture(),
+    );
+    assert.equal(centerShared.outcome, "applied", JSON.stringify(centerShared));
+
+    // Missing kind / wrong model across the entire fleet still fail with structured errors.
+    const wrongKind = await runFleetTaskCommandClient({
+      port: center.port,
+      ca: cert,
+      servername: "localhost",
+      nodeId: "edge-8b",
+      credential: "secret-edge-8b",
+      readAccessToken: owners.readAccessToken("edge-8b"),
+      runtimeInstances: edgeReportedInstances,
+      opId: randomUUID(),
+      repoId,
+      taskId: null,
+      action: {
+        kind: "agent-install",
+        declaration: { ...headlessSharedDeclaration, id: "gemini-only", runtimes: [{ type: "gemini" }] },
+        expectedVersion: 0,
+        idempotencyKey: "headless-shared-wrong-kind",
+      },
+      waitMs: 5_000,
+    });
+    assert.equal(wrongKind.outcome, "op_rejected", JSON.stringify(wrongKind));
+    assert.equal(wrongKind.code, "agent_runtime_type_unavailable", JSON.stringify(wrongKind));
+
+    const wrongModel = await runFleetTaskCommandClient({
+      port: center.port,
+      ca: cert,
+      servername: "localhost",
+      nodeId: "edge-8b",
+      credential: "secret-edge-8b",
+      readAccessToken: owners.readAccessToken("edge-8b"),
+      runtimeInstances: edgeReportedInstances,
+      opId: randomUUID(),
+      repoId,
+      taskId: null,
+      action: {
+        kind: "agent-install",
+        declaration: {
+          ...headlessSharedDeclaration,
+          id: "missing-model",
+          runtimes: [{ type: "codex", model: "gpt-6.1-astra" }],
+        },
+        expectedVersion: 0,
+        idempotencyKey: "headless-shared-wrong-model",
+      },
+      waitMs: 5_000,
+    });
+    assert.equal(wrongModel.outcome, "op_rejected", JSON.stringify(wrongModel));
+    assert.equal(wrongModel.code, "agent_model_unavailable", JSON.stringify(wrongModel));
+
+    // --scope local on headless center itself remains bound strictly to center's empty local instances.
+    const localOnCenter = await host.run(
+      repoId,
+      {
+        kind: "agent-install",
+        scope: "local",
+        declaration: { ...headlessSharedDeclaration, id: "local-only-center", scope: "local" },
+        expectedVersion: 0,
+        idempotencyKey: "headless-local-on-center",
+      },
+      localAuthFixture(),
+    );
+    assert.equal(localOnCenter.outcome, "op_rejected", JSON.stringify(localOnCenter));
+    assert.equal(localOnCenter.code, "agent_runtime_type_unavailable", JSON.stringify(localOnCenter));
+  },
+);
+
+test(
+  "standalone local mode and edge local scope reject incompatible runtime instances",
+  { timeout: 60_000 },
+  async (t) => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), "ha-standalone-local-agent-")),
+      userRoot = path.join(rootDir, ".daemon-user"),
+      repoId = workspaceId("standalone-local-agent");
+    initRepo(rootDir);
+    mkdirSync(userRoot, { recursive: true });
+    const localBinding = withPolicyGroup(
+      { actor: { principal: { personId: "person-local-test" }, executor: null }, source: "local" as const },
+      "contributor",
+    );
+    const cell = await openBootstrappedRepoCell({
+      repoId,
+      rootDir: canonicalRoot(rootDir),
+      userRoot,
+      ownerId: "standalone-local-test",
+      runtimeInstances: () => [],
+    });
+    t.after(async () => {
+      await cell.close();
+      removeTempRepository(rootDir);
+    });
+
+    const rejectedLocal = await cell.run(
+      {
+        kind: "agent-install",
+        declaration: headlessSharedDeclaration,
+        expectedVersion: 0,
+        idempotencyKey: "standalone-no-runtime",
+      },
+      localBinding,
+    );
+    assert.equal(rejectedLocal.outcome, "op_rejected", JSON.stringify(rejectedLocal));
+    assert.equal(rejectedLocal.code, "agent_runtime_type_unavailable", JSON.stringify(rejectedLocal));
+
+    // Edge --scope local strictly checks edge's own runtimeInstances.
+    const edgeRoot = path.join(rootDir, "edge-repo"),
+      edgeUser = path.join(rootDir, "edge-user");
+    mkdirSync(path.join(edgeRoot, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(edgeRoot, "harness", "harness.yaml"),
+      "schema: harness-anything/v1\nname: edge\nsettings: {}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    );
+    initRepo(edgeRoot);
+    mkdirSync(edgeUser, { recursive: true });
+    registerDaemonRepo({
+      canonicalRoot: edgeRoot,
+      repoId,
+      mode: "remote-edge",
+      userRoot: edgeUser,
+      createConvenienceLinks: false,
+    });
+    await assert.rejects(
+      () =>
+        runEdgeAgentScopeAction({
+          userRoot: edgeUser,
+          repoId,
+          action: {
+            kind: "agent-install",
+            declaration: { ...headlessSharedDeclaration, scope: "local" },
+            scope: "local",
+            expectedVersion: 0,
+          },
+          auth: { transportKind: "unix-socket" },
+          binding: async () => localBinding,
+          runtimeInstances: () => [],
+          now: () => "2026-12-02T00:00:00.000Z",
+          forwardToCenter: async () => {
+            throw new Error("local edge install must not forward to center");
+          },
+        }),
+      (error: unknown) => (error as { readonly code?: unknown }).code === "agent_runtime_type_unavailable",
+    );
+  },
+);
+
+test(
+  "remote-edge share forwards to center fleet validation when only another fleet node provides the runtime (F-AGENT-SHARE-EDGE-PREFLIGHT)",
+  { timeout: 60_000 },
+  async (t) => {
+    const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ha-edge-share-fleet-"))),
+      centerRepo = path.join(root, "center-repo"),
+      centerUser = path.join(root, "center-user"),
+      stateRoot = path.join(root, "center-state"),
+      edgeRepo = path.join(root, "edge-repo"),
+      edgeUser = path.join(root, "edge-user"),
+      repoId = "edge-share-fleet-repo";
+    mkdirSync(centerRepo, { recursive: true });
+    initRepo(centerRepo);
+    registerBootstrappedDaemonRepo({
+      canonicalRoot: centerRepo,
+      repoId,
+      mode: "remote-center",
+      userRoot: centerUser,
+      createConvenienceLinks: false,
+    });
+    mkdirSync(path.join(edgeRepo, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(edgeRepo, "harness", "harness.yaml"),
+      "schema: harness-anything/v1\nname: edge\nsettings: {}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    );
+    initRepo(edgeRepo);
+    mkdirSync(edgeUser, { recursive: true });
+    registerDaemonRepo({
+      canonicalRoot: edgeRepo,
+      repoId,
+      mode: "remote-edge",
+      userRoot: edgeUser,
+      createConvenienceLinks: false,
+    });
+
+    const { key, cert } = createHeadlessSelfSignedCert(root);
+    const owners = await fleetNodeOwners({
+      userRoot: centerUser,
+      owners: { "edge-initiator": "person-one", "edge-other": "person-one" },
+      repoIds: [repoId],
+      localPersonId: "center-owner",
+    });
+    const host = await openDaemonHost({
+      daemonId: "headless-center-edge-share",
+      userRoot: centerUser,
+      runtimeDiscover: async () => [],
+    });
+    let center: FleetTlsCenter | null = null;
+    t.after(async () => {
+      if (center) await center.close();
+      await host.close();
+      await owners.close();
+      removeTempRepository(root);
+    });
+    await host.attachmentsSettled();
+
+    center = await listenFleetTls({
+      host,
+      stateRoot,
+      ...fleetHostWriterOptions(centerUser, [repoId]),
+      key,
+      cert,
+      replicaDiskQuotaBytes: 64 * 1024 * 1024,
+      authenticate: (nodeId, credential) => credential === `secret-${nodeId}`,
+      nodeOwner: owners.nodeOwner,
+      verifyHuman: owners.verifyHuman,
+    });
+
+    // Register edge-other's claude runtime instance via authenticated fleet hello on a harmless validate call.
+    const otherReport = await runFleetTaskCommandClient({
+      port: center.port,
+      ca: cert,
+      servername: "localhost",
+      nodeId: "edge-other",
+      credential: "secret-edge-other",
+      readAccessToken: owners.readAccessToken("edge-other"),
+      runtimeInstances: [
+        {
+          instanceId: "other-claude",
+          kindId: "claude",
+          models: ["claude-sonnet-4-6"],
+          enabled: true,
+        },
+      ],
+      opId: randomUUID(),
+      repoId,
+      taskId: null,
+      action: {
+        kind: "agent-install",
+        declaration: {
+          schema: "agent-declaration/v1",
+          id: "seed-other-node-agent",
+          name: "Seed Other Node Agent",
+          instructions: "Seed fleet capability for claude.",
+          scope: "shared",
+          runtimes: [{ type: "claude", model: "claude-sonnet-4-6" }],
+        },
+        expectedVersion: 0,
+        idempotencyKey: "seed-edge-other-claude",
+      },
+      waitMs: 5_000,
+    });
+    assert.equal(otherReport.outcome, "applied", JSON.stringify(otherReport));
+
+    provisionPolicyTestRepository(repoId);
+    const edgeBinding = withPolicyGroup(
+      { actor: { principal: { personId: "person-one" }, executor: null }, source: "local" as const },
+      "contributor",
+    );
+    const localClaudeDecl = {
+      schema: "agent-declaration/v1" as const,
+      id: "edge-claude-local",
+      name: "Edge Claude Local",
+      instructions: "Run review on another fleet node with claude.",
+      runtimes: [{ type: "claude", model: "claude-sonnet-4-6" }],
+      scope: "local" as const,
+    };
+    writeLocalAgentDeclaration(edgeUser, repoId, localClaudeDecl, 0);
+
+    // Initiating edge has NO local claude instance; ha agent share produces agent-install { agentId, scope: "shared" }.
+    let forwardCount = 0;
+    const forwardToCenter = async (nextAction: Record<string, unknown>) => {
+      forwardCount += 1;
+      return (await runFleetTaskCommandClient({
+        port: center!.port,
+        ca: cert,
+        servername: "localhost",
+        nodeId: "edge-initiator",
+        credential: "secret-edge-initiator",
+        readAccessToken: owners.readAccessToken("edge-initiator"),
+        runtimeInstances: [],
+        opId: randomUUID(),
+        repoId,
+        taskId: null,
+        action: nextAction as never,
+        waitMs: 5_000,
+      })) as unknown as Record<string, unknown>;
+    };
+
+    const sharedReceipt = await runEdgeAgentScopeAction({
+      userRoot: edgeUser,
+      repoId,
+      action: {
+        kind: "agent-install",
+        agentId: localClaudeDecl.id,
+        scope: "shared",
+        expectedVersion: 1,
+        idempotencyKey: "edge-share-via-other-fleet-node",
+      },
+      auth: { transportKind: "unix-socket" },
+      binding: async () => edgeBinding,
+      runtimeInstances: () => [],
+      now: () => "2026-12-02T00:00:00.000Z",
+      forwardToCenter,
+    });
+    assert.equal(sharedReceipt?.outcome, "applied", JSON.stringify(sharedReceipt));
+    assert.equal(forwardCount, 1);
+    assert.equal(readLocalAgentRecord(edgeUser, repoId, localClaudeDecl.id), null);
+    const inspectedOnCenter = await host.run(
+      repoId,
+      { kind: "agent-inspect", agentId: localClaudeDecl.id },
+      localAuthFixture(),
+    );
+    assert.equal(inspectedOnCenter.outcome, "applied", JSON.stringify(inspectedOnCenter));
+
+    // Negative control: sharing a local agent whose runtime kind exists nowhere in the fleet still rejects cleanly.
+    const localGeminiDecl = {
+      schema: "agent-declaration/v1" as const,
+      id: "edge-gemini-local",
+      name: "Edge Gemini Local",
+      instructions: "Requires missing gemini runtime.",
+      runtimes: [{ type: "gemini" }],
+      scope: "local" as const,
+    };
+    writeLocalAgentDeclaration(edgeUser, repoId, localGeminiDecl, 0);
+    const rejectedShare = await runEdgeAgentScopeAction({
+      userRoot: edgeUser,
+      repoId,
+      action: {
+        kind: "agent-install",
+        agentId: localGeminiDecl.id,
+        scope: "shared",
+        expectedVersion: 1,
+        idempotencyKey: "edge-share-missing-fleet-runtime",
+      },
+      auth: { transportKind: "unix-socket" },
+      binding: async () => edgeBinding,
+      runtimeInstances: () => [],
+      now: () => "2026-12-02T00:00:00.000Z",
+      forwardToCenter,
+    });
+    assert.equal(rejectedShare?.outcome, "op_rejected", JSON.stringify(rejectedShare));
+    assert.equal(forwardCount, 2);
+    assert.equal(rejectedShare?.code, "agent_runtime_type_unavailable", JSON.stringify(rejectedShare));
+    const retainedLocal = readLocalAgentRecord(edgeUser, repoId, localGeminiDecl.id);
+    assert.notEqual(retainedLocal, null);
+    assert.equal(retainedLocal?.pendingTransfer ?? null, null);
+  },
+);

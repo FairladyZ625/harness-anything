@@ -208,15 +208,16 @@ export async function runEdgeAgentScopeAction(input: {
   }
 
   let agentId: string;
+  let requestedScope: ReturnType<typeof requestedAgentScopeFromAction>;
   if (Object.hasOwn(action, "agentId")) {
     agentId = typeof action.agentId === "string" ? action.agentId.trim() : "";
     if (!agentId) return null;
-    const hasLocal = localStore.get(agentId) !== null,
-      requestedScope = requestedAgentScopeFromAction(action);
+    const hasLocal = localStore.get(agentId) !== null;
+    requestedScope = requestedAgentScopeFromAction(action);
     if (!hasLocal && requestedScope !== "local") return null;
   } else {
-    const decoded = readAgentEntityDeclarationSource(action),
-      requestedScope = requestedAgentScopeFromAction(action);
+    const decoded = readAgentEntityDeclarationSource(action);
+    requestedScope = requestedAgentScopeFromAction(action);
     if ("issues" in decoded) {
       if (requestedScope !== "local") return null;
       throw new EdgeAgentScopeError(
@@ -228,6 +229,7 @@ export async function runEdgeAgentScopeAction(input: {
     const hasLocal = localStore.get(agentId) !== null,
       targetScope = resolveAgentScope(decoded.declaration.scope);
     if (targetScope === "shared" && !hasLocal) return null;
+    requestedScope ??= targetScope;
   }
 
   const binding = await input.binding(rootDir),
@@ -238,12 +240,15 @@ export async function runEdgeAgentScopeAction(input: {
       agentId,
       principalId: binding.actor.principal.personId,
     }),
+    // Shared transfers rely on the center's authoritative fleet runtime validation;
+    // node-local runtime validation remains strict for local installs and unshares.
+    validateNodeLocalRuntime = requestedScope === "local" || (requestedScope === undefined && shared === null),
     prepared = prepareAgentEntityInstall({
       rootDir,
       action,
       entityStore: edgeSharedEntityStore(shared),
       projection: edgeSharedProjection(shared),
-      runtimeInstances: input.runtimeInstances?.(),
+      ...(validateNodeLocalRuntime ? { runtimeInstances: input.runtimeInstances?.() } : {}),
       localAgent: (id) => localStore.get(id),
     }),
     declaration = prepared.declaration as AgentDeclarationV1,
