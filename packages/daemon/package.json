@@ -76,7 +76,7 @@
     "effect": "3.22.5",
     "node-pty": "1.2.0-beta.15",
     "smol-toml": "^1.9.1",
-    "tar": "7.5.22",
+    "tar": "^8.0.5",
     "undici": "7.30.1"
   },
   "homepage": "https://github.com/FairladyZ625/harness-anything#readme",

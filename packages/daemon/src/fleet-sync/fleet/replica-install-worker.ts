@@ -2,7 +2,6 @@ import { parentPort, workerData } from "node:worker_threads";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { pipeline } from "node:stream/promises";
 import * as tar from "tar";
 import {
   BASE_BACKUP_ARCHIVE_ROOT,
@@ -175,7 +174,8 @@ async function runInstall(input: ReplicaInstallWorkerInput): Promise<void> {
       writeCheckpoint(checkpointPath, input, "unpacking");
       parentPort!.postMessage({ kind: "progress", phase: "unpacking", skippedObjects });
       let expandedBytes = 0;
-      const unpack = new tar.Unpack({
+      await tar.extract({
+        file: input.archive,
         cwd: temporary,
         strict: true,
         preservePaths: false,
@@ -188,21 +188,18 @@ async function runInstall(input: ReplicaInstallWorkerInput): Promise<void> {
             !("type" in entry) ||
             !["File", "Directory"].includes(entry.type)
           ) {
-            unpack.abort(new NonResumableInstallError("invalid base backup archive member"));
-            return false;
+            throw new NonResumableInstallError("invalid base backup archive member");
           }
           if (
             name !== "backup.json" &&
             name !== BASE_BACKUP_ARCHIVE_ROOT &&
             !name.startsWith(`${BASE_BACKUP_ARCHIVE_ROOT}/`)
           ) {
-            unpack.abort(new NonResumableInstallError("unexpected base backup archive member"));
-            return false;
+            throw new NonResumableInstallError("unexpected base backup archive member");
           }
           expandedBytes += entry.size;
           if (expandedBytes > input.quotaBytes) {
-            unpack.abort(new NonResumableInstallError("base backup exceeds disk quota"));
-            return false;
+            throw new NonResumableInstallError("base backup exceeds disk quota");
           }
           if (entry.type === "File" && IMMUTABLE_OBJECT_ENTRY_RE.test(name)) {
             const dest = path.join(temporary, name);
@@ -217,7 +214,6 @@ async function runInstall(input: ReplicaInstallWorkerInput): Promise<void> {
           return true;
         },
       });
-      await pipeline(createReadStream(input.archive), unpack);
       if (input.stagedObjectsDir) {
         const targetObjectsDir = path.join(
           temporary,

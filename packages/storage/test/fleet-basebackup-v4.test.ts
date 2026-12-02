@@ -325,7 +325,9 @@ test("startBaseBackup produces zstd fleet-basebackup/v4 archives with hot/cold s
   // Verify native zstd decompression unpacks backup.json cleanly.
   const unpackedDir = path.join(root, "unpacked-v4");
   mkdirSync(unpackedDir, { recursive: true });
-  await pipeline(createReadStream(v4Archive.file), createZstdDecompress(), new tar.Unpack({ cwd: unpackedDir }));
+  await pipeline(createReadStream(v4Archive.file), createZstdDecompress(), async (tarStream) => {
+    await tar.extract({ cwd: unpackedDir, input: tarStream });
+  });
   const parsedMeta = JSON.parse(readFileSync(path.join(unpackedDir, "backup.json"), "utf8"));
   assert.equal(parsedMeta.schema, "fleet-basebackup/v4");
 
