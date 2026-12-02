@@ -88,8 +88,9 @@ export function nodeReworkDispatchCandidate(
       )
       .toSorted((left, right) => Date.parse(left.reviewedAt) - Date.parse(right.reviewedAt))
       .at(-1),
-    arrangement = currentExecutionArrangement(read.snapshot),
-    ownerReturnReason = review ? null : (arrangement?.reason ?? null),
+    arrangement = currentExecutionArrangement(read.snapshot);
+  if (arrangement && !arrangement.ready) return null;
+  const ownerReturnReason = review ? null : (arrangement?.reason ?? null),
     reportPath = review ? reviewReportRelativePath(read.packagePath, review.reviewId) : null,
     previous = submittingWorkerDispatch(cell, input.taskId, execution.executionId),
     active = read.snapshot.lease
@@ -103,6 +104,17 @@ export function nodeReworkDispatchCandidate(
     )
   )
     return null;
+  const reworkContext = {
+      taskId: input.taskId,
+      execution,
+      ...(review ? { review: { reviewId: review.reviewId, reason: review.reason } } : {}),
+      reportPath,
+      ownerReturnReason,
+    },
+    existingKeys = arrangement
+      ? [`task-arrangement:${arrangement.id}`]
+      : (["resume", "fresh"] as const).map((mode) => returnDispatchKey(reworkContext, mode));
+  if (existingKeys.some((key) => cell.projection.readRuntimeDispatchByDispatchKey(key) !== null)) return null;
   const hasIdentityOverride = Object.values(arrangement ?? {}).some((value) => value !== undefined),
     mode = previous?.resume === undefined || hasIdentityOverride ? "fresh" : "resume",
     continuation = prepareWorkerContinuation(

@@ -1,4 +1,5 @@
 import {
+  isNativeExecution,
   parseAssignmentExpiry,
   type TaskClaimScope,
   type TaskProjection,
@@ -18,6 +19,7 @@ export interface NodeAutoClaimTaskBasisQuery {
 export interface NodeAutoClaimTaskBasis {
   readonly candidates: ReturnType<TaskProjection["list"]>;
   readonly heldTaskIds: readonly string[];
+  readonly parkedActiveTaskIds: readonly string[];
 }
 
 /**
@@ -55,13 +57,17 @@ export function selectAutoClaimCandidateTaskIds(input: {
   return taskIds;
 }
 
+type ParkedActiveTaskProjection = Partial<
+  Pick<TaskProjectionQueries, "readRuntimeDispatchesByTaskExecution" | "readRuntimeSession" | "readDispatchLifecycle">
+>;
+
 /**
  * Single projection-cut read backing `repo.tasks.autoClaimCandidates` across SQLite and PostgreSQL:
  * - Hydrates only the pre-filtered `candidateTaskIds` point set (0 task scans when empty).
  * - Scans only indexed active leases (`leaseOnly: true`) and returns task IDs currently held by `nodeId`.
  */
 export function readNodeAutoClaimTaskBasisFromProjection(
-  projection: Pick<TaskProjectionQueries, "readCut" | "list">,
+  projection: Pick<TaskProjectionQueries, "readCut" | "list"> & ParkedActiveTaskProjection,
   query: NodeAutoClaimTaskBasisQuery,
 ): NodeAutoClaimTaskBasis {
   const pageLimit = storageReadPolicy.defaultValue.pageSizes.standard;
@@ -87,7 +93,7 @@ export function readNodeAutoClaimTaskBasisFromProjection(
         presentationStatus: false,
         decisionRelationsOnly: true,
       });
-      if (page.status !== "ready") return { candidates: page, heldTaskIds: [] };
+      if (page.status !== "ready") return { candidates: page, heldTaskIds: [], parkedActiveTaskIds: [] };
       lastPage = page;
       rows.push(...page.rows);
       for (const warning of page.warnings) warnings.add(warning);
@@ -100,6 +106,8 @@ export function readNodeAutoClaimTaskBasisFromProjection(
       warnings: [...warnings],
     };
   }
+
+  const parkedActiveTaskIds = selectParkedActiveTaskIds(projection, candidates.rows);
 
   const heldTaskIds: string[] = [];
   let cursor: string | undefined;
@@ -126,5 +134,62 @@ export function readNodeAutoClaimTaskBasisFromProjection(
     cursor = page.page?.nextCursor ?? undefined;
   } while (cursor !== undefined);
 
-  return { candidates, heldTaskIds };
+  return { candidates, heldTaskIds, parkedActiveTaskIds };
+}
+
+function selectParkedActiveTaskIds(
+  projection: ParkedActiveTaskProjection,
+  rows: ReturnType<TaskProjection["list"]>["rows"],
+): readonly string[] {
+  if (typeof projection.readRuntimeDispatchesByTaskExecution !== "function" || rows.length === 0) return [];
+  const parked = new Set<string>();
+  const unresolvedDispatchToTask = new Map<string, string>();
+  for (const row of rows) {
+    const task = row.snapshot.task;
+    if (task?.status !== "active") continue;
+    const activeExecution = row.snapshot.executions.find(
+      (entry) => isNativeExecution(entry) && entry.iteration === task.iteration && entry.state === "active",
+    );
+    if (!activeExecution) continue;
+    const dispatches = projection
+      .readRuntimeDispatchesByTaskExecution(row.taskId, activeExecution.executionId)
+      .filter((entry) => entry.event.payload.role !== "reviewer");
+    if (dispatches.length === 0) continue;
+    for (const dispatch of dispatches) {
+      if (dispatch.outcome === "stopped" || dispatch.outcome === "cancelled") {
+        parked.add(row.taskId);
+        break;
+      }
+      const session = projection.readRuntimeSession?.(dispatch.event.payload.runtimeSessionId) ?? null;
+      if (
+        session !== null &&
+        (session.outcome === "stopped" || session.outcome === "cancelled" || session.cancelledBy !== undefined)
+      ) {
+        parked.add(row.taskId);
+        break;
+      }
+      unresolvedDispatchToTask.set(dispatch.event.payload.dispatchId, row.taskId);
+    }
+  }
+  const unresolvedIds = [...unresolvedDispatchToTask.keys()].filter(
+    (id) => !parked.has(unresolvedDispatchToTask.get(id)!),
+  );
+  if (unresolvedIds.length > 0 && typeof projection.readDispatchLifecycle === "function") {
+    const batchSize = storageReadPolicy.defaultValue.pageSizes.standard;
+    for (let offset = 0; offset < unresolvedIds.length; offset += batchSize) {
+      const read = projection.readDispatchLifecycle({
+        by: "dispatch-batch",
+        dispatchIds: unresolvedIds.slice(offset, offset + batchSize),
+      });
+      if (read.status !== "ready") continue;
+      for (const view of read.rows) {
+        const outcome = view.attempt.outcome;
+        if (outcome === "stopped" || outcome === "cancelled") {
+          const taskId = unresolvedDispatchToTask.get(view.attempt.dispatchId);
+          if (taskId) parked.add(taskId);
+        }
+      }
+    }
+  }
+  return [...parked];
 }

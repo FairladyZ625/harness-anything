@@ -271,7 +271,9 @@ export function createDaemonHostRepositoryApi(
           readonly assignedByTeamIds: readonly string[];
         } | null;
       }[] = [];
-      if (candidateTaskIds.length > 0 && (basis.candidates.status !== "ready" || basis.candidates.rows.length > 0)) {
+      const parkedActiveTaskIds = new Set(basis.parkedActiveTaskIds ?? []),
+        candidateRows = basis.candidates.rows.filter((row) => !parkedActiveTaskIds.has(row.taskId));
+      if (candidateTaskIds.length > 0 && (basis.candidates.status !== "ready" || candidateRows.length > 0)) {
         let ancestorReaderPromise:
           | Promise<((taskId: string) => TaskAncestorAuthorizationMetadata | null) | undefined>
           | undefined;
@@ -286,7 +288,11 @@ export function createDaemonHostRepositoryApi(
               return { ...basis.candidates, rows: [], page: { limit: query.limit, cursor: null, nextCursor: null } };
             }
             pageDelivered = true;
-            return { ...basis.candidates, page: { limit: query.limit, cursor: null, nextCursor: null } };
+            return {
+              ...basis.candidates,
+              rows: candidateRows,
+              page: { limit: query.limit, cursor: null, nextCursor: null },
+            };
           },
           readTask: async (taskId) => {
             ancestorReaderPromise ??= prepareBatchTaskAncestorReader(
