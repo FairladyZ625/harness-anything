@@ -113,7 +113,18 @@ function parseDocxComments(commentsXml) {
  * Ingest a `.docx` buffer into `kb-ingest-adapter/v1` output.
  */
 export function ingestDocxBuffer(buffer, filename = "document.docx") {
-  const entries = readZipEntries(buffer);
+  let entries;
+  try {
+    entries = readZipEntries(buffer);
+  } catch (error) {
+    return {
+      schema: "kb-ingest-adapter/v1",
+      ok: false,
+      adapterId: "ha-office-docx/v1",
+      code: "kb_ingest_failed",
+      message: `Invalid .docx archive "${filename}": ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
   const documentBuf = entries.get("word/document.xml");
   if (!documentBuf) {
     return {

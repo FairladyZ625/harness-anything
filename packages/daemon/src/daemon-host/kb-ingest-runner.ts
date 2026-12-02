@@ -49,14 +49,14 @@ function tokenizeCommandLine(raw: string): readonly string[] {
 
 /**
  * Resolve an external `kb-ingest-adapter/v1` executable without any static import of `tools/kb-adapters/`.
- * Priority: explicit `--adapter` > `HA_KB_INGEST_ADAPTER` env > runtime probe of `<repoRoot>/tools/kb-adapters/cli.mjs`.
+ * Strictly host-trusted configuration only (never caller-supplied RPC arguments):
+ * Priority: daemon host `HA_KB_INGEST_ADAPTER` env > runtime probe of `<repoRoot>/tools/kb-adapters/cli.mjs`.
  */
 export function resolveKbIngestAdapterCommand(
   repoRoot: string,
-  explicitAdapter?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): ResolvedAdapterCommand | null {
-  const raw = explicitAdapter?.trim() || env.HA_KB_INGEST_ADAPTER?.trim() || "";
+  const raw = env.HA_KB_INGEST_ADAPTER?.trim() || "";
   if (raw.length > 0) {
     const resolvedFile = path.isAbsolute(raw) ? raw : path.resolve(repoRoot, raw);
     if (existsSync(resolvedFile) && /\.(?:mjs|cjs|js)$/iu.test(resolvedFile)) {
@@ -126,15 +126,15 @@ export function createDaemonKbPageImageRenderer(
   options?: { readonly waitMs?: number; readonly env?: NodeJS.ProcessEnv },
 ): (request: KbPageImageRenderRequest) => Promise<KbPageImageRenderResponse> {
   return async (request) => {
-    const adapter = resolveKbIngestAdapterCommand(repoRoot, request.adapter, options?.env ?? process.env);
+    const adapter = resolveKbIngestAdapterCommand(repoRoot, options?.env ?? process.env);
     if (!adapter) {
       return {
         ok: false,
         code: "kb_page_renderer_unavailable",
         message: `No external kb-ingest-adapter/v1 adapter is installed or configured to render ${request.sourceFilename} page ${request.page}.`,
-        requiredTool: "kb-ingest-adapter/v1 (tools/kb-adapters/cli.mjs or --adapter / HA_KB_INGEST_ADAPTER)",
+        requiredTool: "kb-ingest-adapter/v1 (tools/kb-adapters/cli.mjs or daemon HA_KB_INGEST_ADAPTER)",
         installHint:
-          "Provide --adapter <cmd> or set HA_KB_INGEST_ADAPTER, and install poppler (pdftoppm) for PDF or LibreOffice (soffice) + poppler for PPTX.",
+          "Configure HA_KB_INGEST_ADAPTER on the daemon host (or install tools/kb-adapters/cli.mjs), and install poppler (pdftoppm) for PDF or LibreOffice (soffice) + poppler for PPTX.",
         fallbackAction: `Use ha kb read ${request.bundle.docId} --page ${request.page} --mode text to read extracted page text.`,
       };
     }

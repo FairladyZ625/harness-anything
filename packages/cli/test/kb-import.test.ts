@@ -71,6 +71,13 @@ test("Thin CLI parses ha kb import and ha kb read --page N --mode image and rend
   const conflict = parseThinCommand(["kb", "read", "doc_pdf_01", "--page", "2", "--section", "Intro"], REPO_ROOT);
   assert.equal(conflict.ok, false);
 
+  // Caller-supplied --adapter is disallowed on kb-read RPC (host-configured renderer only)
+  const forbiddenAdapterFlag = parseThinCommand(
+    ["kb", "read", "doc_pdf_01", "--page", "2", "--mode", "image", "--adapter", "node -e 1"],
+    REPO_ROOT,
+  );
+  assert.equal(forbiddenAdapterFlag.ok, false);
+
   const imgRendered = renderCliReceipt({
     ok: true,
     command: "kb-read",
@@ -225,6 +232,21 @@ test("runKbImport composes pluggable adapter -> kb-put, enforces Excel guardrail
     );
     assert.equal(rogueReceipt.ok, false);
     assert.equal(rogueReceipt.code, "kb_excel_full_table_forbidden");
+
+    // 4. Negative control: adapter emitting truncated/invalid JSON returns structured kb_ingest_failed
+    const brokenJsonAdapter = path.join(dir, "broken-json-adapter.mjs");
+    writeFileSync(brokenJsonAdapter, 'process.stdout.write("{invalid-json");\n', "utf8");
+    const brokenParsed = parseThinCommand(["kb", "import", dummyXlsxPath, "--adapter", brokenJsonAdapter], REPO_ROOT);
+    assert.equal(brokenParsed.ok, true);
+    if (!brokenParsed.ok) return;
+    const brokenReceipt = await runKbImport(
+      parseKbImportCommand(brokenParsed.command),
+      mockDaemon as never,
+      { rootDir: REPO_ROOT as never, repoId: "test-repo" },
+      { cwd: dir },
+    );
+    assert.equal(brokenReceipt.ok, false);
+    assert.equal(brokenReceipt.code, "kb_ingest_failed");
   } finally {
     removeTempRepository(dir);
   }

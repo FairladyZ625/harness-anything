@@ -827,7 +827,7 @@ export const kbDocumentJudgments = [
     failureCodes: ["kb_excel_full_table_forbidden"],
     explain:
       "Enforce the Excel/CSV anti-bloat invariant: view.md must remain a <=8 KiB Schema card with <=5 sample rows per table and reference readonly source.<ext>.",
-    consumers: ["packages/kernel/src/domain/kb-ingest-adapter.ts"],
+    consumers: ["packages/kernel/src/domain/kb-ingest-adapter.ts", "packages/application/src/commands/kb-write.ts"],
     sources: [
       {
         candidateId:

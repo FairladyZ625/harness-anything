@@ -115,6 +115,14 @@ export function supportsKbPageImageMediaType(mediaType: string): boolean {
   return PAGE_IMAGE_MEDIA_TYPES.has(mediaType.trim().toLowerCase());
 }
 
+/**
+ * Canonical relative asset path for a cached full-page rendered PNG (`assets/pages/page-<N>.png`).
+ * Keeps full-page/slide visual renders distinct from extracted embedded media (e.g. `assets/slide1_logo.png`).
+ */
+export function kbRenderedPageAssetPath(page: number): string {
+  return `assets/pages/page-${page}.png`;
+}
+
 export interface KbIngestAdapterIngestRequestV1 {
   readonly schema: typeof KB_INGEST_ADAPTER_SCHEMA;
   readonly operation: "ingest";

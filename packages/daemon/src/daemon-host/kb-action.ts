@@ -87,8 +87,13 @@ export function prepareKbReadImageAction(
         : undefined;
     const aclPrincipals = resolveKbAclPrincipals(binding);
     const docId = cell.requiredCellText(action.docId, "docId");
+    if (action.adapter !== undefined) {
+      throw cell.cellCodedError(
+        "invalid_field",
+        "Caller-supplied adapter commands are not allowed on kb-read RPC; configure HA_KB_INGEST_ADAPTER on the daemon host or install tools/kb-adapters/cli.mjs.",
+      );
+    }
     const requestedPage = optionalNumber(action.page);
-    const requestedAdapter = optionalString(action.adapter);
     const prepared = prepareKbDocumentPageImage(
       {
         projection: cell.projection,
@@ -102,7 +107,6 @@ export function prepareKbReadImageAction(
         ...(typeof action.lines === "string" ? { lines: action.lines } : {}),
         ...(requestedPage === undefined ? {} : { page: requestedPage }),
         mode: "image",
-        ...(requestedAdapter ? { adapter: requestedAdapter } : {}),
         ...(action.full === true ? { full: true } : {}),
         aclPrincipals,
       },
@@ -455,9 +459,14 @@ export function runKbAction(
 
   if (action.kind === "kb-read") {
     const docId = cell.requiredCellText(action.docId, "docId");
+    if (action.adapter !== undefined) {
+      throw cell.cellCodedError(
+        "invalid_field",
+        "Caller-supplied adapter commands are not allowed on kb-read RPC; configure HA_KB_INGEST_ADAPTER on the daemon host or install tools/kb-adapters/cli.mjs.",
+      );
+    }
     const requestedMode = optionalString(action.mode);
     const requestedPage = optionalNumber(action.page);
-    const requestedAdapter = optionalString(action.adapter);
     if (requestedMode === "image") {
       return (async (): Promise<KbActionReceipt> => {
         const result = await readKbDocumentPageImage(
@@ -474,7 +483,6 @@ export function runKbAction(
             ...(typeof action.lines === "string" ? { lines: action.lines } : {}),
             ...(requestedPage === undefined ? {} : { page: requestedPage }),
             mode: "image",
-            ...(requestedAdapter ? { adapter: requestedAdapter } : {}),
             ...(action.full === true ? { full: true } : {}),
             aclPrincipals,
           },

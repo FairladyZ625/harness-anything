@@ -691,7 +691,6 @@ export const docFactProtocolCommands = Object.freeze([
         },
       ),
       cliInput("--mode", "single", false, { code: "invalid_field" }, { pathKind: "non-path", enum: ["text", "image"] }),
-      cliInput("--adapter", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
       cliInput(
         "--full",
         "boolean",

@@ -265,6 +265,19 @@ test("PDF and PPTX --mode image rendering: deterministic degradation when render
     assert.equal(pptxOk.ok, true);
     assert.equal(validateKbIngestAdapterRenderPageResultV1(pptxOk).ok, true);
     assert.equal(pptxOk.page, 3);
+
+    // Negative control 3: corrupt .docx archive returns structured kb_ingest_failed instead of throwing
+    const corruptDocx = path.join(dir, "corrupt.docx");
+    writeFileSync(corruptDocx, Buffer.from("not-a-valid-zip-archive", "utf8"));
+    const corruptDocxResult = await handleAdapterRequest({
+      schema: "kb-ingest-adapter/v1",
+      operation: "ingest",
+      filePath: corruptDocx,
+      filename: "corrupt.docx",
+      extension: ".docx",
+    });
+    assert.equal(corruptDocxResult.ok, false);
+    assert.equal(corruptDocxResult.code, "kb_ingest_failed");
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
   }

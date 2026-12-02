@@ -24,6 +24,7 @@ import {
 import {
   buildKbSpreadsheetSourceHandle,
   isKbSpreadsheetMediaType,
+  kbRenderedPageAssetPath,
   supportsKbPageImageMediaType,
   type KbSourceHandleV1,
 } from "@harness-anything/kernel/internal/domain/kb-ingest-adapter.ts";
@@ -60,7 +61,6 @@ export interface KbPageImageRenderRequest {
   readonly sourceMediaType: string;
   readonly sourceBytes: Uint8Array;
   readonly sourceLocalPath?: string;
-  readonly adapter?: string;
 }
 
 export type KbPageImageRenderResponse =
@@ -134,7 +134,6 @@ export interface KbDocumentReadInput {
   readonly lines?: string | { readonly start: number; readonly end: number };
   readonly page?: number;
   readonly mode?: "text" | "image";
-  readonly adapter?: string;
   readonly full?: boolean;
   readonly aclPrincipals?: readonly string[];
 }
@@ -510,7 +509,13 @@ export function prepareKbDocumentPageImage(
     );
   }
 
-  const cachedAsset = bundle.assets.find((asset) => asset.page === page && asset.mediaType === "image/png");
+  const expectedRenderedPagePath = kbRenderedPageAssetPath(page);
+  const cachedAsset = bundle.assets.find(
+    (asset) =>
+      asset.path === expectedRenderedPagePath &&
+      asset.mediaType === "image/png" &&
+      (asset.page === undefined || asset.page === page),
+  );
   if (cachedAsset) {
     const assetBytes =
       bundle.scope === "local"
@@ -570,7 +575,6 @@ export function prepareKbDocumentPageImage(
       sourceMediaType: bundle.source.mediaType,
       sourceBytes,
       ...(localSource?.localPath ? { sourceLocalPath: localSource.localPath } : {}),
-      ...(input.adapter ? { adapter: input.adapter } : {}),
     },
   };
 }
@@ -650,7 +654,7 @@ export async function readKbDocumentPageImage(
       {
         requiredTool: "kb-ingest-adapter/v1 (pdftoppm/poppler for PDF, soffice+pdftoppm for PPTX)",
         installHint:
-          "Install poppler (macOS: brew install poppler; Linux: apt-get install poppler-utils; Windows: winget install oschwartz10612.Poppler) or configure --adapter / HA_KB_INGEST_ADAPTER.",
+          "Install poppler (macOS: brew install poppler; Linux: apt-get install poppler-utils; Windows: winget install oschwartz10612.Poppler) or configure HA_KB_INGEST_ADAPTER on the daemon host.",
         fallbackAction: `Use ha kb read ${prepared.bundle.docId} --page ${prepared.page} --mode text to read extracted page text.`,
       },
     );

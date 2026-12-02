@@ -313,7 +313,18 @@ async function resolveIngestedParts(input: {
   if (!rawOut.startsWith("{")) {
     return { ok: false, receipt: importFailure("kb_ingest_failed", "External KB adapter emitted non-JSON stdout.") };
   }
-  const parsed: unknown = JSON.parse(rawOut);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawOut);
+  } catch (error) {
+    return {
+      ok: false,
+      receipt: importFailure(
+        "kb_ingest_failed",
+        `External KB adapter emitted invalid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      ),
+    };
+  }
   const validation = kernel.validateKbIngestAdapterIngestResultV1(parsed);
   if (!validation.ok) {
     const code =

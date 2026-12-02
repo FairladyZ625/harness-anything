@@ -5,6 +5,7 @@ import {
   KB_EXCEL_MAX_VIEW_BYTES,
   KB_INGEST_ADAPTER_SCHEMA,
   detectKbIngestFormat,
+  kbRenderedPageAssetPath,
   validateKbIngestAdapterIngestResultV1,
   validateKbIngestAdapterRenderPageResultV1,
   validateSpreadsheetViewMarkdown,
@@ -20,6 +21,8 @@ test("detectKbIngestFormat maps all four office formats, CSV, and Markdown accur
   assert.equal(detectKbIngestFormat("metrics.csv")?.isSpreadsheet, true);
   assert.equal(detectKbIngestFormat("notes.md")?.format, "markdown");
   assert.equal(detectKbIngestFormat("archive.tar.gz"), null);
+  assert.equal(kbRenderedPageAssetPath(1), "assets/pages/page-1.png");
+  assert.notEqual(kbRenderedPageAssetPath(1), "assets/slide1_logo.png");
 });
 
 test("validateSpreadsheetViewMarkdown rejects full-table Markdown dumps (>5 sample rows or >8 KiB) and missing source handle", () => {
