@@ -1,5 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import path from "node:path";
 import test from "node:test";
 import { parseThinCommand } from "../src/cli/thin-command.ts";
 import { renderCliReceipt } from "../src/cli/receipt-render-registry.ts";
@@ -323,4 +324,84 @@ test("Thin CLI parses and renders ha kb search and ha kb trace commands", () => 
   });
   assert.ok(traceRendered.text.includes("kb-trace: doc_spec_02 (kb_document, scope=shared, depth=2)"));
   assert.ok(traceRendered.text.includes("kb/doc_spec_02 --[supersedes hop=1]--> kb/doc_spec_01"));
+});
+
+test("Thin CLI parses ha kb publish flags, conflicts, path resolution, and renders dry-run/publish receipts", () => {
+  const publishDocId = parseThinCommand(
+    ["kb", "publish", "doc_local_draft", "--to-repo", "canonical", "--as", "proposal", "--dry-run", "--json"],
+    ROOT,
+  );
+  assert.equal(publishDocId.ok, true);
+  if (publishDocId.ok) {
+    assert.equal(publishDocId.command.method, "repo.task.run");
+    assert.equal(publishDocId.command.json, true);
+    assert.deepEqual(publishDocId.command.action, {
+      kind: "kb-publish",
+      sourceRef: "doc_local_draft",
+      toRepo: "canonical",
+      publishAs: "proposal",
+      dryRun: true,
+    });
+  }
+
+  const publishRelPath = parseThinCommand(
+    ["kb", "publish", "drafts/design.md", "--to-repo", "canonical", "--yes", "--doc-id", "doc_design_01"],
+    ROOT,
+  );
+  assert.equal(publishRelPath.ok, true);
+  if (publishRelPath.ok) {
+    assert.equal(publishRelPath.command.action.kind, "kb-publish");
+    assert.equal(publishRelPath.command.action.sourceRef, path.resolve(ROOT, "drafts/design.md"));
+    assert.equal(publishRelPath.command.action.toRepo, "canonical");
+    assert.equal(publishRelPath.command.action.confirm, true);
+    assert.equal(publishRelPath.command.action.docId, "doc_design_01");
+  }
+
+  // Conflicting --dry-run and --yes rejected cleanly
+  const conflict = parseThinCommand(
+    ["kb", "publish", "doc_local_draft", "--to-repo", "canonical", "--dry-run", "--yes"],
+    ROOT,
+  );
+  assert.equal(conflict.ok, false);
+
+  // Missing --to-repo rejected cleanly
+  const missingRepo = parseThinCommand(["kb", "publish", "doc_local_draft", "--dry-run"], ROOT);
+  assert.equal(missingRepo.ok, false);
+  if (!missingRepo.ok) assert.equal(missingRepo.code, "missing_field");
+
+  // Missing positional <local-path-or-doc-id> rejected cleanly
+  const missingSource = parseThinCommand(["kb", "publish", "--to-repo", "canonical"], ROOT);
+  assert.equal(missingSource.ok, false);
+  if (!missingSource.ok) assert.equal(missingSource.code, "missing_field");
+
+  const dryRunRendered = renderCliReceipt({
+    ok: true,
+    command: "kb-publish",
+    evidence: JSON.stringify({
+      schema: "kb-publish/v1",
+      mode: "dry-run",
+      changeKind: "created",
+      targetRepoId: "canonical",
+      docId: "doc_design_01",
+      publishAs: "doc",
+      revision: 0,
+      sha256: "a".repeat(64),
+      redactions: [{ kind: "local-path", count: 2 }],
+      strippedFrontmatterKeys: ["local_path"],
+      diff: {
+        hasPrevious: false,
+        unchanged: false,
+        addedLines: 3,
+        removedLines: 0,
+        unified: "--- /dev/null\n+++ sanitized/next.md\n@@ -0,0 +1,3 @@\n+# Spec",
+      },
+      sanitizedMarkdown: '---\ntitle: "Spec"\n---\n\n# Spec\n',
+    }),
+  });
+  assert.equal(dryRunRendered.stream, "stdout");
+  assert.ok(dryRunRendered.text.includes("kb-publish [dry-run]: doc_design_01 -> canonical"));
+  assert.ok(dryRunRendered.text.includes("redactions: local-path=2"));
+  assert.ok(dryRunRendered.text.includes("stripped-frontmatter: local_path"));
+  assert.ok(dryRunRendered.text.includes("--- diff ---"));
+  assert.ok(dryRunRendered.text.includes("--- sanitized ---"));
 });

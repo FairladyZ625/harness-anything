@@ -166,6 +166,12 @@ export const actionPresentation = {
     name: "挂载本地知识库目录",
     description: "在本机私有作用域声明式挂载、查看或移除外部本地 Markdown 目录。",
   },
+  "kb-publish": {
+    domain: "kb",
+    name: "单向脱敏发布知识文档",
+    description:
+      "对本机私有 Markdown 执行确定性脱敏与残余泄漏阻断后，单向发布至目标中心共享库并仅在本地回写 published_to 指针。",
+  },
   "entity-archive": { domain: "entity", name: "归档对象", description: "将对象移入归档。" },
   "entity-delete": { domain: "entity", name: "删除对象", description: "删除指定业务对象。" },
   "entity-import": { domain: "entity", name: "导入对象", description: "将已有资料导入为业务对象。" },
@@ -529,6 +535,7 @@ export const actionDeclarations = Object.freeze([
   canonical("dossier-synthesize", "document/synthesize-dossier", "repo-write", "canonical-acceptance", "maintainer"),
   canonical("kb-put", "document/kb-put", "repo-write"),
   declare("kb-mount", "repo-write", hostResidency),
+  declare("kb-publish", "repo-write", hostResidency),
   // entity-import/update/archive/delete have no static declaration: each compiled Artifact kind
   // projects its own <kind>/<action> declaration into the runtime registry
   // (artifact-action-declarations.ts) under dec_2446BC2F8C68630F71AE3E3BD7/CH4.

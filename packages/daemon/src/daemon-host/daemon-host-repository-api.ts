@@ -5,6 +5,7 @@ import { materializeFleetEdgeDocuments, reconcileFleetNodeMaterialization } from
 import { runFleetEdgeRepositoryRead } from "./fleet-edge-task.ts";
 import { runEdgeAgentScopeAction } from "./edge-agent-scope-adapter.ts";
 import { runEdgeLocalKbAction } from "./kb-action.ts";
+import { runHostKbPublishAction } from "./kb-publish-action.ts";
 import { edgeReplicaDoctor } from "./edge-replica-doctor.ts";
 import { openGuiCatalog } from "./gui-catalog.ts";
 import type { RepositoryReadFrame } from "./protocol/repository-read-frame.ts";
@@ -270,7 +271,9 @@ export function createDaemonHostRepositoryApi(
           readonly assignedByTeamIds: readonly string[];
         } | null;
       }[] = [];
-      if (candidateTaskIds.length > 0 && (basis.candidates.status !== "ready" || basis.candidates.rows.length > 0)) {
+      const parkedActiveTaskIds = new Set(basis.parkedActiveTaskIds ?? []),
+        candidateRows = basis.candidates.rows.filter((row) => !parkedActiveTaskIds.has(row.taskId));
+      if (candidateTaskIds.length > 0 && (basis.candidates.status !== "ready" || candidateRows.length > 0)) {
         let ancestorReaderPromise:
           | Promise<((taskId: string) => TaskAncestorAuthorizationMetadata | null) | undefined>
           | undefined;
@@ -285,7 +288,11 @@ export function createDaemonHostRepositoryApi(
               return { ...basis.candidates, rows: [], page: { limit: query.limit, cursor: null, nextCursor: null } };
             }
             pageDelivered = true;
-            return { ...basis.candidates, page: { limit: query.limit, cursor: null, nextCursor: null } };
+            return {
+              ...basis.candidates,
+              rows: candidateRows,
+              page: { limit: query.limit, cursor: null, nextCursor: null },
+            };
           },
           readTask: async (taskId) => {
             ancestorReaderPromise ??= prepareBatchTaskAncestorReader(
@@ -986,6 +993,28 @@ export function createDaemonHostRepositoryApi(
               }),
           });
           if (edgeScopeReceipt !== null) return edgeScopeReceipt;
+        } catch (error) {
+          return context.rejectHostAction(
+            action,
+            context.code(error),
+            context.daemonErrorMessage(error),
+            context.diagnosticForError?.(error),
+            extractCenterMoved(error),
+          );
+        }
+      }
+      if (action.kind === "kb-publish") {
+        try {
+          return await runHostKbPublishAction({
+            userRoot: relocationUserRoot,
+            repoId,
+            action: action as RepoTaskAction,
+            auth,
+            binding: (rootDir) => context.binding(rootDir, auth),
+            host: context.host,
+            now: context.now,
+            codedError: context.hostCodedError,
+          });
         } catch (error) {
           return context.rejectHostAction(
             action,

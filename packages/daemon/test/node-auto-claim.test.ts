@@ -543,3 +543,86 @@ test("auto-claim close consumes only its own lifetime abort and keeps other scan
     removeTempRepository(userRoot);
   }
 });
+
+test("failed candidate memory survives unrelated triggers and only retries on policy change, rpc-wake, or assignment revision advance", async () => {
+  const userRoot = mkdtempSync(path.join(os.tmpdir(), "ha-node-auto-claim-failed-memory-"));
+  try {
+    writeNodeAutoClaimPolicy(userRoot, { ...policy, maxConcurrent: 2 });
+    const failing = { id: "task-failing" },
+      sibling = { id: "task-sibling-failing" };
+    const revisions = new Map<string, number>([
+      [failing.id, 10],
+      [sibling.id, 20],
+    ]);
+    const attempts = new Map<string, number>();
+    let shouldFail = true;
+    const loop = openNodeAutoClaimLoop({
+      userRoot,
+      now: () => "2026-11-02T00:00:00.000Z",
+      ownerPersonIdFor: async () => "owner",
+      repos: () => ["repo-a"],
+      repoIdOf: (repo) => repo,
+      candidates: async () => [failing, sibling],
+      taskIdOf: (candidate) => candidate.id,
+      assignmentOf: async (candidate) => ({
+        taskId: candidate.id,
+        workspaceRevision: revisions.get(candidate.id) ?? 1,
+        expiresAt: assignment.expiresAt,
+        assignedByPersonId: "owner",
+        assignedByTeamIds: [],
+      }),
+      activeTaskKeys: async () => [],
+      agentIds: () => ["sol"],
+      claimAndRun: async (_repo, candidate) => {
+        attempts.set(candidate.id, (attempts.get(candidate.id) ?? 0) + 1);
+        if (shouldFail) throw new Error("spawn rejected");
+      },
+    });
+
+    await loop.trigger("initial-scan");
+    assert.equal(attempts.get(failing.id), 1);
+    assert.equal(attempts.get(sibling.id), 1);
+
+    // Negative control: unrelated repository/runtime triggers must NOT clear failed memory.
+    for (const reason of [
+      "replica-confirmed",
+      "runtime-terminal",
+      "runtime-exit",
+      "repo-attached",
+      "forwarded:task-create",
+      "oidc-login",
+    ]) {
+      await loop.trigger(reason);
+    }
+    assert.equal(attempts.get(failing.id), 1);
+    assert.equal(attempts.get(sibling.id), 1);
+
+    // Positive control 1: advancing workspaceRevision for one task retries only that task.
+    revisions.set(failing.id, 11);
+    await loop.trigger("replica-confirmed");
+    assert.equal(attempts.get(failing.id), 2);
+    assert.equal(attempts.get(sibling.id), 1);
+
+    // Positive control 2: policy config change (disable -> re-enable) retries remaining failed tasks.
+    shouldFail = false;
+    writeNodeAutoClaimPolicy(userRoot, { ...policy, enabled: false, maxConcurrent: 2 });
+    await loop.trigger("replica-confirmed");
+    writeNodeAutoClaimPolicy(userRoot, { ...policy, enabled: true, maxConcurrent: 2 });
+    await loop.trigger("replica-confirmed");
+    assert.equal(attempts.get(failing.id), 3);
+    assert.equal(attempts.get(sibling.id), 2);
+
+    // Positive control 3: rpc-wake explicitly retries even without changing policy JSON.
+    shouldFail = true;
+    revisions.set(failing.id, 12);
+    await loop.trigger("replica-confirmed");
+    assert.equal(attempts.get(failing.id), 4);
+    shouldFail = false;
+    await loop.trigger("rpc-wake");
+    assert.equal(attempts.get(failing.id), 5);
+
+    await loop.close();
+  } finally {
+    removeTempRepository(userRoot);
+  }
+});

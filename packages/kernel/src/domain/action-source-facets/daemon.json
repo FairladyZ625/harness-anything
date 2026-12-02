@@ -6597,6 +6597,20 @@
         "order": 0
       }
     ],
+    "kb-publish": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/kb-publish-action.ts#runHostKbPublishAction.center.readExisting.receipt:b5abd1f3c49dee239ef765b4de57bfde",
+        "route": "kb-publish",
+        "role": "effect",
+        "order": 0
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/kb-publish-action.ts#runHostKbPublishAction.center.writeSanitizedBundle.receipt:325a8bd9912b686511fd783ae3d5c1bc",
+        "route": "kb-publish",
+        "role": "effect",
+        "order": 1
+      }
+    ],
     "migrate-import": [
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-backfill.ts#prepareEntityBackfills:5dda57937e072c4fe7b8963e352e0c6d",

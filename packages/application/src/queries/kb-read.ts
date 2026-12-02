@@ -91,6 +91,7 @@ export interface KbDocumentReadResult {
   readonly docId: string;
   readonly scope: KbScope;
   readonly revision: number;
+  readonly viewSha256: string;
   readonly title: string;
   readonly status: KbDocumentBundleV1["manifest"]["status"];
   readonly mode: "section" | "lines" | "full";
@@ -364,6 +365,7 @@ export function readKbDocument(ports: KbReadPorts, input: KbDocumentReadInput): 
     docId: bundle.docId,
     scope: bundle.scope,
     revision: bundle.revision,
+    viewSha256: bundle.view.sha256,
     title: bundle.manifest.title,
     status: bundle.manifest.status,
     mode: sliced.mode,

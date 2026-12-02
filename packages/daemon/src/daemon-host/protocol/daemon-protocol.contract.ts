@@ -354,6 +354,7 @@ export default Object.freeze({
     "LivingDossier",
     "ResidentCeo",
     "KB-S1",
+    "KB-S3",
   ]),
   commands: daemonOwnedProtocolCommands,
   methods: daemonOwnedRpcMethods,
