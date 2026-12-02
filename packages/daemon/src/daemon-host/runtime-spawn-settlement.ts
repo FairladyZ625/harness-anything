@@ -751,8 +751,84 @@ export async function publishExit(
     if (active.task !== null && !context.input.remote) {
       const parentTaskId = context.input.projection?.().read(active.task.taskId).snapshot.task?.metadata?.parentTaskId;
       notifyRuntimeCollectWaiters(context.input.repoId, [active.task.taskId, parentTaskId]);
+      if (parentTaskId && context.taskThreads) {
+        const childTaskId = active.task.taskId;
+        context.input.schedule(
+          () =>
+            context
+              .taskThreads!.notifyChildTaskSettled({
+                childTaskId,
+                parentTaskId,
+                childDispatchId: active.dispatchId,
+                childOutcome: outcome,
+                childReason: attemptOutcome.reason,
+                childFinalText: active.finalText,
+                binding: active.binding,
+              })
+              .then(() => undefined),
+          active.binding,
+        );
+      }
     }
-    if (
+    const existingThread =
+      active.task !== null && !context.input.remote && context.taskThreads
+        ? context.taskThreads.readThread(active.task.taskId)
+        : null;
+    const isPersistentThreadTurn =
+      active.task !== null &&
+      !context.input.remote &&
+      context.taskThreads !== undefined &&
+      (active.threadMode === true || (existingThread !== null && existingThread.status !== "closed"));
+    if (isPersistentThreadTurn && active.task !== null && context.taskThreads) {
+      const threadTaskId = active.task.taskId;
+      const releaseAuth = active.binding.retainAuthorization?.();
+      setImmediate(() => {
+        void context
+          .taskThreads!.onThreadTurnSettled({
+            taskId: threadTaskId,
+            dispatchId: active.dispatchId,
+            runtimeSessionId: active.runtimeSessionId,
+            kindId: active.kindId,
+            providerSessionId: active.providerSessionId,
+            finalText: active.finalText,
+            outcome,
+            failureReason: outcome === "succeeded" ? null : attemptOutcome.reason,
+            hasRuling: ruling !== null,
+            binding: active.binding,
+          })
+          .catch((error: unknown) => {
+            consumeKnownError(error);
+            console.error("[task-thread-settlement]", error);
+          })
+          .finally(() => releaseAuth?.());
+      });
+    } else if (
+      !cancelled &&
+      !escalationStop &&
+      outcome !== "cancelled" &&
+      active.task !== null &&
+      queuedSteerTargetRefusalReason({ role: active.role, permissionMode: active.permissionMode }) === null &&
+      context.input.remote?.consumeRemoteQueuedSteers !== undefined
+    ) {
+      const trigger = {
+        taskId: active.task.taskId,
+        previousDispatchId: active.dispatchId,
+        previousRuntimeSessionId: active.runtimeSessionId,
+        previousKindId: active.kindId,
+        previousProviderSessionId: active.providerSessionId,
+        previousAgentId: active.agent?.id ?? null,
+        previousRole: active.role,
+        previousInstanceId: active.instanceId,
+        previousModel: active.model,
+        previousPermissionMode: active.permissionMode,
+        previousMcpPolicy: active.mcpPolicy ?? null,
+        previousFinalText: active.finalText,
+      };
+      context.input.schedule(
+        () => context.input.remote!.consumeRemoteQueuedSteers!(trigger).then(() => undefined),
+        active.binding,
+      );
+    } else if (
       !cancelled &&
       !escalationStop &&
       outcome !== "cancelled" &&

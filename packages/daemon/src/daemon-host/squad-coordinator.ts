@@ -98,6 +98,11 @@ interface SquadRuntimeSpawnerPort {
   ): Promise<JsonObject>;
   cancel(payload: JsonObject, binding: RuntimeBinding): Promise<JsonObject>;
 }
+/**
+ * @deprecated Legacy JSON-Oracle Squad coordinator (scheduled for removal in PR 3).
+ * Use task-scoped persistent Commander threads (`ha agent run <commander> --task <task-id> --thread`)
+ * backed by `task-thread-runtime.ts` and `mailbox-wake-pump.ts` instead.
+ */
 export function makeSquadCoordinator(input: {
   readonly rootDir: string;
   readonly now: () => string;

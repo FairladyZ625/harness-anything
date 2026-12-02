@@ -771,6 +771,7 @@ test(
           },
         };
         let swapSpawnCalls = 0;
+        let swapPayload: Record<string, unknown> | undefined;
         const swapCtx = {
           ...baseCtx,
           requiredRuntimeProjection: () => swappedProjection,
@@ -781,35 +782,41 @@ test(
               authorizationDecision: allowDecision(actor, "canonical:fresh-swap"),
             }),
           },
-          spawnQueuedSteerTurn: async () => {
+          spawnQueuedSteerTurn: async (payload: Record<string, unknown>) => {
             swapSpawnCalls += 1;
-            return { dispatchId: "dispatch_swap_never" };
+            swapPayload = payload;
+            return { dispatchId: "dispatch_swap_handoff_1" };
           },
         } as unknown as RuntimeSpawnerContext;
-        await assert.rejects(
-          () =>
-            consumeQueuedSteersAfterTurn(swapCtx, {
-              taskId,
-              previousDispatchId: prevDispatch,
-              previousRuntimeSessionId: "runtime_a1",
-              previousKindId: "codex",
-              previousProviderSessionId: "prov_sess_1",
-              previousAgentId: "sol-worker",
-              previousRole: "worker",
-              previousInstanceId: "codex-main",
-              previousModel: "gpt-5.4",
-              previousPermissionMode: "bypass",
-              previousMcpPolicy: null,
-              previousFinalText: null,
-              binding: { actor, source: "local" },
-            }),
-          (error: unknown) => (error as { readonly code?: unknown }).code === "unattended_handoff_packet_missing",
+        const swapRes = await consumeQueuedSteersAfterTurn(swapCtx, {
+          taskId,
+          previousDispatchId: prevDispatch,
+          previousRuntimeSessionId: "runtime_a1",
+          previousKindId: "codex",
+          previousProviderSessionId: "prov_sess_1",
+          previousAgentId: "sol-worker",
+          previousRole: "worker",
+          previousInstanceId: "codex-main",
+          previousModel: "gpt-5.4",
+          previousPermissionMode: "bypass",
+          previousMcpPolicy: null,
+          previousFinalText: null,
+          binding: { actor, source: "local" },
+        });
+        assert.ok(swapRes, "PR2 employee swap builds HandoffPacketV1 and runs fresh handoff turn");
+        assert.equal(swapSpawnCalls, 1, "employee swap on same task slot spawns fresh handoff turn");
+        assert.equal(swapPayload?.dispatchId, undefined, "employee swap on same task slot must forbid direct --resume");
+        assert.equal(swapRes.continuationMode, "handoff");
+        assert.match(
+          swapRes.handoffPacketDigest ?? "",
+          /^[a-f0-9]{64}$/u,
+          "must carry digest-verified HandoffPacketV1",
         );
-        assert.equal(swapSpawnCalls, 0, "employee swap on same task slot must forbid direct --resume");
+        assert.match(String(swapPayload?.prompt ?? ""), /HandoffPacketV1/u);
         const swapRow = projection.readInbox({ by: "item", inboxId, itemId: q2.inboxItemId });
         assert.equal(swapRow.status, "ready");
-        assert.equal(swapRow.items[0]?.status, "failed");
-        assert.equal(swapRow.items[0]?.settlementReason, "unattended_handoff_packet_missing");
+        assert.equal(swapRow.items[0]?.status, "completed");
+        assert.equal(swapRow.items[0]?.completedByDispatchId, "dispatch_swap_handoff_1");
 
         // Case C (Invariant #5): --resume throws runtime_resume_failed -> writes immutable canonical audit event and degrades to fresh
         const q3 = await enqueueQueuedSteer(

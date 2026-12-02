@@ -18,38 +18,50 @@ export function readCliInputFile(
   if (!codec || typeof codec !== "object" || (codec.kind === "json-object" && codec.source !== "file"))
     invalid(`${label} must declare a file codec.`);
   if (typeof source !== "string" || source.length === 0) invalid(`${label} must name one file on this edge.`);
-  let resolved: string;
-  try {
-    const root = realpathSync.native(rootDir),
-      requested = path.resolve(root, source);
-    const requireInside = (candidate: string) => {
-      const relative = path.relative(root, candidate);
-      if (
-        input.pathKind === "workspace-file" &&
-        (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
-      )
-        invalid(`${label} must stay within the selected repository.`);
-    };
-    if (!path.isAbsolute(source)) requireInside(requested);
-    const parent = realpathSync.native(path.dirname(requested));
-    requireInside(parent);
-    resolved = realpathSync.native(path.join(parent, path.basename(requested)));
-    requireInside(resolved);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "invalid_field") throw error;
-    throw Object.assign(new Error(`${label} could not be resolved on this edge: ${cliErrorMessage(error)}`), {
-      code: "invalid_field",
-      cause: error,
-    });
-  }
   let bytes: Buffer;
-  try {
-    bytes = readFileSync(resolved);
-  } catch (error) {
-    throw Object.assign(new Error(`${label} could not be read on this edge: ${cliErrorMessage(error)}`), {
-      code: "invalid_field",
-      cause: error,
-    });
+  if (source === "-" && codec.kind === "text-file") {
+    if (process.stdin.isTTY) invalid(`${label} - requires redirected stdin input.`);
+    try {
+      bytes = readFileSync(0);
+    } catch (error) {
+      throw Object.assign(new Error(`${label} could not be read from stdin: ${cliErrorMessage(error)}`), {
+        code: "invalid_field",
+        cause: error,
+      });
+    }
+  } else {
+    let resolved: string;
+    try {
+      const root = realpathSync.native(rootDir),
+        requested = path.resolve(root, source);
+      const requireInside = (candidate: string) => {
+        const relative = path.relative(root, candidate);
+        if (
+          input.pathKind === "workspace-file" &&
+          (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative))
+        )
+          invalid(`${label} must stay within the selected repository.`);
+      };
+      if (!path.isAbsolute(source)) requireInside(requested);
+      const parent = realpathSync.native(path.dirname(requested));
+      requireInside(parent);
+      resolved = realpathSync.native(path.join(parent, path.basename(requested)));
+      requireInside(resolved);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "invalid_field") throw error;
+      throw Object.assign(new Error(`${label} could not be resolved on this edge: ${cliErrorMessage(error)}`), {
+        code: "invalid_field",
+        cause: error,
+      });
+    }
+    try {
+      bytes = readFileSync(resolved);
+    } catch (error) {
+      throw Object.assign(new Error(`${label} could not be read on this edge: ${cliErrorMessage(error)}`), {
+        code: "invalid_field",
+        cause: error,
+      });
+    }
   }
   if (bytes.byteLength > codec.maxBytes) invalid(`${label} exceeds the declared ${codec.maxBytes}-byte limit.`);
   try {

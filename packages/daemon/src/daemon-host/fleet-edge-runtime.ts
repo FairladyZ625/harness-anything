@@ -52,7 +52,6 @@ import path from "node:path";
 import {
   assertTransitionDocumentReady,
   classifyTextualArtifactPath,
-  entitySlug,
   readSettingsFacet,
   requireTransitionDocumentKind,
   resolveHarnessLayout,
@@ -66,10 +65,7 @@ import { selectReviewTarget } from "./review-dispatch-admission.ts";
 import { retryableRuntimeRecoveryError } from "./runtime-recovery-watch.ts";
 import { resolveSquadDispatch } from "./agent-entities.ts";
 import { readProjectedAgentDeclaration } from "./agent-declaration-resolution.ts";
-import { readLocalAgentRecord } from "./local-agent-store.ts";
-import { localDeclarationMatchesSharedValue } from "@harness-anything/kernel";
 import { mergeRepositoryLocalSettings, readLocalState } from "./repo-cell-settings-state.ts";
-import { readBundledAgentDeclaration } from "@harness-anything/preset";
 import {
   readFleetRepositoryMetadataClient,
   runFleetEdgeRuntimeArchiveClient,
@@ -82,12 +78,15 @@ import {
 } from "./fleet-edge-write.ts";
 import { applyFleetMirrorCut, locateFleetMirrorView } from "./fleet-edge-mirror.ts";
 import {
+  findMirroredAgentDeclaration,
   mirroredPlanContract as resolveMirroredPlanContract,
+  resolveMirroredAgentDeclaration,
   resolveReviewPublicationInstanceCandidates,
 } from "./fleet-edge-review-helpers.ts";
 import { validateAgentRuntimeOverview, type AgentRuntimeOverviewResult } from "./agent-runtime-contract.ts";
 import { makeRuntimeSpawner, type RuntimeDaemonRoute, type RuntimeLauncher } from "./runtime-spawn.ts";
 import { createFleetEdgeRuntimeControlConsumer, type RemoteRuntimeControlEvent } from "./fleet-edge-runtime-control.ts";
+import { createFleetEdgeQueuedSteerBridge } from "./runtime-remote-queued-steer.ts";
 import {
   createFleetEdgeSteerReceiptPump,
   forwardFleetEdgeRemoteRuntimeControl,
@@ -1072,6 +1071,7 @@ export function openFleetEdgeRuntime(input: {
         });
         return response.receipt as { readonly outcome: string };
       },
+      consumeRemoteQueuedSteers: (trigger) => consumeEdgeQueuedSteers(trigger),
     },
     stream,
     now,
@@ -1188,6 +1188,37 @@ export function openFleetEdgeRuntime(input: {
     onPendingSteerReceipt: () => triggerReceiptFlush(),
     schedule,
   });
+  const edgeQueuedSteer = createFleetEdgeQueuedSteerBridge({
+    now,
+    getNodeId: () => input.resolveLocation().nodeId,
+    listActiveRuntimeSessions: () =>
+      spawner.activeRuntimeSessionIds().map((runtimeSessionId) => ({ runtimeSessionId })),
+    syncReplica: async () => {
+      await pullRuntimeReplica();
+    },
+    readProjection: (read) => readRuntimeProjection(input.resolveLocation(), read),
+    readBlob: (sha256) => {
+      const request = input.resolveLocation();
+      const view = locateFleetMirrorView(request.viewRoot, request.repoId, request.nodeId);
+      return view ? readEdgeViewBlob(view, sha256) : null;
+    },
+    publishInboxEvent: async (eventType, payload, opId) => {
+      const { request, centerWriteWaitMs, writePeer } = context();
+      await runFleetEdgeWrite({
+        viewRoot: request.viewRoot,
+        repoId: request.repoId,
+        nodeId: request.nodeId,
+        timeoutMs: centerWriteWaitMs,
+        write: () => runFleetRuntimeEventClient({ ...writePeer, repoId: request.repoId, eventType, payload, opId }),
+      });
+    },
+    spawnLocalContinuation: async (payload, options) => {
+      const binding = await controlBinding(input.resolveLocation());
+      return spawner.spawn(payload, binding, null, options.recoveryRequested);
+    },
+  });
+  const consumeEdgeQueuedSteers = edgeQueuedSteer.consume;
+  const drainStoppedEdgeQueuedSteers = edgeQueuedSteer.drainStopped;
   const receiptPump = createFleetEdgeSteerReceiptPump({
     hasPending: () => hasPendingSteerReceipts(context().request.workspaceRoot),
     flushPending: async () => {
@@ -1392,9 +1423,13 @@ export function openFleetEdgeRuntime(input: {
           // Steady-state ACK path (F4 & F13): zero readdirSync and zero spawner.adopt();
           // pending receipt uplinks run asynchronously off the control drain.
           if (hasPendingReceipts) triggerReceiptFlush();
-          if (!hasActiveHandles) return;
+          if (!hasActiveHandles) {
+            await drainStoppedEdgeQueuedSteers();
+            return;
+          }
           await ensureReady();
           await remoteControl.drain();
+          await drainStoppedEdgeQueuedSteers();
           await schedule(async () => {
             await squad.flushPublications();
           });
@@ -1912,56 +1947,13 @@ function taskRuntimeContext(
   );
 }
 
-/**
- * An edge holds no ledger of its own: the agents installed at the center reach it as the documents of its
- * mirrored view, under the same bundled layer every node ships.
- */
-function findMirroredAgentDeclaration(
-  request: Pick<FleetEdgeRuntimeRequest["payload"], "viewRoot" | "repoId" | "workspaceRoot" | "nodeId">,
-  agentId: string,
-  verticalId?: string,
-): RuntimeAgent | undefined {
-  const logical = `agents/${agentId}.json`;
-  if (
-    entitySlug(agentId) &&
-    locateFleetMirrorView(request.viewRoot, request.repoId, request.nodeId, { entryPaths: [logical] })?.entries.has(
-      logical,
-    )
-  )
-    return readProjectedAgentDeclaration(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          readAuthoredDocumentBytes(resolveHarnessLayout(request.workspaceRoot).authoredRoot, logical),
-        ),
-      ),
-    );
-  if (!verticalId) return undefined;
-  return readBundledAgentDeclaration(agentId, verticalId, request.workspaceRoot) ?? undefined;
-}
-
 function mirroredAgentDeclaration(
   request: Pick<FleetEdgeRuntimeRequest["payload"], "viewRoot" | "repoId" | "workspaceRoot" | "nodeId">,
   agentId: string,
   userRoot: string,
   verticalId?: string,
 ): RuntimeAgent {
-  const localRecord = readLocalAgentRecord(userRoot, request.repoId, agentId),
-    shared = findMirroredAgentDeclaration(request, agentId);
-  if (
-    localRecord &&
-    shared &&
-    !localDeclarationMatchesSharedValue(localRecord.declaration, shared, localRecord.pendingTransfer)
-  )
-    throw edgeRuntimeError("agent_scope_conflict", `Agent ${agentId} exists in both local and shared scope.`);
-  if (shared) return shared;
-  if (localRecord) return localRecord.declaration;
-  const declaration = verticalId ? readBundledAgentDeclaration(agentId, verticalId, request.workspaceRoot) : null;
-  if (declaration) return declaration;
-  throw edgeRuntimeError(
-    "agent_not_found",
-    `${agentId} is neither in this node's mirrored view nor a bundled agent; ` +
-      "run ha daemon fleet edge sync, then retry.",
-  );
+  return resolveMirroredAgentDeclaration(request, agentId, userRoot, edgeRuntimeError, verticalId);
 }
 
 function requiredScheduleText(value: unknown, field: string): string {

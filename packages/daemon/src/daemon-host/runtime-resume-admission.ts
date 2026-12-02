@@ -432,6 +432,10 @@ const runtimeSpawnInternalFields = Object.freeze([
   "preferredRuntimeInstanceId",
   "preferredModel",
   "avoidVendor",
+  "thread",
+  "zeroActiveChildrenGraceTtlMs",
+  "maxIdleTtlMs",
+  "threadConverging",
 ]);
 
 /** Select trusted checkpoint inheritance or ordinary local resume before assembling a launch. */

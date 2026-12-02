@@ -9,12 +9,30 @@ import {
   resolveCollectTargetTaskId,
   runRuntimeCollectRead,
 } from "@harness-anything/application/internal/queries/runtime-collect-read.ts";
+import { readTaskThreadRecord } from "./task-thread-store.ts";
 import { executionCredentialRejected } from "./runtime-execution-credential.ts";
 import type { RepoCellBinding, RepoCellOperationalContext, RepoTaskAction } from "./repo-cell-types.ts";
 
 export { runtimeReportKinds, type RuntimeReportKind };
 
 const collectWaiters = new Map<string, Set<() => void>>();
+const taskThreadObservers = new Map<string, Set<(taskId: string) => void>>();
+
+/** Register a task-thread wake observer notified whenever a canonical event touches `task:<taskId>`. */
+export function registerTaskThreadCommitObserver(repoId: string, observer: (taskId: string) => void): () => void {
+  let listeners = taskThreadObservers.get(repoId);
+  if (!listeners) {
+    listeners = new Set();
+    taskThreadObservers.set(repoId, listeners);
+  }
+  listeners.add(observer);
+  return () => {
+    const current = taskThreadObservers.get(repoId);
+    if (!current) return;
+    current.delete(observer);
+    if (current.size === 0) taskThreadObservers.delete(repoId);
+  };
+}
 
 function collectWaitKey(repoId: string, taskId: string): string {
   return `${repoId}\0${taskId}`;
@@ -23,9 +41,13 @@ function collectWaitKey(repoId: string, taskId: string): string {
 /** Wake any `ha runtime collect --wait-event` waiter subscribed to the affected task(s). */
 export function notifyRuntimeCollectWaiters(repoId: string, taskIds: readonly (string | null | undefined)[]): void {
   const notified = new Set<string>();
+  const threadListeners = taskThreadObservers.get(repoId);
   for (const taskId of taskIds) {
     if (!taskId || notified.has(taskId)) continue;
     notified.add(taskId);
+    if (threadListeners && threadListeners.size > 0) {
+      for (const observer of [...threadListeners]) observer(taskId);
+    }
     const key = collectWaitKey(repoId, taskId),
       listeners = collectWaiters.get(key);
     if (!listeners || listeners.size === 0) continue;
@@ -42,7 +64,7 @@ export function observeProjectionCommitForCollectWaiters(
   projection: Pick<TaskProjection, "read" | "readRuntimeSession">,
   event: CanonicalEventV1,
 ): void {
-  if (collectWaiters.size === 0) return;
+  if (collectWaiters.size === 0 && (taskThreadObservers.get(repoId)?.size ?? 0) === 0) return;
   const affected: (string | null | undefined)[] = [];
   const addTaskAndParent = (taskId: string | null | undefined) => {
     if (!taskId) return;
@@ -125,7 +147,34 @@ export function runRuntimeCollectAction(
         detail: `Coordinator collect is limited to own task ${principal.taskId} and its direct children.`,
       });
   }
-  return runRuntimeCollectRead(cell, action, binding, { resolvedTarget });
+  const receipt = runRuntimeCollectRead(cell, action, binding, { resolvedTarget });
+  const thread = readTaskThreadRecord(cell.rootDir, resolvedTarget.taskId);
+  if (thread && typeof receipt.evidence === "string") {
+    try {
+      const parsed = JSON.parse(receipt.evidence) as Record<string, unknown>;
+      return {
+        ...receipt,
+        evidence: JSON.stringify({
+          ...parsed,
+          thread: {
+            status: thread.status,
+            inboxId: thread.inboxId,
+            activeDispatchId: thread.activeDispatchId,
+            lastDispatchId: thread.lastDispatchId,
+            persistentSessionId: thread.persistentSessionId,
+            waitCondition: thread.waitCondition,
+            consecutiveFailures: thread.consecutiveFailures,
+            convergenceReason: thread.convergenceReason,
+            closedReason: thread.closedReason,
+            updatedAt: thread.updatedAt,
+          },
+        }),
+      };
+    } catch {
+      return receipt;
+    }
+  }
+  return receipt;
 }
 
 const WAIT_EVENT_DEFAULT_MS = 30_000;

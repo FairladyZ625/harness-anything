@@ -712,6 +712,12 @@ export interface RepoCellActionContext extends TaskQueryCell {
   recoveryUncertain: boolean;
   readonly recovery: RepoCellCore["recovery"];
   readonly canonicalSettlement: Bound<typeof canonicalSettlementImpl>;
+  readonly shouldPreserveLeaseForThreadWaiting?: (params: {
+    readonly taskId: string;
+    readonly dispatchId: string;
+    readonly outcome: string;
+    readonly hasRuling: boolean;
+  }) => boolean;
   knownTaskIds: Set<string> | null;
 }
 

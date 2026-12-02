@@ -6,14 +6,23 @@ import {
   type ResidentCeoProfile,
   type ResidentCeoWatcherState,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import type { InboxItem } from "@harness-anything/kernel/internal/domain/inbox.ts";
 import type { PeerRequestV1 } from "@harness-anything/kernel/internal/domain/peer-collaboration.ts";
 import { makeResidentCeoService } from "@harness-anything/application/internal/commands/resident-ceo.ts";
 import type { AgentRuntimeSessionResult } from "./agent-runtime-contract.ts";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import { exponentialBackoffMs, raceLifetime, runDaemonRetry } from "./daemon-retry.ts";
+import { createMailboxWakePump, type MailboxWakePumpEntry } from "./mailbox-wake-pump.ts";
 import { PEER_BODY_MAX_LENGTH } from "./protocol/daemon-protocol-commands.ts";
 import { readLocalState } from "./repo-cell-settings-state.ts";
 import { settleResidentCeoHumanChatTurn } from "./resident-ceo-action-executor.ts";
+import {
+  buildResidentCeoCommanderReportPrompt,
+  completePersonInboxItem,
+  selectNextCommanderReportItem,
+  settleResidentCeoCommanderReportTurn,
+  type ActiveCommanderReportWake,
+} from "./resident-ceo-commander-report.ts";
 import {
   buildResidentCeoPeerPrompt,
   extractResidentCeoExecutionSummary,
@@ -46,17 +55,9 @@ export interface ResidentCeoRestoreOptions {
 }
 
 interface ActiveResidentCeoWatcher {
-  readonly controller: AbortController;
+  readonly entry: MailboxWakePumpEntry;
   readonly repoId: string;
   readonly principalPersonId: string;
-  readonly startedAt: string;
-  state: "starting" | "active" | "retrying";
-  lastCheckedAt: string | null;
-  consecutiveFailures: number;
-  lastErrorCode: string | null;
-  lastErrorMessage: string | null;
-  lastErrorAt: string | null;
-  readonly nudge: (options?: { readonly resetEventCursor?: boolean }) => void;
 }
 
 interface InFlightRestoreHandle {
@@ -117,49 +118,29 @@ export function createResidentCeoRuntimeController(input: {
   readonly runtimeNodeId: (repoId?: string) => string;
 }) {
   const { context, guardCenterRelocation, runtimeNodeId } = input;
+  const mailboxPump = createMailboxWakePump({
+    closeSignal: context.closeSignal,
+    isClosing: () => context.closing,
+    now: context.now,
+    retryDelayMs: WATCHER_RETRY_DELAY_MS,
+    errorCode: (error) => context.code(error) || "resident_ceo_watcher_error",
+    errorMessage: (error) => context.daemonErrorMessage(error),
+  });
   const residentCeoInboxWatchers = new Map<string, ActiveResidentCeoWatcher>();
-  const inFlightResidentCeoWakes = new Map<string, number>();
-  const inFlightResidentCeoWakeWaiters = new Map<string, (() => void)[]>();
+  const handledCommanderReportItems = new Set<string>();
   const residentCeoRestoringRepos = new Map<string, InFlightRestoreHandle>();
-  let residentCeoTasks: Promise<void>[] = [];
 
   const trackResidentCeoTask = (task: Promise<void>): void => {
-    residentCeoTasks.push(task);
-    void task.finally(() => {
-      residentCeoTasks = residentCeoTasks.filter((entry) => entry !== task);
-    });
+    mailboxPump.trackTask(task);
   };
 
   const runTrackedResidentCeoWake = async <T>(
     repoId: string,
     principalPersonId: string,
     executeWake: () => Promise<T>,
-  ): Promise<T> => {
-    const watcherKey = residentCeoWatcherKey(repoId, principalPersonId);
-    inFlightResidentCeoWakes.set(watcherKey, (inFlightResidentCeoWakes.get(watcherKey) ?? 0) + 1);
-    try {
-      return await executeWake();
-    } finally {
-      const remaining = (inFlightResidentCeoWakes.get(watcherKey) ?? 1) - 1;
-      inFlightResidentCeoWakes.set(watcherKey, remaining > 0 ? remaining : 0);
-      if (remaining <= 0) {
-        const waiters = inFlightResidentCeoWakeWaiters.get(watcherKey);
-        if (waiters && waiters.length > 0) {
-          inFlightResidentCeoWakeWaiters.set(watcherKey, []);
-          for (const resolve of waiters) resolve();
-        }
-      }
-    }
-  };
+  ): Promise<T> => mailboxPump.runSingleFlight(residentCeoWatcherKey(repoId, principalPersonId), executeWake);
 
-  const waitForInFlightResidentCeoWake = (watcherKey: string): Promise<void> => {
-    if ((inFlightResidentCeoWakes.get(watcherKey) ?? 0) === 0) return Promise.resolve();
-    return new Promise<void>((resolve) => {
-      const waiters = inFlightResidentCeoWakeWaiters.get(watcherKey) ?? [];
-      waiters.push(resolve);
-      inFlightResidentCeoWakeWaiters.set(watcherKey, waiters);
-    });
-  };
+  const waitForInFlightResidentCeoWake = (watcherKey: string): Promise<void> => mailboxPump.waitForInFlight(watcherKey);
 
   const residentCeoProfiles = (repoId: string, auth: DaemonAuthenticationContext) =>
     openResidentCeoProfileStore({
@@ -182,7 +163,6 @@ export function createResidentCeoRuntimeController(input: {
   context.closeSignal.addEventListener(
     "abort",
     () => {
-      for (const watcher of residentCeoInboxWatchers.values()) watcher.controller.abort();
       residentCeoInboxWatchers.clear();
     },
     { once: true },
@@ -301,6 +281,7 @@ export function createResidentCeoRuntimeController(input: {
     repoId: string,
     auth: Parameters<typeof context.binding>[1],
     activePeerRequest?: PeerRequestV1,
+    activeCommanderReport?: ActiveCommanderReportWake,
   ) => {
     const profiles = residentCeoProfiles(repoId, auth);
     const service = makeResidentCeoService({
@@ -358,6 +339,24 @@ export function createResidentCeoRuntimeController(input: {
                 model: request.model,
               });
               let proposalId: string | null = null;
+              if (activeCommanderReport !== undefined) {
+                const settledReport = await settleResidentCeoCommanderReportTurn({
+                  report: activeCommanderReport,
+                  principalPersonId: request.principalPersonId,
+                  wakeId: request.wakeId,
+                  response,
+                  steerCommander: async (targetTaskId, prompt, idempotencyKey) => {
+                    await context.host.steerRuntime(
+                      repoId,
+                      { taskId: targetTaskId, mode: "queue", prompt, idempotencyKey },
+                      auth,
+                    );
+                  },
+                  recordEscalationProposal: (draft) => service.recordProposal(request.principalPersonId, draft, repoId),
+                });
+                proposalId = settledReport.proposalId;
+                return { response, persistentSessionId: session.session.providerSessionId, proposalId, execution };
+              }
               if (request.peerRequestId !== undefined) {
                 const currentProfile = await profiles.read(request.principalPersonId);
                 if (currentProfile !== null) {
@@ -442,7 +441,7 @@ export function createResidentCeoRuntimeController(input: {
   ): Promise<boolean> => {
     const wake = profile.lastWake;
     if (wake?.status !== "running") return false;
-    if ((inFlightResidentCeoWakes.get(residentCeoWatcherKey(repoId, principalPersonId)) ?? 0) > 0) return false;
+    if (mailboxPump.inFlightCount(residentCeoWatcherKey(repoId, principalPersonId)) > 0) return false;
     const targetRuntimeSessionId =
       wake.runtimeSessionId ??
       runtimeDispatchIdentity(repoId, residentCeoDispatchKey(principalPersonId, wake.wakeId)).runtimeSessionId;
@@ -553,55 +552,8 @@ export function createResidentCeoRuntimeController(input: {
 
   const watchResidentCeoInbox = (repoId: string, principalPersonId: string): void => {
     const watcherKey = residentCeoWatcherKey(repoId, principalPersonId);
-    residentCeoInboxWatchers.get(watcherKey)?.controller.abort();
+    mailboxPump.stopWatcher(watcherKey);
     if (context.closeSignal.aborted || context.closing) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    let activeSleepWake: AbortController | null = null;
-    let activeEventWaitWake: AbortController | null = null;
-    let pendingNudge = false;
-    let resetEventCursorRequested = false;
-
-    const watcherEntry: ActiveResidentCeoWatcher = {
-      controller,
-      repoId,
-      principalPersonId,
-      startedAt: context.now(),
-      state: "starting",
-      lastCheckedAt: null,
-      consecutiveFailures: 0,
-      lastErrorCode: null,
-      lastErrorMessage: null,
-      lastErrorAt: null,
-      nudge: (options) => {
-        if (signal.aborted) return;
-        pendingNudge = true;
-        if (options?.resetEventCursor) resetEventCursorRequested = true;
-        activeSleepWake?.abort();
-        if (options?.resetEventCursor) activeEventWaitWake?.abort();
-      },
-    };
-    residentCeoInboxWatchers.set(watcherKey, watcherEntry);
-
-    const sleepInterruptible = async (ms: number): Promise<"elapsed" | "nudged"> => {
-      if (signal.aborted) signal.throwIfAborted();
-      if (pendingNudge) {
-        pendingNudge = false;
-        return "nudged";
-      }
-      const wake = new AbortController();
-      activeSleepWake = wake;
-      const combined = AbortSignal.any([signal, wake.signal]);
-      const [settled] = await Promise.allSettled([delay(Math.max(1, ms), undefined, { signal: combined, ref: false })]);
-      if (activeSleepWake === wake) activeSleepWake = null;
-      if (settled.status === "fulfilled") return "elapsed";
-      if (signal.aborted) throw settled.reason;
-      if (wake.signal.aborted) {
-        pendingNudge = false;
-        return "nudged";
-      }
-      throw settled.reason;
-    };
 
     const currentNowMs = (): number => {
       const parsed = Date.parse(context.now());
@@ -615,11 +567,21 @@ export function createResidentCeoRuntimeController(input: {
     let activeHeartbeatIntervalSec: number | null = null;
     let consecutiveLagRetries = 0;
 
-    const runLoop = async (): Promise<void> => {
-      const runIteration = async (): Promise<"continue" | "stop"> => {
-        pendingNudge = false;
-        if (resetEventCursorRequested) {
-          resetEventCursorRequested = false;
+    const entry = mailboxPump.startWatcher({
+      key: watcherKey,
+      inboxId: `person:${principalPersonId}`,
+      onRetryReset: () => {
+        afterRevision = undefined;
+        consecutiveLagRetries = 0;
+      },
+      onStopped: () => {
+        if (residentCeoInboxWatchers.get(watcherKey)?.entry === entry) {
+          residentCeoInboxWatchers.delete(watcherKey);
+        }
+      },
+      onIteration: async (ctx) => {
+        const { signal, sleepInterruptible } = ctx;
+        if (ctx.consumeResetCursor()) {
           afterRevision = undefined;
           consecutiveLagRetries = 0;
         }
@@ -663,7 +625,7 @@ export function createResidentCeoRuntimeController(input: {
         signal.throwIfAborted();
         const boundAuth = withResidentCeoSignal(auth, signal);
 
-        if ((inFlightResidentCeoWakes.get(watcherKey) ?? 0) > 0) {
+        if (mailboxPump.inFlightCount(watcherKey) > 0) {
           await raceLifetime(waitForInFlightResidentCeoWake(watcherKey), signal);
           return "continue";
         }
@@ -695,17 +657,61 @@ export function createResidentCeoRuntimeController(input: {
         if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes")
           throw context.hostCodedError(receipt.code ?? "resident_ceo_inbox_unavailable", "Peer Inbox read failed.");
 
-        watcherEntry.state = "active";
-        watcherEntry.consecutiveFailures = 0;
-        watcherEntry.lastErrorCode = null;
-        watcherEntry.lastErrorMessage = null;
-        watcherEntry.lastErrorAt = null;
-        watcherEntry.lastCheckedAt = context.now();
+        ctx.entry.state = "active";
+        ctx.entry.consecutiveFailures = 0;
+        ctx.entry.lastErrorCode = null;
+        ctx.entry.lastErrorMessage = null;
+        ctx.entry.lastErrorAt = null;
+        ctx.entry.lastCheckedAt = context.now();
 
         const evidence =
           typeof receipt.evidence === "string"
-            ? (JSON.parse(receipt.evidence) as { requests?: PeerRequestV1[] })
+            ? (JSON.parse(receipt.evidence) as { requests?: PeerRequestV1[]; inboxItems?: InboxItem[] })
             : null;
+        const nextCommanderReport = selectNextCommanderReportItem(evidence?.inboxItems, handledCommanderReportItems);
+        if (nextCommanderReport) {
+          signal.throwIfAborted();
+          if (nextCommanderReport.kind === "observe_only") {
+            handledCommanderReportItems.add(nextCommanderReport.item.itemId);
+            await completePersonInboxItem({
+              host: context.host,
+              repoId,
+              inboxId: `person:${principalPersonId}`,
+              itemId: nextCommanderReport.item.itemId,
+              dispatchId: null,
+              now: context.now,
+              auth: boundAuth,
+            }).catch(consumeKnownError);
+            return "continue";
+          }
+          const report = nextCommanderReport.report;
+          handledCommanderReportItems.add(report.item.itemId);
+          await runTrackedResidentCeoWake(repoId, principalPersonId, () =>
+            residentCeoService(repoId, boundAuth, undefined, report).wake(
+              principalPersonId,
+              "peer-request",
+              buildResidentCeoCommanderReportPrompt(profile, report),
+              undefined,
+              repoId,
+              {
+                fromPersonId: report.item.senderPersonId ?? principalPersonId,
+                peerSummary: `[commander-report:${report.reportKind}] ${report.taskId}`,
+                requestText: report.item.summary,
+              },
+            ),
+          );
+          await completePersonInboxItem({
+            host: context.host,
+            repoId,
+            inboxId: `person:${principalPersonId}`,
+            itemId: report.item.itemId,
+            dispatchId: null,
+            now: context.now,
+            auth: boundAuth,
+          }).catch(consumeKnownError);
+          return "continue";
+        }
+
         const existingProposalPeerIds = new Set((profile.proposals ?? []).map((entry) => entry.peerRequestId));
         const request = evidence?.requests?.find(
           (candidate) =>
@@ -754,9 +760,6 @@ export function createResidentCeoRuntimeController(input: {
         if (heartbeatEnabled && nextHeartbeat !== null) {
           const nowMs = currentNowMs();
           if (nowMs >= nextHeartbeat) {
-            // Lightweight heartbeat check completed above with zero open peer requests:
-            // record the check before advancing nextHeartbeat so failures retry instead of
-            // silently skipping an entire interval.
             await raceLifetime(
               residentCeoService(repoId, boundAuth).recordHeartbeatCheck(
                 principalPersonId,
@@ -770,16 +773,15 @@ export function createResidentCeoRuntimeController(input: {
         }
 
         const waitForEvents = async (waitMs: number): Promise<boolean> => {
-          if (resetEventCursorRequested) return true;
           const cursor: number = afterRevision ?? 0;
           const started = Date.now();
           const wake = new AbortController();
-          activeEventWaitWake = wake;
+          ctx.registerEventAbort(wake);
           const waitAuth = withResidentCeoSignal(auth, AbortSignal.any([signal, wake.signal]));
           const [pageSettled] = await Promise.allSettled([
             context.host.read(repoId, "repo.events.read", { afterRevision: cursor, limit: 200, waitMs }, waitAuth),
           ]);
-          if (activeEventWaitWake === wake) activeEventWaitWake = null;
+          ctx.registerEventAbort(null);
           if (pageSettled.status === "rejected") {
             if (signal.aborted) throw pageSettled.reason;
             if (wake.signal.aborted) return true;
@@ -796,8 +798,6 @@ export function createResidentCeoRuntimeController(input: {
         };
 
         if (!heartbeatEnabled) {
-          // Heartbeat polling disabled (heartbeatIntervalSec === 0): remain parked on the
-          // canonical event stream without periodic inbox polling or heartbeat checks.
           while (!signal.aborted) {
             if (await waitForEvents(25_000)) break;
           }
@@ -806,45 +806,19 @@ export function createResidentCeoRuntimeController(input: {
           await waitForEvents(waitMs);
         }
         return "continue";
-      };
-
-      while (!signal.aborted) {
-        const [settled] = await Promise.allSettled([runIteration()]);
-        if (settled.status === "fulfilled") {
-          if (settled.value === "stop") return;
-          continue;
-        }
-        if (signal.aborted || context.closeSignal.aborted || context.closing) return;
-        afterRevision = undefined;
-        consecutiveLagRetries = 0;
-        watcherEntry.state = "retrying";
-        watcherEntry.consecutiveFailures += 1;
-        watcherEntry.lastErrorCode = context.code(settled.reason) || "resident_ceo_watcher_error";
-        watcherEntry.lastErrorMessage = context.daemonErrorMessage(settled.reason);
-        watcherEntry.lastErrorAt = context.now();
-        const [slept] = await Promise.allSettled([sleepInterruptible(WATCHER_RETRY_DELAY_MS)]);
-        if (slept.status === "rejected") {
-          if (signal.aborted || context.closeSignal.aborted || context.closing) return;
-          throw slept.reason;
-        }
-      }
-    };
-
-    trackResidentCeoTask(
-      runLoop()
-        .catch(consumeKnownError)
-        .finally(() => {
-          if (residentCeoInboxWatchers.get(watcherKey) === watcherEntry) residentCeoInboxWatchers.delete(watcherKey);
-        }),
-    );
+      },
+    });
+    if (entry) {
+      residentCeoInboxWatchers.set(watcherKey, { entry, repoId, principalPersonId });
+    }
   };
 
   const restoreResidentCeos = (options?: ResidentCeoRestoreOptions): void => {
     if (context.closeSignal.aborted || context.closing) return;
     for (const watcher of residentCeoInboxWatchers.values()) {
       if (options?.repoId !== undefined && watcher.repoId !== options.repoId) continue;
-      if (options?.resetEventCursor || watcher.state === "retrying")
-        watcher.nudge({ resetEventCursor: options?.resetEventCursor === true });
+      if (options?.resetEventCursor || watcher.entry.state === "retrying")
+        watcher.entry.nudge({ resetCursor: options?.resetEventCursor === true });
     }
     for (const repo of readDaemonRegistry({ userRoot: context.input.userRoot }).repos) {
       if (options?.repoId !== undefined && repo.repoId !== options.repoId) continue;
@@ -903,7 +877,8 @@ export function createResidentCeoRuntimeController(input: {
             const watcherKey = residentCeoWatcherKey(profile.repoId, profile.principalPersonId);
             const existingWatcher = residentCeoInboxWatchers.get(watcherKey);
             if (existingWatcher) {
-              if (resetEventCursor || existingWatcher.state === "retrying") existingWatcher.nudge({ resetEventCursor });
+              if (resetEventCursor || existingWatcher.entry.state === "retrying")
+                existingWatcher.entry.nudge({ resetCursor: resetEventCursor });
             } else {
               watchResidentCeoInbox(profile.repoId, profile.principalPersonId);
             }
@@ -979,7 +954,8 @@ export function createResidentCeoRuntimeController(input: {
         lastErrorAt: null,
       };
     }
-    const entry = residentCeoInboxWatchers.get(residentCeoWatcherKey(repoId, principalPersonId));
+    const watcher = residentCeoInboxWatchers.get(residentCeoWatcherKey(repoId, principalPersonId));
+    const entry = watcher?.entry;
     if (!entry || entry.controller.signal.aborted) {
       return {
         state: "inactive",
@@ -1016,18 +992,15 @@ export function createResidentCeoRuntimeController(input: {
     runTrackedWake: runTrackedResidentCeoWake,
     startWatcher: watchResidentCeoInbox,
     stopWatcher: (repoId: string, principalPersonId: string): void => {
-      residentCeoInboxWatchers.get(residentCeoWatcherKey(repoId, principalPersonId))?.controller.abort();
+      mailboxPump.stopWatcher(residentCeoWatcherKey(repoId, principalPersonId));
     },
     inspectWatcher,
     restoreResidentCeos,
     closeResidentCeos: async (): Promise<void> => {
-      for (const watcher of residentCeoInboxWatchers.values()) watcher.controller.abort();
       residentCeoInboxWatchers.clear();
       for (const handle of residentCeoRestoringRepos.values()) handle.wake();
       residentCeoRestoringRepos.clear();
-      while (residentCeoTasks.length > 0) {
-        await Promise.allSettled([...residentCeoTasks]);
-      }
+      await mailboxPump.closeAll();
     },
   };
 }
