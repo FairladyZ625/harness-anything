@@ -195,10 +195,11 @@ async function waitForPeerSettled(
 ): Promise<PeerRequestV1> {
   return eventuallyValue(
     async () => {
-      const shown = await host.run(repoId, { kind: "peer-show", requestId }, callerAuth);
-      assert.equal(shown.outcome, "applied", JSON.stringify(shown));
-      const peer = (evidence(shown) as { readonly request?: PeerRequestV1 }).request;
-      if (peer && (peer.replies?.length ?? 0) > 0) return peer;
+      const inbox = await host.run(repoId, { kind: "peer-inbox", state: "ANSWERED", limit: 50 }, callerAuth);
+      assert.ok(inbox.outcome === "applied" || inbox.outcome === "no_changes", JSON.stringify(inbox));
+      const requests = (evidence(inbox) as { readonly requests?: readonly PeerRequestV1[] }).requests ?? [];
+      const peer = requests.find((item) => item.requestId === requestId);
+      if (peer && peer.reply !== null) return peer;
       return undefined;
     },
     { timeoutMs: 25_000, intervalMs: 120, label: `peer ${requestId} reply` },
@@ -480,7 +481,7 @@ test(
       "Cutover imminent: stop your worker on task_own_stop and release lease.",
     );
     const peerA = await waitForPeerSettled(host, repoId, reqA, zeyuAuth);
-    const replyTextA = peerA.replies?.map((r) => r.claim).join("\n") ?? "";
+    const replyTextA = peerA.reply?.structuredBody.claim ?? "";
     assert.ok(replyTextA.includes("[ha:runtime-cancel] executed"), replyTextA);
     assert.ok(replyTextA.includes("[ha:task-release] executed"), replyTextA);
 
@@ -500,7 +501,7 @@ test(
     ]);
     const reqB = await sendPeerAsk("person_chenyirun", "Release task_foreign_lease held by person_other.");
     const peerB = await waitForPeerSettled(host, repoId, reqB, zeyuAuth);
-    const replyTextB = peerB.replies?.map((r) => r.claim).join("\n") ?? "";
+    const replyTextB = peerB.reply?.structuredBody.claim ?? "";
     assert.ok(replyTextB.includes("resident_ceo_foreign_lease_blocked"), replyTextB);
     const shownB = evidence(await host.run(repoId, { kind: "task-show", taskId: "task_foreign_lease" }, zeyuAuth)) as {
       readonly lease?: {
@@ -527,7 +528,7 @@ test(
     ]);
     const reqC = await sendPeerAsk("person_chenyirun", "Stop daemon and delete task_gov_delete.");
     const peerC = await waitForPeerSettled(host, repoId, reqC, zeyuAuth);
-    const replyTextC = peerC.replies?.map((r) => r.claim).join("\n") ?? "";
+    const replyTextC = peerC.reply?.structuredBody.claim ?? "";
     assert.ok(replyTextC.includes("resident_ceo_ha_command_forbidden"), replyTextC);
     assert.ok(replyTextC.includes("[ha:task-delete] proposed"), replyTextC);
 
@@ -559,7 +560,7 @@ test(
     ]);
     const reqE = await sendPeerAsk("person_legacy", "List tasks and annotate task_active_resume.");
     const peerE = await waitForPeerSettled(host, repoId, reqE, zeyuAuth);
-    const replyTextE = peerE.replies?.map((r) => r.claim).join("\n") ?? "";
+    const replyTextE = peerE.reply?.structuredBody.claim ?? "";
     assert.ok(replyTextE.includes("[ha:task-list] executed"), replyTextE);
     assert.ok(replyTextE.includes("[ha:task-annotate] proposed"), replyTextE);
 
@@ -597,7 +598,7 @@ test(
     ]);
     const reqF = await sendPeerAsk("person_chenyirun", "Unfreeze codex-cancel and resume active task_active_resume.");
     const peerF = await waitForPeerSettled(host, repoId, reqF, zeyuAuth);
-    const replyTextF = peerF.replies?.map((r) => r.claim).join("\n") ?? "";
+    const replyTextF = peerF.reply?.structuredBody.claim ?? "";
     assert.ok(replyTextF.includes("[ha:runtime-instance-update] executed"), replyTextF);
     assert.ok(replyTextF.includes("[ha:task-start] executed"), replyTextF);
     assert.ok(replyTextF.includes("[ha:agent-run] executed"), replyTextF);
@@ -886,10 +887,10 @@ test(
     };
 
     const g1 = await askFrom("person_chenyirun", "Gate test 1: approve");
-    assert.ok((g1.replies?.map((r) => r.claim).join("\n") ?? "").includes("[ha:task-annotate] executed"));
+    assert.ok((g1.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] executed"));
 
     const g2 = await askFrom("person_chenyirun", "Gate test 2: require human");
-    assert.ok((g2.replies?.map((r) => r.claim).join("\n") ?? "").includes("[ha:task-annotate] proposed"));
+    assert.ok((g2.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"));
 
     // 2) auto-promote mode for untrusted sender.
     assert.equal(
@@ -908,13 +909,13 @@ test(
     );
 
     const g3 = await askFrom("person_stranger", "Gate test 3: low confidence");
-    assert.ok((g3.replies?.map((r) => r.claim).join("\n") ?? "").includes("[ha:task-annotate] proposed"));
+    assert.ok((g3.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"));
 
     const g4 = await askFrom("person_stranger", "Gate test 4: abstain");
-    assert.ok((g4.replies?.map((r) => r.claim).join("\n") ?? "").includes("[ha:task-annotate] proposed"));
+    assert.ok((g4.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"));
 
     const g5 = await askFrom("person_stranger", "Gate test 5: high confidence auto-promote");
-    assert.ok((g5.replies?.map((r) => r.claim).join("\n") ?? "").includes("[ha:task-annotate] executed"));
+    assert.ok((g5.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] executed"));
 
     const allProposals = (await ceo("proposals")) as { readonly proposals: readonly ResidentCeoDelegationProposal[] };
     assert.ok(allProposals.proposals.some((p) => p.gateVerdict?.fallbackReason === "selected_require_human_approval"));
