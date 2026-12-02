@@ -841,14 +841,18 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       await input.profiles.write(next, null);
       return next;
     },
-    start: async (principalPersonId: string, repoId?: string) => {
-      const profile = await requiredProfile(principalPersonId, repoId);
-      return update(profile, { ...profile, status: "running", updatedAt: input.now() });
-    },
-    stop: async (principalPersonId: string, repoId?: string) => {
-      const profile = await requiredProfile(principalPersonId, repoId);
-      return update(profile, { ...profile, status: "stopped", updatedAt: input.now() });
-    },
+    start: async (principalPersonId: string, repoId?: string) =>
+      commitProfileMutation(principalPersonId, repoId, (profile) => ({
+        ...profile,
+        status: "running",
+        updatedAt: input.now(),
+      })),
+    stop: async (principalPersonId: string, repoId?: string) =>
+      commitProfileMutation(principalPersonId, repoId, (profile) => ({
+        ...profile,
+        status: "stopped",
+        updatedAt: input.now(),
+      })),
     status: requiredProfile,
     listHistory: async (
       principalPersonId: string,

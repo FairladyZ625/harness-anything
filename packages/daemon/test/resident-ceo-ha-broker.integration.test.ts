@@ -199,8 +199,13 @@ async function waitForPeerSettled(
       assert.ok(inbox.outcome === "applied" || inbox.outcome === "no_changes", JSON.stringify(inbox));
       const requests = (evidence(inbox) as { readonly requests?: readonly PeerRequestV1[] }).requests ?? [];
       const peer = requests.find((item) => item.requestId === requestId);
-      if (peer && peer.reply !== null) return peer;
-      return undefined;
+      if (!peer || peer.reply === null) return undefined;
+      const status = (await rpc(host, callerAuth, "repo.residentCeo.status", { repo: { repoId }, payload: {} })) as {
+        readonly ok?: boolean;
+        readonly profile?: { readonly lastWake?: { readonly status?: string } | null } | null;
+      };
+      if (status.ok !== true || status.profile?.lastWake?.status === "running") return undefined;
+      return peer;
     },
     { timeoutMs: 25_000, intervalMs: 120, label: `peer ${requestId} reply` },
   );
@@ -256,7 +261,7 @@ test(
 
     initIngressRepo(rootDir, process.getuid?.() ?? 0);
     registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
-    signInPolicyTestUser(userRoot, "person_zeyu", [repoId], "admin");
+    signInPolicyTestUser(userRoot, "person_zeyu", [repoId, "@fleet"], "admin");
     const host = await openDaemonHost({
       daemonId: repoId,
       userRoot,
@@ -442,7 +447,8 @@ test(
     // Helper to send a peer ask (kind=question) from a specific sender to person_zeyu.
     // Stop watcher briefly while switching the shared local test OIDC session file so watcher auth never races.
     const sendPeerAsk = async (fromPersonId: string, summary: string): Promise<string> => {
-      assert.equal((await ceo("stop")).ok, true);
+      const stopped = await ceo("stop");
+      assert.equal(stopped.ok, true, JSON.stringify(stopped));
       signInPolicyTestUser(userRoot, fromPersonId, [repoId], "admin");
       const senderAuth = {
         ...auth,
@@ -464,7 +470,8 @@ test(
       const reqId = (evidence(asked) as { readonly request?: { readonly requestId: string } }).request?.requestId;
       assert.ok(reqId, JSON.stringify(asked));
       signInPolicyTestUser(userRoot, "person_zeyu", [repoId], "admin");
-      assert.equal((await ceo("start")).ok, true);
+      const started = await ceo("start");
+      assert.equal(started.ok, true, JSON.stringify(started));
       return reqId;
     };
 
@@ -652,16 +659,22 @@ test(
 
     const shownF = evidence(await host.run(repoId, { kind: "task-show", taskId: "task_active_resume" }, zeyuAuth)) as {
       readonly task?: { readonly status?: string };
-      readonly executions?: readonly unknown[];
+      readonly executions?: readonly {
+        readonly executionId?: string;
+        readonly actor?: { readonly executor?: { readonly id?: string } | null };
+      }[];
       readonly lease?: {
         readonly phase?: string;
         readonly actor?: { readonly principal?: { readonly personId?: string } };
       } | null;
     };
     assert.equal(shownF.task?.status, "active");
-    assert.ok((shownF.executions?.length ?? 0) >= 2, JSON.stringify(shownF.executions));
+    assert.equal(shownF.executions?.length, 1, JSON.stringify(shownF.executions));
+    assert.equal(shownF.executions?.[0]?.executionId, "exe_active_resume_1");
+    assert.match(shownF.executions?.[0]?.actor?.executor?.id ?? "", /^runtime-session:runtime_/u);
     assert.ok(
       shownF.lease === null ||
+        shownF.lease?.phase === "released" ||
         (shownF.lease?.phase === "held" && shownF.lease?.actor?.principal?.personId === "person_zeyu"),
       JSON.stringify(shownF.lease),
     );
@@ -835,7 +848,7 @@ test(
 
     initIngressRepo(rootDir, process.getuid?.() ?? 0);
     registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
-    signInPolicyTestUser(userRoot, "person_zeyu", [repoId], "admin");
+    signInPolicyTestUser(userRoot, "person_zeyu", [repoId, "@fleet"], "admin");
     const host = await openDaemonHost({
       daemonId: repoId,
       userRoot,
@@ -926,7 +939,8 @@ test(
     assert.equal((await ceo("start")).ok, true);
 
     const askFrom = async (from: string, summary: string) => {
-      assert.equal((await ceo("stop")).ok, true);
+      const stopped = await ceo("stop");
+      assert.equal(stopped.ok, true, JSON.stringify(stopped));
       signInPolicyTestUser(userRoot, from, [repoId], "admin");
       const senderAuth = {
         ...auth,
@@ -948,7 +962,8 @@ test(
       const reqId = (evidence(asked) as { readonly request?: { readonly requestId: string } }).request?.requestId;
       assert.ok(reqId);
       signInPolicyTestUser(userRoot, "person_zeyu", [repoId], "admin");
-      assert.equal((await ceo("start")).ok, true);
+      const started = await ceo("start");
+      assert.equal(started.ok, true, JSON.stringify(started));
       return waitForPeerSettled(host, repoId, reqId, zeyuAuth);
     };
 
