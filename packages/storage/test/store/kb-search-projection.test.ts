@@ -1,8 +1,12 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import { compileKbDocumentUpserted } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
+import {
+  KB_DOCUMENT_MODEL_VERSION,
+  compileKbDocumentUpserted,
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { createLocalKbFtsIndex } from "../../src/projection/local-kb-fts-index.ts";
 import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import { makeTaskProjection } from "../../src/projection/rebuildable-task-projection.ts";
@@ -389,4 +393,147 @@ test("LocalKbFtsIndex syncs incrementally without rebuilding unchanged documents
   } finally {
     index.close();
   }
+});
+
+test("SQLite shared kb_fts and LocalKbFtsIndex support CJK bigrams, mixed CJK/Latin, abstention, and view_text localization", async () => {
+  const zhView = [
+    "# PG17切换复盘与后续优化路线图",
+    "",
+    "<!-- page:2 -->",
+    "## 迁移前置条件",
+    "",
+    "可复用的存储迁移前置",
+    "",
+    "独立单字 甲 标号测试",
+  ].join("\n");
+
+  await withTempStoreAsync(async (rootDir) => {
+    const store = makeTaskEventStore({ rootDir, repoId: "kb-cjk-test" });
+    const projection = makeTaskProjection({ rootDir, eventStore: store });
+    const localIndex = createLocalKbFtsIndex();
+    try {
+      const bundle = compileKbDocumentUpserted({
+        eventId: "ev-cjk-1",
+        opId: "op-cjk-1",
+        workspaceRevision: 1,
+        actor,
+        source: "local",
+        occurredAt,
+        docId: "doc_cjk_postmortem",
+        documentRevision: 1,
+        manifest: {
+          title: "PG17切换复盘与后续优化路线图",
+          aliases: ["PG17切换复盘"],
+          summary: "可复用的存储迁移前置",
+          domain: "ops",
+          tags: ["pg17"],
+          status: "active",
+          relations: [],
+        },
+        viewMarkdown: zhView,
+      });
+      store.append(bundle);
+      projection.apply(bundle.event, bundle.plan);
+      localIndex.sync(
+        [
+          {
+            ...bundle.event.payload,
+            schema: "kb-document-bundle/v1",
+            scope: "local",
+            revision: 1,
+            updatedAt: occurredAt,
+          },
+        ],
+        () => zhView,
+      );
+
+      for (const q of ["切换", "复盘", "PG17 切换"]) {
+        const sharedRes = projection.searchKbDocuments({ query: q, limit: 5 });
+        const localHits = localIndex.search({ query: q, limit: 5 });
+        assert.equal(sharedRes.status, "ready");
+        if (sharedRes.status === "ready") {
+          assert.equal(sharedRes.hits.length, 1, `shared kb_fts should match "${q}"`);
+          assert.equal(sharedRes.hits[0]!.bundle.docId, "doc_cjk_postmortem");
+          assert.equal(sharedRes.hits[0]!.hitLine, 1);
+          assert.equal(sharedRes.hits[0]!.hitHeading, "PG17切换复盘与后续优化路线图");
+          assert.equal(localHits.length, 1, `local FTS should match "${q}"`);
+          assert.equal(localHits[0]!.bundle.docId, "doc_cjk_postmortem");
+          assert.equal(localHits[0]!.hitLine, 1);
+          assert.equal(localHits[0]!.hitHeading, "PG17切换复盘与后续优化路线图");
+        }
+      }
+
+      // Page-2 body hit preserves exact raw line number (6) and page anchor (2), unpolluted by bigram expansion.
+      const bodyShared = projection.searchKbDocuments({ query: "存储迁移", limit: 5 });
+      const bodyLocal = localIndex.search({ query: "存储迁移", limit: 5 });
+      assert.equal(bodyShared.status, "ready");
+      if (bodyShared.status === "ready") {
+        assert.equal(bodyShared.hits.length, 1);
+        assert.equal(bodyShared.hits[0]!.hitHeading, "迁移前置条件");
+        assert.equal(bodyShared.hits[0]!.hitLine, 6);
+        assert.equal(bodyShared.hits[0]!.hitPage, 2);
+      }
+      assert.equal(bodyLocal.length, 1);
+      assert.equal(bodyLocal[0]!.hitHeading, "迁移前置条件");
+      assert.equal(bodyLocal[0]!.hitLine, 6);
+      assert.equal(bodyLocal[0]!.hitPage, 2);
+
+      // Isolated 1-char CJK hits; common 1-char inside L>=2 string and unrecorded Chinese abstain cleanly.
+      const singleHitShared = projection.searchKbDocuments({ query: "甲", limit: 5 });
+      const singleHitLocal = localIndex.search({ query: "甲", limit: 5 });
+      assert.equal(singleHitShared.status, "ready");
+      if (singleHitShared.status === "ready") assert.equal(singleHitShared.hits.length, 1);
+      assert.equal(singleHitLocal.length, 1);
+
+      for (const neg of ["的", "与", "量子纠缠"]) {
+        const negShared = projection.searchKbDocuments({ query: neg, limit: 5 });
+        const negLocal = localIndex.search({ query: neg, limit: 5 });
+        assert.equal(negShared.status, "ready");
+        if (negShared.status === "ready") assert.equal(negShared.hits.length, 0, `expected abstention for "${neg}"`);
+        assert.equal(negLocal.length, 0, `expected local abstention for "${neg}"`);
+      }
+    } finally {
+      localIndex.close();
+      projection.close();
+    }
+
+    // Legacy v2 schema missing `view_text` column must auto-detect and rebuild on reopen.
+    const db = new DatabaseSync(projection.path);
+    try {
+      db.exec(`
+        DROP TABLE IF EXISTS kb_fts;
+        DROP TABLE IF EXISTS kb_document;
+        CREATE TABLE kb_document (
+          doc_id TEXT PRIMARY KEY,
+          status TEXT NOT NULL,
+          domain TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          workspace_revision INTEGER NOT NULL,
+          updated_at TEXT NOT NULL,
+          tags_json TEXT NOT NULL DEFAULT '[]',
+          readers_json TEXT NOT NULL DEFAULT '[]',
+          record_json TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE kb_fts USING fts5(doc_id UNINDEXED, title, aliases, summary, body, tokenize='unicode61 remove_diacritics 2');
+        UPDATE kb_document_cursor SET model_version = ${KB_DOCUMENT_MODEL_VERSION - 1};
+      `);
+    } finally {
+      db.close();
+    }
+
+    const reopened = makeTaskProjection({ rootDir, eventStore: store });
+    try {
+      const rebuilt = reopened.searchKbDocuments({ query: "存储迁移", limit: 5 });
+      assert.equal(rebuilt.status, "ready");
+      if (rebuilt.status === "ready") {
+        assert.equal(rebuilt.hits.length, 1);
+        assert.equal(rebuilt.hits[0]!.bundle.docId, "doc_cjk_postmortem");
+        assert.equal(rebuilt.hits[0]!.hitLine, 6);
+        assert.equal(rebuilt.hits[0]!.hitPage, 2);
+      }
+    } finally {
+      reopened.close();
+      await store.drain();
+    }
+  });
 });

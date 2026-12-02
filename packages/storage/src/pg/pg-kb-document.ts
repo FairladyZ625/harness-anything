@@ -18,6 +18,7 @@ import {
   kbSearchLimit,
   locateKbSearchHit,
   matchesKbDocumentListFilter,
+  prepareKbSearchText,
   reduceKbDocumentEvent,
   type KbDocumentEventV1,
   type KbDocumentQuery,
@@ -75,10 +76,10 @@ function buildTermPostings(
   readonly postings: readonly TermCounts[];
 } {
   const positions = unicode61Positions([
-    record.manifest.title,
-    record.manifest.aliases.join(" "),
-    record.manifest.summary,
-    viewMarkdown,
+    prepareKbSearchText(record.manifest.title),
+    prepareKbSearchText(record.manifest.aliases.join(" ")),
+    prepareKbSearchText(record.manifest.summary),
+    prepareKbSearchText(viewMarkdown),
   ]);
   const byTerm = new Map<string, TermCounts>();
   for (const pos of positions) {
@@ -295,7 +296,7 @@ async function searchDocumentsInTransaction(
   readers: readonly string[],
   query: KbDocumentSearchQuery,
 ): Promise<readonly KbSearchBackendHit[]> {
-  const rawTerms = [...new Set(unicode61Positions([query.query]).map((pos) => pos.term))];
+  const rawTerms = [...new Set(unicode61Positions([prepareKbSearchText(query.query)]).map((pos) => pos.term))];
   if (rawTerms.length === 0) return [];
   const termKeys = rawTerms.map((term) => sha256Text(term));
   const limit = kbSearchLimit(query.limit);

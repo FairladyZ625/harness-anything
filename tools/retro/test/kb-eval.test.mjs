@@ -156,6 +156,40 @@ test("runKbEval rejects private leakage fail-closed and flags semanticSlotRecomm
     assert.equal(synRes.report.metrics.synonymMissCount, 2);
     assert.equal(synRes.report.metrics.synonymMissRate, 0.2);
     assert.equal(synRes.report.metrics.semanticSlotRecommended, true);
+
+    // CJK bigram + mixed CJK/Latin recall and single-char/unrecorded abstention check
+    const cjkDataset = {
+      schema: RETRO_KB_EVAL_DATASET_SCHEMA,
+      version: 1,
+      datasetId: "cjk-bigram-eval-probe",
+      documents: [
+        {
+          docId: "doc_cjk_pg17",
+          scope: "shared",
+          domain: "ops",
+          status: "active",
+          title: "PG17切换复盘与后续优化路线图",
+          aliases: ["PG17切换复盘"],
+          summary: "可复用的存储迁移前置",
+          sourceFilename: "source.md",
+          sourceMediaType: "text/markdown",
+          relations: [],
+          viewMarkdown: "# PG17切换复盘与后续优化路线图\n\n<!-- page:2 -->\n## 迁移方案\n\n可复用的存储迁移前置\n",
+        },
+      ],
+      queries: [
+        { id: "cjk_1", category: "exact_lookup", query: "切换", expectedDocIds: ["doc_cjk_pg17"] },
+        { id: "cjk_2", category: "exact_lookup", query: "存储迁移", expectedDocIds: ["doc_cjk_pg17"], expectedPage: 2 },
+        { id: "cjk_3", category: "exact_lookup", query: "PG17 切换", expectedDocIds: ["doc_cjk_pg17"] },
+        { id: "cjk_abs_1", category: "unrecorded_abstention", query: "量子纠缠", expectedDocIds: [] },
+        { id: "cjk_abs_2", category: "unrecorded_abstention", query: "的", expectedDocIds: [] },
+      ],
+    };
+    const cjkRes = runKbEval({ dataset: cjkDataset, requireAllCategories: false });
+    assert.equal(cjkRes.exitCode, 0);
+    assert.equal(cjkRes.report.passedQueries, 5);
+    assert.equal(cjkRes.report.metrics.recallAt10, 1);
+    assert.equal(cjkRes.report.metrics.abstentionAccuracy, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
   }
