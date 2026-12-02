@@ -87,11 +87,137 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
     "peer-takeover",
     "task-delete",
     "decision-accept",
+    "agent-rollback",
   ]) {
     const entry = residentCeoHaCommandCatalogEntry(governanceId);
     assert.ok(entry, `expected ${governanceId} in catalog`);
     assert.equal(entry.riskTier, "high_impact_governance", `${governanceId} must be high_impact_governance`);
   }
+
+  // Read-only commands must be explicitly declared rather than derived from commandClass.
+  for (const readOnlyId of ["task-dispatches", "task-list", "peer-inbox", "daemon-status", "preset-list"]) {
+    const entry = residentCeoHaCommandCatalogEntry(readOnlyId);
+    assert.ok(entry, `expected ${readOnlyId} in catalog`);
+    assert.equal(entry.riskTier, "read_only", `${readOnlyId} must be explicitly declared read_only`);
+  }
+});
+
+test("negative control: an unclassified synthetic repo-read command resolves to riskTier=null, is unroutable, and fails closed", async () => {
+  const syntheticRead = {
+    id: "synthetic-unclassified-read",
+    commandClass: "repo-read",
+    method: "repo.task.dispatches",
+    path: ["synthetic", "read"],
+    usage: "ha synthetic read",
+    phase: "test",
+    summary: "Synthetic unclassified repo-read command",
+    inputs: [],
+  } as unknown as (typeof daemonProtocolCommands)[number];
+
+  const syntheticRegistry = new Map([[syntheticRead.id, syntheticRead]]);
+  const lookup = (commandId: string) => residentCeoHaCommandCatalogEntry(commandId, syntheticRegistry);
+  const entry = lookup("synthetic-unclassified-read");
+  assert.ok(entry);
+  assert.equal(entry.riskTier, null);
+
+  const host: ResidentCeoHaBrokerBridge["host"] = {
+    run: async () => ({ outcome: "applied", evidence: "{}" }) as never,
+    read: async () => ({ ok: true }) as never,
+    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
+    cancelRuntime: async () => ({ ok: true }),
+    residentCeo: async () => ({ ok: true }),
+    runtimeInstance: async () => ({ ok: true }),
+  };
+  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth, lookup);
+
+  const prep = await broker.prepare({
+    command: "synthetic-unclassified-read",
+    args: {},
+    principalPersonId: "person_owner",
+  });
+  assert.equal(prep.known, true);
+  assert.equal(prep.riskTier, null);
+  assert.equal(prep.routable, false);
+
+  await assert.rejects(
+    () => broker.execute({ command: "synthetic-unclassified-read", args: {}, idempotencyKey: "deny-read-1" }),
+    { code: "resident_ceo_ha_command_unroutable" },
+  );
+
+  // Even a legacy delegation-only sender under gateMode=off or an owner on human-chat must be denied fail-closed.
+  for (const scenario of [
+    { channel: "peer-request" as const, actorIsPrincipal: false, trust: "delegation-only" as const },
+    { channel: "human-chat" as const, actorIsPrincipal: true, trust: "ha-full-trusted" as const },
+  ]) {
+    const authz = evaluateResidentCeoHaCommandAuthorization({
+      approvalGated: true,
+      channel: scenario.channel,
+      actorIsPrincipal: scenario.actorIsPrincipal,
+      trust: scenario.trust,
+      riskTier: entry.riskTier,
+      ownership: "none",
+      gateMode: "off",
+    });
+    assert.equal(authz.decision, "deny");
+    if (authz.decision === "deny") {
+      assert.equal(authz.code, "resident_ceo_ha_command_unclassified");
+    }
+  }
+});
+
+test("broker task-release treats already-released executed task as truthful no_changes while keeping lease_not_found for never-started tasks", async () => {
+  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
+  const snapshots: Record<string, { readonly executions: readonly unknown[]; readonly lease: unknown }> = {
+    task_settled: { executions: [{ executionId: "exe_1" }], lease: null },
+    task_planned: { executions: [], lease: null },
+  };
+  const host: ResidentCeoHaBrokerBridge["host"] = {
+    run: async (_repoId, action) => {
+      if (action.kind === "task-release") {
+        return {
+          outcome: "op_rejected",
+          code: "lease_not_found",
+          rejectionExplanation: `Start task ${String(action.taskId)} before releasing its lease.`,
+        } as never;
+      }
+      if (action.kind === "task-show") {
+        const snap = snapshots[String(action.taskId)];
+        return {
+          outcome: "applied",
+          evidence: JSON.stringify({ task: { taskId: action.taskId }, ...snap }),
+        } as never;
+      }
+      return { outcome: "applied", evidence: "{}" } as never;
+    },
+    read: async () => ({ ok: true }) as never,
+    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
+    cancelRuntime: async () => ({ ok: true }),
+    residentCeo: async () => ({ ok: true }),
+    runtimeInstance: async () => ({ ok: true }),
+  };
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth);
+
+  const settled = await broker.execute({
+    command: "task-release",
+    args: { taskId: "task_settled", reason: "Post-cancel release" },
+    idempotencyKey: "rel-settled",
+  });
+  assert.equal(settled.taskId, "task_settled");
+  assert.equal(settled.resultRef, "task/task_settled");
+  assert.ok(settled.detail.includes("no_changes") && settled.detail.includes("lease already released"), settled.detail);
+
+  await assert.rejects(
+    () =>
+      broker.execute({
+        command: "task-release",
+        args: { taskId: "task_planned", reason: "Never started" },
+        idempotencyKey: "rel-planned",
+      }),
+    { code: "lease_not_found" },
+  );
 });
 
 test("negative control: an unclassified synthetic write command resolves to riskTier=null and fails closed", () => {

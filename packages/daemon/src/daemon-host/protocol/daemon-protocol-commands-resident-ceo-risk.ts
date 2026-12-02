@@ -4,12 +4,11 @@ import { daemonProtocolCommands } from "./daemon-protocol-commands.ts";
 /**
  * Resident CEO risk tier for every registered HA protocol command.
  *
- * Read commands (`commandClass: "repo-read"`) derive `read_only` from the registry itself. Every
- * other command must be named here explicitly; `residentCeoHaCommandCatalogEntry` returns
- * `riskTier: null` for anything missing, which the authorization matrix denies fail-closed, and the
- * coverage test compares this table against the full registry so a new write/admin command cannot
- * land without a tier. Overrides for read commands are listed too when their class is not
- * `repo-read` (admin-class reads such as `runtime-instance-list`).
+ * Every command — read, write and admin alike — must be named here explicitly with no implicit
+ * `commandClass` fallback. `residentCeoHaCommandCatalogEntry` returns `riskTier: null` for
+ * anything unlisted, so both the broker router and the authorization matrix deny it fail-closed,
+ * and the coverage test compares this table against the full registry so no new command can land
+ * without an explicit tier.
  */
 const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommandRiskTier>> = Object.freeze({
   // Pins, annotations and task lifecycle the daemon state machine already guards.
@@ -94,6 +93,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "agent-unshare": "high_impact_governance",
   "agent-delete": "high_impact_governance",
   "agent-retire": "high_impact_governance",
+  "agent-rollback": "high_impact_governance",
   "agent-assign": "operational",
   "agent-unassign": "operational",
   "squad-install": "high_impact_governance",
@@ -234,6 +234,87 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "provider-probe": "host_admin_forbidden",
   "provider-list": "read_only",
   "provider-show": "read_only",
+  // Explicit read-only commands across task, peer, CEO, agent, squad, doc, fact, decision,
+  // runtime, schedule, dossier, settings, event, preset, vertical, template and script surfaces.
+  "task-dispatches": "read_only",
+  "task-review": "read_only",
+  "work-list": "read_only",
+  "work-show": "read_only",
+  "task-list": "read_only",
+  "task-show": "read_only",
+  "task-read-set": "read_only",
+  "task-delivery-certificate": "read_only",
+  "receipt-show": "read_only",
+  "relation-triples": "read_only",
+  "relation-list": "read_only",
+  graph: "read_only",
+  trace: "read_only",
+  agenda: "read_only",
+  explain: "read_only",
+  "doctor-health": "read_only",
+  "todo-list": "read_only",
+  "todo-show": "read_only",
+  "peer-watch": "read_only",
+  "peer-inbox": "read_only",
+  "ceo-status": "read_only",
+  "ceo-history": "read_only",
+  "ceo-proposals": "read_only",
+  "channel-list": "read_only",
+  "vertical-kind-list": "read_only",
+  "vertical-kind-show": "read_only",
+  "squad-status": "read_only",
+  "squad-list": "read_only",
+  "squad-inspect": "read_only",
+  "squad-validate": "read_only",
+  "entity-get": "read_only",
+  "entity-list": "read_only",
+  "agent-list": "read_only",
+  "agent-inspect": "read_only",
+  "agent-validate": "read_only",
+  "agent-history": "read_only",
+  "agent-diff": "read_only",
+  "agent-version-read": "read_only",
+  "doc-status": "read_only",
+  "doc-sync-dry-run": "read_only",
+  "doc-show": "read_only",
+  "fact-type-list": "read_only",
+  "fact-show": "read_only",
+  "kb-catalog": "read_only",
+  "kb-outline": "read_only",
+  "kb-read": "read_only",
+  "decision-validate": "read_only",
+  "decision-verify": "read_only",
+  "decision-list": "read_only",
+  "decision-show": "read_only",
+  "daemon-status": "read_only",
+  "runtime-status": "read_only",
+  "runtime-sessions-await": "read_only",
+  "runtime-collect": "read_only",
+  "schedule-list": "read_only",
+  "schedule-reckon": "read_only",
+  "schedule-runs": "read_only",
+  "schedule-show": "read_only",
+  "dossier-status": "read_only",
+  "dossier-context": "read_only",
+  "settings-read": "read_only",
+  "settings-show": "read_only",
+  "event-subscribe": "read_only",
+  "event-list": "read_only",
+  "event-show": "read_only",
+  "ledger-reconcile": "read_only",
+  "ledger-audit-export": "read_only",
+  "preset-list": "read_only",
+  "preset-inspect": "read_only",
+  "preset-check": "read_only",
+  "preset-validate": "read_only",
+  "preset-audit": "read_only",
+  "vertical-list": "read_only",
+  "vertical-validate": "read_only",
+  "vertical-simulate": "read_only",
+  "template-list": "read_only",
+  "template-render": "read_only",
+  "script-list": "read_only",
+  "script-inspect": "read_only",
 });
 
 /**
@@ -279,9 +360,7 @@ const commandsById: ReadonlyMap<string, DaemonProtocolCommand> = new Map(
 );
 
 function riskTierFor(command: DaemonProtocolCommand): ResidentCeoHaCommandRiskTier | null {
-  const declared = declaredResidentCeoRiskTiers[command.id];
-  if (declared !== undefined) return declared;
-  return command.commandClass === "repo-read" ? "read_only" : null;
+  return declaredResidentCeoRiskTiers[command.id] ?? null;
 }
 
 function catalogEntryFor(command: DaemonProtocolCommand): ResidentCeoHaCommandCatalogEntry {

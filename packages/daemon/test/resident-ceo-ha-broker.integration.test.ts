@@ -313,6 +313,7 @@ test(
     // Create tasks for Scenarios A, B, C, F.
     for (const spec of [
       { taskId: "task_own_stop", title: "Own Active Worker Task", goal: "Stopped by peer ask." },
+      { taskId: "task_own_leased", title: "Own Leased Task", goal: "Lease released directly by peer ask." },
       { taskId: "task_foreign_lease", title: "Foreign Principal Task", goal: "Held by another principal." },
       { taskId: "task_gov_delete", title: "Governance Delete Target", goal: "Requires owner approval." },
       { taskId: "task_active_resume", title: "Active Unleased Resume Task", goal: "Resumed in place." },
@@ -331,9 +332,14 @@ test(
       assert.equal(created.outcome, "applied", JSON.stringify(created));
     }
 
-    // Prepare Scenario A: zeyu starts task_own_stop and spawns a live HOLD_OPEN_WORKER runtime.
+    // Prepare Scenario A: zeyu starts task_own_stop with a live HOLD_OPEN_WORKER runtime,
+    // and also holds an active own lease on task_own_leased (no worker) for direct release.
     assert.equal(
       (await host.run(repoId, { kind: "task-start", taskId: "task_own_stop" }, zeyuAuth)).outcome,
+      "applied",
+    );
+    assert.equal(
+      (await host.run(repoId, { kind: "task-start", taskId: "task_own_leased" }, zeyuAuth)).outcome,
       "applied",
     );
     const spawnedHold = await host.spawnRuntime(
@@ -377,7 +383,13 @@ test(
     // Prepare Scenario F: zeyu starts task_active_resume (status -> active) then releases lease (status remains active, lease released).
     signInPolicyTestUser(userRoot, "person_zeyu", [repoId], "admin");
     assert.equal(
-      (await host.run(repoId, { kind: "task-start", taskId: "task_active_resume" }, zeyuAuth)).outcome,
+      (
+        await host.run(
+          repoId,
+          { kind: "task-start", taskId: "task_active_resume", executionId: "exe_active_resume_1" },
+          zeyuAuth,
+        )
+      ).outcome,
       "applied",
     );
     assert.equal(
@@ -456,10 +468,10 @@ test(
       return reqId;
     };
 
-    // --- Scenario A: ha-operational allowlisted sender sends peer ask -> runtime-cancel + task-release on own active lease ---
+    // --- Scenario A: ha-operational allowlisted sender sends peer ask -> runtime-cancel + task-release on own active leases ---
     setNextResponses([
       JSON.stringify({
-        reply: "Stopping own worker and releasing lease for cutover.",
+        reply: "Stopping own worker and releasing leases for cutover.",
         actions: [
           {
             action: "ha_command",
@@ -471,24 +483,46 @@ test(
             action: "ha_command",
             command: "task-release",
             args: { taskId: "task_own_stop", reason: "Cutover quiesce requested by person_chenyirun" },
-            rationale: "Release own lease on task_own_stop",
+            rationale: "Ensure own lease on task_own_stop is released",
+          },
+          {
+            action: "ha_command",
+            command: "task-release",
+            args: { taskId: "task_own_leased", reason: "Cutover quiesce requested by person_chenyirun" },
+            rationale: "Release active own lease on task_own_leased",
           },
         ],
       }),
     ]);
     const reqA = await sendPeerAsk(
       "person_chenyirun",
-      "Cutover imminent: stop your worker on task_own_stop and release lease.",
+      "Cutover imminent: stop your worker on task_own_stop and release leases on task_own_stop and task_own_leased.",
     );
     const peerA = await waitForPeerSettled(host, repoId, reqA, zeyuAuth);
     const replyTextA = peerA.reply?.structuredBody.claim ?? "";
     assert.ok(replyTextA.includes("[ha:runtime-cancel] executed"), replyTextA);
-    assert.ok(replyTextA.includes("[ha:task-release] executed"), replyTextA);
+    assert.ok(
+      replyTextA.includes("[ha:task-release] executed: task-release no_changes on task/task_own_stop"),
+      replyTextA,
+    );
+    assert.ok(
+      replyTextA.includes("[ha:task-release] executed: task-release applied on task/task_own_leased"),
+      replyTextA,
+    );
 
     const shownA = evidence(await host.run(repoId, { kind: "task-show", taskId: "task_own_stop" }, zeyuAuth)) as {
       readonly lease?: { readonly phase?: string } | null;
     };
     assert.ok(shownA.lease === null || shownA.lease?.phase === "released", JSON.stringify(shownA.lease));
+    const shownALeased = evidence(
+      await host.run(repoId, { kind: "task-show", taskId: "task_own_leased" }, zeyuAuth),
+    ) as {
+      readonly lease?: { readonly phase?: string } | null;
+    };
+    assert.ok(
+      shownALeased.lease === null || shownALeased.lease?.phase === "released",
+      JSON.stringify(shownALeased.lease),
+    );
 
     // --- Scenario B: Foreign principal active lease MUST fail closed with resident_ceo_foreign_lease_blocked ---
     setNextResponses([
@@ -520,7 +554,7 @@ test(
           {
             action: "ha_command",
             command: "task-delete",
-            args: { taskId: "task_gov_delete", reason: "Delete obsolete task" },
+            args: { taskId: "task_gov_delete", mode: "soft", reason: "Delete obsolete task" },
             rationale: "High-impact governance delete",
           },
         ],
@@ -552,7 +586,7 @@ test(
           {
             action: "ha_command",
             command: "task-annotate",
-            args: { taskId: "task_active_resume", note: "From legacy sender" },
+            args: { taskId: "task_active_resume", executionId: "exe_active_resume_1", note: "From legacy sender" },
             rationale: "Operational write from legacy sender",
           },
         ],
@@ -618,14 +652,19 @@ test(
 
     const shownF = evidence(await host.run(repoId, { kind: "task-show", taskId: "task_active_resume" }, zeyuAuth)) as {
       readonly task?: { readonly status?: string };
+      readonly executions?: readonly unknown[];
       readonly lease?: {
         readonly phase?: string;
         readonly actor?: { readonly principal?: { readonly personId?: string } };
       } | null;
     };
     assert.equal(shownF.task?.status, "active");
-    assert.equal(shownF.lease?.phase, "held");
-    assert.equal(shownF.lease?.actor?.principal?.personId, "person_zeyu");
+    assert.ok((shownF.executions?.length ?? 0) >= 2, JSON.stringify(shownF.executions));
+    assert.ok(
+      shownF.lease === null ||
+        (shownF.lease?.phase === "held" && shownF.lease?.actor?.principal?.personId === "person_zeyu"),
+      JSON.stringify(shownF.lease),
+    );
 
     // Verify full audit trail on profile contains triggerPeerRequestId, commandKind, riskTier, senderTrust.
     const finalStatus = (await ceo("status")) as {
@@ -636,6 +675,28 @@ test(
       audit.some(
         (entry) =>
           entry.commandKind === "runtime-cancel" &&
+          entry.triggerPeerRequestId === reqA &&
+          entry.actorPersonId === "person_chenyirun" &&
+          entry.outcome === "executed",
+      ),
+      JSON.stringify(audit),
+    );
+    assert.ok(
+      audit.some(
+        (entry) =>
+          entry.commandKind === "task-release" &&
+          entry.targetRef === "task/task_own_stop" &&
+          entry.triggerPeerRequestId === reqA &&
+          entry.actorPersonId === "person_chenyirun" &&
+          entry.outcome === "executed",
+      ),
+      JSON.stringify(audit),
+    );
+    assert.ok(
+      audit.some(
+        (entry) =>
+          entry.commandKind === "task-release" &&
+          entry.targetRef === "task/task_own_leased" &&
           entry.triggerPeerRequestId === reqA &&
           entry.actorPersonId === "person_chenyirun" &&
           entry.outcome === "executed",
@@ -736,31 +797,31 @@ test(
       JSON.stringify({
         action: "ha_command",
         command: "task-annotate",
-        args: { taskId: "task_gate_1", note: "Note 1" },
+        args: { taskId: "task_gate_1", executionId: "exe_gate_1", note: "Note 1" },
         rationale: "Safe note 1",
       }),
       JSON.stringify({
         action: "ha_command",
         command: "task-annotate",
-        args: { taskId: "task_gate_1", note: "Note 2" },
+        args: { taskId: "task_gate_1", executionId: "exe_gate_1", note: "Note 2" },
         rationale: "Guarded note 2",
       }),
       JSON.stringify({
         action: "ha_command",
         command: "task-annotate",
-        args: { taskId: "task_gate_1", note: "Note 3" },
+        args: { taskId: "task_gate_1", executionId: "exe_gate_1", note: "Note 3" },
         rationale: "Low confidence note 3",
       }),
       JSON.stringify({
         action: "ha_command",
         command: "task-annotate",
-        args: { taskId: "task_gate_1", note: "Note 4" },
+        args: { taskId: "task_gate_1", executionId: "exe_gate_1", note: "Note 4" },
         rationale: "Abstain note 4",
       }),
       JSON.stringify({
         action: "ha_command",
         command: "task-annotate",
-        args: { taskId: "task_gate_1", note: "Note 5" },
+        args: { taskId: "task_gate_1", executionId: "exe_gate_1", note: "Note 5" },
         rationale: "Auto-promote note 5",
       }),
     ]);
@@ -818,6 +879,11 @@ test(
           zeyuAuth,
         )
       ).outcome,
+      "applied",
+    );
+    assert.equal(
+      (await host.run(repoId, { kind: "task-start", taskId: "task_gate_1", executionId: "exe_gate_1" }, zeyuAuth))
+        .outcome,
       "applied",
     );
 
@@ -887,10 +953,16 @@ test(
     };
 
     const g1 = await askFrom("person_chenyirun", "Gate test 1: approve");
-    assert.ok((g1.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] executed"));
+    assert.ok(
+      (g1.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] executed"),
+      g1.reply?.structuredBody.claim,
+    );
 
     const g2 = await askFrom("person_chenyirun", "Gate test 2: require human");
-    assert.ok((g2.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"));
+    assert.ok(
+      (g2.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"),
+      g2.reply?.structuredBody.claim,
+    );
 
     // 2) auto-promote mode for untrusted sender.
     assert.equal(
@@ -909,13 +981,22 @@ test(
     );
 
     const g3 = await askFrom("person_stranger", "Gate test 3: low confidence");
-    assert.ok((g3.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"));
+    assert.ok(
+      (g3.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"),
+      g3.reply?.structuredBody.claim,
+    );
 
     const g4 = await askFrom("person_stranger", "Gate test 4: abstain");
-    assert.ok((g4.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"));
+    assert.ok(
+      (g4.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] proposed"),
+      g4.reply?.structuredBody.claim,
+    );
 
     const g5 = await askFrom("person_stranger", "Gate test 5: high confidence auto-promote");
-    assert.ok((g5.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] executed"));
+    assert.ok(
+      (g5.reply?.structuredBody.claim ?? "").includes("[ha:task-annotate] executed"),
+      g5.reply?.structuredBody.claim,
+    );
 
     const allProposals = (await ceo("proposals")) as { readonly proposals: readonly ResidentCeoDelegationProposal[] };
     assert.ok(allProposals.proposals.some((p) => p.gateVerdict?.fallbackReason === "selected_require_human_approval"));

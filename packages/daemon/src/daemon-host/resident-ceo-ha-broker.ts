@@ -181,7 +181,7 @@ export function makeResidentCeoHaBroker(
   const taskLeaseOwnership = async (
     taskId: string,
     principalPersonId: string,
-  ): Promise<ResidentCeoLeaseOwnership | null> => {
+  ): Promise<{ readonly ownership: ResidentCeoLeaseOwnership; readonly hadExecutions: boolean } | null> => {
     const shown = (await bridge.host.run(repoId, { kind: "task-show", taskId }, auth)) as unknown as Record<
       string,
       unknown
@@ -193,7 +193,11 @@ export function makeResidentCeoHaBroker(
       evidence.lease && typeof evidence.lease === "object" && !Array.isArray(evidence.lease)
         ? (evidence.lease as ResidentCeoLeaseSnapshot)
         : null;
-    return classifyResidentCeoLeaseOwnership({ lease, principalPersonId, nowIso: nowIso() });
+    const hadExecutions = Array.isArray(evidence.executions) && evidence.executions.length > 0;
+    return {
+      ownership: classifyResidentCeoLeaseOwnership({ lease, principalPersonId, nowIso: nowIso() }),
+      hadExecutions,
+    };
   };
 
   const sessionLeaseOwnership = async (
@@ -244,7 +248,7 @@ export function makeResidentCeoHaBroker(
     if (nonEmptyString(args.taskId)) {
       const taskLease = await taskLeaseOwnership(args.taskId, principalPersonId);
       if (taskLease === null) return "unresolved";
-      leases.push(taskLease);
+      leases.push(taskLease.ownership);
     }
     return aggregateResidentCeoLeaseOwnership(leases);
   };
@@ -292,11 +296,26 @@ export function makeResidentCeoHaBroker(
           string,
           unknown
         >;
-        if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes")
+        if (receipt.outcome !== "applied" && receipt.outcome !== "no_changes") {
+          // A preceding `runtime-cancel` settles an implementer runtime and releases its task lease
+          // atomically; a follow-up `task-release` for that same task then sees `lease_not_found`.
+          // Report truthful `no_changes` when `task-show` confirms the task had executions and now
+          // holds no active lease; never-started tasks still surface `lease_not_found`.
+          if (entry.command === "task-release" && receipt.code === "lease_not_found" && nonEmptyString(args.taskId)) {
+            const inspected = await taskLeaseOwnership(args.taskId, "");
+            if (inspected !== null && inspected.hadExecutions && inspected.ownership === "none") {
+              return {
+                resultRef: targetRef,
+                taskId: args.taskId,
+                detail: `task-release no_changes on ${targetRef ?? `task/${args.taskId}`}: lease already released.`,
+              };
+            }
+          }
           throw bridge.codedError(
             typeof receipt.code === "string" ? receipt.code : "resident_ceo_ha_command_failed",
             receiptFailureMessage(receipt, `${input.command} was rejected.`),
           );
+        }
         const evidence = typeof receipt.evidence === "string" ? receipt.evidence : "";
         const parsed = entry.method === "repo.task.create" ? parseEvidence(evidence) : null;
         const createdTask =
