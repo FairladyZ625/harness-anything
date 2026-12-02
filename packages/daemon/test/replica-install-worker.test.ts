@@ -13,8 +13,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import test from "node:test";
 import { threadId, Worker } from "node:worker_threads";
+import { createZstdCompress } from "node:zlib";
 import * as tar from "tar";
 import {
   activateEmptyCanonicalGeneration,
@@ -30,6 +32,7 @@ import {
   replicaGenerationReaders,
   type ReplicaStagingCheckpoint,
 } from "../src/fleet-sync/fleet/replica-generation.ts";
+import { createStreamingZstdUnpacker } from "../src/fleet-sync/fleet/replica-stream-unpack.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 async function buildSampleBackup(root: string) {
@@ -207,4 +210,61 @@ test("resumable staging preserves valid <sha256>.staging across discardStaging a
   writeFileSync(path.join(stagingDir, "extract.checkpoint.json"), JSON.stringify(checkpoint));
   await readers.discardStaging({ preserveResumable: false });
   assert.equal(existsSync(stagingDir), false);
+});
+
+test("createStreamingZstdUnpacker does not ABORT_ERR when tar EOF arrives before finish() and still rejects quota violations", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-stream-unpack-tar8-"));
+  t.after(() => removeTempRepository(root));
+
+  const srcDir = path.join(root, "src");
+  mkdirSync(path.join(srcDir, BASE_BACKUP_ARCHIVE_ROOT), { recursive: true });
+  writeFileSync(path.join(srcDir, "backup.json"), JSON.stringify({ schema: "fleet-basebackup/v4" }));
+  writeFileSync(path.join(srcDir, BASE_BACKUP_ARCHIVE_ROOT, "payload.bin"), Buffer.alloc(64 * 1024, 0x42));
+
+  const compressedChunks: Buffer[] = [];
+  await pipeline(
+    tar.c({ cwd: srcDir, gzip: false, portable: true, strict: true }, ["backup.json", BASE_BACKUP_ARCHIVE_ROOT]),
+    createZstdCompress(),
+    async (stream) => {
+      for await (const chunk of stream) compressedChunks.push(Buffer.from(chunk));
+    },
+  );
+  const archiveBytes = Buffer.concat(compressedChunks);
+  const archiveSha256 = createHash("sha256").update(archiveBytes).digest("hex");
+
+  // Delay before finish() mirrors walreceiver awaiting replica.backup.end after all data chunks arrive.
+  const okStaging = path.join(root, "staging-ok");
+  mkdirSync(okStaging, { recursive: true });
+  const unpacker = createStreamingZstdUnpacker({
+    stagingDir: okStaging,
+    quotaBytes: 32 * 1024 * 1024,
+    expectedSize: archiveBytes.length,
+    expectedSha256: archiveSha256,
+  });
+  for (let offset = 0; offset < archiveBytes.length; offset += 16 * 1024) {
+    await unpacker.pushChunk(archiveBytes.subarray(offset, offset + 16 * 1024));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const result = await unpacker.finish();
+  assert.equal(result.receivedBytes, archiveBytes.length);
+  assert.equal(result.sha256, archiveSha256);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(okStaging, "backup.json"), "utf8")), {
+    schema: "fleet-basebackup/v4",
+  });
+
+  // Negative control: quota enforcement inside tar.extract filter must still abort and surface the error.
+  const quotaStaging = path.join(root, "staging-quota");
+  mkdirSync(quotaStaging, { recursive: true });
+  const quotaUnpacker = createStreamingZstdUnpacker({
+    stagingDir: quotaStaging,
+    quotaBytes: 1024,
+    expectedSize: archiveBytes.length,
+    expectedSha256: archiveSha256,
+  });
+  await assert.rejects(async () => {
+    for (let offset = 0; offset < archiveBytes.length; offset += 16 * 1024) {
+      await quotaUnpacker.pushChunk(archiveBytes.subarray(offset, offset + 16 * 1024));
+    }
+    await quotaUnpacker.finish();
+  }, /base backup exceeds disk quota/u);
 });
