@@ -1961,13 +1961,17 @@ async function assertUnmaterializedDecisionReviewLoop(t: test.TestContext, rootD
 }
 
 // prettier-ignore
-test("unmaterialized PG and policy-none centers dispatch and record decision reviews from canonical projection", { timeout: reviewDispatchTimeoutMs }, async (t) => {
-  const policyRoot = mkdtempSync(path.join(tmpdir(), "ha-decision-none-")), pg = await pgRuntimeFixture();
-  try {
-    initRepo(policyRoot);
-    await assertUnmaterializedDecisionReviewLoop(t, policyRoot, "decision-none-policy", { nodeTaskMaterializationPolicy: "none" });
-    await assertUnmaterializedDecisionReviewLoop(t, path.join(pg.root, "repo"), "decision-pg-unmaterialized", { backend: "postgres", connectionString: pg.connectionString, authorityConnectionString: pg.managementConnectionString, materialize: false, scope: { tenantId: "t", projectId: "p", readers: [], policyEpoch: 1 } });
-  } finally { removeTempRepository(policyRoot); await pg.pool.end(); await pg.close(); }
+test("unmaterialized policy-none center dispatches and records decision reviews from canonical projection", { timeout: reviewDispatchTimeoutMs }, async (t) => {
+  const policyRoot = mkdtempSync(path.join(tmpdir(), "ha-decision-none-"));
+  try { initRepo(policyRoot); await assertUnmaterializedDecisionReviewLoop(t, policyRoot, "decision-none-policy", { nodeTaskMaterializationPolicy: "none" }); } finally { removeTempRepository(policyRoot); }
+});
+// prettier-ignore
+test("unmaterialized Postgres center dispatches and records decision reviews from canonical projection", { timeout: process.platform === "win32" ? 120_000 : 60_000 }, async (t) => {
+  const pg = await pgRuntimeFixture();
+  try { await assertUnmaterializedDecisionReviewLoop(t, path.join(pg.root, "repo"), "decision-pg-unmaterialized", { backend: "postgres", connectionString: pg.connectionString, authorityConnectionString: pg.managementConnectionString, materialize: false, scope: { tenantId: "t", projectId: "p", readers: [], policyEpoch: 1 } }); } finally { await pg.pool.end(); await pg.close(); }
+});
+// prettier-ignore
+test("decisionReviewerArtifact packetRef falls back to projection when missing and prefers disk when present", () => {
   const packetRoot = mkdtempSync(path.join(tmpdir(), "ha-decision-packet-fallback-")), decisionId = "dec_packet_fallback", dispatchId = `dispatch_${"a".repeat(24)}`,
     reportRef = `decisions/decision-${decisionId}/artifacts/reports/${dispatchId}.md`, packetRef = `decisions/decision-${decisionId}/artifacts/reports/${dispatchId}.json`,
     reportBody = "# Packet fallback review\n\nVerified.\n", packetBody = JSON.stringify({ reviewId: `review-${dispatchId}`, verdict: "approved" }),
