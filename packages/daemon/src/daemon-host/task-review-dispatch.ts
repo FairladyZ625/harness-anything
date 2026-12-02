@@ -23,6 +23,7 @@ import {
   type TaskReviewDispatchFailureV1,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import { derivedTaskActionProtocolCommands } from "./protocol/daemon-protocol-commands-task.ts";
 import { decisionLifecycleProtocolCommands } from "./protocol/daemon-protocol-commands-decision-lifecycle.ts";
@@ -131,7 +132,31 @@ export function nodeReviewDispatchCandidate(
   const { reviewerId } = selection.seat,
     dispatchKey = reviewDispatchKey(input.taskId, execution, reviewerId),
     failure = snapshot.task.reviewDispatchFailure,
-    { key, ids, existing } = reviewDispatchAttempt(cell, dispatchKey);
+    cutReviews = snapshot.reviews.filter(
+      (review) =>
+        review.executionId === execution.executionId &&
+        review.submissionDigest === submissionDigest(execution.submission!),
+    ),
+    { key, ids, existing, settledDispatches } = reviewDispatchAttempt(cell, dispatchKey);
+  if (intent) {
+    const intentRevision = latestReviewDispatchIntentRevision(cell, input.taskId),
+      dispatchesForIntent =
+        intentRevision === null
+          ? settledDispatches
+          : settledDispatches.filter((event) => event.workspaceRevision > intentRevision),
+      reviewedByIntent =
+        intentRevision === null &&
+        settledDispatches.some((event) =>
+          cutReviews.some(
+            (review) =>
+              review.reviewId === `review-${event.payload.dispatchId}` ||
+              review.actor.executor?.id === `runtime-session:${event.payload.runtimeSessionId}`,
+          ),
+        );
+    if (dispatchesForIntent.length > 0 || reviewedByIntent) return null;
+  } else if (cutReviews.length > 0 || settledDispatches.length >= 2) {
+    return null;
+  }
   const failed = failure?.executionId === execution.executionId && failure.dispatchKey === key;
   if (
     failed &&
@@ -1118,13 +1143,41 @@ function readReviewAttemptDispatch(cell: RepoCellOperationalContext, key: string
   );
 }
 
+function latestReviewDispatchIntentRevision(cell: RepoCellOperationalContext, taskId: string): number | null {
+  if (typeof cell.projection.readEventList !== "function" || typeof cell.store.readEvent !== "function") return null;
+  let cursor: string | undefined;
+  for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
+    const page = cell.projection.readEventList({
+      entity: `task/${taskId}`,
+      order: "desc",
+      limit: storageReadPolicy.defaultValue.listDefaults.eventLimit,
+      ...(cursor ? { revisionBound: Number(cursor) } : {}),
+    });
+    for (const row of page.rows) {
+      if (row.type !== "task_amended") continue;
+      const event = cell.store.readEvent(row.opId);
+      if (
+        event?.schema === "task-event/v1" &&
+        event.type === "task_amended" &&
+        event.payload.mutation.fields.includes("reviewDispatchIntent")
+      )
+        return event.workspaceRevision;
+    }
+    if (!page.hasMore || !page.nextCursor) break;
+    cursor = page.nextCursor;
+  }
+  return null;
+}
+
 /** The idempotent attempt chain of one review cut: advance only after the prior session ended. */
 function reviewDispatchAttempt(cell: RepoCellOperationalContext, baseKey: string) {
   let attempt = 0,
     key = reviewAttemptKey(baseKey, attempt),
     ids = reviewDispatchIds(cell.input.repoId, key),
     existing = readReviewAttemptDispatch(cell, key);
+  const settledDispatches: NonNullable<typeof existing>[] = [];
   while (existing !== null && reviewDispatchGroupSettled(cell, existing.payload)) {
+    settledDispatches.push(existing);
     attempt += 1;
     key = reviewAttemptKey(baseKey, attempt);
     ids = reviewDispatchIds(cell.input.repoId, key);
@@ -1141,6 +1194,7 @@ function reviewDispatchAttempt(cell: RepoCellOperationalContext, baseKey: string
             dispatchOpId: existing.opId,
           },
     existing,
+    settledDispatches,
   };
 }
 

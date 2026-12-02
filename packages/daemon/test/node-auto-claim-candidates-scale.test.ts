@@ -685,4 +685,179 @@ test("deduplicates repeated active attempts for the same held task and surfaces 
   });
   assert.equal(pendingBasis.candidates.status, "pending");
   assert.deepEqual(pendingBasis.heldTaskIds, []);
+  assert.deepEqual(pendingBasis.parkedActiveTaskIds, []);
+});
+
+test("excludes active executions parked by stopped or cancelled implementation dispatches from auto-claim candidates", async () => {
+  const stoppedTask = makeTask("task_parked_stopped", { status: "active" }),
+    cancelledTask = makeTask("task_parked_cancelled", { status: "active" }),
+    freshActiveTask = makeTask("task_active_no_dispatch", { status: "active" }),
+    plannedTask = makeTask("task_planned", { status: "planned" });
+  const withExecution = (task: TaskV2, executionId: string): TaskLifecycleSnapshot => ({
+    ...makeSnapshot(task, null),
+    executions: [
+      {
+        schema: "execution/v1",
+        executionId,
+        taskId: task.taskId,
+        nodeId: "implementation",
+        iteration: 1,
+        state: "active",
+        actor: { principal: { personId: "person_owner" }, executor: null },
+        claimedAt: NOW,
+        submittedAt: null,
+        closedAt: null,
+        submission: null,
+        gateRuns: [],
+      },
+    ],
+  });
+  const rows = [
+    {
+      taskId: stoppedTask.taskId,
+      packagePath: `tasks/${stoppedTask.taskId}`,
+      generation: "v1" as const,
+      workspaceRevision: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+      snapshot: withExecution(stoppedTask, "exe_stopped"),
+    },
+    {
+      taskId: cancelledTask.taskId,
+      packagePath: `tasks/${cancelledTask.taskId}`,
+      generation: "v1" as const,
+      workspaceRevision: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+      snapshot: withExecution(cancelledTask, "exe_cancelled"),
+    },
+    {
+      taskId: freshActiveTask.taskId,
+      packagePath: `tasks/${freshActiveTask.taskId}`,
+      generation: "v1" as const,
+      workspaceRevision: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+      snapshot: withExecution(freshActiveTask, "exe_fresh_active"),
+    },
+    {
+      taskId: plannedTask.taskId,
+      packagePath: `tasks/${plannedTask.taskId}`,
+      generation: "v1" as const,
+      workspaceRevision: 1,
+      createdAt: NOW,
+      updatedAt: NOW,
+      snapshot: makeSnapshot(plannedTask, null),
+    },
+  ];
+  const dispatches = new Map([
+    [
+      `${stoppedTask.taskId}:exe_stopped`,
+      [
+        {
+          event: { payload: { dispatchId: "dsp_stopped", runtimeSessionId: "ses_stopped", role: "worker" } },
+          outcome: "stopped" as const,
+        },
+      ],
+    ],
+    [
+      `${cancelledTask.taskId}:exe_cancelled`,
+      [
+        {
+          event: { payload: { dispatchId: "dsp_cancelled", runtimeSessionId: "ses_cancelled", role: "worker" } },
+          outcome: null,
+        },
+      ],
+    ],
+  ]);
+  const projection = {
+    readCut: () => ({ status: "ready" as const, watermark: 100, sourceRevision: 100 }),
+    list: (query?: TaskProjectionListQuery) => {
+      if (query?.leaseOnly) {
+        return { status: "ready" as const, rows: [], watermark: 100, sourceRevision: 100, warnings: [] };
+      }
+      const requested = new Set(query?.taskIds ?? []);
+      return {
+        status: "ready" as const,
+        rows: rows.filter((row) => requested.has(row.taskId)),
+        watermark: 100,
+        sourceRevision: 100,
+        warnings: [],
+      };
+    },
+    readRuntimeDispatchesByTaskExecution: (taskId: string, executionId: string) =>
+      dispatches.get(`${taskId}:${executionId}`) ?? [],
+    readRuntimeSession: (sessionId: string) =>
+      sessionId === "ses_cancelled" ? { outcome: "cancelled" as const } : null,
+  };
+
+  const basis = readNodeAutoClaimTaskBasisFromProjection(projection as never, {
+    repoId: "scale-repo",
+    nodeId: "node-target",
+    candidateTaskIds: rows.map((row) => row.taskId),
+  });
+  assert.deepEqual(basis.parkedActiveTaskIds.toSorted(), [cancelledTask.taskId, stoppedTask.taskId].toSorted());
+
+  // Wire through readNodeAutoClaimCandidates to verify both negative and positive controls end-to-end.
+  const assignments = rows.map((row) =>
+    makeAssignment({ taskId: row.taskId, targetRef: "node/node-target", assignedByPersonId: "person_owner" }),
+  );
+  const baseFixture = buildAutoClaimScaleFixture({
+    tasks: [],
+    assignments,
+    activeAttempts: [],
+    personTeams: { person_owner: [] },
+  });
+  const customCell = {
+    ...baseFixture.cell,
+    readNodeAutoClaimTaskBasis: async (query: Parameters<NonNullable<RepoCell["readNodeAutoClaimTaskBasis"]>>[0]) =>
+      readNodeAutoClaimTaskBasisFromProjection(projection as never, query),
+  } as unknown as RepoCell;
+  const result = await createDaemonHostRepositoryApi({
+    cells: new Map([[baseFixture.repoId, customCell]]),
+    binding: async () =>
+      ({
+        actor: { principal: { personId: "person_owner" }, executor: null },
+        source: { kind: "node", nodeId: "node-target" },
+        keycloakAuthorization: {
+          session: {
+            provider: {
+              policyRef: "test-policy@1",
+              authority: "test-keycloak",
+              deniedReasonCode: "authorization_denied",
+              readPersonTeams: async () => [],
+              validateUserAccessToken: async () => true,
+              authorize: async () => ({ outcome: "allowed", reasonCode: "granted" }),
+              authorizePerson: async () => ({ outcome: "allowed", reasonCode: "granted" }),
+            },
+            personId: "person_owner",
+            accessToken: "user-token",
+            url: "https://keycloak.test",
+            realm: "harness",
+            clientId: "harness-center",
+          },
+          center: async () => ({
+            provider: {
+              policyRef: "test-policy@1",
+              authority: "test-keycloak",
+              deniedReasonCode: "authorization_denied",
+              readPersonTeams: async () => [],
+              validateUserAccessToken: async () => true,
+              authorize: async () => ({ outcome: "allowed", reasonCode: "granted" }),
+              authorizePerson: async () => ({ outcome: "allowed", reasonCode: "granted" }),
+            },
+            url: "https://keycloak.test",
+            realm: "harness",
+            clientId: "harness-center",
+            accessToken: "center-token",
+          }),
+        },
+      }) as never,
+    now: () => NOW,
+    hostCodedError,
+  } as unknown as DaemonHostApiContext).readNodeAutoClaimCandidates(baseFixture.repoId, baseFixture.fleetAuth);
+  assert.deepEqual(
+    result.candidates.map((candidate) => candidate.taskId),
+    [freshActiveTask.taskId, plannedTask.taskId],
+  );
 });

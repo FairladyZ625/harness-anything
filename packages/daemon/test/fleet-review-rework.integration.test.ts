@@ -729,6 +729,19 @@ test(
           otherNodeReworkCandidates.some((candidate) => candidate.taskId === created.taskId),
           false,
         );
+      } else {
+        const afterApprovalOne = await readAutoDispatchCandidates("node-one"),
+          afterApprovalTwo = await readAutoDispatchCandidates("node-two");
+        assert.equal(
+          afterApprovalOne.some((candidate) => candidate.taskId === created.taskId),
+          false,
+          JSON.stringify(afterApprovalOne),
+        );
+        assert.equal(
+          afterApprovalTwo.some((candidate) => candidate.taskId === created.taskId),
+          false,
+          JSON.stringify(afterApprovalTwo),
+        );
       }
       assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
     }

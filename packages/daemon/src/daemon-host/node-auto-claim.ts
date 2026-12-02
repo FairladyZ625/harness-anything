@@ -186,18 +186,22 @@ export function openNodeAutoClaimLoop<TRepo, TCandidate>(
     runs = new Set<Promise<void>>(),
     inFlight = new Set<string>(),
     released = new Set<string>(),
-    settled = new Map<string, number | null>(),
-    failed = new Map<string, number | null>();
+    settled = new Map<string, number | null>();
+  let failed = new Map<string, number | null>();
   let closed = false,
     pending: Promise<void> | null = null,
-    queuedReason: string | null = null;
+    queuedReason: string | null = null,
+    lastPolicyFingerprint: string | null = null;
   const record = (row: NodeAutoClaimDiagnosticRow): void => {
     rows.push(row);
     if (rows.length > 200) rows.splice(0, rows.length - 200);
     input.onDiagnostic?.(row);
   };
   const scan = async (_reason: string): Promise<void> => {
-    const configured = readNodeAutoClaimPolicy(input.userRoot);
+    const configured = readNodeAutoClaimPolicy(input.userRoot),
+      policyFingerprint = configured.diagnostic === "valid" ? JSON.stringify(configured.policy) : configured.diagnostic;
+    if (lastPolicyFingerprint !== null && policyFingerprint !== lastPolicyFingerprint) failed.clear();
+    lastPolicyFingerprint = policyFingerprint;
     let slots: number;
     try {
       slots = new Set([...(await input.activeTaskKeys()), ...[...inFlight].filter((key) => !released.has(key))]).size;
@@ -378,8 +382,14 @@ export function openNodeAutoClaimLoop<TRepo, TCandidate>(
             inFlight.delete(activeTaskKey);
             released.delete(activeTaskKey);
             runs.delete(run);
-            if (completed) settled.set(activeTaskKey, settlementRevision);
-            else if (!controller.signal.aborted) failed.set(activeTaskKey, settlementRevision);
+            if (completed) {
+              settled.set(activeTaskKey, settlementRevision);
+              if (failed.has(activeTaskKey)) {
+                failed = new Map([...failed].filter(([entryKey]) => entryKey !== activeTaskKey));
+              }
+            } else if (!controller.signal.aborted) {
+              failed.set(activeTaskKey, settlementRevision);
+            }
             void trigger("runtime-settled").catch((error: unknown) => {
               record({
                 repoId,
@@ -403,7 +413,7 @@ export function openNodeAutoClaimLoop<TRepo, TCandidate>(
       if (inFlight.has(releasedKey)) released.add(releasedKey);
     }
     if (closed) return Promise.resolve();
-    if (reason !== "runtime-settled") failed.clear();
+    if (reason === "rpc-wake") failed.clear();
     if (pending) {
       queuedReason = reason;
       return pending;
