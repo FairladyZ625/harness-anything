@@ -10,6 +10,7 @@ import { taskParentIndexDdl } from "./pg-task-parent-index.ts";
 import { traceIndexDdl } from "./pg-trace-index.ts";
 import { decisionReadStatusDdl } from "./pg-decision-read-status.ts";
 import { decisionSearchDdl } from "./pg-decision-search-schema.ts";
+import { kbDocumentSearchDdl } from "./pg-kb-document-schema.ts";
 import { decisionIndexDdl } from "./pg-decision-index-migration.ts";
 import { artifactTimelineDdl } from "./pg-artifact-timeline.ts";
 import { documentMetadataDdl } from "./pg-document-metadata-migration.ts";
@@ -40,6 +41,8 @@ export const PG_REBUILDABLE_PROJECTION_TABLES = Object.freeze([
   "ha_decision_read_status",
   "ha_search_terms",
   "ha_decision_positions",
+  "ha_kb_documents",
+  "ha_kb_search_terms",
   "ha_facts",
   "ha_relations",
   "ha_relation_reader_keys",
@@ -393,6 +396,7 @@ export function projectionDdl(
     ...relationReaderIndexDdl(capabilities),
     ...entityDeclarationDdlStatements(capabilities),
     ...decisionSearchDdl(capabilities),
+    ...kbDocumentSearchDdl(capabilities),
     ...decisionReadStatusDdl(capabilities),
     `CREATE INDEX IF NOT EXISTS ha_document_heads_search_owner ON ha_document_heads
       (tenant_id,project_id,policy_epoch,path,repo_id)`,

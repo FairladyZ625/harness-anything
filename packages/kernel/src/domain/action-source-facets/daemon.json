@@ -3085,6 +3085,13 @@
         "order": 681
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/kb-read-audit.ts#rememberInMemory:bf950b990c9e226d550981a6b1602b3d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1304
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/keycloak-transport-failure.ts#keycloakUnavailableFailure:25f3d333e853cd1f33983c79692c5fda",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -3132,6 +3139,13 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
         "order": 1302
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/local-kb-store.ts#closeLocalKbFtsIndex:6c7137cfa6132cdf0dcce73d35614483",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1305
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/local-kb-store.ts#removeLocalKbBundle:7014a92362be58754bbe654dbb58c947",

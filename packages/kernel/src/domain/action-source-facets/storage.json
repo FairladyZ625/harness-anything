@@ -104,7 +104,7 @@
         "candidateId": "action:packages/storage:packages/storage/src/fleet-basebackup-worker.ts#<module>:d5a7718735d70577dd06dd357b8d3eed",
         "route": "daemon-local-state",
         "role": "technical-port",
-        "port": "node_modules/tar/dist/esm/make-command.d.ts#TarCommand",
+        "port": "node_modules/tar/dist/esm/server/index.d.ts#create",
         "order": 18
       },
       {
@@ -952,6 +952,62 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
         "order": 119
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/kb-document-projection.ts#writeKbRow:08fc2c0807e5041b07364af15e91275c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 1300
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/kb-document-projection.ts#writeKbRow:5909819e24e39adff7c1fdabba866bea",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 1301
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/local-kb-fts-index.ts#createLocalKbFtsIndex.sync:006621c5c6943d60ed4c062b2d8e2fe9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 1302
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/local-kb-fts-index.ts#createLocalKbFtsIndex.sync:2f4f654262664975ae92d23c077bae92",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 1303
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/local-kb-fts-index.ts#createLocalKbFtsIndex.sync:59cfd92ca0b626bee3052eb27d106e25",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 1304
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/local-kb-fts-index.ts#createLocalKbFtsIndex.sync:59cfd92ca0b626bee3052eb27d106e25:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 1305
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/local-kb-fts-index.ts#createLocalKbFtsIndex.sync:81f9fa8aee7c89b18a0cad356b7317fd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 1306
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/local-kb-fts-index.ts#createLocalKbFtsIndex.sync:855d5f13f8bf911fdc1b5b2fba4b60f7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1307
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-database.ts#discardDatabase:54dd0e0e0a9234ac174d8245f064b192",

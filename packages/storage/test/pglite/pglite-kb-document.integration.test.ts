@@ -12,8 +12,8 @@ import { pgliteIntegrationSuite } from "./pglite-runtime.fixture.ts";
 const occurredAt = "2026-11-27T02:00:00.000Z";
 const actor = { principal: { personId: "person_alice" }, executor: null } as const;
 
-pgliteIntegrationSuite("PGlite KB document projection parity", () => {
-  test("PGlite matches SQLite parity across filters/pagination and backfills stale kb_document_version", async () => {
+pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parity", () => {
+  test("PGlite matches SQLite parity across filters, tiered BM25 search, pre-filter ACL, and stale kb_document_version backfill", async () => {
     await withTempStoreAsync(async (rootDir) => {
       const repoId = "pglite-kb",
         storage = {
@@ -34,14 +34,14 @@ pgliteIntegrationSuite("PGlite KB document projection parity", () => {
           documentRevision: 1,
           manifest: {
             title: "PG Spec One",
-            aliases: ["pg-1"],
+            aliases: ["pg-1", "quorum-synonym"],
             summary: "First shared document.",
             domain: "architecture",
             tags: ["parity", "s1"],
             status: "active",
             relations: [],
           },
-          viewMarkdown: "# PG Spec One\n\n## Section A\n\nBody A.\n",
+          viewMarkdown: "# PG Spec One\n\n<!-- page:2 -->\n## Section A\n\nBody A general content.\n",
         }),
         compileKbDocumentUpserted({
           eventId: "event-pg-kb-2",
@@ -54,7 +54,7 @@ pgliteIntegrationSuite("PGlite KB document projection parity", () => {
           documentRevision: 1,
           manifest: {
             title: "PG Spec Two (Superseded)",
-            aliases: [],
+            aliases: ["quorum-synonym"],
             summary: "Superseded doc.",
             domain: "architecture",
             tags: ["parity"],
@@ -62,7 +62,7 @@ pgliteIntegrationSuite("PGlite KB document projection parity", () => {
             supersededBy: "doc_pg_01",
             relations: [],
           },
-          viewMarkdown: "# PG Spec Two\n\nOld.\n",
+          viewMarkdown: "# PG Spec Two\n\nOld quorum-synonym text.\n",
         }),
         compileKbDocumentUpserted({
           eventId: "event-pg-kb-3",
@@ -82,7 +82,28 @@ pgliteIntegrationSuite("PGlite KB document projection parity", () => {
             status: "active",
             relations: [],
           },
-          viewMarkdown: "# PG Spec Three\n\nOps.\n",
+          viewMarkdown: "# PG Spec Three\n\n## Ops Body\n\nGeneric mention of quorum-synonym in body.\n",
+        }),
+        compileKbDocumentUpserted({
+          eventId: "event-pg-kb-4",
+          opId: "op_pg_kb_4",
+          workspaceRevision: 4,
+          actor,
+          source: "local",
+          occurredAt,
+          docId: "doc_pg_04_secret",
+          documentRevision: 1,
+          manifest: {
+            title: "Quorum-Synonym Restricted Policy",
+            aliases: ["quorum-synonym"],
+            summary: "Admin-only quorum-synonym doc.",
+            domain: "security",
+            tags: ["parity", "restricted"],
+            status: "active",
+            allowedReaders: ["person:admin"],
+            relations: [],
+          },
+          viewMarkdown: "# Restricted\n\nSecret quorum-synonym instructions.\n",
         }),
       ];
 
@@ -108,6 +129,55 @@ pgliteIntegrationSuite("PGlite KB document projection parity", () => {
         ]) {
           assert.deepEqual(pgProj.readKbDocuments(query), sqliteProj.readKbDocuments(query));
         }
+
+        // Tiered BM25 parity: aliases (doc_pg_01) beat body (doc_pg_03), superseded hidden by default,
+        // and restricted doc (doc_pg_04_secret) pre-filtered BEFORE LIMIT for viewer!
+        const searchQueries = [
+          { query: "quorum-synonym", aclPrincipals: ["person:viewer"], limit: 10 },
+          { query: "quorum-synonym", aclPrincipals: ["person:viewer"], limit: 1 },
+          { query: "quorum-synonym", aclPrincipals: ["person:admin"], limit: 10 },
+          { query: "quorum-synonym", aclPrincipals: ["person:viewer"], includeArchived: true, limit: 10 },
+          { query: "quorum-synonym", domain: "ops", aclPrincipals: ["person:viewer"], limit: 10 },
+        ];
+        for (const sq of searchQueries) {
+          const pgRes = pgProj.searchKbDocuments(sq);
+          const sqliteRes = sqliteProj.searchKbDocuments(sq);
+          assert.equal(pgRes.status, "ready");
+          assert.equal(sqliteRes.status, "ready");
+          if (pgRes.status === "ready" && sqliteRes.status === "ready") {
+            assert.deepEqual(
+              pgRes.hits.map((h) => ({
+                docId: h.bundle.docId,
+                matchedFields: h.matchedFields,
+                hitHeading: h.hitHeading,
+                hitLine: h.hitLine,
+                hitPage: h.hitPage,
+              })),
+              sqliteRes.hits.map((h) => ({
+                docId: h.bundle.docId,
+                matchedFields: h.matchedFields,
+                hitHeading: h.hitHeading,
+                hitLine: h.hitLine,
+                hitPage: h.hitPage,
+              })),
+              `SQLite/PGlite search parity mismatch for query ${JSON.stringify(sq)}`,
+            );
+          }
+        }
+
+        // Verify viewer gets doc_pg_01 first even with limit=1 (proving pre-filter ACL before LIMIT).
+        const viewerTop1 = pgProj.searchKbDocuments({
+          query: "quorum-synonym",
+          aclPrincipals: ["person:viewer"],
+          limit: 1,
+        });
+        assert.equal(viewerTop1.status, "ready");
+        if (viewerTop1.status === "ready") {
+          assert.deepEqual(
+            viewerTop1.hits.map((h) => h.bundle.docId),
+            ["doc_pg_01"],
+          );
+        }
       } finally {
         sqliteProj.close();
         await sqliteStore.drain();
@@ -115,12 +185,15 @@ pgliteIntegrationSuite("PGlite KB document projection parity", () => {
         await pgStore.drain();
       }
 
-      // Simulate stale kb_document_version and verify pending -> automatic backfill on reopen.
+      // Simulate stale kb_document_version (S1 -> S2 upgrade) and verify pending -> automatic backfill on reopen.
       const backend = await createPGliteStorageBackend({ repoId, storage });
       try {
         await backend.pool.query("DELETE FROM ha_projection_values WHERE model = 'kb-document'");
-        await backend.pool.query("UPDATE ha_projection_meta SET kb_document_version = 0");
+        await backend.pool.query("DELETE FROM ha_kb_search_terms");
+        await backend.pool.query("DELETE FROM ha_kb_documents");
+        await backend.pool.query("UPDATE ha_projection_meta SET kb_document_version = 1");
         assert.equal((await backend.projection.readKbDocuments({ by: "id", docId: "doc_pg_01" })).status, "pending");
+        assert.equal((await backend.projection.searchKbDocuments({ query: "quorum-synonym" })).status, "pending");
       } finally {
         await backend.close();
       }
@@ -128,12 +201,16 @@ pgliteIntegrationSuite("PGlite KB document projection parity", () => {
       const reopenedStore = makeTaskEventStore({ rootDir, repoId, storage });
       const reopenedProj = makeTaskProjection({ rootDir, eventStore: reopenedStore, repoId, storage });
       try {
-        const backfilled = reopenedProj.readKbDocuments({ by: "list", includeArchived: true });
-        assert.equal(backfilled.status, "ready");
-        if (backfilled.status === "ready") {
+        const backfilledSearch = reopenedProj.searchKbDocuments({
+          query: "quorum-synonym",
+          aclPrincipals: ["person:viewer"],
+          limit: 10,
+        });
+        assert.equal(backfilledSearch.status, "ready");
+        if (backfilledSearch.status === "ready") {
           assert.deepEqual(
-            backfilled.records.map((r) => r.docId),
-            ["doc_pg_01", "doc_pg_02", "doc_pg_03"],
+            backfilledSearch.hits.map((h) => h.bundle.docId),
+            ["doc_pg_01", "doc_pg_03"],
           );
         }
       } finally {

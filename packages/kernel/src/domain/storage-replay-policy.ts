@@ -217,7 +217,7 @@ export const canonicalContractDecodePolicy = {
     "policy:packages/kernel:packages/kernel/src/domain/entity-owned-content.ts#validateBinding:974c3f33df7187a4089173ff45a0e6ba",
     "policy:packages/kernel:packages/kernel/src/domain/entity-owned-content.ts#validateDirectory:345bf72313386f0a5682f99ad1c9ffaa",
     "policy:packages/kernel:packages/kernel/src/domain/entity-owned-content.ts#validateRetirement:3055c855ac58258a6b7ea568646c7d9a",
-    "policy:packages/kernel:packages/kernel/src/domain/execution.ts#validateSubmissionV1:edfba661e7ae214b2df6b111d3a7fa67",
+    "policy:packages/kernel:packages/kernel/src/domain/execution.ts#validateSubmissionV1:b5fc224cb1b97484811b81754fd21eac",
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:4def63bc21d8c15a588186d3e1c12395",
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:fcc4fb11caeb704263d54964287dbb66",
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:cc68f418d39e442881b7b91ac8a778c5",

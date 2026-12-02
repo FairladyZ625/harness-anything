@@ -255,7 +255,7 @@ function applyEventProjection(
   projectDispatchLifecycleEvent(db, event);
   projectInboxEvent(db, event);
   projectPeerRequestEvent(db, event);
-  projectKbDocumentEvent(db, event);
+  projectKbDocumentEvent(db, event, readBlob);
   projectArtifactEntityState(db, event);
   if (isPeerRequestEvent(event) || isKbDocumentEvent(event)) {
     insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);

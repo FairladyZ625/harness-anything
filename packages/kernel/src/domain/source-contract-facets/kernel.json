@@ -376,7 +376,7 @@
         "explain": "KbDocumentBundleV1: Document manifest shape validator.",
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/kb-document-bundle.ts#validateKbDocumentManifestV1:ca726a265119a8f15b9fdf8b159ee515",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/kb-document-bundle.ts#validateKbDocumentManifestV1:40eccbac4ca0bf9588c1c6f79bdb3f4b",
             "route": "packages/kernel/src/domain/kb-document-bundle.ts#validateKbDocumentManifestV1"
           }
         ],
@@ -630,7 +630,7 @@
             "route": "packages/kernel/src/domain/execution.ts#validateSubmissionV1"
           },
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/execution.ts#validateSubmissionV1:b947c67d770bad2ab399cb4ccbe2eebc",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/execution.ts#validateSubmissionV1:03699aeb7841999d8bd603c42e297a1d",
             "route": "packages/kernel/src/domain/execution.ts#validateSubmissionV1"
           }
         ],

@@ -491,6 +491,7 @@ export function makeTaskProjectionReader(
       readInbox: taskQueries.readInbox,
       readPeerRequests: taskQueries.readPeerRequests,
       readKbDocuments: taskQueries.readKbDocuments,
+      searchKbDocuments: taskQueries.searchKbDocuments,
       readFact: knowledgeQueries.readFact,
       searchFacts: knowledgeQueries.searchFacts,
       listFactDomainTypes: knowledgeQueries.listFactDomainTypes,

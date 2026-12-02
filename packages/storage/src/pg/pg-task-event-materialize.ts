@@ -234,7 +234,7 @@ async function materializeProjectionEvent(
   await projectPgDispatchLifecycle(client, scope, event);
   await projectPgInbox(client, scope, event);
   await projectPgPeerRequest(client, scope, event);
-  await projectPgKbDocument(client, scope, event);
+  await projectPgKbDocument(client, scope, event, input.readContentBlob);
   await storeEmbeddedRelations(client, scope, event, tables);
   if (!options.terminalMembershipReady)
     await initializePgTerminalMaterialization(client, scope, revision, input.rebuildMaterialization);

@@ -41,6 +41,12 @@ export {
 export { readMarkdownSource, taskEntryToRow } from "./projection/sqlite-task-source.ts";
 export type { TaskSourceEntry } from "./projection/sqlite-task-source.ts";
 export { projectDecisionReadiness } from "./projection/decision-readiness-projection.ts";
+export {
+  createLocalKbFtsIndex,
+  type LocalKbFtsIndex,
+  type LocalKbIndexSyncStats,
+  type LocalKbSearchQuery,
+} from "./projection/local-kb-fts-index.ts";
 export type {
   ColdDecisionProjectionRow,
   ColdRebuildIssue,

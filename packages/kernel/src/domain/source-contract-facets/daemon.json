@@ -1023,7 +1023,7 @@
         "explain": "Wire-response validator for `command-receipt/v2` GUI mutation receipts across entity commands, checking cut fidelity and optional boolean steerSupported only on runtime-spawn, and delegating committed acceptance intervals to kernel `validateReceiptAcceptance`.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:f3a7351be22addd0f6da2758d0a8e1de",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:ea5981f0cb3fc098b67f9341e70fd1a8",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt"
           }
         ],
@@ -2086,7 +2086,7 @@
         "explain": "Thin-protocol wire-shape validator for `execution/v1` submission records (preserving historical pre-completionContract read compatibility); canonical submission admission stays in kernel.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-entities.ts#validateGuiSubmission:7eb617c00722dbc2ae0e5bb5cf7b2d0d",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-entities.ts#validateGuiSubmission:a56453e9d07f8b73d8276988d52bb662",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-entities.ts#validateGuiSubmission"
           }
         ],

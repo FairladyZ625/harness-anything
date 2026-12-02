@@ -27,7 +27,7 @@ import {
   localLedgerBackupFileSystem,
   localRuntimeStateFileSystem,
 } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
-import { writeFileDurably } from "@harness-anything/storage";
+import { createLocalKbFtsIndex, writeFileDurably, type LocalKbFtsIndex } from "@harness-anything/storage";
 
 const REPO_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
 const MARKDOWN_EXT_PATTERN = /\.(?:md|markdown)$/iu;
@@ -216,6 +216,7 @@ function buildMountedBundle(
       ...(frontmatter.supersededBy === undefined ? {} : { supersededBy: frontmatter.supersededBy }),
       ...(frontmatter.validFrom === undefined ? {} : { validFrom: frontmatter.validFrom }),
       ...(frontmatter.validTo === undefined ? {} : { validTo: frontmatter.validTo }),
+      ...(frontmatter.allowedReaders === undefined ? {} : { allowedReaders: frontmatter.allowedReaders }),
       relations: frontmatter.relations,
       outline,
     },
@@ -324,6 +325,9 @@ export function putLocalKbBundle(userRoot: string, repoId: string, input: LocalK
     ...(input.manifest.supersededBy === undefined ? {} : { supersededBy: input.manifest.supersededBy }),
     ...(input.manifest.validFrom === undefined ? {} : { validFrom: input.manifest.validFrom }),
     ...(input.manifest.validTo === undefined ? {} : { validTo: input.manifest.validTo }),
+    ...(input.manifest.allowedReaders !== undefined && input.manifest.allowedReaders.length > 0
+      ? { allowedReaders: [...input.manifest.allowedReaders] }
+      : {}),
     relations: [...input.manifest.relations],
     outline: [...outline],
   };
@@ -525,19 +529,64 @@ export function writeLocalMountedMarkdown(
   return buildMountedBundle(mount, canonicalRoot, realFile, normalizedRel, input.markdown, stat.mtime.toISOString());
 }
 
+const localKbFtsIndexes = new Map<string, LocalKbFtsIndex>();
+
+function localKbIndexKey(userRoot: string, repoId: string): string {
+  return `${path.resolve(userRoot)}\0${repoId}`;
+}
+
+function getOrCreateLocalKbFtsIndex(userRoot: string, repoId: string): LocalKbFtsIndex {
+  const key = localKbIndexKey(userRoot, repoId);
+  let index = localKbFtsIndexes.get(key);
+  if (!index) {
+    index = createLocalKbFtsIndex();
+    localKbFtsIndexes.set(key, index);
+  }
+  return index;
+}
+
+export function closeLocalKbFtsIndex(userRoot: string, repoId: string): void {
+  const key = localKbIndexKey(userRoot, repoId);
+  const existing = localKbFtsIndexes.get(key);
+  if (existing) {
+    existing.close();
+    localKbFtsIndexes.delete(key);
+  }
+}
+
 /** Host-local implementation of `LocalKbStorePort` scoped to `<userRoot>/local-kb/<repoId>/`. */
 export function createLocalKbStorePort(userRoot: string, repoId: string): LocalKbStorePort {
+  const listBundles = (): readonly KbDocumentBundleV1[] => {
+    const byId = new Map<string, KbDocumentBundleV1>();
+    for (const entry of scanAllMountEntries(userRoot, repoId)) {
+      byId.set(entry.bundle.docId, entry.bundle);
+    }
+    for (const managed of listManagedBundles(userRoot, repoId)) {
+      byId.set(managed.docId, managed);
+    }
+    return [...byId.values()].sort((a, b) => a.docId.localeCompare(b.docId));
+  };
+
+  const readView = (docId: string): string | null => {
+    if (!isValidKbDocId(docId)) return null;
+    const managed = readManagedBundle(userRoot, repoId, docId);
+    if (managed) {
+      const viewPath = path.join(localKbBundlesDir(userRoot, repoId), docId, "view.md");
+      assertNotSymlink(viewPath, `Local KB view ${docId}`);
+      return existsSync(viewPath) ? readFileSync(viewPath, "utf8") : null;
+    }
+    const mounted = scanAllMountEntries(userRoot, repoId).find((entry) => entry.bundle.docId === docId);
+    if (!mounted) return null;
+    assertNotSymlink(mounted.absolutePath, `Mounted KB view ${docId}`);
+    const realFile = realpathSync.native(mounted.absolutePath);
+    if (!isPathInsideRoot(mounted.canonicalRoot, realFile)) {
+      throw new LocalKbStoreError("kb_path_escape", `Mounted KB view ${docId} escapes its mount root.`);
+    }
+    return readFileSync(realFile, "utf8");
+  };
+
   return {
-    listBundles: () => {
-      const byId = new Map<string, KbDocumentBundleV1>();
-      for (const entry of scanAllMountEntries(userRoot, repoId)) {
-        byId.set(entry.bundle.docId, entry.bundle);
-      }
-      for (const managed of listManagedBundles(userRoot, repoId)) {
-        byId.set(managed.docId, managed);
-      }
-      return [...byId.values()].sort((a, b) => a.docId.localeCompare(b.docId));
-    },
+    listBundles,
     getBundle: (docId) => {
       if (!isValidKbDocId(docId)) return null;
       const managed = readManagedBundle(userRoot, repoId, docId);
@@ -545,22 +594,12 @@ export function createLocalKbStorePort(userRoot: string, repoId: string): LocalK
       const mounted = scanAllMountEntries(userRoot, repoId).find((entry) => entry.bundle.docId === docId);
       return mounted?.bundle ?? null;
     },
-    readView: (docId) => {
-      if (!isValidKbDocId(docId)) return null;
-      const managed = readManagedBundle(userRoot, repoId, docId);
-      if (managed) {
-        const viewPath = path.join(localKbBundlesDir(userRoot, repoId), docId, "view.md");
-        assertNotSymlink(viewPath, `Local KB view ${docId}`);
-        return existsSync(viewPath) ? readFileSync(viewPath, "utf8") : null;
-      }
-      const mounted = scanAllMountEntries(userRoot, repoId).find((entry) => entry.bundle.docId === docId);
-      if (!mounted) return null;
-      assertNotSymlink(mounted.absolutePath, `Mounted KB view ${docId}`);
-      const realFile = realpathSync.native(mounted.absolutePath);
-      if (!isPathInsideRoot(mounted.canonicalRoot, realFile)) {
-        throw new LocalKbStoreError("kb_path_escape", `Mounted KB view ${docId} escapes its mount root.`);
-      }
-      return readFileSync(realFile, "utf8");
+    readView,
+    searchBundles: (query) => {
+      const index = getOrCreateLocalKbFtsIndex(userRoot, repoId);
+      // Incremental document-level sync: only reads views and updates FTS rows for changed bundles.
+      index.sync(listBundles(), readView);
+      return index.search(query);
     },
     putBundle: (input) => putLocalKbBundle(userRoot, repoId, input),
     removeBundle: (docId, options) => removeLocalKbBundle(userRoot, repoId, docId, options),

@@ -184,8 +184,143 @@ test("Thin CLI renders human output for kb-catalog, kb-outline, and kb-read rece
       endLine: 5,
       totalLines: 20,
       content: "# Overview\n\nBody.",
+      readRef: {
+        ref: "doc_spec_01@1",
+        scope: "shared",
+        docId: "doc_spec_01",
+        revision: 1,
+        range: "section:Overview (L1..L5)",
+      },
     }),
   });
-  assert.ok(readRendered.text.includes('section="Overview" L1..L5/20'));
+  assert.ok(readRendered.text.includes('section="Overview" L1..L5/20 ref=doc_spec_01@1'));
   assert.ok(readRendered.text.includes("# Overview\n\nBody."));
+});
+
+test("Thin CLI parses and renders ha kb search and ha kb trace commands", () => {
+  const search = parseThinCommand(
+    [
+      "kb",
+      "search",
+      "tiered bm25",
+      "--scope",
+      "all",
+      "--domain",
+      "architecture",
+      "--tag",
+      "s2",
+      "--include-archived",
+      "--limit",
+      "15",
+    ],
+    ROOT,
+  );
+  assert.equal(search.ok, true);
+  if (search.ok) {
+    assert.equal(search.command.method, "repo.task.read");
+    assert.deepEqual(search.command.action, {
+      kind: "kb-search",
+      query: "tiered bm25",
+      scope: "all",
+      domain: "architecture",
+      tag: "s2",
+      includeArchived: true,
+      limit: 15,
+    });
+  }
+
+  const missingQuery = parseThinCommand(["kb", "search", "--scope", "shared"], ROOT);
+  assert.equal(missingQuery.ok, false);
+  if (!missingQuery.ok) assert.equal(missingQuery.code, "missing_field");
+
+  const trace = parseThinCommand(["kb", "trace", "doc_spec_01", "--depth", "2", "--scope", "shared"], ROOT);
+  assert.equal(trace.ok, true);
+  if (trace.ok) {
+    assert.equal(trace.command.method, "repo.task.read");
+    assert.deepEqual(trace.command.action, {
+      kind: "kb-trace",
+      target: "doc_spec_01",
+      depth: 2,
+      scope: "shared",
+    });
+  }
+
+  const putWithAclAndRelations = parseThinCommand(
+    [
+      "kb",
+      "put",
+      "doc_spec_02",
+      "--scope",
+      "shared",
+      "--title",
+      "Restricted Spec",
+      "--relation",
+      "supersedes:doc_spec_01",
+      "--relation",
+      "related_decision:decision/dec_D75C5F36D3E0C4D2346D4B3961",
+      "--allow-reader",
+      "person:admin",
+      "--content",
+      "# Restricted\n",
+    ],
+    ROOT,
+  );
+  assert.equal(putWithAclAndRelations.ok, true);
+  if (putWithAclAndRelations.ok) {
+    assert.deepEqual(putWithAclAndRelations.command.action, {
+      kind: "kb-put",
+      docId: "doc_spec_02",
+      scope: "shared",
+      title: "Restricted Spec",
+      relations: ["supersedes:doc_spec_01", "related_decision:decision/dec_D75C5F36D3E0C4D2346D4B3961"],
+      allowedReaders: ["person:admin"],
+      content: "# Restricted\n",
+    });
+  }
+
+  const searchRendered = renderCliReceipt({
+    ok: true,
+    command: "kb-search",
+    evidence: JSON.stringify({
+      schema: "kb-search/v1",
+      query: "bm25",
+      hits: [
+        {
+          scope: "shared",
+          score: 3.1,
+          hitHeading: "Ranking",
+          hitLine: 12,
+          hitPage: 2,
+          card: {
+            docId: "doc_spec_01",
+            scope: "shared",
+            status: "active",
+            title: "BM25 Guide",
+            summary: "Tiered weights.",
+          },
+        },
+      ],
+    }),
+  });
+  assert.ok(searchRendered.text.includes("DOC_ID\tSCOPE\tSTATUS\tHEADING\tLOC\tTITLE\tSUMMARY"));
+  assert.ok(searchRendered.text.includes("doc_spec_01\tshared\tactive\tRanking\tL12 p.2\tBM25 Guide\tTiered weights."));
+
+  const traceRendered = renderCliReceipt({
+    ok: true,
+    command: "kb-trace",
+    evidence: JSON.stringify({
+      schema: "kb-trace/v1",
+      target: "doc_spec_02",
+      targetKind: "kb_document",
+      scope: "shared",
+      depth: 2,
+      nodes: [
+        { id: "kb/doc_spec_02", kind: "kb_document", hop: 0, scope: "shared", status: "active", title: "Spec v2" },
+        { id: "kb/doc_spec_01", kind: "kb_document", hop: 1, scope: "shared", status: "superseded", title: "Spec v1" },
+      ],
+      edges: [{ from: "kb/doc_spec_02", to: "kb/doc_spec_01", type: "supersedes", direction: "outgoing", hop: 1 }],
+    }),
+  });
+  assert.ok(traceRendered.text.includes("kb-trace: doc_spec_02 (kb_document, scope=shared, depth=2)"));
+  assert.ok(traceRendered.text.includes("kb/doc_spec_02 --[supersedes hop=1]--> kb/doc_spec_01"));
 });

@@ -110,6 +110,12 @@ export function makePgTaskProjection(
       reader.backfillKbDocuments();
       return queries.readKbDocuments(query);
     },
+    searchKbDocuments: (query) => {
+      const read = queries.searchKbDocuments(query);
+      if (read.status !== "pending" || read.watermark !== read.sourceRevision) return read;
+      reader.backfillKbDocuments();
+      return queries.searchKbDocuments(query);
+    },
     path: reader.path,
     close: reader.close,
     apply: (event) => {

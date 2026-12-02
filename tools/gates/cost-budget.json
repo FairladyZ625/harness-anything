@@ -806,11 +806,17 @@
         "command:kb-catalog": {
           "measurements": ["cli-kb-catalog"]
         },
+        "command:kb-search": {
+          "measurements": ["cli-kb-search"]
+        },
         "command:kb-outline": {
           "measurements": ["cli-kb-outline"]
         },
         "command:kb-read": {
           "measurements": ["cli-kb-read"]
+        },
+        "command:kb-trace": {
+          "measurements": ["cli-kb-trace"]
         },
         "command:dossier-context": {
           "measurements": ["dossier-context"]
