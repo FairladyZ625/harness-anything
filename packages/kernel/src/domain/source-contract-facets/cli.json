@@ -43,7 +43,7 @@
         "explain": "doctorInvocation: Document command invocation syntax checking for doctor diagnostics.",
         "sources": [
           {
-            "candidateId": "judgment:packages/cli:packages/cli/src/cli/thin-command-doctor.ts#validateInvocation:5a79aad9dde057b827cb6f451ea6a6ca",
+            "candidateId": "judgment:packages/cli:packages/cli/src/cli/thin-command-doctor.ts#validateInvocation:72fd250ac798d278177bf8b0d3ddc230",
             "route": "packages/cli/src/cli/thin-command-doctor.ts#validateInvocation"
           }
         ],

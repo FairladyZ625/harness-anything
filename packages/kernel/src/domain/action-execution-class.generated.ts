@@ -65,6 +65,7 @@ export const actionExecutionClasses: Readonly<Record<string, ActionExecutionClas
     ["doc-retire", "repo-write"],
     ["doc-submit", "repo-write"],
     ["dossier-synthesize", "repo-write"],
+    ["edge-auto-upgrade", "admin"],
     ["entity-archive", "repo-write"],
     ["entity-delete", "repo-write"],
     ["entity-import", "repo-write"],

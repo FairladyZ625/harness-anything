@@ -746,6 +746,9 @@
         "read": false
       }
     },
+    "edge-auto-upgrade": {
+      "owner": "daemon"
+    },
     "entity-archive": {
       "owner": "entity"
     },

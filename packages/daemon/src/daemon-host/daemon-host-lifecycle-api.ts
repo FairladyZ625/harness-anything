@@ -594,9 +594,36 @@ export function createDaemonHostLifecycleApi(
             ([repoId, warning]) => `[repoId=${repoId} role=remote-edge] ${warning.message}`,
           ),
         ],
-        statusSummary = fleetWarnings.length
-          ? `${summary}\nFleet version warning: ${fleetWarnings.join(" | ")} Run ha edge upgrade.`
-          : summary;
+        autoUpgrade = context.edgeAutoUpgradeStatus?.(),
+        autoUpgradeSummary = autoUpgrade
+          ? {
+              enabled: autoUpgrade.enabled,
+              configuration: autoUpgrade.configuration,
+              decision: autoUpgrade.decision,
+              targetCommit: autoUpgrade.targetCommit,
+              reason: autoUpgrade.reason,
+              lockHeld: autoUpgrade.lockHeld,
+              blockedCommitCount: autoUpgrade.blockedCommits.length,
+              activeRuntimeCount: autoUpgrade.activeRuntimeCount,
+              activeDispatchStreamCount: autoUpgrade.activeDispatchStreamCount,
+            }
+          : undefined,
+        autoUpgradeLine =
+          autoUpgrade &&
+          (autoUpgrade.enabled ||
+            autoUpgrade.blockedCommits.length > 0 ||
+            autoUpgrade.lockHeld ||
+            autoUpgrade.configuration !== "missing")
+            ? `\nEdge auto-upgrade: enabled=${autoUpgrade.enabled ? "yes" : "no"} decision=${autoUpgrade.decision}` +
+              `${autoUpgrade.targetCommit ? ` target=${autoUpgrade.targetCommit.slice(0, 12)}` : ""}` +
+              `${autoUpgrade.blockedCommits.length > 0 ? ` blocked=${autoUpgrade.blockedCommits.length}` : ""}` +
+              ` reason=${autoUpgrade.reason}`
+            : "",
+        statusSummary = `${
+          fleetWarnings.length
+            ? `${summary}\nFleet version warning: ${fleetWarnings.join(" | ")} Run ha edge upgrade.`
+            : summary
+        }${autoUpgradeLine}`;
       return {
         daemonId: context.input.daemonId,
         pid: process.pid,
@@ -615,6 +642,7 @@ export function createDaemonHostLifecycleApi(
           ...disabledRepos,
         ].sort((a, b) => a.repoId.localeCompare(b.repoId)),
         fleetVersionWarnings: fleetWarnings,
+        ...(autoUpgradeSummary ? { edgeAutoUpgrade: autoUpgradeSummary } : {}),
         summary: statusSummary,
       };
     },

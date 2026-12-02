@@ -64,6 +64,7 @@ import {
   parseNodeAutoDispatchSnapshot,
   type NodeAutoDispatchCandidate,
 } from "./node-auto-dispatch.ts";
+import { openDaemonEdgeAutoUpgradeService } from "./edge-auto-upgrade.ts";
 import {
   readNodeAutoClaimDiagnostics,
   readNodeAutoClaimPolicy,
@@ -520,6 +521,17 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         ...(row.agentId ? { agentId: row.agentId } : {}),
       });
     },
+    pauseReason: () => edgeAutoUpgradeService.loop.isAutoClaimPaused(),
+  });
+  const edgeAutoUpgradeService = openDaemonEdgeAutoUpgradeService({
+    userRoot: input.userRoot,
+    daemonId: input.daemonId,
+    now,
+    fleetVersionWarnings,
+    edgeRuntimeOwners,
+    remoteEdgeRoots: () => autoClaimRepos().map((repo) => repo.rootDir),
+    autoClaimInFlightCount: () => autoClaimLoop.inFlightCount(),
+    onAutoClaimResume: () => void autoClaimLoop.trigger("edge-auto-upgrade-resumed").catch(consumeKnownError),
   });
   const autoDispatchSessionGuard = createBackgroundAutoDispatchSessionGuard({
     readPersonalAccessToken: async (rootDir) =>
@@ -771,6 +783,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             return receipt as JsonObject;
           },
           onTaskSettled: (taskId) => {
+            void edgeAutoUpgradeService.loop.trigger("runtime-terminal").catch(consumeKnownError);
             void autoClaimLoop.trigger("runtime-terminal", { repoId, taskId }).catch((error: unknown) => {
               process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
                 code: "NODE_AUTO_CLAIM_SCAN_FAILED",
@@ -1197,6 +1210,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     },
     edgeRuntimeOwners,
     fleetVersionWarnings,
+    edgeAutoUpgradeStatus: () => edgeAutoUpgradeService.loop.snapshot(),
     runtimeRecoveryWatch,
     runtimeDaemonRoute,
     scheduleScheduler,
@@ -1313,6 +1327,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         authorizationDecision: authorizationDecision as unknown as JsonObject,
       };
     },
+    configureEdgeAutoUpgrade: (request, auth) => edgeAutoUpgradeService.configure(request, auth),
     home,
     identityCenter: keycloakCenter,
     readRepositoryMembers: async (repoId, auth) => {
@@ -1647,6 +1662,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       let failure: unknown;
       const teardown: readonly (readonly [phase: string, step: () => Promise<unknown>])[] = [
         ["auto-claim.close", () => autoClaimLoop.close()],
+        ["edge-auto-upgrade.close", () => edgeAutoUpgradeService.loop.close()],
         ["auto-dispatch.close", () => autoDispatchLoop.close()],
         ["center-review-fallback.close", () => centerReviewLoop.close()],
         ["resident-ceo.close", () => closeResidentCeos()],
@@ -1697,6 +1713,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     onRepointCommitted: (repoId) => restoreResidentCeos({ repoId, resetEventCursor: true }),
     recordLifecycle: input.recordLifecycle,
   });
+  const setFleetVersionWarning = (repoId: string, warning: FleetVersionWarning | null): void => {
+    if (warning === null) fleetVersionWarnings.delete(repoId);
+    else fleetVersionWarnings.set(repoId, warning);
+    void edgeAutoUpgradeService.loop.trigger("version-warning").catch(consumeKnownError);
+  };
   const startReplicaSyncs = (admittedRepoId?: string): void => {
     if (closing) return;
     if (admittedRepoId) autoRepointCoordinator.clearLatch(admittedRepoId);
@@ -1730,7 +1751,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             });
           }
         }
-        fleetVersionWarnings.delete(repo.repoId);
+        setFleetVersionWarning(repo.repoId, null);
         continue;
       }
       activeRemoteEdges.add(repo.repoId);
@@ -1741,7 +1762,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         connection = JSON.stringify([rootDir, streamConfig]);
       if (!stagedConfig && autoRepointCoordinator.isLatched(repo.repoId, connection)) continue;
       if (running?.config === connection) continue;
-      fleetVersionWarnings.delete(repo.repoId);
+      setFleetVersionWarning(repo.repoId, null);
       running?.controller.abort();
       const controller = new AbortController(),
         replicaSync = { controller, config: connection, task: Promise.resolve() };
@@ -1782,10 +1803,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         diskQuotaBytes: config.quotaBytes,
         signal: controller.signal,
         shutdownSignal: closeController.signal,
-        onVersionWarning: (warning) => {
-          if (warning === null) fleetVersionWarnings.delete(repo.repoId);
-          else fleetVersionWarnings.set(repo.repoId, warning);
-        },
+        onVersionWarning: (warning) => setFleetVersionWarning(repo.repoId, warning),
         onRevoked: () => {
           revokeFleetMirrorTree(rootDir);
           refreshEdgeReplicaStatus();
@@ -1892,7 +1910,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       replicaSyncControllers.delete(repoId);
       standbyCandidateAnnouncer.clear(repoId);
       autoRepointCoordinator.clearLatch(repoId);
-      fleetVersionWarnings.delete(repoId);
+      setFleetVersionWarning(repoId, null);
       runtimeRecoveryWatch.observeConfirm(repoId, null, now());
     }
   };

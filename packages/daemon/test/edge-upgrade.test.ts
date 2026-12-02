@@ -1,7 +1,7 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -18,6 +18,12 @@ import {
   type EdgeUpgradeInstallerInvocation,
   type EdgeUpgradeProgress,
 } from "../src/daemon-host/client/edge-upgrade.ts";
+import {
+  applyEdgeAutoUpgradeOperation,
+  edgeAutoUpgradeLockPath,
+  readEdgeAutoUpgradePolicy,
+} from "../src/daemon-host/edge-auto-upgrade-config.ts";
+import { decideEdgeAutoUpgrade } from "../src/daemon-host/edge-auto-upgrade.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import type { JsonObject } from "../src/daemon-host/protocol/json-rpc-types.ts";
 
@@ -537,4 +543,147 @@ test("checkEdgeUpgradeStatus detects center commit from protocol_version_unsuppo
   assert.equal(status.localCommit, COMMIT_A);
   assert.equal(status.centerCommit, COMMIT_B);
   assert.equal(status.updateAvailable, true);
+});
+
+test("runEdgeUpgrade --auto rejects non-origin/main ancestor commit and records circuit-broken blockedCommits", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  applyEdgeAutoUpgradeOperation(fixture.userRoot, "enable", { stabilizeDelayMs: 0 });
+  const gitCalls: string[][] = [];
+  let installerCalled = false;
+
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    rootDir: fixture.repoRoot,
+    toRef: COMMIT_B,
+    auto: true,
+    env: {},
+    runGit: async (_root, args) => {
+      gitCalls.push([...args]);
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${COMMIT_A}\n`, stderr: "" };
+      if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+      if (args[0] === "status") return { stdout: "", stderr: "" };
+      if (args[0] === "fetch") return { stdout: "", stderr: "" };
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+        throw new Error(`commit ${COMMIT_B} is not an ancestor of origin/main`);
+      }
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async () => {
+      installerCalled = true;
+      return { exitCode: 0, stdout: "", stderr: "" };
+    },
+  });
+
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.code, "edge_upgrade_untrusted_commit");
+  assert.equal(installerCalled, false);
+  assert.ok(gitCalls.some((args) => args[0] === "fetch" && args[1] === "origin" && args[2] === "main"));
+  assert.ok(
+    gitCalls.some(
+      (args) =>
+        args[0] === "merge-base" && args[1] === "--is-ancestor" && args[2] === COMMIT_B && args[3] === "origin/main",
+    ),
+  );
+
+  const policy = readEdgeAutoUpgradePolicy(fixture.userRoot);
+  assert.equal(policy.diagnostic, "valid");
+  assert.equal(policy.policy.blockedCommits.length, 1);
+  assert.equal(policy.policy.blockedCommits[0]?.commit, COMMIT_B);
+  assert.equal(policy.policy.blockedCommits[0]?.circuitBroken, true);
+  assert.equal(policy.policy.blockedCommits[0]?.lastFailureCode, "edge_upgrade_untrusted_commit");
+  assert.equal(existsSync(edgeAutoUpgradeLockPath(fixture.userRoot)), false);
+});
+
+test("cross-process edge-auto-upgrade.lock blocks concurrent runEdgeUpgrade", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  writeFileSync(edgeAutoUpgradeLockPath(fixture.userRoot), `${process.pid}\n`);
+
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    rootDir: fixture.repoRoot,
+    toRef: COMMIT_B,
+    auto: true,
+    env: {},
+  });
+
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.code, "edge_upgrade_in_progress");
+});
+
+test("runEdgeUpgrade --auto records circuit break after rollback so second trigger does not relaunch", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  applyEdgeAutoUpgradeOperation(fixture.userRoot, "enable", { stabilizeDelayMs: 0 });
+  let head = COMMIT_A;
+  let attempt = 0;
+
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    rootDir: fixture.repoRoot,
+    toRef: COMMIT_B,
+    auto: true,
+    offline: true,
+    env: {},
+    pollIntervalMs: 5,
+    handoffTimeoutMs: 2_000,
+    readDiskBuildId: () => head,
+    runGit: async (_root, args) => {
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${head}\n`, stderr: "" };
+      if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+      if (args[0] === "status") return { stdout: "", stderr: "" };
+      if (args[0] === "merge-base" && args[1] === "--is-ancestor") return { stdout: "", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "--verify") {
+        const ref = args.at(-1)!.replace(/\^\{commit\}$/u, "");
+        return { stdout: `${ref}\n`, stderr: "" };
+      }
+      if (args[0] === "checkout") {
+        head = args.at(-1)!;
+        return { stdout: "", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async (invocation) => {
+      attempt += 1;
+      head = invocation.ref;
+      return attempt === 1
+        ? { exitCode: 1, stdout: "", stderr: "build failed" }
+        : { exitCode: 0, stdout: "", stderr: "" };
+    },
+    requestDaemonRpc: async (_socket, method) => {
+      if (method === "daemon.status") {
+        return {
+          ok: true,
+          pid: 1001,
+          build: { commit: COMMIT_A, loadedBuildId: COMMIT_A, diskBuildId: head, drifted: false },
+        };
+      }
+      if (method === "daemon.fleet.edge.sync") return { ok: true, ackCut: 5, lagRevisions: 0, mirrorOutcome: "clean" };
+      throw new Error(`unexpected ${method}`);
+    },
+  });
+
+  assert.equal(receipt.ok, false);
+  assert.equal(receipt.outcome, "rolled_back");
+  const loaded = readEdgeAutoUpgradePolicy(fixture.userRoot);
+  assert.equal(loaded.policy.blockedCommits.length, 1);
+  assert.equal(loaded.policy.blockedCommits[0]?.commit, COMMIT_B);
+  assert.equal(loaded.policy.blockedCommits[0]?.circuitBroken, true);
+
+  const nextDecision = decideEdgeAutoUpgrade({
+    policy: loaded.policy,
+    policyDiagnostic: loaded.diagnostic,
+    localBuildCommit: COMMIT_A,
+    warnings: [{ repoId: fixture.repoId, centerBuildCommit: COMMIT_B, localBuildCommit: COMMIT_A }],
+    firstDriftObservedAtMs: null,
+    observedTargetCommit: null,
+    nowMs: Date.now(),
+    activity: { activeRuntimeCount: 0, activeDispatchStreamCount: 0 },
+    lockHeld: false,
+  });
+  assert.equal(nextDecision.decision, "circuit_broken");
 });

@@ -312,6 +312,17 @@ export interface DaemonHost {
     }[];
     readonly repos: readonly RepoCellStatus[];
     readonly fleetVersionWarnings?: readonly string[];
+    readonly edgeAutoUpgrade?: {
+      readonly enabled: boolean;
+      readonly configuration: string;
+      readonly decision: OperationalStatus.EdgeAutoUpgradePhase;
+      readonly targetCommit: string | null;
+      readonly reason: string;
+      readonly lockHeld: boolean;
+      readonly blockedCommitCount: number;
+      readonly activeRuntimeCount: number;
+      readonly activeDispatchStreamCount: number;
+    };
     readonly summary: string;
   };
   /** Lightweight queue snapshot from loaded cells only; no registry/build/cell re-read. */
@@ -328,6 +339,7 @@ export interface DaemonHost {
     readonly reasons: readonly string[];
   };
   readonly configureNodeAutoClaim: (policy: unknown, auth: DaemonAuthenticationContext) => Promise<JsonObject>;
+  readonly configureEdgeAutoUpgrade: (request: unknown, auth: DaemonAuthenticationContext) => Promise<JsonObject>;
   readonly pendingFleetDeliveries: () => number;
   readonly startAttachments: () => void;
   readonly attachmentsSettled: () => Promise<void>;

@@ -211,6 +211,18 @@ export type EdgeUpgradeOutcome = (typeof edgeUpgradeOutcomeWords)[number];
 export const edgeUpgradeStateOutcomeWords = ["in_progress", "upgraded", "rolled_back", "failed"] as const;
 export type EdgeUpgradeStateOutcome = (typeof edgeUpgradeStateOutcomeWords)[number];
 
+export const edgeAutoUpgradePhaseWords = [
+  "disabled",
+  "up_to_date",
+  "deferred_conflict",
+  "waiting_delay",
+  "draining",
+  "backoff",
+  "circuit_broken",
+  "launch",
+] as const;
+export type EdgeAutoUpgradePhase = (typeof edgeAutoUpgradePhaseWords)[number];
+
 export const windowsDefenderPreflightStatusWords = [
   "skipped",
   "covered",

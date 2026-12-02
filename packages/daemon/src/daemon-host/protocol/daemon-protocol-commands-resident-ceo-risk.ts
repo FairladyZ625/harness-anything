@@ -191,6 +191,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "preset-init": "high_impact_governance",
   "vertical-init": "high_impact_governance",
   "daemon-node-auto-claim": "high_impact_governance",
+  "edge-auto-upgrade": "host_admin_forbidden",
   "script-run": "host_admin_forbidden",
   "preset-run-start": "host_admin_forbidden",
   // Host, identity, storage and fleet administration.

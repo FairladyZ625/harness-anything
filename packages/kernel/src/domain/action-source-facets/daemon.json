@@ -6681,6 +6681,14 @@
         "order": 0
       }
     ],
+    "edge-auto-upgrade": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.setFleetVersionWarning:dde5ba80e4baaa78ca6d81d8999633c3",
+        "route": "edge-auto-upgrade",
+        "role": "support",
+        "order": 0
+      }
+    ],
     "kb-publish": [
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/kb-publish-action.ts#runHostKbPublishAction.center.readExisting.receipt:b5abd1f3c49dee239ef765b4de57bfde",

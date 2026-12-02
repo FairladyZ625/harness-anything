@@ -306,6 +306,7 @@ export function createJsonRpcProtocolServer(options: {
       method === "daemon.status" ||
       method === "daemon.stop" ||
       method === "daemon.nodeAutoClaim.configure" ||
+      method === "daemon.edgeAutoUpgrade.configure" ||
       (method === "daemon.fleet.edge.sync" && params.payload.repoint === true);
     if (daemonControl && executionCredential !== undefined)
       return reply(method, protocolFailure(method, executionCredentialRejected()));
@@ -420,6 +421,13 @@ export function createJsonRpcProtocolServer(options: {
     if (request.method === "daemon.nodeAutoClaim.configure" && method === request.method) {
       try {
         return reply(method, await options.host.configureNodeAutoClaim(params.policy, options.authContext));
+      } catch (error) {
+        return reply(method, protocolFailure(method, error));
+      }
+    }
+    if (request.method === "daemon.edgeAutoUpgrade.configure" && method === request.method) {
+      try {
+        return reply(method, await options.host.configureEdgeAutoUpgrade(params, options.authContext));
       } catch (error) {
         return reply(method, protocolFailure(method, error));
       }

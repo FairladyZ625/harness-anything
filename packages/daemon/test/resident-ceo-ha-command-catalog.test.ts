@@ -58,6 +58,7 @@ test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk t
     "runtime-batch",
     "script-run",
     "rbac-bootstrap",
+    "edge-auto-upgrade",
     "migrate-storage",
     "kb-import",
   ]) {
