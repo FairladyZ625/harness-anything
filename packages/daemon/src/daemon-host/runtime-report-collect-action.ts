@@ -15,21 +15,40 @@ import type { RepoCellBinding, RepoCellOperationalContext, RepoTaskAction } from
 
 export { runtimeReportKinds, type RuntimeReportKind };
 
+interface TaskThreadObserverEntry {
+  readonly observer: (taskId: string) => void;
+  readonly isActive: () => boolean;
+}
+
 const collectWaiters = new Map<string, Set<() => void>>();
-const taskThreadObservers = new Map<string, Set<(taskId: string) => void>>();
+const taskThreadObservers = new Map<string, Set<TaskThreadObserverEntry>>();
+
+function hasActiveTaskThreadObserver(repoId: string): boolean {
+  const listeners = taskThreadObservers.get(repoId);
+  if (!listeners || listeners.size === 0) return false;
+  for (const entry of listeners) {
+    if (entry.isActive()) return true;
+  }
+  return false;
+}
 
 /** Register a task-thread wake observer notified whenever a canonical event touches `task:<taskId>`. */
-export function registerTaskThreadCommitObserver(repoId: string, observer: (taskId: string) => void): () => void {
+export function registerTaskThreadCommitObserver(
+  repoId: string,
+  observer: (taskId: string) => void,
+  isActive: () => boolean = () => true,
+): () => void {
   let listeners = taskThreadObservers.get(repoId);
   if (!listeners) {
     listeners = new Set();
     taskThreadObservers.set(repoId, listeners);
   }
-  listeners.add(observer);
+  const entry: TaskThreadObserverEntry = { observer, isActive };
+  listeners.add(entry);
   return () => {
     const current = taskThreadObservers.get(repoId);
     if (!current) return;
-    current.delete(observer);
+    current.delete(entry);
     if (current.size === 0) taskThreadObservers.delete(repoId);
   };
 }
@@ -46,7 +65,9 @@ export function notifyRuntimeCollectWaiters(repoId: string, taskIds: readonly (s
     if (!taskId || notified.has(taskId)) continue;
     notified.add(taskId);
     if (threadListeners && threadListeners.size > 0) {
-      for (const observer of [...threadListeners]) observer(taskId);
+      for (const entry of [...threadListeners]) {
+        if (entry.isActive()) entry.observer(taskId);
+      }
     }
     const key = collectWaitKey(repoId, taskId),
       listeners = collectWaiters.get(key);
@@ -64,7 +85,7 @@ export function observeProjectionCommitForCollectWaiters(
   projection: Pick<TaskProjection, "read" | "readRuntimeSession">,
   event: CanonicalEventV1,
 ): void {
-  if (collectWaiters.size === 0 && (taskThreadObservers.get(repoId)?.size ?? 0) === 0) return;
+  if (collectWaiters.size === 0 && !hasActiveTaskThreadObserver(repoId)) return;
   const affected: (string | null | undefined)[] = [];
   const addTaskAndParent = (taskId: string | null | undefined) => {
     if (!taskId) return;

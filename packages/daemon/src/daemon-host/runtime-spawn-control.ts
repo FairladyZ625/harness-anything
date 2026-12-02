@@ -866,8 +866,7 @@ export async function steerRuntime(
     targetPermissionMode = active?.permissionMode ?? header.permissionMode ?? null,
     useRemoteEdgeQueueAck =
       context.input.remote !== undefined &&
-      (steerMode === "queue" ||
-        (steerMode === "auto" && boundTaskId !== null && (!providerSupportsLiveSteer || !processAlive))),
+      (steerMode === "queue" || (steerMode === "auto" && boundTaskId !== null && !providerSupportsLiveSteer)),
     useQueueMode =
       !context.input.remote &&
       (steerMode === "queue" ||

@@ -104,7 +104,11 @@ import {
 } from "./runtime-spawn-process.ts";
 import { isStructuredSuccessResult, parseProviderFrame } from "./runtime-spawn-provider-frames.ts";
 import { publishRuntimeEvent as publishRuntimeEventImpl } from "./runtime-spawn-provider-stream.ts";
-import { runtimeProcessTreeStopped } from "./runtime-spawn-settlement.ts";
+import {
+  releaseFailedTaskClaim,
+  runtimeProcessTreeStopped,
+  type RuntimeTaskClaimScope,
+} from "./runtime-spawn-settlement.ts";
 import * as runtimeSpawnerDelegates from "./runtime-spawner-delegates.ts";
 import { runtimeBindingForDispatch } from "./runtime-spawn-types.ts";
 import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
@@ -180,8 +184,6 @@ import {
   attachTaskThreadControllerToSpawner,
   createTaskThreadSpawnerSurface,
   registerSpawnedTaskThreadTurn,
-  releaseFailedTaskClaim,
-  type RuntimeTaskClaimScope,
 } from "./task-thread-spawner-bridge.ts";
 import { runtimeSpawnReceipt } from "../runtime-engine/runtime-spawn-receipt.ts";
 export const resultMediaType = "text/plain; charset=utf-8" as const;

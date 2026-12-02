@@ -1742,6 +1742,18 @@
         "order": 35.5
       },
       {
+        "id": "daemon/src/runtime-report-collect-action.ts#hasActiveTaskThreadObserver",
+        "symbol": "packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver",
+        "explain": "Fast-path observer guard skipping projection lookups on commits when no persistent task thread is active in this repository.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver:e71e4e7b1b1d4fc3964105b4ee9075d8",
+            "route": "packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver"
+          }
+        ],
+        "order": 35.6
+      },
+      {
         "id": "daemon/src/runtime-resume-admission.ts#assertBareProviderSessionResumeIdentity",
         "symbol": "packages/daemon/src/daemon-host/runtime-resume-admission.ts#assertBareProviderSessionResumeIdentity",
         "explain": "Daemon projection/spool adapter loading prior session identities for bare providerSessionId resumes and delegating the continuity verdict to kernel `verifyBareProviderSessionResumeIdentity`.",
@@ -1896,6 +1908,42 @@
           }
         ],
         "order": 48
+      },
+      {
+        "id": "daemon/src/task-thread-runtime.ts#hasConvergedSelfReportSince",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince",
+        "explain": "Read task:<taskId> inbox to check whether the persistent Commander thread recorded a converged self-report since creation.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince:4ddb0ae60930116087b7eb56e57fecba",
+            "route": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince"
+          }
+        ],
+        "order": 35.7
+      },
+      {
+        "id": "daemon/src/task-thread-runtime.ts#shouldPreserveLeaseAtSettlement",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement",
+        "explain": "Decide at runtime settlement whether a persistent task thread should preserve its parent task lease while releasing the provider slot into thread_waiting.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement:fcc5d4906aa5da097866c079c04a1986",
+            "route": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement"
+          }
+        ],
+        "order": 35.8
+      },
+      {
+        "id": "daemon/src/task-thread-spawner-bridge.ts#hasActiveRuntimeForTask",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask",
+        "explain": "Spawner bridge predicate checking whether the target task currently holds an active runtime handle.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask:bce9d726975e37ab0d67aa9f2279bba6",
+            "route": "packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask"
+          }
+        ],
+        "order": 35.9
       }
     ],
     "judgments": []

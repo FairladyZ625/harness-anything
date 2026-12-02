@@ -629,6 +629,7 @@ export function createTaskThreadRuntimeController(input: TaskThreadControllerInp
 
   return {
     pump,
+    hasActiveWatchers: () => pump.hasWatchers(),
     registerThreadTurnStarted,
     shouldPreserveLeaseAtSettlement,
     onThreadTurnSettled,

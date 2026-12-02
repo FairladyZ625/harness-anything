@@ -1188,6 +1188,10 @@ export function openFleetEdgeRuntime(input: {
     onPendingSteerReceipt: () => triggerReceiptFlush(),
     schedule,
   });
+  const currentReplicaOwner = (request: FleetRuntimeLocation): string | undefined =>
+    replicaOwner ??
+    readReplicaGeneration(path.join(request.viewRoot, "repos", request.repoId, "views", request.nodeId))?.metadata
+      .readerProfile?.personId;
   const edgeQueuedSteer = createFleetEdgeQueuedSteerBridge({
     now,
     getNodeId: () => input.resolveLocation().nodeId,
@@ -1196,7 +1200,13 @@ export function openFleetEdgeRuntime(input: {
     syncReplica: async () => {
       await pullRuntimeReplica();
     },
-    readProjection: (read) => readRuntimeProjection(input.resolveLocation(), read),
+    readProjection: (read) => {
+      const request = input.resolveLocation(),
+        principalId = currentReplicaOwner(request);
+      if (principalId)
+        return Promise.resolve(withEdgeReadModel({ ...request, principalId, includeEntries: false }, read));
+      return readRuntimeProjection(request, read);
+    },
     readBlob: (sha256) => {
       const request = input.resolveLocation();
       const view = locateFleetMirrorView(request.viewRoot, request.repoId, request.nodeId);
@@ -1424,12 +1434,12 @@ export function openFleetEdgeRuntime(input: {
           // pending receipt uplinks run asynchronously off the control drain.
           if (hasPendingReceipts) triggerReceiptFlush();
           if (!hasActiveHandles) {
-            await drainStoppedEdgeQueuedSteers();
+            if (currentReplicaOwner(request)) await drainStoppedEdgeQueuedSteers();
             return;
           }
           await ensureReady();
           await remoteControl.drain();
-          await drainStoppedEdgeQueuedSteers();
+          if (currentReplicaOwner(request)) await drainStoppedEdgeQueuedSteers();
           await schedule(async () => {
             await squad.flushPublications();
           });

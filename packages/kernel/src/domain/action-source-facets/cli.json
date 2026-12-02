@@ -345,6 +345,12 @@
         "order": 3
       },
       {
+        "candidateId": "action:packages/cli:packages/cli/src/cli-input-codec.ts#readCliInputFile:f66898c8acfa7e8b3974ff7892579d13",
+        "route": "repository-read",
+        "role": "support",
+        "order": 4
+      },
+      {
         "candidateId": "action:packages/cli:packages/cli/src/daemon/control-status.ts#liveShutdownProcesses:d0417d8084a9b47b0b48bf1ccaa5047b",
         "route": "repository-read",
         "role": "support",

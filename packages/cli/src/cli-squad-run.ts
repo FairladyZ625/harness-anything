@@ -23,7 +23,7 @@ export async function runSquadRun(command: ThinCommand, writeActivity: (text: st
       deprecated: true,
       deprecationWarning: SQUAD_RUN_DEPRECATION_WARNING,
       nextAction,
-      summary: `${SQUAD_RUN_DEPRECATION_WARNING}\n${String(spawned.summary)}\n${detachedWaitGuidance(nextAction, action.taskId, true)}`,
+      summary: `${String(spawned.summary)}\n${detachedWaitGuidance(nextAction, action.taskId, true)}`,
     };
   }
   const awaited = await waitForSquadRun(command, spawned.squadRunId);

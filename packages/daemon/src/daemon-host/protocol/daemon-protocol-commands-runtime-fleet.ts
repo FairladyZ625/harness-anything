@@ -547,6 +547,7 @@ export const runtimeFleetProtocolCommands = Object.freeze([
     summary:
       "Record a structured milestone, blocker, question, or converged report on a task and notify its parent inbox.",
     method: "repo.task.run",
+    actionConstraints: [["summary", "summaryFile"]],
     inputs: [
       cliInput(
         "--task",

@@ -236,6 +236,8 @@ export function createMailboxWakePump(options: {
 
   const listWatchers = (): readonly MailboxWakePumpEntry[] => [...watchers.values()];
 
+  const hasWatchers = (): boolean => watchers.size > 0;
+
   const closeAll = async (): Promise<void> => {
     for (const watcher of watchers.values()) watcher.controller.abort();
     watchers.clear();
@@ -250,6 +252,7 @@ export function createMailboxWakePump(options: {
     nudgeWatcher,
     getWatcher,
     listWatchers,
+    hasWatchers,
     inFlightCount,
     waitForInFlight,
     runSingleFlight,

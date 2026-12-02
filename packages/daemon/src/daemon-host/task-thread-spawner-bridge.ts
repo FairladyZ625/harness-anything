@@ -117,7 +117,11 @@ export function attachTaskThreadControllerToSpawner(
       : {}),
   });
   (context as { taskThreads?: TaskThreadRuntimeController }).taskThreads = controller;
-  const unregisterObserver = registerTaskThreadCommitObserver(input.repoId, (taskId) => controller.nudgeTask(taskId));
+  const unregisterObserver = registerTaskThreadCommitObserver(
+    input.repoId,
+    (taskId) => controller.nudgeTask(taskId),
+    () => controller.hasActiveWatchers(),
+  );
   return { controller, unregisterObserver };
 }
 
@@ -172,25 +176,5 @@ export function createTaskThreadSpawnerSurface(controller: TaskThreadRuntimeCont
     reconcileTaskThreads: (binding?: RuntimeBinding | null) =>
       controller ? controller.reconcileStartup(binding) : Promise.resolve(0),
     inspectTaskThread: (taskId: string) => controller?.inspectThread(taskId) ?? null,
-  };
-}
-
-export type RuntimeTaskClaimScope = { release?: () => Promise<void> };
-
-export function releaseFailedTaskClaim<Args extends unknown[]>(
-  spawn: (claim: RuntimeTaskClaimScope, ...args: Args) => Promise<JsonObject>,
-): (...args: Args) => Promise<JsonObject> {
-  return async (...args) => {
-    const claim: RuntimeTaskClaimScope = {};
-    try {
-      return await spawn(claim, ...args);
-    } catch (error) {
-      try {
-        await claim.release?.();
-      } catch (releaseError) {
-        throw new AggregateError([error, releaseError], "Runtime spawn and task claim release both failed.");
-      }
-      throw error;
-    }
   };
 }
