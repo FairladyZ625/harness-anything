@@ -1,12 +1,16 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { kbCatalogCardFromBundle } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
-import { createLocalKbStorePort, LocalKbStoreError } from "../src/daemon-host/local-kb-store.ts";
+import {
+  createLocalKbStorePort,
+  LocalKbStoreError,
+  updateLocalKbBundleView,
+} from "../src/daemon-host/local-kb-store.ts";
 
 function withTempDir(run: (dir: string) => void): void {
   const dir = mkdtempSync(path.join(tmpdir(), "ha-local-kb-"));
@@ -166,5 +170,53 @@ test("local-private KB store manages bundles with CAS, assets, and external moun
 
     assert.equal(store.removeMount("vault-ro"), true);
     assert.equal(store.listMounts().length, 1);
+
+    // 3. View-only update preserves immutable source.<ext> bytes and bundle.assets intact (F-KB-PUB-01)
+    const originalPdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff]);
+    const originalAssetBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const pdfBundleV1 = store.putBundle({
+      docId: "doc_binary_source",
+      manifest: {
+        title: "Design PDF",
+        aliases: ["pdf"],
+        summary: "Binary source with extracted diagram.",
+        domain: "architecture",
+        tags: ["spec"],
+        status: "active",
+        relations: [],
+      },
+      viewMarkdown: "# Design PDF\n\nInitial view.\n",
+      sourceFilename: "source.pdf",
+      sourceMediaType: "application/pdf",
+      sourceBytes: originalPdfBytes,
+      assets: [{ path: "assets/page-1.png", mediaType: "image/png", body: originalAssetBytes, page: 1 }],
+      expectedVersion: 0,
+      now,
+    });
+
+    const bundleDir = path.join(userRoot, "local-kb", repoId, "bundles", "doc_binary_source");
+    const pdfBundleV2 = updateLocalKbBundleView(userRoot, repoId, {
+      docId: "doc_binary_source",
+      viewMarkdown: "---\npublished_to:\n  - repo: canonical\n---\n# Design PDF\n\nInitial view.\n",
+      expectedVersion: pdfBundleV1.revision,
+      now: "2026-11-27T04:00:00.000Z",
+    });
+    assert.equal(pdfBundleV2.revision, 2);
+    assert.deepEqual(pdfBundleV2.source, pdfBundleV1.source);
+    assert.deepEqual(pdfBundleV2.assets, pdfBundleV1.assets);
+    assert.deepEqual(new Uint8Array(readFileSync(path.join(bundleDir, "source.pdf"))), originalPdfBytes);
+    assert.deepEqual(new Uint8Array(readFileSync(path.join(bundleDir, "assets", "page-1.png"))), originalAssetBytes);
+    assert.ok(store.readView("doc_binary_source")?.includes("published_to:"));
+
+    assert.throws(
+      () =>
+        updateLocalKbBundleView(userRoot, repoId, {
+          docId: "doc_binary_source",
+          viewMarkdown: "# Stale\n",
+          expectedVersion: 1,
+          now: "2026-11-27T04:05:00.000Z",
+        }),
+      (error: unknown) => error instanceof LocalKbStoreError && error.code === "revision_conflict",
+    );
   });
 });

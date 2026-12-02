@@ -54,7 +54,7 @@ function normalizeForContainment(inputPath: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-function isPathInsideRoot(canonicalRoot: string, candidatePath: string): boolean {
+export function isPathInsideRoot(canonicalRoot: string, candidatePath: string): boolean {
   const root = normalizeForContainment(canonicalRoot);
   const candidate = normalizeForContainment(candidatePath);
   if (candidate === root) return true;
@@ -398,6 +398,80 @@ export function putLocalKbBundle(userRoot: string, repoId: string, input: LocalK
       lineCount: countMarkdownLines(input.viewMarkdown),
     },
     assets: assetRefs,
+    updatedAt: input.now,
+  };
+  const bundleErrors = validateKbDocumentBundleV1(bundle);
+  if (bundleErrors.length > 0) {
+    throw new LocalKbStoreError("invalid_field", bundleErrors.join("; "));
+  }
+  const manifestPath = assertNoSymlinkSegments(bundleDir, "manifest.json");
+  writeFileDurably(manifestPath, `${JSON.stringify(bundle, null, 2)}\n`, 0o600);
+  return bundle;
+}
+
+/**
+ * Atomically updates ONLY `view.md` and `manifest.json` on an existing managed local KB bundle.
+ * Preserves the immutable original `source.<ext>` bytes/metadata and `bundle.assets` files/metadata
+ * untouched (dec_D75C5F36D3E0C4D2346D4B3961 CH4).
+ */
+export function updateLocalKbBundleView(
+  userRoot: string,
+  repoId: string,
+  input: {
+    readonly docId: string;
+    readonly viewMarkdown: string;
+    readonly expectedVersion?: number;
+    readonly now: string;
+  },
+): KbDocumentBundleV1 {
+  if (!isValidKbDocId(input.docId)) {
+    throw new LocalKbStoreError("invalid_field", `Invalid KB docId "${input.docId}". Expected doc_<id>.`);
+  }
+  const bundlesDir = localKbBundlesDir(userRoot, repoId);
+  const bundleDir = path.join(bundlesDir, input.docId);
+  assertNotSymlink(bundlesDir, "Local KB bundles directory");
+  assertNotSymlink(bundleDir, `Local KB bundle ${input.docId}`);
+
+  const current = readManagedBundle(userRoot, repoId, input.docId);
+  if (current === null) {
+    throw new LocalKbStoreError("entity_not_found", `Local KB document ${input.docId} does not exist.`);
+  }
+  if (input.expectedVersion !== undefined && input.expectedVersion !== current.revision) {
+    throw new LocalKbStoreError(
+      "revision_conflict",
+      `Local KB document ${input.docId} expected revision ${input.expectedVersion}, current revision is ${current.revision}.`,
+    );
+  }
+
+  const encoder = new TextEncoder();
+  const viewBytes = encoder.encode(input.viewMarkdown);
+  const viewSha = sha256Text(input.viewMarkdown);
+  const outline = parseMarkdownOutline(input.viewMarkdown);
+  const manifest: KbDocumentManifestV1 = {
+    ...current.manifest,
+    outline: [...outline],
+  };
+  const manifestErrors = validateKbDocumentManifestV1(manifest);
+  if (manifestErrors.length > 0) {
+    throw new LocalKbStoreError("invalid_field", manifestErrors.join("; "));
+  }
+
+  const viewPath = assertNoSymlinkSegments(bundleDir, "view.md");
+  writeFileDurably(viewPath, input.viewMarkdown, 0o600);
+
+  const bundle: KbDocumentBundleV1 = {
+    ...current,
+    revision: current.revision + 1,
+    manifest,
+    source: current.source,
+    view: {
+      filename: "view.md",
+      mediaType: "text/markdown",
+      sha256: viewSha,
+      byteLength: viewBytes.byteLength,
+      lineCount: countMarkdownLines(input.viewMarkdown),
+    },
+    assets: current.assets,
     updatedAt: input.now,
   };
   const bundleErrors = validateKbDocumentBundleV1(bundle);

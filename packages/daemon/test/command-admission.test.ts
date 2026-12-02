@@ -315,8 +315,13 @@ test("the center admits its own local source on every ledger write an edge canno
   let ledgerWrites = 0;
   for (const command of daemonProtocolCommands) {
     if (command.commandClass !== "repo-write") continue;
-    // Publish, materialize, and local KB mounts live on the host; none forwards local bytes.
-    if (command.id === "task-push" || command.id === "doc-materialize" || command.id === "kb-mount") {
+    // Publish, materialize, and local KB mounts/publish live on the host; none forwards local bytes.
+    if (
+      command.id === "task-push" ||
+      command.id === "doc-materialize" ||
+      command.id === "kb-mount" ||
+      command.id === "kb-publish"
+    ) {
       assert.deepEqual(command.admission, {
         local: "direct",
         "remote-proxy": "rejected",
