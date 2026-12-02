@@ -105,6 +105,35 @@ pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parit
           },
           viewMarkdown: "# Restricted\n\nSecret quorum-synonym instructions.\n",
         }),
+        compileKbDocumentUpserted({
+          eventId: "event-pg-kb-5",
+          opId: "op_pg_kb_5",
+          workspaceRevision: 5,
+          actor,
+          source: "local",
+          occurredAt,
+          docId: "doc_pg_05_cjk",
+          documentRevision: 1,
+          manifest: {
+            title: "PG17切换复盘与后续优化路线图",
+            aliases: ["PG17切换复盘"],
+            summary: "可复用的存储迁移前置",
+            domain: "ops",
+            tags: ["parity", "cjk"],
+            status: "active",
+            relations: [],
+          },
+          viewMarkdown: [
+            "# PG17切换复盘与后续优化路线图",
+            "",
+            "<!-- page:2 -->",
+            "## 迁移前置条件",
+            "",
+            "可复用的存储迁移前置",
+            "",
+            "独立单字 甲 标号测试",
+          ].join("\n"),
+        }),
       ];
 
       const sqliteRoot = join(rootDir, "sqlite-parity");
@@ -138,6 +167,13 @@ pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parit
           { query: "quorum-synonym", aclPrincipals: ["person:admin"], limit: 10 },
           { query: "quorum-synonym", aclPrincipals: ["person:viewer"], includeArchived: true, limit: 10 },
           { query: "quorum-synonym", domain: "ops", aclPrincipals: ["person:viewer"], limit: 10 },
+          { query: "切换", aclPrincipals: ["person:viewer"], limit: 10 },
+          { query: "复盘", aclPrincipals: ["person:viewer"], limit: 10 },
+          { query: "存储迁移", aclPrincipals: ["person:viewer"], limit: 10 },
+          { query: "PG17 切换", aclPrincipals: ["person:viewer"], limit: 10 },
+          { query: "甲", aclPrincipals: ["person:viewer"], limit: 10 },
+          { query: "的", aclPrincipals: ["person:viewer"], limit: 10 },
+          { query: "量子纠缠", aclPrincipals: ["person:viewer"], limit: 10 },
         ];
         for (const sq of searchQueries) {
           const pgRes = pgProj.searchKbDocuments(sq);
@@ -178,6 +214,28 @@ pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parit
             ["doc_pg_01"],
           );
         }
+
+        // Verify CJK & mixed CJK/Latin recall, line/page localization, and negative abstention on PGlite.
+        const pgCjkBody = pgProj.searchKbDocuments({
+          query: "存储迁移",
+          aclPrincipals: ["person:viewer"],
+          limit: 5,
+        });
+        assert.equal(pgCjkBody.status, "ready");
+        if (pgCjkBody.status === "ready") {
+          assert.equal(pgCjkBody.hits.length, 1);
+          assert.equal(pgCjkBody.hits[0]!.bundle.docId, "doc_pg_05_cjk");
+          assert.equal(pgCjkBody.hits[0]!.hitHeading, "迁移前置条件");
+          assert.equal(pgCjkBody.hits[0]!.hitLine, 6);
+          assert.equal(pgCjkBody.hits[0]!.hitPage, 2);
+        }
+        for (const neg of ["的", "量子纠缠"]) {
+          const pgNeg = pgProj.searchKbDocuments({ query: neg, aclPrincipals: ["person:viewer"], limit: 5 });
+          assert.equal(pgNeg.status, "ready");
+          if (pgNeg.status === "ready") {
+            assert.equal(pgNeg.hits.length, 0, `PGlite expected 0 hits for "${neg}"`);
+          }
+        }
       } finally {
         sqliteProj.close();
         await sqliteStore.drain();
@@ -185,13 +243,13 @@ pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parit
         await pgStore.drain();
       }
 
-      // Simulate stale kb_document_version (S1 -> S2 upgrade) and verify pending -> automatic backfill on reopen.
+      // Simulate stale kb_document_version (v2 -> v3 upgrade) and verify pending -> automatic backfill on reopen.
       const backend = await createPGliteStorageBackend({ repoId, storage });
       try {
         await backend.pool.query("DELETE FROM ha_projection_values WHERE model = 'kb-document'");
         await backend.pool.query("DELETE FROM ha_kb_search_terms");
         await backend.pool.query("DELETE FROM ha_kb_documents");
-        await backend.pool.query("UPDATE ha_projection_meta SET kb_document_version = 1");
+        await backend.pool.query("UPDATE ha_projection_meta SET kb_document_version = 2");
         assert.equal((await backend.projection.readKbDocuments({ by: "id", docId: "doc_pg_01" })).status, "pending");
         assert.equal((await backend.projection.searchKbDocuments({ query: "quorum-synonym" })).status, "pending");
       } finally {
@@ -211,6 +269,18 @@ pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parit
           assert.deepEqual(
             backfilledSearch.hits.map((h) => h.bundle.docId),
             ["doc_pg_01", "doc_pg_03"],
+          );
+        }
+        const backfilledCjk = reopenedProj.searchKbDocuments({
+          query: "PG17 切换",
+          aclPrincipals: ["person:viewer"],
+          limit: 10,
+        });
+        assert.equal(backfilledCjk.status, "ready");
+        if (backfilledCjk.status === "ready") {
+          assert.deepEqual(
+            backfilledCjk.hits.map((h) => h.bundle.docId),
+            ["doc_pg_05_cjk"],
           );
         }
       } finally {

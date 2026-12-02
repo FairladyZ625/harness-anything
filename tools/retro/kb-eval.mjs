@@ -21,6 +21,10 @@ import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import {
+  prepareKbSearchText,
+  tokenizeKbQueryTerms,
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { sha256Hex } from "./lib/judge-provenance.mjs";
 import { SanitizeError, findRetroPrivateLeakage, rejectPrivateLeakage } from "./lib/sanitize.mjs";
 
@@ -56,23 +60,6 @@ export class KbEvalError extends Error {
 function estimateTokens(text) {
   if (typeof text !== "string" || text.length === 0) return 0;
   return Math.ceil(text.length / 4);
-}
-
-function tokenizeQueryTerms(raw) {
-  const normalized = String(raw ?? "")
-    .normalize("NFD")
-    .replace(/\p{Mn}+/gu, "")
-    .toLowerCase();
-  const matches = normalized.match(/[\p{L}\p{N}]+/gu);
-  if (!matches) return [];
-  const seen = new Set();
-  const out = [];
-  for (const token of matches) {
-    if (!token || seen.has(token)) continue;
-    seen.add(token);
-    out.push(token);
-  }
-  return out;
 }
 
 /**
@@ -228,10 +215,10 @@ export function buildKbFtsSearchIndex(documents) {
     );
     insertFts.all(
       doc.docId,
-      doc.title ?? "",
-      Array.isArray(doc.aliases) ? doc.aliases.join(" ") : "",
-      doc.summary ?? "",
-      doc.viewMarkdown ?? "",
+      prepareKbSearchText(doc.title ?? ""),
+      prepareKbSearchText(Array.isArray(doc.aliases) ? doc.aliases.join(" ") : ""),
+      prepareKbSearchText(doc.summary ?? ""),
+      prepareKbSearchText(doc.viewMarkdown ?? ""),
     );
   }
 
@@ -274,7 +261,7 @@ export function buildKbFtsSearchIndex(documents) {
   };
 
   const search = (rawQuery, options = {}) => {
-    const terms = tokenizeQueryTerms(rawQuery);
+    const terms = tokenizeKbQueryTerms(String(rawQuery ?? ""));
     if (terms.length === 0) return [];
     const limit = Math.max(1, Math.min(100, Number(options.limit ?? KB_EVAL_DEFAULT_TOP_K)));
     const includeArchived = options.includeArchived === true;
@@ -292,14 +279,16 @@ export function buildKbFtsSearchIndex(documents) {
     const candidates = orExpr ? runSqlSearch(orExpr, { domain, includeArchived, limit: Math.max(limit * 2, 20) }) : [];
     const minMatchedTerms = Math.max(2, Math.ceil(terms.length * 0.5));
     const filtered = candidates.filter((hit) => {
-      const hay =
-        `${hit.doc?.title ?? ""} ${(hit.doc?.aliases ?? []).join(" ")} ${hit.doc?.summary ?? ""} ${hit.doc?.viewMarkdown ?? ""}`
-          .normalize("NFD")
-          .replace(/\p{Mn}+/gu, "")
-          .toLowerCase();
+      const hay = prepareKbSearchText(
+        `${hit.doc?.title ?? ""} ${(hit.doc?.aliases ?? []).join(" ")} ${hit.doc?.summary ?? ""} ${hit.doc?.viewMarkdown ?? ""}`,
+      )
+        .normalize("NFD")
+        .replace(/\p{Mn}+/gu, "")
+        .toLowerCase();
+      const hayTokens = new Set(hay.match(/[\p{L}\p{N}]+/gu) ?? []);
       let matched = 0;
       for (const term of terms) {
-        if (hay.includes(term)) matched += 1;
+        if (hayTokens.has(term) || hay.includes(term)) matched += 1;
       }
       return matched >= minMatchedTerms;
     });
@@ -371,10 +360,15 @@ function extractMatchingPageAnchor(viewMarkdown, queryTerms) {
       continue;
     }
     if (currentPage === null || queryTerms.length === 0) continue;
+    const preparedLine = prepareKbSearchText(line)
+      .normalize("NFD")
+      .replace(/\p{Mn}+/gu, "")
+      .toLowerCase();
+    const lineTokens = new Set(preparedLine.match(/[\p{L}\p{N}]+/gu) ?? []);
     const lower = line.toLowerCase();
     let hits = 0;
     for (const term of queryTerms) {
-      if (lower.includes(term)) hits += 1;
+      if (lineTokens.has(term) || lower.includes(term)) hits += 1;
     }
     if (hits > bestHits) {
       bestHits = hits;
@@ -394,7 +388,7 @@ function evaluateSingleQuery(index, q, topK) {
 
   const hitDocIds = hits.map((h) => h.docId);
   const staleHits = hits.filter((h) => h.status !== "active").map((h) => h.docId);
-  const queryTerms = tokenizeQueryTerms(q.query);
+  const queryTerms = tokenizeKbQueryTerms(String(q.query ?? ""));
 
   // Estimate realistic Constitutional Library token usage:
   // compact catalog cards for top-K hits + 1 targeted read slice (or Schema card) for the top hit.

@@ -17,6 +17,7 @@ import {
   kbSearchLimit,
   locateKbSearchHit,
   matchesKbDocumentListFilter,
+  prepareKbSearchText,
   reduceKbDocumentEvent,
   tokenizeKbQueryTerms,
   type KbDocumentEventV1,
@@ -46,6 +47,7 @@ export const KB_DOCUMENT_TABLES_SQL = `
       updated_at TEXT NOT NULL,
       tags_json TEXT NOT NULL DEFAULT '[]',
       readers_json TEXT NOT NULL DEFAULT '[]',
+      view_text TEXT NOT NULL DEFAULT '',
       record_json TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS kb_document_status_domain
@@ -149,6 +151,7 @@ function kbModelVersion(db: DatabaseSync): number | undefined | null {
     !docColumns.includes("record_json") ||
     !docColumns.includes("tags_json") ||
     !docColumns.includes("readers_json") ||
+    !docColumns.includes("view_text") ||
     ftsTable.length === 0
   )
     return null;
@@ -187,8 +190,8 @@ function writeKbRow(db: DatabaseSync, record: KbDocumentRecord, viewMarkdown: st
   const readersJson = JSON.stringify(record.manifest.allowedReaders ?? []);
   runSql(
     db,
-    `INSERT INTO kb_document(doc_id, status, domain, revision, workspace_revision, updated_at, tags_json, readers_json, record_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO kb_document(doc_id, status, domain, revision, workspace_revision, updated_at, tags_json, readers_json, view_text, record_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(doc_id) DO UPDATE SET
        status = excluded.status,
        domain = excluded.domain,
@@ -197,6 +200,7 @@ function writeKbRow(db: DatabaseSync, record: KbDocumentRecord, viewMarkdown: st
        updated_at = excluded.updated_at,
        tags_json = excluded.tags_json,
        readers_json = excluded.readers_json,
+       view_text = excluded.view_text,
        record_json = excluded.record_json`,
     record.docId,
     record.manifest.status,
@@ -206,6 +210,7 @@ function writeKbRow(db: DatabaseSync, record: KbDocumentRecord, viewMarkdown: st
     record.updatedAt,
     tagsJson,
     readersJson,
+    viewMarkdown,
     JSON.stringify(record),
   );
   // Key kb_fts by kb_document.rowid for O(1) incremental document-level updates (zero full rebuild).
@@ -217,10 +222,10 @@ function writeKbRow(db: DatabaseSync, record: KbDocumentRecord, viewMarkdown: st
   prepareQuery(db, "INSERT INTO kb_fts(rowid, doc_id, title, aliases, summary, body) VALUES (?, ?, ?, ?, ?, ?)").run(
     row.rowid,
     record.docId,
-    record.manifest.title,
-    record.manifest.aliases.join(" "),
-    record.manifest.summary,
-    viewMarkdown,
+    prepareKbSearchText(record.manifest.title),
+    prepareKbSearchText(record.manifest.aliases.join(" ")),
+    prepareKbSearchText(record.manifest.summary),
+    prepareKbSearchText(viewMarkdown),
   );
 }
 
@@ -352,7 +357,7 @@ export function searchKbDocumentRows(
     readonly rank: number;
   }>(
     db,
-    `SELECT d.doc_id, d.record_json, kb_fts.body AS body,
+    `SELECT d.doc_id, d.record_json, d.view_text AS body,
        bm25(kb_fts, 0.0, ${KB_BM25_WEIGHTS.title}.0, ${KB_BM25_WEIGHTS.aliases}.0, ${KB_BM25_WEIGHTS.summary}.0, ${KB_BM25_WEIGHTS.body}.0) AS rank
      FROM kb_fts
      JOIN kb_document d ON d.rowid = kb_fts.rowid
