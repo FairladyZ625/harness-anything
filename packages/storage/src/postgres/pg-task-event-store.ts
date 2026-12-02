@@ -231,13 +231,22 @@ export function makePostgresTaskEventStore(options: PostgresTaskEventCapabilityO
         return row === null ? null : commandOutcome(row);
       }
       case "content": {
-        const body = (await executePostgresRead(pool, scope, "content-blob", request)) as string | null;
+        const body = (await executePostgresRead(pool, scope, "content-blob", request, {
+          blobStore: options.blobStore,
+          signal,
+        })) as string | null;
         return body === null ? null : Uint8Array.from(Buffer.from(body, "base64"));
       }
       case "content-range":
-        return (await executePostgresRead(pool, scope, "content-blob-range", request)) as Uint8Array | null;
+        return (await executePostgresRead(pool, scope, "content-blob-range", request, {
+          blobStore: options.blobStore,
+          signal,
+        })) as Uint8Array | null;
       case "content-size":
-        return (await executePostgresRead(pool, scope, "content-blob-size", request)) as number | null;
+        return (await executePostgresRead(pool, scope, "content-blob-size", request, {
+          blobStore: options.blobStore,
+          signal,
+        })) as number | null;
       default:
         return assertNever(request);
     }

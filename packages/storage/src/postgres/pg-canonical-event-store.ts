@@ -274,6 +274,7 @@ function openPostgresOnlyReader(
     scope: resolvePostgresEventStoreScope(storage.scope),
     connectionString: storage.connectionString,
     authorityConnectionString: epochAuthority ? storage.authorityConnectionString : undefined,
+    blobStore: storage.blobStore,
     requireRuntimeRole,
   });
 }

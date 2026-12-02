@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { resolvePostgresEventStoreScope } from "./pg/backend.ts";
+import { parseContentBlobStoreConfig } from "./postgres/content-blob-store.ts";
 import { resolveHarnessLayout } from "@harness-anything/kernel";
 import { normalizeNodeTaskMaterializationPolicy } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
 import { sqliteLedgerPath } from "./store/sqlite-event-store.ts";
@@ -131,10 +132,16 @@ export function readDaemonStorageConfig(userRoot?: string): Readonly<Record<stri
     const config = raw as Record<string, unknown>;
     if (config.nodeTaskMaterializationPolicy !== undefined)
       normalizeNodeTaskMaterializationPolicy(config.nodeTaskMaterializationPolicy);
-    if (config.backend === "sqlite") continue;
+    if (config.backend === "sqlite") {
+      if (config.blobStore !== undefined)
+        throw new TypeError("blobStore is only supported for PostgreSQL storage backend");
+      continue;
+    }
     if (config.backend === "pglite") {
       if (typeof config.dataDir !== "string" || !path.isAbsolute(config.dataDir))
         throw new TypeError("PGlite daemon config requires an absolute filesystem dataDir");
+      if (config.blobStore !== undefined)
+        throw new TypeError("blobStore is only supported for PostgreSQL storage backend");
     } else if (
       config.backend !== "postgres" ||
       typeof config.connectionString !== "string" ||
@@ -143,6 +150,7 @@ export function readDaemonStorageConfig(userRoot?: string): Readonly<Record<stri
       !config.authorityConnectionString
     )
       throw new TypeError("PostgreSQL daemon config requires runtime and authority connection strings");
+    if (config.blobStore !== undefined) parseContentBlobStoreConfig(config.blobStore);
     resolvePostgresEventStoreScope(config.scope as import("./storage-backend.ts").StorageScope | undefined);
     if (config.materialize !== undefined && typeof config.materialize !== "boolean")
       throw new TypeError("materialize must be boolean");
@@ -283,6 +291,10 @@ export function openFleetStorage(input: {
         },
       readContentObject: (sha256: string) =>
         reader().executeCanonical({ operation: "content", sha256 }) as Uint8Array | null,
+      readContentObjectSize: (sha256: string) =>
+        reader().executeCanonical({ operation: "content-size", sha256 }) as number | null,
+      readContentObjectRange: (sha256: string, offset: number, maxBytes: number) =>
+        reader().executeCanonical({ operation: "content-range", sha256, offset, maxBytes }) as Uint8Array | null,
       close: () => opened?.close(),
       startBackup: (
         directory: string,

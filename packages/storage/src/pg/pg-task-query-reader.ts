@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { receiveMessageOnPort, Worker, MessageChannel, type MessagePort } from "node:worker_threads";
 import { extname } from "node:path";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
+import type { ContentBlobStoreConfig } from "../postgres/content-blob-store.ts";
 import type { PgTaskQueryMethods } from "./pg-task-query-contract.ts";
 import type { PostgresTaskEventStoreRequest, PostgresTaskEventStoreResult } from "../postgres/pg-task-event-store.ts";
 import type { LeaseV1 } from "@harness-anything/kernel";
@@ -57,6 +58,7 @@ export async function withStorageWriteRequest<T>(
 export interface PgTaskQueryReaderOptions {
   readonly connectionString: string;
   readonly authorityConnectionString?: string;
+  readonly blobStore?: ContentBlobStoreConfig;
   readonly requireRuntimeRole?: boolean;
   readonly authoredRoot?: string;
   readonly scope: PgProjectionScope;
@@ -107,7 +109,7 @@ export interface PgQueryEndpoint {
 }
 export type PgQueryConnectionOptions = Omit<
   PgTaskQueryReaderOptions,
-  "connectionString" | "authorityConnectionString" | "requireRuntimeRole"
+  "connectionString" | "authorityConnectionString" | "blobStore" | "requireRuntimeRole"
 >;
 export type PgQueryConnector = (
   input: PgQueryConnectionOptions & {
@@ -163,6 +165,7 @@ export function createPgTaskQueryReader(
         workerData: {
           connectionString: postgres.connectionString,
           authorityConnectionString: postgres.authorityConnectionString,
+          blobStore: postgres.blobStore,
           requireRuntimeRole: postgres.requireRuntimeRole,
           authoredRoot: options.authoredRoot,
           scope: options.scope,

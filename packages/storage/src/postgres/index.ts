@@ -17,6 +17,7 @@ registerSqlBackendAdapters(
         scope: resolvePostgresEventStoreScope(storage.scope),
         connectionString: storage.connectionString,
         authorityConnectionString: epochAuthority ? storage.authorityConnectionString : undefined,
+        blobStore: storage.blobStore,
         requireRuntimeRole,
       });
     },
@@ -45,8 +46,27 @@ export {
   POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS,
   POSTGRES_EVENT_LEDGER_TABLES,
   ensurePostgresEventLedgerSchema,
+  postgresContentBlobSchemaStatements,
   postgresEventLedgerSchemaStatements,
 } from "./event-ledger-schema.ts";
+export {
+  POSTGRES_INLINE_BLOB_STORE,
+  PostgresInlineBlobStore,
+  formatS3ContentBlobKey,
+  normalizeContentBlobAddress,
+  normalizeS3Prefix,
+  parseContentBlobStoreConfig,
+  type ContentBlobAddress,
+  type ContentBlobStat,
+  type ContentBlobStorageBackend,
+  type ContentBlobStore,
+  type ContentBlobStoreConfig,
+  type PostgresInlineBlobStoreOptions,
+  type S3BlobStoreConfig,
+  type S3BlobStoreCredentialsConfig,
+  type S3BlobStoreCredentialsFromEnvConfig,
+} from "./content-blob-store.ts";
+export { S3ContentBlobStore, createContentBlobStore } from "./s3-content-blob-store.ts";
 export type { PostgresAppendHooks, PostgresEventStoreScope } from "./pg-event-store.ts";
 export { makePostgresTaskEventStore } from "./pg-task-event-store.ts";
 export type {

@@ -3,6 +3,8 @@ import type { Pool, PoolClient } from "pg";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { createTextDigestAccumulator } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { getClientDialectCapabilities } from "../postgres/dialect.ts";
+import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
+import { resolvePgContentBlobRow } from "../postgres/pg-blob-read.ts";
 import type { PostgresEventStoreScope } from "../postgres/pg-event-store.ts";
 import { ensurePgProjectionSchema, PG_PROJECTION_AUDIT_TABLES } from "../pg/pg-projection-schema.ts";
 import {
@@ -133,6 +135,7 @@ export async function auditPgProjectionRows(
     readonly scope: PostgresEventStoreScope;
     readonly repoId: string;
     readonly cutRevision: number;
+    readonly blobStore?: ContentBlobStore;
   },
 ): Promise<void> {
   const actual = await withPostgresTransaction(
@@ -194,13 +197,18 @@ export async function auditPgProjectionRows(
         batches: replayBatches(),
         sourceRevision: input.cutRevision,
         readContentBlob: async (sha256) => {
-          const result = await client.query<{ body: Buffer }>(
-            "SELECT body FROM public.ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
+          const result = await client.query<{
+            size: string;
+            body: Buffer | null;
+            storage_backend: string | null;
+          }>(
+            "SELECT size, body, storage_backend FROM public.ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
             [input.scope.tenantId, input.scope.projectId, sha256],
           );
-          const body = result.rows[0]?.body;
-          return body === undefined ? null : Uint8Array.from(body);
+          const row = result.rows[0];
+          return row ? resolvePgContentBlobRow({ ...row, sha256 }, input.scope, input.blobStore) : null;
         },
+        blobStore: input.blobStore,
         skipDefaultEventSummaries: true,
       });
       const expected = await digestProjectionTables(client, input.scope);

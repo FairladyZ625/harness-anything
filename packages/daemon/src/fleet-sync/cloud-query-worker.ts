@@ -1,5 +1,6 @@
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import type { PgProjectionScope } from "../../../storage/src/pg/pg-task-event-materialize.ts";
+import type { ContentBlobStoreConfig } from "@harness-anything/storage/pg";
 import { createPgTaskQueryReader, type PgTaskQueryReader } from "../../../storage/src/pg/pg-task-query-reader.ts";
 import { createCloudDomainRoutes } from "./cloud-domain-routes.ts";
 
@@ -15,6 +16,7 @@ export type CloudQueryWorkerRequest =
       readonly repoId: string;
       readonly scope: PgProjectionScope;
       readonly connectionString: string;
+      readonly blobStore?: ContentBlobStoreConfig;
       readonly search: string;
       readonly personId: string;
       readonly statelessRoot: string;
@@ -91,7 +93,12 @@ function serializeWorkerError(error: unknown): SerializedWorkerError {
   return { name: "Error", message: String(error) };
 }
 
-function cacheKeyOf(connectionString: string, scope: PgProjectionScope, timeoutMs: number): string {
+function cacheKeyOf(
+  connectionString: string,
+  scope: PgProjectionScope,
+  timeoutMs: number,
+  blobStore?: ContentBlobStoreConfig,
+): string {
   return JSON.stringify([
     connectionString,
     scope.tenantId,
@@ -99,6 +106,7 @@ function cacheKeyOf(connectionString: string, scope: PgProjectionScope, timeoutM
     scope.policyEpoch,
     scope.readers ?? [],
     timeoutMs,
+    blobStore ?? null,
   ]);
 }
 
@@ -122,7 +130,7 @@ if (!isMainThread && parentPort) {
 
   const acquireReader = (request: Extract<CloudQueryWorkerRequest, { op: "query" }>): PgTaskQueryReader => {
     const clampedTimeout = Math.max(1, Math.min(300_000, Math.trunc(request.timeoutMs)));
-    const key = cacheKeyOf(request.connectionString, request.scope, clampedTimeout);
+    const key = cacheKeyOf(request.connectionString, request.scope, clampedTimeout, request.blobStore);
     const cached = readers.get(request.repoId);
     if (cached) {
       if (cached.key === key && !cached.reader.isClosed()) {
@@ -140,6 +148,7 @@ if (!isMainThread && parentPort) {
     }
     const reader = createPgTaskQueryReader({
       connectionString: request.connectionString,
+      blobStore: request.blobStore,
       scope: request.scope,
       repoId: request.repoId,
       startupTimeoutMs: clampedTimeout,

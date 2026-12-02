@@ -1123,7 +1123,7 @@ test("cross-window decision review re-reads an earlier decision.md and fails clo
   );
   const crossWindowBlobReads = incrementalQueries.filter(
     (query) =>
-      query.sql.includes("SELECT body FROM ha_content_blobs") &&
+      /SELECT\b[^]*\bbody\b[^]*\bFROM ha_content_blobs\b/u.test(query.sql) &&
       query.params[2] === proposed.event.payload.decisionDocumentClaim.sha256,
   );
   assert.equal(priorMetadata.position.revision, 2);

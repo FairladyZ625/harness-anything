@@ -10,9 +10,13 @@ export {
   requireTaskMaterializationMetadata,
 } from "./storage-backend.ts";
 export type {
+  ContentBlobStoreConfig,
   PGliteStorageBackendConfig,
   PostgresStorageBackendConfig,
   ResolvedStorageBackend,
+  S3BlobStoreConfig,
+  S3BlobStoreCredentialsConfig,
+  S3BlobStoreCredentialsFromEnvConfig,
   SqliteStorageBackendConfig,
   StorageBackend,
   StorageBackendConfig,

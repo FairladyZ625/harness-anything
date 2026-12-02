@@ -3,6 +3,8 @@ import type { Pool, PoolClient } from "pg";
 import { canonicalEventEntityRefs } from "@harness-anything/kernel";
 import { parseCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { dialectUpsertValuesSql, getClientDialectCapabilities } from "../postgres/dialect.ts";
+import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
+import { uploadContentBlobsForClaimCheck } from "../postgres/pg-blob-read.ts";
 import { advanceConfirmedRepoCut, afterPostgresCommit, withPostgresTransaction } from "../postgres/transaction.ts";
 import { pgDefaultEventSummaryEntry } from "../pg/pg-event-read-index-migration.ts";
 import { rebuildPgProjectionStream, type PgProjectionRebuildStreamBatch } from "../pg/pg-task-event-materialize.ts";
@@ -38,6 +40,7 @@ export async function loadPgMigrationManifest(input: {
   readonly manifest: StorageMigrationManifest;
   readonly exportDirectory: string;
   readonly manifestValidated?: boolean;
+  readonly blobStore?: ContentBlobStore;
   readonly authority: (
     client: PoolClient,
     lock?: boolean,
@@ -99,6 +102,7 @@ export async function loadPgMigrationManifest(input: {
     );
 
     // 2. Import content blobs in bounded transactions (<= 64 blobs and <= 16 MiB raw bytes per batch).
+    const useExternalBlobStore = input.blobStore?.backend === "s3";
     let blobBatch: { readonly entry: MigrationBlobEntry; readonly body: Uint8Array }[] = [],
       blobBatchBytes = 0;
     const flushBlobBatch = async () => {
@@ -106,6 +110,13 @@ export async function loadPgMigrationManifest(input: {
       const items = blobBatch;
       blobBatch = [];
       blobBatchBytes = 0;
+      if (useExternalBlobStore) {
+        await uploadContentBlobsForClaimCheck(
+          input.blobStore!,
+          s,
+          items.map(({ entry, body }) => ({ sha256: entry.sha256, body })),
+        );
+      }
       await withPostgresTransaction(
         pool,
         async (client) => {
@@ -119,48 +130,82 @@ export async function loadPgMigrationManifest(input: {
                 params: unknown[] = [];
               for (const { entry, body } of chunk) {
                 const base = params.length;
-                values.push(
-                  `($${base + 1}::text,$${base + 2}::text,$${base + 3}::text,$${base + 4}::bigint,$${base + 5}::bytea,$${base + 6}::text[],$${base + 7}::bigint)`,
-                );
-                params.push(
-                  s.tenantId,
-                  s.projectId,
-                  entry.sha256,
-                  entry.size,
-                  Buffer.from(body.buffer, body.byteOffset, body.byteLength),
-                  entry.readers,
-                  entry.policyEpoch,
-                );
+                if (useExternalBlobStore) {
+                  values.push(
+                    `($${base + 1}::text,$${base + 2}::text,$${base + 3}::text,$${base + 4}::bigint,$${base + 5}::bytea,$${base + 6}::text[],$${base + 7}::bigint,$${base + 8}::text)`,
+                  );
+                  params.push(
+                    s.tenantId,
+                    s.projectId,
+                    entry.sha256,
+                    entry.size,
+                    null,
+                    entry.readers,
+                    entry.policyEpoch,
+                    "s3",
+                  );
+                } else {
+                  values.push(
+                    `($${base + 1}::text,$${base + 2}::text,$${base + 3}::text,$${base + 4}::bigint,$${base + 5}::bytea,$${base + 6}::text[],$${base + 7}::bigint)`,
+                  );
+                  params.push(
+                    s.tenantId,
+                    s.projectId,
+                    entry.sha256,
+                    entry.size,
+                    Buffer.from(body.buffer, body.byteOffset, body.byteLength),
+                    entry.readers,
+                    entry.policyEpoch,
+                  );
+                }
               }
               await client.query(
-                `INSERT INTO ha_content_blobs(tenant_id,project_id,sha256,size,body,readers,policy_epoch) VALUES ${values.join(",")} ON CONFLICT (tenant_id,project_id,sha256) DO NOTHING`,
+                useExternalBlobStore
+                  ? `INSERT INTO ha_content_blobs(tenant_id,project_id,sha256,size,body,readers,policy_epoch,storage_backend) VALUES ${values.join(",")} ON CONFLICT (tenant_id,project_id,sha256) DO NOTHING`
+                  : `INSERT INTO ha_content_blobs(tenant_id,project_id,sha256,size,body,readers,policy_epoch) VALUES ${values.join(",")} ON CONFLICT (tenant_id,project_id,sha256) DO NOTHING`,
                 params,
               );
             }
           } else {
             const sql = dialectUpsertValuesSql(capabilities, {
               table: "ha_content_blobs",
-              columns: [
-                { name: "tenant_id", valueSql: "$1::text" },
-                { name: "project_id", valueSql: "$2::text" },
-                { name: "sha256", valueSql: "$3::text" },
-                { name: "size", valueSql: "$4::bigint" },
-                { name: "body", valueSql: "$5::bytea" },
-                { name: "readers", valueSql: "$6::text[]" },
-                { name: "policy_epoch", valueSql: "$7::bigint" },
-              ],
+              columns: useExternalBlobStore
+                ? [
+                    { name: "tenant_id", valueSql: "$1::text" },
+                    { name: "project_id", valueSql: "$2::text" },
+                    { name: "sha256", valueSql: "$3::text" },
+                    { name: "size", valueSql: "$4::bigint" },
+                    { name: "body", valueSql: "$5::bytea" },
+                    { name: "readers", valueSql: "$6::text[]" },
+                    { name: "policy_epoch", valueSql: "$7::bigint" },
+                    { name: "storage_backend", valueSql: "$8::text" },
+                  ]
+                : [
+                    { name: "tenant_id", valueSql: "$1::text" },
+                    { name: "project_id", valueSql: "$2::text" },
+                    { name: "sha256", valueSql: "$3::text" },
+                    { name: "size", valueSql: "$4::bigint" },
+                    { name: "body", valueSql: "$5::bytea" },
+                    { name: "readers", valueSql: "$6::text[]" },
+                    { name: "policy_epoch", valueSql: "$7::bigint" },
+                  ],
               conflictColumns: ["tenant_id", "project_id", "sha256"],
             });
             for (const { entry, body } of items)
-              await client.query(sql, [
-                s.tenantId,
-                s.projectId,
-                entry.sha256,
-                entry.size,
-                Buffer.from(body.buffer, body.byteOffset, body.byteLength),
-                entry.readers,
-                entry.policyEpoch,
-              ]);
+              await client.query(
+                sql,
+                useExternalBlobStore
+                  ? [s.tenantId, s.projectId, entry.sha256, entry.size, null, entry.readers, entry.policyEpoch, "s3"]
+                  : [
+                      s.tenantId,
+                      s.projectId,
+                      entry.sha256,
+                      entry.size,
+                      Buffer.from(body.buffer, body.byteOffset, body.byteLength),
+                      entry.readers,
+                      entry.policyEpoch,
+                    ],
+              );
           }
         },
         s,
@@ -571,6 +616,7 @@ export async function loadPgMigrationManifest(input: {
           batches: replayBatches(),
           sourceRevision: tuple.cut.revision,
           readContentBlob: (sha256) => readVerifiedExportBlob(exportDirectory, files.blobDirectory, sha256),
+          blobStore: input.blobStore,
           skipDefaultEventSummaries: true,
         });
       },

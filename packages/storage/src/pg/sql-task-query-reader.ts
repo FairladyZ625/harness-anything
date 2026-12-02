@@ -36,6 +36,7 @@ export function createSqlTaskQueryReader(
         ...common,
         connectionString: storage.connectionString,
         authorityConnectionString: epochAuthority ? storage.authorityConnectionString : undefined,
+        blobStore: storage.blobStore,
         requireRuntimeRole,
       });
 }
