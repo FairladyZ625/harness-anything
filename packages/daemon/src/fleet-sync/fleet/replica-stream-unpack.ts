@@ -80,11 +80,22 @@ export function createStreamingZstdUnpacker(input: StreamingZstdUnpackInput): St
   const zstd = createZstdDecompress();
   const sourceStream = Readable.from(chunkSource(), { highWaterMark: 2 });
   const pipelinePromise = pipeline(sourceStream, hashTee, zstd, async (tarStream: AsyncIterable<Uint8Array>) => {
+    // tar@8 TarReader.next() calls input.return() as soon as it parses the two 512-byte zero EOF
+    // blocks. Calling tarStream.return() before finish() closes sourceStream (e.g. while walreceiver
+    // awaits replica.backup.end) aborts Node's pipeline() with ABORT_ERR. Shield the upstream
+    // iterator from tar's normal-EOF return() and drain zstd to EOF after extraction completes.
+    const iterator = tarStream[Symbol.asyncIterator]();
+    const nonClosingInput: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => iterator.next(),
+        return: async () => ({ value: undefined, done: true }),
+      }),
+    };
     await tar.extract({
       cwd: input.stagingDir,
       strict: true,
       preservePaths: false,
-      input: tarStream,
+      input: nonClosingInput,
       filter: (name, entry) => {
         const segments = name.split("/");
         if (
@@ -110,6 +121,10 @@ export function createStreamingZstdUnpacker(input: StreamingZstdUnpackInput): St
         return true;
       },
     });
+    for (;;) {
+      const trailing = await iterator.next();
+      if (trailing.done) break;
+    }
   }).catch((error: unknown) => {
     pipelineError = error;
     const pending = pendingChunk;

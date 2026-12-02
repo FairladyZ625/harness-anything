@@ -326,7 +326,20 @@ test("startBaseBackup produces zstd fleet-basebackup/v4 archives with hot/cold s
   const unpackedDir = path.join(root, "unpacked-v4");
   mkdirSync(unpackedDir, { recursive: true });
   await pipeline(createReadStream(v4Archive.file), createZstdDecompress(), async (tarStream) => {
-    await tar.extract({ cwd: unpackedDir, input: tarStream });
+    const iterator = tarStream[Symbol.asyncIterator]();
+    await tar.extract({
+      cwd: unpackedDir,
+      input: {
+        [Symbol.asyncIterator]: () => ({
+          next: () => iterator.next(),
+          return: async () => ({ value: undefined, done: true }),
+        }),
+      },
+    });
+    for (;;) {
+      const trailing = await iterator.next();
+      if (trailing.done) break;
+    }
   });
   const parsedMeta = JSON.parse(readFileSync(path.join(unpackedDir, "backup.json"), "utf8"));
   assert.equal(parsedMeta.schema, "fleet-basebackup/v4");

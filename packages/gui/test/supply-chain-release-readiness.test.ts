@@ -151,3 +151,14 @@ test("supply-chain readiness rejects each release claim and preserves its minimu
   } as unknown as SupplyChainReleaseReadinessPolicy;
   assert.equal(validateSupplyChainReleaseReadiness(minimum, reviewTime).ok, true);
 });
+
+test("GUI electron-builder config disables nativeModules.npmRebuild so dev-only @electron/rebuild -> node-gyp is never invoked", async () => {
+  const { default: electronBuilderConfig } = (await import("../electron-builder.config.mjs")) as {
+    readonly default: { readonly nativeModules?: { readonly npmRebuild?: boolean } };
+  };
+  assert.equal(
+    electronBuilderConfig.nativeModules?.npmRebuild,
+    false,
+    "packages/gui/electron-builder.config.mjs must keep nativeModules.npmRebuild === false",
+  );
+});
