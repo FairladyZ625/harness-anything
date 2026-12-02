@@ -648,7 +648,7 @@ export async function serve(
         if (socket.destroyed) return;
         helloAdmitted();
         nodeId = frame.nodeId;
-        nodeSessions.hello(nodeId, frame.buildCommit ?? null);
+        nodeSessions.hello(nodeId, frame.buildCommit ?? null, frame.runtimeInstances);
         if (!isFleetProtocolVersionCompatible(frame.protocolVersion))
           throw new FleetFault(
             "protocol_version_unsupported",

@@ -989,6 +989,7 @@ export function createDaemonHostRepositoryApi(
                 auth,
                 oidc: context.oidc,
                 signal: context.closeSignal,
+                runtimeInstances: context.runtimePorts?.runtimeInstances,
                 runRuntime: (request, requestAuth) => context.host.fleet.edgeRuntime(request, requestAuth),
               }),
           });
@@ -1055,6 +1056,7 @@ export function createDaemonHostRepositoryApi(
             auth,
             oidc: context.oidc,
             signal: context.closeSignal,
+            runtimeInstances: context.runtimePorts?.runtimeInstances,
             runRuntime: (request, requestAuth) => context.host.fleet.edgeRuntime(request, requestAuth),
           });
           if (forwarded) {

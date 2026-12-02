@@ -754,6 +754,8 @@ export async function openWriterSupervisor(
         return input.shouldStop!();
       case "runtimeInstances":
         return input.runtimeInstances!();
+      case "fleetRuntimeInstances":
+        return input.fleetRuntimeInstances!();
       case "runtimeInstanceScheduling": {
         const request = call.payload as RuntimeInstanceSchedulingCall;
         switch (request.operation) {
@@ -975,6 +977,7 @@ function bootstrapMessage(
       killpoint: input.killpoint !== undefined,
       shouldStop: input.shouldStop !== undefined,
       runtimeInstances: input.runtimeInstances !== undefined,
+      fleetRuntimeInstances: input.fleetRuntimeInstances !== undefined,
       keycloakCenter: input.keycloakCenter !== undefined,
       keycloakSession: input.keycloakSession !== undefined,
       prepareRuntimeLaunch: input.prepareRuntimeLaunch !== undefined,

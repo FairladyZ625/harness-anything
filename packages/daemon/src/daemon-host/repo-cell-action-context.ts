@@ -99,6 +99,7 @@ import type {
   EntityActionCatalogRuntimes,
   makeEntityActionCatalogExecutor,
 } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
+import type { AgentRuntimeInstanceView } from "./agent-entities.ts";
 import type { RuntimeInstanceSummary } from "./agent-runtime-instances.ts";
 
 export function createRepoCellActionContext(bindings: {
@@ -110,6 +111,7 @@ export function createRepoCellActionContext(bindings: {
     readonly killpoint?: (point: EventPublicationKillpoint) => void;
     readonly shouldStop?: () => boolean;
     readonly runtimeInstances?: () => readonly RuntimeInstanceSummary[];
+    readonly fleetRuntimeInstances?: () => readonly AgentRuntimeInstanceView[];
     readonly runtimeInstanceCapacities?: Readonly<Record<string, number>>;
     readonly channelOutboundBridge?: import("./channel-outbox.ts").ChannelOutboundBridge;
   };

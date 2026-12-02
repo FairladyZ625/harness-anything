@@ -2528,7 +2528,7 @@
         "order": 624
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/node-session-status.ts#createNodeSessionStatus.hello:6883e2ba205a39076507467d6580cc1b",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/node-session-status.ts#createNodeSessionStatus.hello:8c2ee3f0f03db277804a03b6040f68ee",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "packages/daemon/src/daemon-host/fleet/node-session-status.ts#createNodeSessionStatus.write",
@@ -2547,6 +2547,20 @@
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
         "order": 625
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/node-session-status.ts#registerHostFleetRuntimeReader:b410936c8bc4bded7cd7f73cc38bdfb6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#WeakMap.delete",
+        "order": 10016
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/node-session-status.ts#registerHostFleetRuntimeReader:cb4f3450f708cd729d0eb8a7279da388",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 10017
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#openPeer.send:af93db67dc59cb2fc8c517440de98f74",
@@ -2654,7 +2668,7 @@
         "order": 627
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#runFleetReplicaStream:58648c08e74a9838c7652111cd42809e",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#runFleetReplicaStream:bede7c295facdc74c3f7a3c04e9e9e7e",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/net.d.ts#net.Socket.write",

@@ -1,3 +1,4 @@
+import type { AgentRuntimeInstanceView } from "./agent-entities.ts";
 import type { RepoCellCore } from "./repo-cell.ts";
 import type { SquadControlResult } from "./squad-control-result.ts";
 import type { makeTaskLifecycleService } from "@harness-anything/application/internal/task-lifecycle-service";
@@ -622,6 +623,7 @@ export interface RepoCellActionContext extends TaskQueryCell {
     readonly killpoint?: (point: EventPublicationKillpoint) => void;
     readonly shouldStop?: () => boolean;
     readonly runtimeInstances?: () => readonly RuntimeInstanceSummary[];
+    readonly fleetRuntimeInstances?: () => readonly AgentRuntimeInstanceView[];
     readonly runtimeInstanceCapacities?: Readonly<Record<string, number>>;
     readonly channelOutboundBridge?: import("./channel-outbox.ts").ChannelOutboundBridge;
     readonly prepareDaemonGitEnvironment?: (
@@ -732,6 +734,7 @@ export interface RepoCellApiContext {
     readonly fleetCursorSecret?: () => string | Buffer | Uint8Array | undefined;
     readonly killpoint?: (point: EventPublicationKillpoint) => void;
     readonly runtimeInstances?: RepoCellOperationalContext["input"]["runtimeInstances"];
+    readonly fleetRuntimeInstances?: RepoCellOperationalContext["input"]["fleetRuntimeInstances"];
     readonly prepareDaemonGitEnvironment?: (
       instanceId: string,
       provider: "github" | "gitlab",
@@ -818,6 +821,7 @@ export interface RepoCellOpenInput {
   readonly runtimeInstanceDispatchState?: import("@harness-anything/kernel/internal/domain/runtime-instance-scheduling.ts").RuntimeInstanceDispatchState;
   readonly selectRuntimeInstance?: import("./runtime-spawn-types.ts").RuntimeSpawnerInput["selectRuntimeInstance"];
   readonly runtimeInstances?: () => readonly RuntimeInstanceSummary[];
+  readonly fleetRuntimeInstances?: () => readonly AgentRuntimeInstanceView[];
   /** Center-owned instance limits; edges cannot supply or override these in an admission payload. */
   readonly runtimeInstanceCapacities?: Readonly<Record<string, number>>;
   readonly runtimeProviderHealth?: import("../runtime-engine/runtime-provider-health.ts").RuntimeProviderHealthStore;

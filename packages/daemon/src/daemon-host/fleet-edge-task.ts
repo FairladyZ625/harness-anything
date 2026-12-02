@@ -42,7 +42,12 @@ import {
   runFleetWriteClient,
 } from "./fleet-edge-write.ts";
 export { fleetEdgeBackoffMs } from "./fleet-edge-write.ts";
-import { FleetContractError, type FleetDescriptor, type FleetTaskAction } from "./fleet/command-protocol.ts";
+import {
+  FleetContractError,
+  type FleetDescriptor,
+  type FleetRuntimeInstanceSummary,
+  type FleetTaskAction,
+} from "./fleet/command-protocol.ts";
 import { createResourceBudget, DOC_SHOW_BUDGET_LIMITS } from "./fleet/resource-budget.ts";
 import {
   openFleetDocContentSink,
@@ -72,6 +77,7 @@ import { runFleetEdgeDocSubmit } from "./fleet-edge-doc-submit.ts";
 export interface FleetEdgeTaskRequest {
   /** Daemon-close lifetime: aborting cancels in-flight center attempts and their retry budget. */
   readonly signal?: AbortSignal;
+  readonly runtimeInstances?: readonly FleetRuntimeInstanceSummary[];
   readonly payload: {
     readonly host: string;
     readonly port: number;
@@ -378,6 +384,7 @@ export async function runFleetEdgeTask(
       nodeId: payload.nodeId,
       credential,
       ...(payload.executionCredential ? { executionCredential: payload.executionCredential } : {}),
+      ...(input.runtimeInstances === undefined ? {} : { runtimeInstances: input.runtimeInstances }),
       repoId: payload.repoId,
       ...(signal ? { signal } : {}),
     };

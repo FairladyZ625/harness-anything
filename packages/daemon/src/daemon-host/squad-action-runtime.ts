@@ -36,6 +36,7 @@ export function makeSquadActionRuntime(cell: RepoCellRuntimeContext): EntityActi
         action,
         entityStore: createEntityStore(cell.store),
         runtimeInstances: cell.input.runtimeInstances?.(),
+        fleetRuntimeInstances: cell.input.fleetRuntimeInstances?.(),
       });
       return cell.readResult(opId, report as object, revision, null);
     }
@@ -67,6 +68,7 @@ export function makeAgentActionRuntime(cell: RepoCellRuntimeContext, userRoot?: 
         rootDir: cell.rootDir,
         action,
         runtimeInstances: cell.input.runtimeInstances?.(),
+        fleetRuntimeInstances: cell.input.fleetRuntimeInstances?.(),
       });
       return cell.readResult(opId, report, revision, null);
     }
