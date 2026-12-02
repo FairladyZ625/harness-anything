@@ -226,6 +226,7 @@ export type FleetFrameV1 =
         originPushUrls: readonly string[];
         defaultBranch: string | null;
         defaultBranchCommit: string | null;
+        deliveryBundleSupported?: boolean;
         lineage?: {
           readonly ledgerGeneration: number;
           readonly tipHash: string | null;
@@ -301,6 +302,7 @@ export type FleetFrameV1 =
       {
         executionCredential?: string;
         artifact?: FleetDescriptor;
+        deliveryBundle?: FleetDescriptor;
         writerEpoch: number;
         opId: string;
         repoId: string;
@@ -1215,6 +1217,7 @@ const schemas: Readonly<Record<string, Check>> = {
       originPushUrls: array(text, 16),
       defaultBranch: nullable(text),
       defaultBranchCommit: nullable(gitCommitSha),
+      deliveryBundleSupported: boolean,
       lineage: shape({
         ledgerGeneration: uint,
         tipHash: nullable((value) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value)),
@@ -1306,6 +1309,7 @@ const schemas: Readonly<Record<string, Check>> = {
       taskId: nullable(id),
       action: taskAction,
       artifact: descriptor,
+      deliveryBundle: descriptor,
       docChanges: nullable(array(docChange, 128)),
       mirrorBaseCut: nullable(mirrorBaseCutShape),
       executionCredential: text,

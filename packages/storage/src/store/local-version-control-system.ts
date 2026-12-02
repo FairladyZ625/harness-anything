@@ -634,6 +634,25 @@ export const localGitObjectRefStoreAsync = Object.freeze({
   },
 });
 
+export async function runVcsBundleGitCommand(
+  repoRoot: string,
+  args: readonly string[],
+): Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }> {
+  return await spawnGitBytesAsync(repoRoot, args).then(
+    (stdout) => ({ exitCode: 0, stdout: stdout.toString("utf8").trim(), stderr: "" }),
+    (error: unknown) => ({
+      exitCode: error instanceof VcsCommandError && typeof error.exitCode === "number" ? error.exitCode : 1,
+      stdout: "",
+      stderr:
+        error instanceof VcsCommandError && typeof error.stderrSummary === "string"
+          ? error.stderrSummary
+          : error instanceof Error
+            ? error.message
+            : String(error),
+    }),
+  );
+}
+
 export function alignFollowerIndex(cut: FollowerIndexCut, withFence?: WriteFence): void {
   if (localGitObjectRefStore.currentBranch(cut.repoRoot) !== cut.authoredRef.slice("refs/heads/".length)) return;
   const align = () => {

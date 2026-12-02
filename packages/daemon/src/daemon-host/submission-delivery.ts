@@ -104,7 +104,22 @@ export async function prepareSubmissionDelivery(
   const execution = snapshot.executions.find((value) => value.executionId === executionId),
     baseline = execution !== undefined && isNativeExecution(execution) ? execution.deliveryBaseline : undefined,
     origin = await gitRead(root, ["remote", "get-url", "origin"]);
-  if (origin.ok) await refreshOrigin(root, cell);
+  if (origin.ok) {
+    const refreshed = await refreshOrigin(root, cell).then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    if (!refreshed.ok) {
+      const bundledRef = await gitRead(root, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `refs/harness/delivery/submit/${taskId}^{commit}`,
+      ]);
+      if (!remoteDelivery || !bundledRef.ok || bundledRef.stdout !== commitSha || !(await repositoryBaseRefAsync(root)))
+        throw refreshed.error;
+    }
+  }
   const defaultBranch = await repositoryBaseRefAsync(root),
     defaultSha = defaultBranch ? (await gitRead(root, ["rev-parse", `${defaultBranch}^{commit}`])).stdout : null,
     mergeBase = defaultSha ? await gitRead(root, ["merge-base", defaultSha, commitSha]) : { ok: false, stdout: "" },

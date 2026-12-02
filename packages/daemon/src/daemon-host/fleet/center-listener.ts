@@ -19,8 +19,8 @@ import {
 import { parseDaemonActionResult } from "../protocol/daemon-result-validation.ts";
 import { createFleetDeliveryDrain } from "../../fleet-sync/fleet/center-delivery-drain.ts";
 import { createResourceBudget, DOC_SHOW_BUDGET_LIMITS, ResourceBudgetExceeded } from "./resource-budget.ts";
-import { fetchWorkerDelivery } from "../runtime-worker-push.ts";
 import { hostEnvironmentFilePath, writeHostEnvironmentFile } from "../host-environment-io.ts";
+import { prepareCenterTaskDeliveryCommand } from "./center-delivery-bundle.ts";
 import { assertFleetDeliveryHolder, type FleetDeliveryTask } from "../fleet-task-delivery.ts";
 import type { JsonObject } from "../protocol/json-rpc-types.ts";
 import { isSquadControlResult } from "../squad-control-result.ts";
@@ -48,12 +48,13 @@ import {
 import { createServer, type Server, type TLSSocket } from "node:tls";
 import {
   consumeKnownError,
+  INITIAL_SETTINGS_V1,
   resolveHarnessLayout,
-  sha256Bytes,
   TASK_EVENT_SHAPE_COMPAT_VERSION,
+  type RepositorySettingsV1,
 } from "@harness-anything/kernel";
 import { daemonBuildStamp } from "../build-identity.ts";
-import { readFileWindow, syncDirectory, syncFile, type BaseBackupArchive } from "@harness-anything/storage";
+import { readFileWindow, sha256File, syncDirectory, syncFile, type BaseBackupArchive } from "@harness-anything/storage";
 import { runtimeErrorCode, runtimeErrorMessage } from "../../runtime-engine/runtime-spawn-errors.ts";
 import {
   claimGeneration,
@@ -1010,6 +1011,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         originPushUrls: centerGit.originPushUrls,
         defaultBranch: centerGit.defaultBranch,
         defaultBranchCommit: centerGit.defaultBranchCommit,
+        deliveryBundleSupported: true,
         ...(lineage ? { lineage: lineage.witness } : {}),
       });
     }
@@ -1163,13 +1165,14 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         if (!upload.descriptor) {
           const source = existsSync(file) ? file : target;
           if (!existsSync(source)) throw new FleetFault("upload_missing", "Durable upload prefix is missing.", true, 0);
-          const bytes = readFileSync(source);
-          if (bytes.byteLength !== upload.content.size || sha256Bytes(bytes) !== upload.content.sha256)
+          const actualSize = statSync(source).size;
+          const actualSha256 = actualSize === upload.content.size ? sha256File(source).slice(7) : null;
+          if (actualSize !== upload.content.size || actualSha256 !== upload.content.sha256)
             throw new FleetFault(
               "content_claim_mismatch",
               "Upload size or digest does not match the declaration.",
               true,
-              bytes.byteLength,
+              actualSize,
             );
           /* @gate-identity state-store/document.fleet-upload-staging */ mkdirSync(path.dirname(target), {
             recursive: true,
@@ -1278,51 +1281,34 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           frame,
           intent.inputs as typeof frame.action,
         );
-        let command = verifiedClaims.command;
-        try {
-          if (command.kind === "task-submit" && typeof command.taskId === "string") {
-            const submitAuth = await writerAuth(a, frame.accessToken, frame.executionCredential, requestSignal);
-            const admission = await options.host.authorize(a.repoId, command.kind, submitAuth, {
-              taskId: command.taskId,
-            });
-            if (admission.outcome !== "allowed")
-              throw new FleetFault("authorization_denied", "Task delivery is not authorized.");
-            const shown = await observedRunCenterWriter(
-              a.repoId,
-              { kind: "task-show", taskId: command.taskId },
-              submitAuth,
-            );
-            if (shown.outcome !== "applied" || typeof shown.evidence !== "string")
-              throw new FleetFault("task_read_failed", "Cannot read the delivery task.");
-            const snapshot = JSON.parse(shown.evidence) as FleetDeliveryTask;
-            if (snapshot.workspace?.kind === "worktree" && snapshot.lease) {
-              const executionId = assertFleetDeliveryHolder(snapshot, {
-                nodeId,
-                personId: (await readerAuth(a)).oidcPrincipal!.personId,
-                ...(typeof command.executionId === "string" ? { executionId: command.executionId } : {}),
-              });
-              const commitSha = await fetchWorkerDelivery(
-                repoRoot(a.repoId),
-                command.taskId,
-                typeof command.commitSha === "string" ? command.commitSha : undefined,
-              ).catch((error: unknown) => {
-                throw new FleetFault("delivery_fetch_failed", runtimeErrorMessage(error));
-              });
-              command = { ...command, executionId, commitSha };
-            }
-          }
-        } catch (error) {
-          const code = runtimeErrorCode(error);
-          if (code && ["lease_holder_mismatch", "delivery_fetch_failed"].includes(code))
-            throw new FleetFault(code, runtimeErrorMessage(error));
-          throw error;
-        }
+        const commandAuth = await writerAuth(a, frame.accessToken, frame.executionCredential, requestSignal);
+        const command = await prepareCenterTaskDeliveryCommand({
+          context: extracted,
+          rootDir: repoRoot(a.repoId),
+          nodeId,
+          repoId: a.repoId,
+          personId: (await readerAuth(a)).oidcPrincipal!.personId,
+          command: verifiedClaims.command,
+          deliveryBundle: frame.deliveryBundle,
+          bundleGenerations: verifiedClaims.bundleGenerations,
+          authorize: async (kind, taskId) =>
+            (await options.host.authorize(a.repoId, kind, commandAuth, { taskId })).outcome === "allowed",
+          readTask: (taskId) => observedRunCenterWriter(a.repoId, { kind: "task-show", taskId }, commandAuth),
+          readDeliverySettings: async () => {
+            const shown = await observedRunCenterWriter(a.repoId, { kind: "settings-read" }, commandAuth);
+            if (shown.outcome !== "applied" || !("evidence" in shown) || typeof shown.evidence !== "string")
+              return INITIAL_SETTINGS_V1.delivery;
+            const parsed = JSON.parse(shown.evidence) as {
+              readonly settings?: { readonly delivery?: RepositorySettingsV1["delivery"] };
+            };
+            return parsed.settings?.delivery ?? INITIAL_SETTINGS_V1.delivery;
+          },
+        });
         const action = {
           ...command,
           ...(frame.docChanges === null ? {} : { docChanges: frame.docChanges }),
           ...(frame.mirrorBaseCut === null ? {} : { mirrorBaseCut: frame.mirrorBaseCut }),
         };
-        const commandAuth = await writerAuth(a, frame.accessToken, frame.executionCredential, requestSignal);
         const reservation =
           command.kind === "doc-show" ? reserveDocShowBudget(nodeId, a.repoId, window.holderId) : null;
         try {
@@ -1375,6 +1361,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             );
           if (receipt.outcome === "applied" && frame.artifact)
             discardOwnedClaims(nodeId, a.repoId, [{ candidate: frame.artifact }], verifiedClaims.artifactGenerations);
+          if (receipt.outcome === "applied" && frame.deliveryBundle)
+            discardOwnedClaims(
+              nodeId,
+              a.repoId,
+              [{ candidate: frame.deliveryBundle }],
+              verifiedClaims.bundleGenerations,
+            );
           const response: Extract<FleetFrameV1, { schema: "fleet.task.result/v1" }> = {
             schema: "fleet.task.result/v1",
             messageId: mid(frame.messageId, "task"),

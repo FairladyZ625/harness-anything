@@ -71,6 +71,11 @@ import { runFleetEdgeTaskCommand, runFleetEdgeWrite } from "./fleet-edge-write.t
 import { readAuthoredDocumentBytes } from "./authored-document-read-port.ts";
 
 import { prepareEdgeTaskDelivery, type FleetDeliveryTask } from "./fleet-task-delivery.ts";
+import {
+  edgePrefersFleetDeliveryBundle,
+  prepareEdgeCompleteDeliveryBundle,
+  prepareEdgeSubmitDeliveryBundle,
+} from "./fleet-delivery-bundle.ts";
 import { readEdgeRepository } from "./fleet-edge-task-read.ts";
 import { runFleetEdgeDocSubmit } from "./fleet-edge-doc-submit.ts";
 
@@ -372,22 +377,22 @@ export async function runFleetEdgeTask(
     payload.waitTimeoutMs !== undefined && Number.isSafeInteger(payload.waitTimeoutMs) && payload.waitTimeoutMs > 0
       ? payload.waitTimeoutMs
       : daemonProtocolFleetPolicy.defaultValue.fleet.taskWaitTimeoutMs;
-  const opId = randomUUID(),
-    peer = {
-      readAccessToken,
-      hostname: payload.host,
-      port: payload.port,
-      ca: readFileSync(payload.caPath, "utf8"),
-      servername: payload.servername,
-      ...(payload.spkiSha256 ? { spkiSha256: payload.spkiSha256 } : {}),
-      ...(payload.spkiPinOnly ? { spkiPinOnly: true } : {}),
-      nodeId: payload.nodeId,
-      credential,
-      ...(payload.executionCredential ? { executionCredential: payload.executionCredential } : {}),
-      ...(input.runtimeInstances === undefined ? {} : { runtimeInstances: input.runtimeInstances }),
-      repoId: payload.repoId,
-      ...(signal ? { signal } : {}),
-    };
+  let opId = randomUUID();
+  const peer = {
+    readAccessToken,
+    hostname: payload.host,
+    port: payload.port,
+    ca: readFileSync(payload.caPath, "utf8"),
+    servername: payload.servername,
+    ...(payload.spkiSha256 ? { spkiSha256: payload.spkiSha256 } : {}),
+    ...(payload.spkiPinOnly ? { spkiPinOnly: true } : {}),
+    nodeId: payload.nodeId,
+    credential,
+    ...(payload.executionCredential ? { executionCredential: payload.executionCredential } : {}),
+    ...(input.runtimeInstances === undefined ? {} : { runtimeInstances: input.runtimeInstances }),
+    repoId: payload.repoId,
+    ...(signal ? { signal } : {}),
+  };
   const workspaceRoot = payload.workspaceRoot ?? null;
   // One edge/view has one registered harness materialization. Hold its round fence
   // across gate check, candidate scan/upload, center command, pull, and local
@@ -518,13 +523,16 @@ export async function runFleetEdgeTask(
     }
     const bundle = readOnly || artifact ? null : await attachTaskDocs();
     const commandTimeoutMs =
-        waitMs +
-        daemonProtocolFleetPolicy.defaultValue.fleet.taskCommandOverheadMs +
-        (bundle === null ? 0 : daemonProtocolFleetPolicy.defaultValue.fleet.taskContentTimeoutMs),
+      waitMs +
+      daemonProtocolFleetPolicy.defaultValue.fleet.taskCommandOverheadMs +
+      (bundle === null ? 0 : daemonProtocolFleetPolicy.defaultValue.fleet.taskContentTimeoutMs);
+    let deadline = Date.now() + commandTimeoutMs;
+    const executeCommand = async (
+      requestOpId: string,
+      deliveryBundle?: FleetDescriptor,
+    ): Promise<Awaited<ReturnType<typeof runFleetTaskCommandClient>>> => {
       deadline = Date.now() + commandTimeoutMs;
-    let result: Awaited<ReturnType<typeof runFleetTaskCommandClient>>;
-    try {
-      result = await runFleetEdgeTaskCommand({
+      return await runFleetEdgeTaskCommand({
         timeoutMs: commandTimeoutMs,
         readOnly,
         ...(signal ? { signal } : {}),
@@ -535,6 +543,7 @@ export async function runFleetEdgeTask(
             repoId: payload.repoId,
             taskId,
             ...(artifact ? { artifact } : {}),
+            ...(deliveryBundle ? { deliveryBundle } : {}),
             waitMs,
             timeoutMs: remaining + daemonProtocolFleetPolicy.defaultValue.fleet.receiptResponseOverheadMs,
             docChanges: bundle === null ? undefined : bundle.docChanges,
@@ -544,12 +553,12 @@ export async function runFleetEdgeTask(
             ? runFleetDocShowRange({
                 peer: commandPeer,
                 action,
-                opId,
+                opId: requestOpId,
                 workspaceRoot,
                 nodeId: payload.nodeId,
                 repoId: payload.repoId,
               })
-            : runFleetTaskCommandClient({ ...commandPeer, opId, action });
+            : runFleetTaskCommandClient({ ...commandPeer, opId: requestOpId, action });
         },
         settle: async () => {
           const remaining = Math.max(1, deadline - Date.now());
@@ -562,11 +571,12 @@ export async function runFleetEdgeTask(
             write: () =>
               runFleetTaskCommandClient({
                 ...peer,
-                opId,
+                opId: requestOpId,
                 repoId: payload.repoId,
                 taskId,
                 action,
                 ...(artifact ? { artifact } : {}),
+                ...(deliveryBundle ? { deliveryBundle } : {}),
                 waitMs,
                 timeoutMs: remaining + daemonProtocolFleetPolicy.defaultValue.fleet.receiptResponseOverheadMs,
                 docChanges: bundle === null ? undefined : bundle.docChanges,
@@ -575,6 +585,85 @@ export async function runFleetEdgeTask(
           });
         },
       });
+    };
+    let result: Awaited<ReturnType<typeof runFleetTaskCommandClient>>;
+    try {
+      let deliveryBundle: FleetDescriptor | undefined;
+      if (
+        action.kind === "task-submit" &&
+        workspaceRoot !== null &&
+        taskId !== null &&
+        typeof action.commitSha === "string" &&
+        edgePrefersFleetDeliveryBundle(payload.repoId, workspaceRoot)
+      ) {
+        deliveryBundle =
+          (await prepareEdgeSubmitDeliveryBundle({
+            peer,
+            viewRoot: payload.viewRoot,
+            repoId: payload.repoId,
+            nodeId: payload.nodeId,
+            workspaceRoot,
+            principalId: payload.principalId,
+            taskId,
+            commitSha: action.commitSha,
+            ...(typeof action.executionId === "string" ? { executionId: action.executionId } : {}),
+          })) ?? undefined;
+      }
+      const first = await executeCommand(opId, deliveryBundle).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      if (first.ok) {
+        result = first.value;
+      } else if (
+        deliveryBundle === undefined &&
+        first.error instanceof FleetRemoteError &&
+        first.error.code === "delivery_fetch_failed" &&
+        action.kind === "task-submit" &&
+        workspaceRoot !== null &&
+        taskId !== null &&
+        typeof action.commitSha === "string"
+      ) {
+        const fallbackBundle = await prepareEdgeSubmitDeliveryBundle({
+          peer,
+          viewRoot: payload.viewRoot,
+          repoId: payload.repoId,
+          nodeId: payload.nodeId,
+          workspaceRoot,
+          principalId: payload.principalId,
+          taskId,
+          commitSha: action.commitSha,
+          ...(typeof action.executionId === "string" ? { executionId: action.executionId } : {}),
+        });
+        if (fallbackBundle === null) throw first.error;
+        opId = randomUUID();
+        result = await executeCommand(opId, fallbackBundle);
+      } else {
+        throw first.error;
+      }
+      if (
+        deliveryBundle === undefined &&
+        result.outcome === "op_rejected" &&
+        result.code === "delivery_missing" &&
+        action.kind === "task-complete" &&
+        workspaceRoot !== null &&
+        taskId !== null
+      ) {
+        const completeBundle = await prepareEdgeCompleteDeliveryBundle({
+          peer,
+          viewRoot: payload.viewRoot,
+          repoId: payload.repoId,
+          nodeId: payload.nodeId,
+          workspaceRoot,
+          principalId: payload.principalId,
+          taskId,
+          ...(typeof action.executionId === "string" ? { executionId: action.executionId } : {}),
+        });
+        if (completeBundle !== null) {
+          opId = randomUUID();
+          result = await executeCommand(opId, completeBundle);
+        }
+      }
     } catch (error) {
       // Close aborted this attempt: surface the abort instead of a normal command receipt.
       if (signal?.aborted) throw error;
