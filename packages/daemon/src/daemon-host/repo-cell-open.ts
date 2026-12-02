@@ -738,6 +738,11 @@ export async function openRepoWriterCell(
       get nodeTaskMaterializationPolicy() {
         return input.storage?.nodeTaskMaterializationPolicy;
       },
+      authoredTreeMaterialized: !(
+        input.storage &&
+        "materialize" in input.storage &&
+        input.storage.materialize === false
+      ),
     },
     rootDir,
     now,

@@ -56,6 +56,7 @@ import { samePlacement, taskExecutionPlacement } from "./task-execution-placemen
 import { fetchPinnedReviewCommitFromOrigin } from "./task-worktree.ts";
 import { workerRootPathToken } from "./runtime-spawn-mission.ts";
 import {
+  isAuthoredTreeUnmaterialized,
   requireMaterializedDirectory,
   requireTaskPackageMaterialization,
   settleAuthoredMaterialization,
@@ -373,14 +374,17 @@ export async function dispatchDecisionReview(
     });
   if (!resolved)
     throw cell.cellCodedError("review_dispatch_failed", `Reviewer ${reviewerId} is not bundled or installed.`);
-  const payload = {
+  const cwd: JsonObject = isAuthoredTreeUnmaterialized(cell)
+      ? { scope: "repo-root" }
+      : {
+          scope: "repo-relative",
+          path: requireMaterializedDirectory(cell, path, document.document.workspaceRevision),
+        },
+    payload = {
       agentId: resolved.declaration.id,
       role: "reviewer",
       reviewTarget: { kind: "decision", decisionId, digest },
-      cwd: {
-        scope: "repo-relative",
-        path: requireMaterializedDirectory(cell, path, document.document.workspaceRevision),
-      },
+      cwd,
       dispatchKey: key,
       ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),
       ...(typeof action.model === "string" ? { model: action.model } : {}),

@@ -450,6 +450,7 @@ export function decisionReviewerArtifact(input: {
         reviewId,
         subject: `Decision ${decisionId}`,
         retry: `ha decision review ${decisionId} --review-id ${reviewId}`,
+        projection: input.projection,
       });
     if (reportRef !== artifact.path)
       throw cellCodedError("review_report_invalid", `Decision review reportRef must be ${artifact.path}.`);
@@ -496,6 +497,7 @@ export function decisionReviewerArtifact(input: {
       reviewId,
       subject: `Decision ${decisionId}`,
       retry: `ha decision review ${decisionId} --review-id ${reviewId}`,
+      projection: input.projection,
     }),
     reportClassification = classifyTextualArtifactPath(artifact.path);
   if (!reportClassification)
@@ -503,13 +505,7 @@ export function decisionReviewerArtifact(input: {
   const { path: artifactPath, ...reportBlob } = artifact,
     // A reviewer that registered through the dispatch-assigned packet path published that packet
     // with the review; one that used inline JSON authored no packet file, so nothing is carried.
-    packet =
-      requestedPacket === packetRef
-        ? {
-            path: documentPath(packetRef),
-            body: new TextDecoder("utf-8", { fatal: true }).decode(readAuthoredDocumentBytes(authoredRoot, packetRef)),
-          }
-        : null,
+    packet = requestedPacket === packetRef ? readDecisionReviewPacket(authoredRoot, packetRef, input.projection) : null,
     packetClassification = packet === null ? null : classifyTextualArtifactPath(packetRef);
   if (packet !== null && !packetClassification)
     throw cellCodedError("review_report_invalid", `Decision review packet is not textual: ${packetRef}.`);
@@ -570,4 +566,45 @@ export function attachDecisionReviewerArtifact(
     plan: decisionWritePlan(event),
     blobs: [...bundle.blobs, ...artifact.blobs],
   };
+}
+
+function readDecisionReviewPacket(
+  authoredRoot: string,
+  packetRef: string,
+  projection: Pick<TaskProjectionQueries, "readDocument">,
+): { readonly path: ReturnType<typeof documentPath>; readonly body: string } {
+  const absolute = path.join(authoredRoot, ...packetRef.split("/")),
+    entry = lstatSync(absolute, { throwIfNoEntry: false });
+  if (entry) {
+    if (!entry.isFile() || entry.isSymbolicLink())
+      throw cellCodedError(
+        "review_report_invalid",
+        `Decision review packet harness/${packetRef} must be a regular file, not a symbolic link.`,
+      );
+    let body: string;
+    try {
+      body = new TextDecoder("utf-8", { fatal: true }).decode(readAuthoredDocumentBytes(authoredRoot, packetRef));
+    } catch {
+      throw cellCodedError(
+        "review_report_invalid",
+        `Decision review packet harness/${packetRef} is not readable UTF-8 text.`,
+      );
+    }
+    if (!body.trim())
+      throw cellCodedError("review_report_invalid", `Decision review packet harness/${packetRef} is empty.`);
+    return { path: documentPath(packetRef), body };
+  }
+  const read = projection.readDocument(packetRef),
+    document =
+      read.status === "ready" && read.watermark >= read.sourceRevision && read.document !== null ? read.document : null;
+  if (document === null)
+    throw cellCodedError(
+      "review_report_missing",
+      `Decision review packet harness/${packetRef} is missing on disk and in the canonical ledger.`,
+    );
+  if (!document.body.trim())
+    throw cellCodedError("review_report_invalid", `Decision review packet harness/${packetRef} is empty.`);
+  if (sha256Text(document.body) !== document.blobSha256)
+    throw cellCodedError("review_report_invalid", `Decision review packet harness/${packetRef} digest mismatch.`);
+  return { path: documentPath(packetRef), body: document.body };
 }
