@@ -16,6 +16,7 @@ import { runtimeKindForId } from "../runtime-engine/runtime-inventory.ts";
 import { terminateRuntimeProcess } from "../runtime-engine/runtime-process-signals.ts";
 import type { RuntimeCallbackRelay } from "./runtime-spawn-types.ts";
 import { establishRuntimeProcessGroup } from "./runtime/process-group-reconciler.ts";
+import { superviseProviderAttempt, type AttemptSettlementController } from "./runtime-worker-attempt-settle.ts";
 
 type RuntimeWorkerManifest = {
   readonly rootDir: string;
@@ -212,6 +213,7 @@ export async function runRuntimeWorkerHost(): Promise<void> {
   });
   let relay: ReturnType<typeof createRuntimeCallbackRelay> | null = null;
   let child: ReturnType<typeof spawn> | undefined,
+    currentAttempt: AttemptSettlementController | undefined,
     providerSessionId = manifest.providerSessionId ?? null,
     queuedPrompt: string | null = null,
     queuedSteerMeta: import("./runtime-worker-control.ts").RuntimeSteerCommandMeta | undefined,
@@ -245,7 +247,10 @@ export async function runRuntimeWorkerHost(): Promise<void> {
     queuedPrompt = null;
     queuedSteerMeta = undefined;
     clearTimeout(interruptTimer);
-    if (!settled && child) terminateRuntimeProcess(child);
+    if (!settled) {
+      currentAttempt?.reapTree();
+      if (child) terminateRuntimeProcess(child);
+    }
   });
   try {
     relay = manifest.callbackRelay
@@ -284,8 +289,10 @@ export async function runRuntimeWorkerHost(): Promise<void> {
     const interrupt = (): void => {
       if (child && !interrupted) {
         interrupted = true;
-        if (process.platform === "win32") terminateRuntimeProcess(child);
-        else child.kill("SIGINT");
+        if (process.platform === "win32") {
+          currentAttempt?.reapTree();
+          terminateRuntimeProcess(child);
+        } else child.kill("SIGINT");
       }
     };
     control.handler = (nextPrompt, meta) => {
@@ -324,6 +331,10 @@ export async function runRuntimeWorkerHost(): Promise<void> {
         windowsHide: true,
         ...(attemptCommand.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
+      const attempt = superviseProviderAttempt(child, {
+        isTerminationRequested: () => terminationRequested,
+      });
+      currentAttempt = attempt;
       child.stderr!.setEncoding("utf8");
       child.stderr!.on("data", (chunk: string) =>
         append({
@@ -414,6 +425,9 @@ export async function runRuntimeWorkerHost(): Promise<void> {
             if (parsed.type === "turn.completed") {
               turnCompleted = true;
               if (compactionCompleted) turnCompletedAfterCompaction = true;
+              if (!acp) attempt.noteTurnTerminal("completed");
+            } else if (parsed.type === "turn.failed") {
+              if (!acp) attempt.noteTurnTerminal("failed");
             }
             if (codexSettleAction(parsed)) settleAttempted = true;
             if (codexCommandCompleted(parsed)) commandWorkObserved = true;
@@ -446,9 +460,8 @@ export async function runRuntimeWorkerHost(): Promise<void> {
         });
         child.stdin!.end(prompt);
       }
-      const [exitCode, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolve) =>
-        child!.once("close", (code: number | null, closeSignal: NodeJS.Signals | null) => resolve([code, closeSignal])),
-      );
+      const [exitCode, signal] = await attempt.settled;
+      currentAttempt = undefined;
       if (!acp) consumeOutput("", true);
       if (!acp && pendingSteer !== null) {
         if (!ioError.spawn && !ioError.stdin && exitCode === 0 && signal === null) settlePendingSteerApplied();

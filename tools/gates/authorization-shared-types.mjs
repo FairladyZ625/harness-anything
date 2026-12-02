@@ -89,6 +89,20 @@ function cachedTables() {
     return files.get(file);
   };
 }
+function canonicalEncodedKey(value) {
+  if (typeof value === "string") return `s:${value}`;
+  if (value && typeof value === "object") {
+    if (Object.hasOwn(value, "ordinal")) return `n:${value.file}:${value.ordinal}`;
+    if (Object.hasOwn(value, "typeToken")) return `t:${value.typeToken}`;
+  }
+  return `j:${JSON.stringify(value)}`;
+}
+function canonicalMatchesKey(encodedKey, encodedSignatures) {
+  const parts = [];
+  for (const item of encodedSignatures) parts.push(canonicalEncodedKey(item));
+  parts.sort();
+  return `${canonicalEncodedKey(encodedKey)}\u0000${parts.join(",")}`;
+}
 export function shareAuthorizationTypes(graph, entries, witnesses) {
   const files = [],
     byFile = new WeakMap(),
@@ -109,7 +123,8 @@ export function shareAuthorizationTypes(graph, entries, witnesses) {
     (id) => tokens[id],
   );
   const sourceData = new Map(),
-    counts = new Map();
+    counts = new Map(),
+    matchesCache = new Map();
   function source(id) {
     if (!sourceData.has(id)) {
       const file = files[id],
@@ -139,20 +154,28 @@ export function shareAuthorizationTypes(graph, entries, witnesses) {
         if (Atomics.load(groupQueue, 1)) throw new Error("peer worker failed");
         counts.set(method, 1 + (counts.get(method) ?? 0));
         if (method === "source") port.postMessage({ value: source(encoded[0]) });
-        else {
+        else if (method === "matches") {
+          const cacheKey = canonicalMatchesKey(encoded[0], encoded[1]);
+          let encodedValue = matchesCache.get(cacheKey);
+          if (encodedValue === undefined) {
+            const args = decode(encoded);
+            const all = graph.members.get(args[0]) ?? [];
+            const value = all.filter(
+              (row) => args[1].has(row.declaration) || graph.implementsMember(row.declaration, args[0], args[1]),
+            );
+            encodedValue = encode(value);
+            matchesCache.set(cacheKey, encodedValue);
+          }
+          port.postMessage({ value: encodedValue });
+        } else {
           const args = decode(encoded);
-          const all = ["members", "memberFiles", "matches"].includes(method) ? (graph.members.get(args[0]) ?? []) : [];
+          const all = ["members", "memberFiles"].includes(method) ? (graph.members.get(args[0]) ?? []) : [];
           const value =
             method === "members"
               ? all
               : method === "memberFiles"
                 ? [...new Set(all.map((row) => row.file))]
-                : method === "matches"
-                  ? all.filter(
-                      (row) =>
-                        args[1].has(row.declaration) || graph.implementsMember(row.declaration, args[0], args[1]),
-                    )
-                  : graph[method](...args);
+                : graph[method](...args);
           if (
             ["uniqueSymbolKey", "memberKey"].includes(method) &&
             value &&
@@ -278,7 +301,20 @@ export function readAuthorizationTypes({ meta, port, signal }) {
   }
   const queryMembers = query("members"),
     filesOf = query("memberFiles"),
-    matches = query("matches");
+    matchesCache = new Map();
+  const matches = (key, signatures) => {
+    const encodedKey = encode(key),
+      encodedSignatures = encode(signatures),
+      cacheKey = canonicalMatchesKey(encodedKey, encodedSignatures);
+    if (!matchesCache.has(cacheKey)) {
+      try {
+        matchesCache.set(cacheKey, decode(request("matches", [encodedKey, encodedSignatures])));
+      } catch (error) {
+        throw new Error(`authorization checker query matches: ${error.stack ?? error}`);
+      }
+    }
+    return matchesCache.get(cacheKey);
+  };
   const queries = Object.fromEntries(methods.map((method) => [method, query(method)]));
   const typedKey = queries.memberKey,
     typedImport = queries.importTarget,

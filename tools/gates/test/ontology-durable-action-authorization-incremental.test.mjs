@@ -29,7 +29,7 @@ import {
   partitionAuthorizationSources,
 } from "../authorization-audit-shards.mjs";
 import { buildFlowGraph } from "../authorization-flow-graph.mjs";
-import { readAuthorizationTypes } from "../authorization-shared-types.mjs";
+import { readAuthorizationTypes, shareAuthorizationTypes } from "../authorization-shared-types.mjs";
 import { sourceFileOf, guiCallbackCallerFiles } from "../authorization-source-proof.mjs";
 import { replaceSourceOnce, runGit } from "./helpers.mjs";
 import {
@@ -82,6 +82,103 @@ test("a late checker notification cannot consume the next request's unpublished 
     checker.release();
     port2.close();
   }
+});
+
+test("shared authorization matches cache deduplicates distinct signature Sets on workers and across shards on the owner", (t) => {
+  const sourceFile = ts.createSourceFile(
+    "sample.ts",
+    "interface Port { execute(): void }\nclass Impl { execute() {} }",
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const cls = sourceFile.statements[1];
+  const implMethod = cls.members[0];
+  let implementsCalls = 0;
+  const graph = {
+    rootDir: repoRoot,
+    modules: new Map([["sample.ts", { sourceFile }]]),
+    members: new Map([["execute", [{ file: "sample.ts", declaration: implMethod, value: implMethod }]]]),
+    fileOf: () => "sample.ts",
+    implementsMember: () => {
+      implementsCalls += 1;
+      return true;
+    },
+  };
+  const owner = shareAuthorizationTypes(graph, [], new Map());
+  const groupQueue = new Int32Array(new SharedArrayBuffer(8));
+  const createChecker = () => {
+    const { port1, port2 } = new MessageChannel();
+    const signal = new Int32Array(new SharedArrayBuffer(4));
+    owner.serve(port1, signal, groupQueue);
+    const checker = readAuthorizationTypes({ meta: owner.meta, port: port2, signal });
+    // Drive the synchronous owner response inside the test thread without spawning a Worker.
+    return {
+      checker,
+      port1,
+      signal,
+      close() {
+        checker.release();
+        port1.close();
+      },
+    };
+  };
+  const w1 = createChecker();
+  const w2 = createChecker();
+  const ports = new Map([
+    [w1.signal, w1.port1],
+    [w2.signal, w2.port1],
+  ]);
+  t.mock.method(Atomics, "wait", (sig) => {
+    const serverPort = ports.get(sig);
+    const msg = receiveMessageOnPort(serverPort)?.message;
+    if (msg) serverPort.emit("message", msg);
+    return "ok";
+  });
+  try {
+    const decl1 = w1.checker.modules.get("sample.ts")().statements[0].members[0];
+    const first = w1.checker.members.matching("execute", new Set([decl1]));
+    const second = w1.checker.members.matching("execute", new Set([decl1]));
+    assert.equal(first.length, 1);
+    assert.equal(second.length, 1);
+    assert.equal(
+      owner.counts.get("matches"),
+      1,
+      "distinct Set instances with identical signature nodes must hit the worker cache",
+    );
+    const decl2 = w2.checker.modules.get("sample.ts")().statements[0].members[0];
+    const fromSecondWorker = w2.checker.members.matching("execute", new Set([decl2]));
+    assert.equal(fromSecondWorker.length, 1);
+    assert.equal(
+      implementsCalls,
+      1,
+      "owner must reuse cached matches results across shards without recomputing implementsMember",
+    );
+  } finally {
+    w1.close();
+    w2.close();
+  }
+});
+
+test("shardedAudit streams worker AUTH_INPUTS and AUTH_PROFILE lines through the parent log channel", async () => {
+  const lines = [];
+  const result = await shardedAudit(repoRoot, undefined, {
+    only: ["daemon-stop"],
+    shardCount: 2,
+    concurrency: 2,
+    profile: true,
+    log: (...args) => lines.push(args.join(" ")),
+  });
+  assert.deepEqual(result.findings, []);
+  assert.equal(result.rows.find((row) => row.id === "daemon-stop")?.ok, true);
+  assert.equal(
+    lines.filter((line) => line.startsWith("AUTH_INPUTS ")).length,
+    2,
+    `expected 2 AUTH_INPUTS lines via parent log channel, got: ${JSON.stringify(lines)}`,
+  );
+  assert.ok(
+    lines.some((line) => line.startsWith("AUTH_PROFILE ") && line.includes('"id":"daemon-stop"')),
+    `expected AUTH_PROFILE route line via parent log channel, got: ${JSON.stringify(lines)}`,
+  );
 });
 
 test("descriptor sources and shared native entry routes each have exactly one shard", () => {

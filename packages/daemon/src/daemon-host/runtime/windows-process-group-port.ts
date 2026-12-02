@@ -253,16 +253,18 @@ export function minimalWindowsPowerShellEnv(source: NodeJS.ProcessEnv = process.
 export async function establishWindowsProcessGroup(deps?: {
   readonly runPowerShell?: typeof runProcessTextAsync;
   readonly baseName?: string;
+  readonly pid?: number;
 }): Promise<string> {
   // Prefer Global\ when SeCreateGlobalPrivilege is held so a successor daemon in another logon
   // session can observe the job; fall back to Local\ under least-privilege scheduled tasks on
   // Windows Server where SeCreateGlobalPrivilege is stripped.
   const baseName = deps?.baseName ?? `HarnessRuntime-${randomUUID()}`;
+  const targetPid = deps?.pid ?? process.pid;
   const timeoutMs = daemonRuntimePolicy.defaultValue.runtime.windowsProcessGroupTimeoutMs;
   const output = deps?.runPowerShell
     ? await deps.runPowerShell(
         "powershell.exe",
-        invocation(`[HarnessRuntimeJob]::Attach(${process.pid}, ${quoted(baseName)})`),
+        invocation(`[HarnessRuntimeJob]::Attach(${targetPid}, ${quoted(baseName)})`),
         undefined,
         minimalWindowsPowerShellEnv(),
         undefined,
@@ -271,7 +273,7 @@ export async function establishWindowsProcessGroup(deps?: {
       )
     : await runProcessTextAsync(
         await ensureWindowsJobHelperAsync(),
-        ["attach", String(process.pid), baseName],
+        ["attach", String(targetPid), baseName],
         undefined,
         minimalWindowsPowerShellEnv(),
         undefined,
