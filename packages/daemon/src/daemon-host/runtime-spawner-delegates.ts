@@ -64,6 +64,7 @@ export function decorateSpawnReceipt(input: {
   readonly runtimeInstances: readonly RuntimeInstanceSummary[];
   readonly selectionStrategy: Parameters<typeof agentRuntimeAmbiguityWarning>[0]["selectionStrategy"];
   readonly githubCredentialNotice: string | undefined;
+  readonly roleMismatchNotice?: string;
   readonly readOnlyDispatch: boolean;
   readonly authorizationDecision: AuthorizationDecision | null;
 }): JsonObject {
@@ -76,7 +77,7 @@ export function decorateSpawnReceipt(input: {
         selectionStrategy,
       })
     : null;
-  const notices = [ambiguity?.message, input.githubCredentialNotice].filter(
+  const notices = [ambiguity?.message, input.roleMismatchNotice, input.githubCredentialNotice].filter(
     (notice): notice is string => typeof notice === "string",
   );
   const existingWarnings = Array.isArray(receipt.warnings)

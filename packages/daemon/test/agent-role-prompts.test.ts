@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readBundledAgentDeclaration } from "@harness-anything/preset";
 import { agentRolePrompt } from "../src/daemon-host/agent-role-prompts.ts";
-import { assembleAgentPrompt, assembleUnboundPrompt } from "../src/daemon-host/runtime-spawn-mission.ts";
+import {
+  assembleAgentPrompt,
+  assembleUnboundPrompt,
+  resolveRuntimeDispatchRole,
+} from "../src/daemon-host/runtime-spawn-mission.ts";
 import { requireExecutionRequestScope } from "../src/daemon-host/runtime-execution-scope.ts";
 import { commandDescriptorForAction } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 
@@ -372,4 +376,59 @@ test("an agentless task dispatch carries the private read section too", () => {
   assert.match(prompt, /# Worker Role/u, "the role baseline still leads");
   // The direct-prompt path (neither task nor role) stays verbatim.
   assert.equal(assembleUnboundPrompt("MISSION_WITNESS"), assembleUnboundPrompt("MISSION_WITNESS", undefined, null));
+});
+
+test("assembleAgentPrompt follows dispatchRole while keeping agent.role as default only", () => {
+  const reviewerDeclaration = {
+    id: "rev",
+    name: "Rev",
+    instructions: "Review carefully.",
+    role: "reviewer" as const,
+    runtimes: [],
+  };
+  const resolvedImpl = resolveRuntimeDispatchRole({
+    agentRole: reviewerDeclaration.role,
+    requestedRole: undefined,
+    taskId: "task_123",
+    readOnlyAttach: false,
+    trustedSchedule: false,
+    reviewerBinding: false,
+    decisionReviewTarget: false,
+    readOnlyCeiling: false,
+  });
+  assert.equal(resolvedImpl.promptRole, "worker");
+  assert.equal(resolvedImpl.dispatchRole, undefined);
+  assert.match(resolvedImpl.roleMismatchNotice ?? "", /declaration.*"reviewer".*dispatch.*"worker"/u);
+
+  const workerPrompt = assembleAgentPrompt(
+    reviewerDeclaration,
+    "Implement the change.",
+    undefined,
+    [],
+    null,
+    undefined,
+    resolvedImpl.promptRole,
+  );
+  assert.match(workerPrompt, /# Worker Role/u);
+  assert.match(workerPrompt, /Never hand off without a submitted cut/u);
+  assert.doesNotMatch(workerPrompt, /# Reviewer Role/u);
+
+  // Standalone callers without an explicit dispatch role preserve agent.role as the default.
+  const defaultReviewerPrompt = assembleAgentPrompt(reviewerDeclaration, "Inspect the change.");
+  assert.match(defaultReviewerPrompt, /# Reviewer Role/u);
+  assert.doesNotMatch(defaultReviewerPrompt, /# Worker Role/u);
+
+  const commanderResolved = resolveRuntimeDispatchRole({
+    agentRole: "commander",
+    requestedRole: undefined,
+    taskId: "task_123",
+    readOnlyAttach: false,
+    trustedSchedule: false,
+    reviewerBinding: false,
+    decisionReviewTarget: false,
+    readOnlyCeiling: false,
+  });
+  assert.equal(commanderResolved.dispatchRole, "coordinator");
+  assert.equal(commanderResolved.promptRole, "commander");
+  assert.equal(commanderResolved.roleMismatchNotice, undefined);
 });

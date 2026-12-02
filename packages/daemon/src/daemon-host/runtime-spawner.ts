@@ -82,6 +82,7 @@ import {
   dispatchMissionForPermission,
   decisionReviewTarget as parseDecisionReviewTarget,
   prepareRuntimeInstance,
+  resolveRuntimeDispatchRole,
   resolveRuntimeInstanceCandidates,
   runtimeMissionName,
   resolveRuntimeMission,
@@ -123,7 +124,7 @@ import { runtimeDispatchRequestedPayload } from "../runtime-engine/runtime-spawn
 import { daemonCliBinDirectory, prepareBoundRuntimeLaunch } from "./runtime-spawn-context.ts";
 import type { RuntimeEventOf, RuntimeEventType, RuntimeSpawnerContext } from "./runtime-spawn-context.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
-import { runtimeExecutionRoleForLaunch, taskExecutionSurfaces } from "./runtime-execution-scope.ts";
+import { taskExecutionSurfaces } from "./runtime-execution-scope.ts";
 import {
   assertReviewerTarget,
   parseTaskReviewTarget,
@@ -899,6 +900,16 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                       })
                     : mission,
               readOnlyDispatch = effectivePermissionMode === "read-only",
+              resolvedRole = resolveRuntimeDispatchRole({
+                agentRole: agent?.role,
+                requestedRole: role,
+                taskId,
+                readOnlyAttach,
+                trustedSchedule: Boolean(trustedSchedule),
+                reviewerBinding,
+                decisionReviewTarget: Boolean(decisionReviewTarget),
+                readOnlyCeiling: readOnlyDispatch || unboundReadOnlyAgent,
+              }),
               // The mounted skill opts both delivery and review dispatches in (`dec_43F5EA40143C5BD729EF90D030` CH1).
               // Delivery proposals go in the task package, review proposals in the review report, and read-only dispatches omit them.
               selfIteration =
@@ -939,17 +950,18 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
               ),
               assembledPrompt = agent
                 ? assembleAgentPrompt(
-                    role === "reviewer" ? { ...agent, role } : agent,
+                    agent,
                     dispatchMission,
                     preset,
                     resolvedSkills,
                     privateReads,
                     outputShape,
+                    resolvedRole.promptRole,
                   )
                 : taskMission || role === "reviewer"
                   ? assembleUnboundPrompt(
                       dispatchMission,
-                      role === "reviewer" ? role : undefined,
+                      role === "reviewer" ? resolvedRole.promptRole : undefined,
                       privateReads,
                       outputShape,
                     )
@@ -1027,6 +1039,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
               effectiveMcpPolicy,
               callbackRelay,
               readOnlyDispatch,
+              resolvedRole,
               prompt,
               prepared,
               cloudRelay,
@@ -1050,6 +1063,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         effectiveMcpPolicy,
         callbackRelay,
         readOnlyDispatch,
+        resolvedRole,
         prompt,
         preview,
         cloudRelay,
@@ -1095,20 +1109,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
     const executionTarget = runtimeSpawnerDelegates.runtimeExecutionTarget(input.cloudRuntime, definition.instanceId);
     const cloudTarget = executionTarget.kind === "cloud" ? executionTarget : undefined;
     const executionAttempt = fallbackAttempt?.attemptIndex ?? 0;
-    const tasklessExecutionRole =
-        !taskId && !trustedSchedule && !reviewerBinding && !decisionReviewTarget
-          ? runtimeExecutionRoleForLaunch({
-              taskId: null,
-              role: role === "reviewer" ? "reviewer" : "session",
-              readOnlyCeiling: launchedPermissionMode === "read-only" || unboundReadOnlyAgent,
-            })
-          : null,
-      dispatchRole =
-        tasklessExecutionRole === "read-only"
-          ? "read-only"
-          : taskId && !readOnlyAttach && !reviewerBinding && agent?.role === "commander" && role === undefined
-            ? "coordinator"
-            : role;
+    const dispatchRole = resolvedRole.dispatchRole;
     if (dispatchRole === "read-only" && !daemonRoute)
       throw runtimeSpawnError(
         "runtime_preconditions_unavailable",
@@ -1534,10 +1535,19 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                 dispatchId: newDispatchId,
                 taskId,
                 executionId: taskBinding!.executionId,
-                role: reviewerBinding ? "reviewer" : dispatchRole === "coordinator" ? "coordinator" : "implementation",
+                role:
+                  dispatchRole === "reviewer"
+                    ? "reviewer"
+                    : dispatchRole === "coordinator"
+                      ? "coordinator"
+                      : "implementation",
                 surfaces: taskExecutionSurfaces(
                   taskSnapshot?.task ?? null,
-                  reviewerBinding ? "reviewer" : dispatchRole === "coordinator" ? "coordinator" : "implementation",
+                  dispatchRole === "reviewer"
+                    ? "reviewer"
+                    : dispatchRole === "coordinator"
+                      ? "coordinator"
+                      : "implementation",
                 ),
               },
             }
@@ -1661,6 +1671,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         runtimeInstances,
         selectionStrategy: input.readSettings?.().runtime.selectionStrategy,
         githubCredentialNotice: prepared.githubCredentialNotice,
+        roleMismatchNotice: resolvedRole.roleMismatchNotice,
         readOnlyDispatch,
         authorizationDecision,
       });
