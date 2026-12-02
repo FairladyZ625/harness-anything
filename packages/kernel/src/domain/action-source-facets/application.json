@@ -42,14 +42,6 @@
         "route": "ceo-config"
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.start:9856e66b68f74a37a5e3be74792febad",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.stop:d71178959a95782291e4d22e1a44dfae",
-        "route": "ceo-config"
-      },
-      {
         "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.update:0485e7675edfe724c3e72033805d3505",
         "route": "ceo-config"
       },
