@@ -257,6 +257,7 @@ export function createPgTaskQueryReader(
       throw Object.assign(new Error("Storage write request no longer owns its slot"), { code: "write_request_stale" });
     // Never overwrite the worker's terminal (-1) signal between requests.
     Atomics.compareExchange(state, 0, 1, 0);
+    Atomics.compareExchange(state, 0, 2, 0);
     // The previous response has settled; no old cancellation may pass the new request's id fence.
     Atomics.compareExchange(state, 1, Atomics.load(state, 1), 0);
     Atomics.store(state, 2, id);
@@ -282,7 +283,7 @@ export function createPgTaskQueryReader(
         write ? preCommitTimeoutMs : queryTimeoutMs,
         worker,
         "PostgreSQL task query worker timed out",
-        write || owner ? { rollbackGraceMs, owner } : undefined,
+        write || owner ? { rollbackGraceMs, owner, isWrite: write } : undefined,
       );
     } catch (error) {
       closed = true;
@@ -413,34 +414,40 @@ function waitForWorker(
   waitMs: number,
   worker: PgQueryEndpoint,
   timeoutMessage: string,
-  write?: { readonly rollbackGraceMs: number; readonly owner?: StorageWriteRequest },
+  write?: { readonly rollbackGraceMs: number; readonly owner?: StorageWriteRequest; readonly isWrite?: boolean },
 ): WorkerResponse {
   const deadline = performance.now() + waitMs,
     shared = state.length === 3;
   let rollbackDeadline: number | undefined;
-  while (Atomics.load(state, 0) === 0) {
+  for (;;) {
+    const status = Atomics.load(state, 0);
+    if (status !== 0 && status !== 2) break;
     const owner = write?.owner,
-      waitState = owner?.state ?? state,
-      phase = owner ? Atomics.load(owner.state, 1) : shared ? Atomics.load(state, 1) : 0;
-    if (phase === 1) {
+      rpcPhase = shared ? Atomics.load(state, 1) : 0,
+      ownerPhase = owner ? Atomics.load(owner.state, 1) : 0;
+    if (rpcPhase === 1) {
       // SyncRep may take arbitrarily long. The host can detach the caller, never the connection.
-      Atomics.wait(waitState, 0, 0, 1_000);
+      Atomics.wait(state, 0, status, 1_000);
       continue;
     }
-    if (write && phase === -1) {
+    if (write && (rpcPhase === -1 || ownerPhase === -1)) {
       Atomics.compareExchange(state, 1, 0, -1);
       rollbackDeadline ??= performance.now() + write.rollbackGraceMs;
     }
     const remaining = (rollbackDeadline ?? deadline) - performance.now();
     if (remaining > 0) {
-      Atomics.wait(waitState, 0, 0, remaining);
+      Atomics.wait(state, 0, status, remaining);
       continue;
     }
     if (shared && rollbackDeadline === undefined) {
       // A read can own cold-recovery maintenance. Win abort before terminating,
       // or retain the connection if its physical commit won this exact race.
-      const previous = Atomics.compareExchange(waitState, 1, 0, -1);
-      if (previous === 1 || write) continue;
+      const previous = Atomics.compareExchange(state, 1, 0, -1);
+      if (previous === 1) continue;
+      if (write && write.isWrite !== false) {
+        if (owner) Atomics.compareExchange(owner.state, 1, 0, -1);
+        continue;
+      }
     }
     void worker.terminate();
     throw Object.assign(new Error(timeoutMessage), { code: "pg_query_worker_timeout" });

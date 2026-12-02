@@ -4010,6 +4010,13 @@
         "order": 1114
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-writer-host.ts#connectRepoWriterHost.failHost:49d985601acfe47d880ff8733007608e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 10018
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-writer-host.ts#connectRepoWriterHost:4e946995942d6c0f3e964844c3cf6670",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -5803,7 +5810,7 @@
         "order": 1104
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.request.request.markDispatched:f3a1a8d6a8b236c9265f72d1ee0bbcb4",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.request.request.markDispatched:e236b84510cd543f5004f765a74dd2d7",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",
@@ -5942,6 +5949,13 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
         "order": 467
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.startWriterWorker:678c62736f3245cbebb1fe3d62ce934e:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 10019
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.startWriterWorker:aa8df76bb0596b015428c0289d985936",

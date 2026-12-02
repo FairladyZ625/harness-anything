@@ -6,7 +6,7 @@ export const writerLifecyclePolicy = {
   ownerRef: "host",
   unit: "milliseconds / indexed rows / pending requests",
   bounds:
-    "Retire after 30000ms without admitted work; inspect one active dispatch row; cap the young generation at 8 MiB without capping the old generation; admit at most 64 unsettled requests including dispatched preparation and one exclusive database write turn.",
+    "Retire after 30000ms without admitted work; inspect one active dispatch row; cap the young generation at 8 MiB without capping the old generation; admit at most 64 unsettled requests including dispatched preparation and one exclusive database write turn; bound default RepoCellProxy writes and staged write slots at 60000ms.",
   defaultValue: { idleTimeoutMs: 30_000, activeProbeLimit: 1, maxYoungGenerationSizeMb: 8, queueLimit: 64 },
   version: 1,
   scope: "daemon process repository writer lifecycle",
@@ -17,6 +17,7 @@ export const writerLifecyclePolicy = {
     "packages/daemon/test/writer-supervisor-memory.integration.test.ts",
     "packages/daemon/test/writer-syncrep-admission.test.ts",
     "packages/daemon/test/daemon-syncrep-routing.integration.test.ts",
+    "packages/daemon/test/repo-cell-proxy-timeout-and-fleet-signal.test.ts",
   ],
   sources: [
     {
@@ -33,6 +34,11 @@ export const writerLifecyclePolicy = {
       candidateId:
         "policy:packages/kernel:packages/kernel/src/domain/writer-lifecycle-policy.ts#writerLifecyclePolicy.defaultValue.queueLimit:4d7faaaf2caf75e6a2cc456d9d240666",
       route: "daemon:bin",
+    },
+    {
+      candidateId:
+        "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-proxy.ts#DEFAULT_WRITER_REQUEST_TIMEOUT_MS:39712a16ca62474100461b7074d6f3b4",
+      route: "writerLifecyclePolicy",
     },
     {
       candidateId:

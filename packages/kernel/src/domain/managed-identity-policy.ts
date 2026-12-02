@@ -6,7 +6,7 @@ export const managedIdentityPolicy = {
   ownerRef: "host",
   unit: "milliseconds / in-flight resume",
   bounds:
-    "Process inspection and Windows tree termination each have a 5000ms deadline. Failed startup resumes are retried by a later request; at most one resume is in flight, with no autonomous retry loop. Existing managed-child restart backoff is unchanged.",
+    "Process inspection and Windows tree termination each have a 5000ms deadline; center OIDC authority HTTP requests timeout at 10000ms. Failed startup resumes are retried by a later request; at most one resume is in flight, with no autonomous retry loop. Existing managed-child restart backoff is unchanged.",
   defaultValue: { timeoutMs: 5_000 },
   version: 1,
   scope: "managed identity process ownership inspection, tree termination and daemon startup recovery",
@@ -15,12 +15,18 @@ export const managedIdentityPolicy = {
   fixtures: [
     "packages/daemon/test/managed-rbac-process-orphan.integration.test.ts",
     "packages/daemon/test/daemon-host-keycloak-resume.test.ts",
+    "packages/daemon/test/oidc-session-service.test.ts",
   ],
   sources: [
     {
       candidateId:
         "policy:packages/kernel:packages/kernel/src/domain/managed-identity-policy.ts#managedIdentityPolicy.defaultValue.timeoutMs:08b0a8a64d90c6ee0feb0e9b7d52b2ae",
       route: "daemon:bin",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#defaultOidcRequestTimeoutMs:cbe9cdcc6ad6046990304bee83898923",
+      route: "oidc-session-authority-request-timeout",
     },
   ],
 } as const satisfies OntologyPolicyDeclaration;

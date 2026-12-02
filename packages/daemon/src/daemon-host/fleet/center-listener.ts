@@ -908,6 +908,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     connectionSignal: AbortSignal,
     _progress: (frame: FleetFrameV1) => Promise<void>,
   ): Promise<Delivery> => {
+    const requestSignal = connectionSignal ? AbortSignal.any([connectionSignal, closing.signal]) : closing.signal;
     if (frame.schema === "fleet.device.sessions.revoke/v1") {
       if (!(await options.nodeOwner(nodeId)))
         throw new FleetFault("node_owner_unregistered", `Node ${nodeId} is not active.`);
@@ -960,7 +961,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         frame.taskId !== undefined &&
         frame.executionId !== undefined
       ) {
-        const submitAuth = await writerAuth(a, frame.accessToken, frame.executionCredential),
+        const submitAuth = await writerAuth(a, frame.accessToken, frame.executionCredential, requestSignal),
           shown = await observedRunCenterWriter(a.repoId, { kind: "task-show", taskId: frame.taskId }, submitAuth);
         if (shown.outcome !== "applied" || typeof shown.evidence !== "string")
           throw new FleetFault("task_read_failed", "Cannot read the delivery task at the center.");
@@ -1018,7 +1019,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         receipt = await observedRunCenterWriter(
           a.repoId,
           { kind: "receipt-show", opId: canonicalOpId },
-          await readerAuth(a),
+          await readerAuth(a, false, requestSignal),
         );
       return immediate({
         schema: "fleet.receipt.result/v1",
@@ -1217,7 +1218,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           const shown = await observedRunCenterWriter(
             a.repoId,
             { kind: "task-show", taskId: frame.taskId },
-            await auth(a, undefined, frame.executionCredential),
+            await auth(a, undefined, frame.executionCredential, requestSignal),
           );
           if (shown.outcome !== "applied" || typeof shown.evidence !== "string")
             throw new FleetFault("task_read_failed", "Cannot read the document task at the center.");
@@ -1233,7 +1234,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             baseLedgerSha: frame.baseLedgerSha,
             changes: frame.changes,
           },
-          await auth(a, undefined, frame.executionCredential),
+          await auth(a, undefined, frame.executionCredential, requestSignal),
         );
         if (isSquadControlResult(receipt))
           throw new FleetFault(
@@ -1280,7 +1281,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         let command = verifiedClaims.command;
         try {
           if (command.kind === "task-submit" && typeof command.taskId === "string") {
-            const submitAuth = await writerAuth(a, frame.accessToken, frame.executionCredential);
+            const submitAuth = await writerAuth(a, frame.accessToken, frame.executionCredential, requestSignal);
             const admission = await options.host.authorize(a.repoId, command.kind, submitAuth, {
               taskId: command.taskId,
             });
@@ -1321,7 +1322,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           ...(frame.docChanges === null ? {} : { docChanges: frame.docChanges }),
           ...(frame.mirrorBaseCut === null ? {} : { mirrorBaseCut: frame.mirrorBaseCut }),
         };
-        const commandAuth = await writerAuth(a, frame.accessToken, frame.executionCredential);
+        const commandAuth = await writerAuth(a, frame.accessToken, frame.executionCredential, requestSignal);
         const reservation =
           command.kind === "doc-show" ? reserveDocShowBudget(nodeId, a.repoId, window.holderId) : null;
         try {
@@ -1408,7 +1409,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             ? { ...frame.action, idempotencyKey: frame.opId }
             : frame.action;
         assertFrameEpoch(a.repoId, frame.writerEpoch);
-        const ingressAuth = await auth(a),
+        const ingressAuth = await auth(a, undefined, undefined, requestSignal),
           receipt = await observedRunCenterWriter(a.repoId, action, ingressAuth);
         if (isRecoverableReceipt(receipt)) rememberRequestReceipt(a.repoId, frame.opId, receipt.opId);
         if (isSquadControlResult(receipt))
@@ -1460,7 +1461,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
               ...(runtimeResultClaim === undefined ? {} : { resultBody: runtimeResultClaim.resultBody }),
               ...(frame.dispatchContext === null ? {} : { dispatchContext: frame.dispatchContext }),
             },
-            await auth(a),
+            await auth(a, undefined, undefined, requestSignal),
           );
           if (isRecoverableReceipt(receipt))
             rememberRequestReceipt(a.repoId, frame.opId, receipt.opId ?? runtimeEventOpId);
@@ -1521,7 +1522,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
               kind: "archive",
               archive: frame.archive as unknown as import("../doc-sync-actions.ts").RuntimeDispatchArchive,
             },
-            await auth(a),
+            await auth(a, undefined, undefined, requestSignal),
           );
         } catch (error) {
           const code = runtimeErrorCode(error);
@@ -1598,7 +1599,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           : frame.method === "repo.access.members.read"
             ? repoAdmission(a)
             : auth(a))),
-        connectionSignal: connectionSignal ? AbortSignal.any([connectionSignal, closing.signal]) : closing.signal,
+        connectionSignal: requestSignal,
       };
       markDaemonOperationPhase("repository-admission");
       let result,

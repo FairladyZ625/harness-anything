@@ -177,6 +177,7 @@ export function createCenterNodePrincipals(input: {
   const readerAuth = async (
       node: { nodeId: string; repoId: string; accessToken?: string },
       forSwitchoverControl = false,
+      connectionSignal?: AbortSignal,
     ) => {
       const moved = readListenerCenterRelocated(options, node.repoId, forSwitchoverControl);
       if (moved) throw centerMovedFleetFault(moved);
@@ -192,7 +193,7 @@ export function createCenterNodePrincipals(input: {
           humanAccessToken: node.accessToken,
         });
         nodeGate.assertOpen(node.nodeId);
-        return principal;
+        return connectionSignal ? { ...principal, connectionSignal } : principal;
       } catch (error) {
         if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
           // `daemon_error` is the Keycloak adapters' transport sentinel; a fleet session check that
@@ -207,8 +208,13 @@ export function createCenterNodePrincipals(input: {
       node: { nodeId: string; repoId: string; accessToken?: string },
       accessToken?: string,
       executionCredential?: string,
+      connectionSignal?: AbortSignal,
     ): Promise<DaemonAuthenticationContext> => {
-      const principal = await readerAuth({ ...node, accessToken: accessToken ?? node.accessToken });
+      const principal = await readerAuth(
+        { ...node, accessToken: accessToken ?? node.accessToken },
+        false,
+        connectionSignal,
+      );
       if (!executionCredential) return principal;
       if (!options.authenticateExecutionPrincipal)
         throw new FleetFault("execution_credential_rejected", "Execution credential authentication is unavailable.");
@@ -227,10 +233,11 @@ export function createCenterNodePrincipals(input: {
       node: { nodeId: string; repoId: string; accessToken?: string },
       accessToken?: string,
       executionCredential?: string,
+      connectionSignal?: AbortSignal,
     ) => {
       if (readListenerCenterMigrating(options, node.repoId)) throw centerMigratingFleetFault(node.repoId);
       const acquired = ownedEpochFor(node.repoId);
-      const principal = await principalAuth(node, accessToken, executionCredential);
+      const principal = await principalAuth(node, accessToken, executionCredential, connectionSignal);
       nodeGate.assertOpen(node.nodeId);
       if (readListenerCenterMigrating(options, node.repoId)) throw centerMigratingFleetFault(node.repoId);
       return {

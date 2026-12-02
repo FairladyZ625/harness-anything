@@ -567,13 +567,16 @@ function startWorker(
     }
   };
 
-  const guardCommit = async (state: Int32Array, requestHooks: boolean) => {
+  const guardCommit = async (state: Int32Array, requestHooks: boolean, perRpcState?: Int32Array) => {
     if (requestHooks) await options.beforeCommitCasHook?.();
-    const previous = Atomics.compareExchange(state, 1, 0, 1);
-    if (previous === -1)
+    const rpcPrevious = perRpcState ? Atomics.compareExchange(perRpcState, 1, 0, 1) : 0;
+    const previous = rpcPrevious === -1 ? -1 : Atomics.compareExchange(state, 1, 0, 1);
+    if (previous === -1) {
+      if (perRpcState) Atomics.compareExchange(perRpcState, 1, 1, -1);
       throw Object.assign(new Error("PostgreSQL write aborted before commit"), {
         code: "write_aborted_pre_commit",
       });
+    }
     // Startup and multi-transaction requests remain uncancellable after their first COMMIT.
     if (requestHooks) await options.afterCommitCasHook?.();
   };
@@ -607,6 +610,35 @@ function startWorker(
       input.requestPort.on("message", (request: PgQueryWorkerRequest) => {
         const owner = request.writeRequest;
         if (owner) requestOwners.add(owner);
+        let settled = false;
+        const propagateOwnerAbort = () => {
+          if (settled || stopped || !owner) return;
+          if (Atomics.load(owner.state, 1) === -1) {
+            Atomics.compareExchange(input.state, 1, 0, -1);
+            Atomics.compareExchange(input.state, 0, 0, 2);
+            Atomics.notify(input.state, 0);
+          }
+        };
+        if (owner) {
+          const watchOwner = () => {
+            if (settled || stopped) return;
+            if (Atomics.load(owner.state, 1) === -1) {
+              propagateOwnerAbort();
+              return;
+            }
+            const waiter = Atomics.waitAsync(owner.state, 0, 0);
+            if (waiter.async) {
+              void waiter.value.then((status) => {
+                if (settled || stopped) return;
+                if (Atomics.load(owner.state, 1) === -1) propagateOwnerAbort();
+                else if (status === "ok" && Atomics.load(owner.state, 0) === 0) watchOwner();
+              });
+            } else {
+              propagateOwnerAbort();
+            }
+          };
+          watchOwner();
+        }
         // Logical reads can commit deferred cold-recovery writes. Bind their physical
         // owner at begin too: its async context survives until end resolves the session.
         const operation = withPostgresCommitGuard(
@@ -616,15 +648,17 @@ function startWorker(
                 throw Object.assign(new Error("Storage write request no longer owns its slot"), {
                   code: "write_request_stale",
                 });
-              await guardCommit(owner.state, true);
+              await guardCommit(owner.state, true, input.state);
+            } else {
+              await guardCommit(input.state, true);
             }
-            await guardCommit(input.state, !owner);
           },
           () => handle(request),
         );
         if (request.op !== "close") pending.add(operation);
         void operation.then(
           () => {
+            settled = true;
             pending.delete(operation);
             if (owner) {
               requestOwners.delete(owner);
@@ -632,7 +666,9 @@ function startWorker(
             }
           },
           (error: unknown) => {
+            settled = true;
             pending.delete(operation);
+            if (owner) Atomics.notify(owner.state, 0);
             fail(error instanceof Error ? error : new Error(String(error)));
           },
         );
