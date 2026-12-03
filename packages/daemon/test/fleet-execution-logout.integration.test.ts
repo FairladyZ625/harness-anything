@@ -131,18 +131,27 @@ test(
       waitTimeoutMs: 5000,
     };
     let loginVersion = 0;
+    const deviceAccessTokens = new Map([
+      [config.nodeId, `device-token-${config.nodeId}`],
+      ["node-slow", "device-token-node-slow"],
+    ]);
+    const centerAuth = () => ({
+      ...f.auth,
+      humanAccessToken: deviceAccessTokens.get(config.nodeId)!,
+    });
     const approveDeviceAgain = (userRoot: string, nodeId: string, previous: string) => {
       const session = JSON.parse(previous);
       f.owners.keycloak.endInteractiveSession(session.accessToken);
       const accessToken = `approved-${nodeId}-${++loginVersion}`;
       f.owners.keycloak.interactiveSession(session.personId, nodeId, loginAuthorityUrl, accessToken);
       keycloakSessionStore(userRoot, loginIssuer).write(JSON.stringify({ ...session, accessToken }));
+      deviceAccessTokens.set(nodeId, accessToken);
     };
     const peer = {
       ...config,
       ca: f.cert,
       hostname: config.host,
-      readAccessToken: f.owners.readAccessToken(config.nodeId),
+      readAccessToken: async () => deviceAccessTokens.get(config.nodeId),
     };
     writeFleetEdgeConfig(userRoot, repoId, config);
     await catchUpReplica({
@@ -376,7 +385,7 @@ test(
       runFleetRuntimeEventClient({
         ...peer,
         nodeId: "node-slow",
-        readAccessToken: f.owners.readAccessToken("node-slow"),
+        readAccessToken: async () => deviceAccessTokens.get("node-slow"),
         executionCredential: secret,
         opId: "wrong-node",
         eventType: "runtime_session_exited",
@@ -451,14 +460,14 @@ test(
     const reassigned = await cli(["task", "progress", "append", taskId, "--text", "Owner was reassigned."]);
     assert.equal(reassigned.outcome, "op_rejected", JSON.stringify(reassigned));
     f.setOwner("person-owner");
-    const restoredSession = JSON.parse(keycloakSessionStore(userRoot, loginIssuer).read()!);
-    f.owners.keycloak.interactiveSession("person-owner", config.nodeId, loginAuthorityUrl, restoredSession.accessToken);
-    f.owners.keycloak.interactiveSession(
-      "person-owner",
-      config.nodeId,
-      loginAuthorityUrl,
-      `device-token-${config.nodeId}`,
+    const restoredSession = JSON.parse(initialDeviceSession);
+    const restoredAccessToken = `approved-after-owner-return-${config.nodeId}`;
+    deviceAccessTokens.set(config.nodeId, restoredAccessToken);
+    f.owners.keycloak.interactiveSession("person-owner", config.nodeId, loginAuthorityUrl, restoredAccessToken);
+    keycloakSessionStore(userRoot, loginIssuer).write(
+      JSON.stringify({ ...restoredSession, accessToken: restoredAccessToken }),
     );
+    f.owners.keycloak.interactiveSession("person-owner", config.nodeId, loginAuthorityUrl, restoredAccessToken);
     offline = true;
     const offlineShow = await cli(["task", "show", taskId]);
     assert.equal(offlineShow.outcome, "applied", JSON.stringify(offlineShow));
@@ -503,7 +512,7 @@ test(
     await catchUpReplica({
       ...peer,
       nodeId: "node-slow",
-      readAccessToken: f.owners.readAccessToken("node-slow"),
+      readAccessToken: async () => deviceAccessTokens.get("node-slow"),
       viewRoot: reviewView,
       diskQuotaBytes: config.quotaBytes,
     });
@@ -669,7 +678,7 @@ test(
       const crossed = await runFleetTaskCommandClient({
         ...peer,
         nodeId,
-        readAccessToken: f.owners.readAccessToken(nodeId),
+        readAccessToken: async () => deviceAccessTokens.get(nodeId),
         executionCredential,
         opId: `crossed-${nodeId}`,
         taskId,
@@ -805,7 +814,7 @@ test(
       runFleetRuntimeEventClient({
         ...peer,
         nodeId: "node-slow",
-        readAccessToken: f.owners.readAccessToken("node-slow"),
+        readAccessToken: async () => deviceAccessTokens.get("node-slow"),
         opId: "stale-success-terminal",
         eventType: "runtime_session_outcome_observed",
         payload: {
@@ -831,12 +840,13 @@ test(
       repoId,
       "repo.agentRuntime.sessions.read",
       { runtimeSessionId: reviewRuntime },
-      f.auth,
+      centerAuth(),
     );
     assert.notEqual(beforeStaleExit.session.liveness, "exited");
     assert.equal(beforeStaleExit.session.activity.outcome, null);
     t.diagnostic("S1 reviewer read and fixed receipt rejected; canonical reviews unchanged and report absent.");
     assert.equal(s2.task.status, "in_review", "amend preserves the already forwarded review stage");
+    deviceAccessTokens.set("node-slow", "owner-return-node-slow");
     f.owners.keycloak.interactiveSession("person-owner", "node-slow", loginAuthorityUrl, "owner-return-node-slow");
     keycloakSessionStore(reviewUser, loginIssuer).write(
       JSON.stringify({ ...ownerSession, accessToken: "owner-return-node-slow", loginTarget: reviewRoot }),
@@ -847,7 +857,7 @@ test(
         repoId,
         "repo.agentRuntime.sessions.read",
         { runtimeSessionId: reviewRuntime },
-        f.auth,
+        centerAuth(),
       );
       return result.session.activity.outcome ? result.session : null;
     }, watchDirectoryArrival(f.root));
@@ -872,7 +882,7 @@ test(
         repoId,
         "repo.agentRuntime.sessions.read",
         { runtimeSessionId: cancelRuntime },
-        f.auth,
+        centerAuth(),
       );
       return result.session.liveness === "exited" && result.session.activity.resultRef ? result.session : null;
     }, watchDirectoryArrival(f.root));
@@ -896,7 +906,7 @@ test(
     await catchUpReplica({
       ...peer,
       nodeId: "node-slow",
-      readAccessToken: f.owners.readAccessToken("node-slow"),
+      readAccessToken: async () => deviceAccessTokens.get("node-slow"),
       viewRoot: reviewView,
       diskQuotaBytes: config.quotaBytes,
     });
@@ -962,7 +972,7 @@ test(
         repoId,
         "repo.agentRuntime.sessions.read",
         { runtimeSessionId: reviewRuntime },
-        f.auth,
+        centerAuth(),
       );
       return result.session.activity.outcome ? result.session : null;
     }, watchDirectoryArrival(f.root));
@@ -977,7 +987,7 @@ test(
         repoId,
         "repo.agentRuntime.sessions.read",
         { runtimeSessionId: runtimeId },
-        f.auth,
+        centerAuth(),
       );
       return result.session.activity.outcome ? result.session : null;
     }, watchDirectoryArrival(f.root));

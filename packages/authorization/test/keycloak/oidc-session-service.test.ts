@@ -732,10 +732,9 @@ test("bind refreshes a non-lapsing rejected access token once across concurrent 
   // Negative control: rejecting the current token when refresh_token is invalid clears session once without looping.
   refreshMode = "invalid_grant";
   const currentToken = adopted.oidcPrincipal!.accessToken;
-  await assert.rejects(
-    service.bind({ transportKind: "unix-socket" }, root, false, currentToken),
-    { code: "human_confirmation_required" },
-  );
+  await assert.rejects(service.bind({ transportKind: "unix-socket" }, root, false, currentToken), {
+    code: "human_confirmation_required",
+  });
   assert.equal(stored, undefined, "invalid_grant clears the dead session");
   assert.equal(refreshCalls, 2);
 });
