@@ -200,6 +200,7 @@ test("GUI client reaches every shipped read through a real resident daemon", asy
                     ? { ...scope, rootTaskId: "task-gui-smoke" }
                     : contract.id === "tasks.documents.list" ||
                         contract.id === "tasks.completion.read" ||
+                        contract.id === "tasks.submissionArtifacts.read" ||
                         contract.method === "repo.tasks.assignmentDirectory" ||
                         contract.id === "task.dispatches"
                       ? { ...scope, taskId: "task-gui-smoke" }
@@ -287,6 +288,12 @@ test("GUI client reaches every shipped read through a real resident daemon", asy
         // This GUI fixture authenticates a person, not an execution node (S8 CH4).
         assert.equal(parsed.ok, false);
         assert.equal(parsed.code, "authentication_required");
+        assert.equal(parsed.outcome, "op_rejected");
+      } else if (contract.method === "repo.tasks.submissionArtifacts.read") {
+        // task-gui-smoke was never submitted; the archived-artifact happy path lives in
+        // packages/daemon/test/archived-submission-artifact-read.integration.test.ts.
+        assert.equal(parsed.ok, false);
+        assert.equal(parsed.code, "submission_artifacts_absent");
         assert.equal(parsed.outcome, "op_rejected");
       } else assert.equal(parsed.ok, true, `${contract.method}: ${JSON.stringify(parsed)}`);
       results.set(contract.method, result);

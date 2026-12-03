@@ -11,6 +11,7 @@ import {
   READ_SESSION_ID,
   READ_ACTIVE_SESSION_ID,
   READ_TASK_ID,
+  READ_DONE_TASK_ID,
   HISTORY_OUTPUT_TASK_ID,
   READ_DOSSIER_SLOT,
 } from "./g38-read-ledger.mjs";
@@ -230,6 +231,14 @@ export const READ_PROBES = Object.freeze({
     reads: ["method:repo.tasks.documents.list"],
     run: ({ runtime }) => runtime.read("repo.tasks.documents.list", { taskId: READ_TASK_ID }),
     size: (value) => value.documents.length,
+  },
+  "task-submission-artifacts": {
+    reads: ["command:task-artifact-read", "method:repo.tasks.submissionArtifacts.read"],
+    run: ({ runtime }) => runtime.read("repo.tasks.submissionArtifacts.read", { taskId: READ_DONE_TASK_ID }),
+    size: (value) => {
+      assert.equal(value.artifacts[0]?.body, "Frozen submission artifact\n");
+      return value.artifacts.length;
+    },
   },
   "relation-page": {
     reads: ["command:relation-list", "method:repo.triadic.relationGraph"],
