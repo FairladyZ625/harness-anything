@@ -190,35 +190,37 @@ export function openNodeAutoDispatchLoop(input: {
       code: "NODE_AUTO_DISPATCH_COMPLETION_FAILED",
     });
   };
+  /** Aborts are expected while closing; any other completion failure is handed to onFailure or surfaced as a warning. */
+  const settleCompletionFailure = (
+    candidate: NodeAutoDispatchCandidate,
+    error: unknown,
+    controller: AbortController,
+  ): Promise<void> => {
+    if (isLoopAbortError(error, controller)) return Promise.resolve();
+    return Promise.resolve()
+      .then(() => input.onFailure?.(candidate, error, controller.signal))
+      .then(
+        (outcome) => {
+          if (outcome !== "continue") reportBackgroundFailure(error);
+        },
+        (failureError: unknown) => reportBackgroundFailure(failureError),
+      );
+  };
   const trackCompletion = (
     candidate: NodeAutoDispatchCandidate,
     completion: Promise<void>,
     controller: AbortController,
   ): void => {
     const key = candidate.dispatchKey,
-      run = (async () => {
-        try {
-          await completion;
-        } catch (error) {
-          if (isLoopAbortError(error, controller)) {
-            consumeKnownError(error);
-          } else {
-            try {
-              if ((await input.onFailure?.(candidate, error, controller.signal)) !== "continue")
-                reportBackgroundFailure(error);
-            } catch (failureError) {
-              reportBackgroundFailure(failureError);
-              consumeKnownError(failureError);
-            }
-          }
-        }
-      })().finally(() => {
-        inFlight.delete(key);
-        controllers.delete(controller);
-        tracks.delete(run);
-        if (!closed && !input.signal?.aborted)
-          void trigger("dispatch-settled").catch((error: unknown) => reportBackgroundFailure(error));
-      });
+      run = completion
+        .catch((error: unknown) => settleCompletionFailure(candidate, error, controller))
+        .finally(() => {
+          inFlight.delete(key);
+          controllers.delete(controller);
+          tracks.delete(run);
+          if (!closed && !input.signal?.aborted)
+            void trigger("dispatch-settled").catch((error: unknown) => reportBackgroundFailure(error));
+        });
     tracks.add(run);
   };
   const scan = async (): Promise<void> => {
