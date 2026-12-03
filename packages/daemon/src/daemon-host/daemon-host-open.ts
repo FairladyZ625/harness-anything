@@ -21,6 +21,8 @@ import { restoreSavedFleetCenter } from "./daemon-host-fleet-center-restore.ts";
 import { createStandbyCandidateAnnouncer } from "./fleet/center-switchover-transport.ts";
 import { executionCredentialRejected, runtimeExecutionActor } from "./runtime-execution-credential.ts";
 import { centerReviewFailurePrefix } from "./task-review-dispatch.ts";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { openRuntimeZombieReaper, reapLocalZombieSessions } from "./runtime-zombie-reaper.ts";
 /** @daemon-transport-authority Host composition and RepoCell ownership. */
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
@@ -724,6 +726,17 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         `The Center rejected review-dispatch state for task ${candidate.taskId}.`,
       );
   }
+  const zombieReaper = openRuntimeZombieReaper({
+    signal: closeController.signal,
+    intervalMs: daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs,
+    reap: async () => {
+      for (const cell of cells.values()) {
+        if (cell.status().mode !== "local") continue;
+        const binding = await hostBinding(cell.status().rootDir, { transportKind: "unix-socket" });
+        await reapLocalZombieSessions(cell, binding, now());
+      }
+    },
+  });
   function triggerCenterReviewFallback(reason: string): void {
     if (!fleetCenter || closeController.signal.aborted) return;
     void centerReviewLoop.trigger(reason).catch((error: unknown) => {
@@ -1659,6 +1672,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         ["edge-auto-upgrade.close", () => edgeAutoUpgradeService.loop.close()],
         ["auto-dispatch.close", () => autoDispatchLoop.close()],
         ["center-review-fallback.close", () => centerReviewLoop.close()],
+        ["runtime-zombie-reaper.close", () => zombieReaper.close()],
         ["resident-ceo.close", () => closeResidentCeos()],
         ["runtime-auth-warmup.close", () => instanceStore.closeAuthWarmup()],
         ["runtime-discovery.close", () => discoveryInFlight?.catch(consumeKnownError) ?? Promise.resolve()],

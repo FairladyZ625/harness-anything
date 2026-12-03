@@ -16,11 +16,11 @@ export function childProcessErrorCode(error: unknown): string {
 // holds the inherited stdio pipes open, which keeps the daemon -- or a test process -- alive
 // with a runtime it believes it stopped. taskkill /T ends the tree. Windows has no graceful
 // signal to lose here: SIGTERM already terminates unconditionally.
-export function terminateRuntimeProcess(child: Pick<ChildProcess, "killed" | "pid" | "kill">): void {
+export function terminateRuntimeProcess(child: Pick<ChildProcess, "killed" | "pid" | "kill">, force = true): void {
   if (child.killed || child.pid === undefined) return;
   if (process.platform === "win32") {
     /* @gate-identity check-sync-subprocess/sync-subprocess-011 */
-    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/T", ...(force ? (["/F"] as const) : [])], {
       windowsHide: true,
     });
     return;

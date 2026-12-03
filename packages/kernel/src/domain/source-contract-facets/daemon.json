@@ -651,7 +651,7 @@
         "explain": "Daemon exit wire-response validator for `FleetNodeRow` entries in `daemon.fleet-overview/v1`, checking center/edge role, matching lease and recent-activity redactions, activity bounds and replica progress fields.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow:2700a18d39127295a46cce7cdc8fc1e2",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow:27ea843afd9cbac43d4e28d191c0e3cb",
             "route": "packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow"
           }
         ],

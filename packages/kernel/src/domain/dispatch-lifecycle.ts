@@ -1,4 +1,5 @@
 import type { CloudRuntimeExecutionTarget } from "./runtime-execution-target.ts";
+import { isZombieReapOutcome } from "./runtime-zombie-reap.ts";
 /**
  * Dispatch lifecycle aggregate (dec_AEB05951C69E47FCE53E53C341 CH1/CH2, design F1).
  *
@@ -146,6 +147,10 @@ export interface DispatchLifecycleAttempt {
   readonly requestedPermissionMode: RuntimeLaunchPermissionMode | null;
   readonly permissionModeSource: EffectiveRuntimePermissionModeSource;
   readonly admittedRevision: number;
+  /** Admission timestamp. Absent only on a group folded before this field existed. */
+  readonly admittedAt?: string;
+  /** Latest center-recorded cancel request. Does not prove the provider stopped. */
+  readonly cancelRequestedAt?: string;
   /** Event ids this attempt accepted: a redelivered event is accepted once. */
   readonly eventIds: readonly string[];
 }
@@ -357,10 +362,14 @@ export function reduceDispatchLifecycle(
       "dispatch_owner_unverified",
       `Dispatch ${attempt.dispatchId} has no verified owner; ${input.type} cannot advance it.`,
     );
-  if (source.owner !== attempt.fence.owner)
+  // The center writer may abandon a silent edge slot. Any other source still has to be the fence owner.
+  const publishingOwner = source.owner;
+  const fenceOwner = attempt.fence.owner;
+  const centerAbandonment = publishingOwner === "local" && isZombieReapOutcome(input);
+  if (publishingOwner !== fenceOwner && !centerAbandonment)
     return reject(
       "dispatch_owner_fence_mismatch",
-      `Dispatch ${attempt.dispatchId} is owned by ${attempt.fence.owner}; ${source.owner} cannot publish ${input.type}.`,
+      `Dispatch ${attempt.dispatchId} is owned by ${fenceOwner}; ${publishingOwner} cannot publish ${input.type}.`,
     );
   const rulingResolution = isRulingResolution(input, group, attempt);
   if (attempt.phase === "closed") {
@@ -478,6 +487,7 @@ function admit(
       outcome: null,
       ...permissions,
       admittedRevision: revision,
+      admittedAt: event.occurredAt,
       eventIds: [event.eventId],
     };
   if (group === null)
@@ -655,6 +665,7 @@ function advanceAttempt(
       };
     case "runtime_session_liveness_changed":
       if (attempt.process === "exited") return attempt;
+      if (event.payload.controlRequest?.action === "cancel") return { ...attempt, cancelRequestedAt: event.occurredAt };
       if (event.payload.controlRequest !== undefined || event.payload.controlReceipt !== undefined) return attempt;
       if (event.payload.stopUnconfirmed)
         return attempt.executionTarget ? { ...attempt, phase: "settling", process: "unknown" } : null;
@@ -671,7 +682,7 @@ function advanceAttempt(
       return {
         ...attempt,
         phase: "closed",
-        stopProof: isOwnerAbandonment(event) ? attempt.stopProof : "proven_stopped",
+        stopProof: releasesCapacityWithoutStopProof(event) ? attempt.stopProof : "proven_stopped",
         outcome: event.payload.outcome,
       };
     case "runtime_dispatch_outcome_unknown":
@@ -708,6 +719,10 @@ function isRulingResolution(
     group.phase === "awaiting_ruling" &&
     group.ruling?.dispatchId === attempt.dispatchId
   );
+}
+
+function releasesCapacityWithoutStopProof(input: DispatchLifecycleInput): boolean {
+  return isOwnerAbandonment(input) || isZombieReapOutcome(input);
 }
 
 function isOwnerAbandonment(input: DispatchLifecycleInput): boolean {
@@ -970,7 +985,7 @@ export function previewDispatchLifecycleOutcome(
         kind: step.kind,
         groupPhase: step.group.phase,
         ruling: step.group.ruling,
-        canSettle: view.attempt.stopProof === "proven_stopped" || isOwnerAbandonment(event),
+        canSettle: view.attempt.stopProof === "proven_stopped" || releasesCapacityWithoutStopProof(event),
       }
     : step;
 }
@@ -981,7 +996,7 @@ export function dispatchGroupIsActive(group: DispatchLifecycleGroup): boolean {
 }
 
 /** Bump when the folded group shape changes: stored lifecycle state of another version is refolded. */
-export const DISPATCH_LIFECYCLE_MODEL_VERSION = 11;
+export const DISPATCH_LIFECYCLE_MODEL_VERSION = 12;
 
 export const DISPATCH_LIFECYCLE_PAGE_LIMIT = 100;
 
@@ -1012,6 +1027,10 @@ export interface DispatchLifecycleSummary {
   readonly requestedPermissionMode: RuntimeLaunchPermissionMode | null;
   readonly permissionModeSource: EffectiveRuntimePermissionModeSource;
   readonly policy: DispatchLifecycleView["policy"] | null;
+  /** Admission time of the current attempt; null when the folded group predates the field. */
+  readonly admittedAt: string | null;
+  /** Latest cancel request on the current attempt; null when none was recorded. */
+  readonly cancelRequestedAt: string | null;
 }
 
 /** Display and consent consume this receipt, including pending cuts, rather than session/OS guesses. */
@@ -1044,6 +1063,8 @@ export function dispatchLifecycleSummary(read: DispatchLifecycleRead): DispatchL
             : (outcome ?? (view?.policy.processAlive ? "running" : "unknown")),
     ...permissions,
     policy: view?.policy ?? null,
+    admittedAt: attempt?.admittedAt ?? null,
+    cancelRequestedAt: attempt?.cancelRequestedAt ?? null,
   };
 }
 

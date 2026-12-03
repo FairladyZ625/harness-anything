@@ -755,3 +755,31 @@ test("a completed edge task keeps its event provenance after releasing its lease
   for (const value of [restricted.recentTasks, restricted.recentDispatches, restricted.recentEvents])
     assert.deepEqual(value, { redacted: "authorization_denied" });
 });
+
+test("fleet overview reports how long a lease has run, how long it has been idle, and the cancel backlog", () => {
+  const result = buildFleetOverview(
+    input({
+      replicas: [replica("cc90-ubuntu")],
+      leaseReads: {
+        ok: true,
+        leases: [lease("task_2", "cc90-ubuntu")],
+        dispatches: [
+          dispatch("task_2", {
+            startedAt: "2026-10-06T00:20:00.000Z",
+            lastObservedAt: "2026-10-06T00:50:00.000Z",
+            cancelRequestedAt: "2026-10-06T00:40:00.000Z",
+          }),
+        ],
+      },
+    }),
+  );
+  const node = result.nodes.find((entry) => entry.nodeId === "cc90-ubuntu");
+  assert.ok(node);
+  assert.equal(node.pendingCancelCount, 1);
+  assert.ok(Array.isArray(node.leases));
+  if (!Array.isArray(node.leases)) return;
+  assert.equal(node.leases[0]?.runningForMs, 40 * 60_000);
+  assert.equal(node.leases[0]?.idleForMs, 10 * 60_000);
+  assert.equal(node.leases[0]?.cancelRequestedAt, "2026-10-06T00:40:00.000Z");
+  assert.equal(validateFleetOverview(result).length, 0);
+});

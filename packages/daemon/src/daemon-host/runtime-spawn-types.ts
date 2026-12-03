@@ -76,7 +76,7 @@ export interface RuntimeProcess extends RuntimeExecutionObserver {
   readonly pid: number;
   readonly cloud?: never;
   readonly terminate: () => void;
-  readonly terminateTree?: () => Promise<void>;
+  readonly terminateTree?: (options?: { readonly graceMs?: number }) => Promise<void>;
   /** Live descendants of this runtime's root process, excluding the root itself. The probe
    *  reports unavailability as a failure result rather than an empty list: the watchdog must
    *  keep its historical deadline when the process table cannot be read. */

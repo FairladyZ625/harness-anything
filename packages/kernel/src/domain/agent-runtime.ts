@@ -1,4 +1,5 @@
 import { isCloudRuntimeExecutionTarget, type CloudRuntimeExecutionTarget } from "./runtime-execution-target.ts";
+import { isZombieReapOutcome } from "./runtime-zombie-reap.ts";
 import { isOrphanRuntimeRecoveryAudit, type OrphanRuntimeRecoveryAudit } from "./orphan-runtime-recovery.ts";
 import { writeSourceRuntimeSessionId } from "./write-source.ts";
 import {
@@ -1243,7 +1244,9 @@ export function reduceRuntimeSession(
       ...current,
       ...(event.payload.orphanRecovery && event.payload.reasonCode === "ruling_resolved"
         ? { liveness: "unknown" as const, attachable: false }
-        : {}),
+        : isZombieReapOutcome(event)
+          ? { liveness: "unknown" as const, attachable: false }
+          : {}),
       outcome: event.payload.outcome,
       exitCode: event.payload.exitCode,
       resultRef: event.payload.resultRef,

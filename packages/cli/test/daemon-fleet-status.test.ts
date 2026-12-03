@@ -342,3 +342,30 @@ test("daemon control admits only fleet status past the client execution-credenti
     else process.env.HARNESS_EXECUTION_CREDENTIAL = prev;
   }
 });
+
+test("fleet status prints lease age and the runtime-cancel backlog", () => {
+  const data = overview();
+  const node = data.nodes[1]!;
+  if (!Array.isArray(node.leases)) throw new Error("expected the caught-up edge to list leases");
+  const text = renderDaemonFleetStatus({
+    ...data,
+    nodes: [
+      {
+        ...node,
+        pendingCancelCount: 2,
+        leases: [
+          {
+            ...node.leases[0]!,
+            runningForMs: 1_000,
+            idleForMs: 2_000,
+            cancelRequestedAt: "2026-10-10T11:40:00.000Z",
+          },
+        ],
+      },
+    ],
+  } as unknown as Record<string, unknown>);
+  assert.match(text, /runtime-cancel backlog 2/u);
+  assert.match(text, /runningForMs=1000/u);
+  assert.match(text, /idleForMs=2000/u);
+  assert.match(text, /cancelRequestedAt=2026-10-10T11:40:00.000Z/u);
+});
