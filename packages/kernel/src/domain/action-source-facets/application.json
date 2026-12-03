@@ -10,11 +10,11 @@
     ],
     "ceo-chat": [
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:be9f162aed34472ebee2749b1105f07d",
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:8aaf64f6766a60c14179be3f1e11b6e4",
         "route": "ceo-chat"
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:8aaf64f6766a60c14179be3f1e11b6e4",
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:be9f162aed34472ebee2749b1105f07d",
         "route": "ceo-chat"
       }
     ],
