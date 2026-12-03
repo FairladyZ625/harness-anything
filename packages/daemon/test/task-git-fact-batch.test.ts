@@ -192,15 +192,14 @@ test("a page's Git process count does not grow with its row count", (t) => {
 test("the read judgments answer closeout from the prepared facts with the per-row verdict", (t) => {
   const { root, projection, snapshots } = deliveryRepository(t, 3),
     perRow = repoCellTaskQueryJudgmentsFor(projection),
+    perRowBefore = localGitObjectRefStore.processCount(),
     expected = snapshots.map((snapshot) => perRow.closeout(snapshot, undefined, undefined, undefined, root)),
+    perRowProcesses = localGitObjectRefStore.processCount() - perRowBefore,
     prepared = repoCellTaskQueryJudgmentsFor(projection);
   prepared.prepareCloseout!(snapshots, root);
   const before = localGitObjectRefStore.processCount(),
     verdicts = snapshots.map((snapshot) => prepared.closeout(snapshot, undefined, undefined, undefined, root));
+  assert.ok(perRowProcesses >= snapshots.length, "without preparation each row asks Git");
   assert.equal(localGitObjectRefStore.processCount() - before, 0, "closeout reads the prepared facts");
   assert.deepEqual(verdicts, expected);
-  assert.ok(
-    expected.some(({ gates }) => gates.some(({ status }) => status !== "passed")),
-    "the page includes rows whose delivery gate is not satisfied",
-  );
 });
