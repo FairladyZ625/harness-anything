@@ -53,20 +53,23 @@ export function latestFailedCutReviewDispatch(
   return readLatestFailedCutReviewDispatch(cell.projection, taskId, execution, recordedFailure);
 }
 
+/** Recognizes the cut-review scheduler's own dispatch keys; out-of-band reviewer spawns use other keys. */
+function isCutReviewDispatchKey(dispatchKey: unknown): dispatchKey is string {
+  return (
+    typeof dispatchKey === "string" &&
+    (dispatchKey.startsWith("task-review:") || dispatchKey.startsWith("complete-review:"))
+  );
+}
+
 /** True when a cut-scoped review dispatch key matches the execution's current submission digest. */
 export function matchesCutReviewDispatchKey(dispatchKey: unknown, taskId: string, execution: ExecutionV1): boolean {
-  if (
-    typeof dispatchKey !== "string" ||
-    (!dispatchKey.startsWith("task-review:") && !dispatchKey.startsWith("complete-review:")) ||
-    !execution.submission
-  )
-    return true;
+  if (!isCutReviewDispatchKey(dispatchKey) || !execution.submission) return true;
   const currentKey = reviewDispatchKey(taskId, execution),
     legacyKey = currentKey.replace(/^task-review:/u, "complete-review:");
   return [currentKey, legacyKey].some((cut) => dispatchKey === cut || dispatchKey.startsWith(`${cut}:`));
 }
 
-/** Unsettled non-backoff reviewer dispatches for the same execution whose digest or key predates the current cut. */
+/** Unsettled non-backoff cut-reviewer dispatches for the same execution whose digest or key predates the current cut. */
 export function staleCutReviewDispatches(
   cell: { readonly projection: CutReviewDispatchProjection },
   taskId: string,
@@ -78,6 +81,9 @@ export function staleCutReviewDispatches(
       .readRuntimeDispatchesByTaskExecution(taskId, execution.executionId)
       .filter(({ event }) => {
         if (event.payload.role !== "reviewer") return false;
+        // Amend cancels only dispatches the cut-review scheduler issued. A reviewer spawned out of
+        // band keeps its session; the execution-credential scope already fences its stale writes.
+        if (!isCutReviewDispatchKey(event.payload.dispatchKey)) return false;
         const target = event.payload.reviewTarget,
           targetMismatch = target?.kind === "task" && target.digest !== currentDigest,
           keyMismatch = !matchesCutReviewDispatchKey(event.payload.dispatchKey, taskId, execution);
