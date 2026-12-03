@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   harnessClient,
@@ -47,6 +47,34 @@ function mergePaginatedHistory(
   return merged;
 }
 
+function historyEntryMatches(a: ResidentCeoHistoryEntryRead, b: ResidentCeoHistoryEntryRead): boolean {
+  return (
+    a === b ||
+    (a.wakeId === b.wakeId &&
+      a.status === b.status &&
+      a.completedAt === b.completedAt &&
+      a.runtimeSessionId === b.runtimeSessionId &&
+      a.requestText === b.requestText &&
+      a.responseText === b.responseText &&
+      a.detail === b.detail &&
+      a.proposalId === b.proposalId &&
+      a.execution?.toolCallCount === b.execution?.toolCallCount &&
+      a.execution?.totalTokens === b.execution?.totalTokens)
+  );
+}
+
+function historyListsEqual(
+  left: readonly ResidentCeoHistoryEntryRead[],
+  right: readonly ResidentCeoHistoryEntryRead[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (!historyEntryMatches(left[i]!, right[i]!)) return false;
+  }
+  return true;
+}
+
 export function ResidentCeoView({
   repoId,
   onNavigateEntity = NOOP_NAVIGATE,
@@ -79,6 +107,8 @@ export function ResidentCeoView({
 
   const causeParam = causeParamForFilter(filter);
   const historyScopeKey = `${repoId}:${filter}`;
+  const activeScopeKeyRef = useRef(historyScopeKey);
+  activeScopeKeyRef.current = historyScopeKey;
 
   const historyQuery = useQuery({
     queryKey: ["resident-ceo-history", repoId, filter],
@@ -122,7 +152,9 @@ export function ResidentCeoView({
   const decisionProviders = (decisionProvidersQuery.data ?? []).filter((item) => item.enabled);
 
   const activeOlder = olderState.scopeKey === historyScopeKey ? olderState : null;
-  const latestHistory = historyQuery.data?.history ?? profile?.history ?? [];
+  const queriedHistory = historyQuery.data?.history;
+  const latestHistory = queriedHistory ?? profile?.history ?? [];
+  const hasLoadedOlderForScope = olderState.loaded && olderState.scopeKey === historyScopeKey;
   const history = mergePaginatedHistory(activeOlder?.entries ?? [], latestHistory);
   const effectiveNextCursor = activeOlder?.loaded ? activeOlder.nextCursor : (historyQuery.data?.nextCursor ?? null);
   const effectiveHasMore = Boolean(
@@ -130,6 +162,24 @@ export function ResidentCeoView({
   );
   const proposals = proposalsQuery.data?.proposals ?? profile?.proposals ?? [];
   const pendingProposalCount = proposals.filter((item) => item.status === "pending_approval").length;
+
+  useEffect(() => {
+    setOlderState((prev) =>
+      prev.scopeKey === "" && !prev.loaded
+        ? prev
+        : { scopeKey: "", entries: [], nextCursor: null, hasMore: false, loaded: false },
+    );
+  }, [historyScopeKey]);
+
+  useEffect(() => {
+    if (!hasLoadedOlderForScope || !queriedHistory) return;
+    setOlderState((prev) => {
+      if (!prev.loaded || prev.scopeKey !== historyScopeKey) return prev;
+      const merged = mergePaginatedHistory(prev.entries, queriedHistory);
+      if (historyListsEqual(prev.entries, merged)) return prev;
+      return { ...prev, entries: merged };
+    });
+  }, [hasLoadedOlderForScope, queriedHistory, historyScopeKey]);
 
   const refreshAll = () => {
     void queryClient.invalidateQueries({ queryKey: ["resident-ceo", repoId] });
@@ -141,9 +191,11 @@ export function ResidentCeoView({
     mutationFn: async (input: {
       readonly scopeKey: string;
       readonly cursor: string;
+      readonly bridgeEntries: readonly ResidentCeoHistoryEntryRead[];
       readonly cause?: ResidentCeoHistoryCauseFilter;
     }) => ({
       scopeKey: input.scopeKey,
+      bridgeEntries: input.bridgeEntries,
       page: await harnessClient.getResidentCeoHistory({
         repoId,
         limit: RESIDENT_CEO_HISTORY_PAGE_LIMIT,
@@ -151,12 +203,14 @@ export function ResidentCeoView({
         cursor: input.cursor,
       }),
     }),
-    onSuccess: ({ scopeKey, page }) => {
+    onSuccess: ({ scopeKey, bridgeEntries, page }) => {
+      if (scopeKey !== activeScopeKeyRef.current) return;
       setOlderState((prev) => {
         const priorEntries = prev.scopeKey === scopeKey ? prev.entries : [];
+        const retainedHead = mergePaginatedHistory(bridgeEntries, priorEntries);
         return {
           scopeKey,
-          entries: mergePaginatedHistory(page.history, priorEntries),
+          entries: mergePaginatedHistory(page.history, retainedHead),
           nextCursor: page.nextCursor ?? null,
           hasMore: Boolean(page.hasMore && page.nextCursor),
           loaded: true,
@@ -170,6 +224,7 @@ export function ResidentCeoView({
     loadOlder.mutate({
       scopeKey: historyScopeKey,
       cursor: effectiveNextCursor,
+      bridgeEntries: history,
       ...(causeParam === undefined ? {} : { cause: causeParam }),
     });
   };
@@ -308,6 +363,7 @@ export function ResidentCeoView({
         onFilterChange={(next) => {
           setFilter(next);
           loadOlder.reset();
+          setOlderState({ scopeKey: "", entries: [], nextCursor: null, hasMore: false, loaded: false });
         }}
         onLoadOlder={handleLoadOlder}
         onNavigateEntity={onNavigateEntity}

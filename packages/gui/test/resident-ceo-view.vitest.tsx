@@ -451,6 +451,150 @@ describe("resident CEO cockpit view", () => {
     expect(container.querySelector('[data-testid="resident-ceo-history-start"]')).not.toBeNull();
   });
 
+  it("preserves boundary entries when sending a message slides the latest 40-item window forward after loadOlder, and resets on filter/repo switch", async () => {
+    const makeChatEntry = (index: number): ResidentCeoHistoryEntryRead => {
+      const id = String(index).padStart(2, "0");
+      const iso = new Date(Date.UTC(2026, 10, 27, 0, index, 0)).toISOString();
+      return {
+        wakeId: `wake-msg-${id}`,
+        cause: "human-chat",
+        requestedAt: iso,
+        completedAt: iso,
+        status: "succeeded",
+        runtimeSessionId: `session-msg-${id}`,
+        requestText: `Question ${id}`,
+        responseText: `Answer ${id}`,
+        detail: null,
+      };
+    };
+
+    const allEntries = Array.from({ length: 47 }, (_, i) => makeChatEntry(i + 1));
+    const initialHead = allEntries.slice(5, 45); // wake-msg-06 .. wake-msg-45 (40 items)
+    const olderPage = allEntries.slice(0, 5); // wake-msg-01 .. wake-msg-05 (5 items)
+    const shiftedHead = allEntries.slice(7, 47); // wake-msg-08 .. wake-msg-47 (40 items; 06 & 07 slid off head)
+
+    api.getResidentCeo.mockResolvedValue({ ok: true, profile: phase3Profile });
+    api.listResidentCeoProposals.mockResolvedValue({ ok: true, profile: phase3Profile, proposals: [] });
+    api.listInstances.mockResolvedValue({ instances: [] });
+    api.listAgents.mockResolvedValue([]);
+    api.listDecisionProviders.mockResolvedValue([]);
+    api.chatResidentCeo.mockResolvedValue({
+      ok: true,
+      profile: phase3Profile,
+      response: "Answer 47",
+    });
+
+    let headWindow = initialHead;
+    api.getResidentCeoHistory.mockImplementation(
+      async (input: { readonly repoId: string; readonly cursor?: string; readonly cause?: string }) => {
+        if (input.repoId === "repo-two") {
+          return { ok: true, profile: phase3Profile, history: [makeChatEntry(99)], nextCursor: null, hasMore: false };
+        }
+        if (input.cause === "heartbeat") {
+          return { ok: true, profile: phase3Profile, history: [sampleHistory[0]!], nextCursor: null, hasMore: false };
+        }
+        if (input.cursor === "cursor-before-06") {
+          return { ok: true, profile: phase3Profile, history: olderPage, nextCursor: null, hasMore: false };
+        }
+        return {
+          ok: true,
+          profile: phase3Profile,
+          history: headWindow,
+          nextCursor: headWindow === initialHead ? "cursor-before-06" : "cursor-before-08",
+          hasMore: true,
+        };
+      },
+    );
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => {
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ResidentCeoView, { repoId: "repo-one" }),
+        ),
+      );
+    });
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      if (container.querySelector('[data-testid="resident-ceo-load-older"]')) break;
+    }
+
+    const loadOlderBtn = container.querySelector('[data-testid="resident-ceo-load-older"]') as HTMLButtonElement;
+    await act(async () => {
+      loadOlderBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+
+    const getRenderedWakeIds = (): string[] =>
+      Array.from(container.querySelectorAll('[data-testid^="resident-ceo-entry-wake-"]'))
+        .map((el) => el.getAttribute("data-testid") ?? "")
+        .filter((id) => !id.includes("details") && !id.includes("response"))
+        .map((id) => id.replace("resident-ceo-entry-", ""));
+
+    expect(getRenderedWakeIds()).toEqual(allEntries.slice(0, 45).map((e) => e.wakeId));
+    expect(container.querySelector('[data-testid="resident-ceo-history-start"]')).not.toBeNull();
+
+    // Send a new message while latestHistory advances by 2 items (wake-msg-06 and wake-msg-07 slide off head).
+    headWindow = shiftedHead;
+    const input = container.querySelector('input[aria-label="Send message"]') as HTMLInputElement;
+    await act(async () => {
+      setInputValue(input, "Question 47");
+    });
+    const form = container.querySelector('[data-testid="resident-ceo-composer"]') as HTMLFormElement;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Zero dropped boundary entries: all 47 entries remain rendered in chronological order.
+    expect(getRenderedWakeIds()).toEqual(allEntries.map((e) => e.wakeId));
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-msg-06"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-msg-07"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-history-start"]')).not.toBeNull();
+
+    // Switching cause filter resets cached older pages cleanly.
+    const hbFilterBtn = container.querySelector('[data-testid="resident-ceo-filter-heartbeat"]') as HTMLButtonElement;
+    await act(async () => {
+      hbFilterBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-msg-01"]')).toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-heartbeat-wake-hb-1"]')).not.toBeNull();
+
+    // Switching repoId resets cleanly as well.
+    const convFilterBtn = container.querySelector(
+      '[data-testid="resident-ceo-filter-conversations"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      convFilterBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    await act(async () => {
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ResidentCeoView, { repoId: "repo-two" }),
+        ),
+      );
+    });
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      if (container.querySelector('[data-testid="resident-ceo-entry-wake-msg-99"]')) break;
+    }
+    expect(getRenderedWakeIds()).toEqual(["wake-msg-99"]);
+  });
+
   it("sends a new message and refreshes the persisted timeline", async () => {
     const { container } = await mountCockpit();
     const updatedHistory: readonly ResidentCeoHistoryEntryRead[] = [
