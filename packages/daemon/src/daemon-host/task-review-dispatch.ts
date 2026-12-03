@@ -1192,15 +1192,14 @@ export async function spawnCutReviewDispatch(
         causalGitHistory = await cell.runtimeSpawner.prepareCausalGitHistory?.(attemptPayload);
       await enqueuePublication(attemptPayload, async (authorizationDecision) => {
         if (worktree === null) requireTaskPackageMaterialization(cell, input.taskId);
-        return collectSpawnWarnings(
-          await cell.runtimeSpawner.spawn(
-            attemptPayload,
-            { ...input.binding, authorizationDecision },
-            worktree,
-            false,
-            { causalGitHistory },
-          ),
+        const spawned = await cell.runtimeSpawner.spawn(
+          attemptPayload,
+          { ...input.binding, authorizationDecision },
+          worktree,
+          false,
+          { causalGitHistory },
         );
+        return collectSpawnWarnings(spawned);
       });
     };
   try {
