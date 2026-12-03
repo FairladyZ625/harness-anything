@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type {
   GetObjectCommand,
   GetObjectCommandOutput,
@@ -8,7 +7,7 @@ import type {
   S3ClientConfig,
 } from "@aws-sdk/client-s3";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
-import { sha256Bytes } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
+import { createBytesDigestAccumulator, sha256Bytes } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 import { validateContentRange } from "../content-blob-range.ts";
 import {
@@ -264,12 +263,12 @@ export class S3ContentBlobStore implements ContentBlobStore {
     if (!body || typeof body[Symbol.asyncIterator] !== "function") {
       throw new TaskEventStoreError("invalid_store", `S3 content blob ${address.sha256} returned no readable body`);
     }
-    const hash = createHash("sha256"),
+    const digest = createBytesDigestAccumulator("sha256"),
       sliceEnd = offset + maxBytes,
       kept: Uint8Array[] = [];
     let position = 0;
     for await (const chunk of body) {
-      hash.update(chunk);
+      digest.feed(chunk);
       const chunkEnd = position + chunk.byteLength;
       if (chunkEnd > offset && position < sliceEnd) {
         kept.push(
@@ -286,7 +285,7 @@ export class S3ContentBlobStore implements ContentBlobStore {
         `S3 content blob ${address.sha256} size mismatch: expected ${options.expectedSize}, got ${position}`,
       );
     }
-    const actualSha256 = hash.digest("hex");
+    const actualSha256 = digest.digest().slice("sha256:".length);
     if (actualSha256 !== address.sha256) {
       throw new TaskEventStoreError(
         "invalid_store",
