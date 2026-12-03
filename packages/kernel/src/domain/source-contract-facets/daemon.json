@@ -1628,7 +1628,7 @@
         "explain": "Daemon protocol result validator for all repo.residentCeo.* JSON-RPC methods so custom Resident CEO responses do not fall through to command-receipt/v2 validation.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:bf8c972109e189de0900c1d9219cef6e",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:c467ffd2a4311d5ffad3e125cae202a3",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult"
           }
         ]

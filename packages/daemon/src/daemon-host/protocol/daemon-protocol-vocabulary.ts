@@ -20,6 +20,7 @@ import type { CanonicalMaterializationState } from "@harness-anything/kernel/int
 import type {
   ResidentCeoApprovalGateMode,
   ResidentCeoExecutionPolicy,
+  ResidentCeoHistoryCauseFilter,
   ResidentCeoProposalStatus,
   ResidentCeoWakeCause,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
@@ -145,6 +146,13 @@ export const residentCeoWakeCauseWords = Object.freeze([
   "human-chat",
 ] as const satisfies readonly ResidentCeoWakeCause[]);
 
+export const residentCeoHistoryCauseFilterWords = Object.freeze([
+  "human-chat",
+  "peer-request",
+  "heartbeat",
+  "all",
+] as const satisfies readonly ResidentCeoHistoryCauseFilter[]);
+
 type _AssertExactResidentCeoExecutionPolicy = [ResidentCeoExecutionPolicy] extends [
   (typeof residentCeoExecutionPolicyWords)[number],
 ]
@@ -163,11 +171,17 @@ type _AssertExactResidentCeoProposalStatus = [ResidentCeoProposalStatus] extends
 type _AssertExactResidentCeoWakeCause = [ResidentCeoWakeCause] extends [(typeof residentCeoWakeCauseWords)[number]]
   ? true
   : never;
+type _AssertExactResidentCeoHistoryCauseFilter = [ResidentCeoHistoryCauseFilter] extends [
+  (typeof residentCeoHistoryCauseFilterWords)[number],
+]
+  ? true
+  : never;
 export type ResidentCeoProtocolVocabularyExact = readonly [
   _AssertExactResidentCeoExecutionPolicy,
   _AssertExactResidentCeoApprovalGateMode,
   _AssertExactResidentCeoProposalStatus,
   _AssertExactResidentCeoWakeCause,
+  _AssertExactResidentCeoHistoryCauseFilter,
 ];
 
 export const decisionProviderVendorWords = Object.freeze([

@@ -4,12 +4,16 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import type { ResidentCeoHistoryEntry } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import {
+  RESIDENT_CEO_MAX_HISTORY,
+  type ResidentCeoHistoryEntry,
+} from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { openDaemonJsonRpcClientAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
 import { interactiveRpcDescriptor } from "../src/daemon-host/protocol/client-rpc.ts";
 import { parseClientRpcResponse } from "../src/daemon-host/protocol/daemon-result-validation.ts";
+import { openResidentCeoHistoryStore } from "../src/daemon-host/resident-ceo-history-store.ts";
 import { startDaemon } from "../src/daemon-host/runtime.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import { eventuallyValue, initIngressRepo, rpc, writeProviderStub } from "./fixtures/runtime-ingress.ts";
@@ -100,7 +104,19 @@ test("parseClientRpcResponse validates all 9 repo.residentCeo.* methods without 
           detail: null,
         },
       ],
+      nextCursor: "v1:1764201600000:1:wake-1",
+      hasMore: true,
     }),
+  );
+  assert.throws(
+    () =>
+      parseClientRpcResponse("repo.residentCeo.history", {
+        ok: true,
+        profile: phase3Profile,
+        history: [],
+        hasMore: "yes",
+      }),
+    /hasMore/u,
   );
   assert.throws(
     () => parseClientRpcResponse("repo.residentCeo.status", { ok: true, profile: "invalid" }),
@@ -349,6 +365,134 @@ test(
     } finally {
       client.close();
       await daemon.stop();
+      removeTempRepository(parent);
+    }
+  },
+);
+
+test(
+  "repo.residentCeo.history isolates >2xRESIDENT_CEO_MAX_HISTORY heartbeats from paginated conversations",
+  { timeout: 120_000 },
+  async () => {
+    const parent = mkdtempSync(path.join(tmpdir(), "ha-resident-ceo-split-"));
+    const rootDir = path.join(parent, "repo");
+    const userRoot = path.join(parent, "user");
+    const argsPath = path.join(parent, "provider-args.json");
+    const repoId = "resident-ceo-split-test";
+    const installation = {
+      installationId: "resident-ceo-split-codex",
+      kindId: "codex" as const,
+      executablePath: writeProviderStub(path.join(parent, "codex.mjs"), "codex", argsPath),
+      version: "codex-cli 0.159.1",
+      observedAt: new Date().toISOString(),
+    };
+    initIngressRepo(rootDir, process.getuid?.() ?? 0);
+    registerBootstrappedDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
+    signInPolicyTestUser(userRoot, "person_bob", [repoId], "admin");
+
+    const host = await openDaemonHost({ daemonId: repoId, userRoot, runtimeDiscover: () => [installation] });
+    try {
+      await host.attachmentsSettled();
+      await registerFixtureRuntimeInstance(host, repoId, auth, {
+        instanceId: "codex-provider",
+        name: "Resident CEO Split Codex fixture",
+        kindId: "codex",
+        installationId: installation.installationId,
+        providerId: "openai",
+        models: ["test-model"],
+        authMode: "subscription",
+        codex: {},
+      });
+      const bobAuth = {
+        ...auth,
+        oidcPrincipal: await host.sessionPrincipal(auth, "repo.residentCeo.status", {
+          repo: { repoId },
+          payload: {},
+        }),
+      };
+      const ceo = (operation: string, payload: Record<string, unknown> = {}) =>
+        rpc(host, bobAuth, `repo.residentCeo.${operation}`, { repo: { repoId }, payload });
+
+      assert.equal(
+        (
+          await ceo("config", {
+            runtimeInstanceId: "codex-provider",
+            model: "test-model",
+            heartbeatIntervalSec: 0,
+          })
+        ).ok,
+        true,
+      );
+      assert.equal((await ceo("start")).ok, true);
+
+      // Seed 120 real conversation entries and 250 (> 2 * RESIDENT_CEO_MAX_HISTORY) heartbeats.
+      const historyStore = openResidentCeoHistoryStore({ rootDir });
+      const baseMs = Date.parse("2026-12-01T00:00:00.000Z");
+      for (let i = 1; i <= 120; i += 1) {
+        const ts = new Date(baseMs + i * 1_000).toISOString();
+        await historyStore.appendOrUpdate("person_bob", {
+          wakeId: `seed-conv-${i}`,
+          cause: i % 3 === 0 ? "peer-request" : "human-chat",
+          requestedAt: ts,
+          completedAt: ts,
+          status: "succeeded",
+          runtimeSessionId: `session-${i}`,
+          ...(i % 3 === 0 ? { fromPersonId: "person_alice", peerSummary: `Peer ${i}` } : {}),
+          requestText: `Prompt ${i}`,
+          responseText: `Reply ${i}`,
+          detail: null,
+        });
+      }
+      for (let h = 1; h <= RESIDENT_CEO_MAX_HISTORY * 2 + 50; h += 1) {
+        const ts = new Date(baseMs + (500 + h) * 1_000).toISOString();
+        await historyStore.appendOrUpdate("person_bob", {
+          wakeId: `seed-hb-${h}`,
+          cause: "heartbeat",
+          requestedAt: ts,
+          completedAt: ts,
+          status: "succeeded",
+          runtimeSessionId: null,
+          requestText: null,
+          responseText: null,
+          detail: `Inbox checked #${h}`,
+        });
+      }
+
+      // Default history query (no cause) returns only conversations, never heartbeats, with cursor pagination.
+      const pages: string[][] = [];
+      let cursor: string | undefined;
+      while (true) {
+        const page = await ceo("history", { limit: 45, ...(cursor ? { cursor } : {}) });
+        assert.equal(page.ok, true, JSON.stringify(page));
+        assert.doesNotThrow(() => parseClientRpcResponse("repo.residentCeo.history", page));
+        const items = page.history as readonly ResidentCeoHistoryEntry[];
+        assert.equal(
+          items.some((entry) => entry.cause === "heartbeat"),
+          false,
+        );
+        pages.push(items.map((entry) => entry.wakeId));
+        if (!page.hasMore) {
+          assert.equal(page.nextCursor, null);
+          break;
+        }
+        assert.equal(typeof page.nextCursor, "string");
+        cursor = page.nextCursor as string;
+      }
+      const reconstructed = pages.reverse().flat();
+      assert.equal(reconstructed.length, 120);
+      assert.equal(new Set(reconstructed).size, 120);
+      assert.equal(reconstructed[0], "seed-conv-1");
+      assert.equal(reconstructed[119], "seed-conv-120");
+
+      // Explicit cause="all" includes heartbeats alongside conversations.
+      const withAll = await ceo("history", { cause: "all", limit: 20 });
+      assert.equal(withAll.ok, true, JSON.stringify(withAll));
+      assert.equal(
+        (withAll.history as readonly ResidentCeoHistoryEntry[]).some((entry) => entry.cause === "heartbeat"),
+        true,
+      );
+    } finally {
+      await host.close();
       removeTempRepository(parent);
     }
   },

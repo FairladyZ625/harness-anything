@@ -32,6 +32,7 @@ import {
   settleResidentCeoPeerTurn,
   syncResidentCeoPromotedTaskOutcomes,
 } from "./resident-ceo-delegation.ts";
+import { openResidentCeoHistoryStore } from "./resident-ceo-history-store.ts";
 import { openResidentCeoProfileStore } from "./resident-ceo-profile-store.ts";
 import { runtimeDispatchIdentity } from "./task-dispatch-recovery.ts";
 import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
@@ -100,16 +101,6 @@ function peerReplyRejectionMessage(reply: Readonly<Record<string, unknown>>): st
 function hasRunningResidentCeoCandidate(rootDir: string, repoId: string): boolean {
   const serialized = readLocalState(rootDir).value.residentCeoProfilesJson;
   return serialized !== undefined && serialized.includes('"running"') && serialized.includes(JSON.stringify(repoId));
-}
-
-function latestHeartbeatTimestampMs(profile: ResidentCeoProfile): number | null {
-  let latest: number | null = null;
-  for (const entry of profile.history ?? []) {
-    if (entry.cause !== "heartbeat" || entry.status !== "succeeded") continue;
-    const parsed = Date.parse(entry.completedAt ?? entry.requestedAt);
-    if (Number.isFinite(parsed) && (latest === null || parsed > latest)) latest = parsed;
-  }
-  return latest;
 }
 
 export function createResidentCeoRuntimeController(input: {
@@ -277,6 +268,11 @@ export function createResidentCeoRuntimeController(input: {
     });
   };
 
+  const residentCeoHistory = (repoId: string) => {
+    const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
+    return openResidentCeoHistoryStore({ rootDir: cell.status().rootDir });
+  };
+
   const residentCeoService = (
     repoId: string,
     auth: Parameters<typeof context.binding>[1],
@@ -284,8 +280,10 @@ export function createResidentCeoRuntimeController(input: {
     activeCommanderReport?: ActiveCommanderReportWake,
   ) => {
     const profiles = residentCeoProfiles(repoId, auth);
+    const history = residentCeoHistory(repoId);
     const service = makeResidentCeoService({
       profiles,
+      history,
       delegation: makeResidentCeoDelegationExecutor(
         {
           host: context.host,
@@ -603,7 +601,10 @@ export function createResidentCeoRuntimeController(input: {
           nextHeartbeat = null;
           activeHeartbeatIntervalSec = 0;
         } else if (nextHeartbeat === null || activeHeartbeatIntervalSec !== profile.heartbeatIntervalSec) {
-          const priorHeartbeatMs = activeHeartbeatIntervalSec === null ? latestHeartbeatTimestampMs(profile) : null;
+          const priorHeartbeatMs =
+            activeHeartbeatIntervalSec === null
+              ? ((await residentCeoHistory(repoId).latestHeartbeatAt?.(principalPersonId, profile.history)) ?? null)
+              : null;
           nextHeartbeat =
             priorHeartbeatMs !== null
               ? Math.min(currentNowMs() + intervalMs, priorHeartbeatMs + intervalMs)

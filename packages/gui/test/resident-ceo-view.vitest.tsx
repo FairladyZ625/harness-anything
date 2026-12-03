@@ -273,6 +273,15 @@ describe("resident CEO client contract validation (N/N-1)", () => {
     );
     expect(readResidentCeoStatusReceipt({ ok: true, profile: null, summary: "not configured" }).profile).toBeNull();
     expect(
+      readResidentCeoHistoryReceipt({
+        ok: true,
+        profile: phase3Profile,
+        history: sampleHistory,
+        nextCursor: "v1:1700000000000:1:wake-1",
+        hasMore: true,
+      }).hasMore,
+    ).toBe(true);
+    expect(
       readResidentCeoHistoryReceipt({ ok: true, profile: phase3Profile, history: sampleHistory }).history,
     ).toHaveLength(3);
     expect(
@@ -305,7 +314,7 @@ describe("resident CEO cockpit view", () => {
     );
     expect(container.querySelector('[data-testid="resident-ceo-config-drawer"]')).toBeNull();
 
-    // Timeline renders human-chat, peer-request (with sender & summary), and collapsed-by-default heartbeat
+    // Default "conversations" tab shows human-chat and peer-request without heartbeat clutter.
     const peerEntry = container.querySelector('[data-testid="resident-ceo-entry-wake-peer-1"]');
     expect(peerEntry?.textContent).toContain("person_alice");
     expect(peerEntry?.textContent).toContain("Investigate edge sync lag");
@@ -314,8 +323,19 @@ describe("resident CEO cockpit view", () => {
     const chatEntry = container.querySelector('[data-testid="resident-ceo-entry-wake-chat-1"]');
     expect(chatEntry?.textContent).toContain("Summarize current priorities.");
     expect(chatEntry?.textContent).toContain("One peer delegation is waiting for approval.");
+    expect(container.querySelector('[data-testid="resident-ceo-heartbeat-wake-hb-1"]')).toBeNull();
 
-    // Heartbeat entry is compact & collapsed by default (details absent until expanded)
+    // Switching to the dedicated Inbox checks tab reveals collapsed-by-default heartbeat logs.
+    const hbFilterBtn = container.querySelector('[data-testid="resident-ceo-filter-heartbeat"]') as HTMLButtonElement;
+    await act(async () => {
+      hbFilterBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+    expect(api.getResidentCeoHistory).toHaveBeenCalledWith({
+      repoId: "repo-one",
+      limit: 40,
+      cause: "heartbeat",
+    });
     const hbEntry = container.querySelector('[data-testid="resident-ceo-heartbeat-wake-hb-1"]');
     expect(hbEntry?.textContent).toContain("Inbox checked: no open peer requests.");
     expect(container.querySelector('[data-testid="resident-ceo-entry-details-wake-hb-1"]')).toBeNull();
@@ -330,7 +350,14 @@ describe("resident CEO cockpit view", () => {
       "wake-hb-1",
     );
 
-    // Expand execution/tool details on peer-request reply
+    // Switch back to Conversations tab and expand execution/tool details on peer-request reply
+    const convFilterBtn = container.querySelector(
+      '[data-testid="resident-ceo-filter-conversations"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      convFilterBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
     expect(container.querySelector('[data-testid="resident-ceo-entry-details-wake-peer-1"]')).toBeNull();
     const detailsToggle = container.querySelector(
       '[data-testid="resident-ceo-entry-details-toggle-wake-peer-1"]',
@@ -342,6 +369,86 @@ describe("resident CEO cockpit view", () => {
     expect(details?.textContent).toContain("session-peer-1");
     expect(details?.textContent).toContain("1520");
     expect(details?.textContent).toContain("3");
+  });
+
+  it("loads earlier conversation pages via cursor pagination and shows beginning marker when exhausted", async () => {
+    const olderEntry: ResidentCeoHistoryEntryRead = {
+      wakeId: "wake-chat-0",
+      cause: "human-chat",
+      requestedAt: "2026-11-27T00:40:00.000Z",
+      completedAt: "2026-11-27T00:40:02.000Z",
+      status: "succeeded",
+      runtimeSessionId: "session-chat-0",
+      requestText: "Earlier conversation turn",
+      responseText: "Earlier CEO reply",
+      detail: null,
+    };
+    api.getResidentCeo.mockResolvedValue({ ok: true, profile: phase3Profile });
+    api.listResidentCeoProposals.mockResolvedValue({ ok: true, profile: phase3Profile, proposals: [] });
+    api.listInstances.mockResolvedValue({ instances: [] });
+    api.listAgents.mockResolvedValue([]);
+    api.listDecisionProviders.mockResolvedValue([]);
+    api.getResidentCeoHistory
+      .mockResolvedValueOnce({
+        ok: true,
+        profile: phase3Profile,
+        history: sampleHistory.filter((item) => item.cause !== "heartbeat"),
+        nextCursor: "v1:1764204900000:2:wake-peer-1",
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        profile: phase3Profile,
+        history: [olderEntry],
+        nextCursor: null,
+        hasMore: false,
+      });
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mounted.push(root);
+    await act(async () => {
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(ResidentCeoView, { repoId: "repo-one" }),
+        ),
+      );
+    });
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      if (container.querySelector('[data-testid="resident-ceo-load-older"]')) break;
+    }
+
+    const loadOlderBtn = container.querySelector('[data-testid="resident-ceo-load-older"]') as HTMLButtonElement;
+    expect(loadOlderBtn).not.toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-entry-wake-chat-0"]')).toBeNull();
+
+    await act(async () => {
+      loadOlderBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    });
+
+    expect(api.getResidentCeoHistory).toHaveBeenNthCalledWith(2, {
+      repoId: "repo-one",
+      limit: 40,
+      cursor: "v1:1764204900000:2:wake-peer-1",
+    });
+    const renderedIds = Array.from(container.querySelectorAll('[data-testid^="resident-ceo-entry-wake-"]'))
+      .map((el) => el.getAttribute("data-testid"))
+      .filter((id) => id && !id.includes("details") && !id.includes("response"));
+    expect(renderedIds).toEqual([
+      "resident-ceo-entry-wake-chat-0",
+      "resident-ceo-entry-wake-peer-1",
+      "resident-ceo-entry-wake-chat-1",
+    ]);
+    expect(container.querySelector('[data-testid="resident-ceo-load-older"]')).toBeNull();
+    expect(container.querySelector('[data-testid="resident-ceo-history-start"]')).not.toBeNull();
   });
 
   it("sends a new message and refreshes the persisted timeline", async () => {

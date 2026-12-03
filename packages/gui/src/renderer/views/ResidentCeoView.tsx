@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { harnessClient, type ResidentCeoConfigureInput } from "../api-client.ts";
+import {
+  harnessClient,
+  type ResidentCeoConfigureInput,
+  type ResidentCeoHistoryCauseFilter,
+  type ResidentCeoHistoryEntryRead,
+} from "../api-client.ts";
 import { agentEntityClient, isAvailableAgentEntityRow } from "../agent-entity-client.ts";
 import { decisionProviderClient } from "../decision-provider-client.ts";
 import { runtimeInstanceClient } from "../runtime-instance-client.ts";
@@ -10,10 +15,37 @@ import { Button } from "../components/primitives/Button.tsx";
 import { ActionError } from "../components/runtime/ActionError.tsx";
 import { ResidentCeoStatusBar } from "./resident-ceo/ResidentCeoStatusBar.tsx";
 import { ResidentCeoProposalsPanel } from "./resident-ceo/ResidentCeoProposalsPanel.tsx";
-import { ResidentCeoTimeline } from "./resident-ceo/ResidentCeoTimeline.tsx";
+import { ResidentCeoTimeline, type ResidentCeoTimelineFilter } from "./resident-ceo/ResidentCeoTimeline.tsx";
 import { ResidentCeoConfigDrawer } from "./resident-ceo/ResidentCeoConfigDrawer.tsx";
 
 const NOOP_NAVIGATE = (): void => undefined;
+const RESIDENT_CEO_HISTORY_PAGE_LIMIT = 40;
+
+function causeParamForFilter(filter: ResidentCeoTimelineFilter): ResidentCeoHistoryCauseFilter | undefined {
+  return filter === "conversations" ? undefined : filter;
+}
+
+function mergePaginatedHistory(
+  olderEntries: readonly ResidentCeoHistoryEntryRead[],
+  latestEntries: readonly ResidentCeoHistoryEntryRead[],
+): readonly ResidentCeoHistoryEntryRead[] {
+  if (olderEntries.length === 0) return latestEntries;
+  const latestByWakeId = new Map<string, ResidentCeoHistoryEntryRead>();
+  for (const entry of latestEntries) latestByWakeId.set(entry.wakeId, entry);
+  const seen = new Set<string>();
+  const merged: ResidentCeoHistoryEntryRead[] = [];
+  for (const entry of olderEntries) {
+    if (seen.has(entry.wakeId)) continue;
+    seen.add(entry.wakeId);
+    merged.push(latestByWakeId.get(entry.wakeId) ?? entry);
+  }
+  for (const entry of latestEntries) {
+    if (seen.has(entry.wakeId)) continue;
+    seen.add(entry.wakeId);
+    merged.push(entry);
+  }
+  return merged;
+}
 
 export function ResidentCeoView({
   repoId,
@@ -28,6 +60,14 @@ export function ResidentCeoView({
   const [message, setMessage] = useState("");
   const [approvingId, setApprovingId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<ResidentCeoTimelineFilter>("conversations");
+  const [olderState, setOlderState] = useState<{
+    readonly scopeKey: string;
+    readonly entries: readonly ResidentCeoHistoryEntryRead[];
+    readonly nextCursor: string | null;
+    readonly hasMore: boolean;
+    readonly loaded: boolean;
+  }>(() => ({ scopeKey: "", entries: [], nextCursor: null, hasMore: false, loaded: false }));
 
   const profileQuery = useQuery({
     queryKey: ["resident-ceo", repoId],
@@ -37,9 +77,17 @@ export function ResidentCeoView({
   const profile = profileQuery.data?.profile ?? null;
   const isRunning = profile?.status === "running";
 
+  const causeParam = causeParamForFilter(filter);
+  const historyScopeKey = `${repoId}:${filter}`;
+
   const historyQuery = useQuery({
-    queryKey: ["resident-ceo-history", repoId],
-    queryFn: () => harnessClient.getResidentCeoHistory({ repoId, limit: 100 }),
+    queryKey: ["resident-ceo-history", repoId, filter],
+    queryFn: () =>
+      harnessClient.getResidentCeoHistory({
+        repoId,
+        limit: RESIDENT_CEO_HISTORY_PAGE_LIMIT,
+        ...(causeParam === undefined ? {} : { cause: causeParam }),
+      }),
     refetchInterval: isRunning ? 5_000 : false,
   });
 
@@ -73,7 +121,13 @@ export function ResidentCeoView({
     .sort();
   const decisionProviders = (decisionProvidersQuery.data ?? []).filter((item) => item.enabled);
 
-  const history = historyQuery.data?.history ?? profile?.history ?? [];
+  const activeOlder = olderState.scopeKey === historyScopeKey ? olderState : null;
+  const latestHistory = historyQuery.data?.history ?? profile?.history ?? [];
+  const history = mergePaginatedHistory(activeOlder?.entries ?? [], latestHistory);
+  const effectiveNextCursor = activeOlder?.loaded ? activeOlder.nextCursor : (historyQuery.data?.nextCursor ?? null);
+  const effectiveHasMore = Boolean(
+    (activeOlder?.loaded ? activeOlder.hasMore : historyQuery.data?.hasMore) && effectiveNextCursor !== null,
+  );
   const proposals = proposalsQuery.data?.proposals ?? profile?.proposals ?? [];
   const pendingProposalCount = proposals.filter((item) => item.status === "pending_approval").length;
 
@@ -81,6 +135,43 @@ export function ResidentCeoView({
     void queryClient.invalidateQueries({ queryKey: ["resident-ceo", repoId] });
     void queryClient.invalidateQueries({ queryKey: ["resident-ceo-history", repoId] });
     void queryClient.invalidateQueries({ queryKey: ["resident-ceo-proposals", repoId] });
+  };
+
+  const loadOlder = useMutation({
+    mutationFn: async (input: {
+      readonly scopeKey: string;
+      readonly cursor: string;
+      readonly cause?: ResidentCeoHistoryCauseFilter;
+    }) => ({
+      scopeKey: input.scopeKey,
+      page: await harnessClient.getResidentCeoHistory({
+        repoId,
+        limit: RESIDENT_CEO_HISTORY_PAGE_LIMIT,
+        ...(input.cause === undefined ? {} : { cause: input.cause }),
+        cursor: input.cursor,
+      }),
+    }),
+    onSuccess: ({ scopeKey, page }) => {
+      setOlderState((prev) => {
+        const priorEntries = prev.scopeKey === scopeKey ? prev.entries : [];
+        return {
+          scopeKey,
+          entries: mergePaginatedHistory(page.history, priorEntries),
+          nextCursor: page.nextCursor ?? null,
+          hasMore: Boolean(page.hasMore && page.nextCursor),
+          loaded: true,
+        };
+      });
+    },
+  });
+
+  const handleLoadOlder = () => {
+    if (loadOlder.isPending || !effectiveHasMore || effectiveNextCursor === null) return;
+    loadOlder.mutate({
+      scopeKey: historyScopeKey,
+      cursor: effectiveNextCursor,
+      ...(causeParam === undefined ? {} : { cause: causeParam }),
+    });
   };
 
   const configure = useMutation({
@@ -200,7 +291,27 @@ export function ResidentCeoView({
         onNavigateEntity={onNavigateEntity}
       />
 
-      <ResidentCeoTimeline entries={history} configured={profile !== null} onNavigateEntity={onNavigateEntity} />
+      <ResidentCeoTimeline
+        entries={history}
+        filter={filter}
+        configured={profile !== null}
+        hasMore={effectiveHasMore}
+        loadingOlder={loadOlder.isPending}
+        hasLoadedOlder={Boolean(activeOlder?.loaded)}
+        loadOlderError={
+          loadOlder.error
+            ? loadOlder.error instanceof Error
+              ? loadOlder.error.message
+              : String(loadOlder.error)
+            : null
+        }
+        onFilterChange={(next) => {
+          setFilter(next);
+          loadOlder.reset();
+        }}
+        onLoadOlder={handleLoadOlder}
+        onNavigateEntity={onNavigateEntity}
+      />
 
       <form
         data-testid="resident-ceo-composer"
