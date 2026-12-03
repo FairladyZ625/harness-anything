@@ -1,6 +1,6 @@
 import type * as RuntimeStatus from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import type { RuntimeProviderUnreachable, TaskProjection } from "@harness-anything/kernel";
+import { type RuntimeProviderUnreachable, type TaskProjection } from "@harness-anything/kernel";
 import { validateAgentRuntimeOverview, type AgentRuntimeOverviewResult } from "./agent-runtime-contract.ts";
 import { repositoryReadData } from "./protocol/repository-read-frame.ts";
 import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
@@ -13,6 +13,9 @@ import type { RuntimeSessionSelection } from "./runtime-spawn-types.ts";
 import { taskDispatchesPayloadFromCell } from "@harness-anything/application/internal/queries/repo-cell-read-payloads.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import { requiredCellText } from "./repo-cell-settlement.ts";
+import { readFleetOperationalClient } from "./fleet-edge-write.ts";
+import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
+import type { FleetEdgeConfig } from "./client/fleet-edge-config.ts";
 
 const runtimeOverviewPageLimit = daemonProtocolFleetPolicy.defaultValue.fleet.overviewPageLimit;
 
@@ -101,6 +104,127 @@ export function createFleetEdgeRuntimeWorkQueue(onError: (error: unknown) => voi
       closed = true;
     },
   };
+}
+
+const MAX_CONSECUTIVE_AWAIT_AUTH_RETRIES = 2;
+const SESSION_AWAIT_STABLE_CONNECTION_MS = 5_000;
+const HUMAN_CONFIRMATION_MESSAGE = "The command requires an active personal access token issued for this center.";
+
+export function humanConfirmationErrorFrom(error: unknown, cause?: unknown): Error {
+  if (runtimeErrorCode(error) === "human_confirmation_required" && error instanceof Error) return error;
+  const confirmation = new Error(HUMAN_CONFIRMATION_MESSAGE, { cause: cause ?? error }) as Error & { code: string };
+  confirmation.code = "human_confirmation_required";
+  return confirmation;
+}
+
+export type RemoteRuntimeAwaitRequest = FleetEdgeConfig & { readonly workspaceRoot: string };
+export type RemoteRuntimeAwaitPeer = Omit<
+  Parameters<typeof readFleetOperationalClient>[0],
+  "repoId" | "method" | "payload" | "connectionSignal" | "readAccessToken"
+>;
+
+/**
+ * Deduplicates concurrent personal identity refresh attempts per rejected access token across
+ * parallel `sessions.await` waiters so token rotation triggers at most one refresh grant.
+ */
+export function createDeduplicatedTokenRefresher(
+  readAccessToken: (request: RemoteRuntimeAwaitRequest, rejectedAccessToken?: string) => Promise<string | undefined>,
+) {
+  let inFlight: { readonly rejectedToken: string; readonly promise: Promise<string | undefined> } | null = null;
+  return (request: RemoteRuntimeAwaitRequest, rejectedToken: string): Promise<string | undefined> => {
+    if (inFlight && inFlight.rejectedToken === rejectedToken) return inFlight.promise;
+    const promise = readAccessToken(request, rejectedToken).finally(() => {
+      if (inFlight?.promise === promise) inFlight = null;
+    });
+    inFlight = { rejectedToken, promise };
+    return promise;
+  };
+}
+
+/**
+ * Parks `repo.agentRuntime.sessions.await` against the center, transparently refreshing the
+ * personal identity access token and reconnecting when the center rejects an expired or rotated
+ * token (`human_confirmation_required` / `authentication_required`), while failing closed
+ * immediately when the refresh token is invalid or an auth loop makes no progress.
+ */
+export async function awaitRemoteFleetRuntimeSessions(input: {
+  readonly request: RemoteRuntimeAwaitRequest;
+  readonly peer: RemoteRuntimeAwaitPeer;
+  readonly action: JsonObject;
+  readonly connectionSignal?: AbortSignal;
+  readonly readAccessToken: (
+    request: RemoteRuntimeAwaitRequest,
+    rejectedAccessToken?: string,
+  ) => Promise<string | undefined>;
+  readonly refreshRejectedToken: (
+    request: RemoteRuntimeAwaitRequest,
+    rejectedAccessToken: string,
+  ) => Promise<string | undefined>;
+  readonly readOperational?: typeof readFleetOperationalClient;
+}): Promise<JsonObject> {
+  const readOperational = input.readOperational ?? readFleetOperationalClient;
+  const attemptedTokens = new Set<string>();
+  let rejectedToken: string | undefined;
+  let consecutiveImmediateAuthFailures = 0;
+
+  for (;;) {
+    input.connectionSignal?.throwIfAborted();
+    let sentToken: string | undefined;
+    const attemptStartedAt = Date.now();
+    const attempt:
+      | { readonly settled: true; readonly value: JsonObject }
+      | { readonly settled: false; readonly error: unknown } = await readOperational({
+      ...input.peer,
+      repoId: input.request.repoId,
+      method: "repo.agentRuntime.sessions.await",
+      payload: input.action,
+      connectionSignal: input.connectionSignal,
+      readAccessToken: async () => {
+        const token = await input.readAccessToken(input.request, rejectedToken);
+        sentToken = token;
+        return token;
+      },
+    }).then(
+      (value) => ({ settled: true as const, value: value as JsonObject }),
+      (error: unknown) => ({ settled: false as const, error }),
+    );
+    if (attempt.settled) return attempt.value;
+
+    const { error } = attempt;
+    const code = runtimeErrorCode(error);
+    if (
+      (code !== "human_confirmation_required" && code !== "authentication_required") ||
+      input.connectionSignal?.aborted
+    )
+      throw error;
+
+    const failedToken = sentToken;
+    if (failedToken === undefined) throw error;
+    attemptedTokens.add(failedToken);
+
+    consecutiveImmediateAuthFailures =
+      Date.now() - attemptStartedAt >= SESSION_AWAIT_STABLE_CONNECTION_MS ? 0 : consecutiveImmediateAuthFailures + 1;
+    if (consecutiveImmediateAuthFailures > MAX_CONSECUTIVE_AWAIT_AUTH_RETRIES) {
+      throw humanConfirmationErrorFrom(error);
+    }
+
+    let nextToken: string | undefined;
+    try {
+      nextToken = await input.refreshRejectedToken(input.request, failedToken);
+    } catch (refreshError) {
+      const refreshCode = runtimeErrorCode(refreshError);
+      if (
+        refreshCode === "oidc_session_unavailable" ||
+        (refreshCode && refreshCode !== "authentication_required" && !refreshCode.startsWith("oidc_"))
+      )
+        throw refreshError;
+      throw humanConfirmationErrorFrom(error, refreshError);
+    }
+    if (!nextToken || nextToken === failedToken || attemptedTokens.has(nextToken)) {
+      throw humanConfirmationErrorFrom(error);
+    }
+    rejectedToken = failedToken;
+  }
 }
 
 export function readEdgeRuntimeRepository(

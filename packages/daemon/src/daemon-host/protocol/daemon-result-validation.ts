@@ -1,3 +1,4 @@
+import { TASK_SUBMISSION_ARTIFACTS_SCHEMA } from "@harness-anything/application/queries";
 import { validateHomeOverviewResult } from "../home/home-overview-validation.ts";
 import { CANONICAL_EVENT_PAGE_SCHEMA } from "@harness-anything/kernel";
 import { repositoryReadData, validateRepositoryReadFrame } from "./repository-read-frame.ts";
@@ -249,6 +250,29 @@ function validateDossierRead(value: unknown, schema: string, field: string): rea
     : [`invalid ${schema} result`];
 }
 
+function validateSubmissionArtifactsRead(value: unknown): readonly string[] {
+  const artifact = (row: unknown) =>
+    isJsonObject(row) &&
+    typeof row.path === "string" &&
+    typeof row.ledgerPath === "string" &&
+    Number.isSafeInteger(row.revision) &&
+    typeof row.blobSha256 === "string" &&
+    Number.isSafeInteger(row.size) &&
+    (row.encoding === "utf8" || row.encoding === "base64") &&
+    typeof row.body === "string";
+  return isJsonObject(value) &&
+    value.ok === true &&
+    value.schema === TASK_SUBMISSION_ARTIFACTS_SCHEMA &&
+    typeof value.taskId === "string" &&
+    typeof value.packagePath === "string" &&
+    typeof value.packageDisposition === "string" &&
+    typeof value.executionId === "string" &&
+    Array.isArray(value.artifacts) &&
+    value.artifacts.every(artifact)
+    ? []
+    : ["invalid task-submission-artifacts/v1 result"];
+}
+
 const resultValidators = {
   "daemon.gui.system.read": validateSystemStatus,
   "daemon.gui.home.read": validateHomeOverviewResult,
@@ -294,6 +318,7 @@ const resultValidators = {
   "repo.decisions.list": validateDaemonDecisionList,
   "repo.tasks.document.read": validateDaemonDocumentRead,
   "repo.tasks.documents.list": validateDaemonTaskDocumentList,
+  "repo.tasks.submissionArtifacts.read": validateSubmissionArtifactsRead,
   "repo.tasks.deliveryDiff.read": validateDaemonTaskDeliveryDiff,
   "repo.artifacts.list": validateArtifactsList,
   "repo.agentRuntime.overview": validateAgentRuntimeOverview,

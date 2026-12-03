@@ -98,7 +98,9 @@
       "requiredAnchors": [
         "## Summary",
         "## What Changed",
-        "## Verification"
+        "## Verification",
+        "## 摘要",
+        "## 验证"
       ],
       "fallbackLocale": "en-US",
       "locales": [
@@ -107,7 +109,9 @@
           "anchors": [
             "## Summary",
             "## What Changed",
-            "## Verification"
+            "## Verification",
+            "## 摘要",
+            "## 验证"
           ],
           "bodyPath": "templates/task.closeout.lightweight/zh-CN.md"
         },
@@ -116,7 +120,9 @@
           "anchors": [
             "## Summary",
             "## What Changed",
-            "## Verification"
+            "## Verification",
+            "## 摘要",
+            "## 验证"
           ],
           "bodyPath": "templates/task.closeout.lightweight/en-US.md"
         }

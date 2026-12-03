@@ -196,6 +196,12 @@ export function nodeReviewDispatchCandidate(
     role: "reviewer",
     taskId: input.taskId,
     executionId: execution.executionId,
+    reviewTarget: {
+      kind: "task",
+      taskId: input.taskId,
+      executionId: execution.executionId,
+      digest: submissionDigest(execution.submission!),
+    },
     dispatchKey: key,
     prompt:
       reviewDispatchPrompt({
@@ -1092,6 +1098,12 @@ export async function spawnCutReviewDispatch(
       role: "reviewer",
       taskId: input.taskId,
       executionId: input.execution.executionId,
+      reviewTarget: {
+        kind: "task",
+        taskId: input.taskId,
+        executionId: input.execution.executionId,
+        digest: submissionDigest(submission),
+      },
       dispatchKey: key,
       ...selectionHints,
       ...(continuation?.resume ? { dispatchId: continuation.dispatchId } : {}),
@@ -1679,6 +1691,12 @@ export async function prepareTaskReviewDispatch(
         role: "reviewer",
         taskId,
         executionId: execution.executionId,
+        reviewTarget: {
+          kind: "task",
+          taskId,
+          executionId: execution.executionId,
+          digest: submissionDigest(execution.submission!),
+        },
         dispatchKey: key,
         ...selectionHints,
         ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),

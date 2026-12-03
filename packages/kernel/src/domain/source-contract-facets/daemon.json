@@ -2321,6 +2321,18 @@
         "order": 41
       },
       {
+        "id": "daemon/src/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead",
+        "symbol": "packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead",
+        "explain": "Wire-response validator for `repo.tasks.submissionArtifacts.read` frozen submission artifact bytes.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead:fab285537e102729464c9025e67c7c55",
+            "route": "packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead"
+          }
+        ],
+        "order": 45
+      },
+      {
         "id": "daemon/src/protocol/daemon-result-validation.ts#validateTaskRuntimeContextRead",
         "symbol": "packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateTaskRuntimeContextRead",
         "explain": "Wire-response validator for `repo.task.runtimeContext` execution lease, worktree path and read-set context DTOs.",

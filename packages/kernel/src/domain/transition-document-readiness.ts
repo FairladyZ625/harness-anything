@@ -307,6 +307,20 @@ export function submissionFromCloseout(
 
 const closeoutSectionPrefixes = Object.freeze(["summary", "verification", "residual risk", "same mechanism elsewhere"]);
 
+/** The English PR sections sourced from closeout.md. */
+export interface EnglishPrCloseoutSection {
+  readonly title: "Summary" | "What Changed" | "Verification" | "Residual Risk";
+  readonly aliases: readonly string[];
+  readonly required: boolean;
+}
+
+export const englishPrCloseoutSections: readonly EnglishPrCloseoutSection[] = Object.freeze([
+  Object.freeze({ title: "Summary", aliases: Object.freeze(["summary"]), required: true }),
+  Object.freeze({ title: "What Changed", aliases: Object.freeze(["what changed"]), required: true }),
+  Object.freeze({ title: "Verification", aliases: Object.freeze(["verification"]), required: true }),
+  Object.freeze({ title: "Residual Risk", aliases: Object.freeze(["residual risk"]), required: false }),
+]);
+
 /** The Chinese mirror of each authored closeout section the public PR body publishes. */
 interface ChineseCloseoutSection {
   readonly title: string;
@@ -318,8 +332,8 @@ interface ChineseCloseoutSection {
 
 /**
  * The bilingual closeout contract is one datum, not a renderer convention: the PR body generator
- * and `ha task submit` both read this table through `missingChineseCloseoutSections`, so a cut that
- * cannot publish Chinese prose is refused before publication instead of at PR time.
+ * and `ha task submit` both read this table through `missingPublicPrCloseoutSections`, so a cut that
+ * cannot publish both English and Chinese prose is refused before publication instead of at PR time.
  */
 export const chineseCloseoutSections: readonly ChineseCloseoutSection[] = Object.freeze([
   Object.freeze({ title: "摘要", aliases: Object.freeze(["摘要", "概要"]), source: "Summary", required: true }),
@@ -343,6 +357,18 @@ export const chineseCloseoutSections: readonly ChineseCloseoutSection[] = Object
   }),
 ]);
 
+export function hasAuthoredCloseoutProse(content: string | undefined): boolean {
+  return (content ?? "").replace(/<!--[\s\S]*?-->/gu, "").trim().length > 0;
+}
+
+/** The authored English closeout text per PR section; absent means unauthored. */
+export function englishPrCloseoutSectionBodies(closeout: string): Readonly<Record<string, string | undefined>> {
+  const entries = [...markdownSectionEntries(stripCloseoutFactsRegion(closeout))];
+  return Object.fromEntries(
+    englishPrCloseoutSections.map(({ title, aliases }) => [title, authoredSection(entries, aliases)]),
+  );
+}
+
 /** The authored Chinese closeout text per English section it mirrors; absent means unauthored. */
 export function chineseCloseoutSectionBodies(closeout: string): Readonly<Record<string, string | undefined>> {
   const entries = [...markdownSectionEntries(stripCloseoutFactsRegion(closeout))];
@@ -351,12 +377,31 @@ export function chineseCloseoutSectionBodies(closeout: string): Readonly<Record<
   );
 }
 
-/** The one bilingual-delivery judgment: which required Chinese closeout sections carry no authored text. */
-export function missingChineseCloseoutSections(closeout: string): readonly string[] {
-  const bodies = chineseCloseoutSectionBodies(closeout);
-  return chineseCloseoutSections
-    .filter(({ required, source }) => required && !bodies[source]?.trim())
-    .map(({ title }) => title);
+export interface MissingPublicPrCloseoutSections {
+  readonly english: readonly string[];
+  readonly chinese: readonly string[];
+  readonly all: readonly string[];
+}
+
+/**
+ * The single bilingual-delivery judgment shared by `ha task submit` and `renderTaskPrBody`:
+ * which required English (`Summary`, `What Changed`, `Verification`) and Chinese (`摘要`, `验证`)
+ * level-two closeout sections carry no authored prose.
+ */
+export function missingPublicPrCloseoutSections(closeout: string): MissingPublicPrCloseoutSections {
+  const englishBodies = englishPrCloseoutSectionBodies(closeout),
+    chineseBodies = chineseCloseoutSectionBodies(closeout),
+    english = englishPrCloseoutSections
+      .filter(({ required, title }) => required && !hasAuthoredCloseoutProse(englishBodies[title]))
+      .map(({ title }) => title),
+    chinese = chineseCloseoutSections
+      .filter(({ required, source }) => required && !hasAuthoredCloseoutProse(chineseBodies[source]))
+      .map(({ title }) => title);
+  return Object.freeze({
+    english: Object.freeze(english),
+    chinese: Object.freeze(chinese),
+    all: Object.freeze([...english, ...chinese]),
+  });
 }
 
 function authoredSection(

@@ -246,6 +246,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "work-show": "read_only",
   "task-list": "read_only",
   "task-show": "read_only",
+  "task-artifact-read": "read_only",
   "task-read-set": "read_only",
   "task-delivery-certificate": "read_only",
   "receipt-show": "read_only",
