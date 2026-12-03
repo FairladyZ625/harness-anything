@@ -106,6 +106,11 @@ export const runtimeUnsettledTurnContinuation = {
   maxContinuations: daemonRuntimePolicy.defaultValue.runtime.unsettledTurnMaxContinuations,
   prompt: "Continue the current task from where it left off.",
 } as const;
+const acpUnsettledContinuationUnsupportedReason =
+  "ACP unsettled-turn continuation is only enabled and verified for codex-acp; " +
+  "other ACP adapters have not been verified for safe post-turn continuation.";
+const zcodeUnsettledContinuationUnsupportedReason =
+  "ZCode passes its prompt via argv (--prompt) without a verified post-turn continuation contract.";
 
 function acpKind<K extends RuntimeKindId>(
   kindId: K,
@@ -156,6 +161,7 @@ function acpKind<K extends RuntimeKindId>(
       ...(auth.acpAuthMethod ? { acpAuthMethod: auth.acpAuthMethod } : {}),
       ...(auth.acpCredentialKey ? { acpCredentialKey: auth.acpCredentialKey } : {}),
     },
+    unsettledTurnContinuationUnsupportedReason: acpUnsettledContinuationUnsupportedReason,
     isolation: { defaultState: "operator-environment", states: ["enforced", "operator-environment"] },
     permissions: { available: true, defaultMode: "bypass" },
     launch: {
@@ -478,6 +484,7 @@ export const runtimeKinds = withRuntimeSteering([
       commands: { login: ["acp", "--login"] },
     },
     isolation: { defaultState: "operator-environment", states: ["enforced", "operator-environment"] },
+    unsettledTurnContinuation: runtimeUnsettledTurnContinuation,
     permissions: { available: false, defaultMode: "bypass" },
     launch: {
       // Print mode reads the prompt from a piped stdin (measured 2026-10-24: without -p and
@@ -553,6 +560,7 @@ export const runtimeKinds = withRuntimeSteering([
       endpoints: { baseUrl: "optional" },
     },
     isolation: { defaultState: "enforced", states: ["enforced", "operator-environment"] },
+    unsettledTurnContinuationUnsupportedReason: zcodeUnsettledContinuationUnsupportedReason,
     permissions: { available: true, defaultMode: "bypass" },
     launch: {
       input: "argument",
@@ -626,6 +634,7 @@ export const runtimeKinds = withRuntimeSteering([
       // ACP local binary: the key rides authenticate's _meta.api_key; no endpoint exists.
       endpoints: { baseUrl: "none" },
     },
+    unsettledTurnContinuationUnsupportedReason: acpUnsettledContinuationUnsupportedReason,
     isolation: { defaultState: "operator-environment", states: ["enforced", "operator-environment"] },
     permissions: { available: true, defaultMode: "bypass" },
     launch: {
@@ -695,6 +704,7 @@ export const runtimeKinds = withRuntimeSteering([
       acpAuthMethod: "cursor_login",
       endpoints: { baseUrl: "none" },
     },
+    unsettledTurnContinuationUnsupportedReason: acpUnsettledContinuationUnsupportedReason,
     isolation: { defaultState: "operator-environment", states: ["enforced", "operator-environment"] },
     permissions: { available: true, defaultMode: "bypass" },
     launch: {
@@ -836,6 +846,7 @@ export const runtimeKinds = withRuntimeSteering([
       subscriptionProbeTimeoutMs: daemonRuntimePolicy.defaultValue.runtime.subscriptionProbeTimeoutMs.standard,
       endpoints: { baseUrl: "none" },
     },
+    unsettledTurnContinuationUnsupportedReason: acpUnsettledContinuationUnsupportedReason,
     isolation: { defaultState: "operator-environment", states: ["enforced", "operator-environment"] },
     permissions: { available: true, defaultMode: "bypass" },
     launch: {
@@ -1022,6 +1033,7 @@ export const runtimeKinds = withRuntimeSteering([
       acpAuthMethod: "opencode-login",
       endpoints: { baseUrl: "none" },
     },
+    unsettledTurnContinuationUnsupportedReason: acpUnsettledContinuationUnsupportedReason,
     isolation: { defaultState: "operator-environment", states: ["enforced", "operator-environment"] },
     permissions: { available: true, defaultMode: "bypass" },
     launch: {
@@ -1111,6 +1123,7 @@ export const runtimeKinds = withRuntimeSteering([
     },
     // Subscription reuses the App's login. API-key calls use a separate profile and DSH_HOME.
     isolation: { defaultState: "operator-environment", states: ["operator-environment", "enforced"] },
+    unsettledTurnContinuationUnsupportedReason: acpUnsettledContinuationUnsupportedReason,
     permissions: { available: true, defaultMode: "bypass" },
     launch: {
       input: "stdin",

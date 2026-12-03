@@ -539,6 +539,7 @@ export const daemonRuntimeContractPolicy = {
     "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-worker-host.ts#runRuntimeWorkerHost:14dbc20b6c46090c9e0a96acb2732d01",
     "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-worker-host.ts#runRuntimeWorkerHost:cf4a339f7a46ded9e0593f9bc257e1c4",
     "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-worker-host.ts#runRuntimeWorkerHost:2205bcfa809001dba7c320a95245f519",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-worker-host.ts#runRuntimeWorkerHost:719e64c70f69efa83f4e50ce145f2520",
     "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-worker-host.ts#runRuntimeWorkerHost:b07a2383aaf27e0d520ccb81184a85b8",
     "policy:packages/daemon:packages/daemon/src/daemon-host/skill-eval-production.ts#defaultPolicy:71be3de7844f99fae703716f25b7ab80",
     "policy:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#resolveTerminalCwd:701e772aacb1529ca0cef3a5e777bea7",
