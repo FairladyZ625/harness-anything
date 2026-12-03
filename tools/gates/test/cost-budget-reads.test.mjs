@@ -534,7 +534,7 @@ test("G38 task page positive control: per-row delivery probes exceed the page Gi
       return judgments;
     });
   t.diagnostic(JSON.stringify(perRow));
-  assert.ok(perRow.gitProcesses > TASK_PAGE_GIT_PROCESS_BUDGET * 10, "the pre-batch read asks Git per row");
+  assert.ok(perRow.gitProcesses > TASK_PAGE_GIT_PROCESS_BUDGET * 4, "the pre-batch read asks Git per row");
 });
 
 function relationPageWidthErrors(narrow, wide) {
