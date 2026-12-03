@@ -205,7 +205,7 @@ test("PKCE login validates state, keeps tokens daemon-side, and binds the Keyclo
     {
       personId: "person-zeyu",
       subject: "keycloak-subject",
-      expiresAt: 61_000,
+      expiresAt: 55_000,
       accessToken: "<redacted>",
       authority: { url: "http://127.0.0.1:8080", realm: "harness", clientId: "harness-center" },
     },

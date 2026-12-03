@@ -202,7 +202,7 @@ test("a center-rejected access token forces one refresh while local exp is still
   assert.equal(fixture.requests.length, 1);
   const renewed = JSON.parse(fixture.store.read()!) as { readonly refreshToken: string; readonly expiresAt: number };
   assert.equal(renewed.refreshToken, "refresh-next");
-  assert.equal(renewed.expiresAt, 1_180_000, "JWT exp caps expiry with a 20 second clock-skew margin");
+  assert.equal(renewed.expiresAt, 1_170_000, "JWT exp caps expiry with a 30 second clock-skew margin");
   await fixture.service.close();
 });
 

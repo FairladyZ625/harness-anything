@@ -80,6 +80,8 @@ function isAbortCancellationError(error: unknown): boolean {
   return isNamedAbort || hasAbortedCode;
 }
 
+const rejectedAccessTokenAuthCodes = new Set(["authentication_required", "human_confirmation_required"]);
+
 const backgroundHumanAuthCodes = new Set([
   "authentication_required",
   "human_confirmation_required",
@@ -123,7 +125,7 @@ export function createBackgroundAutoDispatchSessionGuard(input: {
       } catch (error) {
         const code = input.errorCode(error);
         if (isBackgroundHumanSessionAuthCode(code)) {
-          if (code !== "human_confirmation_required" && code !== "authentication_required") return [];
+          if (!rejectedAccessTokenAuthCodes.has(code ?? "")) return [];
           let refreshedToken: string | undefined;
           try {
             refreshedToken = await input.readPersonalAccessToken(repo.rootDir, accessToken);

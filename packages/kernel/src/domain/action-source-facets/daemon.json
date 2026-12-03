@@ -2784,6 +2784,13 @@
         "order": 652
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/replica-token.ts#createFleetReplicaAccessTokenReader.callable:6504b9d75adc26fc2ac1402ad2581368",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 10031
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/replica-token.ts#requestFleetReplicaToken:c514d858a56ff8576fef31209e2d7e08",
         "route": "daemon-local-state",
         "role": "technical-port",
