@@ -1,4 +1,3 @@
-import { requireSquadBusinessAction } from "./squad-runtime-ingress.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import { scrubSecretText } from "../runtime-engine/secret-scrub.ts";
 import { verifyRuntimeExecutionPrincipal, executionCredentialRejected } from "./runtime-execution-credential.ts";
@@ -1342,7 +1341,5 @@ export async function authorizeRuntimeRepoAction(
     readonly projection: import("@harness-anything/kernel").TaskProjectionQueries;
   },
 ): Promise<RepoCellBinding> {
-  const binding = await authorizeRepoActionBinding(input);
-  requireSquadBusinessAction(input.projection, input.action, binding);
-  return binding;
+  return authorizeRepoActionBinding(input);
 }

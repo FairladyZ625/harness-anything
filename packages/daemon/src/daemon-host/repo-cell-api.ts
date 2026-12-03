@@ -3,7 +3,6 @@ import { canonicalEventReadRequest } from "@harness-anything/kernel";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import { requireTaskPackageMaterialization, settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
 import { scheduleOccurrenceSettlementOwner } from "./schedule-runtime-outcome.ts";
-import { appendSquadRunObservation } from "./repo-cell-squad-child.ts";
 import { makeSquadCanonicalReader } from "@harness-anything/application/internal/queries/squad-canonical-read.ts";
 import { readCanonicalRuntimeResult } from "./runtime-result-read.ts";
 import { randomUUID } from "node:crypto";
@@ -32,7 +31,6 @@ import { readReckoningSignals } from "@harness-anything/application/internal/que
 import { readTaskRuntimeContext } from "./task-runtime-context-read.ts";
 import { enqueueRuntimePublication } from "./runtime-publication-queue.ts";
 import { prepareCenterReviewFallback } from "./task-review-dispatch.ts";
-import { isSquadControlCommand, isSquadControlResult, squadControlRejected } from "./squad-control-result.ts";
 import { readLocalAgentRecords } from "./local-agent-store.ts";
 
 import { dossierReads } from "./dossier-actions.ts";
@@ -269,11 +267,6 @@ export function createRepoCellApi(
                 },
                 publish: async (produced: RepoTaskAction) => {
                   const receipt = await run(produced, binding, undefined, undefined, queueObservation);
-                  if (isSquadControlResult(receipt))
-                    throw context.cellCodedError(
-                      "invalid_preset_receipt",
-                      "Preset-produced writes require a write receipt.",
-                    );
                   if (receipt.outcome === "no_changes")
                     throw context.cellCodedError(
                       "invalid_preset_receipt",
@@ -906,27 +899,28 @@ export function createRepoCellApi(
     queueObservation,
     onExecutionStart,
   ) => {
-    const { executor: _claim, ...spawn } = payload,
+    const admission = admitRepoMode(context.mode, commandDescriptorForAction("runtime-run"), binding.source);
+    if (!admission.ok) throw context.cellCodedError(admission.code, admission.nextAction);
+    const { executor: _claim, ...spawn } = payload;
+    // Fetch the pinned review commit, check out its immutable worktree, and settle/collect workspace
+    // inputs before entering the single-writer queue (dec_9979850C7CE87C17271D78E4D1 CH1).
+    const fallback = await prepareCenterReviewFallback(context.extracted, spawn, binding),
+      worktree = await context.runtimeSpawner.prepareWorktree(spawn, fallback.commitSha);
+    if (worktree === null && fallback.commitSha !== null)
+      throw context.cellCodedError("review_checkout_commit_unavailable", "Center review requires a pinned checkout.");
+    const authoredTask = worktree === null && typeof spawn.taskId === "string" ? spawn.taskId : null;
+    if (authoredTask !== null) {
+      await settleAuthoredMaterialization(context.store, "spawn runtime");
+      requireTaskPackageMaterialization(context, authoredTask);
+    }
+    const progress = await context.runtimeSpawner.prepareProgress(spawn, worktree),
       causalGitHistory = await prepareCausalGitHistory(spawn);
     return enqueueRuntimePublication(
       context,
       "runtime-run",
       { kind: "runtime-spawn", ...payload, executionRuntimeIngress: { kind: "runtime-run", ...payload } },
       binding,
-      async (authorizedBinding) => {
-        const fallback = await prepareCenterReviewFallback(context.extracted, spawn, authorizedBinding),
-          worktree = await context.runtimeSpawner.prepareWorktree(spawn, fallback.commitSha);
-        if (worktree === null && fallback.commitSha !== null)
-          throw context.cellCodedError(
-            "review_checkout_commit_unavailable",
-            "Center review requires a pinned checkout.",
-          );
-        const authoredTask = worktree === null && typeof spawn.taskId === "string" ? spawn.taskId : null;
-        if (authoredTask !== null) {
-          await settleAuthoredMaterialization(context.store, "spawn runtime");
-          requireTaskPackageMaterialization(context, authoredTask);
-        }
-        const progress = await context.runtimeSpawner.prepareProgress(spawn, worktree);
+      (authorizedBinding) => {
         fallback.recheckReviewCut();
         if (authoredTask !== null) requireTaskPackageMaterialization(context, authoredTask);
         return context.runtimeSpawner.spawnTask(
@@ -1051,7 +1045,7 @@ export function createRepoCellApi(
       if (
         typeof authorizedBinding.source === "object" &&
         authorizedBinding.source.kind === "node" &&
-        dispatch?.payload.taskId &&
+        (dispatch?.payload.taskId || dispatch?.payload.reviewTarget?.kind === "decision") &&
         (action.kind === "archive" ||
           (runtimeSessionActionIds.includes(action.type as never) &&
             action.type !== "runtime_session_started" &&
@@ -1099,11 +1093,13 @@ export function createRepoCellApi(
                 : dispatch.payload.role === "coordinator"
                   ? ("coordinator" as const)
                   : ("implementation" as const)
-              : dispatch.payload.reviewTarget
-                ? null
-                : dispatch.payload.role === "read-only"
-                  ? "read-only"
-                  : "session";
+              : dispatch.payload.reviewTarget?.kind === "decision" && dispatch.payload.role === "reviewer"
+                ? ("reviewer" as const)
+                : dispatch.payload.reviewTarget
+                  ? null
+                  : dispatch.payload.role === "read-only"
+                    ? "read-only"
+                    : "session";
         const execution: RuntimeExecutionPrincipal | null =
           receipt.outcome === "applied" &&
           dispatch &&
@@ -1134,7 +1130,11 @@ export function createRepoCellApi(
             : null;
         if (execution)
           requireCurrentExecutionScope({
-            action: execution.taskId ? { kind: "task-show", taskId: execution.taskId } : { kind: "runtime-status" },
+            action: execution.taskId
+              ? { kind: "task-show", taskId: execution.taskId }
+              : execution.reviewDecisionId
+                ? { kind: "decision-show", decisionId: execution.reviewDecisionId }
+                : { kind: "runtime-status" },
             binding: { ...authorizedBinding, actor: runtimeExecutionActor(execution), executionPrincipal: execution },
             projection: context.projection,
             now: context.now(),
@@ -1157,9 +1157,7 @@ export function createRepoCellApi(
             : {}),
         } as unknown as JsonObject;
       }
-      return action.kind === "event" && action.type === "runtime_squad_run_observed"
-        ? appendSquadRunObservation(context.extracted, action, authorizedBinding)
-        : context.appendAuxiliaryRuntimeIngress(action, authorizedBinding);
+      return context.appendAuxiliaryRuntimeIngress(action, authorizedBinding);
     };
     return enqueueRuntimePublication(
       context,
@@ -1263,12 +1261,7 @@ export function createRepoCellApi(
           schedule,
           idempotencyKey: String(action.idempotencyKey ?? `builtin:${active.claimFence}`),
           binding,
-          runInternal: async (settlement, actor) => {
-            const result = await run(settlement, await context.onlineBinding(actor));
-            if (isSquadControlResult(result))
-              throw context.cellCodedError("invalid_command", "Builtin settlement requires a write receipt.");
-            return result;
-          },
+          runInternal: async (settlement, actor) => run(settlement, await context.onlineBinding(actor)),
         }),
       )
       .finally(() => {
@@ -1292,8 +1285,6 @@ export function createRepoCellApi(
   };
   const runCommand: RepoCell["run"] = async (action, binding, signal, onExecutionStart, queueObservation) => {
     const receipt = await run(action, binding, signal, onExecutionStart, queueObservation);
-    if (isSquadControlResult(receipt)) return receipt;
-    if (isSquadControlCommand(action.kind)) return squadControlRejected(action.kind, receipt);
     const completed = await continueBuiltin(action, binding, receipt);
     return settleWriteReceipt(context, action, completed, signal);
   };

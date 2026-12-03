@@ -1,10 +1,15 @@
 import {
+  assessCandidateTaskBlocking,
+  extractDependencyTargetTaskIds,
+} from "@harness-anything/application/internal/queries/task-claimable-read.ts";
+import {
   isNativeExecution,
   parseAssignmentExpiry,
   type TaskClaimScope,
   type TaskProjection,
   type TaskProjectionQueries,
 } from "@harness-anything/kernel";
+import type { BlockingRelation, BlockingTask } from "@harness-anything/kernel/internal/domain/task-blocking.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { nodeAutoClaimLeaseKey } from "./node-auto-claim.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
@@ -20,6 +25,7 @@ export interface NodeAutoClaimTaskBasis {
   readonly candidates: ReturnType<TaskProjection["list"]>;
   readonly heldTaskIds: readonly string[];
   readonly parkedActiveTaskIds: readonly string[];
+  readonly blockedTaskIds: readonly string[];
 }
 
 /**
@@ -61,13 +67,20 @@ type ParkedActiveTaskProjection = Partial<
   Pick<TaskProjectionQueries, "readRuntimeDispatchesByTaskExecution" | "readRuntimeSession" | "readDispatchLifecycle">
 >;
 
+type CandidateBlockingProjection = Partial<
+  Pick<TaskProjectionQueries, "readTaskRelationsBySources" | "readTaskStatuses">
+>;
+
 /**
  * Single projection-cut read backing `repo.tasks.autoClaimCandidates` across SQLite and PostgreSQL:
  * - Hydrates only the pre-filtered `candidateTaskIds` point set (0 task scans when empty).
+ * - Checks `depends-on` and `awaits` blocking on that candidate point set via kernel `blockingOf`.
  * - Scans only indexed active leases (`leaseOnly: true`) and returns task IDs currently held by `nodeId`.
  */
 export function readNodeAutoClaimTaskBasisFromProjection(
-  projection: Pick<TaskProjectionQueries, "readCut" | "list"> & ParkedActiveTaskProjection,
+  projection: Pick<TaskProjectionQueries, "readCut" | "list"> &
+    ParkedActiveTaskProjection &
+    CandidateBlockingProjection,
   query: NodeAutoClaimTaskBasisQuery,
 ): NodeAutoClaimTaskBasis {
   const pageLimit = storageReadPolicy.defaultValue.pageSizes.standard;
@@ -93,7 +106,8 @@ export function readNodeAutoClaimTaskBasisFromProjection(
         presentationStatus: false,
         decisionRelationsOnly: true,
       });
-      if (page.status !== "ready") return { candidates: page, heldTaskIds: [], parkedActiveTaskIds: [] };
+      if (page.status !== "ready")
+        return { candidates: page, heldTaskIds: [], parkedActiveTaskIds: [], blockedTaskIds: [] };
       lastPage = page;
       rows.push(...page.rows);
       for (const warning of page.warnings) warnings.add(warning);
@@ -108,6 +122,7 @@ export function readNodeAutoClaimTaskBasisFromProjection(
   }
 
   const parkedActiveTaskIds = selectParkedActiveTaskIds(projection, candidates.rows);
+  const blockedTaskIds = selectBlockedCandidateTaskIds(projection, candidates.rows);
 
   const heldTaskIds: string[] = [];
   let cursor: string | undefined;
@@ -134,7 +149,59 @@ export function readNodeAutoClaimTaskBasisFromProjection(
     cursor = page.page?.nextCursor ?? undefined;
   } while (cursor !== undefined);
 
-  return { candidates, heldTaskIds, parkedActiveTaskIds };
+  return { candidates, heldTaskIds, parkedActiveTaskIds, blockedTaskIds };
+}
+
+function selectBlockedCandidateTaskIds(
+  projection: CandidateBlockingProjection,
+  rows: ReturnType<TaskProjection["list"]>["rows"],
+): readonly string[] {
+  if (typeof projection.readTaskRelationsBySources !== "function" || rows.length === 0) return [];
+  const candidateTasks: BlockingTask[] = [];
+  const knownTaskIds = new Set<string>();
+  for (const row of rows) {
+    const task = row.snapshot.task;
+    if (!task) continue;
+    candidateTasks.push({ taskId: row.taskId, status: task.status });
+    knownTaskIds.add(row.taskId);
+  }
+  if (candidateTasks.length === 0) return [];
+  const pageLimit = storageReadPolicy.defaultValue.pageSizes.standard;
+  const candidateRefs = candidateTasks.map(({ taskId }) => `task/${taskId}`);
+  const dependsOnRows: BlockingRelation[] = [];
+  const awaitsRows: BlockingRelation[] = [];
+  let relationsReady = true;
+  for (let offset = 0; offset < candidateRefs.length; offset += pageLimit) {
+    const batchRefs = candidateRefs.slice(offset, offset + pageLimit);
+    const dependsOn = projection.readTaskRelationsBySources(batchRefs, "depends-on");
+    const awaits = projection.readTaskRelationsBySources(batchRefs, "awaits");
+    if (dependsOn.status !== "ready" || awaits.status !== "ready") relationsReady = false;
+    dependsOnRows.push(...dependsOn.rows);
+    awaitsRows.push(...awaits.rows);
+  }
+  const targetTaskIds = extractDependencyTargetTaskIds(knownTaskIds, dependsOnRows);
+  const targetTasks: BlockingTask[] = [];
+  let targetsReady = true;
+  if (targetTaskIds.length > 0) {
+    if (typeof projection.readTaskStatuses === "function") {
+      for (let offset = 0; offset < targetTaskIds.length; offset += pageLimit) {
+        const statuses = projection.readTaskStatuses(targetTaskIds.slice(offset, offset + pageLimit));
+        if (statuses.status !== "ready") targetsReady = false;
+        for (const row of statuses.rows) {
+          if (row.status !== null) targetTasks.push({ taskId: row.taskId, status: row.status });
+        }
+      }
+    } else {
+      targetsReady = false;
+    }
+  }
+  const assessments = assessCandidateTaskBlocking({
+    candidateTasks,
+    targetTasks,
+    relations: [...dependsOnRows, ...awaitsRows],
+    projection: { state: relationsReady && targetsReady ? "ready" : "loading" },
+  });
+  return assessments.filter((assessment) => assessment.state !== "clear").map((assessment) => assessment.taskId);
 }
 
 function selectParkedActiveTaskIds(

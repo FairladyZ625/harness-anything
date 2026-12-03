@@ -15,8 +15,8 @@ import {
   compileInboxFailedEvent,
 } from "@harness-anything/kernel/internal/domain/agent-runtime-event.ts";
 import { INBOX_SUMMARY_LIMIT, type InboxItem } from "@harness-anything/kernel/internal/domain/inbox.ts";
-import { assertSessionContinuationFence } from "@harness-anything/kernel/internal/domain/runtime-session-continuation.ts";
 import { currentExecutionArrangement } from "@harness-anything/kernel/internal/domain/task-execution-arrangement.ts";
+import { evaluateSafeContinuation } from "./runtime-continuation-safety.ts";
 import { runtimeExecutionLifetimeMs } from "./runtime-execution-credential.ts";
 import { runtimeKindForId } from "../runtime-engine/runtime-inventory.ts";
 import { notifyRuntimeCollectWaiters } from "./runtime-report-collect-action.ts";
@@ -112,6 +112,12 @@ export interface QueuedSteerTurnTrigger {
   readonly previousPermissionMode: string | null;
   readonly previousMcpPolicy: string | null;
   readonly previousFinalText: string | null;
+  /** Persistent thread wakeups also drain unattended child reports / child_settled notifications. */
+  readonly includeTaskReports?: boolean;
+  readonly threadMode?: boolean;
+  readonly trackedConsecutiveFailures?: number;
+  readonly trackedFailureReasons?: readonly string[];
+  readonly poisonedBranchThreshold?: number;
   readonly binding: RuntimeBinding;
 }
 
@@ -303,9 +309,22 @@ export function buildQueuedSteerContinuationPrompt(input: {
   readonly items: readonly { readonly item: InboxItem; readonly prompt: string }[];
   readonly previousTurnSummary: string | null;
   readonly degradedFreshTurn: boolean;
+  readonly handoffPacketText?: string | null;
+  readonly handoffPacketDigest?: string | null;
+  readonly poisonedBranchSummary?: string | null;
 }): string {
-  const lines: string[] = [`# Queued Steer Follow-up Turn (task:${input.taskId})`, ""];
-  if (input.degradedFreshTurn) {
+  const lines: string[] = [`# Queued Inbox Continuation Turn (task:${input.taskId})`, ""];
+  if (input.handoffPacketText) {
+    lines.push("## Same-Slot Employee Handoff (HandoffPacketV1)");
+    if (input.handoffPacketDigest) lines.push(`Handoff Digest: ${input.handoffPacketDigest}`);
+    lines.push(input.handoffPacketText);
+    lines.push("");
+  }
+  if (input.poisonedBranchSummary) {
+    lines.push(input.poisonedBranchSummary);
+    lines.push("");
+  }
+  if (input.degradedFreshTurn && !input.handoffPacketText && !input.poisonedBranchSummary) {
     lines.push("## Previous Turn Summary");
     lines.push(
       input.previousTurnSummary && input.previousTurnSummary.trim().length > 0
@@ -314,12 +333,31 @@ export function buildQueuedSteerContinuationPrompt(input: {
     );
     lines.push("");
   }
-  lines.push(`## Queued Steer Instructions (Canonical Inbox task:${input.taskId})`);
+  lines.push(`## Queued Inbox Messages (Canonical Inbox task:${input.taskId})`);
   input.items.forEach(({ item, prompt }, index) => {
-    lines.push(`${String(index + 1)}. [${item.enqueuedAt}] (${item.itemId}): ${prompt}`);
+    const tag = item.source === "runtime_report" ? `[report:${item.lane ?? "event"}]` : `[steer]`;
+    lines.push(`${String(index + 1)}. [${item.enqueuedAt}] ${tag} (${item.itemId}): ${prompt}`);
   });
   lines.push("");
-  lines.push("Apply the queued steer instructions above cleanly from the current repository state.");
+  lines.push("Process all queued inbox messages above cleanly from the current repository state.");
+  return lines.join("\n");
+}
+
+export function buildTaskThreadConvergencePrompt(input: {
+  readonly taskId: string;
+  readonly reason: string;
+  readonly previousTurnSummary: string | null;
+}): string {
+  const lines: string[] = [
+    `# Persistent Thread Final Convergence Turn (task:${input.taskId})`,
+    "",
+    `Your waiting TTL expired (${input.reason}).`,
+    "This is your final convergence turn before the parent task lease is released.",
+    "Inspect child task outcomes, summarize or submit the parent task (`ha task submit` or `ha runtime report --kind converged`), and exit cleanly.",
+  ];
+  if (input.previousTurnSummary && input.previousTurnSummary.trim().length > 0) {
+    lines.push("", "## Previous Turn Summary", truncateText(input.previousTurnSummary, PREVIOUS_SUMMARY_LIMIT));
+  }
   return lines.join("\n");
 }
 
@@ -372,6 +410,9 @@ function resolveDispatchLineage(projection: TaskProjection, trigger: QueuedSteer
 }
 
 function matchesQueuedSteerTarget(item: InboxItem, trigger: QueuedSteerTurnTrigger, lineage: DispatchLineage): boolean {
+  if (item.source === "runtime_report") {
+    return trigger.includeTaskReports === true && item.consumerKind === "unattended_dispatch";
+  }
   if (item.source !== "runtime_steer" || item.lane === "interrupt") return false;
   if (item.sourceRef.startsWith("dispatch/")) {
     const targetDispatchId = item.sourceRef.slice("dispatch/".length);
@@ -448,6 +489,10 @@ export async function consumeQueuedSteersAfterTurn(
   readonly spawnedDispatchId: string;
   readonly consumedItemIds: readonly string[];
   readonly degraded: boolean;
+  readonly continuationMode?: "continue" | "fresh" | "handoff";
+  readonly continuationReason?: string;
+  readonly handoffPacketDigest?: string;
+  readonly poisonedBranch?: boolean;
   readonly downgradedFromResume?: boolean;
   readonly downgradeAuditItemId?: string;
 } | null> {
@@ -569,22 +614,30 @@ export async function consumeQueuedSteersAfterTurn(
         taskId: trigger.taskId,
         dispatchLineage: lineage.rootDispatchId,
       }),
-      fenceVerdict = assertSessionContinuationFence({
-        origin: "unattended_inbox_wakeup",
+      continuationSafety = evaluateSafeContinuation(currentProjection, {
+        taskId: trigger.taskId,
         requestedAgentId: effectiveAgentId,
         previousAgentId: trigger.previousAgentId,
-        taskId: trigger.taskId,
-        previousTaskId: trigger.taskId,
         dispatchLineageMatches: continuationIdentityMatches(previousIdentity, nextIdentity),
-        providerSessionId: trigger.previousProviderSessionId,
+        previousDispatchId: trigger.previousDispatchId,
+        previousRuntimeSessionId: trigger.previousRuntimeSessionId,
+        previousKindId: trigger.previousKindId,
+        previousProviderSessionId: trigger.previousProviderSessionId,
         runtimeSupportsResume: kind?.steerSupported === true,
-        priorStopProof: "proven_stopped",
-        priorTerminalKind: trigger.previousDispatchId ? "completed_turn" : "none",
-        hasHandoffPacket: false,
+        previousFinalText: trigger.previousFinalText,
+        ...(trigger.trackedConsecutiveFailures !== undefined
+          ? { trackedConsecutiveFailures: trigger.trackedConsecutiveFailures }
+          : {}),
+        ...(trigger.trackedFailureReasons !== undefined
+          ? { trackedFailureReasons: trigger.trackedFailureReasons }
+          : {}),
+        ...(trigger.poisonedBranchThreshold !== undefined
+          ? { poisonedBranchThreshold: trigger.poisonedBranchThreshold }
+          : {}),
+        now: context.input.now(),
       }),
       canInPlaceResume = Boolean(
-        fenceVerdict.governed &&
-          fenceVerdict.allowProviderResume &&
+        continuationSafety.allowProviderResume &&
           continuationIdentityMatches(previousIdentity, nextIdentity) &&
           trigger.previousProviderSessionId &&
           trigger.previousDispatchId &&
@@ -615,6 +668,7 @@ export async function consumeQueuedSteersAfterTurn(
       taskId: trigger.taskId,
       prompt: degradedPrompt,
       dispatchKey: keySuffix ? `${lineageDispatchKey}:${keySuffix}` : lineageDispatchKey,
+      ...(trigger.threadMode ? { thread: true } : {}),
       ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
       ...(!effectiveAgentId && trigger.previousInstanceId ? { runtimeInstanceId: trigger.previousInstanceId } : {}),
       ...(trigger.previousModel ? { model: trigger.previousModel } : {}),
@@ -622,14 +676,14 @@ export async function consumeQueuedSteersAfterTurn(
       ...(trigger.previousMcpPolicy ? { mcpPolicy: trigger.previousMcpPolicy } : {}),
     });
 
-    const recordResumeDowngradeAudit = async (reasonCode: string): Promise<string> =>
+    const recordContinuationAudit = async (lane: string, detailText: string): Promise<string> =>
       runWrite(async () => {
         const store = context.requiredRuntimeStore(context.input),
           proj = context.requiredRuntimeProjection(context.input),
           occurredAt = context.input.now(),
           rev = (store.readHead()?.revision ?? 0) + 1,
-          auditItemId = `audit_resume_downgrade_${sha256Text(`${claimId}\0${trigger.previousDispatchId ?? ""}\0${String(rev)}`).slice(0, 20)}`,
-          opId = `inbox-audit-resume-downgrade-${claimId}`,
+          auditItemId = `audit_${lane}_${sha256Text(`${claimId}\0${trigger.previousDispatchId ?? ""}\0${String(rev)}`).slice(0, 20)}`,
+          opId = `inbox-audit-${lane}-${claimId}`,
           workId = resolveWorkId(proj, trigger.taskId),
           auditEvent = compileInboxEnqueuedEvent({
             eventId: `event-${opId}`,
@@ -642,22 +696,19 @@ export async function consumeQueuedSteersAfterTurn(
               inboxId,
               itemId: auditItemId,
               source: "runtime_report",
-              sourceRef: `audit/resume-downgrade/${trigger.previousDispatchId ?? trigger.taskId}`,
+              sourceRef: `audit/${lane}/${trigger.previousDispatchId ?? trigger.taskId}`,
               sourceEpoch: rev,
-              dedupeKey: `audit-resume-downgrade:${claimId}:${trigger.previousDispatchId ?? trigger.taskId}`,
+              dedupeKey: `audit-${lane}:${claimId}:${trigger.previousDispatchId ?? trigger.taskId}`,
               admission: "dispatchable",
               consumerKind: "interactive_watch",
               taskId: trigger.taskId,
               agentId: effectiveAgentId,
               senderPersonId: daemonBinding.actor.principal.personId,
               workId,
-              lane: "resume_downgrade",
+              lane,
               correlationId: lineage.rootDispatchId,
               minRevision: rev,
-              summary: truncateText(
-                `[resume-downgrade] employee=${previousIdentity.employeeId} task=${trigger.taskId} lineage=${lineage.rootDispatchId} dispatch=${trigger.previousDispatchId ?? "none"} reason=${reasonCode} downgraded=fresh`,
-                INBOX_SUMMARY_LIMIT,
-              ),
+              summary: truncateText(detailText, INBOX_SUMMARY_LIMIT),
               enqueuedAt: occurredAt,
             },
           }),
@@ -665,6 +716,28 @@ export async function consumeQueuedSteersAfterTurn(
         await commitInboxBundles(context, proj, [{ event: auditEvent, plan: auditPlan, blobs: [] }], daemonBinding);
         return auditItemId;
       });
+
+    const recordResumeDowngradeAudit = (reasonCode: string): Promise<string> =>
+      recordContinuationAudit(
+        "resume_downgrade",
+        `[resume-downgrade] employee=${previousIdentity.employeeId} task=${trigger.taskId} lineage=${lineage.rootDispatchId} dispatch=${trigger.previousDispatchId ?? "none"} reason=${reasonCode} downgraded=fresh`,
+      );
+
+    if (continuationSafety.employeeSwitched && continuationSafety.handoffPacket) {
+      await recordContinuationAudit(
+        "handoff_switch",
+        `[handoff-switch] from=${trigger.previousAgentId ?? "none"} to=${effectiveAgentId ?? "none"} task=${trigger.taskId} handoffId=${continuationSafety.handoffPacket.packet.handoffId} digest=${continuationSafety.handoffPacket.digest} resume=forbidden`,
+      );
+    } else if (continuationSafety.poisonedBranch) {
+      await recordContinuationAudit(
+        "poisoned_branch_reset",
+        `[POISONED_BRANCH] employee=${effectiveAgentId ?? "none"} task=${trigger.taskId} consecutiveFailures=${String(continuationSafety.failureSnapshot.consecutiveFailures)} reworkCount=${String(continuationSafety.failureSnapshot.reworkCount)} resume=forbidden mode=fresh`,
+      );
+    }
+
+    const handoffSessionOpt = trigger.previousRuntimeSessionId
+      ? { handoffFromRuntimeSessionId: trigger.previousRuntimeSessionId }
+      : {};
 
     let degraded = !canInPlaceResume;
     let downgradedFromResume = false;
@@ -683,6 +756,7 @@ export async function consumeQueuedSteersAfterTurn(
         taskId: trigger.taskId,
         prompt: resumePrompt,
         dispatchKey: lineageDispatchKey,
+        ...(trigger.threadMode ? { thread: true } : {}),
         ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
       };
       const authorizedResume = await authorizeContinuation(resumePayload, "resume");
@@ -693,7 +767,10 @@ export async function consumeQueuedSteersAfterTurn(
       > => {
         try {
           return {
-            resumed: await spawnTurn(resumePayload, authorizedResume, { recoveryRequested: false }),
+            resumed: await spawnTurn(resumePayload, authorizedResume, {
+              recoveryRequested: false,
+              ...handoffSessionOpt,
+            }),
             downgradeReasonCode: null,
           };
         } catch (resumeError) {
@@ -717,7 +794,10 @@ export async function consumeQueuedSteersAfterTurn(
         });
         const freshPayload = buildFreshPayload(freshPrompt, "fresh-fallback");
         const authorizedFresh = await authorizeContinuation(freshPayload, "fresh-fallback");
-        spawned = await context.spawnQueuedSteerTurn(freshPayload, authorizedFresh, { recoveryRequested: true });
+        spawned = await context.spawnQueuedSteerTurn(freshPayload, authorizedFresh, {
+          recoveryRequested: true,
+          ...handoffSessionOpt,
+        });
       }
     } else {
       const freshPrompt = buildQueuedSteerContinuationPrompt({
@@ -725,10 +805,22 @@ export async function consumeQueuedSteersAfterTurn(
         items: claimedItems,
         previousTurnSummary: trigger.previousFinalText,
         degradedFreshTurn: true,
+        ...(continuationSafety.handoffPacket
+          ? {
+              handoffPacketText: continuationSafety.handoffPacket.text,
+              handoffPacketDigest: continuationSafety.handoffPacket.digest,
+            }
+          : {}),
+        ...(continuationSafety.poisonedBranchSummary
+          ? { poisonedBranchSummary: continuationSafety.poisonedBranchSummary }
+          : {}),
       });
       const freshPayload = buildFreshPayload(freshPrompt);
       const authorizedFresh = await authorizeContinuation(freshPayload, "fresh");
-      spawned = await context.spawnQueuedSteerTurn(freshPayload, authorizedFresh, { recoveryRequested: true });
+      spawned = await context.spawnQueuedSteerTurn(freshPayload, authorizedFresh, {
+        recoveryRequested: true,
+        ...handoffSessionOpt,
+      });
     }
 
     const spawnedDispatchId = typeof spawned.dispatchId === "string" ? spawned.dispatchId : null;
@@ -764,6 +856,10 @@ export async function consumeQueuedSteersAfterTurn(
       spawnedDispatchId: spawnedDispatchId ?? "",
       consumedItemIds: claimedItems.map(({ item }) => item.itemId),
       degraded,
+      continuationMode: continuationSafety.verdict.mode,
+      continuationReason: continuationSafety.verdict.reason,
+      ...(continuationSafety.handoffPacket ? { handoffPacketDigest: continuationSafety.handoffPacket.digest } : {}),
+      ...(continuationSafety.poisonedBranch ? { poisonedBranch: true } : {}),
       ...(downgradedFromResume ? { downgradedFromResume: true, downgradeAuditItemId } : {}),
     };
   } catch (error) {

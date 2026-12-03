@@ -193,7 +193,8 @@ test("daemon domain service actions and policies are closed under the shared ont
   // dec_166C5D2EAB57F8BCA3F15107E2/CH4 adds 2 registered `LocalAgentStorePort` calls (`persistLocalAgent`,
   // `deleteLocalAgent`) in `packages/application/src/commands/agent-scope-service.ts`.
   // Sinking `task-progress-append.ts` into `packages/application/src/commands` adds 1 registered `appendProgress.appended`.
-  assert.equal(actions.length, 166);
+  // dec_A7A88E2079CA1DE548234A6CC3 PR 3 deletes the 14 legacy JSON-Oracle squad execution engine files, removing 11 registered `squad-*.ts` domain actions.
+  assert.equal(actions.length, 155);
   // CH1 closes migration debt, while later registered policies may grow the live set.
   assert.ok(policies.length >= 126, "all 126 migrated policy sources remain represented");
   assert.deepEqual(
@@ -279,7 +280,6 @@ test("daemon domain service actions and policies are closed under the shared ont
     false,
   );
   for (const candidateId of [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/squad-coordinator-publication.ts#makeSquadPublicationController.publishState:c33102c3afb14ad57596688874a8b88c",
     "policy:packages/application:packages/application/src/queries/task-query-read.ts#makeTaskQueryReadModel.agenda.awaitingRuling:632767b9b836887b526c540ca6ec1de4",
     "policy:packages/application:packages/application/src/queries/task-query-read.ts#makeTaskQueryReadModel.agenda.awaitingRuling:c6e10f3bdbdac92ac14cf8e1b3956656",
   ]) {

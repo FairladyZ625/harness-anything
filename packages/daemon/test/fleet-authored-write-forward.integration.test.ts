@@ -1,9 +1,21 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import {
+  INITIAL_SETTINGS_V1,
+  localSettings,
+  resolveHarnessLayout,
+  serializeLocalSettings,
+} from "@harness-anything/kernel";
 import { realizedDecisionBody } from "../../../tools/fixtures/task-plan.mjs";
+import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instances.ts";
+import { probeSuccessExecutable } from "./fixtures/runtime-stub.ts";
+import { registerFixtureRuntimeInstance } from "./repo-settings.fixture.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { fleetNodeClaimFixture, localAuthFixture } from "./fleet-node-claim.fixtures.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import {
@@ -360,5 +372,259 @@ test(
         memoryClass: "semantic",
       }),
     );
+  },
+);
+
+test(
+  "edge runs decision-dispatch-review against an unmaterialized zero-instance center and settles on remote decision-review upload",
+  { timeout: 120_000 },
+  async (t) => {
+    const probeRoot = mkdtempSync(path.join(tmpdir(), "ha-edge-decision-probe-"));
+    t.after(() => removeTempRepository(probeRoot));
+    const installation: RuntimeInstallationWitness = {
+        installationId: "edge-decision-codex-installation",
+        kindId: "codex",
+        executablePath: probeSuccessExecutable(probeRoot),
+        version: "1.0.0",
+        observedAt: "2026-11-02T00:00:00.000Z",
+      },
+      runtime = {
+        instanceId: "edge-decision-codex",
+        name: "Edge Decision Codex",
+        kindId: installation.kindId,
+        installationId: installation.installationId,
+        providerId: "openai",
+        models: ["gpt-5.6-sol"],
+        codex: { reasoningEffort: "medium" },
+        authMode: "subscription",
+      },
+      // Center intentionally has zero local runtime instances and stays unmaterialized (policy: "none").
+      f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true, {}, async (repoRoot) => {
+        const layout = resolveHarnessLayout(repoRoot);
+        mkdirSync(path.dirname(layout.settingsLocalPath), { recursive: true });
+        writeFileSync(
+          layout.settingsLocalPath,
+          serializeLocalSettings(localSettings({ ...INITIAL_SETTINGS_V1, nodeTaskMaterializationPolicy: "none" })),
+        );
+      }),
+      localAuth = localAuthFixture(),
+      waitForUnmaterializedCenter = async (opId: string) => {
+        const receipt = await f.host.run(
+          "lease-repo",
+          { kind: "receipt-show", opId, waitFor: ["worktree_visible"], timeoutMs: 5_000 },
+          localAuth,
+        );
+        assert.equal(receipt.wait?.state, "satisfied", JSON.stringify(receipt));
+      };
+    const vertical = await f.host.run("lease-repo", { kind: "vertical-declaration-migrate" }, localAuth);
+    assert.equal(vertical.outcome, "applied", JSON.stringify(vertical));
+    await waitForUnmaterializedCenter(String(vertical.opId));
+
+    const proposed = await f.host.run(
+      "lease-repo",
+      {
+        kind: "decision-propose",
+        jsonInput: JSON.stringify({
+          title: "Edge decision review direction",
+          question: "Should edge nodes dispatch decision reviewers without center materialization?",
+          riskTier: "medium",
+          urgency: "high",
+          vertical: "software/coding",
+          preset: "create-work",
+          decisionClass: "ordinary",
+          appliesTo: { modules: ["daemon"], productLines: [] },
+          chosen: [{ id: "CH1", text: "Run decision reviewers on edges and verify claims at center" }],
+          rejected: [{ id: "RJ1", text: "Require center instances", whyNot: "Pure-PG centers have no instances" }],
+          claims: [],
+          fulfillments: [],
+        }),
+        body: realizedDecisionBody("Edge decision review direction"),
+      },
+      localAuth,
+    );
+    assert.equal(proposed.outcome, "applied", JSON.stringify(proposed));
+    await waitForUnmaterializedCenter(String(proposed.opId));
+    const decisionId = String((JSON.parse(String(proposed.evidence)) as Record<string, unknown>).decisionId),
+      centerDecisionDir = path.join(f.repo, "harness", "decisions", `decision-${decisionId}`);
+    assert.equal(existsSync(path.join(centerDecisionDir, "decision.md")), false);
+
+    let launchCount = 0;
+    const reviewTasks: Promise<void>[] = [],
+      activeChildren: ChildProcess[] = [];
+    t.after(async () => {
+      for (const child of activeChildren)
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      await Promise.allSettled(reviewTasks);
+    });
+
+    const edgeHolder: { current?: Awaited<ReturnType<typeof fleetEdgeHostFixture>> } = {};
+    const edge = (edgeHolder.current = await fleetEdgeHostFixture(t, f, {
+      runtimeDiscover: () => [installation],
+      runtimeLaunch: (prepared) => {
+        launchCount += 1;
+        let output: ((chunk: string) => void) | undefined,
+          exit: ((code: number | null) => void) | undefined,
+          outputReady = false,
+          exitReady = false;
+        const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60_000)"], {
+          detached: true,
+          stdio: ["ignore", "ignore", "ignore"],
+        });
+        activeChildren.push(child);
+        const startReviewTurn = () => {
+          if (!outputReady || !exitReady) return;
+          reviewTasks.push(
+            (async () => {
+              try {
+                assert.equal(existsSync(path.join(prepared.cwd, "decision.md")), true);
+                assert.equal(existsSync(path.join(centerDecisionDir, "decision.md")), false);
+                const executionCredential = prepared.env.HARNESS_EXECUTION_CREDENTIAL;
+                assert.ok(executionCredential, "edge reviewer launch must receive executionCredential");
+                const dispatchMatch = /review-(dispatch_[a-f0-9]{24})/u.exec(prepared.prompt),
+                  digestMatch = /reviewContentDigest\s+(sha256:[a-f0-9]{64})/u.exec(prepared.prompt);
+                assert.ok(dispatchMatch?.[1], `prompt must name dispatch review id: ${prepared.prompt}`);
+                assert.ok(digestMatch?.[1], `prompt must name reviewContentDigest: ${prepared.prompt}`);
+                const dispatchId = dispatchMatch[1]!,
+                  reviewId = `review-${dispatchId}`,
+                  reviewContentDigest = digestMatch[1]!,
+                  reportRel = `decisions/decision-${decisionId}/artifacts/reports/${dispatchId}.md`,
+                  packetRel = `decisions/decision-${decisionId}/artifacts/reports/${dispatchId}.json`;
+                mkdirSync(path.join(prepared.cwd, "artifacts", "reports"), { recursive: true });
+                writeFileSync(
+                  path.join(prepared.cwd, "artifacts", "reports", `${dispatchId}.md`),
+                  `# Independent Decision Review (${decisionId})\n\nChecked edge replica cut ${reviewContentDigest}.\n`,
+                );
+                writeFileSync(
+                  path.join(prepared.cwd, "artifacts", "reports", `${dispatchId}.json`),
+                  JSON.stringify(
+                    {
+                      reviewId,
+                      reviewContentDigest,
+                      verdict: "approved",
+                      reason: "Remote edge reviewer verified the decision cut.",
+                      findings: [],
+                      evidenceChecked: [`harness/${reportRel}`],
+                      reportRef: `harness/${reportRel}`,
+                    },
+                    null,
+                    2,
+                  ),
+                );
+
+                // Negative enforcement checks using the live edge reviewer credential
+                for (const deniedAction of [
+                  { kind: "decision-accept", decisionId, rationale: "forged arbiter attempt" },
+                  { kind: "decision-dispatch-review", decisionId },
+                  {
+                    kind: "decision-review",
+                    decisionId,
+                    reviewId: "review-forged",
+                    reviewContentDigest,
+                    verdict: "approved",
+                    reason: "forged id",
+                    findings: [],
+                    evidenceChecked: ["forged"],
+                    reportRef: `harness/${reportRel}`,
+                  },
+                ]) {
+                  try {
+                    const denied = await edgeHolder.current!.command(deniedAction, executionCredential);
+                    assert.equal(denied.ok, false, JSON.stringify(denied));
+                    assert.match(JSON.stringify(denied), /execution_credential_rejected/u);
+                  } catch (error) {
+                    assert.match(String(error), /execution_credential_rejected/u);
+                  }
+                }
+
+                const recorded = await edgeHolder.current!.command(
+                  { kind: "decision-review", decisionId, fromFile: `harness/${packetRel}` },
+                  executionCredential,
+                );
+                assert.equal(recorded.outcome, "applied", JSON.stringify(recorded));
+
+                output?.(
+                  `${JSON.stringify({ type: "thread.started", thread_id: `edge-decision-${dispatchId}` })}\n` +
+                    `${JSON.stringify({ type: "item.completed", item: { id: "msg", type: "agent_message", text: "Decision review recorded." } })}\n` +
+                    `${JSON.stringify({ type: "turn.completed" })}\n`,
+                );
+                if (child.exitCode === null && child.signalCode === null) {
+                  const closed = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+                  child.kill("SIGTERM");
+                  await closed;
+                }
+                exit?.(0);
+              } catch (error) {
+                if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+                exit?.(1);
+                throw error;
+              }
+            })(),
+          );
+        };
+        if (!child.pid) throw new Error("edge decision reviewer child pid unavailable");
+        return {
+          pid: child.pid,
+          onOutput: (listener) => {
+            output = listener;
+            outputReady = true;
+            startReviewTurn();
+          },
+          onErrorOutput: () => undefined,
+          onExit: (listener) => {
+            exit = listener;
+            exitReady = true;
+            startReviewTurn();
+          },
+          release: () => {
+            if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+          },
+          terminate: () => {
+            if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+          },
+        };
+      },
+    }));
+
+    await registerFixtureRuntimeInstance(edge.host, "lease-repo", localAuth, runtime, { allowHost: f.host });
+    const dispatched = await edge.command({ kind: "decision-dispatch-review", decisionId });
+    assert.equal(dispatched.outcome, "applied", JSON.stringify(dispatched));
+    const dispatchRow = ((dispatched.dispatches as Record<string, unknown>[]) ?? [])[0]!;
+    assert.equal(dispatchRow.outcome, "dispatched", JSON.stringify(dispatched));
+    const dispatchId = String(dispatchRow.dispatchId),
+      runtimeSessionId = String(dispatchRow.runtimeSessionId);
+
+    await Promise.all(reviewTasks);
+    await f.host.awaitRuntimeSessions(
+      "lease-repo",
+      { runtimeSessionIds: [runtimeSessionId] },
+      { ...localAuth, connectionSignal: AbortSignal.timeout(30_000) },
+    );
+    const settled = (await f.host.read(
+      "lease-repo",
+      "repo.agentRuntime.sessions.read",
+      { runtimeSessionId },
+      localAuth,
+    )) as { readonly session?: { readonly liveness?: string; readonly activity?: { readonly outcome?: string } } };
+    assert.equal(settled.session?.liveness, "exited", JSON.stringify(settled));
+    assert.equal(settled.session?.activity?.outcome, "succeeded", JSON.stringify(settled));
+
+    const shown = await f.host.run("lease-repo", { kind: "decision-show", decisionId }, localAuth),
+      shownDecision = JSON.parse(String(shown.evidence)) as {
+        readonly decision?: { readonly reviews?: Record<string, unknown>[] };
+      },
+      reviews = shownDecision.decision?.reviews ?? [];
+    assert.equal(
+      reviews.some((review) => review.reviewId === `review-${dispatchId}` && review.verdict === "approved"),
+      true,
+      JSON.stringify(reviews),
+    );
+    assert.equal(existsSync(path.join(centerDecisionDir, "decision.md")), false);
+    assert.equal(existsSync(path.join(centerDecisionDir, "artifacts", "reports", `${dispatchId}.md`)), false);
+
+    // Repeating decision-dispatch-review returns already_dispatched and spawns no second reviewer.
+    const replayed = await edge.command({ kind: "decision-dispatch-review", decisionId });
+    assert.equal(replayed.outcome, "applied", JSON.stringify(replayed));
+    assert.equal(((replayed.dispatches as Record<string, unknown>[]) ?? [])[0]?.outcome, "already_dispatched");
+    assert.equal(launchCount, 1);
   },
 );

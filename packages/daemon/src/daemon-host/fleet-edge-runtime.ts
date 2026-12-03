@@ -4,7 +4,6 @@ import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/dom
 import { enrichCausalContextWithLocalWorktrees } from "./repo-cell-trace-view.ts";
 import { timeDispatchStage, withDispatchStageClock } from "./dispatch-stage-clock.ts";
 import { readAllTaskDispatchPages } from "./dispatch-read.ts";
-import type * as RuntimeStatus from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { fleetMirrorTaskPaths } from "./fleet-edge-mirror.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import { requiredCellText } from "./repo-cell-settlement.ts";
@@ -16,14 +15,17 @@ import {
   isNativeExecution,
   repositorySettings,
   type RepositorySettingsV1,
-  type RuntimeProviderUnreachable,
   type TaskProjection,
 } from "@harness-anything/kernel";
-import { readEdgeRuntimeRepository } from "./fleet-edge-runtime-read.ts";
+import {
+  createFleetEdgeRuntimeWorkQueue,
+  readEdgeRuntimeRepository,
+  readEdgeRuntimeSessions,
+  readFleetRuntimeSessionsPaged,
+} from "./fleet-edge-runtime-read.ts";
 import { repositoryRuntimeReads } from "./repository-runtime-reads.ts";
-import { repositoryReadData } from "./protocol/repository-read-frame.ts";
+export { createFleetEdgeRuntimeWorkQueue, readEdgeRuntimeSessions, readFleetRuntimeSessionsPaged };
 import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
-import { makeFleetSquadCoordinator } from "./fleet-squad-coordinator.ts";
 import { countActiveDispatchStreams } from "./dispatch-stream.ts";
 import {
   advanceDispatchControlCursor,
@@ -52,13 +54,11 @@ import path from "node:path";
 import {
   assertTransitionDocumentReady,
   classifyTextualArtifactPath,
-  entitySlug,
   readSettingsFacet,
   requireTransitionDocumentKind,
   resolveHarnessLayout,
   validateScheduleV1,
   type AgentRuntimeEventV1,
-  type RuntimeSessionReadQuery,
   type ScheduleV1,
   type TaskWorktreeBindingV1,
 } from "@harness-anything/kernel";
@@ -66,10 +66,7 @@ import { selectReviewTarget } from "./review-dispatch-admission.ts";
 import { retryableRuntimeRecoveryError } from "./runtime-recovery-watch.ts";
 import { resolveSquadDispatch } from "./agent-entities.ts";
 import { readProjectedAgentDeclaration } from "./agent-declaration-resolution.ts";
-import { readLocalAgentRecord } from "./local-agent-store.ts";
-import { localDeclarationMatchesSharedValue } from "@harness-anything/kernel";
 import { mergeRepositoryLocalSettings, readLocalState } from "./repo-cell-settings-state.ts";
-import { readBundledAgentDeclaration } from "@harness-anything/preset";
 import {
   readFleetRepositoryMetadataClient,
   runFleetEdgeRuntimeArchiveClient,
@@ -82,17 +79,20 @@ import {
 } from "./fleet-edge-write.ts";
 import { applyFleetMirrorCut, locateFleetMirrorView } from "./fleet-edge-mirror.ts";
 import {
+  findMirroredAgentDeclaration,
   mirroredPlanContract as resolveMirroredPlanContract,
+  resolveMirroredAgentDeclaration,
   resolveReviewPublicationInstanceCandidates,
+  runEdgeDecisionDispatchReview,
 } from "./fleet-edge-review-helpers.ts";
-import { validateAgentRuntimeOverview, type AgentRuntimeOverviewResult } from "./agent-runtime-contract.ts";
 import { makeRuntimeSpawner, type RuntimeDaemonRoute, type RuntimeLauncher } from "./runtime-spawn.ts";
 import { createFleetEdgeRuntimeControlConsumer, type RemoteRuntimeControlEvent } from "./fleet-edge-runtime-control.ts";
+import { createFleetEdgeQueuedSteerBridge } from "./runtime-remote-queued-steer.ts";
 import {
   createFleetEdgeSteerReceiptPump,
   forwardFleetEdgeRemoteRuntimeControl,
 } from "./fleet-edge-runtime-control-bridge.ts";
-import type { ReviewerReviewRecoveryInput, RuntimeAgent, RuntimeSessionSelection } from "./runtime-spawn-types.ts";
+import type { ReviewerReviewRecoveryInput, RuntimeAgent } from "./runtime-spawn-types.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import { readReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
 import { runFleetEdgeWrite, transientFleetReceipt } from "./fleet-edge-write.ts";
@@ -127,14 +127,13 @@ export interface FleetEdgeRuntimeRequest {
       | "repo.tasks.autoClaimCandidates"
       | "repo.tasks.autoDispatchCandidates"
       | "repo.schedule.run"
-      | "repo.squad.control";
+      | "repo.decision.dispatchReview";
     readonly action: JsonObject;
   };
 }
 type FleetRuntimeLocation = Omit<FleetEdgeRuntimeRequest["payload"], "method" | "action">;
 type RuntimePorts = Omit<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds"> &
   Partial<Pick<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds">>;
-const runtimeOverviewPageLimit = daemonProtocolFleetPolicy.defaultValue.fleet.overviewPageLimit;
 const localReplicaWaitBackstopMs = daemonProtocolFleetPolicy.defaultValue.fleet.localReplicaWaitBackstopMs;
 
 /**
@@ -180,92 +179,6 @@ function waitForLocalReplicaChange(
       }
     }
   });
-}
-export async function readFleetRuntimeSessionsPaged(readPage: (payload: JsonObject) => Promise<unknown>): Promise<
-  readonly {
-    readonly runtimeSessionId: string;
-    readonly providerSessionId: string | null;
-    readonly instanceId: string;
-    readonly liveness: RuntimeStatus.RuntimeLiveness;
-    readonly outcome: NonNullable<RuntimeStatus.RuntimeSession["outcome"]> | null;
-    readonly providerUnreachable: RuntimeProviderUnreachable | null;
-  }[]
-> {
-  const sessions: Array<{
-    readonly runtimeSessionId: string;
-    readonly providerSessionId: string | null;
-    readonly instanceId: string;
-    readonly liveness: RuntimeStatus.RuntimeLiveness;
-    readonly outcome: NonNullable<RuntimeStatus.RuntimeSession["outcome"]> | null;
-    readonly providerUnreachable: RuntimeProviderUnreachable | null;
-  }> = [];
-  const seen = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const result = await readPage({ limit: runtimeOverviewPageLimit, ...(cursor === null ? {} : { cursor }) });
-    const issues = validateAgentRuntimeOverview(repositoryReadData(result));
-    if (issues.length) throw edgeRuntimeError("runtime_read_invalid", issues.join("; "));
-    const overview = result as AgentRuntimeOverviewResult;
-    if (!overview.page)
-      throw edgeRuntimeError("runtime_read_invalid", "A paged runtime overview omitted its page receipt.");
-    sessions.push(
-      ...overview.sessions.map(({ runtimeSessionId, providerSessionId, instanceId, liveness, activity }) => ({
-        runtimeSessionId,
-        providerSessionId,
-        instanceId,
-        liveness,
-        outcome: activity.outcome,
-        providerUnreachable: activity.providerUnreachable ?? null,
-      })),
-    );
-    cursor = overview.page.nextCursor;
-    if (cursor !== null && seen.has(cursor))
-      throw edgeRuntimeError("runtime_read_invalid", `Runtime overview repeated cursor ${cursor}.`);
-    if (cursor !== null) seen.add(cursor);
-  } while (cursor !== null);
-  return sessions;
-}
-
-/**
- * The unsettled/point-read recovery input reads the replica projection by key or unsettled set.
- * Every selected field must survive: `providerUnreachable` is the center's persisted fault
- * classification, so dropping it here would make adoption silently clear a live fault.
- */
-export function readEdgeRuntimeSessions(
-  projection: Pick<TaskProjection, "readRuntimeSessions">,
-  query?: RuntimeSessionReadQuery,
-): readonly RuntimeSessionSelection[] {
-  return projection.readRuntimeSessions(query).map((session) => ({
-    runtimeSessionId: session.runtimeSessionId,
-    providerSessionId: session.providerSessionId,
-    instanceId: session.instanceId,
-    liveness: session.liveness,
-    outcome: session.outcome,
-    providerUnreachable: session.providerUnreachable ?? null,
-  }));
-}
-
-export function createFleetEdgeRuntimeWorkQueue(onError: (error: unknown) => void) {
-  let tail = Promise.resolve(),
-    closed = false;
-  const schedule = (work: () => void | Promise<void>): Promise<void> => {
-    const scheduled = tail.then(() => {
-      if (closed) return;
-      return work();
-    });
-    tail = scheduled.then(
-      () => undefined,
-      (error: unknown) => onError(error),
-    );
-    return scheduled;
-  };
-  return {
-    schedule,
-    drain: () => tail,
-    close: () => {
-      closed = true;
-    },
-  };
 }
 
 export function openFleetEdgeRuntime(input: {
@@ -633,6 +546,20 @@ export function openFleetEdgeRuntime(input: {
       recoverReviewerReview: async (review) => recoverEdgeReviewerReview(review),
       releaseExecutionCredential: (runtimeSessionId) => {
         executionCredentials.delete(runtimeSessionId);
+      },
+      decisionReviewRegistered: async ({ decisionId, digest, dispatchId }) => {
+        const { request } = context(),
+          reviewId = `review-${dispatchId}`;
+        await pullRuntimeReplica();
+        return readRuntimeProjection(
+          request,
+          (projection) =>
+            projection
+              .readDecision(decisionId)
+              .decision?.reviews.some(
+                (review) => review.reviewId === reviewId && review.reviewContentDigest === digest,
+              ) === true,
+        );
       },
       reviewerReviewRegistered: async ({ taskId, reviewId, runtimeSessionId }) => {
         await pullRuntimeReplica();
@@ -1072,6 +999,7 @@ export function openFleetEdgeRuntime(input: {
         });
         return response.receipt as { readonly outcome: string };
       },
+      consumeRemoteQueuedSteers: (trigger) => consumeEdgeQueuedSteers(trigger),
     },
     stream,
     now,
@@ -1138,7 +1066,6 @@ export function openFleetEdgeRuntime(input: {
     onAttemptTerminal: async (terminal) => {
       const { request, writePeer } = context();
 
-      await squad.reconcile();
       const scheduled = terminal.schedule;
       if (!scheduled) return;
       const linked = await runScheduleCommand({
@@ -1188,6 +1115,47 @@ export function openFleetEdgeRuntime(input: {
     onPendingSteerReceipt: () => triggerReceiptFlush(),
     schedule,
   });
+  const currentReplicaOwner = (request: FleetRuntimeLocation): string | undefined =>
+    replicaOwner ??
+    readReplicaGeneration(path.join(request.viewRoot, "repos", request.repoId, "views", request.nodeId))?.metadata
+      .readerProfile?.personId;
+  const edgeQueuedSteer = createFleetEdgeQueuedSteerBridge({
+    now,
+    getNodeId: () => input.resolveLocation().nodeId,
+    listActiveRuntimeSessions: () =>
+      spawner.activeRuntimeSessionIds().map((runtimeSessionId) => ({ runtimeSessionId })),
+    syncReplica: async () => {
+      await pullRuntimeReplica();
+    },
+    readProjection: (read) => {
+      const request = input.resolveLocation(),
+        principalId = currentReplicaOwner(request);
+      if (principalId)
+        return Promise.resolve(withEdgeReadModel({ ...request, principalId, includeEntries: false }, read));
+      return readRuntimeProjection(request, read);
+    },
+    readBlob: (sha256) => {
+      const request = input.resolveLocation();
+      const view = locateFleetMirrorView(request.viewRoot, request.repoId, request.nodeId);
+      return view ? readEdgeViewBlob(view, sha256) : null;
+    },
+    publishInboxEvent: async (eventType, payload, opId) => {
+      const { request, centerWriteWaitMs, writePeer } = context();
+      await runFleetEdgeWrite({
+        viewRoot: request.viewRoot,
+        repoId: request.repoId,
+        nodeId: request.nodeId,
+        timeoutMs: centerWriteWaitMs,
+        write: () => runFleetRuntimeEventClient({ ...writePeer, repoId: request.repoId, eventType, payload, opId }),
+      });
+    },
+    spawnLocalContinuation: async (payload, options) => {
+      const binding = await controlBinding(input.resolveLocation());
+      return spawner.spawn(payload, binding, null, options.recoveryRequested);
+    },
+  });
+  const consumeEdgeQueuedSteers = edgeQueuedSteer.consume;
+  const drainStoppedEdgeQueuedSteers = edgeQueuedSteer.drainStopped;
   const receiptPump = createFleetEdgeSteerReceiptPump({
     hasPending: () => hasPendingSteerReceipts(context().request.workspaceRoot),
     flushPending: async () => {
@@ -1196,27 +1164,6 @@ export function openFleetEdgeRuntime(input: {
     },
   });
   const triggerReceiptFlush = receiptPump.trigger;
-  const squad = makeFleetSquadCoordinator({
-    readDispatchLifecycle,
-    get request() {
-      return input.resolveLocation();
-    },
-    get peer() {
-      return context().writePeer;
-    },
-    forwardTaskAction: input.forwardTaskAction,
-    spawner,
-    controlBinding,
-    sync: async () => {
-      await pullRuntimeReplica();
-    },
-    prepareWorkspace: prepareRuntimeWorkspace,
-    readWorktreeSetup: () => readSettings().worktree,
-    readResult: (ref) => {
-      const { request } = context();
-      return readEdgeRuntimeResult(request.viewRoot, request.repoId, request.nodeId, ref);
-    },
-  });
   const remoteControl = createFleetEdgeRuntimeControlConsumer({
     nodeId: () => input.resolveLocation().nodeId,
     activeRuntimeSessionIds: () => spawner.activeRuntimeSessionIds(),
@@ -1328,7 +1275,6 @@ export function openFleetEdgeRuntime(input: {
               if (!retryableRuntimeRecoveryError(recovered)) adoptedOnce = true;
               void remoteControl.drain().catch((error: unknown) => console.error("[runtime-remote-control]", error));
               if (hasPendingSteerReceipts(input.resolveLocation().workspaceRoot)) triggerReceiptFlush();
-              schedule(() => squad.reconcile());
             },
             (error: unknown) => {
               if (!closed || (error as { readonly code?: unknown } | null)?.code !== "daemon_closed")
@@ -1383,7 +1329,6 @@ export function openFleetEdgeRuntime(input: {
             await remoteControl.drain();
             if (hasPendingSteerReceipts(request.workspaceRoot)) triggerReceiptFlush();
             await schedule(async () => {
-              await squad.flushPublications();
               await pullRuntimeReplica();
             });
             if (failed) throw failed;
@@ -1392,12 +1337,13 @@ export function openFleetEdgeRuntime(input: {
           // Steady-state ACK path (F4 & F13): zero readdirSync and zero spawner.adopt();
           // pending receipt uplinks run asynchronously off the control drain.
           if (hasPendingReceipts) triggerReceiptFlush();
-          if (!hasActiveHandles) return;
+          if (!hasActiveHandles) {
+            if (currentReplicaOwner(request)) await drainStoppedEdgeQueuedSteers();
+            return;
+          }
           await ensureReady();
           await remoteControl.drain();
-          await schedule(async () => {
-            await squad.flushPublications();
-          });
+          if (currentReplicaOwner(request)) await drainStoppedEdgeQueuedSteers();
         }),
       ),
     run: async (
@@ -1448,7 +1394,6 @@ export function openFleetEdgeRuntime(input: {
               ...frame,
             }) as unknown as JsonObject,
         );
-      if (method === "repo.squad.control" && action.kind === "squad-cancel") return squad.run(action);
       if (method === "repo.agentRuntime.cancel") {
         if (action.escalation !== true && requestAuth?.executionPrincipal)
           requireExecutionActionScope(requestAuth.executionPrincipal, {
@@ -1517,9 +1462,40 @@ export function openFleetEdgeRuntime(input: {
           await preflightRuntimeWorkspace();
         }
         await ensureReady();
-        await squad.flushPublications();
-        if (method === "repo.squad.control") return squad.run(action);
         if (method === "repo.schedule.run") return runSchedule(action);
+        if (method === "repo.decision.dispatchReview") {
+          const binding = await controlBinding(request);
+          return runEdgeDecisionDispatchReview({
+            action,
+            request,
+            writePeer,
+            centerWriteWaitMs,
+            ...(requestAuth?.executionCredential ? { executionCredential: requestAuth.executionCredential } : {}),
+            ...(connectionSignal ? { connectionSignal } : {}),
+            pullRuntimeReplica,
+            readSettings,
+            resolveReviewer: (agentId, verticalId) =>
+              mirroredAgentDeclaration(request, agentId, input.daemonRoute.userRoot, verticalId),
+            readProjection: (read) => readRuntimeProjection(request, read),
+            launchSession: (spawnPayload, options) =>
+              withExecutionSignal(connectionSignal, (signal) =>
+                executionSignalContext.run(signal, () =>
+                  reviewSpawnContext.run(
+                    {
+                      ...(typeof spawnPayload.runtimeInstanceId === "string"
+                        ? { runtimeInstanceId: spawnPayload.runtimeInstanceId }
+                        : {}),
+                      ...(typeof spawnPayload.preferredRuntimeInstanceId === "string"
+                        ? { preferredRuntimeInstanceId: spawnPayload.preferredRuntimeInstanceId }
+                        : {}),
+                      ...(typeof spawnPayload.agentId === "string" ? { agentId: spawnPayload.agentId } : {}),
+                    },
+                    () => spawner.spawn(spawnPayload, binding, null, false, options),
+                  ),
+                ),
+              ),
+          });
+        }
         if (method === "repo.agentRuntime.handoff")
           return runRuntimeHandoff({
             readDispatchLifecycle,
@@ -1912,56 +1888,13 @@ function taskRuntimeContext(
   );
 }
 
-/**
- * An edge holds no ledger of its own: the agents installed at the center reach it as the documents of its
- * mirrored view, under the same bundled layer every node ships.
- */
-function findMirroredAgentDeclaration(
-  request: Pick<FleetEdgeRuntimeRequest["payload"], "viewRoot" | "repoId" | "workspaceRoot" | "nodeId">,
-  agentId: string,
-  verticalId?: string,
-): RuntimeAgent | undefined {
-  const logical = `agents/${agentId}.json`;
-  if (
-    entitySlug(agentId) &&
-    locateFleetMirrorView(request.viewRoot, request.repoId, request.nodeId, { entryPaths: [logical] })?.entries.has(
-      logical,
-    )
-  )
-    return readProjectedAgentDeclaration(
-      JSON.parse(
-        new TextDecoder("utf-8", { fatal: true }).decode(
-          readAuthoredDocumentBytes(resolveHarnessLayout(request.workspaceRoot).authoredRoot, logical),
-        ),
-      ),
-    );
-  if (!verticalId) return undefined;
-  return readBundledAgentDeclaration(agentId, verticalId, request.workspaceRoot) ?? undefined;
-}
-
 function mirroredAgentDeclaration(
   request: Pick<FleetEdgeRuntimeRequest["payload"], "viewRoot" | "repoId" | "workspaceRoot" | "nodeId">,
   agentId: string,
   userRoot: string,
   verticalId?: string,
 ): RuntimeAgent {
-  const localRecord = readLocalAgentRecord(userRoot, request.repoId, agentId),
-    shared = findMirroredAgentDeclaration(request, agentId);
-  if (
-    localRecord &&
-    shared &&
-    !localDeclarationMatchesSharedValue(localRecord.declaration, shared, localRecord.pendingTransfer)
-  )
-    throw edgeRuntimeError("agent_scope_conflict", `Agent ${agentId} exists in both local and shared scope.`);
-  if (shared) return shared;
-  if (localRecord) return localRecord.declaration;
-  const declaration = verticalId ? readBundledAgentDeclaration(agentId, verticalId, request.workspaceRoot) : null;
-  if (declaration) return declaration;
-  throw edgeRuntimeError(
-    "agent_not_found",
-    `${agentId} is neither in this node's mirrored view nor a bundled agent; ` +
-      "run ha daemon fleet edge sync, then retry.",
-  );
+  return resolveMirroredAgentDeclaration(request, agentId, userRoot, edgeRuntimeError, verticalId);
 }
 
 function requiredScheduleText(value: unknown, field: string): string {

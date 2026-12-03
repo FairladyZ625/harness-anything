@@ -433,6 +433,7 @@ function parseAgentRun(
       ...(resumeDispatch ? { dispatchId: resumeDispatch } : {}),
       ...agentRunRecovery(f.one),
       ...(f.booleans.has("--enable-handoff") ? { handoffEnabled: true } : {}),
+      ...(f.booleans.has("--thread") ? { thread: true } : {}),
       taskId: f.one.get("--task"),
       ...optionalFlags(f.one, [
         ["--to", "targetAgentId"],

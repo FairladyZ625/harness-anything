@@ -96,6 +96,8 @@ const renewalMarginMs = 30_000;
 const nodeRenewalMarginMs = 300_000;
 /** 144 bits (>= 128 bits) of CSPRNG entropy encoded as printable URL-safe base64url. */
 const temporaryPasswordBytes = 18;
+/** Align center/OIDC HTTP bounds with KeycloakPolicyAdapter.#fetch so a hung peer releases the write slot. */
+const defaultOidcRequestTimeoutMs = 10_000;
 
 /**
  * Daemon-owned PKCE and Device session. Refresh tokens stay here; a short-lived access token may
@@ -108,6 +110,7 @@ export class OidcSessionService {
   readonly #host: KeycloakSessionHost;
   readonly #ports: OidcSessionPorts;
   readonly #centers: KeycloakSessionHost["centers"];
+  readonly #requestTimeoutMs: number;
   #pending: PendingLogin | undefined;
   #centerTokenCache: CenterToken | undefined;
   #loginGeneration = 0;
@@ -120,10 +123,16 @@ export class OidcSessionService {
   readonly #pendingAuthoritySyncTargets = new Set<string>();
   #writes: Promise<unknown> = Promise.resolve();
 
-  constructor(userRoot: string, host: KeycloakSessionHost, ports: Partial<OidcSessionPorts> = {}) {
+  constructor(
+    userRoot: string,
+    host: KeycloakSessionHost,
+    ports: Partial<OidcSessionPorts> = {},
+    options: { readonly requestTimeoutMs?: number } = {},
+  ) {
     this.#host = host;
     this.#rbacRoot = path.join(userRoot, "rbac");
     this.#centers = host.centers;
+    this.#requestTimeoutMs = options.requestTimeoutMs ?? defaultOidcRequestTimeoutMs;
     this.#ports = {
       fetch,
       now: Date.now,
@@ -1221,8 +1230,16 @@ export class OidcSessionService {
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> {
-    const ca = authority.certificate ?? this.#defaultCaCertificates();
-    return this.#fetchWithCa(ca, input, init, authority.servername);
+    const ca = authority.certificate ?? this.#defaultCaCertificates(),
+      controller = new AbortController(),
+      timer = setTimeout(() => controller.abort(), this.#requestTimeoutMs),
+      signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+    timer.unref?.();
+    try {
+      return await this.#fetchWithCa(ca, input, { ...init, signal }, authority.servername);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   #defaultCaCertificates(): readonly string[] {

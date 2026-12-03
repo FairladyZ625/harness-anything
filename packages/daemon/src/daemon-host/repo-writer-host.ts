@@ -6,17 +6,23 @@ let host: Worker | undefined;
 let connections = 0;
 
 /** SQLite shares preparation; a SQL COMMIT that can wait indefinitely owns a separate host turn. */
-export function connectRepoWriterHost(writer: Worker, bootstrap: RepoWriterBootstrapV1): void {
-  const createHost = () =>
-    new Worker(
-      new URL(`./repo-orchestration-worker${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url),
-      {
-        name: "repo-orchestration",
-        execArgv: process.execArgv.filter(
-          (arg) => arg === "--experimental-strip-types" || arg === "--enable-source-maps",
-        ),
-      },
-    );
+export function connectRepoWriterHost(
+  writer: Worker,
+  bootstrap: RepoWriterBootstrapV1,
+  options: { readonly createHost?: () => Worker } = {},
+): void {
+  const createHost =
+    options.createHost ??
+    (() =>
+      new Worker(
+        new URL(`./repo-orchestration-worker${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url),
+        {
+          name: "repo-orchestration",
+          execArgv: process.execArgv.filter(
+            (arg) => arg === "--experimental-strip-types" || arg === "--enable-source-maps",
+          ),
+        },
+      ));
   // A PG SyncRep wait cannot block preparation, runtime callbacks or writes for
   // other repositories. SQLite acceptance is bounded in-process WAL work.
   const dedicated = daemonWriterSupportsCommitPhase(bootstrap.config.storage),
@@ -32,18 +38,42 @@ export function connectRepoWriterHost(writer: Worker, bootstrap: RepoWriterBoots
     else if (message.schema === "canonical-writer-crash/v1") nativePost(message);
     else writer.emit("message", message);
   });
-  const hostFailure = (error: Error) => writer.emit("error", error);
+  let writerExited = false;
+  const cleanupHostListeners = () => {
+    currentHost.off("error", hostFailure);
+    currentHost.off("exit", hostExit);
+  };
+  const failHost = (error: Error) => {
+    if (writerExited) return;
+    Atomics.store(commitState, 1, 0);
+    Atomics.store(commitState, 0, -1);
+    Atomics.notify(commitState, 0);
+    if (!dedicated && host === currentHost) host = undefined;
+    cleanupHostListeners();
+    writer.emit("error", error);
+    void writer.terminate?.();
+  };
+  const hostFailure = (error: Error) => failHost(error);
+  const hostExit = (code: number) => {
+    const error = new Error(`RepoOrchestrationWorker exited unexpectedly with code ${code}`) as Error & {
+      code: string;
+    };
+    error.code = "repo_orchestration_exited";
+    return failHost(error);
+  };
   currentHost.on("error", hostFailure);
+  currentHost.on("exit", hostExit);
   writer.once("exit", () => {
+    writerExited = true;
     Atomics.store(commitState, 1, 0);
     Atomics.store(commitState, 0, -1);
     Atomics.notify(commitState, 0);
     channel.port1.close();
     context.close();
-    currentHost.off("error", hostFailure);
+    cleanupHostListeners();
     if (dedicated) void currentHost.terminate();
     else if (--connections === 0) {
-      host = undefined;
+      if (host === currentHost) host = undefined;
       void currentHost.terminate();
     }
   });

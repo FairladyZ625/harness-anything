@@ -1,6 +1,5 @@
 import type { AgentRuntimeInstanceView } from "./agent-entities.ts";
 import type { RepoCellCore } from "./repo-cell.ts";
-import type { SquadControlResult } from "./squad-control-result.ts";
 import type { makeTaskLifecycleService } from "@harness-anything/application/internal/task-lifecycle-service";
 import type {
   ActorIdentity,
@@ -124,7 +123,6 @@ import type {
 } from "@harness-anything/application/internal/queries/repo-cell-event-query.ts";
 import type { readAuditExportPage as readAuditExportPageImpl } from "@harness-anything/application/internal/queries/ledger-audit-export.ts";
 import type { readTaskDeliveryCertificate as readTaskDeliveryCertificateImpl } from "@harness-anything/application/internal/queries/task-delivery-certificate.ts";
-import type { makeSquadCoordinator } from "./squad-coordinator.ts";
 import type {
   EntityActionCatalogRuntimes,
   makeEntityActionCatalogExecutor,
@@ -405,13 +403,13 @@ export interface RepoCell {
     signal?: AbortSignal,
     onExecutionStart?: () => void,
     queueObservation?: RepoCellQueueObservation,
-  ) => Promise<WriteReceipt | SquadControlResult>;
+  ) => Promise<WriteReceipt>;
   readonly writeResidentCeoProfilesJson?: (serialized: string, binding: RepoCellBinding) => Promise<void>;
   readonly recordReviewDispatchFailure: (
     taskId: string,
     failure: TaskReviewDispatchFailureV1 | null,
     binding: RepoCellBinding,
-  ) => Promise<WriteReceipt | SquadControlResult>;
+  ) => Promise<WriteReceipt>;
   readonly presetRun: (
     action: RepoTaskAction,
     binding: RepoCellBinding,
@@ -423,6 +421,7 @@ export interface RepoCell {
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   readonly spawnCenterReview: RepoCell["spawnRuntime"];
   readonly handoffRuntime: (
@@ -430,18 +429,21 @@ export interface RepoCell {
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   readonly cancelRuntime: (
     payload: JsonObject,
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   readonly steerRuntime: (
     payload: JsonObject,
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   /** Resolves when the session's projected outcome is settled per the domain settle predicate. */
   readonly awaitRuntimeOutcome: (runtimeSessionId: string) => Promise<void>;
@@ -453,6 +455,7 @@ export interface RepoCell {
     binding: RepoCellBinding,
     queueObservation?: RepoCellQueueObservation,
     onExecutionStart?: () => void,
+    signal?: AbortSignal,
   ) => Promise<JsonObject>;
   readonly catalog: ReturnType<typeof openGuiCatalog>;
   readonly terminal: RepoCellTerminal;
@@ -619,6 +622,7 @@ export interface RepoCellActionContext extends TaskQueryCell {
     readonly userRoot?: string;
     readonly edgeConfig?: () => import("./client/fleet-edge-config.ts").FleetEdgeConfig | null;
     readonly nodeTaskMaterializationPolicy?: NodeTaskMaterializationPolicy;
+    readonly authoredTreeMaterialized?: boolean;
     readonly runtimeDaemonRoute?: import("./runtime-spawn.ts").RuntimeDaemonRoute;
     readonly killpoint?: (point: EventPublicationKillpoint) => void;
     readonly shouldStop?: () => boolean;
@@ -670,7 +674,6 @@ export interface RepoCellActionContext extends TaskQueryCell {
   readonly rejected: typeof rejected;
   readonly lifecycleAction: Bound<typeof lifecycleActionImpl>;
   readonly service: ReturnType<typeof makeTaskLifecycleService>;
-  readonly squadCoordinator: ReturnType<typeof makeSquadCoordinator>;
   readonly workspaceText: typeof workspaceText;
   readonly buildCommand: typeof buildCommand;
   readonly withServerMeta: typeof withServerMeta;
@@ -712,6 +715,12 @@ export interface RepoCellActionContext extends TaskQueryCell {
   recoveryUncertain: boolean;
   readonly recovery: RepoCellCore["recovery"];
   readonly canonicalSettlement: Bound<typeof canonicalSettlementImpl>;
+  readonly shouldPreserveLeaseForThreadWaiting?: (params: {
+    readonly taskId: string;
+    readonly dispatchId: string;
+    readonly outcome: string;
+    readonly hasRuling: boolean;
+  }) => boolean;
   knownTaskIds: Set<string> | null;
 }
 
@@ -778,7 +787,6 @@ export interface RepoCellApiContext {
   readonly now: () => string;
   readonly onlineBinding: (binding: RepoCellBinding) => Promise<RepoCellBinding>;
   readonly executeAction: RepoCellOperationalContext["executeAction"];
-  readonly squadCoordinator: ReturnType<typeof makeSquadCoordinator>;
   readonly presetProcess: ReturnType<typeof createPresetProcessService>;
   readonly runtimeReads: ReturnType<typeof makeAgentRuntimeReadModel>;
   readonly runtimeSpawner: ReturnType<typeof makeRuntimeSpawner>;

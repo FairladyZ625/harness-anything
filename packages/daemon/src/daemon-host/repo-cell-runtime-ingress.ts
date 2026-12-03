@@ -2,7 +2,6 @@ import { projectedRepositorySettings } from "./repo-cell-settings-state.ts";
 import { executionRuntimeBudgetPolicy } from "@harness-anything/kernel/internal/domain/task-submission-policy.ts";
 import { runtimeExecutionBudgetRefusal } from "./runtime-spend-cap.ts";
 import { createAgentRuntimeEvent } from "@harness-anything/kernel";
-import { requireSquadRuntimeOwner, requireSquadRuntimeAdmission } from "./squad-runtime-ingress.ts";
 import { admitHandoffDispatch } from "./runtime-handoff-store.ts";
 import { createHash } from "node:crypto";
 import {
@@ -24,7 +23,13 @@ import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RepoCellBinding, RuntimeIngressAction } from "./repo-cell-types.ts";
 import type { RepoCellActionContext } from "./repo-cell-types.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
-import { noChanges } from "@harness-anything/application/internal/commands/entity-action-write-helpers.ts";
+import { reviewDispatchGroupSettled } from "./review-dispatch-state.ts";
+import {
+  rejectOtherDecisionReviewInFlight,
+  decisionReviewAlreadyRecorded,
+  decisionReviewDispatchKey,
+  readDecisionReviewCut,
+} from "./task-review-dispatch.ts";
 import { requireTaskWriterAdmission, requireDispatchLifecycleAdmission } from "./runtime-dispatch-admission.ts";
 import {
   commitRuntimeSessionBundle,
@@ -36,12 +41,15 @@ import { resolveWriteSessionIdentity } from "./session-identity/index.ts";
 const auxiliaryEventTypes = Object.freeze([
   "runtime_installation_observed",
   "runtime_dispatch_requested",
-  "runtime_squad_run_observed",
   "runtime_dispatch_outcome_unknown",
   "runtime_handoff_exported",
   "runtime_handoff_revoked",
   "runtime_cancel_requested",
   "runtime_steer_requested",
+  "inbox_item_claimed",
+  "inbox_item_completed",
+  "inbox_item_failed",
+  "inbox_item_dropped_stale",
 ] as const satisfies readonly AgentRuntimeEventV1["type"][]);
 
 /**
@@ -96,32 +104,11 @@ export function appendAuxiliaryRuntimeIngress(
     );
   if (action.resultBody !== undefined && action.type !== "runtime_dispatch_requested")
     throw cell.cellCodedError("invalid_runtime_event", "Only a runtime dispatch can carry auxiliary content bytes.");
-  requireSquadRuntimeOwner(cell, action, binding);
   if (action.dispatchContext !== undefined && action.type !== "runtime_dispatch_requested")
     throw cell.cellCodedError(
       "invalid_runtime_event",
       "Runtime dispatch admission context is only valid on runtime_dispatch_requested.",
     );
-  if (action.type === "runtime_squad_run_observed") {
-    const current = cell.projection.readSquadRun(String(action.payload.squadRunId))?.state as
-      | Record<string, unknown>
-      | undefined;
-    if (current && Number(action.payload.runRevision) === Number(current.runRevision)) {
-      const currentPayload = Object.fromEntries(Object.keys(action.payload).map((key) => [key, current[key]]));
-      if (stableStringify(currentPayload) === stableStringify(action.payload))
-        return noChanges({
-          opId: action.opId,
-          revision: cell.store.readHead()?.revision ?? 0,
-          headRevision: cell.projection.readCut().watermark,
-          evidence: JSON.stringify({
-            schema: "squad-observation-no-changes/v1",
-            squadRunId: action.payload.squadRunId,
-            runRevision: action.payload.runRevision,
-          }),
-          origin: "runtime-squad-observation",
-        }) as unknown as JsonObject;
-    }
-  }
   if (action.type === "runtime_dispatch_requested") {
     if (remote && action.dispatchContext === undefined)
       throw cell.cellCodedError("invalid_runtime_event", "Remote runtime dispatch requires center admission context.");
@@ -171,6 +158,55 @@ export function appendAuxiliaryRuntimeIngress(
               "Implementation dispatch requires this node's canonical task lease.",
             );
         }
+      } else if (dispatch.role === "reviewer" || action.payload.reviewTarget !== undefined) {
+        const target = action.payload.reviewTarget as
+          | { readonly kind?: unknown; readonly decisionId?: unknown; readonly digest?: unknown }
+          | undefined;
+        if (
+          dispatch.executionId !== null ||
+          dispatch.role !== "reviewer" ||
+          target?.kind !== "decision" ||
+          typeof target.decisionId !== "string" ||
+          !target.decisionId ||
+          typeof target.digest !== "string" ||
+          !target.digest
+        )
+          throw cell.cellCodedError(
+            "runtime_scope_mismatch",
+            "Decision reviewer dispatch requires a reviewer role and decision review target.",
+          );
+        const cut = readDecisionReviewCut(cell.projection, target.decisionId, target.digest);
+        rejectOtherDecisionReviewInFlight(cell.projection, cut.decisionId, cut.digest, cut.current.reviews);
+        const baseKey = decisionReviewDispatchKey(cut.decisionId, cut.digest),
+          dispatchKey = action.payload.dispatchKey,
+          attemptSuffix =
+            typeof dispatchKey === "string" && dispatchKey.startsWith(`${baseKey}:attempt`)
+              ? dispatchKey.slice(baseKey.length + ":attempt".length)
+              : null;
+        if (dispatchKey !== baseKey && (!attemptSuffix || !/^\d+$/u.test(attemptSuffix)))
+          throw cell.cellCodedError(
+            "runtime_scope_mismatch",
+            `Decision review dispatch key ${String(dispatchKey)} does not match ${cut.decisionId}:${cut.digest}.`,
+          );
+        const conflictingSameDigest = cell.projection
+          .readRuntimeDispatchesByDecision(cut.decisionId)
+          .find(({ event }) => {
+            const eventTarget = event.payload.reviewTarget as
+              | { readonly kind?: unknown; readonly digest?: unknown }
+              | undefined;
+            return (
+              eventTarget?.kind === "decision" &&
+              eventTarget.digest === cut.digest &&
+              event.payload.dispatchKey !== dispatchKey &&
+              !reviewDispatchGroupSettled({ projection: cell.projection }, event.payload) &&
+              !decisionReviewAlreadyRecorded(cut.current.reviews, cut.digest, event.payload.runtimeSessionId)
+            );
+          });
+        if (conflictingSameDigest)
+          throw cell.cellCodedError(
+            "review_dispatch_failed",
+            `Decision ${cut.decisionId} already has active review dispatch ${conflictingSameDigest.event.payload.dispatchId} for digest ${cut.digest}.`,
+          );
       }
     }
     admitHandoffDispatch(cell, action.payload, binding);
@@ -329,7 +365,6 @@ export function appendAuxiliaryRuntimeIngress(
       (code, message) => cell.cellCodedError(code, message),
     );
   }
-  requireSquadRuntimeAdmission(cell, action, binding);
   const value = createAgentRuntimeEvent({
     eventId: `event-${createHash("sha256").update(action.opId).digest("hex")}`,
     workspaceRevision: (cell.store.readHead()?.revision ?? 0) + 1,
@@ -403,12 +438,20 @@ export function appendAuxiliaryRuntimeIngress(
       event: value,
     } as unknown as JsonObject;
   }
+  const isInboxSettlement =
+    value.type === "inbox_item_claimed" ||
+    value.type === "inbox_item_completed" ||
+    value.type === "inbox_item_failed" ||
+    value.type === "inbox_item_dropped_stale";
+  const plan = isInboxSettlement
+    ? canonicalEventWritePlan(value, "inbox", value.payload.inboxId)
+    : canonicalEventWritePlan(value, "agent-runtime/v1", value.opId);
   cell.store.append({
     event: value,
-    plan: canonicalEventWritePlan(value, "agent-runtime/v1", value.opId),
+    plan,
     blobs,
   });
-  cell.projection.apply(value);
+  cell.projection.apply(value, plan);
   return runtimeIngressReceipt(cell, value);
 }
 

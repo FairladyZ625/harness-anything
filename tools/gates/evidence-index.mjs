@@ -62,6 +62,7 @@ export const EVIDENCE_INDEX = Object.freeze({
     "task_c877b09412a2fb723cd03d2b16",
     "task_d70f45787a59cbd65469f5b3c4",
     "task_e3d34df53e78784cdd51048c5e",
+    "task_ee311f26260dffe0cb9b81d579",
     "task_ee928d2898ddd8ef9684900e9b",
     "task_f16581aa37aadc9e00699729d7",
     "task_6b7a41423fdaf44ed423463768",

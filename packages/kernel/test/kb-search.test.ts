@@ -4,6 +4,7 @@ import test from "node:test";
 import { kbRelationTypes, parseMarkdownOutline } from "../src/domain/kb-document-bundle.ts";
 import {
   KB_BM25_WEIGHTS,
+  KB_DOCUMENT_MODEL_VERSION,
   buildKbFtsMatchQuery,
   computeTieredBm25Score,
   containsHostAbsolutePath,
@@ -11,6 +12,7 @@ import {
   dedupeKbReadRefs,
   isKbDocumentAllowedForPrincipals,
   locateKbSearchHit,
+  prepareKbSearchText,
   tokenizeKbQueryTerms,
   validateKbReadRefV1,
 } from "../src/domain/kb-document-event.ts";
@@ -122,4 +124,43 @@ test("isKbDocumentAllowedForPrincipals enforces fail-closed pre-filter ACL seman
   assert.equal(isKbDocumentAllowedForPrincipals(["person:admin", "role:maintainer"], ["person:viewer"]), false);
   assert.equal(isKbDocumentAllowedForPrincipals(["person:admin"], []), false);
   assert.equal(isKbDocumentAllowedForPrincipals(["person:admin", "role:maintainer"], ["role:maintainer"]), true);
+});
+
+test("prepareKbSearchText keeps non-CJK verbatim, splits CJK/Latin boundaries, and emits bigrams only for L >= 2", () => {
+  assert.equal(KB_DOCUMENT_MODEL_VERSION, 3);
+  const latin = "Zerochunking_v2 café-bar/path/file.ts";
+  assert.equal(prepareKbSearchText(latin), latin);
+  assert.deepEqual(tokenizeKbQueryTerms(latin), ["zerochunking", "v2", "cafe", "bar", "path", "file", "ts"]);
+
+  assert.equal(prepareKbSearchText("PG17切换复盘"), "PG17 切换 换复 复盘");
+  assert.equal(
+    prepareKbSearchText("PG17切换复盘与后续优化路线图"),
+    "PG17 切换 换复 复盘 盘与 与后 后续 续优 优化 化路 路线 线图",
+  );
+  assert.equal(prepareKbSearchText("第1版"), "第 1 版");
+  assert.equal(prepareKbSearchText("テスト運用"), "テス スト ト運 運用");
+  assert.deepEqual(tokenizeKbQueryTerms("PG17 切换"), ["pg17", "切换"]);
+  assert.deepEqual(tokenizeKbQueryTerms("存储迁移"), ["存储", "储迁", "迁移"]);
+  assert.deepEqual(tokenizeKbQueryTerms("的"), ["的"]);
+  assert.ok(!tokenizeKbQueryTerms("可复用的存储迁移前置").includes("的"));
+
+  const zhMd = [
+    "<!-- page:1 -->",
+    "# PG17切换复盘与后续优化路线图",
+    "",
+    "<!-- page:2 -->",
+    "## 存储架构",
+    "",
+    "可复用的存储迁移前置",
+  ].join("\n");
+  const outline = parseMarkdownOutline(zhMd);
+  const hit = locateKbSearchHit({
+    manifest: { title: "PG17切换复盘与后续优化路线图", aliases: [], summary: "复盘总结", outline },
+    viewMarkdown: zhMd,
+    queryTerms: tokenizeKbQueryTerms("存储迁移"),
+  });
+  assert.deepEqual(hit.matchedFields, ["body"]);
+  assert.equal(hit.hitHeading, "存储架构");
+  assert.equal(hit.hitLine, 7);
+  assert.equal(hit.hitPage, 2);
 });

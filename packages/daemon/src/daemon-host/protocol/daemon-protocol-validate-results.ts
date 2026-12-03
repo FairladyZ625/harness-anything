@@ -1,5 +1,4 @@
 import { validateReceiptAcceptance } from "@harness-anything/kernel/internal/domain/receipt-acceptance.ts";
-import type { SquadControlResult } from "../squad-control-result.ts";
 import {
   parseReplicaSyncProgress,
   type ReplicaSyncProgress,
@@ -14,8 +13,6 @@ import {
 } from "./daemon-protocol-schema-ids.ts";
 import {
   validRiskTierAssessment,
-  validSquadControlAuthorization,
-  wireUnmetCriterion,
   exactRecord,
   integer,
   nonEmpty,
@@ -44,23 +41,6 @@ export {
 } from "./schedule-runs-contract.ts";
 
 export function makeDaemonCommandReceipt(command: string, receipt: object): JsonObject {
-  if (isSquadControlResult(receipt)) {
-    if (receipt.command !== command)
-      throw new DaemonProtocolContractError(
-        "invalid_result",
-        `Squad control result names command ${JSON.stringify(receipt.command)} while ${command} was requested.`,
-      );
-    const result = Object.fromEntries(
-      Object.entries({
-        ...receipt,
-        ok: receipt.outcome === "completed",
-        ...(receipt.outcome === "op_rejected" ? { error: { code: receipt.code ?? "squad_control_failed" } } : {}),
-      }).filter(([, value]) => value !== undefined),
-    );
-    if (!isJsonObject(result))
-      throw new DaemonProtocolContractError("invalid_result", "Squad control result must contain JSON values.");
-    return result;
-  }
   const {
       schema: _schema,
       ok: _ok,
@@ -113,7 +93,7 @@ export function makeDaemonCommandReceipt(command: string, receipt: object): Json
 }
 
 export function daemonCommandReceiptRejectionCode(receipt: Readonly<Record<string, unknown>>): string | null {
-  return (receipt.schema === "command-receipt/v2" || receipt.schema === "squad-control-result/v1") &&
+  return receipt.schema === "command-receipt/v2" &&
     receipt.ok === false &&
     receipt.outcome === "op_rejected" &&
     nonEmpty(receipt.code)
@@ -721,7 +701,6 @@ export function validateDaemonGuiCommandReceipt(value: unknown): readonly string
     "receipt:<unknown>",
   );
   if (!isJsonObject(value)) return [validationError(entityId, "$", value, "must be an object")];
-  if (value.schema === "squad-control-result/v1") return validateSquadControlReceipt(value);
   const taskFields =
       value.command === "task-show" ? ["assignmentRevision"] : value.command === "task-rework" ? ["continuation"] : [],
     allowed = [
@@ -900,66 +879,6 @@ function isStructuredGuidance(value: unknown): boolean {
 
 function isStructuredDiagnostic(value: unknown): boolean {
   return isJsonObject(value) && nonEmpty(value.kind);
-}
-
-export function isSquadControlResult(value: object): value is SquadControlResult {
-  return "schema" in value && value.schema === "squad-control-result/v1";
-}
-
-export function validateSquadControlReceipt(value: Readonly<Record<string, unknown>>): readonly string[] {
-  const allowed = [
-    "schema",
-    "ok",
-    "command",
-    "outcome",
-    "squadRunId",
-    "leaderRuntimeSessionId",
-    "phase",
-    "summary",
-    "evidence",
-    "code",
-    "authorizationDecision",
-    "nextActions",
-    "unmetCriteria",
-    "error",
-  ];
-  const errors: string[] = [];
-  if (value.schema !== "squad-control-result/v1" || !["squad-run", "squad-cancel"].includes(String(value.command)))
-    errors.push("control result must name squad-run or squad-cancel");
-  if (Object.keys(value).some((key) => !allowed.includes(key))) errors.push("undeclared Squad control field");
-  if (value.outcome !== "completed" && value.outcome !== "op_rejected") errors.push("invalid control outcome");
-  if (value.ok !== (value.outcome === "completed")) errors.push("control ok must match its outcome");
-  if (typeof value.summary !== "string" || !value.summary.trim()) errors.push("control summary is required");
-  if (value.authorizationDecision !== undefined && !validSquadControlAuthorization(value.authorizationDecision))
-    errors.push("control authorizationDecision must match AuthorizationDecision");
-  if (
-    value.nextActions !== undefined &&
-    (!Array.isArray(value.nextActions) || !value.nextActions.every((item) => typeof item === "string" && item.trim()))
-  )
-    errors.push("control nextActions must be non-empty strings");
-  if (
-    value.unmetCriteria !== undefined &&
-    (!Array.isArray(value.unmetCriteria) || !value.unmetCriteria.every(wireUnmetCriterion))
-  )
-    errors.push("invalid control unmetCriteria");
-  if (value.evidence !== undefined && typeof value.evidence !== "string") errors.push("invalid control evidence");
-  if (
-    value.leaderRuntimeSessionId !== undefined &&
-    (typeof value.leaderRuntimeSessionId !== "string" || !value.leaderRuntimeSessionId.trim())
-  )
-    errors.push("invalid leader runtime session id");
-  if (
-    value.outcome === "op_rejected" &&
-    (!isJsonObject(value.error) || Object.keys(value.error).length !== 1 || value.error.code !== value.code)
-  )
-    errors.push("control error must contain only its rejection code");
-  if (value.outcome === "completed") {
-    if (typeof value.squadRunId !== "string" || !/^squad_[a-f0-9]{24}$/u.test(value.squadRunId))
-      errors.push("completed Squad control requires its run handle");
-    if (typeof value.phase !== "string" || !value.phase.trim()) errors.push("control phase is required");
-    if (value.error !== undefined) errors.push("completed Squad control cannot carry an error");
-  } else if (typeof value.code !== "string" || !value.code.trim()) errors.push("control rejection needs a code");
-  return errors;
 }
 
 function decisionWorktreeVisibility(value: JsonObject): boolean {

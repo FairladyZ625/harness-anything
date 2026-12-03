@@ -305,7 +305,8 @@ export function archiveRuntimeDispatch(
   // A reviewer registers its review (which publishes the report documents itself) before its runtime
   // settles. For reviewer dispatches an archive document that is already published with identical
   // content is already archived, not a collision; only divergent pre-existing content still fails.
-  const reviewer = readDispatchStreamHeader(input.rootDir, value.dispatchId)?.role === "reviewer",
+  const reviewer =
+      (occurrence?.payload.role ?? readDispatchStreamHeader(input.rootDir, value.dispatchId)?.role) === "reviewer",
     classified = documents.map((document, index) => {
       const authored = path.join(layout.authoredRoot, ...document.path.split("/")),
         authoredBody = existsSync(authored) ? readAuthoredDocumentBytes(layout.authoredRoot, document.path) : null,

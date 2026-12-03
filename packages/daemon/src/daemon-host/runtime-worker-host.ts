@@ -433,6 +433,16 @@ export async function runRuntimeWorkerHost(): Promise<void> {
             if (codexCommandCompleted(parsed)) commandWorkObserved = true;
             if (state.toolEnd && state.toolEnd !== "") toolWorkSinceAnswer = true;
             else if (codexAgentMessageText(parsed).trim()) toolWorkSinceAnswer = false;
+          } else if (parsed && manifest.kindId === "agy") {
+            const agyTerminal = agyTurnTerminalOutcome(parsed);
+            if (agyTerminal === "completed") {
+              turnCompleted = true;
+              if (!acp) attempt.noteTurnTerminal("completed");
+            } else if (agyTerminal === "failed") {
+              if (!acp) attempt.noteTurnTerminal("failed");
+            }
+            if (agySettleAction(parsed)) settleAttempted = true;
+            if (agyCommandCompleted(parsed)) commandWorkObserved = true;
           }
           if (queuedPrompt !== null && activeTools.size === 0) interrupt();
         }
@@ -551,10 +561,11 @@ export async function runRuntimeWorkerHost(): Promise<void> {
       // silent turn after a reconnect, or an empty compaction answer. Nothing was delivered, the
       // worker ran commands and still owes one of its exits, so continue the thread instead of
       // letting settlement read a stop and spend a disposition on it.
+      const continuationResumeArgs = resolveContinuationResumeArgs(declaration);
       if (
         !terminationRequested &&
         queuedPrompt === null &&
-        steer?.strategy === "interrupt-resume" &&
+        continuationResumeArgs !== null &&
         providerSessionId &&
         continuations < maxContinuations &&
         owesSettleAction &&
@@ -564,7 +575,7 @@ export async function runRuntimeWorkerHost(): Promise<void> {
         turnCompleted &&
         exitCode === 0
       ) {
-        const resumed = continuationArgs(append, steer.resumeArgs, baseArgs, providerSessionId);
+        const resumed = continuationArgs(append, continuationResumeArgs, baseArgs, providerSessionId);
         if (resumed === null) continuationRefused = true;
         else {
           continuations += 1;
@@ -732,6 +743,68 @@ function codexCommandCompleted(value: Record<string, unknown>): boolean {
   return value.type === "item.completed" && item?.type === "command_execution";
 }
 
+function agyTurnTerminalOutcome(value: Record<string, unknown>): "completed" | "failed" | null {
+  if (value.event !== "result" || !isRuntimeWorkerRecord(value.result)) return null;
+  if (value.result.status === "SUCCESS" && value.result.finished_reason !== "print_timeout") return "completed";
+  return "failed";
+}
+
+function agyCompletedToolUpdate(value: Record<string, unknown>): Record<string, unknown> | null {
+  if (value.event !== "step_update" || !isRuntimeWorkerRecord(value.step_update)) return null;
+  const update = value.step_update;
+  return update.step_type === "tool" && update.state === "DONE" ? update : null;
+}
+
+function agyToolCommandText(update: Record<string, unknown>): string {
+  const info = isRuntimeWorkerRecord(update.tool_info) ? update.tool_info : null,
+    params = info && isRuntimeWorkerRecord(info.parameters) ? info.parameters : null;
+  return [params?.CommandLine, params?.command, params?.cmd, info?.command]
+    .filter((entry): entry is string => typeof entry === "string")
+    .join(" ");
+}
+
+function agyCommandCompleted(value: Record<string, unknown>): boolean {
+  const update = agyCompletedToolUpdate(value);
+  if (!update) return false;
+  const toolName = typeof update.tool_name === "string" ? update.tool_name : "";
+  return /^(?:run_command|bash|sh|zsh|shell|terminal|powershell|execute|command)$/iu.test(toolName);
+}
+
+function agySettleAction(value: Record<string, unknown>): boolean {
+  const update = agyCompletedToolUpdate(value);
+  if (!update) return false;
+  if (agyCommandCompleted(value) && settleCommand.test(agyToolCommandText(update))) return true;
+  const info = isRuntimeWorkerRecord(update.tool_info) ? update.tool_info : null,
+    params = info && isRuntimeWorkerRecord(info.parameters) ? info.parameters : null;
+  return [
+    params?.TargetFile,
+    params?.Path,
+    params?.path,
+    params?.filePath,
+    params?.file_path,
+    params?.AbsolutePath,
+  ].some((candidate) => typeof candidate === "string" && rulingArtifactPath.test(candidate));
+}
+
+function resolveContinuationResumeArgs(
+  declaration: ReturnType<typeof runtimeKindForId> | null,
+): ((args: readonly string[], providerSessionId: string) => readonly string[] | null) | null {
+  if (!declaration?.unsettledTurnContinuation) return null;
+  if (declaration.steer && "resumeArgs" in declaration.steer) return declaration.steer.resumeArgs;
+  const resumeFlag = declaration.launch.resumeFlag;
+  if (declaration.protocolFamily === "acp" || declaration.launch.input !== "stdin" || !resumeFlag) return null;
+  return (args, sessionId) => {
+    const clean = [...args];
+    if (clean[0] === "acp") return null;
+    const flagIndex = clean.indexOf(resumeFlag);
+    if (flagIndex >= 0) {
+      if (flagIndex + 1 >= clean.length) return null;
+      clean.splice(flagIndex, 2);
+    }
+    return [...clean, resumeFlag, sessionId];
+  };
+}
+
 /** The resume argv for `providerSessionId`, or null when this dispatch's argv has no resume shape.
  * A continuation is an optimization, never a reason to lose the dispatch: a provider launched with
  * an argv the resume subcommand cannot express is settled with the evidence it already has, and
@@ -778,6 +851,11 @@ function providerSteerState(
       tool = content.find((item) => item.type === "tool_use" && typeof item.id === "string");
     if (tool) return { toolStart: String(tool.id) };
     if (value.type === "user") return { toolEnd: "" };
+  }
+  if (kindId === "agy") {
+    if (value.event === "init" && typeof value.conversation_id === "string" && value.conversation_id)
+      return { sessionId: value.conversation_id };
+    return {};
   }
   return {};
 }

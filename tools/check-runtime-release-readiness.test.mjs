@@ -261,3 +261,25 @@ test("runtime release readiness rejects a missing required README scanner input"
     assert.match(result.stderr, /README\.md/u);
   });
 });
+
+test("runtime release readiness rejects a runtime kind missing continuation and unsupported reason", async () => {
+  await withFixtureRepo((root) => {
+    writeValidRuntimeReleaseFixture(root);
+    writeFile(
+      root,
+      "packages/daemon/src/runtime-engine/runtime-inventory.ts",
+      [
+        "export const runtimeKinds = [",
+        "  { kindId: 'codex', unsettledTurnContinuation: { maxContinuations: 3, prompt: 'Continue.' } },",
+        "  { kindId: 'zcode', unsettledTurnContinuationUnsupportedReason: 'Argv prompt only.' },",
+        "  { kindId: 'unverified-kind' },",
+        "];",
+      ].join("\n"),
+    );
+
+    const result = runCheck(root);
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /unverified-kind/u);
+  });
+});

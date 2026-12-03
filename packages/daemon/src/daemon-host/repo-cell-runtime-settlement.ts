@@ -51,6 +51,15 @@ export async function commitRuntimeSettlement(
     throw cell.cellCodedError("runtime_process_group_unproven", "Dispatch settlement requires accepted stop proof.");
   const task = current.attempt.task;
   if (!task || task.role !== "implementer" || preview.groupPhase === "waiting_backoff") return commit(bundle);
+  if (
+    cell.shouldPreserveLeaseForThreadWaiting?.({
+      taskId: task.taskId,
+      dispatchId: current.attempt.dispatchId,
+      outcome: event.payload.outcome,
+      hasRuling: preview.ruling !== null,
+    })
+  )
+    return commit(bundle);
   const read = cell.projection.read(task.taskId),
     lease = read.snapshot.lease;
   if (!cell.projectionReady(read) || !read.snapshot.task || !read.packagePath)

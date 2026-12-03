@@ -1,4 +1,5 @@
 import {
+  blockingOf,
   canStartExecution,
   isNativeExecution,
   parseAssignmentExpiry,
@@ -8,6 +9,12 @@ import {
   type TaskClaimScope,
   type TaskProjection,
 } from "@harness-anything/kernel";
+import type {
+  BlockingAssessment,
+  BlockingProjectionState,
+  BlockingRelation,
+  BlockingTask,
+} from "@harness-anything/kernel/internal/domain/task-blocking.ts";
 
 export interface TaskClaimableResult {
   readonly schema: "task-claimable/v1";
@@ -17,6 +24,47 @@ export interface TaskClaimableResult {
     readonly title: string;
     readonly assignment: TaskAssignment | null;
   }[];
+}
+
+type ClaimableTaskRow = ReturnType<TaskProjection["list"]>["rows"][number] & {
+  readonly blockingAssessment?: BlockingAssessment;
+};
+
+type ClaimableTaskPage = Omit<ReturnType<TaskProjection["list"]>, "rows"> & {
+  readonly rows: readonly ClaimableTaskRow[];
+};
+
+/** Extract non-retired `depends-on` target task IDs absent from the already-hydrated point set. */
+export function extractDependencyTargetTaskIds(
+  knownTaskIds: ReadonlySet<string>,
+  edges: readonly Pick<BlockingRelation, "relationType" | "state" | "targetRef">[],
+): readonly string[] {
+  const missingTargetIds = new Set<string>();
+  for (const edge of edges) {
+    if (edge.relationType !== "depends-on" || edge.state === "retired") continue;
+    const targetId = /^task\/([^/]+)$/u.exec(edge.targetRef)?.[1];
+    if (targetId && !knownTaskIds.has(targetId)) missingTargetIds.add(targetId);
+  }
+  return [...missingTargetIds];
+}
+
+/** Assess blocking state for candidate tasks using kernel `blockingOf` without duplicating blocking rules. */
+export function assessCandidateTaskBlocking(input: {
+  readonly candidateTasks: readonly BlockingTask[];
+  readonly targetTasks?: readonly BlockingTask[];
+  readonly relations: readonly BlockingRelation[];
+  readonly projection?: BlockingProjectionState;
+}): readonly BlockingAssessment[] {
+  if (input.candidateTasks.length === 0) return [];
+  const tasksById = new Map<string, BlockingTask>();
+  for (const task of input.candidateTasks) tasksById.set(task.taskId, task);
+  for (const task of input.targetTasks ?? []) {
+    if (!tasksById.has(task.taskId)) tasksById.set(task.taskId, task);
+  }
+  const candidateIds = new Set(input.candidateTasks.map((task) => task.taskId));
+  return blockingOf([...tasksById.values()], input.relations, input.projection).filter((assessment) =>
+    candidateIds.has(assessment.taskId),
+  );
 }
 
 /** A fresh eligibility hint. Starting still re-evaluates permission, assignment and the canonical lease. */
@@ -31,8 +79,11 @@ export async function readClaimableTasks(input: {
     readonly statusSource: "raw";
     readonly limit: 500;
     readonly cursor?: string;
-  }) => Promise<ReturnType<TaskProjection["list"]>>;
+  }) => Promise<ClaimableTaskPage>;
   readonly readAssignments?: () => Promise<readonly AssignmentRelationLike[]>;
+  readonly readBlockingAssessments?: (
+    tasks: readonly BlockingTask[],
+  ) => Promise<readonly BlockingAssessment[]> | readonly BlockingAssessment[];
   readonly claimant: { readonly personId: string; readonly nodeId: string | null; readonly teamIds: readonly string[] };
   readonly authorizeRepository: () => Promise<{ readonly outcome: string; readonly reasonCode?: string }>;
   readonly authorizeTask: (taskId: string) => Promise<{ readonly outcome: string }>;
@@ -45,6 +96,8 @@ export async function readClaimableTasks(input: {
     claimant = input.claimant,
     candidates: {
       taskId: string;
+      status: string;
+      hasBlockingAssessment: boolean;
       title: string;
       assignment: TaskClaimableResult["tasks"][number]["assignment"];
       priority: number;
@@ -72,6 +125,7 @@ export async function readClaimableTasks(input: {
         if (taskPermission.outcome !== "allowed") continue;
         sawPermittedTask = true;
       }
+      if (row.blockingAssessment !== undefined && row.blockingAssessment.state !== "clear") continue;
       const execution = snapshot.executions.find(
         (entry) => isNativeExecution(entry) && entry.iteration === task.iteration && entry.state === "active",
       );
@@ -91,6 +145,8 @@ export async function readClaimableTasks(input: {
           : null;
       candidates.push({
         taskId: task.taskId,
+        status: task.status,
+        hasBlockingAssessment: row.blockingAssessment !== undefined,
         title: task.title,
         assignment: visibleAssignment,
         priority: visibleAssignment
@@ -108,7 +164,18 @@ export async function readClaimableTasks(input: {
   } while (cursor);
   if (!sawPermittedTask)
     throw input.codedError("authorization_denied", "No permission to start tasks in this repository.");
-  candidates.sort(
+  let filteredCandidates = candidates;
+  const unassessed = candidates.filter((candidate) => !candidate.hasBlockingAssessment);
+  if (unassessed.length > 0 && input.readBlockingAssessments) {
+    const assessments = await input.readBlockingAssessments(
+      unassessed.map(({ taskId, status }) => ({ taskId, status })),
+    );
+    const assessmentById = new Map(assessments.map((assessment) => [assessment.taskId, assessment]));
+    filteredCandidates = candidates.filter(
+      (candidate) => candidate.hasBlockingAssessment || assessmentById.get(candidate.taskId)?.state === "clear",
+    );
+  }
+  filteredCandidates.sort(
     (a, b) =>
       a.priority - b.priority ||
       a.urgency - b.urgency ||
@@ -118,7 +185,7 @@ export async function readClaimableTasks(input: {
   return {
     schema: "task-claimable/v1",
     scope,
-    tasks: candidates.slice(0, 50).map(({ taskId, title, assignment }) => ({ taskId, title, assignment })),
+    tasks: filteredCandidates.slice(0, 50).map(({ taskId, title, assignment }) => ({ taskId, title, assignment })),
   };
 }
 

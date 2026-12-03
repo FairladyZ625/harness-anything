@@ -45,6 +45,8 @@ import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
 import { runFactAction } from "./repo-cell-fact-action.ts";
 import { deriveActionResult } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
 import type { TaskCommandWithDocsAction } from "./repo-cell-task-command-docs.ts";
+import { mirrorBaseCutMatches } from "./repo-cell-task-command-docs.ts";
+import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { runVerticalDeclarationAction } from "./vertical-declaration-action.ts";
 import { attestGateWitness } from "./repo-cell-witness-adapters.ts";
 import { projectedTaskWriteRefusal } from "./projection-readiness.ts";
@@ -60,7 +62,6 @@ import {
   runtimeRulingPath,
   runtimeRulingResolutionPath,
 } from "../runtime-engine/runtime-ruling.ts";
-import { squadRulingResumeNext } from "./squad-ruling-resume.ts";
 import { dispatchLifecyclePendingError } from "./runtime-dispatch-admission.ts";
 import { commitRuntimeSessionAction } from "./runtime-session-action-runtime.ts";
 import { readCanonicalRuntimeResult } from "./runtime-result-read.ts";
@@ -306,6 +307,32 @@ export function executeRepoAction(
       }
       const { docChanges: _droppedDocs, mirrorBaseCut: _droppedBase, ...cleaned } = action;
       action = cleaned as RepoTaskAction;
+    } else if (action.kind === "decision-review") {
+      const intent = parseDocWriteIntent(
+        {
+          schema: "doc-write-intent/v1",
+          executionId: null,
+          baseLedgerSha: cell.store.currentCut(),
+          changes: action.docChanges,
+        },
+        cell.input.repoId,
+      );
+      return (async () => {
+        try {
+          if (!mirrorBaseCutMatches(cell, action.mirrorBaseCut))
+            return cell.rejected(cell.operationId(action, binding, cell.input.repoId, 0), "mirror_behind_center");
+          const resolved = cell.decisionProposalAction(cell.rootDir, action, () => cell.settings.read());
+          if (binding.executionPrincipal)
+            requireCurrentExecutionScope({ action: resolved, binding, projection: cell.projection, now: cell.now() });
+          return await cell.entityActionExecutor.run(
+            resolved,
+            binding,
+            cell.operationId(resolved, binding, cell.input.repoId, 0),
+          );
+        } finally {
+          recycleClaims(cell.rootDir, intent);
+        }
+      })();
     } else {
       return cell.runTaskCommandWithDocs(action as TaskCommandWithDocsAction, binding);
     }
@@ -425,6 +452,16 @@ export function executeRepoAction(
   if (action.kind.startsWith("fact-")) return runFactAction(cell, action, binding);
   if (action.kind.startsWith("decision-")) {
     const resolved = cell.decisionProposalAction(cell.rootDir, action, () => cell.settings.read());
+    if (binding.executionPrincipal && action.kind === "decision-review")
+      requireCurrentExecutionScope({
+        action:
+          typeof action.fromFile === "string" && resolved.fromFile === undefined
+            ? { ...resolved, fromFile: action.fromFile }
+            : resolved,
+        binding,
+        projection: cell.projection,
+        now: cell.now(),
+      });
     return cell.entityActionExecutor.run(
       resolved,
       binding,
@@ -764,25 +801,9 @@ async function resolveTaskEscalation(
     // Strip foreign unmetCriteria so settlement returns a structured op_rejected receipt instead
     // of throwing invalid_store (data-shape) and tripping the repo cell into unavailable.
     transitioned =
-      rawTransitioned.outcome === "op_rejected" ? { ...rawTransitioned, unmetCriteria: [] } : rawTransitioned,
-    escalatedDispatch = cell.projection.readRuntimeDispatchById(dispatchId)?.event,
-    // A leader turn owns its ruling. The answered task is planned, but its old execution is
-    // consumed: the run can only continue as a new Squad run under the execution `ha task start`
-    // opens next, so the receipt names that continuation instead of leaving the operator to bridge
-    // it by hand.
-    squadResume =
-      transitioned.outcome === "op_rejected"
-        ? null
-        : squadRulingResumeNext({
-            runs: cell.projection.readSquadRuns(),
-            dispatchId,
-            runtimeInstanceId:
-              escalatedDispatch?.type === "runtime_dispatch_requested" ? escalatedDispatch.payload.instanceId : null,
-          }),
-    next = Array.isArray(transitioned.next) ? transitioned.next : [];
+      rawTransitioned.outcome === "op_rejected" ? { ...rawTransitioned, unmetCriteria: [] } : rawTransitioned;
   return {
     ...transitioned,
-    ...(squadResume === null ? {} : { next: [...next, squadResume] }),
     evidence: JSON.stringify({ answer, dispatchId, artifact: artifact?.evidence ?? null, retried: artifact === null }),
   };
 }

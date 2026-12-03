@@ -1,6 +1,7 @@
 export * from "./entity-store.ts";
 export { cmdShellInvocation } from "./cmd-command-line.ts";
 export * from "./local-version-control-system.ts";
+export { GitBundleError, createIncrementalGitBundle, unbundleGitBundleToRef } from "./git-bundle.ts";
 export {
   ledgerGitPath,
   resolveLedgerGitLayout,
@@ -25,6 +26,7 @@ export {
   readVerifiedLedgerBackup,
   restoreLedgerBackup,
   restoreDrillRetentionFor,
+  sha256File,
 } from "./ledger-backup.ts";
 export { applyLedgerBackupRetention, type LedgerBackupRetentionPolicyV1 } from "./ledger-backup-retention.ts";
 export {

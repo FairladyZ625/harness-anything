@@ -187,8 +187,6 @@ function renderCliReceiptBase(
   receipt: Record<string, unknown>,
   explainRequestRefs?: readonly string[],
 ): RenderedCliReceipt {
-  if (receipt.schema === "squad-control-result/v1")
-    return { stream: receipt.ok === true ? "stdout" : "stderr", text: String(receipt.summary) };
   if (receipt.schema === "audit-verify-receipt/v1")
     return { stream: receipt.ok === true ? "stdout" : "stderr", text: renderLedgerAuditVerifyReceipt(receipt) };
   const schemaRenderer = typeof receipt.schema === "string" ? schemaRenderers.get(receipt.schema) : undefined;

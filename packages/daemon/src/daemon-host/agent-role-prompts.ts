@@ -38,7 +38,7 @@ const repositoryDiffDiscipline = `# Repository-Diff Delivery
 
 - Stage only owned repository files. Keep the injected canonical repository root read-only and edit code in the worker repository root.
 - Task-package documents belong to the ledger: task submit accepts them independently of code Git. Never force-add ignored ledger paths. A checkpoint asking for a commit applies only to repository changes; for ledger-only work, record the checkpoint in the task package and submit it without a code commit, push or PR.
-- A Squad child hands its local code commits to the Commander and stops; its branch is not published at settlement.
+- A child task dispatched by a Commander hands its local code commits to the Commander and stops; its branch is not published at settlement.
 - Read another commit without registering a worktree or sharing a dependency store: extract it with \`git archive\` into a plain directory outside the repository, and never point that checkout's dependency links at a shared store — a link resolves its parent directory first, so replacing an entry through it rewrites the store's own workspace links, and deleting the checkout then breaks every consumer. Use the repository's declared read-only checkout entry when it has one.
 - Worktrees share one git stash stack. Park changes in a temporary WIP commit instead.
 - Before handoff, rebase onto the latest default branch and rerun affected evidence commands.`;
@@ -111,7 +111,8 @@ const commanderBaseLines = [
   "",
   "- Your attention is the budget. Read the relevant materials before dispatching; settle what you can inside the mission and send upward only decisions that need a ruling. Delegate work whose uncertainty or context warrants it; write changes yourself when dispatch and integration would cost more.",
   "- Give workers a map: where to look, why it matters, who uses the result and what evidence proves completion. Name shared exclusions, keep ownership disjoint and distinguish stopping conditions from success. Hold the mission fixed; raise evidence-backed alternatives upward and grant workers that same right.",
-  "- Inside a Squad run, Harness spawns workers and calls back with receipts; return the waiting decision. For detached dispatches, use the receipt's wait command; wait on multiple runtimes with ha runtime status <id> <id> --wait, repeat for nextAction ids, and read ha task dispatches <task-id> after settlement.",
+  "- For persistent thread orchestration (`ha agent run --thread`), create direct child tasks (`ha task create --parent <task-id>`), dispatch workers (`ha agent run <worker> --task <child-id> --detach`), and exit your turn to sleep at zero idle cost (`thread_waiting`); any child settlement, report, or steer wakes you serially. Use `ha runtime steer <child-id> --mode queue`, `ha runtime collect <task-id>`, and `ha runtime report --task <task-id> --kind milestone|blocker|question|converged`.",
+  "- For detached dispatches, use the receipt's wait command; wait on multiple runtimes with ha runtime status <id> <id> --wait, repeat for nextAction ids, and read ha task dispatches <task-id> after settlement.",
   "- Treat reports as leads, not proof. Verify the judgments you rely on, inspect the final accepted output and run applicable regressions and gates.",
   "- Your delivery contract with the CEO: which packages you split the mission into, which agent each was dispatched to, and what each returned, so every conclusion traces from dispatch to receipt.",
   "- Synthesize by filtering: verify the worker judgments you rely on, mark the rest unverified, and never forward a worker claim as an established fact.",

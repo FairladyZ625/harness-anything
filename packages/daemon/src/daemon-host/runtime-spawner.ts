@@ -104,7 +104,11 @@ import {
 } from "./runtime-spawn-process.ts";
 import { isStructuredSuccessResult, parseProviderFrame } from "./runtime-spawn-provider-frames.ts";
 import { publishRuntimeEvent as publishRuntimeEventImpl } from "./runtime-spawn-provider-stream.ts";
-import { runtimeProcessTreeStopped } from "./runtime-spawn-settlement.ts";
+import {
+  releaseFailedTaskClaim,
+  runtimeProcessTreeStopped,
+  type RuntimeTaskClaimScope,
+} from "./runtime-spawn-settlement.ts";
 import * as runtimeSpawnerDelegates from "./runtime-spawner-delegates.ts";
 import { runtimeBindingForDispatch } from "./runtime-spawn-types.ts";
 import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
@@ -176,12 +180,16 @@ import { requireTaskWriterAdmission } from "./runtime-dispatch-admission.ts";
 import * as taskDispatchAdmission from "./task-dispatch-admission.ts";
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { admitTaskDispatch, runtimeDispatchIdentity } from "./task-dispatch-recovery.ts";
+import {
+  attachTaskThreadControllerToSpawner,
+  createTaskThreadSpawnerSurface,
+  registerSpawnedTaskThreadTurn,
+} from "./task-thread-spawner-bridge.ts";
 import { runtimeSpawnReceipt } from "../runtime-engine/runtime-spawn-receipt.ts";
 export const resultMediaType = "text/plain; charset=utf-8" as const;
 const { providerErrorLimit } = daemonRuntimePolicy.defaultValue.process;
 // Captured at module level: spawnAttempt's local `process` names the launched RuntimeProcess.
 const hostPlatform = process.platform;
-type RuntimeTaskClaimScope = { release?: () => Promise<void> };
 interface SpawnAttemptOptions {
   readonly inheritedFallback?: RuntimeFallbackAttempt;
   readonly trustedSchedule?: TrustedScheduleRuntime;
@@ -198,24 +206,6 @@ interface SpawnAttemptOptions {
   readonly recoveryRequested?: boolean;
   readonly inheritedFallbackCwd?: string;
   readonly trustedManagedCwd?: TrustedManagedCwdKind;
-}
-
-function releaseFailedTaskClaim<Args extends unknown[]>(
-  spawn: (claim: RuntimeTaskClaimScope, ...args: Args) => Promise<JsonObject>,
-): (...args: Args) => Promise<JsonObject> {
-  return async (...args) => {
-    const claim: RuntimeTaskClaimScope = {};
-    try {
-      return await spawn(claim, ...args);
-    } catch (error) {
-      try {
-        await claim.release?.();
-      } catch (releaseError) {
-        throw new AggregateError([error, releaseError], "Runtime spawn and task claim release both failed.");
-      }
-      throw error;
-    }
-  };
 }
 
 export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
@@ -266,6 +256,9 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       return spawnAttempt(payload, binding, {
         preparedWorktree,
         recoveryRequested: options?.recoveryRequested === true,
+        ...(options?.handoffFromRuntimeSessionId
+          ? { handoffFromRuntimeSessionId: options.handoffFromRuntimeSessionId }
+          : {}),
       });
     },
     runtimeResultText: (active, code, outcome) =>
@@ -322,6 +315,12 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       }),
     ...(input.onPendingSteerReceipt ? { triggerSteerReceiptFlush: input.onPendingSteerReceipt } : {}),
   };
+  const taskThreadBridge = attachTaskThreadControllerToSpawner(extracted, {
+    closeSignal: fallbackAbort.signal,
+    isClosing: () => fallbackClosed,
+  });
+  const taskThreads = taskThreadBridge?.controller;
+  const unregisterTaskThreadObserver = taskThreadBridge?.unregisterObserver;
   async function spawnClaimAttempt(
     claim: RuntimeTaskClaimScope,
     payload: JsonObject,
@@ -1542,7 +1541,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
               },
             }
           : {}),
-        ...(!taskId && !reviewerBinding && !decisionReviewTarget && daemonRoute
+        ...(!taskId &&
+        daemonRoute &&
+        ((Boolean(input.remote) && decisionReviewTarget && reviewerBinding) ||
+          (!reviewerBinding && !decisionReviewTarget))
           ? {
               execution: {
                 repoId: input.repoId,
@@ -1552,7 +1554,8 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                 dispatchId: newDispatchId,
                 taskId: null,
                 executionId: null,
-                role: dispatchRole === "read-only" ? "read-only" : "session",
+                role: decisionReviewTarget ? "reviewer" : dispatchRole === "read-only" ? "read-only" : "session",
+                ...(decisionReviewTarget ? { surfaces: [], reviewDecisionId: decisionReviewTarget.decisionId } : {}),
               },
             }
           : {}),
@@ -1698,6 +1701,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       mcpPolicy: launchedMcpPolicy ?? null,
       agent,
       role: dispatchRole ?? null,
+      ...(payload.thread === true ? { threadMode: true } : {}),
       delegatedBy,
       squadId: squad?.squadId ?? null,
       publicationOwner,
@@ -1732,6 +1736,20 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       throw runtimeSpawnError("daemon_closed", "Runtime spawner closed.");
     }
     activeRuntimeHandles.set(runtimeSessionId, active);
+    registerSpawnedTaskThreadTurn(taskThreads, {
+      payload,
+      taskId: taskBinding?.taskId,
+      agentId: agent?.id ?? null,
+      role: dispatchRole ?? null,
+      instanceId: definition.instanceId,
+      model: definition.model,
+      permissionMode: launchedPermissionMode ?? null,
+      mcpPolicy: launchedMcpPolicy ?? null,
+      dispatchId: newDispatchId,
+      runtimeSessionId,
+      kindId: declaredKindId,
+      binding: activeBinding,
+    });
     input.recordLifecycle?.({
       event: "runtime_spawn",
       runtimeSessionId,
@@ -1950,10 +1968,13 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       const { flushAllPendingSteerReceipts } = await import("./runtime-spawn-active.ts");
       await flushAllPendingSteerReceipts(extracted, (id) => activeRuntimeHandles.get(id)?.binding, defaultBinding);
     },
+    ...createTaskThreadSpawnerSurface(taskThreads),
     isIdle: () => activeRuntimeHandles.size === 0 && exiting.size === 0,
-    close: () => {
+    close: async () => {
       fallbackClosed = true;
       fallbackAbort.abort(new DOMException("Runtime spawner closed.", "AbortError"));
+      unregisterTaskThreadObserver?.();
+      if (taskThreads) await taskThreads.close();
       if (ownsModelSlotQueue) modelSlotQueue.close();
       return closeRuntimes(extracted);
     },

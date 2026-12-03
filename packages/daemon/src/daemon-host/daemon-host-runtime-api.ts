@@ -453,6 +453,9 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       const receipt = await cell.spawnRuntime(
         payload,
         await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
       );
       return annotateHostingCredentialNotice(receipt, payload, cell.status().rootDir, {
         repoId,
@@ -466,7 +469,13 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       await context.attemptHostRecovery(repoId);
       guardCenterRelocation(repoId, true);
       const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
-      return cell.cancelRuntime(payload, await context.binding(cell.status().rootDir, auth, undefined, repoId));
+      return cell.cancelRuntime(
+        payload,
+        await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
+      );
     },
     steerRuntime: async (repoId, payload, auth) => {
       const edgeReceipt = await runRemoteEdgeRuntime(repoId, "repo.agentRuntime.steer", payload, auth);
@@ -475,7 +484,13 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       await context.attemptHostRecovery(repoId);
       guardCenterRelocation(repoId, true);
       const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
-      return cell.steerRuntime(payload, await context.binding(cell.status().rootDir, auth, undefined, repoId));
+      return cell.steerRuntime(
+        payload,
+        await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
+      );
     },
     handoffRuntime: async (repoId, payload, auth) => {
       const edgeReceipt = await runRemoteEdgeRuntime(repoId, "repo.agentRuntime.handoff", payload, auth);
@@ -484,7 +499,13 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       await context.attemptHostRecovery(repoId);
       guardCenterRelocation(repoId, true);
       const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
-      return cell.handoffRuntime(payload, await context.binding(cell.status().rootDir, auth, undefined, repoId));
+      return cell.handoffRuntime(
+        payload,
+        await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
+      );
     },
     batchRuntime: async (repoId, payload, auth) => {
       context.requireHostMode(repoId, commandDescriptorForAction("runtime-batch"), auth);
@@ -534,6 +555,9 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       const receipt = await cell.runtimeIngress(
         action,
         await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
       );
       if (
         cell.status().mode === "local" &&
@@ -1075,7 +1099,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           reconcile: async () => {
             const result = await context.forwardRuntime({
               repoId: syncRequest.repoId,
-              method: "repo.squad.control",
+              method: "repo.agentRuntime.overview",
               action: {},
               operation: "reconcile",
               auth: { transportKind: "unix-socket" },

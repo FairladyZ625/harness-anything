@@ -86,6 +86,18 @@ export const agentRunProtocolCommand = defineRuntimeLocalWriteCommand({
       },
     ),
     cliInput("--enable-handoff", "boolean", false, { code: "invalid_field" }),
+    cliInput(
+      "--thread",
+      "boolean",
+      false,
+      { code: "invalid_field" },
+      {
+        requires: ["--task"],
+        conflictsWith: ["--claim-next", "--dry-run"],
+        description:
+          "Run as a zero-idle persistent Commander thread backed by task:<task-id> Canonical Inbox Wake Pump.",
+      },
+    ),
     cliInput("--instance", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
     cliInput("--cwd", "single", false, { code: "invalid_field" }, { pathKind: "host-path" }),
     cliInput("--to", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
@@ -535,6 +547,7 @@ export const runtimeFleetProtocolCommands = Object.freeze([
     summary:
       "Record a structured milestone, blocker, question, or converged report on a task and notify its parent inbox.",
     method: "repo.task.run",
+    actionConstraints: [["summary", "summaryFile"]],
     inputs: [
       cliInput(
         "--task",
@@ -558,9 +571,27 @@ export const runtimeFleetProtocolCommands = Object.freeze([
       cliInput(
         "--summary",
         "single",
-        true,
+        false,
         { code: "missing_field" },
-        { pathKind: "non-path", description: "Concise report summary written to task progress and parent inbox." },
+        {
+          pathKind: "non-path",
+          conflictsWith: ["--summary-file"],
+          description: "Concise report summary written to task progress and parent inbox.",
+        },
+      ),
+      cliInput(
+        "--summary-file",
+        "single",
+        false,
+        { code: "missing_field" },
+        {
+          codec: { kind: "text-file", target: "summary", maxBytes: 32 * 1024 },
+          pathKind: "workspace-file",
+          zeroHit: "not-a-selection",
+          format: workspacePathFormat,
+          conflictsWith: ["--summary"],
+          description: "Read report summary from a workspace UTF-8 file or `-` for stdin.",
+        },
       ),
       cliInput(
         "--idempotency-key",

@@ -3694,6 +3694,8 @@
         "docs-release/**",
         "package.json",
         "packages/**/package.json",
+        "packages/daemon/src/runtime-engine/runtime-inventory.ts",
+        "packages/daemon/src/runtime-engine/runtime-inventory-types.ts",
         "packages/kernel/src/domain/runtime-release-readiness.ts",
         ".github/workflows/**",
         "tools/gate-manifest.json",

@@ -38,7 +38,7 @@ import {
 } from "./write-chain.contract.ts";
 
 export const KB_DOCUMENT_EVENT_SCHEMA = "kb-document-event/v1";
-export const KB_DOCUMENT_MODEL_VERSION = 2;
+export const KB_DOCUMENT_MODEL_VERSION = 3;
 export const kbDocumentEventTypes = Object.freeze(["kb_document_upserted"] as const);
 export type KbDocumentEventType = (typeof kbDocumentEventTypes)[number];
 
@@ -580,12 +580,45 @@ export function kbSearchLimit(limit?: number): number {
   return Math.min(limit, KB_SEARCH_MAX_LIMIT);
 }
 
+const KB_CJK_RUN_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+/gu;
+
+/**
+ * Preprocess text for KB FTS5 / unicode61 indexing and query tokenization:
+ * - Non-CJK runs (Latin, digits, diacritics, path symbols) stay verbatim with zero changes.
+ * - Separates CJK runs (`\p{Script=Han}` and Hiragana/Katakana) from adjacent non-CJK characters.
+ * - Preserves isolated single CJK characters (`L = 1`) and expands runs with `L >= 2` into
+ *   overlapping 2-character bigrams only (no extra unigrams) to keep phrase precision & abstention.
+ */
+export function prepareKbSearchText(raw: string): string {
+  if (!raw) return raw;
+  return raw.replace(KB_CJK_RUN_PATTERN, (run, offset: number, source: string) => {
+    const chars = Array.from(run);
+    let expanded: string;
+    if (chars.length <= 1) {
+      expanded = run;
+    } else {
+      const bigrams: string[] = [];
+      for (let i = 0; i < chars.length - 1; i += 1) {
+        bigrams.push(`${chars[i]!}${chars[i + 1]!}`);
+      }
+      expanded = bigrams.join(" ");
+    }
+    const prevChar = offset > 0 ? source[offset - 1]! : "";
+    const nextIndex = offset + run.length;
+    const nextChar = nextIndex < source.length ? source[nextIndex]! : "";
+    const needsLeadingSpace = prevChar.length > 0 && !/\s/u.test(prevChar);
+    const needsTrailingSpace = nextChar.length > 0 && !/\s/u.test(nextChar);
+    return `${needsLeadingSpace ? " " : ""}${expanded}${needsTrailingSpace ? " " : ""}`;
+  });
+}
+
 /**
  * Deterministic unicode61-compatible query term tokenizer (pure JS fallback & hit-locator).
- * Strips diacritics (NFD combining marks), folds case, and splits on non-letter/number characters.
+ * Expands CJK runs via `prepareKbSearchText`, strips diacritics (NFD combining marks),
+ * folds case, and splits on non-letter/number characters.
  */
 export function tokenizeKbQueryTerms(raw: string): readonly string[] {
-  const normalized = raw
+  const normalized = prepareKbSearchText(raw)
     .normalize("NFD")
     .replace(/\p{Mn}+/gu, "")
     .toLowerCase();
@@ -654,7 +687,7 @@ function foldForMatch(text: string): string {
 function textMatchesAnyTerm(text: string, terms: readonly string[]): boolean {
   if (!text || terms.length === 0) return false;
   const folded = foldForMatch(text);
-  const tokens = new Set(folded.match(/[\p{L}\p{N}]+/gu) ?? []);
+  const tokens = new Set(foldForMatch(prepareKbSearchText(text)).match(/[\p{L}\p{N}]+/gu) ?? []);
   return terms.some((term) => tokens.has(term) || folded.includes(term));
 }
 
@@ -702,7 +735,7 @@ export function locateKbSearchHit(input: {
     }
     if (queryTerms.length === 0) continue;
     const foldedLine = foldForMatch(line);
-    const lineTokens = new Set(foldedLine.match(/[\p{L}\p{N}]+/gu) ?? []);
+    const lineTokens = new Set(foldForMatch(prepareKbSearchText(line)).match(/[\p{L}\p{N}]+/gu) ?? []);
     let hits = 0;
     for (const term of queryTerms) {
       if (lineTokens.has(term) || foldedLine.includes(term)) hits += 1;

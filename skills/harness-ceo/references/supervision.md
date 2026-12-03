@@ -2,7 +2,7 @@
 
 ## Every supervisory tick has an outcome
 
-Start from `ha agenda` and live task, dispatch, runtime, squad, and artifact records rather than session memory:
+Start from `ha agenda` and live task, dispatch, runtime, and artifact records rather than session memory:
 
 1. **Establish state:** identify the active task, execution, owner, and latest durable evidence.
 2. **Check convergence (Liveness != Convergence):** a receipt, `running` label, heartbeat, scrolling log, or growing step count proves budget spend, not progress. Verify `git rev-parse HEAD` (or artifact revision), changed files (`git status --short`), and failing gate/test counts against the plan. State `unknown` if visibility is missing; never fabricate a terminal result.

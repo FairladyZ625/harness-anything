@@ -19,6 +19,7 @@ import {
   type ExecutionV1,
   type ReviewReverifyRoute,
   type ReviewV1,
+  type TaskProjectionQueries,
   type TaskReviewDispatchIntentV1,
   type TaskReviewDispatchFailureV1,
   type WriteReceiptDraft,
@@ -47,6 +48,8 @@ import { reviewPathSeatPrompt } from "./review-path-matching.ts";
 import { runtimeKindForId, runtimeVendorForKind } from "../runtime-engine/runtime-inventory.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { worktreeAuthoredRelative } from "./worktree-setup.ts";
+import { cellCodedError } from "./repo-cell-errors.ts";
+import { requiredCellText } from "./repo-cell-settlement.ts";
 import { DecisionReviewContentConflictError } from "./repo-cell-errors.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
 import type { RepoCellBinding, RepoCellContinuationWrite, RepoTaskAction } from "./repo-cell-types.ts";
@@ -56,6 +59,7 @@ import { samePlacement, taskExecutionPlacement } from "./task-execution-placemen
 import { fetchPinnedReviewCommitFromOrigin } from "./task-worktree.ts";
 import { workerRootPathToken } from "./runtime-spawn-mission.ts";
 import {
+  isAuthoredTreeUnmaterialized,
   requireMaterializedDirectory,
   requireTaskPackageMaterialization,
   settleAuthoredMaterialization,
@@ -264,20 +268,20 @@ export function decisionReviewDispatchKey(decisionId: string, digest: string): s
   return `decision-review:${decisionId}:${digest}`;
 }
 
-export async function dispatchDecisionReview(
-  cell: RepoCellOperationalContext,
-  action: RepoTaskAction,
-  binding: RepoCellBinding,
-): Promise<WriteReceiptDraft> {
-  const decisionId = cell.requiredCellText(action.decisionId, "decisionId"),
-    read = cell.projection.readDecision(decisionId);
+export function readDecisionReviewCut(
+  projection: Pick<TaskProjectionQueries, "readDecision" | "readDocument" | "readRelationQuery">,
+  rawDecisionId: unknown,
+  expectedDigest?: unknown,
+) {
+  const decisionId = requiredCellText(rawDecisionId, "decisionId"),
+    read = projection.readDecision(decisionId);
   if (read.watermark !== read.sourceRevision || !read.decision)
-    throw cell.cellCodedError("content_not_ready", `Decision ${decisionId} is unavailable or pending.`);
-  const path = `decisions/decision-${decisionId}/decision.md`,
-    document = cell.projection.readDocument(path);
+    throw cellCodedError("content_not_ready", `Decision ${decisionId} is unavailable or pending.`);
+  const docPath = `decisions/decision-${decisionId}/decision.md`,
+    document = projection.readDocument(docPath);
   if (document.watermark !== document.sourceRevision || !document.document)
-    throw cell.cellCodedError("content_not_ready", `Decision document ${path} is unavailable or pending.`);
-  const relations = cell.projection.readRelationQuery({ ownerRef: `decision/${decisionId}` }).rows.map((edge) => ({
+    throw cellCodedError("content_not_ready", `Decision document ${docPath} is unavailable or pending.`);
+  const relations = projection.readRelationQuery({ ownerRef: `decision/${decisionId}` }).rows.map((edge) => ({
       relation_id: edge.relationId,
       source: edge.sourceRef,
       target: edge.targetRef,
@@ -290,33 +294,137 @@ export async function dispatchDecisionReview(
     })),
     current = { ...read.decision, relations },
     digest = decisionReviewContentDigest(current, document.document.body);
-  if (typeof action.expectedDigest === "string" && action.expectedDigest !== digest)
-    throw new DecisionReviewContentConflictError(action.expectedDigest, digest);
-  const baseKey = decisionReviewDispatchKey(decisionId, digest),
-    revision = cell.store.readHead()?.revision ?? 0,
-    // A session that recorded its verdict for its digest has finished that review, whether or not
-    // its runtime exit was ever observed.
-    reviewRecorded = (reviewedDigest: string, runtimeSessionId: string) =>
-      current.reviews.some(
-        (review) =>
-          review.reviewContentDigest === reviewedDigest &&
-          review.actor.executor?.id === `runtime-session:${runtimeSessionId}`,
-      );
-  const activeDecisionDispatch = cell.projection.readRuntimeDispatchesByDecision(decisionId).find(({ event }) => {
+  if (typeof expectedDigest === "string" && expectedDigest !== digest)
+    throw new DecisionReviewContentConflictError(expectedDigest, digest);
+  return { decisionId, path: docPath, document: document.document, current, digest };
+}
+
+export function decisionReviewAlreadyRecorded(
+  reviews: readonly {
+    readonly reviewContentDigest: string;
+    readonly actor: { readonly executor: { readonly id: string } | null };
+  }[],
+  reviewedDigest: string,
+  runtimeSessionId: string,
+): boolean {
+  return reviews.some(
+    (review) =>
+      review.reviewContentDigest === reviewedDigest &&
+      review.actor.executor?.id === `runtime-session:${runtimeSessionId}`,
+  );
+}
+
+export function rejectOtherDecisionReviewInFlight(
+  projection: Pick<
+    TaskProjectionQueries,
+    "readRuntimeDispatchesByDecision" | "readRuntimeSessionEventsByType" | "readDispatchLifecycle"
+  >,
+  decisionId: string,
+  digest: string,
+  reviews: Parameters<typeof decisionReviewAlreadyRecorded>[0],
+): void {
+  const activeDecisionDispatch = projection.readRuntimeDispatchesByDecision(decisionId).find(({ event }) => {
     const target = event.payload.reviewTarget;
     return (
       target?.kind === "decision" &&
       target.decisionId === decisionId &&
-      !reviewDispatchGroupSettled(cell, event.payload) &&
-      !reviewRecorded(target.digest, event.payload.runtimeSessionId)
+      !reviewDispatchGroupSettled({ projection }, event.payload) &&
+      !decisionReviewAlreadyRecorded(reviews, target.digest, event.payload.runtimeSessionId)
     );
   });
   if (activeDecisionDispatch && activeDecisionDispatch.event.payload.reviewTarget?.digest !== digest)
-    throw cell.cellCodedError(
+    throw cellCodedError(
       "review_dispatch_failed",
       `Decision ${decisionId} already has an unfinished review dispatch for digest ${activeDecisionDispatch.event.payload.reviewTarget?.digest}; ` +
         "wait for it to finish before dispatching the amended digest.",
     );
+}
+
+export function decisionReviewAlreadyDispatchedReceipt(input: {
+  readonly decisionId: string;
+  readonly digest: string;
+  readonly revision: number;
+  readonly ids: ReturnType<typeof reviewDispatchIds>;
+  readonly existing: NonNullable<ReturnType<TaskProjectionQueries["readRuntimeDispatchByDispatchKey"]>>["event"];
+  readonly requestedAgentId: unknown;
+}): WriteReceiptDraft {
+  const holdingAgent = typeof input.existing.payload.agentId === "string" ? input.existing.payload.agentId : null;
+  if (
+    typeof input.requestedAgentId === "string" &&
+    input.requestedAgentId.length > 0 &&
+    holdingAgent !== input.requestedAgentId
+  )
+    throw cellCodedError(
+      "review_dispatch_failed",
+      `Decision ${input.decisionId} already holds review dispatch ${input.existing.payload.dispatchId} by agent ` +
+        `${holdingAgent ?? "with no recorded agent"} (runtime session ${input.existing.payload.runtimeSessionId}, ` +
+        `instance ${input.existing.payload.instanceId}); --agent ${input.requestedAgentId} was not dispatched. Re-run ` +
+        `ha decision dispatch-review ${input.decisionId} --agent ${input.requestedAgentId} after that review session ends.`,
+    );
+  return {
+    outcome: "applied",
+    opId: input.existing.opId,
+    revision: input.revision,
+    summary: `Decision ${input.decisionId} already has review dispatch ${input.ids.dispatchId} for ${input.digest}.`,
+    dispatches: [
+      {
+        decisionId: input.decisionId,
+        digest: input.digest,
+        ...input.ids,
+        dispatchOpId: input.existing.opId,
+        ...(holdingAgent === null ? {} : { agentId: holdingAgent }),
+        instanceId: input.existing.payload.instanceId,
+        outcome: "already_dispatched",
+      },
+    ],
+  } as WriteReceiptDraft;
+}
+
+export function buildDecisionReviewDispatchPayload(input: {
+  readonly agentId: string;
+  readonly decisionId: string;
+  readonly digest: string;
+  readonly dispatchId: string;
+  readonly dispatchKey: string;
+  readonly cwd: JsonObject;
+  readonly action: Readonly<Record<string, unknown>>;
+  readonly reviews: readonly (NonNullable<Parameters<typeof decisionReviewDispatchPrompt>[0]["previousReview"]> & {
+    readonly reviewContentDigest: string;
+  })[];
+}): JsonObject {
+  return {
+    agentId: input.agentId,
+    role: "reviewer",
+    reviewTarget: { kind: "decision", decisionId: input.decisionId, digest: input.digest },
+    cwd: input.cwd,
+    dispatchKey: input.dispatchKey,
+    ...(typeof input.action.runtimeInstanceId === "string"
+      ? { runtimeInstanceId: input.action.runtimeInstanceId }
+      : {}),
+    ...(typeof input.action.model === "string" ? { model: input.action.model } : {}),
+    ...(typeof input.action.effort === "string" ? { effort: input.action.effort } : {}),
+    prompt: decisionReviewDispatchPrompt({
+      decisionId: input.decisionId,
+      digest: input.digest,
+      dispatchId: input.dispatchId,
+      previousReview: input.reviews.filter((review) => review.reviewContentDigest !== input.digest).at(-1),
+    }),
+  };
+}
+
+export async function dispatchDecisionReview(
+  cell: RepoCellOperationalContext,
+  action: RepoTaskAction,
+  binding: RepoCellBinding,
+): Promise<WriteReceiptDraft> {
+  const { decisionId, path, document, current, digest } = readDecisionReviewCut(
+      cell.projection,
+      action.decisionId,
+      action.expectedDigest,
+    ),
+    baseKey = decisionReviewDispatchKey(decisionId, digest),
+    revision = cell.store.readHead()?.revision ?? 0;
+  rejectOtherDecisionReviewInFlight(cell.projection, decisionId, digest, current.reviews);
   let attempt = 0,
     key = reviewAttemptKey(baseKey, attempt),
     ids = reviewDispatchIds(cell.input.repoId, key),
@@ -324,43 +432,22 @@ export async function dispatchDecisionReview(
   while (
     existing !== null &&
     reviewDispatchGroupSettled(cell, existing.payload) &&
-    !reviewRecorded(digest, ids.runtimeSessionId)
+    !decisionReviewAlreadyRecorded(current.reviews, digest, ids.runtimeSessionId)
   ) {
     attempt += 1;
     key = reviewAttemptKey(baseKey, attempt);
     ids = reviewDispatchIds(cell.input.repoId, key);
     existing = cell.projection.readRuntimeDispatchByDispatchKey(key)?.event ?? null;
   }
-  if (existing !== null) {
-    // One content cut holds one review dispatch at a time: an explicit --agent must never
-    // masquerade as another agent's in-flight dispatch, so refuse naming both agents instead.
-    const holdingAgent = typeof existing.payload.agentId === "string" ? existing.payload.agentId : null;
-    if (typeof action.agentId === "string" && action.agentId.length > 0 && holdingAgent !== action.agentId)
-      throw cell.cellCodedError(
-        "review_dispatch_failed",
-        `Decision ${decisionId} already holds review dispatch ${existing.payload.dispatchId} by agent ` +
-          `${holdingAgent ?? "with no recorded agent"} (runtime session ${existing.payload.runtimeSessionId}, ` +
-          `instance ${existing.payload.instanceId}); --agent ${action.agentId} was not dispatched. Re-run ` +
-          `ha decision dispatch-review ${decisionId} --agent ${action.agentId} after that review session ends.`,
-      );
-    return {
-      outcome: "applied",
-      opId: existing.opId,
+  if (existing !== null)
+    return decisionReviewAlreadyDispatchedReceipt({
+      decisionId,
+      digest,
       revision,
-      summary: `Decision ${decisionId} already has review dispatch ${ids.dispatchId} for ${digest}.`,
-      dispatches: [
-        {
-          decisionId,
-          digest,
-          ...ids,
-          dispatchOpId: existing.opId,
-          ...(holdingAgent === null ? {} : { agentId: holdingAgent }),
-          instanceId: existing.payload.instanceId,
-          outcome: "already_dispatched",
-        },
-      ],
-    } as WriteReceiptDraft;
-  }
+      ids,
+      existing,
+      requestedAgentId: action.agentId,
+    });
   const reviewerId =
       typeof action.agentId === "string" && action.agentId.length > 0
         ? action.agentId
@@ -373,25 +460,22 @@ export async function dispatchDecisionReview(
     });
   if (!resolved)
     throw cell.cellCodedError("review_dispatch_failed", `Reviewer ${reviewerId} is not bundled or installed.`);
-  const payload = {
+  const cwd: JsonObject = isAuthoredTreeUnmaterialized(cell)
+      ? { scope: "repo-root" }
+      : {
+          scope: "repo-relative",
+          path: requireMaterializedDirectory(cell, path, document.workspaceRevision),
+        },
+    payload = buildDecisionReviewDispatchPayload({
       agentId: resolved.declaration.id,
-      role: "reviewer",
-      reviewTarget: { kind: "decision", decisionId, digest },
-      cwd: {
-        scope: "repo-relative",
-        path: requireMaterializedDirectory(cell, path, document.document.workspaceRevision),
-      },
+      decisionId,
+      digest,
+      dispatchId: ids.dispatchId,
       dispatchKey: key,
-      ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),
-      ...(typeof action.model === "string" ? { model: action.model } : {}),
-      ...(typeof action.effort === "string" ? { effort: action.effort } : {}),
-      prompt: decisionReviewDispatchPrompt({
-        decisionId,
-        digest,
-        dispatchId: ids.dispatchId,
-        previousReview: current.reviews.filter((review) => review.reviewContentDigest !== digest).at(-1),
-      }),
-    },
+      cwd,
+      action,
+      reviews: current.reviews,
+    }),
     authorizationDecision = await evaluateRepoCellAction({
       action: { kind: "runtime-spawn", ...payload },
       repoId: cell.input.repoId,
@@ -429,7 +513,7 @@ export async function dispatchDecisionReview(
   } as WriteReceiptDraft;
 }
 
-function reviewAttemptKey(base: string, attempt: number): string {
+export function reviewAttemptKey(base: string, attempt: number): string {
   return attempt === 0 ? base : `${base}:attempt${String(attempt)}`;
 }
 

@@ -300,3 +300,150 @@ test(
     );
   },
 );
+
+test(
+  "repo.tasks.claimable and readNodeAutoClaimCandidates exclude depends-on and awaits blocked tasks until resolved",
+  { timeout: 60_000 },
+  async (t) => {
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const { fleetNodeClaimFixture } = await import("./fleet-node-claim.fixtures.ts");
+    const { localAuthFixture } = await import("./fleet-runtime-recovery.fixtures.ts");
+    const { waitForFleetPublication } = await import("./fleet-store.fixture.ts");
+    const f = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
+    const localAuth = localAuthFixture();
+    const vertical = await f.host.run("lease-repo", { kind: "vertical-declaration-migrate" }, localAuth);
+    assert.equal(vertical.outcome, "applied", JSON.stringify(vertical));
+
+    const createAndAssign = async (
+      taskId: string,
+      extraCreate: Record<string, unknown> = {},
+    ): Promise<{ readonly packagePath: string }> => {
+      const created = await f.command("node-one", { kind: "task-create", taskId, title: taskId, ...extraCreate });
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      const shown = await f.host.run("lease-repo", { kind: "task-show", taskId }, localAuth);
+      const snapshot = JSON.parse(String(shown.evidence)) as { readonly revision: number };
+      const assigned = await f.command("node-one", {
+        kind: "task-assign",
+        taskId,
+        expectedVersion: snapshot.revision,
+        nodeId: "node-one",
+      });
+      assert.equal(assigned.outcome, "applied", JSON.stringify(assigned));
+      return { packagePath: String((created.receipt as Record<string, unknown>).packagePath) };
+    };
+
+    const upstream = await createAndAssign("task-upstream", { presetId: "docs-task", riskTier: "low" });
+    await createAndAssign("task-downstream");
+    await createAndAssign("task-awaits");
+
+    const depEdge = await f.command("node-one", {
+      kind: "relation-relate",
+      sourceRef: "task/task-downstream",
+      targetRef: "task/task-upstream",
+      relationType: "depends-on",
+      rationale: "downstream waits for upstream",
+      expectedVersion: 0,
+    });
+    assert.equal(depEdge.outcome, "applied", JSON.stringify(depEdge));
+
+    const awaitsEdge = await f.command("node-one", {
+      kind: "relation-relate",
+      sourceRef: "task/task-awaits",
+      targetRef: "person/person-one",
+      relationType: "awaits",
+      rationale: "acceptance: confirm prerequisite",
+      expectedVersion: 0,
+    });
+    assert.equal(awaitsEdge.outcome, "applied", JSON.stringify(awaitsEdge));
+
+    const readClaimableIds = async () => {
+      const claimable = (await f.host.read(
+        "lease-repo",
+        "repo.tasks.claimable",
+        {},
+        f.owners.auth({ nodeId: "node-one" }),
+      )) as { readonly tasks: readonly { readonly taskId: string }[] };
+      return claimable.tasks.map((task) => task.taskId);
+    };
+    const readAutoClaimIds = async () => {
+      const autoClaim = await f.host.readNodeAutoClaimCandidates("lease-repo", f.owners.auth({ nodeId: "node-one" }));
+      return autoClaim.candidates.map((candidate) => candidate.taskId);
+    };
+
+    // Both claimable and autoClaimCandidates see only unblocked task-upstream while downstream & awaits are blocked.
+    assert.deepEqual(await readClaimableIds(), ["task-upstream"]);
+    assert.deepEqual(await readAutoClaimIds(), ["task-upstream"]);
+
+    // Start upstream -> upstream becomes active/leased; downstream remains blocked!
+    const started = await f.command("node-one", {
+      kind: "task-start",
+      taskId: "task-upstream",
+      executionId: "exe-upstream",
+    });
+    assert.equal(started.outcome, "applied", JSON.stringify(started));
+    assert.deepEqual(await readClaimableIds(), []);
+    assert.deepEqual(await readAutoClaimIds(), []);
+
+    // Complete upstream (low-risk docs-task auto-completes to done on task-submit).
+    const upstreamKey = upstream.packagePath.replace(/^harness\//u, "");
+    mkdirSync(path.join(f.repo, "harness", upstreamKey, "artifacts"), { recursive: true });
+    writeFileSync(
+      path.join(f.repo, "harness", upstreamKey, "artifacts", "deliverable.md"),
+      "# Upstream Deliverable\nDone.\n",
+    );
+    writeFileSync(
+      path.join(f.repo, "harness", upstreamKey, "closeout.md"),
+      "## Summary\nUpstream done.\n## Verification\nVerified.\n",
+    );
+    const synced = await f.host.run(
+      "lease-repo",
+      {
+        kind: "doc-submit",
+        paths: [`${upstreamKey}/artifacts/deliverable.md`, `${upstreamKey}/closeout.md`],
+      },
+      localAuth,
+    );
+    assert.equal(synced.outcome, "applied", JSON.stringify(synced));
+    if (synced.opId) await waitForFleetPublication(f.host, "lease-repo", String(synced.opId), localAuth);
+    const submitted = await f.command("node-one", {
+      kind: "task-submit",
+      taskId: "task-upstream",
+      executionId: "exe-upstream",
+    });
+    assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+
+    const upstreamShown = await f.host.run("lease-repo", { kind: "task-show", taskId: "task-upstream" }, localAuth);
+    assert.equal(JSON.parse(String(upstreamShown.evidence)).task.status, "done");
+
+    // Once upstream is done, downstream immediately unlocks; awaits remains blocked.
+    assert.deepEqual(await readClaimableIds(), ["task-downstream"]);
+    assert.deepEqual(await readAutoClaimIds(), ["task-downstream"]);
+
+    // Retire awaits edge -> task-awaits unlocks as well.
+    const graph = (await f.host.read(
+      "lease-repo",
+      "repo.triadic.relationGraph",
+      { entity: "task/task-awaits" },
+      localAuth,
+    )) as {
+      readonly edges: readonly {
+        readonly relationId: string;
+        readonly relationType: string;
+        readonly workspaceRevision: number | null;
+      }[];
+    };
+    const awaitsRow = graph.edges.find((edge) => edge.relationType === "awaits");
+    assert.ok(awaitsRow, JSON.stringify(graph));
+    const answered = await f.command("node-one", {
+      kind: "relation-unrelate",
+      relationId: awaitsRow.relationId,
+      reason: "confirmed",
+      expectedVersion: awaitsRow.workspaceRevision ?? 1,
+    });
+    assert.equal(answered.outcome, "applied", JSON.stringify(answered));
+
+    assert.deepEqual([...(await readClaimableIds())].sort(), ["task-awaits", "task-downstream"]);
+    assert.deepEqual([...(await readAutoClaimIds())].sort(), ["task-awaits", "task-downstream"]);
+  },
+);

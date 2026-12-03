@@ -826,23 +826,17 @@ export async function reclaimClosedTaskWorktree(
   return { taskId, worktree, result, detail: reclaimDetail("Worktree", worktree, result) };
 }
 
-/** What a daemon start adds to the shared sweep: the orphan cancellations, and how the rows are reported. */
+/** Startup options for reporting reclaimed or retained worktrees. */
 export interface StartupTaskWorktreeReconciliation {
-  /** Cancels the child tasks rejected Squad attempts left behind; the caller's write surface owns how. */
-  readonly cancelSquadOrphans: () => Promise<void> | void;
   /** Removals and retentions a person can find later; defaults to the daemon log with a [task-worktree] prefix. */
   readonly report?: (note: string, warning: boolean) => void;
 }
 
-/**
- * What a daemon start runs once per attached repository: the same reconciliation a close runs, with one addition a
- * close cannot make — the cancelling writes for rejected Squad children, which would deadlock inside a write turn.
- */
+/** What a daemon start runs once per attached repository: reclaims abandoned task worktrees and logs outcomes. */
 export async function reconcileAbandonedTaskWorktrees(
   input: TaskWorktreeLifecycleInput,
-  startup: StartupTaskWorktreeReconciliation,
+  startup: StartupTaskWorktreeReconciliation = {},
 ): Promise<void> {
-  await startup.cancelSquadOrphans();
   const report =
     startup.report ?? ((note, warning) => (warning ? console.warn : console.log)(`[task-worktree] ${note}`));
   for (const row of await reconcileClosedTaskWorktrees(input)) {

@@ -1023,7 +1023,7 @@
         "explain": "Wire-response validator for `command-receipt/v2` GUI mutation receipts across entity commands, checking cut fidelity and optional boolean steerSupported only on runtime-spawn, and delegating committed acceptance intervals to kernel `validateReceiptAcceptance`.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:ea5981f0cb3fc098b67f9341e70fd1a8",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:21aec7726d2d58ebc04bcec2b42218c5",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt"
           }
         ],
@@ -1646,18 +1646,6 @@
         "order": 16
       },
       {
-        "id": "daemon/src/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt",
-        "symbol": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt",
-        "explain": "Wire-response validator for squad control command receipts and embedded authorization decision records.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt:b88c13711a3be2e69a539ba8ca546f66",
-            "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt"
-          }
-        ],
-        "order": 17
-      },
-      {
         "id": "daemon/src/protocol/daemon-protocol-validate-task.ts#validateSessionEnvironment",
         "symbol": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-task.ts#validateSessionEnvironment",
         "explain": "Wire DTO shape validator for runtime session environment metadata attached to projected task/dispatch views.",
@@ -1740,6 +1728,18 @@
           }
         ],
         "order": 35.5
+      },
+      {
+        "id": "daemon/src/runtime-report-collect-action.ts#hasActiveTaskThreadObserver",
+        "symbol": "packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver",
+        "explain": "Fast-path observer guard skipping projection lookups on commits when no persistent task thread is active in this repository.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver:e71e4e7b1b1d4fc3964105b4ee9075d8",
+            "route": "packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver"
+          }
+        ],
+        "order": 35.6
       },
       {
         "id": "daemon/src/runtime-resume-admission.ts#assertBareProviderSessionResumeIdentity",
@@ -1896,6 +1896,42 @@
           }
         ],
         "order": 48
+      },
+      {
+        "id": "daemon/src/task-thread-runtime.ts#hasConvergedSelfReportSince",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince",
+        "explain": "Read task:<taskId> inbox to check whether the persistent Commander thread recorded a converged self-report since creation.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince:4ddb0ae60930116087b7eb56e57fecba",
+            "route": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince"
+          }
+        ],
+        "order": 35.7
+      },
+      {
+        "id": "daemon/src/task-thread-runtime.ts#shouldPreserveLeaseAtSettlement",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement",
+        "explain": "Decide at runtime settlement whether a persistent task thread should preserve its parent task lease while releasing the provider slot into thread_waiting.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement:fcc5d4906aa5da097866c079c04a1986",
+            "route": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement"
+          }
+        ],
+        "order": 35.8
+      },
+      {
+        "id": "daemon/src/task-thread-spawner-bridge.ts#hasActiveRuntimeForTask",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask",
+        "explain": "Spawner bridge predicate checking whether the target task currently holds an active runtime handle.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask:bce9d726975e37ab0d67aa9f2279bba6",
+            "route": "packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask"
+          }
+        ],
+        "order": 35.9
       }
     ],
     "judgments": []

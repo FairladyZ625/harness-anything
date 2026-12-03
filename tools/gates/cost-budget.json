@@ -552,20 +552,12 @@
           "reason": "settings update runtime replaces one repository settings record; it has no collection input."
         },
         {
-          "actions": ["squad-cancel"],
-          "reason": "squad cancel runtime updates one squad; no squad member collection is read by this writer."
-        },
-        {
           "actions": ["squad-delete"],
           "reason": "compiled entity-delete event has one squad id and scalar reason; no squad collection is enumerated."
         },
         {
           "actions": ["squad-install"],
           "reason": "compiled entity upsert has one squad document; the catalog compiler consumes one target."
-        },
-        {
-          "actions": ["squad-run"],
-          "reason": "squad run runtime targets one squad run; it has no collection or batch field."
         },
         {
           "actions": ["task-annotate"],
@@ -751,9 +743,6 @@
         },
         "background:schedule-poll": {
           "measurements": ["schedule-poll"]
-        },
-        "background:squad-recovery": {
-          "measurements": ["squad-recovery"]
         },
         "background:startup-adopt": {
           "measurements": ["startup-adopt"]
@@ -1232,10 +1221,6 @@
         {
           "reads": ["background:host-reattach"],
           "reason": "Enumerates current registered repositories and opens each independently; current registry entries are input k (daemon-host-recovery.ts). Per-repository canonical startup readers are separately measured."
-        },
-        {
-          "reads": ["background:squad-reconcile"],
-          "reason": "After measured squad-recovery hydrates state, reconciles current active runs from its in-memory Map and keyed dispatch/task reads; loop population is active work k (squad-coordinator.ts:reconcile)."
         },
         {
           "reads": ["background:worktree-reconcile"],

@@ -1259,3 +1259,80 @@ test("settlement reads the worker's ruling from its own worktree and publishes i
   assert.equal(bareOutcomes[0]?.outcome, "failed");
   assert.equal(bare[0]?.ruling, undefined);
 });
+
+test("direct repository-diff stop with branch commits and closeout emits owner submit recovery", async (context) => {
+  const fixture = workerGitFixture(context, "settle-direct-repo-diff-owner-recovery", { reachableRemote: true }),
+    runtime = workerSettlementRuntime(fixture, { kindId: "agy", finalText: "wrote code and closeout" }),
+    outcomes: Record<string, unknown>[] = [],
+    outcomeBodies: string[] = [],
+    settleContext = workerSettlementContext(fixture, async (type, payload = {}, _opId?, _binding?, body?) => {
+      if (type === "runtime_session_outcome_observed") {
+        outcomes.push(payload);
+        outcomeBodies.push(String(body));
+      }
+      return {};
+    });
+  await publishExit(
+    {
+      ...settleContext,
+      requiredRuntimeProjection: () => deliveryProjection(null, "repository-diff", [], [], true),
+    },
+    runtime,
+    0,
+  );
+  assert.equal(outcomes[0]?.outcome, "stopped");
+  assert.match(outcomeBodies[0]!, /Task task_0123456789abcdef01234567 is not submitted/u);
+  assert.match(outcomeBodies[0]!, /ha task submit task_0123456789abcdef01234567 --as-owner/u);
+});
+
+test("direct task-package-artifact stop emits owner submit recovery only for deliverables", async (context) => {
+  const fixture = workerGitFixture(context, "settle-direct-docs-task-owner-recovery", {
+    reachableRemote: true,
+    delivery: false,
+  });
+  const packageDir = path.join(fixture.canonical, "harness", "tasks", `${fixtureTaskId}-fixture`);
+  const artifactsDir = path.join(packageDir, "artifacts");
+  const reportsDir = path.join(artifactsDir, "reports");
+  const outcomes: Record<string, unknown>[] = [];
+  const outcomeBodies: string[] = [];
+  const settleContext = workerSettlementContext(fixture, async (type, payload = {}, _opId?, _binding?, body?) => {
+    if (type === "runtime_session_outcome_observed") {
+      outcomes.push(payload);
+      outcomeBodies.push(String(body));
+    }
+    return {};
+  });
+  mkdirSync(reportsDir, { recursive: true });
+  writeFileSync(path.join(artifactsDir, ".gitkeep"), "");
+  writeFileSync(path.join(artifactsDir, "explainer.html"), "<html></html>\n");
+  writeFileSync(path.join(reportsDir, "dispatch_0123456789abcdef01234567.md"), "report\n");
+
+  await publishExit(
+    {
+      ...settleContext,
+      requiredRuntimeProjection: () => deliveryProjection(null, "task-package-artifact", [], [], false),
+    },
+    workerSettlementRuntime(fixture, { kindId: "agy", cwd: packageDir, finalText: "no deliverable yet" }),
+    0,
+  );
+  assert.equal(outcomes[0]?.outcome, "stopped");
+  assert.doesNotMatch(outcomeBodies[0]!, /ha task submit .* --as-owner/u);
+
+  writeFileSync(path.join(artifactsDir, "research-neon.md"), "# Research\n\nComplete.\n");
+  await publishExit(
+    {
+      ...settleContext,
+      requiredRuntimeProjection: () => deliveryProjection(null, "task-package-artifact", [], [], false),
+    },
+    workerSettlementRuntime(fixture, {
+      kindId: "agy",
+      runtimeSessionId: "runtime-settle-docs-delivered",
+      cwd: packageDir,
+      finalText: "research written",
+    }),
+    0,
+  );
+  assert.equal(outcomes[1]?.outcome, "stopped");
+  assert.match(outcomeBodies[1]!, /Task task_0123456789abcdef01234567 is not submitted/u);
+  assert.match(outcomeBodies[1]!, /ha task submit task_0123456789abcdef01234567 --as-owner/u);
+});

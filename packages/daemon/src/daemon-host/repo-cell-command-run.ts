@@ -3,7 +3,6 @@ import { continueSubmittedTask } from "./repo-cell-submit.ts";
 import { continueReviewRework } from "./task-return-dispatch.ts";
 import { runCompletionSources } from "./task-witness-runner.ts";
 import { executeRuntimeCollectAction } from "./runtime-report-collect-action.ts";
-import { requireSquadBusinessAction } from "./squad-runtime-ingress.ts";
 import { executionDelegationPath, readExecutionDelegations } from "./execution-delegation-store.ts";
 import {
   assertCurrentWriter,
@@ -37,12 +36,6 @@ import { compiledArtifactKinds, findArtifactKindContract } from "./artifact-enti
 import { admitRepoMode, builtinOccurrenceCommandTopology, entityActionCommandTopology } from "./repo-mode.ts";
 import { commandDescriptorForAction } from "./protocol/daemon-protocol.contract.ts";
 import { recoveryCommandPolicy } from "./recovery-state.ts";
-import {
-  executeSquadControl,
-  isSquadControlCommand,
-  squadControlRejected,
-  type SquadControlResult,
-} from "./squad-control-result.ts";
 import { deriveActionResult } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
 import { executeVerticalScriptAction, publishExecutedVerticalScript } from "./vertical-script-actions.ts";
 import { readBeforeWriteQueue, readsAuthoredWorktree } from "./write-queue-external-reads.ts";
@@ -58,7 +51,7 @@ import {
 } from "./runtime-execution-credential.ts";
 import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { dispatchTaskReview, prepareTaskReviewDispatch } from "./task-review-dispatch.ts";
-import { settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
+import { isAuthoredTreeUnmaterialized, settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
 
 const taskWritesWithProjectionSpecificNotFound = new Set(["task-annotate", "task-attest", "task-declare-executor"]);
 
@@ -154,7 +147,7 @@ export function makeRepoCellCommandRunner(
   signal?: AbortSignal,
   onExecutionStart?: () => void,
   queueObservation?: RepoCellQueueObservation,
-) => Promise<WriteReceipt | SquadControlResult> {
+) => Promise<WriteReceipt> {
   let settlingRecovery: string | null = null;
   const run = async (
     action: RepoTaskAction,
@@ -164,7 +157,7 @@ export function makeRepoCellCommandRunner(
     executionStarted?: () => void,
     queueObservation?: RepoCellQueueObservation,
     continueReturn = true,
-  ): Promise<WriteReceipt | SquadControlResult> => {
+  ): Promise<WriteReceipt> => {
     if (context.state !== "attached")
       await context.attemptRecovery(recoveryCommandPolicy(action.kind, context.causeClass)?.settlesLatch === true);
     if (action.kind === "task-review-execution")
@@ -315,14 +308,13 @@ export function makeRepoCellCommandRunner(
           return initial;
         })
         .catch((error) => failAction(context, action, binding, error));
-    const appendCompletionWarnings = async <T extends WriteReceiptDraft | WriteReceipt | SquadControlResult>(
+    const appendCompletionWarnings = async <T extends WriteReceiptDraft | WriteReceipt>(
       receipt: T,
       authorizedBinding: RepoCellBinding,
     ): Promise<T> => {
       if (
         (action.kind === "task-submit" || action.kind === "task-settle" || action.kind === "task-witness-rerun") &&
         typeof action.taskId === "string" &&
-        !isSquadControlCommand(action.kind) &&
         "opId" in receipt &&
         (receipt.outcome === "applied" ||
           (receipt.outcome === "pending" && (receipt as WriteReceipt).status === "accepted_durable"))
@@ -345,7 +337,7 @@ export function makeRepoCellCommandRunner(
       execute: (authorizationDecision?: AuthorizationDecision) => WriteReceiptDraft | Promise<WriteReceiptDraft>,
       ingest?: (authorizationDecision?: AuthorizationDecision) => void,
       continueOnApplied = continueReturn,
-    ): Promise<WriteReceipt | SquadControlResult> => {
+    ): Promise<WriteReceipt> => {
       context.queueDepth += 1;
       let queuedDecision: AuthorizationDecision | undefined,
         replaceAfterPublication = false;
@@ -411,20 +403,10 @@ export function makeRepoCellCommandRunner(
               return receipt;
             }
           }
-          requireSquadBusinessAction(context.projection, action, binding);
           // Ingested reads are their own accepted commands, recorded before the execution interval
           // opens: a failed execution must never adopt one of them as its accepted outcome.
           ingest?.(queuedDecision);
           try {
-            if (isSquadControlCommand(action.kind)) {
-              const controlled = await executeSquadControl(
-                context.extracted,
-                action,
-                queuedDecision ? { ...binding, authorizationDecision: queuedDecision } : binding,
-              );
-              context.replica.kick();
-              return controlled;
-            }
             const executed = context.withHumanSummary(await execute(queuedDecision)),
               explained = explainEdgeTaskConsentScopeMismatch(executed, action, binding.source),
               receipt = recordRejection(
@@ -445,8 +427,6 @@ export function makeRepoCellCommandRunner(
             context.replica.kick();
             return receipt;
           } catch (error) {
-            if (isSquadControlCommand(action.kind))
-              return squadControlRejected(action.kind, failAction(context, action, binding, error, queuedDecision));
             // A coded rejection is this command's own determinate verdict, even after an earlier step
             // (one of several ingested runs, a facade's witness) was accepted as its own command.
             const code = cellErrorCode(error);
@@ -686,7 +666,12 @@ export function makeRepoCellCommandRunner(
       if (rerunDecision.outcome !== "allowed") return receipt;
       return await appendCompletionWarnings(receipt, { ...binding, authorizationDecision: rerunDecision });
     }
-    const needsWorktree = readsAuthoredWorktree(action, binding.source, context.projection);
+    const needsWorktree = readsAuthoredWorktree(
+      action,
+      binding.source,
+      context.projection,
+      isAuthoredTreeUnmaterialized(context.extracted),
+    );
     const runAfterWorktreeReady = async () => {
       const pending = needsWorktree ? settleAuthoredMaterialization(context.store, action.kind) : null,
         failedSettlement = pending

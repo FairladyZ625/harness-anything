@@ -13,7 +13,6 @@ import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-comman
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { rejectHostAction } from "../src/daemon-host/daemon-host-errors.ts";
 import { withAuthorizationDecision } from "../src/daemon-host/repo-cell-authorization.ts";
-import { settleSquadChildAssignment } from "../src/daemon-host/repo-cell-squad-child.ts";
 import { failed } from "../src/daemon-host/repo-cell-settlement.ts";
 import { publishExecutedVerticalScript } from "../src/daemon-host/vertical-script-actions.ts";
 import { pushWorkerBranch } from "../src/daemon-host/runtime-worker-push.ts";
@@ -850,46 +849,6 @@ test("a task with no managed worktree publishes a refusal naming the missing bra
     await cell?.close();
     removeTempRepository(rootDir);
   }
-});
-
-test("a squad child refusal names the child's own code instead of dumping its receipt", async () => {
-  // `settleSquadChildAssignment` is the real producer of the four child codes. A released child whose
-  // release is refused must report the daemon's sentence plus the child's code — never the child
-  // receipt, which carries raw evidence and sometimes a remote's stderr.
-  const taskId = "task_squad_child_release",
-    cell = {
-      projection: {
-        read: () => ({
-          snapshot: {
-            task: { taskId, status: "active" },
-            lease: { executionId: "exec-child", version: 1 },
-          },
-        }),
-      },
-      taskSurfaceWrite: () => ({
-        outcome: "op_rejected",
-        code: "invalid_transition",
-        evidence: "raw",
-        message: "remote: ghp_realtokenvalue123",
-        summary: "lease release refused by the remote",
-      }),
-      cellCodedError: (code: string, message: string) => Object.assign(new Error(message), { code }),
-    } as never;
-  await assert.rejects(
-    settleSquadChildAssignment(
-      cell,
-      { taskId, runtimeSessionId: null, reason: "stage ended" },
-      { actor: { principal: { personId: "person-owner" }, executor: null }, source: "local" },
-      async () => ({}) as never,
-    ),
-    (error: Error & { code?: string; message: string }) => {
-      assert.equal(error.code, "invalid_transition");
-      assert.match(error.message, /The squad child lease was not released\./u);
-      assert.match(error.message, /\(code: invalid_transition\)/u);
-      assert.doesNotMatch(error.message, /ghp_realtokenvalue123|raw/u, error.message);
-      return true;
-    },
-  );
 });
 
 test("a vertical script rejection names the status and report keys, never the report values", () => {
