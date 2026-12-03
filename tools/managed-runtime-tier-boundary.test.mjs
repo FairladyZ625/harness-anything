@@ -1,15 +1,18 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { deriveTestTierManifest } from "./test-tier-manifest.mjs";
 import {
   findManagedRuntimeTierViolations,
   formatManagedRuntimeTierViolation,
-  managedRuntimeFixtures,
+  managedRuntimeDownloadSite,
 } from "./managed-runtime-tier-boundary.mjs";
 
+const repoRoot = path.resolve(import.meta.dirname, "..");
 const pgDir = "packages/storage/test/postgres";
-const sink = `${pgDir}/managed-postgres.fixture.ts`;
+const pgSink = `${pgDir}/managed-postgres.fixture.ts`;
 const runtimeFixture = `${pgDir}/pg-runtime.fixture.ts`;
 
 function check(files) {
@@ -27,13 +30,20 @@ function check(files) {
 }
 
 const fixtures = {
-  [sink]: 'import { Pool } from "pg";\nexport async function startManagedPostgresFixture() {}\n',
+  [pgSink]:
+    'import { ManagedRbacService } from "@harness-anything/authorization/keycloak/managed-rbac-service";\n' +
+    "export const binaries = () => new ManagedRbacService(root, host()).ensurePostgresBinaries();\n",
   [runtimeFixture]:
-    'import { startManagedPostgresFixture } from "./managed-postgres.fixture.ts";\nexport async function pgRuntimeFixture() {}\n',
+    'import { binaries } from "./managed-postgres.fixture.ts";\nexport async function pgRuntimeFixture() {}\n',
 };
 
-test("the boundary names the managed PostgreSQL fixture that downloads the runtime", () => {
-  assert.deepEqual(managedRuntimeFixtures, [sink]);
+const keycloakBootstrap = (ports) =>
+  `const service = createIdentityManagement(root${ports});\nawait service.run({ operation: "bootstrap", mode: "managed" });\n`;
+
+test("the real managed PostgreSQL fixture and managed Keycloak bootstrap are detected as download sites", () => {
+  for (const file of [pgSink, "packages/daemon/test/managed-rbac-relocation.integration.test.ts"]) {
+    assert.notEqual(managedRuntimeDownloadSite(file, readFileSync(path.join(repoRoot, file), "utf8")), null, file);
+  }
 });
 
 test("positive control: a fast or contract test reaching pgRuntimeFixture is rejected with its chain and fix", () => {
@@ -43,13 +53,44 @@ test("positive control: a fast or contract test reaching pgRuntimeFixture is rej
       ...fixtures,
       [file]: `// harness-test-tier: ${tier}\nimport { pgRuntimeFixture } from "./pg-runtime.fixture.ts";\n`,
     });
-    assert.deepEqual(violations, [{ file, tier, chain: [file, runtimeFixture, sink] }]);
+    assert.deepEqual(violations, [{ file, tier, chain: [file, runtimeFixture, pgSink], line: 2 }]);
     const message = formatManagedRuntimeTierViolation(violations[0]);
-    assert.match(message, new RegExp(`${tier} test reaches a managed PostgreSQL runtime fixture`, "u"));
-    assert.match(message, /misfiled\.test\.ts -> .*pg-runtime\.fixture\.ts -> .*managed-postgres\.fixture\.ts/u);
+    assert.match(message, new RegExp(`${tier} test reaches a managed runtime download`, "u"));
+    assert.match(message, /misfiled\.test\.ts -> .*pg-runtime\.fixture\.ts -> .*managed-postgres\.fixture\.ts:2/u);
     assert.match(message, /\*\.integration\.test\.\*/u);
     assert.match(message, /harness-test-tier: integration/u);
   }
+});
+
+test("positive control: a fast test bootstrapping managed Keycloak with the network fetch is rejected", () => {
+  const cases = {
+    "packages/daemon/test/kc-default.test.ts": keycloakBootstrap(""),
+    "packages/daemon/test/kc-no-fetch.test.ts": keycloakBootstrap(', { platform: "linux" }'),
+    "packages/daemon/test/kc-global.test.ts": keycloakBootstrap(", { fetch: globalThis.fetch }"),
+    "packages/daemon/test/kc-new.test.ts":
+      "const service = new ManagedRbacService(root, host, { spawn });\nawait service.run({ mode: 'managed' });\n",
+    "packages/daemon/test/kc-upgrade.test.ts":
+      'const s = createIdentityManagement(root, { fetch });\nawait s.run({ operation: "upgrade", mode: "managed" });\n',
+  };
+  for (const [file, source] of Object.entries(cases)) {
+    const violations = check({ [file]: `// harness-test-tier: fast\n${source}` });
+    assert.equal(violations.length, 1, file);
+    assert.deepEqual(violations[0].chain, [file], file);
+    assert.match(formatManagedRuntimeTierViolation(violations[0]), /PostgreSQL\/Keycloak\/Java/u);
+  }
+  const helper = "packages/daemon/test/kc.fixture.ts";
+  const viaHelper = check({
+    [helper]: keycloakBootstrap(""),
+    "packages/daemon/test/kc-helper.test.ts": '// harness-test-tier: contract\nimport "./kc.fixture.ts";\n',
+  });
+  assert.deepEqual(viaHelper, [
+    {
+      file: "packages/daemon/test/kc-helper.test.ts",
+      tier: "contract",
+      chain: ["packages/daemon/test/kc-helper.test.ts", helper],
+      line: 1,
+    },
+  ]);
 });
 
 test("positive control: indirect reach through a cross-package helper, re-export, type import or dynamic import is rejected", () => {
@@ -71,19 +112,34 @@ test("positive control: indirect reach through a cross-package helper, re-export
     const violations = check({ ...fixtures, ...helpers, [file]: `// harness-test-tier: fast\n${source}` });
     assert.equal(violations.length, 1, file);
     assert.equal(violations[0].file, file);
-    assert.equal(violations[0].chain.at(-1), sink);
+    assert.equal(violations[0].chain.at(-1), pgSink);
   }
 });
 
-test("negative control: integration tests and fast tests that stay off the fixture pass", () => {
+test("negative control: integration tests and fast tests with a fake fetch or no runtime install pass", () => {
   assert.deepEqual(
     check({
       ...fixtures,
       [`${pgDir}/real-pg.integration.test.ts`]:
         '// harness-test-tier: integration\nimport { pgRuntimeFixture } from "./pg-runtime.fixture.ts";\n',
+      "packages/daemon/test/kc-real.integration.test.ts": `// harness-test-tier: integration\n${keycloakBootstrap("")}`,
+      "packages/daemon/test/kc-fake-fetch.test.ts": `// harness-test-tier: fast\n${keycloakBootstrap(
+        ", { fetch: async () => new Response(null) }",
+      )}`,
+      "packages/daemon/test/kc-local-fetch.test.ts":
+        "// harness-test-tier: fast\nconst fetch = async () => new Response(null);\n" +
+        keycloakBootstrap(", { fetch }"),
+      "packages/daemon/test/kc-spread.test.ts": `// harness-test-tier: fast\n${keycloakBootstrap(", { ...ports }")}`,
+      "packages/daemon/test/kc-variable.test.ts": `// harness-test-tier: fast\n${keycloakBootstrap(", managedPorts")}`,
+      "packages/daemon/test/kc-external.test.ts":
+        '// harness-test-tier: fast\nconst s = createIdentityManagement(root);\nawait s.run({ mode: "external", url });\n',
+      "packages/daemon/test/kc-health.test.ts":
+        '// harness-test-tier: fast\nconst s = createIdentityManagement(root);\nawait s.run({ mode: "managed", operation: "health" });\n',
+      "packages/daemon/test/kc-download-retry.test.ts":
+        "// harness-test-tier: fast\nconst s = new ManagedRbacService(root, host, { fetch: fake });\nawait s.ensurePostgresBinaries();\n",
       [`${pgDir}/pure.test.ts`]:
         '// harness-test-tier: fast\nimport { Pool } from "pg";\nimport { helper } from "./pure.helper.ts";\n// pgRuntimeFixture is only named in a comment\n',
-      [`${pgDir}/pure.helper.ts`]: 'export const helper = "pgRuntimeFixture";\n',
+      [`${pgDir}/pure.helper.ts`]: 'export const helper = "new ManagedRbacService(root).ensurePostgresBinaries()";\n',
       [`${pgDir}/contract.test.ts`]: '// harness-test-tier: contract\nimport { missing } from "./not-on-disk.ts";\n',
     }),
     [],

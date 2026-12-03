@@ -2,63 +2,151 @@ import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 
-// Test fixtures that download and start a managed PostgreSQL runtime. The fast-contract and
-// crlf-checkout CI lanes restore no managed-runtime cache (HARNESS_MANAGED_POSTGRES_CACHE_DIR), so a
-// fast or contract test that reaches one of these cold-downloads PostgreSQL from GitHub on every
-// run and fails on upstream HTTP 429. Only integration lanes mount the cache.
-export const managedRuntimeFixtures = Object.freeze(["packages/storage/test/postgres/managed-postgres.fixture.ts"]);
-
+// Every managed runtime (PostgreSQL, Keycloak, Java) is downloaded by ManagedRbacService#installArtifact
+// through its `fetch` port, which defaults to the global network fetch. The fast-contract and
+// crlf-checkout CI lanes restore no managed-runtime cache (HARNESS_MANAGED_POSTGRES_CACHE_DIR,
+// HARNESS_MANAGED_KEYCLOAK_CACHE_DIR), so a fast or contract test that reaches such a download
+// cold-fetches the runtime from upstream on every run and fails on HTTP 429. Only integration lanes
+// mount the cache.
+const constructionPattern = /\bnew ManagedRbacService\(|\bcreateIdentityManagement\(/u;
+const installPattern = /\.ensurePostgresBinaries\(|\bmode:\s*["']managed["']/u;
+const installOperations = new Set(["bootstrap", "upgrade"]);
 const cachelessTiers = Object.freeze(["fast", "contract"]);
 
 /**
- * Lists fast/contract tests whose relative import closure reaches a managed-runtime fixture.
- * Test fixtures are never exported by a workspace package, so only relative specifiers can reach
- * them; following relative imports is therefore complete for this sink set.
+ * Returns the 1-based line of a managed identity service built with the network fetch when the same
+ * file also installs a managed runtime (`ensurePostgresBinaries()`, or `run({ mode: "managed" })`
+ * bootstrap/upgrade); otherwise null. A service whose ports inject `fetch` (or are not a literal)
+ * cannot download, and a construction that never installs cannot either.
+ */
+export function managedRuntimeDownloadSite(file, source) {
+  if (!constructionPattern.test(source) || !installPattern.test(source)) return null;
+  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const constructions = [];
+  let installs = false,
+    declaresFetch = false;
+  const visit = (node) => {
+    if (
+      (ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "fetch"
+    )
+      declaresFetch = true;
+    if (ts.isImportSpecifier(node) && node.name.text === "fetch") declaresFetch = true;
+    const ports = constructionPorts(node);
+    if (ports !== undefined) constructions.push({ node, ports });
+    if (isManagedInstall(node)) installs = true;
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  if (!installs) return null;
+  const network = constructions.find(({ ports }) => usesNetworkFetch(ports, declaresFetch));
+  return network === undefined ? null : sourceFile.getLineAndCharacterOfPosition(network.node.getStart()).line + 1;
+}
+
+/**
+ * Lists fast/contract tests whose relative import closure (the test included) reaches a managed
+ * runtime download site. Test-side helpers are never exported by a workspace package, so only
+ * relative specifiers can reach them; following relative imports is therefore complete for them.
  */
 export function findManagedRuntimeTierViolations({
   repoRoot,
   manifest,
   readSource,
-  fixtures = managedRuntimeFixtures,
   fileExists = (file) => {
     const absolute = path.join(repoRoot, file);
     return existsSync(absolute) && statSync(absolute).isFile();
   },
 }) {
-  const sinks = new Set(fixtures);
+  const sources = new Map();
+  const sourceOf = (file) => {
+    if (!sources.has(file)) sources.set(file, readSource(file));
+    return sources.get(file);
+  };
+  const sites = new Map();
+  const siteOf = (file) => {
+    if (!sites.has(file)) sites.set(file, managedRuntimeDownloadSite(file, sourceOf(file)));
+    return sites.get(file);
+  };
   const importsByFile = new Map();
   const importsOf = (file) => {
-    let imports = importsByFile.get(file);
-    if (imports === undefined) {
-      imports = relativeImports(file, readSource(file), fileExists);
-      importsByFile.set(file, imports);
-    }
-    return imports;
+    if (!importsByFile.has(file)) importsByFile.set(file, relativeImports(file, sourceOf(file), fileExists));
+    return importsByFile.get(file);
   };
   const violations = [];
   for (const tier of cachelessTiers) {
     for (const test of manifest[tier] ?? []) {
-      const chain = findChain(test, sinks, importsOf);
-      if (chain !== null) violations.push({ file: test, tier, chain });
+      const chain = findChain(test, siteOf, importsOf);
+      if (chain !== null) violations.push({ file: test, tier, chain, line: siteOf(chain.at(-1)) });
     }
   }
   return violations;
 }
 
-export function formatManagedRuntimeTierViolation({ file, tier, chain }) {
+export function formatManagedRuntimeTierViolation({ tier, chain, line }) {
   return (
-    `${tier} test reaches a managed PostgreSQL runtime fixture: ${chain.join(" -> ")}. ` +
-    "fast-contract and crlf-checkout restore no managed runtime cache; rename the file to " +
+    `${tier} test reaches a managed runtime download (PostgreSQL/Keycloak/Java): ${chain.join(" -> ")}:${line} ` +
+    "builds a managed identity service with the network fetch and installs a runtime. fast-contract and " +
+    "crlf-checkout restore no managed runtime cache; inject a fake `fetch`, or rename the file to " +
     "*.integration.test.* and mark it `// harness-test-tier: integration`."
   );
 }
 
-function findChain(start, sinks, importsOf) {
+function constructionPorts(node) {
+  const isNew = ts.isNewExpression(node);
+  if (!isNew && !ts.isCallExpression(node)) return undefined;
+  const callee = node.expression,
+    name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : "";
+  if (isNew ? name !== "ManagedRbacService" : name !== "createIdentityManagement") return undefined;
+  return node.arguments?.[isNew ? 2 : 1] ?? null;
+}
+
+function usesNetworkFetch(ports, declaresFetch) {
+  if (ports === null) return true;
+  if (!ts.isObjectLiteralExpression(ports)) return false;
+  const fetchPort = ports.properties.find(
+    (property) => property.name !== undefined && propertyName(property.name) === "fetch",
+  );
+  if (fetchPort === undefined) return !ports.properties.some(ts.isSpreadAssignment);
+  if (ts.isShorthandPropertyAssignment(fetchPort)) return !declaresFetch;
+  if (!ts.isPropertyAssignment(fetchPort)) return false;
+  const value = fetchPort.initializer;
+  if (ts.isIdentifier(value)) return value.text === "fetch" && !declaresFetch;
+  return (
+    ts.isPropertyAccessExpression(value) &&
+    value.name.text === "fetch" &&
+    ts.isIdentifier(value.expression) &&
+    value.expression.text === "globalThis"
+  );
+}
+
+function isManagedInstall(node) {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
+  const method = node.expression.name.text;
+  if (method === "ensurePostgresBinaries") return true;
+  const request = node.arguments[0];
+  if (method !== "run" || request === undefined || !ts.isObjectLiteralExpression(request)) return false;
+  const literal = (key) => {
+    const property = request.properties.find(
+      (candidate) => ts.isPropertyAssignment(candidate) && propertyName(candidate.name) === key,
+    );
+    if (property === undefined) return undefined;
+    return ts.isStringLiteralLike(property.initializer) ? property.initializer.text : null;
+  };
+  const operation = literal("operation");
+  return literal("mode") === "managed" && (operation === undefined || installOperations.has(operation));
+}
+
+function propertyName(name) {
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined;
+}
+
+function findChain(start, siteOf, importsOf) {
   const parent = new Map([[start, null]]);
   const queue = [start];
   for (let index = 0; index < queue.length; index += 1) {
     const file = queue[index];
-    if (sinks.has(file)) {
+    if (siteOf(file) !== null) {
       const chain = [];
       for (let node = file; node !== null; node = parent.get(node)) chain.unshift(node);
       return chain;

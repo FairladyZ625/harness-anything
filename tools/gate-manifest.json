@@ -1118,7 +1118,7 @@
       ],
       "consumerScope": [
         "first-line tier markers for every discovered package and tool test",
-        "fast and contract tests must not reach a managed PostgreSQL runtime fixture"
+        "fast and contract tests must not reach a managed PostgreSQL/Keycloak runtime download"
       ],
       "githubContext": {
         "requiredContexts": ["quick-gates"],
