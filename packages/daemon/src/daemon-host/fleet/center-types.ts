@@ -69,6 +69,12 @@ export interface FleetCenterOptions {
   readonly replicationRetentionWindowCommits?: number;
   /** An idle replication stream sends `replica.progress` this often, so a dead peer is noticed. */
   readonly replicationKeepaliveMs?: number;
+  /** Bounded keepalive probe timeout when a competing replica.start challenges an existing connection. */
+  readonly replicationProbeTimeoutMs?: number;
+  /** Steady-state ACK timeout for replica.progress/commit acknowledgements on center. */
+  readonly replicationAckTimeoutMs?: number;
+  /** Bounded write-drain timeout for a stalled replication socket on center. */
+  readonly replicationWriteTimeoutMs?: number;
   readonly port?: number;
   readonly hostname?: string;
   /** Overrides the default hello window for an unauthenticated connection (tests, slow-link tuning). */
@@ -126,6 +132,7 @@ export interface FleetCenterOptions {
     frame: Extract<ReplicationFrame, { readonly type: "replica.start" }>,
     peer: ReplicationPeer,
     signal: AbortSignal,
+    control?: import("./center-transport.ts").ReplicationSessionControl,
   ) => Promise<void>;
   /** Cross-host switchover control handler (candidate registration, status probe, activation, invalidation). */
   readonly onSwitchoverControl?: import("./center-switchover-transport.ts").FleetSwitchoverControlPort;
@@ -202,6 +209,7 @@ export type State = { uploads: Record<string, Upload> };
 
 export type SessionWindow = {
   readonly holderId: string;
+  readonly capabilities: ReadonlySet<string>;
   readonly drainedBytes: () => number;
   readonly requestRepos: Map<string, string>;
   readonly retainRetirementReply: (request: FleetFrameV1) => void;

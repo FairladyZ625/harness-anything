@@ -1836,6 +1836,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
                 materialized = applyFleetMirrorCut(viewRoot, config.repoId, rootDir, "replica-confirmed", {
                   changedPaths: effectivePaths,
                 });
+              if (materialized.degradedSymbolicLinks?.length)
+                input.recordLifecycle?.({
+                  event: "diagnostics",
+                  repoId: repo.repoId,
+                  code: "symlink_eperm_pointer_fallback",
+                  reason: `Materialized ${materialized.degradedSymbolicLinks.length} canonical symbolic link(s) as regular pointer file(s) after Windows EPERM: ${materialized.degradedSymbolicLinks.map((entry) => entry.path).join(", ")}`,
+                });
               if (materialized.outcome === "pull_blocked") throw pullBlockedMirrorError(materialized);
             },
             observeConfirm: (failure) =>

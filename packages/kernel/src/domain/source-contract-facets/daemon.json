@@ -555,7 +555,7 @@
         "explain": "Fleet mTLS wire-frame codec validating closed schema discriminants, request IDs and per-command payload shapes across center/edge RPC frames.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/command-protocol.ts#validateFleetFrame:b8a102f972c022d61c6867c1adfa15c0",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/command-protocol.ts#validateFleetFrame:9ded20bcfcdf5612a8367b7a35505145",
             "route": "packages/daemon/src/daemon-host/fleet/command-protocol.ts#validateFleetFrame"
           }
         ],

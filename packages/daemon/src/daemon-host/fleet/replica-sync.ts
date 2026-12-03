@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { consumeKnownError } from "@harness-anything/kernel";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import type { CenterMovedDetails } from "@harness-anything/storage";
@@ -236,6 +237,7 @@ export function waitForFleetReplicaReady(
 }
 /** One long-lived stream per node and repository; it reconnects with backoff only after a failure. */
 export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<void> {
+  const daemonInstanceId = options.daemonInstanceId ?? randomUUID();
   const key = syncKey(options),
     previous = streams.get(key),
     stream = {
@@ -422,6 +424,7 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
       const resumeOnly = typeof options.resumeOnly === "function" ? options.resumeOnly() : options.resumeOnly,
         attempt = await runSyncAttempt({
           ...options,
+          daemonInstanceId,
           resumeOnly,
           signal: AbortSignal.any([stopSignal, stream.connection.signal]),
           onApplied: async (position, changedPaths) => {
