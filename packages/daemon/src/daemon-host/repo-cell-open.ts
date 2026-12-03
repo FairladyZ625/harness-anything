@@ -1156,6 +1156,7 @@ export async function openRepoWriterCell(
     lock,
   };
   const api = createRepoCellApi(apiContext);
+  api.liveRuntimeActivity = (runtimeSessionId: string) => runtimeSpawner.runtimeHandleActivity(runtimeSessionId);
   return Object.assign(api, {
     backup,
     pruneReplicationLog,

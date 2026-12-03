@@ -1,5 +1,4 @@
 import type { CloudRuntimeExecutionTarget } from "./runtime-execution-target.ts";
-import { isZombieReapOutcome } from "./runtime-zombie-reap.ts";
 /**
  * Dispatch lifecycle aggregate (dec_AEB05951C69E47FCE53E53C341 CH1/CH2, design F1).
  *
@@ -22,6 +21,7 @@ import { isZombieReapOutcome } from "./runtime-zombie-reap.ts";
  *   `awaiting_ruling` only after the stop is proven and that lease has been released.
  */
 import {
+  isZombieReapOutcome,
   validRuntimeLaunchPermissionMode,
   validRuntimePermissionModeSource,
   type AgentRuntimeEventV1,

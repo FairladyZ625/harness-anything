@@ -1659,6 +1659,7 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
       processTableTimeoutMs: 10_000,
       exitPollMs: 25,
       terminationGraceMs: 500,
+      cancelForceKillGraceMs: 10_000,
       streamPollMs: 250,
       firstRecordPollMs: 10,
       groupSweepAttempts: 80,

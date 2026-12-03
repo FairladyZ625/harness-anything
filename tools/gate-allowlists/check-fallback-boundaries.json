@@ -317,6 +317,7 @@
       "packages/daemon/src/daemon-host/runtime-dispatch-evidence.ts#scrubJsonLines",
       "packages/daemon/src/daemon-host/runtime-orchestration.ts#orchestrateRuntimeBatch",
       "packages/daemon/src/daemon-host/runtime-orchestration.ts#worker",
+      "packages/daemon/src/daemon-host/runtime-spawn-active.ts#publishActivityHeartbeat",
       "packages/daemon/src/daemon-host/runtime-spawn-fallback.ts#scheduleFallbackContinuation",
       "packages/daemon/src/daemon-host/runtime-spawn-mission.ts#prepareRuntimeInstance",
       "packages/daemon/src/daemon-host/runtime-spawn-process.ts#drain",

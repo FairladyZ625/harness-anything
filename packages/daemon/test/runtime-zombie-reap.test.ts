@@ -9,13 +9,39 @@ import {
   type DispatchLifecycleInput,
 } from "@harness-anything/kernel";
 import { reduceRuntimeSession, type RuntimeSession } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
-import { judgeRuntimeZombieReap } from "@harness-anything/kernel/internal/domain/runtime-zombie-reap.ts";
+import { judgeRuntimeZombieReap } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { openRuntimeZombieReaper, reapLocalZombieSessions } from "../src/daemon-host/runtime-zombie-reaper.ts";
 import type { RepoCell, RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 
 const minute = 60_000;
 const thresholds = { hardLimitMs: 120 * minute, heartbeatStaleMs: 2 * minute, cancelUnackedMs: 2 * minute };
 const now = Date.parse("2026-12-03T06:15:00.000Z");
+
+test("flowing output past the hard ceiling is not a hard-limit reap, and a silent local process is not either", () => {
+  assert.equal(
+    judgeRuntimeZombieReap({
+      nowMs: now,
+      admittedAtMs: now - 121 * minute,
+      lastObservedAtMs: now - 121 * minute,
+      liveOutputAtMs: now - 5_000,
+      cancelRequestedAtMs: null,
+      ...thresholds,
+    }),
+    null,
+  );
+  assert.equal(
+    judgeRuntimeZombieReap({
+      nowMs: now,
+      admittedAtMs: now - 121 * minute,
+      lastObservedAtMs: now - 121 * minute,
+      liveOutputAtMs: now - 121 * minute,
+      locallyHeldLive: true,
+      cancelRequestedAtMs: null,
+      ...thresholds,
+    }),
+    null,
+  );
+});
 
 test("a fresh heartbeat is never a zombie, even past the hard ceiling", () => {
   assert.equal(
@@ -113,6 +139,22 @@ test("the center reaper publishes one abandonment and skips a live or cloud sess
     "2026-12-03T06:15:00.000Z",
   );
   assert.deepEqual([...cloud], []);
+});
+
+test("a live process past the hard limit with output flowing and no canonical events is not reaped", async () => {
+  const admittedAt = "2026-12-03T02:13:00.000Z",
+    nowIso = "2026-12-03T06:15:00.000Z",
+    host = cell(sessionRow(admittedAt, null), admittedAt),
+    reaped = await reapLocalZombieSessions(host, binding, nowIso, () => ({
+      processAlive: true,
+      outputAtMs: Date.parse(nowIso) - 5_000,
+    }));
+  assert.deepEqual([...reaped], []);
+  assert.equal(host.actions.length, 0);
+  const silentHost = cell(sessionRow(admittedAt, null), admittedAt),
+    silent = await reapLocalZombieSessions(silentHost, binding, nowIso);
+  assert.deepEqual([...silent], ["runtime_7826aea6cacf6d7bdc311813"]);
+  assert.equal(silentHost.actions[0]?.payload.reasonCode, "watchdog_hard_limit");
 });
 
 test("a pending lifecycle page is surfaced instead of being treated as an empty fleet", async () => {

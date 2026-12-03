@@ -5,7 +5,7 @@ import path from "node:path";
 import type { CanonicalSquadRun, DispatchLifecycleView, RuntimeResultClaim } from "@harness-anything/kernel";
 import { consumeKnownError } from "@harness-anything/kernel";
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import { ownerCancelForceKillReasonCode } from "@harness-anything/kernel/internal/domain/runtime-zombie-reap.ts";
+import { ownerCancelForceKillReasonCode } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import {
   readDispatchStream,
   readDispatchStreamSummary,

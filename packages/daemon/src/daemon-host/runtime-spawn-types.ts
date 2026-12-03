@@ -270,6 +270,10 @@ export type ActiveRuntime = {
   readonly stallTimeoutMs: number;
   /** Last provider event or workspace change observed by the owner daemon. */
   lastProgressAtMs: number;
+  /** Latest stdout chunk or progress clock. Streaming does not write a canonical event. */
+  lastOutputAtMs: number;
+  /** Last bounded canonical liveness heartbeat published for flowing output. */
+  lastCanonicalActivityAtMs: number;
   /** Last provider or workspace event that was real progress; reconnect attempts stay out so the
    * provider-unreachable judgment and the reconnect stamp share one clock. */
   lastRealProgressAtMs: number;
@@ -277,7 +281,7 @@ export type ActiveRuntime = {
   providerUnreachable: RuntimeProviderUnreachable | null;
   workspaceActivityCount: number;
   stalledAt: string | null;
-  recordProviderProgress: (() => void) | null;
+  recordProviderProgress: (() => void | Promise<void>) | null;
   recordWorkspaceProgress: ((observedAtMs?: number) => void | Promise<void>) | null;
   /** Whether the underlying worker host emits correlated remote steer outcome records (F17). */
   readonly steerReceiptCapable?: boolean;

@@ -4,10 +4,7 @@ import {
   DISPATCH_LIFECYCLE_PAGE_LIMIT,
   type DispatchLifecycleView,
 } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
-import {
-  judgeRuntimeZombieReap,
-  nativePrintSpanMs,
-} from "@harness-anything/kernel/internal/domain/runtime-zombie-reap.ts";
+import { judgeRuntimeZombieReap, nativePrintSpanMs } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import type { RepoCell, RepoCellBinding } from "./repo-cell-types.ts";
 
 export function zombieReapThresholds(): {
@@ -45,15 +42,22 @@ export function openRuntimeZombieReaper(input: {
   return { close };
 }
 
+export interface LiveRuntimeHold {
+  readonly processAlive: boolean;
+  /** Wall time of the latest stdout, provider frame, or workspace progress on this daemon. */
+  readonly outputAtMs: number;
+}
+
 /**
  * Release provider slots the edge has stopped reporting. The published outcome is an abandonment:
- * it does not claim the process group was proven stopped, and a session with a fresh heartbeat
- * is not selected.
+ * it does not claim the process group was proven stopped. A fresh canonical observation, flowing
+ * output, or a process this daemon still holds is not a hard-limit reap.
  */
 export async function reapLocalZombieSessions(
   cell: Pick<RepoCell, "read" | "readDispatchLifecycle" | "runtimeIngress">,
   binding: RepoCellBinding,
   nowIso: string,
+  liveRuntime: (runtimeSessionId: string) => LiveRuntimeHold | null = () => null,
 ): Promise<readonly string[]> {
   const thresholds = zombieReapThresholds(),
     nowMs = Date.parse(nowIso),
@@ -67,7 +71,7 @@ export async function reapLocalZombieSessions(
     });
     if (page.status !== "ready") throw new ProjectionPendingError();
     for (const row of page.rows) {
-      const sessionId = await reapOne(cell, binding, row, nowIso, nowMs, thresholds);
+      const sessionId = await reapOne(cell, binding, row, nowIso, nowMs, thresholds, liveRuntime);
       if (sessionId !== null) reaped.push(sessionId);
     }
     if (page.nextCursor === null) return reaped;
@@ -82,17 +86,23 @@ async function reapOne(
   nowIso: string,
   nowMs: number,
   thresholds: ReturnType<typeof zombieReapThresholds>,
+  liveRuntime: (runtimeSessionId: string) => LiveRuntimeHold | null,
 ): Promise<string | null> {
   const current = row.attempt;
   if (current.outcome !== null || current.executionTarget !== undefined || current.admittedAt === undefined)
     return null;
   const session = await cell.read("repo.agentRuntime.sessions.read", { runtimeSessionId: current.runtimeSessionId }),
     lastObservedAt = session.session.activity.lastObservedAt,
+    live = liveRuntime(current.runtimeSessionId),
+    held = live !== null && live.processAlive,
+    liveOutputAtMs = live !== null && live.processAlive && Number.isFinite(live.outputAtMs) ? live.outputAtMs : null,
     verdict = judgeRuntimeZombieReap({
       nowMs,
       admittedAtMs: Date.parse(current.admittedAt),
       lastObservedAtMs: Date.parse(lastObservedAt),
       cancelRequestedAtMs: current.cancelRequestedAt === undefined ? null : Date.parse(current.cancelRequestedAt),
+      ...(liveOutputAtMs === null ? {} : { liveOutputAtMs }),
+      ...(held ? { locallyHeldLive: true } : {}),
       ...thresholds,
     });
   if (verdict === null) return null;
