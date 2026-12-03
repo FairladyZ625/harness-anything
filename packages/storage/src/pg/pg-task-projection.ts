@@ -30,6 +30,7 @@ export function makePgTaskProjection(
         ? createPgTaskQueryReader({
             scope: resolvePostgresEventStoreScope(options.storage.scope),
             connectionString: options.storage.connectionString,
+            blobStore: options.storage.blobStore,
             repoId: options.eventStore.ledgerMetadata().repoId,
             now,
           })

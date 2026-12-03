@@ -26,6 +26,9 @@ import { pgEpochTransactions, type PgEpochRequest } from "../postgres/pg-epoch-t
 import { pgReplicationHead, pgReplicationPage } from "../postgres/pg-replication.ts";
 import type { ReplicationPosition } from "../store/replication-log.ts";
 import { pgSlotOperation } from "../postgres/pg-slot-operations.ts";
+import type { ContentBlobStoreConfig } from "../postgres/content-blob-store.ts";
+import { readPgContentBlobDual } from "../postgres/pg-blob-read.ts";
+import { createContentBlobStore } from "../postgres/s3-content-blob-store.ts";
 import path from "node:path";
 import { readAuthoredNode } from "../authored-node-read.ts";
 
@@ -33,6 +36,7 @@ export interface PgQuerySessionInput {
   readonly requestPort: MessagePort;
   readonly requireRuntimeRole?: boolean;
   readonly authoredRoot?: string;
+  readonly blobStore?: ContentBlobStoreConfig;
   readonly scope: PgProjectionScope;
   readonly repoId: string;
   readonly path: string;
@@ -108,11 +112,13 @@ function startWorker(
   } = {},
 ): { readonly close: () => Promise<void>; readonly fail: (error: Error, processExiting?: boolean) => void } {
   const ownsPools = options.ownsPools !== false,
-    epochs = options.epochs ?? (authorityPool ? pgEpochTransactions(authorityPool) : null);
+    epochs = options.epochs ?? (authorityPool ? pgEpochTransactions(authorityPool) : null),
+    blobStore = input.blobStore ? createContentBlobStore(input.blobStore) : undefined;
   const backend = createPgStorageBackend({
     pool,
     repoId: input.repoId,
     scope: { ...input.scope, readers: input.scope.readers ?? [] },
+    blobStore,
     readAuthoredDocument: input.authoredRoot
       ? (logical) => {
           const node = readAuthoredNode(path.join(input.authoredRoot!, ...logical.split("/")));
@@ -162,7 +168,9 @@ function startWorker(
     // Destroy the checked-out client before draining the pool; no transaction can be
     // reused after an asynchronous connection error.
     sessionEnd?.(true);
-    const cleanup = cancelReaderIndexBackfill().finally(() => (ownsPools ? pool.end() : undefined));
+    const cleanup = cancelReaderIndexBackfill()
+      .finally(() => blobStore?.close?.())
+      .finally(() => (ownsPools ? pool.end() : undefined));
     // A fatal reply makes the caller terminate this thread. Finish maintenance
     // cancellation first; a process already exiting can only notify synchronously.
     if (readerIndexBackfill && processExiting !== true) void cleanup.finally(publishFailure).catch(consumeKnownError);
@@ -235,7 +243,13 @@ function startWorker(
             "SELECT watermark FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1'",
             [input.scope.tenantId, input.scope.projectId, input.scope.policyEpoch],
           );
-          await initializePgTerminalMaterialization(client, input.scope, Number(metadata.rows[0]?.watermark ?? 0));
+          await initializePgTerminalMaterialization(
+            client,
+            input.scope,
+            Number(metadata.rows[0]?.watermark ?? 0),
+            undefined,
+            blobStore,
+          );
         },
         input.scope,
       );
@@ -270,6 +284,7 @@ function startWorker(
       await Promise.all(pending);
       await finishSession("ROLLBACK");
       await epochs?.close();
+      await blobStore?.close?.();
       if (ownsPools) {
         await authorityPool?.end();
         await pool.end();
@@ -366,13 +381,8 @@ function startWorker(
               events: events.map((row) => JSON.parse(row.event_json) as CanonicalEventV1),
               sourceRevision: Number(head?.revision ?? 0),
               readEventReaders: (event) => readers.get(event.opId) ?? [],
-              readContentBlob: async (sha256) =>
-                (
-                  await client.query<{ body: Buffer }>(
-                    "SELECT body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
-                    [input.scope.tenantId, input.scope.projectId, sha256],
-                  )
-                ).rows[0]?.body ?? null,
+              readContentBlob: (sha256) => readPgContentBlobDual(client, input.scope, sha256, blobStore),
+              blobStore,
             });
           },
           input.scope,
@@ -469,7 +479,7 @@ function startWorker(
           input.state,
           await withPostgresTransaction(
             pool,
-            (client) => backfillPgKbDocuments(client, input.scope, input.repoId),
+            (client) => backfillPgKbDocuments(client, input.scope, input.repoId, blobStore),
             input.scope,
           ),
         );
