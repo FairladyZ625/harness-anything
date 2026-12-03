@@ -155,6 +155,7 @@
     "packages/daemon/src/daemon-host/worktree-node-modules-mirror.ts",
     "packages/daemon/src/daemon-host/worktree-setup-node-modules.ts",
     "packages/daemon/src/daemon-host/worktree-setup.ts",
+    "packages/cli/src/cli/submission-artifact-export.ts",
     "packages/cli/src/index.ts",
     "packages/storage/src/writer-epoch.ts",
     "packages/gui/src/main/artifact-open-ipc.ts",

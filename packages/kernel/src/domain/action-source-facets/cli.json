@@ -127,6 +127,12 @@
         "order": 24
       },
       {
+        "candidateId": "action:packages/cli:packages/cli/src/cli/submission-artifact-export.ts#exportSubmissionArtifacts:46747fa59933ae1bb2332172aa79266c",
+        "route": "cli:ha",
+        "role": "effect",
+        "order": 32
+      },
+      {
         "candidateId": "action:packages/cli:packages/cli/src/cli/timing.ts#finishCliTiming:1a8fefc58d420a5856177da8d8c21fd8",
         "route": "cli:ha",
         "role": "effect",

@@ -1,4 +1,4 @@
-import { readCanonicalEventPage } from "@harness-anything/application/queries";
+import { readCanonicalEventPage, readTaskSubmissionArtifacts } from "@harness-anything/application/queries";
 import { canonicalEventReadRequest } from "@harness-anything/kernel";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import { requireTaskPackageMaterialization, settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
@@ -506,6 +506,14 @@ export function createRepoCellApi(
       ),
     "repo.tasks.document.read": (payload) => readProjectedDocument(context, payload),
     "repo.tasks.documents.list": (payload) => listProjectedTaskDocuments(context.rootDir, context.projection, payload),
+    "repo.tasks.submissionArtifacts.read": (payload) =>
+      readTaskSubmissionArtifacts(
+        { projection: context.projection, store: context.store, cellCodedError: context.cellCodedError },
+        {
+          taskId: context.requiredCellText(payload.taskId, "taskId"),
+          ...(typeof payload.path === "string" ? { path: payload.path } : {}),
+        },
+      ),
     "repo.tasks.deliveryDiff.read": (payload) =>
       readTaskDeliveryDiff(context.rootDir, context.projection, context.requiredCellText(payload.taskId, "taskId")),
     "repo.artifacts.list": (payload) =>
