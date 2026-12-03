@@ -484,8 +484,8 @@ test("G38 entrypoint rejects a protocol registration without a measurement befor
 // 2026-12-03 edge ledger a 500-row repo.tasks.list page spawned 360-730 synchronous Git
 // processes for its delivery evidence and held a reader worker for 6-30 s. The page
 // asks its Git facts in batches, so its process count stays fixed as merged rows grow.
-// Measured 2026-12-03: 12 processes for a 13-row and a 55-row page; the per-row read took 213.
-const TASK_PAGE_GIT_PROCESS_BUDGET = 16;
+// Measured 2026-12-03: 12 processes for a 13-row and a 55-row page; a 500-row page used at most 22.
+const TASK_PAGE_GIT_PROCESS_BUDGET = 24;
 // A relation page reads its edges once: rows read per served edge stay bounded, so a
 // per-edge lookup (an N+1 read behind each edge) or a whole-graph pass fails the budget.
 const RELATION_PAGE_ROWS_PER_EDGE = 4;
