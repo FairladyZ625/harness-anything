@@ -257,7 +257,7 @@ test("batched task hydration keeps decision-relation SQL constant across candida
           `INSERT INTO ha_relations
         (tenant_id,project_id,policy_epoch,relation_id,source_ref,target_ref,relation_type,relation_state,workspace_revision,value)
         SELECT $1,$2,$3,'history-'||lpad(n::text,5,'0'),'decision/history-'||n,'task/history-'||n,
-          'derives','active',1,jsonb_build_object('relationId','history-'||n)
+          'derives','active',1,jsonb_build_object('relationId','history-'||n,'direction','directed')
         FROM generate_series(1,10000)n`,
           [scope.tenantId, scope.projectId, scope.policyEpoch],
         );
