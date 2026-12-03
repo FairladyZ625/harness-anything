@@ -74,13 +74,10 @@ export function isUnconfiguredRemoteEdgeErrorCode(code: string | null | undefine
 }
 
 function isAbortCancellationError(error: unknown): boolean {
-  if (error instanceof Error && error.name === "AbortError") return true;
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    (error as { readonly code?: unknown }).code === "read_aborted"
-  );
+  const isNamedAbort = error instanceof Error && error.name === "AbortError";
+  const hasAbortedCode =
+    typeof error === "object" && error !== null && (error as { readonly code?: unknown }).code === "read_aborted";
+  return isNamedAbort || hasAbortedCode;
 }
 
 const backgroundHumanAuthCodes = new Set([
@@ -173,8 +170,10 @@ export function openNodeAutoDispatchLoop(input: {
   let pending: Promise<void> | null = null;
   let queued = false;
   const isLoopAbortError = (error: unknown, controller: AbortController): boolean => {
-    if (input.signal?.aborted && (error === input.signal.reason || isAbortCancellationError(error))) return true;
-    return closed && controller.signal.aborted && (error === controller.signal.reason || isAbortCancellationError(error));
+    const cancelled = isAbortCancellationError(error);
+    const signalAborted = Boolean(input.signal?.aborted) && (error === input.signal?.reason || cancelled);
+    const closedAborted = closed && controller.signal.aborted && (error === controller.signal.reason || cancelled);
+    return signalAborted || closedAborted;
   };
   const scan = async (): Promise<void> => {
     if (closed || input.signal?.aborted) return;
