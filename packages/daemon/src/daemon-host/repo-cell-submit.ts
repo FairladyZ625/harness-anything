@@ -29,6 +29,8 @@ import { runDocAction } from "./doc-sync-actions.ts";
 import { prepareSubmittedCloseoutFacts, publishSubmittedCloseoutFacts } from "./submit-closeout-facts.ts";
 import { readTaskTransitionDocument } from "./transition-document-access.ts";
 import { dispatchInReviewCutReview } from "./task-review-dispatch.ts";
+import { stopTaskRuntimeSession } from "./task-return-dispatch.ts";
+import { staleCutReviewDispatches } from "./review-dispatch-state.ts";
 import { presetSnapshotReader, taskOutputShape, taskWorktreeBinding } from "./task-worktree.ts";
 import { taskWorktreeCandidateInventory, taskWorktreeRoot } from "./task-worktree-candidates.ts";
 import { isReviewerDispatch, readTaskLineageDispatches } from "./dispatch-read.ts";
@@ -185,7 +187,7 @@ export function finalizeCloseoutSubmission(
   return { submission, packagePath: document.packagePath };
 }
 
-/** Accepted task artifacts select implicit deliveries; reviewer outputs are credentials, not deliveries. */
+/** Accepted task artifacts select implicit deliveries; reviewer outputs and runtime dispatch archives are credentials, not deliveries. */
 function automaticSubmissionArtifactPaths(
   projection: RepoCellOperationalContext["projection"],
   snapshot: Snapshot,
@@ -201,12 +203,17 @@ function automaticSubmissionArtifactPaths(
           .map(({ event }) => event.payload.dispatchId),
       ),
     ]),
-    runtimeReportPaths = new Set(
+    runtimeArchiveExactPaths = new Set(
       [...reportStems].flatMap((stem) => [
         `${packagePath}/artifacts/reports/${stem}.md`,
         `${packagePath}/artifacts/reports/${stem}.json`,
+        `${packagePath}/artifacts/missions/${stem}.md`,
+        `${packagePath}/artifacts/dispatches/${stem}.json`,
+        `${packagePath}/artifacts/rulings/${stem}.md`,
+        `${packagePath}/artifacts/rulings/${stem}.resolution.md`,
       ]),
-    );
+    ),
+    runtimeDispatchTreePrefixes = [...reportStems].map((stem) => `${packagePath}/artifacts/dispatches/${stem}/`);
   return [
     ...new Set([
       ...projection.readDocuments(`${packagePath}/artifacts/`).documents.map(({ path }) => path),
@@ -215,7 +222,10 @@ function automaticSubmissionArtifactPaths(
   ]
     .filter(
       (path) =>
-        path.startsWith(`${packagePath}/artifacts/`) && !path.endsWith("/.gitkeep") && !runtimeReportPaths.has(path),
+        path.startsWith(`${packagePath}/artifacts/`) &&
+        !path.endsWith("/.gitkeep") &&
+        !runtimeArchiveExactPaths.has(path) &&
+        !runtimeDispatchTreePrefixes.some((prefix) => path.startsWith(prefix)),
     )
     .sort();
 }
@@ -576,6 +586,25 @@ async function submittedCutReview(
     cell.projection.readTaskSubmissionOperation(taskId, execution.executionId) !== receipt.opId
   )
     return { steps: [], warnings: [] };
+  const {
+      executionPrincipal: _executionPrincipal,
+      authorizationDecision: _authorizationDecision,
+      ...principal
+    } = binding,
+    reviewBinding: RepoCellBinding = {
+      ...principal,
+      actor: { principal: binding.actor.principal, executor: null },
+    };
+  const staleWarnings: string[] = [];
+  for (const { event } of staleCutReviewDispatches(cell, taskId, execution)) {
+    const stopError = await stopTaskRuntimeSession(cell, taskId, event.payload.runtimeSessionId, reviewBinding).then(
+      () => null,
+      (error: unknown) =>
+        String(scrubProviderValue(error instanceof Error ? error.message : String(error))).slice(0, 256),
+    );
+    if (stopError !== null)
+      staleWarnings.push(`Could not cancel superseded review dispatch ${event.payload.dispatchId}: ${stopError}`);
+  }
   if (
     snapshot.task?.status === "in_review" &&
     execution?.submission &&
@@ -611,13 +640,13 @@ async function submittedCutReview(
           cell.projection.readEntityVersionWitness(executionRef).currentVersion === executionVersion &&
           cell.projection.readTaskSubmissionOperation(taskId, execution.executionId) === receipt.opId,
       });
-      if (!current) return { steps: [], warnings: [] };
+      if (!current) return { steps: [], warnings: staleWarnings };
     } catch (error) {
       const detail = String(scrubProviderValue(error instanceof Error ? error.message : String(error))).slice(0, 512),
         warning = `The cut is frozen, but publication failed before review: ${detail} Retry: ha task submit ${taskId} --amend.`;
       return {
         steps: [cell.failed(receipt.opId, error)],
-        warnings: [warning],
+        warnings: [...staleWarnings, warning],
       };
     }
   }
@@ -626,17 +655,18 @@ async function submittedCutReview(
   // the time this post-write hook runs; carrying it into reviewer admission makes a durable submit
   // succeed while suppressing the only reviewer dispatch. Keep the authenticated principal and
   // source, while letting the reviewer dispatch perform its own repository authorization.
-  const { executionPrincipal: _executionPrincipal, ...principalBinding } = binding,
-    dispatched = await dispatchInReviewCutReview(
-      cell,
-      taskId,
-      action,
-      { ...principalBinding, actor: { principal: binding.actor.principal, executor: null } },
-      receipt,
-      enqueuePublication,
-      receipt.opId,
-    );
-  return dispatched ? { steps: [dispatched.step], warnings: dispatched.warnings } : { steps: [], warnings: [] };
+  const dispatched = await dispatchInReviewCutReview(
+    cell,
+    taskId,
+    action,
+    reviewBinding,
+    receipt,
+    enqueuePublication,
+    receipt.opId,
+  );
+  return dispatched
+    ? { steps: [dispatched.step], warnings: [...staleWarnings, ...dispatched.warnings] }
+    : { steps: [], warnings: staleWarnings };
 }
 
 export async function submitTask(

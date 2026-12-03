@@ -587,6 +587,10 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     onFailure: async (candidate, error, signal) => {
       if (signal.aborted || closeController.signal.aborted) return "continue" as const;
       if (autoDispatchSessionGuard.observeFailure(candidate.repoId, error)) return "continue" as const;
+      if (runtimeErrorCode(error) === "review_cut_superseded") {
+        queueMicrotask(() => extracted.onAutoClaimTrigger("review-cut-superseded"));
+        return "continue" as const;
+      }
       if (candidate.kind !== "review") return;
       const failure = {
         executionId: candidate.executionId,
@@ -692,8 +696,17 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         );
     },
     onFailure: async (candidate, error, signal) => {
-      if (signal.aborted || closeController.signal.aborted || runtimeErrorCode(error) === "execution_scope_mismatch")
+      const errorCode = runtimeErrorCode(error);
+      if (
+        signal.aborted ||
+        closeController.signal.aborted ||
+        errorCode === "execution_scope_mismatch" ||
+        errorCode === "review_cut_superseded"
+      ) {
+        if (!signal.aborted && !closeController.signal.aborted && errorCode === "review_cut_superseded")
+          triggerCenterReviewFallback("review-cut-superseded");
         return "continue" as const;
+      }
       const failure = {
         executionId: candidate.executionId,
         dispatchKey: candidate.dispatchKey,
