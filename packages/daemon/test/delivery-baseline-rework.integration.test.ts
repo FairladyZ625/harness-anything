@@ -123,6 +123,7 @@ test("a rework execution freezes the delivery branch's fork point, not the advan
     );
 
     // main advances past the delivery branch's fork while the task sits in rework.
+    await cell.settlePendingMaterialization("rework baseline main advance");
     git(rootDir, "commit", "--allow-empty", "--quiet", "-m", "main advanced");
 
     // Round B appends a commit on the same branch and submits again.
