@@ -8,6 +8,16 @@
         "order": 1
       }
     ],
+    "ceo-chat": [
+      {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:ceb285bdce5151f391a0182f23f5def7",
+        "route": "ceo-chat"
+      },
+      {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:dad50c53c7568b3be50b6d6244249ad7",
+        "route": "ceo-chat"
+      }
+    ],
     "ceo-config": [
       {
         "candidateId": "action:packages/application:packages/application/src/resident-ceo-ha-command.ts#codedError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
@@ -71,14 +81,6 @@
       },
       {
         "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:be9f162aed34472ebee2749b1105f07d",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:ceb285bdce5151f391a0182f23f5def7",
-        "route": "ceo-config"
-      },
-      {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:dad50c53c7568b3be50b6d6244249ad7",
         "route": "ceo-config"
       }
     ],
