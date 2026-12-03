@@ -44,6 +44,7 @@ export type ReplicationFrame =
       readonly taskEventShapeVersion?: number;
       readonly capabilities?: readonly string[];
       readonly resumeSnapshot?: { readonly snapshotId: string; readonly offset: number };
+      readonly daemonInstanceId?: string;
     }
   | {
       readonly type: "replica.accept";
@@ -155,6 +156,7 @@ const isReplicaStart = (value: unknown): boolean =>
       taskEventShapeVersion: uint,
       capabilities: isCapabilities,
       resumeSnapshot: isResumeSnapshot,
+      daemonInstanceId: text,
     },
   );
 const isReplicaAccept = (value: unknown): boolean =>
