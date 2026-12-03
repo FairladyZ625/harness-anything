@@ -234,7 +234,6 @@ export type {
   SubmissionV1,
   TaskRiskTierAssessmentV1,
 } from "./domain/execution.ts";
-export { taskLeaseGuidance } from "./domain/task-lease-guidance.ts";
 export {
   EXECUTION_DELIVERY_BASELINE_NOTE,
   executionAnnotationKinds,
@@ -324,13 +323,7 @@ export {
   type TaskClaimant,
 } from "./domain/task-assignment.ts";
 
-export type {
-  SquadRunPhase,
-  SquadDispatchContext,
-  SquadRunObservation,
-  SquadRunSubjectV1,
-  CanonicalSquadRun,
-} from "./domain/squad-run.ts";
+export type { SquadRunPhase, SquadDispatchContext, SquadRunSubjectV1, CanonicalSquadRun } from "./domain/squad-run.ts";
 
 export { validSquadDispatchContext, validSquadRunSubject } from "./domain/squad-run.ts";
 

@@ -3,7 +3,6 @@ import { canonicalEventReadRequest } from "@harness-anything/kernel";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import { requireTaskPackageMaterialization, settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
 import { scheduleOccurrenceSettlementOwner } from "./schedule-runtime-outcome.ts";
-import { appendSquadRunObservation } from "./repo-cell-squad-child.ts";
 import { makeSquadCanonicalReader } from "@harness-anything/application/internal/queries/squad-canonical-read.ts";
 import { readCanonicalRuntimeResult } from "./runtime-result-read.ts";
 import { randomUUID } from "node:crypto";
@@ -32,7 +31,6 @@ import { readReckoningSignals } from "@harness-anything/application/internal/que
 import { readTaskRuntimeContext } from "./task-runtime-context-read.ts";
 import { enqueueRuntimePublication } from "./runtime-publication-queue.ts";
 import { prepareCenterReviewFallback } from "./task-review-dispatch.ts";
-import { isSquadControlCommand, isSquadControlResult, squadControlRejected } from "./squad-control-result.ts";
 import { readLocalAgentRecords } from "./local-agent-store.ts";
 
 import { dossierReads } from "./dossier-actions.ts";
@@ -269,11 +267,6 @@ export function createRepoCellApi(
                 },
                 publish: async (produced: RepoTaskAction) => {
                   const receipt = await run(produced, binding, undefined, undefined, queueObservation);
-                  if (isSquadControlResult(receipt))
-                    throw context.cellCodedError(
-                      "invalid_preset_receipt",
-                      "Preset-produced writes require a write receipt.",
-                    );
                   if (receipt.outcome === "no_changes")
                     throw context.cellCodedError(
                       "invalid_preset_receipt",
@@ -1158,9 +1151,7 @@ export function createRepoCellApi(
             : {}),
         } as unknown as JsonObject;
       }
-      return action.kind === "event" && action.type === "runtime_squad_run_observed"
-        ? appendSquadRunObservation(context.extracted, action, authorizedBinding)
-        : context.appendAuxiliaryRuntimeIngress(action, authorizedBinding);
+      return context.appendAuxiliaryRuntimeIngress(action, authorizedBinding);
     };
     return enqueueRuntimePublication(
       context,
@@ -1264,12 +1255,7 @@ export function createRepoCellApi(
           schedule,
           idempotencyKey: String(action.idempotencyKey ?? `builtin:${active.claimFence}`),
           binding,
-          runInternal: async (settlement, actor) => {
-            const result = await run(settlement, await context.onlineBinding(actor));
-            if (isSquadControlResult(result))
-              throw context.cellCodedError("invalid_command", "Builtin settlement requires a write receipt.");
-            return result;
-          },
+          runInternal: async (settlement, actor) => run(settlement, await context.onlineBinding(actor)),
         }),
       )
       .finally(() => {
@@ -1293,8 +1279,6 @@ export function createRepoCellApi(
   };
   const runCommand: RepoCell["run"] = async (action, binding, signal, onExecutionStart, queueObservation) => {
     const receipt = await run(action, binding, signal, onExecutionStart, queueObservation);
-    if (isSquadControlResult(receipt)) return receipt;
-    if (isSquadControlCommand(action.kind)) return squadControlRejected(action.kind, receipt);
     const completed = await continueBuiltin(action, binding, receipt);
     return settleWriteReceipt(context, action, completed, signal);
   };

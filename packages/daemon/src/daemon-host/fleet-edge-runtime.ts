@@ -23,7 +23,6 @@ import { readEdgeRuntimeRepository } from "./fleet-edge-runtime-read.ts";
 import { repositoryRuntimeReads } from "./repository-runtime-reads.ts";
 import { repositoryReadData } from "./protocol/repository-read-frame.ts";
 import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
-import { makeFleetSquadCoordinator } from "./fleet-squad-coordinator.ts";
 import { countActiveDispatchStreams } from "./dispatch-stream.ts";
 import {
   advanceDispatchControlCursor,
@@ -125,8 +124,7 @@ export interface FleetEdgeRuntimeRequest {
       | "repo.task.dispatches"
       | "repo.tasks.autoClaimCandidates"
       | "repo.tasks.autoDispatchCandidates"
-      | "repo.schedule.run"
-      | "repo.squad.control";
+      | "repo.schedule.run";
     readonly action: JsonObject;
   };
 }
@@ -1138,7 +1136,6 @@ export function openFleetEdgeRuntime(input: {
     onAttemptTerminal: async (terminal) => {
       const { request, writePeer } = context();
 
-      await squad.reconcile();
       const scheduled = terminal.schedule;
       if (!scheduled) return;
       const linked = await runScheduleCommand({
@@ -1237,27 +1234,6 @@ export function openFleetEdgeRuntime(input: {
     },
   });
   const triggerReceiptFlush = receiptPump.trigger;
-  const squad = makeFleetSquadCoordinator({
-    readDispatchLifecycle,
-    get request() {
-      return input.resolveLocation();
-    },
-    get peer() {
-      return context().writePeer;
-    },
-    forwardTaskAction: input.forwardTaskAction,
-    spawner,
-    controlBinding,
-    sync: async () => {
-      await pullRuntimeReplica();
-    },
-    prepareWorkspace: prepareRuntimeWorkspace,
-    readWorktreeSetup: () => readSettings().worktree,
-    readResult: (ref) => {
-      const { request } = context();
-      return readEdgeRuntimeResult(request.viewRoot, request.repoId, request.nodeId, ref);
-    },
-  });
   const remoteControl = createFleetEdgeRuntimeControlConsumer({
     nodeId: () => input.resolveLocation().nodeId,
     activeRuntimeSessionIds: () => spawner.activeRuntimeSessionIds(),
@@ -1369,7 +1345,6 @@ export function openFleetEdgeRuntime(input: {
               if (!retryableRuntimeRecoveryError(recovered)) adoptedOnce = true;
               void remoteControl.drain().catch((error: unknown) => console.error("[runtime-remote-control]", error));
               if (hasPendingSteerReceipts(input.resolveLocation().workspaceRoot)) triggerReceiptFlush();
-              schedule(() => squad.reconcile());
             },
             (error: unknown) => {
               if (!closed || (error as { readonly code?: unknown } | null)?.code !== "daemon_closed")
@@ -1424,7 +1399,6 @@ export function openFleetEdgeRuntime(input: {
             await remoteControl.drain();
             if (hasPendingSteerReceipts(request.workspaceRoot)) triggerReceiptFlush();
             await schedule(async () => {
-              await squad.flushPublications();
               await pullRuntimeReplica();
             });
             if (failed) throw failed;
@@ -1440,9 +1414,6 @@ export function openFleetEdgeRuntime(input: {
           await ensureReady();
           await remoteControl.drain();
           if (currentReplicaOwner(request)) await drainStoppedEdgeQueuedSteers();
-          await schedule(async () => {
-            await squad.flushPublications();
-          });
         }),
       ),
     run: async (
@@ -1493,7 +1464,6 @@ export function openFleetEdgeRuntime(input: {
               ...frame,
             }) as unknown as JsonObject,
         );
-      if (method === "repo.squad.control" && action.kind === "squad-cancel") return squad.run(action);
       if (method === "repo.agentRuntime.cancel") {
         if (action.escalation !== true && requestAuth?.executionPrincipal)
           requireExecutionActionScope(requestAuth.executionPrincipal, {
@@ -1562,8 +1532,6 @@ export function openFleetEdgeRuntime(input: {
           await preflightRuntimeWorkspace();
         }
         await ensureReady();
-        await squad.flushPublications();
-        if (method === "repo.squad.control") return squad.run(action);
         if (method === "repo.schedule.run") return runSchedule(action);
         if (method === "repo.agentRuntime.handoff")
           return runRuntimeHandoff({

@@ -1099,7 +1099,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           reconcile: async () => {
             const result = await context.forwardRuntime({
               repoId: syncRequest.repoId,
-              method: "repo.squad.control",
+              method: "repo.agentRuntime.overview",
               action: {},
               operation: "reconcile",
               auth: { transportKind: "unix-socket" },

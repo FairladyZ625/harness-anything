@@ -586,8 +586,6 @@ test("each remote-edge via-center-forward declaration becomes one validated daem
             assert.equal(action.runtimeInstanceId, "instance-one", "claim target identity was omitted from the RPC");
             assert.equal(action.prompt, "Probe prompt", "claim continuation prompt was omitted from the RPC");
           }
-        } else if (descriptor.id === "squad-run" || descriptor.id === "squad-cancel") {
-          assert.equal(intent.method, "repo.task.run", `${descriptor.id} changed its declared method`);
         } else {
           let wireAction = action;
           if (

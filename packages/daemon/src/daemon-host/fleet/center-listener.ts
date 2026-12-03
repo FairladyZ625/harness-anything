@@ -23,7 +23,6 @@ import { hostEnvironmentFilePath, writeHostEnvironmentFile } from "../host-envir
 import { prepareCenterTaskDeliveryCommand } from "./center-delivery-bundle.ts";
 import { assertFleetDeliveryHolder, type FleetDeliveryTask } from "../fleet-task-delivery.ts";
 import type { JsonObject } from "../protocol/json-rpc-types.ts";
-import { isSquadControlResult } from "../squad-control-result.ts";
 import { resolveTaskReadTargetFromMethod } from "../host-action-authorization.ts";
 import {
   appendFileSync,
@@ -1239,11 +1238,6 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           },
           await auth(a, undefined, frame.executionCredential, requestSignal),
         );
-        if (isSquadControlResult(receipt))
-          throw new FleetFault(
-            "execution_scope_mismatch",
-            "Fleet document writes cannot return runtime control results.",
-          );
         if (receipt.outcome === "applied") discardSubmittedClaims(extracted, completed);
         return immediate({
           schema: "fleet.doc.result/v1",
@@ -1405,11 +1399,6 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         const ingressAuth = await auth(a, undefined, undefined, requestSignal),
           receipt = await observedRunCenterWriter(a.repoId, action, ingressAuth);
         if (isRecoverableReceipt(receipt)) rememberRequestReceipt(a.repoId, frame.opId, receipt.opId);
-        if (isSquadControlResult(receipt))
-          throw new FleetFault(
-            "execution_scope_mismatch",
-            "Fleet schedule writes cannot return runtime control results.",
-          );
         return immediate({
           schema: "fleet.schedule.result/v1",
           messageId: mid(frame.messageId, "schedule"),

@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -370,21 +370,28 @@ if (matchesTarget && fs.existsSync(armFile) && !fs.existsSync(releaseFile)) {
     fs.writeFileSync(enteredFile, targetCmd, { flag: "wx" });
     claimed = true;
   } catch {}
-  if (claimed && !fs.existsSync(releaseFile)) {
-    await new Promise((resolve) => {
-      const watcher = fs.watch(controlDir, () => {
-        if (fs.existsSync(releaseFile)) {
+  const readReleaseMode = () => {
+    try {
+      return fs.readFileSync(releaseFile, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  let releaseMode = readReleaseMode();
+  if (claimed && releaseMode.length === 0) {
+    releaseMode = await new Promise((resolve) => {
+      const check = () => {
+        const current = readReleaseMode();
+        if (current.length > 0) {
           watcher.close();
-          resolve();
+          resolve(current);
         }
-      });
-      if (fs.existsSync(releaseFile)) {
-        watcher.close();
-        resolve();
-      }
+      };
+      const watcher = fs.watch(controlDir, check);
+      check();
     });
   }
-  if (claimed && fs.readFileSync(releaseFile, "utf8") === "fail") process.exit(1);
+  if (claimed && releaseMode === "fail") process.exit(1);
 }
 
 const result = spawnSync(realGit, args, { stdio: "inherit" });
@@ -397,7 +404,13 @@ process.exit(result.status ?? 1);
     writeFileSync(gitShimPath, `#!${process.execPath}\n${shimBody}`, "utf8");
     chmodSync(gitShimPath, 0o755);
   }
-  return { binDir, armFile, enteredFile, releaseFile };
+  const release = (mode: "release" | "fail" = "release") => {
+    if (existsSync(releaseFile)) return;
+    const staged = path.join(controlDir, `release.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`);
+    writeFileSync(staged, mode, "utf8");
+    renameSync(staged, releaseFile);
+  };
+  return { binDir, armFile, enteredFile, releaseFile, release };
 }
 
 // DM-2: Exercise production openRepoCellProxy -> openWriterSupervisor -> shared repo-orchestration-worker.
@@ -424,7 +437,11 @@ for (const scenario of ["fast-import", "update-ref", "first-attempt-fails"] as c
       initRepo(repoARoot);
       initRepo(repoBRoot);
 
-      const { binDir, armFile, enteredFile, releaseFile } = pauseGitPublication(parent, repoARoot, suspendedSubcommand);
+      const { binDir, armFile, enteredFile, releaseFile, release } = pauseGitPublication(
+        parent,
+        repoARoot,
+        suspendedSubcommand,
+      );
 
       let cellA: Awaited<ReturnType<typeof openRepoCellProxy>> | undefined,
         cellB: Awaited<ReturnType<typeof openRepoCellProxy>> | undefined;
@@ -498,7 +515,7 @@ for (const scenario of ["fast-import", "update-ref", "first-attempt-fails"] as c
         await cellA.catalog.snapshot();
         assert.equal(existsSync(authoredDecision), false, "the target Decision is still only in the ledger");
         if (failFirstAttempt) {
-          writeFileSync(releaseFile, "fail", "utf8");
+          release("fail");
           const failed = await dispatch;
           assert.equal(failed.code, "materialization_failed", JSON.stringify(failed));
           assert.match(failed.rejectionExplanation ?? "", /retry/iu);
@@ -532,14 +549,14 @@ for (const scenario of ["fast-import", "update-ref", "first-attempt-fails"] as c
         }
 
         // Release suspended git and confirm both repositories converge cleanly in Git.
-        writeFileSync(releaseFile, "release", "utf8");
+        release("release");
         const rejected = await dispatch;
         assert.equal(rejected.code, "version_conflict", JSON.stringify(rejected));
         await waitForFixturePublication(cellA, cmdA2.opId, bindingA);
         await waitForFixturePublication(cellB, cmdB2.opId, bindingB);
       } finally {
         // Ensure a failed assertion never leaves the child shim blocked waiting for release.
-        writeFileSync(releaseFile, "release", "utf8");
+        release("release");
         await cellA?.close();
         await cellB?.close();
         process.env.PATH = originalPath;
@@ -570,7 +587,7 @@ test(
       releaseReplace = Promise.withResolvers<void>();
     mkdirSync(rootDir);
     initRepo(rootDir);
-    const { binDir, armFile, enteredFile, releaseFile } = pauseGitPublication(parent, rootDir, "update-index");
+    const { binDir, armFile, enteredFile, releaseFile, release } = pauseGitPublication(parent, rootDir, "update-index");
     let cell: Awaited<ReturnType<typeof openRepoWriterCell>> | undefined;
     let lock: Awaited<ReturnType<typeof acquireWorkspaceLock>> | undefined;
     let reader: ReturnType<typeof makeTaskEventReader> | undefined;
@@ -675,7 +692,7 @@ test(
       const ordinary = await writer.run(decisionProposeAction("Write during stale doc submit"), binding, t.signal);
       assert.equal(reader.readCommandOutcome(ordinary.opId)?.status, "accepted_durable");
       assert.equal(existsSync(releaseFile), false);
-      writeFileSync(releaseFile, "release");
+      release("release");
       await waitForFixturePublication(writer, ordinary.opId, binding);
       assert.equal(readFileSync(authored, "utf8"), newBody);
       const retry = await writer.run(localSubmit, binding);
@@ -687,7 +704,7 @@ test(
       assert.equal((await writer.run({ kind: "doc-show", path: logical }, binding)).evidence, localEdit);
     } finally {
       releaseReplace.resolve();
-      writeFileSync(releaseFile, "release");
+      release("release");
       await cell?.close();
       await reader?.drain();
       await lock?.close();
@@ -712,7 +729,7 @@ test(
       releaseRetire = Promise.withResolvers<void>();
     mkdirSync(rootDir);
     initRepo(rootDir);
-    const { binDir, armFile, enteredFile, releaseFile } = pauseGitPublication(parent, rootDir, "update-index");
+    const { binDir, armFile, enteredFile, release } = pauseGitPublication(parent, rootDir, "update-index");
     let cell: Awaited<ReturnType<typeof openRepoWriterCell>> | undefined;
     let lock: Awaited<ReturnType<typeof acquireWorkspaceLock>> | undefined;
     let reader: ReturnType<typeof makeTaskEventReader> | undefined;
@@ -766,7 +783,7 @@ test(
       assert.equal(reader.currentCut().revision, retirement.revision);
       assert.equal((await writer.run({ kind: "doc-show", path: logical }, binding)).code, "document_not_found");
 
-      writeFileSync(releaseFile, "release");
+      release("release");
       await waitForFixturePublication(writer, retirement.opId, binding);
       assert.equal(existsSync(authored), false);
       const absent = await writer.run(submit, binding);
@@ -777,7 +794,7 @@ test(
       assert.equal(recreated.status, "accepted_durable", JSON.stringify(recreated));
     } finally {
       releaseRetire.resolve();
-      writeFileSync(releaseFile, "release");
+      release("release");
       await cell?.close();
       await reader?.drain();
       await lock?.close();

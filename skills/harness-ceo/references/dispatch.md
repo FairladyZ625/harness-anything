@@ -23,9 +23,9 @@ The generated task package is the authority for mission and acceptance. Keep one
 
 Evidence and output paths should follow the generated task contract. Keep large supporting material in the task's artifact area and link it from the plan. Do not place secret values or personal credentials in the task package.
 
-## Choose a team, then a person
+## Choose a role, then a runtime
 
-Inspect `ha squad list` before an individual agent when the work has a real domain coordination need. Inspect the candidate squad's roster and assigned runtime requirements. Otherwise use `ha agent list` and inspect the candidate declaration. Prefer an existing identity whose instructions, tools, task type, and review boundary match the work.
+Inspect `ha agent list` and `ha agent inspect <id>` to select a declared worker or Commander identity whose instructions, tools, task type, and review boundary match the work. Use a persistent Commander thread (`--thread`) when coordinating multiple independent child tasks.
 
 Use one worker for one coherent semantic result. Split only where tasks can be accepted independently, need distinct write ownership, or have different risk/check contracts. A larger packet with sufficient context is usually cheaper than repeated context transfer. Do not split by arbitrary file count. Parallel tasks must not have overlapping active write surfaces.
 
@@ -33,12 +33,12 @@ The current task-bound command shapes are:
 
 ```bash
 ha agent run <agent-id> --task <task-id> --detach
-ha squad run <squad-id> --instance <runtime-instance> --task <task-id> --detach
+ha agent run <commander-id> --task <task-id> --thread --detach
 ```
 
-Harness owns task worktrees and squad child worktrees. Avoid a hand-made worktree or custom `--cwd` unless the task has an explicit need and its ownership is clear.
+Harness owns task worktrees and child task worktrees. Avoid a hand-made worktree or custom `--cwd` unless the task has an explicit need and its ownership is clear.
 
-If no declared identity fits, do not substitute an unbound runtime prompt for task-bound work. The current `ha runtime run --help` explicitly directs task-bound work to `ha agent run`. Create a follow-up task to declare and validate a suitable reusable agent or squad, or revise the assignment to work the CEO can safely own. A missing identity is not permission to omit review or task tracking.
+If no declared identity fits, do not substitute an unbound runtime prompt for task-bound work. The current `ha runtime run --help` explicitly directs task-bound work to `ha agent run`. Create a follow-up task to declare and validate a suitable reusable agent, or revise the assignment to work the CEO can safely own. A missing identity is not permission to omit review or task tracking.
 
 ## Resolve ownership before dispatch
 

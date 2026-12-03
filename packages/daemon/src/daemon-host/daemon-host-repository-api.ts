@@ -68,7 +68,6 @@ import {
   type RepoCellReadMethod,
   type RepoTaskAction,
 } from "./repo-cell-types.ts";
-import type { SquadControlResult } from "./squad-control-result.ts";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import { localDefaultBinding, localSystemActionBinding } from "./daemon-host-binding.ts";
 import {
@@ -1079,7 +1078,7 @@ export function createDaemonHostRepositoryApi(
                   action.patches.some((patch) => patch?.field === "reviewDispatchFailure")))
             )
               context.triggerCenterReviewFallback?.(`forwarded:${action.kind}`);
-            return forwarded as WriteReceiptDraft | SquadControlResult;
+            return forwarded as unknown as WriteReceiptDraft;
           }
         } catch (error) {
           if (context.code(error) === "local_transport_required" && !modeAdmission.ok)
@@ -1194,8 +1193,11 @@ export function createDaemonHostRepositoryApi(
                 action: resolvedAction as never,
               },
               async () =>
-                (await cell.run(resolvedAction, serverBinding, auth.connectionSignal)) as Record<string, unknown>,
-            )) as Awaited<ReturnType<typeof cell.run>>)
+                (await cell.run(resolvedAction, serverBinding, auth.connectionSignal)) as unknown as Record<
+                  string,
+                  unknown
+                >,
+            )) as unknown as Awaited<ReturnType<typeof cell.run>>)
           : await cell.run(resolvedAction, serverBinding, auth.connectionSignal);
         if (
           cell.status().mode === "remote-edge" &&

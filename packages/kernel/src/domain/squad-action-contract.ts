@@ -8,16 +8,7 @@ import { attributeEntityActionCriterion } from "./entity-action-criterion.ts";
 import type { EntityActionCompileHook, EntityActionCompileInput } from "./entity-action-execution.ts";
 import { assertTransitionDocumentReady, requireTransitionDocumentKind } from "./transition-document-readiness.ts";
 
-export const squadActionIds = Object.freeze([
-  "install",
-  "delete",
-  "validate",
-  "list",
-  "inspect",
-  "run",
-  "status",
-  "cancel",
-] as const);
+export const squadActionIds = Object.freeze(["install", "delete", "validate", "list", "inspect", "status"] as const);
 export type SquadActionId = (typeof squadActionIds)[number];
 
 export type SquadActionDraft =
@@ -67,38 +58,6 @@ const installConcurrency: EntityActionContract["concurrency"] = Object.freeze({
     declaration: "squads/{id}.json",
     policy: "typed-entity/v1",
   }),
-});
-const runConcurrency: EntityActionContract["concurrency"] = Object.freeze({
-  expectedVersion: Object.freeze({
-    authority: "center-single-write-queue",
-    required: false,
-    arbitration: "writer-generation-and-epoch",
-  }),
-  leasePolicy: Object.freeze({
-    authority: "task-current-execution-lease",
-    holder: "authenticated-squad-coordinator",
-    generation: "retained-across-spawnCoordinated-worker-fanout",
-    conflict: "lease_conflict",
-  }),
-  occurrenceClaim: Object.freeze({
-    authority: "squad-run-id",
-    subject: "squad/{squadId}/task/{taskId}/run",
-    claimFence: "task-current-execution-lease-generation",
-  }),
-  idempotency: Object.freeze({ ...operationId, scope: "squad/{squadId}/run" }),
-  artifactOwnership: Object.freeze({
-    runState: "squadRunId",
-    dispatchState: "dispatchId/runtimeSessionId",
-    taskArtifacts: "task-current-execution",
-    mutationRoad: "center-single-write-queue",
-  }),
-});
-const cancelConcurrency: EntityActionContract["concurrency"] = Object.freeze({
-  expectedVersion: Object.freeze({ authority: "squad-run-state-revision", required: false }),
-  leasePolicy: Object.freeze({ authority: "authenticated-run-binding" }),
-  occurrenceClaim: Object.freeze({ authority: "squad-run-id", subject: "squad/{squadRunId}" }),
-  idempotency: Object.freeze({ ...operationId, scope: "squad/{squadRunId}/cancel" }),
-  artifactOwnership: runConcurrency.artifactOwnership,
 });
 
 type SquadActionDeclaration = {
@@ -241,62 +200,6 @@ const declarations: readonly SquadActionDeclaration[] = Object.freeze([
     targetIdField: "squadId",
   },
   {
-    id: "run",
-    ingress: "squad-run",
-    input: input([
-      field("squadId", "string", true),
-      field("runtimeInstanceId", "string", true),
-      field("taskId", "string", true),
-      field("prompt"),
-      field("effort"),
-      field("model"),
-      field("permissionMode"),
-      field("mcpPolicy"),
-      field("cwd", "json-object"),
-      field("idempotencyKey"),
-    ]),
-    read: false,
-    compile: null,
-    implementation: "catalog-runtime",
-    topology: "local-arbiter",
-    criteria: Object.freeze([
-      criterion("squad/entity-present", "squad_not_found", "The requested Squad is installed."),
-      criterion(
-        "squad/member-declarations",
-        "squad_agent_not_found",
-        "Every leader and worker named by the Squad has an installed Agent declaration.",
-      ),
-      criterion(
-        "squad/task-mission-ready",
-        "squad_task_unavailable",
-        "The requested Task has a mission that can be dispatched.",
-      ),
-      criterion("squad/task-run-available", "squad_run_active", "The requested Task has no active Squad run."),
-      criterion(
-        "squad/execution-lease-holder",
-        "lease_conflict",
-        "The authenticated coordinator holds the Task current execution lease.",
-      ),
-      criterion(
-        "squad/execution-lease-reacquisition",
-        "runtime_task_lease_required",
-        "The coordinator can reacquire the same execution lease generation before each continuation.",
-      ),
-      criterion(
-        "squad/leader-dispatch",
-        "squad_leader_failed",
-        "The initial leader runtime dispatch is accepted by the runtime coordinator.",
-      ),
-    ]),
-    concurrency: runConcurrency,
-    effects: Object.freeze([
-      { ref: "squad-run/state-created", projection: "SquadRunProjection" },
-      { ref: "runtime/leader-dispatched", projection: "RuntimeSessionProjection" },
-    ]),
-    explain: "Start a task-fenced Squad run through the center queue and coordinator-held lease generation.",
-    targetIdField: "squadId",
-  },
-  {
     id: "status",
     ingress: "squad-status",
     input: input([field("squadRunId", "string", true)]),
@@ -309,37 +212,7 @@ const declarations: readonly SquadActionDeclaration[] = Object.freeze([
     ]),
     concurrency: readConcurrency,
     effects: Object.freeze([]),
-    explain: "Read durable Squad coordinator state without entering the write queue.",
-    targetIdField: "squadRunId",
-  },
-  {
-    id: "cancel",
-    ingress: "squad-cancel",
-    input: input([field("squadRunId", "string", true), field("idempotencyKey")]),
-    read: false,
-    compile: null,
-    implementation: "catalog-runtime",
-    topology: "local-arbiter",
-    criteria: Object.freeze([
-      criterion("squad/run-id", "invalid_squad_run_id", "The supplied Squad run handle has canonical syntax."),
-      criterion("squad/run-present", "squad_run_not_found", "The requested Squad run state exists."),
-      criterion(
-        "squad/run-owner",
-        "execution_scope_mismatch",
-        "The Squad run's control state lives on this node; the owner node cancels it.",
-      ),
-      criterion(
-        "squad/cancellation-complete",
-        "squad_cancel_incomplete",
-        "Every known leader and worker runtime accepts cancellation after durable run cancellation.",
-      ),
-    ]),
-    concurrency: cancelConcurrency,
-    effects: Object.freeze([
-      { ref: "squad-run/cancelled", projection: "SquadRunProjection" },
-      { ref: "runtime/cancel-requested", projection: "RuntimeSessionProjection" },
-    ]),
-    explain: "Cancel one Squad run through its authenticated coordinator and runtime cancellation path.",
+    explain: "Read historical Squad run state without entering the write queue.",
     targetIdField: "squadRunId",
   },
 ]);
@@ -411,9 +284,7 @@ export function squadActionUsage(action: EntityActionContract, squadId = "<squad
     validate: "ha squad validate --source <squad-package>",
     list: "ha squad list",
     inspect: `ha squad inspect ${squadId}`,
-    run: `ha squad run ${squadId} --instance <runtime-instance-id> --task <task-id>`,
     status: "ha squad status <squad-run-id>",
-    cancel: "ha squad cancel <squad-run-id>",
   };
   if (!squadActionIds.includes(action.id as SquadActionId)) throw new Error(`Unknown Squad Action ${action.id}.`);
   return usage[action.id as SquadActionId];

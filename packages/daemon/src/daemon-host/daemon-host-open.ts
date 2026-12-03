@@ -1829,7 +1829,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             reconcile: async () => {
               const result = await forwardRuntime({
                 repoId: repo.repoId,
-                method: "repo.squad.control",
+                method: "repo.agentRuntime.overview",
                 action: {},
                 auth: { transportKind: "unix-socket", ...(signal ? { connectionSignal: signal } : {}) },
                 operation: "reconcile",
