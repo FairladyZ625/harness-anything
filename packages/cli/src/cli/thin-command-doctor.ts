@@ -49,7 +49,7 @@ const doctorLocalRoots: readonly string[] = [
     ["version"],
     ...clientLocalCommands.map((command) => command.path.filter((token) => !token.startsWith("-"))),
     ...daemonProtocolCommands
-      .filter((command) => command.path[0] === "daemon")
+      .filter((command) => command.path[0] === "daemon" || command.id === "edge-auto-upgrade")
       .map((command) => command.path.filter((token) => !token.startsWith("-"))),
   ]);
 
@@ -319,14 +319,13 @@ function validateInvocation(args: readonly string[], rootDir: string): DoctorVer
     return root === undefined || cliCommandDomains.includes(root) || doctorLocalRoots.includes(root)
       ? doctorOk
       : { ok: false, code: "command_not_found", reason: `${root} is not a command domain.` };
+  const localSubcommands: Readonly<Record<string, readonly string[]>> = {
+    migrate: ["ledger"],
+    edge: ["upgrade", "auto-upgrade"],
+  };
+  const subcommands = root ? localSubcommands[root] : undefined;
   const local =
-    root === undefined
-      ? false
-      : root === "migrate"
-        ? args[at + 1] === "ledger"
-        : root === "edge"
-          ? args[at + 1] === "upgrade"
-          : doctorLocalRoots.includes(root);
+    root !== undefined && (subcommands ? subcommands.includes(args[at + 1] ?? "") : doctorLocalRoots.includes(root));
   if (local) {
     const words = args.slice(at),
       firstFlag = words.findIndex((token, index) => index > 0 && token.startsWith("-")),

@@ -789,8 +789,9 @@ test("non-read protocol, Policy, receipt, residency, and entity catalogs close o
   // task_0cb0602df0442361e46ff018e9 (dec_D75C5F36D3E0C4D2346D4B3961): KB S1 kb-put & kb-mount (200 -> 202).
   // task_9765ac6aeefa19de69310e2b6c (dec_D75C5F36D3E0C4D2346D4B3961/CH3): KB S3 kb-publish (202 -> 203).
   // task_ee311f26260dffe0cb9b81d579 (dec_A7A88E2079CA1DE548234A6CC3): Commander PR 3 retires squad-run & squad-cancel (203 -> 201).
-  assert.equal(actionDeclarations.length, 201);
-  for (const kind of ["task-escalate", "task-escalation-resolve"])
+  // task_204f69de81190a1cfe94bc04aa: host-local edge-auto-upgrade (201 -> 202).
+  assert.equal(actionDeclarations.length, 202);
+  for (const kind of ["task-escalate", "task-escalation-resolve", "edge-auto-upgrade"])
     assert.ok(
       actionDeclarations.some((declaration) => declaration.kind === kind),
       kind,

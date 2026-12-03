@@ -47,6 +47,8 @@ const catalogs: readonly Catalog[] = [
           "An edge node upgrade applied a new build, was already current, rolled back to the prior build, failed, or failed to roll back.",
         edgeUpgradeStateOutcomeWords:
           "The persisted local edge-upgrade state records an upgrade in progress, upgraded, rolled back, or failed.",
+        edgeAutoUpgradePhaseWords:
+          "Edge auto-upgrade evaluation is disabled, up to date, deferred by conflicting center builds, waiting on stability delay, draining active work, backing off, circuit-broken, or ready to launch.",
         windowsDefenderPreflightStatusWords:
           "Windows Defender exclusion preflight skips non-Windows hosts, confirms all critical paths are covered, reports missing exclusions, degrades when non-admin privileges cannot read exclusions, or records a probe failure.",
       },

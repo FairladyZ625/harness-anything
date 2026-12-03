@@ -1198,6 +1198,17 @@ export const daemonProtocolMethods = Object.freeze([
     params: shape({ policy: "json" }),
   },
   {
+    id: "edge-auto-upgrade",
+    phase: "Edge-Resident-H1",
+    method: "daemon.edgeAutoUpgrade.configure",
+    requiresRepo: false,
+    params: shape({
+      operation: { values: ["status", "enable", "disable", "unblock"] as const, optional: false },
+      commit: "string?",
+      stabilizeDelayMs: "number?",
+    }),
+  },
+  {
     id: "daemon.skillEval.case.add",
     phase: "W3",
     method: "daemon.skillEval.case.add",

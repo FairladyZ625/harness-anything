@@ -1,5 +1,12 @@
 import path from "node:path";
 import { daemonBuildStamp } from "../build-identity.ts";
+import { acquireDaemonProcessLock } from "../daemon-singleton.ts";
+import {
+  edgeAutoUpgradeLockPath,
+  recordBlockedCommitFailure,
+  recordEdgeAutoUpgradeAttempt,
+  recordEdgeAutoUpgradeDiagnostic,
+} from "../edge-auto-upgrade-config.ts";
 import type { JsonObject } from "../protocol/json-rpc-types.ts";
 import { isDaemonUnreachable, readDaemonStoppedAt, runtimeDaemonStartRefusal } from "./daemon-autostart.ts";
 import { installedDaemonServiceUnit } from "./daemon-service.ts";
@@ -40,6 +47,7 @@ import {
   resolveEdgeInstallRoot,
   SUPERVISED_RESPAWN_GRACE_MS,
   tailText,
+  verifyAutoUpgradeOriginMainAncestor,
   writeEdgeUpgradeState,
   type EdgeUpgradeInstallerInvocation,
   type EdgeUpgradeInstallerResult,
@@ -184,6 +192,117 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
       repoId: options.repoId ?? null,
     });
   }
+  if (options.auto && options.rollback) {
+    return failureReceipt({
+      code: "invalid_field",
+      hint: "Cannot combine --auto with --rollback.",
+      installRoot: null,
+      repoId: options.repoId ?? null,
+    });
+  }
+  const autoTargetCommit = options.auto ? (options.toRef?.trim().toLowerCase() ?? "") : null;
+  if (options.auto && !/^[0-9a-f]{40}$/u.test(autoTargetCommit ?? "")) {
+    return failureReceipt({
+      code: "invalid_field",
+      hint: "Automated edge upgrade (--auto) requires --to <40-hex-commit>.",
+      installRoot: null,
+      repoId: options.repoId ?? null,
+      targetCommit: options.toRef?.trim() ?? null,
+    });
+  }
+
+  const upgradeLock = await acquireDaemonProcessLock(edgeAutoUpgradeLockPath(userRoot));
+  if (!upgradeLock.owner) {
+    return failureReceipt({
+      code: "edge_upgrade_in_progress",
+      hint: `Another edge upgrade is already running (pid=${upgradeLock.pid ?? "unknown"}) at ${edgeAutoUpgradeLockPath(userRoot)}.`,
+      installRoot: null,
+      repoId: options.repoId ?? null,
+      targetCommit: autoTargetCommit ?? options.toRef?.trim() ?? null,
+    });
+  }
+  try {
+    return await runEdgeUpgradeLocked({
+      options,
+      env,
+      userRoot,
+      daemonId,
+      runGit,
+      runInstaller,
+      requestRpc,
+      readDiskBuildId,
+      handoffTimeoutMs,
+      pollIntervalMs,
+      syncTimeoutMs,
+      supervisedRespawnGraceMs,
+      progress,
+      autoTargetCommit,
+    });
+  } finally {
+    upgradeLock.release();
+  }
+}
+
+async function runEdgeUpgradeLocked(input: {
+  readonly options: EdgeUpgradeOptions;
+  readonly env: NodeJS.ProcessEnv;
+  readonly userRoot: string;
+  readonly daemonId: string;
+  readonly runGit: NonNullable<EdgeUpgradeOptions["runGit"]>;
+  readonly runInstaller: NonNullable<EdgeUpgradeOptions["runInstaller"]>;
+  readonly requestRpc: NonNullable<EdgeUpgradeOptions["requestDaemonRpc"]>;
+  readonly readDiskBuildId: NonNullable<EdgeUpgradeOptions["readDiskBuildId"]>;
+  readonly handoffTimeoutMs: number;
+  readonly pollIntervalMs: number;
+  readonly syncTimeoutMs: number;
+  readonly supervisedRespawnGraceMs: number;
+  readonly progress: (
+    stage: EdgeUpgradeStage,
+    message: string,
+    fromCommit?: string | null,
+    targetCommit?: string | null,
+  ) => void;
+  readonly autoTargetCommit: string | null;
+}): Promise<EdgeUpgradeReceipt> {
+  const {
+    options,
+    env,
+    userRoot,
+    daemonId,
+    runGit,
+    runInstaller,
+    requestRpc,
+    readDiskBuildId,
+    handoffTimeoutMs,
+    pollIntervalMs,
+    syncTimeoutMs,
+    supervisedRespawnGraceMs,
+    progress,
+    autoTargetCommit,
+  } = input;
+  const startedAt = new Date().toISOString();
+  const recordAutoFailure = (
+    code: string,
+    hint: string,
+    outcome: "failed" | "rolled_back",
+    hardBlocked: boolean,
+  ): void => {
+    if (!options.auto || !autoTargetCommit) return;
+    recordBlockedCommitFailure(userRoot, {
+      targetCommit: autoTargetCommit,
+      code,
+      hint,
+      hardBlocked,
+      outcome,
+      startedAt,
+    });
+    recordEdgeAutoUpgradeDiagnostic(userRoot, {
+      decision: outcome === "rolled_back" ? "rolled_back" : "failed",
+      targetCommit: autoTargetCommit,
+      reason: `${code}: ${hint}`,
+      observedAt: new Date().toISOString(),
+    });
+  };
 
   progress("preflight", "Checking edge install checkout, daemon status, and target version.");
   const savedState = readEdgeUpgradeState(userRoot),
@@ -226,13 +345,36 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
   const previousCommit = preflightCheckout.value.head;
   const previousBranch = preflightCheckout.value.branch;
   if (preflightCheckout.value.dirty.length > 0) {
+    const dirtyHint = `Source checkout at ${installRoot} has local changes. Commit or remove them before running ${EDGE_UPGRADE_COMMAND}.`;
+    recordAutoFailure("edge_checkout_dirty", dirtyHint, "failed", true);
     return failureReceipt({
       code: "edge_checkout_dirty",
-      hint: `Source checkout at ${installRoot} has local changes. Commit or remove them before running ${EDGE_UPGRADE_COMMAND}.`,
+      hint: dirtyHint,
       installRoot,
       repoId: primaryRepoId,
       fromCommit: previousCommit,
+      targetCommit: autoTargetCommit,
     });
+  }
+
+  if (options.auto && autoTargetCommit) {
+    const verified = await verifyAutoUpgradeOriginMainAncestor({
+      installRoot,
+      targetCommit: autoTargetCommit,
+      offline: options.offline === true,
+      runGit,
+    });
+    if (!verified.ok) {
+      recordAutoFailure(verified.code, verified.hint, "failed", verified.code === "edge_upgrade_untrusted_commit");
+      return failureReceipt({
+        code: verified.code,
+        hint: verified.hint,
+        installRoot,
+        repoId: primaryRepoId,
+        fromCommit: previousCommit,
+        targetCommit: autoTargetCommit,
+      });
+    }
   }
 
   const preStatus = await readDaemonStatusQuietly(requestRpc, resolved.socketPath),
@@ -300,6 +442,7 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
     );
     if (!syncResult.ok) {
       const coded = asUpgradeError(syncResult.error, "edge_upgrade_sync_failed");
+      recordAutoFailure(coded.code, coded.message, "failed", true);
       progress(
         "failed",
         `Already at ${previousCommit.slice(0, 12)}, but first sync failed: ${coded.message}`,
@@ -313,6 +456,14 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
         repoId: primaryRepoId,
         fromCommit: previousCommit,
         targetCommit: effectiveTarget,
+      });
+    }
+    if (options.auto && autoTargetCommit) {
+      recordEdgeAutoUpgradeAttempt(userRoot, {
+        targetCommit: previousCommit,
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        outcome: "upgraded",
       });
     }
     const syncedRepos = syncResult.value;
@@ -350,6 +501,14 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
       updatedAt: new Date().toISOString(),
       outcome: "in_progress",
     });
+    if (options.auto && autoTargetCommit) {
+      recordEdgeAutoUpgradeAttempt(userRoot, {
+        targetCommit: autoTargetCommit,
+        startedAt,
+        finishedAt: null,
+        outcome: "in_progress",
+      });
+    }
   }
 
   const useOfflineInstall = options.offline === true || options.rollback === true;
@@ -417,6 +576,20 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
       updatedAt: new Date().toISOString(),
       outcome: options.rollback ? "rolled_back" : "upgraded",
     });
+    if (options.auto && autoTargetCommit) {
+      recordEdgeAutoUpgradeAttempt(userRoot, {
+        targetCommit: installedCommit,
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        outcome: "upgraded",
+      });
+      recordEdgeAutoUpgradeDiagnostic(userRoot, {
+        decision: "upgraded",
+        targetCommit: installedCommit,
+        reason: "auto_upgrade_completed",
+        observedAt: new Date().toISOString(),
+      });
+    }
 
     progress(
       options.rollback ? "rolled_back" : "completed",
@@ -494,6 +667,7 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
     updatedAt: new Date().toISOString(),
     outcome: rollback.ok ? "rolled_back" : "failed",
   });
+  recordAutoFailure(original.code, original.message, rollback.ok ? "rolled_back" : "failed", true);
   progress(
     rollback.ok ? "rolled_back" : "failed",
     rollback.ok

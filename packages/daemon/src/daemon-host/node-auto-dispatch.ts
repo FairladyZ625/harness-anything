@@ -61,6 +61,25 @@ export function parseNodeAutoDispatchSnapshot(value: unknown): NodeAutoDispatchS
   return { schema: "node-auto-dispatch-candidates/v1", candidates };
 }
 
+const unconfiguredRemoteEdgeErrorCodes = new Set([
+  "fleet_edge_config_missing",
+  "fleet_edge_config_invalid",
+  "fleet_edge_config_unreadable",
+  "fleet_edge_config_workspace_residue",
+]);
+
+/** Returns true when an error code indicates missing, invalid, or unmigrated remote-edge config. */
+export function isUnconfiguredRemoteEdgeErrorCode(code: string | null | undefined): boolean {
+  return typeof code === "string" && unconfiguredRemoteEdgeErrorCodes.has(code);
+}
+
+function isAbortCancellationError(error: unknown): boolean {
+  const isNamedAbort = error instanceof Error && error.name === "AbortError";
+  const hasAbortedCode =
+    typeof error === "object" && error !== null && (error as { readonly code?: unknown }).code === "read_aborted";
+  return isNamedAbort || hasAbortedCode;
+}
+
 const backgroundHumanAuthCodes = new Set([
   "authentication_required",
   "human_confirmation_required",
@@ -135,6 +154,7 @@ export interface NodeAutoDispatchSpawn {
 }
 
 export function openNodeAutoDispatchLoop(input: {
+  readonly signal?: AbortSignal;
   readonly read: (signal: AbortSignal) => Promise<readonly NodeAutoDispatchCandidate[]>;
   readonly spawn: (candidate: NodeAutoDispatchCandidate, signal: AbortSignal) => Promise<void | NodeAutoDispatchSpawn>;
   readonly onFailure?: (
@@ -149,8 +169,14 @@ export function openNodeAutoDispatchLoop(input: {
   let closed = false;
   let pending: Promise<void> | null = null;
   let queued = false;
+  const isLoopAbortError = (error: unknown, controller: AbortController): boolean => {
+    const cancelled = isAbortCancellationError(error);
+    const signalAborted = Boolean(input.signal?.aborted) && (error === input.signal?.reason || cancelled);
+    const closedAborted = closed && controller.signal.aborted && (error === controller.signal.reason || cancelled);
+    return signalAborted || closedAborted;
+  };
   const scan = async (): Promise<void> => {
-    if (closed) return;
+    if (closed || input.signal?.aborted) return;
     const controller = new AbortController();
     controllers.add(controller);
     try {
@@ -158,13 +184,14 @@ export function openNodeAutoDispatchLoop(input: {
         current = new Set(candidates.map((candidate) => candidate.dispatchKey));
       for (const key of accepted) if (!current.has(key)) accepted.delete(key);
       for (const candidate of candidates) {
-        if (closed) return;
+        if (closed || input.signal?.aborted) return;
         if (accepted.has(candidate.dispatchKey)) continue;
         let spawned: void | NodeAutoDispatchSpawn;
         try {
           spawned = await input.spawn(candidate, controller.signal);
           if (spawned) await spawned.completion;
         } catch (error) {
+          if (isLoopAbortError(error, controller)) throw error;
           if ((await input.onFailure?.(candidate, error, controller.signal)) === "continue") continue;
           throw error;
         }
@@ -172,19 +199,19 @@ export function openNodeAutoDispatchLoop(input: {
         accepted.add(candidate.dispatchKey);
       }
     } catch (error) {
-      if (!closed || !controller.signal.aborted) throw error;
+      if (!isLoopAbortError(error, controller)) throw error;
       consumeKnownError(error);
     } finally {
       controllers.delete(controller);
     }
   };
   const trigger = async (_reason: string): Promise<void> => {
-    if (closed) return;
+    if (closed || input.signal?.aborted) return;
     queued = true;
     if (pending !== null) return pending;
     pending = (async () => {
       try {
-        while (queued && !closed) {
+        while (queued && !closed && !input.signal?.aborted) {
           queued = false;
           await scan();
         }

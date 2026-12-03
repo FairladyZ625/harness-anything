@@ -1574,6 +1574,7 @@ export function openFleetEdgeRuntime(input: {
       await Promise.allSettled([adoptInFlight, workQueue.drain()]);
       await spawner.close();
     },
+    activeRuntimeCount: () => spawner.activeRuntimeCount(),
   };
 
   async function prepareEdgeRecoverySpawn(action: JsonObject): Promise<

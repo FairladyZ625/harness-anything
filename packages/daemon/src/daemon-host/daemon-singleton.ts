@@ -34,6 +34,9 @@ export function daemonAutostartLockPath(userRoot: string, daemonId: string): str
 export function readDaemonPid(userRoot: string, daemonId: string): number | null {
   return readPidFile(daemonPidPath(userRoot, daemonId));
 }
+export function readLockPid(lockPath: string): number | null {
+  return readPidFile(lockPath);
+}
 // External stop control reads the lock holder to refuse signalling through stale bookkeeping:
 // a slot whose lock names a different pid belongs to that pid, not to the one in the pid file.
 export function readDaemonSingletonLockPid(userRoot: string, daemonId: string): number | null {
