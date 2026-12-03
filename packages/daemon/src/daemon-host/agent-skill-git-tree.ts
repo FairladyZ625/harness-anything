@@ -1,7 +1,8 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
-import { consumeKnownError } from "@harness-anything/kernel";
 import { localGitObjectRefStore, localGitText } from "@harness-anything/storage";
+import { makeGitReadinessSource } from "./process-port.ts";
+import { remoteDefaultBranch } from "./schedule-occurrence-workspace.ts";
 
 /**
  * A repository-owned skill directory read from the repository's Git tree. A headless center clones
@@ -16,7 +17,7 @@ export interface AgentSkillGitTree {
   readonly tree: string;
 }
 
-export interface AgentSkillGitTreeFile {
+interface AgentSkillGitTreeFile {
   /** POSIX path relative to the skill directory. */
   readonly relativePath: string;
   readonly bytes: Buffer;
@@ -24,11 +25,10 @@ export interface AgentSkillGitTreeFile {
 
 type TreeEntry = { readonly mode: string; readonly type: string; readonly oid: string; readonly size: string };
 
-// HEAD is the commit the center serves; an unborn HEAD falls back to the published default branch.
-const commitCandidates = ["HEAD", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"] as const;
+const gitReadiness = makeGitReadinessSource();
 const regularBlobModes = new Set(["100644", "100755"]);
 
-export type AgentSkillGitTreeLookup =
+type AgentSkillGitTreeLookup =
   | { readonly kind: "absent" }
   | { readonly kind: "manifest_missing"; readonly gitTree: AgentSkillGitTree }
   | { readonly kind: "found"; readonly gitTree: AgentSkillGitTree };
@@ -70,14 +70,14 @@ export function readAgentSkillGitTreeFiles(
   return entries.map(({ target }) => ({ relativePath: target, bytes: bytesByTarget.get(target)! }));
 }
 
+// HEAD is the commit the center serves; an unborn HEAD falls back to the published default branch.
 function servedCommit(repoRoot: string): string | null {
-  const topLevel = gitOrNull(repoRoot, ["rev-parse", "--show-toplevel"]);
+  const topLevel = gitRead(repoRoot, ["rev-parse", "--show-toplevel"]);
   if (topLevel === null || realpathSync(topLevel) !== repoRoot) return null;
-  for (const ref of commitCandidates) {
-    const commit = gitOrNull(repoRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-    if (commit) return commit;
-  }
-  return null;
+  const head = gitRead(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (head) return head;
+  const published = remoteDefaultBranch(repoRoot);
+  return published && gitRead(repoRoot, ["rev-parse", "--verify", "--quiet", `${published}^{commit}`]);
 }
 
 function treeEntry(repoRoot: string, treeish: string, target: string): TreeEntry | null {
@@ -100,11 +100,7 @@ function listTree(
     });
 }
 
-function gitOrNull(repoRoot: string, args: readonly string[]): string | null {
-  try {
-    return localGitText(repoRoot, ...args).trim() || null;
-  } catch (error) {
-    consumeKnownError(error);
-    return null;
-  }
+function gitRead(repoRoot: string, args: readonly string[]): string | null {
+  const result = gitReadiness.run(repoRoot, args);
+  return result.ok && result.stdout ? result.stdout : null;
 }
