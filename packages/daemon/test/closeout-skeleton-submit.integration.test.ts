@@ -57,7 +57,15 @@ test("the closeout skeleton materialized with the task submits untouched", async
       skeleton = readFileSync(closeoutPath, "utf8");
     assert.deepEqual(
       [...skeleton.matchAll(/^## .+$/gmu)].map((match) => match[0]),
-      ["## Summary", "## What Changed", "## Verification", "## Residual Risk", "## Same Mechanism Elsewhere"],
+      [
+        "## Summary",
+        "## What Changed",
+        "## Verification",
+        "## Residual Risk",
+        "## Same Mechanism Elsewhere",
+        "## 摘要",
+        "## 验证",
+      ],
     );
     await realizeTaskPlanFixture(
       rootDir,

@@ -257,9 +257,10 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
     auth: T,
     loginTarget?: string,
     replicaRead = false,
+    rejectedAccessToken?: string,
   ): Promise<T & IdentityAuthenticationContext> {
     const external = this.#externalSession(loginTarget);
-    if (external) return external.bind(auth, loginTarget, replicaRead);
+    if (external) return external.bind(auth, loginTarget, replicaRead, rejectedAccessToken);
     if (auth.transportKind === "fleet-tls") throw identityPluginRequired();
     this.#assertLocalLoginTarget(loginTarget);
     const session = this.#readSession();

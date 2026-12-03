@@ -17,7 +17,7 @@ import {
 import { submissionDigest } from "../../src/domain/submission-digest.ts";
 import { renderTaskPrBody } from "../../src/domain/task-pr-body.ts";
 import {
-  missingChineseCloseoutSections,
+  missingPublicPrCloseoutSections,
   submissionFromCloseout,
 } from "../../src/domain/transition-document-readiness.ts";
 
@@ -238,7 +238,7 @@ test("closeout submission facts upsert is idempotent, replaces stale cuts, and p
     completionContract: cutB.completionContract,
   };
   assert.deepEqual(submissionFromCloseout(withB, cutMeta), submissionFromCloseout(authored, cutMeta));
-  assert.deepEqual(missingChineseCloseoutSections(withB), []);
+  assert.deepEqual(missingPublicPrCloseoutSections(withB).chinese, []);
   const template = [
     "## Summary",
     "",
