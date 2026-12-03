@@ -1107,10 +1107,19 @@
         "tools/**/*.spec.js",
         "tools/**/*.spec.mjs",
         "tools/**/*.spec.ts",
-        "tools/test-tier-manifest.mjs"
+        "packages/*/test/**",
+        "tools/test-tier-manifest.mjs",
+        "tools/managed-runtime-tier-boundary.mjs"
       ],
-      "authoritySource": ["tools/test-tier-manifest.mjs", "package.json:scripts.harness:check-test-tier-manifest"],
-      "consumerScope": ["first-line tier markers for every discovered package and tool test"],
+      "authoritySource": [
+        "tools/test-tier-manifest.mjs",
+        "tools/managed-runtime-tier-boundary.mjs",
+        "package.json:scripts.harness:check-test-tier-manifest"
+      ],
+      "consumerScope": [
+        "first-line tier markers for every discovered package and tool test",
+        "fast and contract tests must not reach a managed PostgreSQL runtime fixture"
+      ],
       "githubContext": {
         "requiredContexts": ["quick-gates"],
         "workflowJobs": ["quick-gates"],
@@ -1127,6 +1136,7 @@
         "requiresGovernanceEvidence": true,
         "protectedSurfaces": [
           "tools/test-tier-manifest.mjs",
+          "tools/managed-runtime-tier-boundary.mjs",
           "package.json:scripts.harness:check-test-tier-manifest",
           "tools/gate-manifest.json"
         ]
@@ -1151,7 +1161,7 @@
       "deterministic": true,
       "positiveControl": {
         "status": "covered",
-        "evidence": ["tools/test-tier-manifest.test.mjs"]
+        "evidence": ["tools/test-tier-manifest.test.mjs", "tools/managed-runtime-tier-boundary.test.mjs"]
       }
     },
     {

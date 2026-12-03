@@ -148,9 +148,20 @@ export function discoverTestFileTimeouts(repoRoot, options = {}) {
   return Object.fromEntries(files.map((file) => [file, parseTestFileTimeoutMarker(readSource(file), file)]));
 }
 
-function main() {
+async function main() {
   const repositoryRoot = path.resolve(import.meta.dirname, "..");
   const manifest = discoverTestTierManifest(repositoryRoot);
+  // Loaded lazily: the boundary parses imports with TypeScript, which library consumers of this
+  // module (runners, lint rules) must not pay for.
+  const { findManagedRuntimeTierViolations, formatManagedRuntimeTierViolation } = await import(
+    "./managed-runtime-tier-boundary.mjs"
+  );
+  const violations = findManagedRuntimeTierViolations({
+    repoRoot: repositoryRoot,
+    manifest,
+    readSource: (file) => readFileSync(path.join(repositoryRoot, file), "utf8"),
+  });
+  if (violations.length > 0) throw new Error(violations.map(formatManagedRuntimeTierViolation).join("\n"));
   const count = testTierNames.reduce((total, tier) => total + manifest[tier].length, 0);
   console.log(`Test tier manifest passed (${count} test files).`);
 }
@@ -186,10 +197,8 @@ function walkScannableFiles(directory, repoRoot, onFile, ignored = ignoredDirect
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  try {
-    main();
-  } catch (error) {
+  main().catch((error) => {
     console.error(`Test tier manifest failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;
-  }
+  });
 }
