@@ -18,6 +18,8 @@ import {
   type TaskProjection,
 } from "@harness-anything/kernel";
 import {
+  awaitRemoteFleetRuntimeSessions,
+  createDeduplicatedTokenRefresher,
   createFleetEdgeRuntimeWorkQueue,
   readEdgeRuntimeRepository,
   readEdgeRuntimeSessions,
@@ -48,6 +50,7 @@ import {
   recordRuntimeExecutionPrincipal,
 } from "./runtime-execution-principal-store.ts";
 import { executionCredentialRejected } from "./runtime-execution-credential.ts";
+import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, watch } from "node:fs";
 import path from "node:path";
@@ -183,7 +186,10 @@ function waitForLocalReplicaChange(
 
 export function openFleetEdgeRuntime(input: {
   readonly resolveLocation: () => FleetRuntimeLocation;
-  readonly readAccessToken: (request: FleetRuntimeLocation) => Promise<string | undefined>;
+  readonly readAccessToken: (
+    request: FleetRuntimeLocation,
+    rejectedAccessToken?: string,
+  ) => Promise<string | undefined>;
   readonly readBinding: (request?: FleetRuntimeLocation) => Promise<import("./repo-cell-types.ts").RepoCellBinding>;
   /** Binding for controls and launches; offline replica identity is valid for reads only. */
   readonly controlBinding: (request?: FleetRuntimeLocation) => Promise<import("./repo-cell-types.ts").RepoCellBinding>;
@@ -201,7 +207,8 @@ export function openFleetEdgeRuntime(input: {
 }) {
   const controlBinding = input.controlBinding,
     now = input.now ?? (() => new Date().toISOString()),
-    stream = { publish: () => ({}) as never };
+    stream = { publish: () => ({}) as never },
+    refreshRejectedToken = createDeduplicatedTokenRefresher(input.readAccessToken);
   const context = () => {
     const request = input.resolveLocation();
     return runtimeForwardingContext(request, () => input.readAccessToken(request));
@@ -1356,7 +1363,19 @@ export function openFleetEdgeRuntime(input: {
 
       if (method === "repo.agentRuntime.overview" || method === "repo.agentRuntime.sessions.read")
         return readReplica(method, action);
-      const readBinding = await input.readBinding(request);
+      const readBinding = await input.readBinding(request).catch((error: unknown) => {
+        if (method === "repo.agentRuntime.sessions.await" && runtimeErrorCode(error) === "authorization_denied") {
+          const confirmation = new Error(
+            "The command requires an active personal access token issued for this center.",
+            {
+              cause: error,
+            },
+          ) as Error & { code: string };
+          confirmation.code = "human_confirmation_required";
+          throw confirmation;
+        }
+        throw error;
+      });
       let handoffControlBinding: import("./repo-cell-types.ts").RepoCellBinding | undefined;
       if (method === "repo.agentRuntime.sessions.await" && readBinding.keycloakAuthorization === undefined)
         return awaitLocalRuntimeSessions(action, readReplica, connectionSignal);
@@ -1556,6 +1575,16 @@ export function openFleetEdgeRuntime(input: {
             ),
           );
           return prepared?.recovery ? { ...receipt, recovery: { ...prepared.recovery, replayed: false } } : receipt;
+        }
+        if (method === "repo.agentRuntime.sessions.await") {
+          return awaitRemoteFleetRuntimeSessions({
+            request,
+            peer: runtimeReadPeer,
+            action,
+            connectionSignal,
+            readAccessToken: input.readAccessToken,
+            refreshRejectedToken,
+          });
         }
         return (await readFleetOperationalClient({
           ...runtimeReadPeer,

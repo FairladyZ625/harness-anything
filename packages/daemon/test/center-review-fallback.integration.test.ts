@@ -201,7 +201,7 @@ async function submitFromEdge(t: TestContext, delivery: "git" | "ledger", edgeRe
   }
   writeFileSync(
     path.join(workerPackage, "closeout.md"),
-    "## 摘要\n\n边缘交付。\n\n## 验证\n\n验证冻结交付。\n\n## Summary\n\nEdge delivery.\n\n## Verification\n\nVerified frozen delivery.\n",
+    "## 摘要\n\n边缘交付。\n\n## 验证\n\n验证冻结交付。\n\n## Summary\n\nEdge delivery.\n\n## What Changed\n\n- Added delivery.\n\n## Verification\n\nVerified frozen delivery.\n",
   );
   mkdirSync(path.join(workerPackage, "artifacts"), { recursive: true });
   writeFileSync(path.join(workerPackage, "artifacts", "delivery.md"), "Frozen Edge evidence.\n");

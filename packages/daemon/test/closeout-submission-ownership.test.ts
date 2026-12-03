@@ -553,10 +553,9 @@ test("a same-execution amendment at its own merged tip keeps the manifest and it
   assert.equal(reviewPathHits(packet, lanes).get("data-migration")?.length, 1);
 });
 
-// The PR body generator rejects a closeout without the two Chinese sections; submit is the writing
-// boundary that must reject the same cut, through the same kernel judgment, while the worker can
-// still see and fix the file. A recognized public hosting origin is what makes the delivery a PR.
-test("a public PR delivery refuses a closeout without Chinese summary and verification", async (t) => {
+// The PR body generator and `ha task submit` share `missingPublicPrCloseoutSections`: a public PR
+// delivery refuses missing English or Chinese sections at submit while the worker can still fix the file.
+test("a public PR delivery refuses a closeout without bilingual summary, what changed, and verification", async (t) => {
   const { root } = fixture(t),
     origin = mkdtempSync(path.join(tmpdir(), "ha-closeout-public-origin-"));
   t.after(() => removeTempRepository(origin));
@@ -567,7 +566,8 @@ test("a public PR delivery refuses a closeout without Chinese summary and verifi
   git(root, "push", "-q", "--set-upstream", "origin", "main");
   put(root, "src/live.ts", "export const liveValue = 7;\n");
   const sha = commit(root),
-    englishOnly = "# Closeout\n\n## Summary\n\nEnglish only.\n\n## Verification\n\n- exit 0.\n";
+    englishOnly = "# Closeout\n\n## Summary\n\nEnglish only.\n\n## Verification\n\n- exit 0.\n",
+    chineseOnly = "# Closeout\n\n## 摘要\n\n仅中文摘要。\n\n## 验证\n\n- 退出码 0。\n";
   await assert.rejects(
     async () =>
       await derive(
@@ -590,14 +590,42 @@ test("a public PR delivery refuses a closeout without Chinese summary and verifi
       assert.ok(error instanceof Error);
       assert.equal((error as Error & { readonly code?: string }).code, "invalid_submission");
       assert.match(error.message, /harness\/tasks\/task-1\/closeout\.md/u, "the rejection names the closeout path");
+      assert.match(error.message, /## What Changed/u, "the rejection names the missing What Changed");
       assert.match(error.message, /## 摘要/u, "the rejection names the missing Chinese summary");
       assert.match(error.message, /## 验证/u, "the rejection names the missing Chinese verification");
       return true;
     },
   );
+  await assert.rejects(
+    async () =>
+      await derive(
+        root,
+        "Delivered.",
+        undefined,
+        ["lint"],
+        undefined,
+        undefined,
+        sha,
+        "repository-diff",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        chineseOnly,
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal((error as Error & { readonly code?: string }).code, "invalid_submission");
+      assert.match(error.message, /## Summary/u);
+      assert.match(error.message, /## What Changed/u);
+      assert.match(error.message, /## Verification/u);
+      return true;
+    },
+  );
 });
 
-test("a public PR delivery accepts a closeout carrying both Chinese sections", async (t) => {
+test("a public PR delivery accepts a closeout carrying all required bilingual sections", async (t) => {
   const { root } = fixture(t),
     // `git remote get-url` still names a GitHub host, while the transport rewrite keeps the fetch
     // inside the fixture instead of reaching the network.
@@ -613,7 +641,7 @@ test("a public PR delivery accepts a closeout carrying both Chinese sections", a
   put(root, "src/live.ts", "export const liveValue = 8;\n");
   const sha = commit(root),
     bilingual =
-      "# Closeout\n\n## Summary\n\nDelivered English.\n\n## Verification\n\n- exit 0.\n\n" +
+      "# Closeout\n\n## Summary\n\nDelivered English.\n\n## What Changed\n\n- Added src/live.ts.\n\n## Verification\n\n- exit 0.\n\n" +
       "## 摘要\n\n交付完成。\n\n## 验证\n\n- 退出码 0。\n",
     packet = await derive(
       root,

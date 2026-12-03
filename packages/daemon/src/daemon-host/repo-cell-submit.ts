@@ -3,7 +3,7 @@ import {
   completionContractGap,
   completionGuidance,
   heldLeaseForExecutionActor,
-  missingChineseCloseoutSections,
+  missingPublicPrCloseoutSections,
   resolveCompletionContract,
   submissionFromCloseout,
   submissionDigest,
@@ -87,18 +87,18 @@ export function finalizeCloseoutSubmission(
       document.packagePath,
       carried?.changes,
     );
-  // A public PR delivery publishes the closeout's Chinese mirror. The PR body generator judges this
-  // at publication time; submit calls the same kernel judgment so the worker sees the missing
-  // section next to the file it must fix instead of the CEO seeing it after the cut is frozen.
+  // A public PR delivery publishes the closeout in English and Chinese. Submit calls the same
+  // shared kernel judgment as the PR body renderer so any missing required section is refused
+  // with the closeout path before the cut freezes instead of failing later at PR rendering.
   if (!privateDelivery && prepared.publicPullRequest) {
-    const missing = missingChineseCloseoutSections(document.body),
-      listed = missing.map((title) => `## ${title}`).join(" and ");
+    const missing = missingPublicPrCloseoutSections(document.body).all,
+      listed = missing.map((title) => `## ${title}`).join(", ");
     if (missing.length > 0)
       throw Object.assign(
         cell.cellCodedError(
           "invalid_submission",
-          `Closeout harness/${document.path} is missing ${listed}; a public PR delivery publishes ` +
-            "the closeout in Chinese and English, so both sections are required.",
+          `Closeout harness/${document.path} is missing non-empty level-two sections ${listed}; a public PR delivery publishes ` +
+            "the closeout in English and Chinese, so all required bilingual sections must be authored.",
         ),
         { nextAction: `Add ${listed} to harness/${document.path}, then run ha task submit ${taskId}.` },
       );
