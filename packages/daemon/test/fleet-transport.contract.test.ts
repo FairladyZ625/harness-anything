@@ -58,6 +58,32 @@ test("task-start RPC accepts an optional arrangement id while preserving its clo
   );
 });
 
+test("runtime-spawn RPC accepts an optional arrangement id while preserving its closed payload", () => {
+  const payload = { taskId: "task_abc", dispatchKey: "dispatch-abc" };
+  assert.equal(parseDaemonRpcParams("repo.agentRuntime.spawn", { repo: { repoId: "repo" }, payload }).ok, true);
+  assert.equal(
+    parseDaemonRpcParams("repo.agentRuntime.spawn", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, arrangementId: "arrangement-abc" },
+    }).ok,
+    true,
+  );
+  assert.equal(
+    parseDaemonRpcParams("repo.agentRuntime.spawn", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, arrangementId: 42 },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    parseDaemonRpcParams("repo.agentRuntime.spawn", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, unexpected: true },
+    }).ok,
+    false,
+  );
+});
+
 test("Fleet node retirement carries only the target and confirmation fields", () => {
   const frame = {
     schema: "fleet.node.unregister/v1",

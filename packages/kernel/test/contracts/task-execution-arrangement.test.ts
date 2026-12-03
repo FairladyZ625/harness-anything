@@ -263,6 +263,7 @@ test("returning an unstarted arranged round to planned clears the arrangement an
       executionArrangement: { ...arranged.task!.executionArrangement!, ready: true },
     },
   };
+  assert.equal(executionArrangementAllows(readyArrangement, implementer, arrangementId, "local"), true);
   for (const requestedArrangementId of [undefined, "wrong-arrangement"]) {
     const issues = validateTransition(readyArrangement, attempt(readyArrangement, requestedArrangementId), {
       actorBinding: implementer,
