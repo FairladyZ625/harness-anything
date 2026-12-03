@@ -822,11 +822,12 @@ partitionedTest(
     // dec_166C5D2EAB57F8BCA3F15107E2/CH2,CH4 adds 3 channel/peer client routes (+2 action kinds: peer-reply, peer-promote).
     // task_211789c20aee8c48a40535b9ac (dec_166C5D2EAB57F8BCA3F15107E2/CH1,CH4) adds 5 resident CEO renderer callsites (+4 action kinds: ceo-config, ceo-start, ceo-stop, ceo-chat; status binds repository-read).
     // task_0c21f32136a93ca9edd13b16e5 adds 4 resident CEO renderer callsites (+2 action kinds: ceo-approve, ceo-reject; history and proposals bind repository-read).
+    // task_c5938d66941e48971d1d112178 adds 1 archived submission artifact read callsite (harnessClient.getSubmissionArtifacts -> repository-read).
     assert.equal(allGuiClientActions.length, 97);
     const expectedGuiClientCount = allGuiClientActions
       .flatMap((action) => action.ontology?.sources ?? [])
       .filter((source) => source.role === "client" && isNonMainGui(source.candidateId)).length;
-    assert.equal(expectedGuiClientCount, 263);
+    assert.equal(expectedGuiClientCount, 264);
     // dec_89D06D7360CBEC09795F7B12EC/CH3. The transport keeps a typed host-local cancellation port.
     // task_4b278f23905b1cb00ab2c6d2fd adds 4 host-local edge-upgrade callsites (113 -> 117).
     assert.equal((localState.ontology.sources ?? []).filter((source) => isNonMainGui(source.candidateId)).length, 117);

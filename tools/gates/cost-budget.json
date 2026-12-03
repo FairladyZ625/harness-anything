@@ -903,6 +903,9 @@
         "command:squad-status": {
           "measurements": ["cli-squad-status"]
         },
+        "command:task-artifact-read": {
+          "measurements": ["task-submission-artifacts"]
+        },
         "command:task-delivery-certificate": {
           "measurements": ["cli-task-delivery-certificate"]
         },
@@ -1104,6 +1107,9 @@
         },
         "method:repo.tasks.runtimeContext.read": {
           "measurements": ["repo.tasks.runtimeContext.read"]
+        },
+        "method:repo.tasks.submissionArtifacts.read": {
+          "measurements": ["task-submission-artifacts"]
         },
         "method:repo.tasks.wip": {
           "measurements": ["repo.tasks.wip"]

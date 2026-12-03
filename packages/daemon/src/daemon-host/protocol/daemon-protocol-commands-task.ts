@@ -1,6 +1,7 @@
 import {
   defineEdgeReplicaQueryOnlyReadCommand,
   defineRepoQueryOnlyReadCommand,
+  defineRepoReadCommand,
   defineCenterForwardWriteCommand,
   cliInput,
   defineCliCommand,
@@ -346,8 +347,9 @@ export const taskExecutionProtocolCommands = Object.freeze([
     ],
     actionConstraints: [["source", "run"]],
   }),
-  defineEdgeReplicaQueryOnlyReadCommand({
+  defineRepoReadCommand({
     id: "task-artifact-read",
+    helpTier: "advanced",
     repositoryRead: true,
     payloadFields: [
       { field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" },

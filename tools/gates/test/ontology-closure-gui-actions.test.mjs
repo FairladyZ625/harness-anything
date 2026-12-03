@@ -56,8 +56,9 @@ test("dec_7E44897ECDCAEF2B92EC66A260/CH1: non-main packages/gui action candidate
   // dec_4276A0CEACD4D402F122295925/CH1 (+4 -> 376); dec_AAEC26DBB6F23BDF80876ABB2C/CH5 (+3 -> 379); dec_166C5D2EAB57F8BCA3F15107E2/CH2,CH4 (+3 -> 382).
   // task_211789c20aee8c48a40535b9ac adds five registered Resident CEO GUI actions (382 -> 387);
   // task_0c21f32136a93ca9edd13b16e5 adds four Resident CEO history/proposals/approve/reject GUI actions (387 -> 391);
-  // task_4b278f23905b1cb00ab2c6d2fd adds four host-local edge-upgrade GUI actions (391 -> 395).
-  assert.equal(nonMainGuiActions.length, 395);
+  // task_4b278f23905b1cb00ab2c6d2fd adds four host-local edge-upgrade GUI actions (391 -> 395);
+  // task_c5938d66941e48971d1d112178 adds one registered archived-submission-artifact GUI read action (395 -> 396).
+  assert.equal(nonMainGuiActions.length, 396);
   assert.deepEqual(
     nonMainGuiActions.filter((row) => row.status !== "registered"),
     [],

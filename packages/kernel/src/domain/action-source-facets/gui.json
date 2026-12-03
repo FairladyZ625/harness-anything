@@ -1894,7 +1894,7 @@
       },
       {
         "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getSubmissionArtifacts.result:a3c19bee4b9c33cecde29960925f42f8",
-        "route": "tasks.submissionArtifacts.read",
+        "route": "task-artifact-read",
         "role": "client",
         "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
         "order": 194

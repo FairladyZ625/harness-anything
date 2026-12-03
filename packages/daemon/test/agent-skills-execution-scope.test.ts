@@ -70,7 +70,8 @@ test("opening one GUI read does not open the GUI read family", () => {
       })
       .map(({ method }) => method);
   // The already-open repository reads are retained deliberately (including V2 dossier reads
-  // promoted into daemonReadRoutes for the Living Dossier GUI tab); the skills catalog is the
+  // promoted into daemonReadRoutes for the Living Dossier GUI tab, and task_c5938d66941e48971d1d112178's
+  // task-artifact-read CLI repo-read route repo.tasks.submissionArtifacts.read); the skills catalog is the
   // only execution-scope addition. A new GUI read entering this list is a policy change, not an accident.
   assert.deepEqual(admitted.sort(), [
     "repo.agenda.read",
@@ -82,6 +83,7 @@ test("opening one GUI read does not open the GUI read family", () => {
     "repo.entity.actions.explain",
     "repo.settings.read",
     "repo.task.dispatches",
+    "repo.tasks.submissionArtifacts.read",
   ]);
 });
 
