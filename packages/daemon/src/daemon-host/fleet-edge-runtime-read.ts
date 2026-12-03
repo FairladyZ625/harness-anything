@@ -110,7 +110,7 @@ const MAX_CONSECUTIVE_AWAIT_AUTH_RETRIES = 2;
 const SESSION_AWAIT_STABLE_CONNECTION_MS = 5_000;
 const HUMAN_CONFIRMATION_MESSAGE = "The command requires an active personal access token issued for this center.";
 
-function humanConfirmationErrorFrom(error: unknown, cause?: unknown): Error {
+export function humanConfirmationErrorFrom(error: unknown, cause?: unknown): Error {
   if (runtimeErrorCode(error) === "human_confirmation_required" && error instanceof Error) return error;
   const confirmation = new Error(HUMAN_CONFIRMATION_MESSAGE, { cause: cause ?? error }) as Error & { code: string };
   confirmation.code = "human_confirmation_required";

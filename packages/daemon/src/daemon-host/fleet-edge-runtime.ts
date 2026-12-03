@@ -21,6 +21,7 @@ import {
   awaitRemoteFleetRuntimeSessions,
   createDeduplicatedTokenRefresher,
   createFleetEdgeRuntimeWorkQueue,
+  humanConfirmationErrorFrom,
   readEdgeRuntimeRepository,
   readEdgeRuntimeSessions,
   readFleetRuntimeSessionsPaged,
@@ -1363,19 +1364,14 @@ export function openFleetEdgeRuntime(input: {
 
       if (method === "repo.agentRuntime.overview" || method === "repo.agentRuntime.sessions.read")
         return readReplica(method, action);
-      const readBinding = await input.readBinding(request).catch((error: unknown) => {
-        if (method === "repo.agentRuntime.sessions.await" && runtimeErrorCode(error) === "authorization_denied") {
-          const confirmation = new Error(
-            "The command requires an active personal access token issued for this center.",
-            {
-              cause: error,
-            },
-          ) as Error & { code: string };
-          confirmation.code = "human_confirmation_required";
-          throw confirmation;
-        }
+      let readBinding: Awaited<ReturnType<typeof input.readBinding>>;
+      try {
+        readBinding = await input.readBinding(request);
+      } catch (error: unknown) {
+        if (method === "repo.agentRuntime.sessions.await" && runtimeErrorCode(error) === "authorization_denied")
+          throw humanConfirmationErrorFrom(error);
         throw error;
-      });
+      }
       let handoffControlBinding: import("./repo-cell-types.ts").RepoCellBinding | undefined;
       if (method === "repo.agentRuntime.sessions.await" && readBinding.keycloakAuthorization === undefined)
         return awaitLocalRuntimeSessions(action, readReplica, connectionSignal);
