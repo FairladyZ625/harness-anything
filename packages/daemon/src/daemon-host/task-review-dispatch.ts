@@ -20,6 +20,7 @@ import {
   type ReviewReverifyRoute,
   type ReviewV1,
   type TaskProjectionQueries,
+  type TaskProjectionListRow,
   type TaskReviewDispatchIntentV1,
   type TaskReviewDispatchFailureV1,
   type WriteReceiptDraft,
@@ -104,11 +105,12 @@ export const centerReviewFailurePrefix = "Center review fallback:";
 
 export function nodeReviewDispatchCandidate(
   cell: RepoCellOperationalContext,
-  input:
+  input: (
     | { readonly taskId: string; readonly requiredNodeId: string }
-    | { readonly taskId: string; readonly centerFallback: true },
+    | { readonly taskId: string; readonly centerFallback: true }
+  ) & { readonly taskRow?: Pick<TaskProjectionListRow, "taskId" | "snapshot" | "packagePath"> },
 ): NodeAutoDispatchCandidate | null {
-  const read = cell.projection.read(input.taskId),
+  const read = input.taskRow ?? cell.projection.read(input.taskId),
     snapshot = read.snapshot;
   if (snapshot.task?.status !== "in_review") return null;
   const execution = currentSubmittedExecutions(snapshot).find(

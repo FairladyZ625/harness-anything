@@ -65,7 +65,8 @@ function makeReviewCell(options: {
       lease: null,
     },
     dispatchesByKey = options.dispatchesByKey ?? new Map(),
-    dispatchesBySession = new Map<string, { readonly event: Record<string, unknown>; readonly settled: boolean }>();
+    dispatchesBySession = new Map<string, { readonly event: Record<string, unknown>; readonly settled: boolean }>(),
+    taskReads = { count: 0 };
   for (const row of dispatchesByKey.values()) {
     const payload = row.event.payload as { readonly runtimeSessionId: string };
     dispatchesBySession.set(payload.runtimeSessionId, row);
@@ -75,7 +76,10 @@ function makeReviewCell(options: {
     input: { repoId: "repo-review-guards" },
     rootDir: process.cwd(),
     projection: {
-      read: () => ({ snapshot, packagePath: `tasks/${taskId}`, watermark: 10, sourceRevision: 10 }),
+      read: () => {
+        taskReads.count++;
+        return { snapshot, packagePath: `tasks/${taskId}`, watermark: 10, sourceRevision: 10 };
+      },
       readLatestLeaseIntervalForExecution: () => ({
         taskId,
         executionId,
@@ -156,7 +160,13 @@ function makeReviewCell(options: {
           : null,
     },
   } as unknown as Parameters<typeof nodeReviewDispatchCandidate>[0];
-  return { cell, execution, digest: submissionDigest(submission as never) };
+  return {
+    cell,
+    execution,
+    digest: submissionDigest(submission as never),
+    taskReads,
+    taskRow: { taskId, packagePath: `tasks/${taskId}`, snapshot },
+  };
 }
 
 function makeReviewDispatchRow(
@@ -194,6 +204,27 @@ test("nodeReviewDispatchCandidate short-circuits once current cut is reviewed, a
   const first = nodeReviewDispatchCandidate(initial.cell, { taskId, requiredNodeId: "node-edge" });
   assert.equal(first?.kind, "review");
   assert.equal(first?.payload.agentId, "closeout-reviewer");
+  const readsBeforePageCandidate = initial.taskReads.count;
+  assert.deepEqual(
+    nodeReviewDispatchCandidate(initial.cell, {
+      taskId,
+      requiredNodeId: "node-edge",
+      taskRow: initial.taskRow as never,
+    }),
+    first,
+  );
+  assert.equal(
+    initial.taskReads.count,
+    readsBeforePageCandidate + 1,
+    "a candidate page row must remove one of the candidate's task point reads",
+  );
+  process.stdout.write(
+    `AUTO_DISPATCH_TASK_READ_BUDGET ${JSON.stringify({
+      candidateRows: 1,
+      beforePointReads: readsBeforePageCandidate,
+      afterPointReads: initial.taskReads.count - readsBeforePageCandidate,
+    })}\n`,
+  );
 
   const baseKey = reviewDispatchKey(taskId, initial.execution, "closeout-reviewer");
   const dispatch0 = makeReviewDispatchRow(baseKey, "r0", 5, true);

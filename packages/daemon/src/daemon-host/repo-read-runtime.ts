@@ -615,11 +615,23 @@ export function makeRepoReadRuntime(
           const taskId = row.taskId;
           const review =
             dispatchQuery.kind === "center-review-fallback"
-              ? nodeReviewDispatchCandidate(cell, { taskId, centerFallback: true })
-              : nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: dispatchQuery.nodeId });
+              ? nodeReviewDispatchCandidate(cell, {
+                  taskId,
+                  centerFallback: true,
+                  taskRow: row,
+                })
+              : nodeReviewDispatchCandidate(cell, {
+                  taskId,
+                  requiredNodeId: dispatchQuery.nodeId,
+                  taskRow: row,
+                });
           if (review) return [review];
           if (dispatchQuery.kind === "center-review-fallback") return [];
-          const rework = nodeReworkDispatchCandidate(cell, { taskId, requiredNodeId: dispatchQuery.nodeId });
+          const rework = nodeReworkDispatchCandidate(cell, {
+            taskId,
+            requiredNodeId: dispatchQuery.nodeId,
+            taskRow: row,
+          });
           return rework ? [rework] : [];
         });
       }),
