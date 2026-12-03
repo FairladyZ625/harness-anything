@@ -4,7 +4,6 @@ import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/dom
 import { enrichCausalContextWithLocalWorktrees } from "./repo-cell-trace-view.ts";
 import { timeDispatchStage, withDispatchStageClock } from "./dispatch-stage-clock.ts";
 import { readAllTaskDispatchPages } from "./dispatch-read.ts";
-import type * as RuntimeStatus from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { fleetMirrorTaskPaths } from "./fleet-edge-mirror.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import { requiredCellText } from "./repo-cell-settlement.ts";
@@ -16,12 +15,16 @@ import {
   isNativeExecution,
   repositorySettings,
   type RepositorySettingsV1,
-  type RuntimeProviderUnreachable,
   type TaskProjection,
 } from "@harness-anything/kernel";
-import { readEdgeRuntimeRepository } from "./fleet-edge-runtime-read.ts";
+import {
+  createFleetEdgeRuntimeWorkQueue,
+  readEdgeRuntimeRepository,
+  readEdgeRuntimeSessions,
+  readFleetRuntimeSessionsPaged,
+} from "./fleet-edge-runtime-read.ts";
 import { repositoryRuntimeReads } from "./repository-runtime-reads.ts";
-import { repositoryReadData } from "./protocol/repository-read-frame.ts";
+export { createFleetEdgeRuntimeWorkQueue, readEdgeRuntimeSessions, readFleetRuntimeSessionsPaged };
 import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
 import { countActiveDispatchStreams } from "./dispatch-stream.ts";
 import {
@@ -56,7 +59,6 @@ import {
   resolveHarnessLayout,
   validateScheduleV1,
   type AgentRuntimeEventV1,
-  type RuntimeSessionReadQuery,
   type ScheduleV1,
   type TaskWorktreeBindingV1,
 } from "@harness-anything/kernel";
@@ -81,8 +83,8 @@ import {
   mirroredPlanContract as resolveMirroredPlanContract,
   resolveMirroredAgentDeclaration,
   resolveReviewPublicationInstanceCandidates,
+  runEdgeDecisionDispatchReview,
 } from "./fleet-edge-review-helpers.ts";
-import { validateAgentRuntimeOverview, type AgentRuntimeOverviewResult } from "./agent-runtime-contract.ts";
 import { makeRuntimeSpawner, type RuntimeDaemonRoute, type RuntimeLauncher } from "./runtime-spawn.ts";
 import { createFleetEdgeRuntimeControlConsumer, type RemoteRuntimeControlEvent } from "./fleet-edge-runtime-control.ts";
 import { createFleetEdgeQueuedSteerBridge } from "./runtime-remote-queued-steer.ts";
@@ -90,7 +92,7 @@ import {
   createFleetEdgeSteerReceiptPump,
   forwardFleetEdgeRemoteRuntimeControl,
 } from "./fleet-edge-runtime-control-bridge.ts";
-import type { ReviewerReviewRecoveryInput, RuntimeAgent, RuntimeSessionSelection } from "./runtime-spawn-types.ts";
+import type { ReviewerReviewRecoveryInput, RuntimeAgent } from "./runtime-spawn-types.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import { readReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
 import { runFleetEdgeWrite, transientFleetReceipt } from "./fleet-edge-write.ts";
@@ -124,14 +126,14 @@ export interface FleetEdgeRuntimeRequest {
       | "repo.task.dispatches"
       | "repo.tasks.autoClaimCandidates"
       | "repo.tasks.autoDispatchCandidates"
-      | "repo.schedule.run";
+      | "repo.schedule.run"
+      | "repo.decision.dispatchReview";
     readonly action: JsonObject;
   };
 }
 type FleetRuntimeLocation = Omit<FleetEdgeRuntimeRequest["payload"], "method" | "action">;
 type RuntimePorts = Omit<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds"> &
   Partial<Pick<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds">>;
-const runtimeOverviewPageLimit = daemonProtocolFleetPolicy.defaultValue.fleet.overviewPageLimit;
 const localReplicaWaitBackstopMs = daemonProtocolFleetPolicy.defaultValue.fleet.localReplicaWaitBackstopMs;
 
 /**
@@ -177,92 +179,6 @@ function waitForLocalReplicaChange(
       }
     }
   });
-}
-export async function readFleetRuntimeSessionsPaged(readPage: (payload: JsonObject) => Promise<unknown>): Promise<
-  readonly {
-    readonly runtimeSessionId: string;
-    readonly providerSessionId: string | null;
-    readonly instanceId: string;
-    readonly liveness: RuntimeStatus.RuntimeLiveness;
-    readonly outcome: NonNullable<RuntimeStatus.RuntimeSession["outcome"]> | null;
-    readonly providerUnreachable: RuntimeProviderUnreachable | null;
-  }[]
-> {
-  const sessions: Array<{
-    readonly runtimeSessionId: string;
-    readonly providerSessionId: string | null;
-    readonly instanceId: string;
-    readonly liveness: RuntimeStatus.RuntimeLiveness;
-    readonly outcome: NonNullable<RuntimeStatus.RuntimeSession["outcome"]> | null;
-    readonly providerUnreachable: RuntimeProviderUnreachable | null;
-  }> = [];
-  const seen = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const result = await readPage({ limit: runtimeOverviewPageLimit, ...(cursor === null ? {} : { cursor }) });
-    const issues = validateAgentRuntimeOverview(repositoryReadData(result));
-    if (issues.length) throw edgeRuntimeError("runtime_read_invalid", issues.join("; "));
-    const overview = result as AgentRuntimeOverviewResult;
-    if (!overview.page)
-      throw edgeRuntimeError("runtime_read_invalid", "A paged runtime overview omitted its page receipt.");
-    sessions.push(
-      ...overview.sessions.map(({ runtimeSessionId, providerSessionId, instanceId, liveness, activity }) => ({
-        runtimeSessionId,
-        providerSessionId,
-        instanceId,
-        liveness,
-        outcome: activity.outcome,
-        providerUnreachable: activity.providerUnreachable ?? null,
-      })),
-    );
-    cursor = overview.page.nextCursor;
-    if (cursor !== null && seen.has(cursor))
-      throw edgeRuntimeError("runtime_read_invalid", `Runtime overview repeated cursor ${cursor}.`);
-    if (cursor !== null) seen.add(cursor);
-  } while (cursor !== null);
-  return sessions;
-}
-
-/**
- * The unsettled/point-read recovery input reads the replica projection by key or unsettled set.
- * Every selected field must survive: `providerUnreachable` is the center's persisted fault
- * classification, so dropping it here would make adoption silently clear a live fault.
- */
-export function readEdgeRuntimeSessions(
-  projection: Pick<TaskProjection, "readRuntimeSessions">,
-  query?: RuntimeSessionReadQuery,
-): readonly RuntimeSessionSelection[] {
-  return projection.readRuntimeSessions(query).map((session) => ({
-    runtimeSessionId: session.runtimeSessionId,
-    providerSessionId: session.providerSessionId,
-    instanceId: session.instanceId,
-    liveness: session.liveness,
-    outcome: session.outcome,
-    providerUnreachable: session.providerUnreachable ?? null,
-  }));
-}
-
-export function createFleetEdgeRuntimeWorkQueue(onError: (error: unknown) => void) {
-  let tail = Promise.resolve(),
-    closed = false;
-  const schedule = (work: () => void | Promise<void>): Promise<void> => {
-    const scheduled = tail.then(() => {
-      if (closed) return;
-      return work();
-    });
-    tail = scheduled.then(
-      () => undefined,
-      (error: unknown) => onError(error),
-    );
-    return scheduled;
-  };
-  return {
-    schedule,
-    drain: () => tail,
-    close: () => {
-      closed = true;
-    },
-  };
 }
 
 export function openFleetEdgeRuntime(input: {
@@ -630,6 +546,20 @@ export function openFleetEdgeRuntime(input: {
       recoverReviewerReview: async (review) => recoverEdgeReviewerReview(review),
       releaseExecutionCredential: (runtimeSessionId) => {
         executionCredentials.delete(runtimeSessionId);
+      },
+      decisionReviewRegistered: async ({ decisionId, digest, dispatchId }) => {
+        const { request } = context(),
+          reviewId = `review-${dispatchId}`;
+        await pullRuntimeReplica();
+        return readRuntimeProjection(
+          request,
+          (projection) =>
+            projection
+              .readDecision(decisionId)
+              .decision?.reviews.some(
+                (review) => review.reviewId === reviewId && review.reviewContentDigest === digest,
+              ) === true,
+        );
       },
       reviewerReviewRegistered: async ({ taskId, reviewId, runtimeSessionId }) => {
         await pullRuntimeReplica();
@@ -1533,6 +1463,39 @@ export function openFleetEdgeRuntime(input: {
         }
         await ensureReady();
         if (method === "repo.schedule.run") return runSchedule(action);
+        if (method === "repo.decision.dispatchReview") {
+          const binding = await controlBinding(request);
+          return runEdgeDecisionDispatchReview({
+            action,
+            request,
+            writePeer,
+            centerWriteWaitMs,
+            ...(requestAuth?.executionCredential ? { executionCredential: requestAuth.executionCredential } : {}),
+            ...(connectionSignal ? { connectionSignal } : {}),
+            pullRuntimeReplica,
+            readSettings,
+            resolveReviewer: (agentId, verticalId) =>
+              mirroredAgentDeclaration(request, agentId, input.daemonRoute.userRoot, verticalId),
+            readProjection: (read) => readRuntimeProjection(request, read),
+            launchSession: (spawnPayload, options) =>
+              withExecutionSignal(connectionSignal, (signal) =>
+                executionSignalContext.run(signal, () =>
+                  reviewSpawnContext.run(
+                    {
+                      ...(typeof spawnPayload.runtimeInstanceId === "string"
+                        ? { runtimeInstanceId: spawnPayload.runtimeInstanceId }
+                        : {}),
+                      ...(typeof spawnPayload.preferredRuntimeInstanceId === "string"
+                        ? { preferredRuntimeInstanceId: spawnPayload.preferredRuntimeInstanceId }
+                        : {}),
+                      ...(typeof spawnPayload.agentId === "string" ? { agentId: spawnPayload.agentId } : {}),
+                    },
+                    () => spawner.spawn(spawnPayload, binding, null, false, options),
+                  ),
+                ),
+              ),
+          });
+        }
         if (method === "repo.agentRuntime.handoff")
           return runRuntimeHandoff({
             readDispatchLifecycle,

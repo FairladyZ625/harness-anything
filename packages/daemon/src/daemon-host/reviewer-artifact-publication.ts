@@ -7,6 +7,7 @@ import {
   resolveHarnessLayout,
   runtimeSessionIdFromActor,
   sha256Text,
+  type DocClaimRef,
   type DocEventChange,
   type DocWriteIntent,
   type TaskProjectionQueries,
@@ -444,16 +445,27 @@ export function decisionReviewerArtifact(input: {
         "Decision reviews require a bound reviewer dispatch or a direct human actor.",
       );
     const packagePath = `decisions/decision-${decisionId}`,
-      artifact = assertPhysicalReviewReport({
+      expected = reviewReportRelativePath(packagePath, reviewId);
+    if (expected === null || reportRef !== expected)
+      throw cellCodedError("review_report_invalid", `Decision review reportRef must be ${expected ?? "<invalid>"}.`);
+    if (Array.isArray(input.action.docChanges))
+      return carriedDecisionReviewerArtifact({
         rootDir: input.rootDir,
-        packagePath,
-        reviewId,
-        subject: `Decision ${decisionId}`,
-        retry: `ha decision review ${decisionId} --review-id ${reviewId}`,
         projection: input.projection,
+        packagePath,
+        decisionId,
+        reviewId,
+        expected,
+        rawChanges: input.action.docChanges,
       });
-    if (reportRef !== artifact.path)
-      throw cellCodedError("review_report_invalid", `Decision review reportRef must be ${artifact.path}.`);
+    const artifact = assertPhysicalReviewReport({
+      rootDir: input.rootDir,
+      packagePath,
+      reviewId,
+      subject: `Decision ${decisionId}`,
+      retry: `ha decision review ${decisionId} --review-id ${reviewId}`,
+      projection: input.projection,
+    });
     const { path: artifactPath, ...blob } = artifact;
     return {
       changes: [
@@ -471,8 +483,9 @@ export function decisionReviewerArtifact(input: {
   const session = input.projection.readRuntimeSession(runtimeSessionId),
     dispatch = session && input.projection.readRuntimeDispatch(runtimeSessionId, session.definitionSnapshotRef),
     dispatchId = dispatch?.payload.dispatchId ?? "",
-    stream = dispatchId ? readDispatchStream(input.rootDir, dispatchId) : null,
-    target = stream?.header.reviewTarget;
+    target =
+      dispatch?.payload.reviewTarget ??
+      (dispatchId ? readDispatchStream(input.rootDir, dispatchId)?.header.reviewTarget : undefined);
   if (
     target?.kind !== "decision" ||
     target.decisionId !== decisionId ||
@@ -489,8 +502,18 @@ export function decisionReviewerArtifact(input: {
     packetRef = `${packagePath}/artifacts/reports/${dispatchId}.json`,
     requestedPacket =
       typeof input.action.fromFile === "string" ? input.action.fromFile.replace(/^harness\//u, "") : null;
-  if (reportRef !== expected)
-    throw cellCodedError("review_report_invalid", `Decision review reportRef must be ${expected}.`);
+  if (expected === null || reportRef !== expected)
+    throw cellCodedError("review_report_invalid", `Decision review reportRef must be ${expected ?? "<invalid>"}.`);
+  if (Array.isArray(input.action.docChanges))
+    return carriedDecisionReviewerArtifact({
+      rootDir: input.rootDir,
+      projection: input.projection,
+      packagePath,
+      decisionId,
+      reviewId,
+      expected,
+      rawChanges: input.action.docChanges,
+    });
   const artifact = assertPhysicalReviewReport({
       rootDir: input.rootDir,
       packagePath,
@@ -607,4 +630,132 @@ function readDecisionReviewPacket(
   if (sha256Text(document.body) !== document.blobSha256)
     throw cellCodedError("review_report_invalid", `Decision review packet harness/${packetRef} digest mismatch.`);
   return { path: documentPath(packetRef), body: document.body };
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function carriedDecisionReviewerArtifact(input: {
+  readonly rootDir: string;
+  readonly projection: RepoCellOperationalContext["projection"];
+  readonly packagePath: string;
+  readonly decisionId: string;
+  readonly reviewId: string;
+  readonly expected: string;
+  readonly rawChanges: readonly unknown[];
+}): NonNullable<ReturnType<typeof decisionReviewerArtifact>> {
+  const packetPath = `${input.expected.slice(0, -".md".length)}.json`,
+    changes = input.rawChanges.map((raw) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        throw cellCodedError("review_report_invalid", "Carried decision review change must be an object.");
+      const row = raw as {
+          readonly path?: unknown;
+          readonly baseBlobSha256?: unknown;
+          readonly policyId?: unknown;
+          readonly candidate?: unknown;
+        },
+        candidate =
+          row.candidate && typeof row.candidate === "object" && !Array.isArray(row.candidate)
+            ? (row.candidate as {
+                readonly ref?: unknown;
+                readonly sha256?: unknown;
+                readonly size?: unknown;
+                readonly mediaType?: unknown;
+              })
+            : null;
+      if (!isText(row.path) || (row.baseBlobSha256 !== null && !isText(row.baseBlobSha256)) || !isText(row.policyId))
+        throw cellCodedError("review_report_invalid", "Carried decision review document claim is malformed.");
+      if (
+        !candidate ||
+        !isText(candidate.ref) ||
+        !candidate.ref.startsWith("doc-sync-claims/") ||
+        !isText(candidate.sha256) ||
+        typeof candidate.size !== "number" ||
+        !Number.isSafeInteger(candidate.size) ||
+        candidate.size < 0 ||
+        !isText(candidate.mediaType)
+      )
+        throw cellCodedError("review_report_invalid", "Carried decision review document claim is malformed.");
+      return {
+        path: documentPath(row.path),
+        baseBlobSha256: row.baseBlobSha256,
+        policyId: row.policyId,
+        candidate: {
+          ref: candidate.ref as DocClaimRef,
+          sha256: candidate.sha256,
+          size: candidate.size as DocEventChange["candidate"]["size"],
+          mediaType: candidate.mediaType,
+        },
+      };
+    }),
+    carriedPaths = changes.map((change) => change.path);
+  if (
+    changes.length < 1 ||
+    changes.length > 2 ||
+    new Set(carriedPaths).size !== changes.length ||
+    !carriedPaths.includes(documentPath(input.expected)) ||
+    carriedPaths.some((candidate) => candidate !== input.expected && candidate !== packetPath)
+  )
+    throw cellCodedError(
+      "review_report_invalid",
+      `Decision review must carry only its declared report: ${input.expected}.`,
+    );
+  const rows = changes.map((change) => {
+    const classification = classifyTextualArtifactPath(change.path);
+    if (
+      !classification ||
+      change.policyId !== classification.policyId ||
+      change.candidate.mediaType !== classification.mediaType
+    )
+      throw cellCodedError("review_report_invalid", "Decision review artifact requires its declared textual policy.");
+    if ((input.projection.readDocument(change.path).document?.blobSha256 ?? null) !== change.baseBlobSha256)
+      throw cellCodedError("base_blob_changed", "Decision review artifact base has changed at the center.");
+    const bytes = claimBytes(input.rootDir, change.candidate.ref);
+    if (!bytes || bytes.byteLength !== change.candidate.size)
+      throw cellCodedError("content_claim_mismatch", "Decision review bytes do not match the carried claim.");
+    let body: string;
+    try {
+      body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw cellCodedError("review_report_invalid", `Decision review artifact ${change.path} must be UTF-8 text.`);
+    }
+    if (sha256Text(body) !== change.candidate.sha256)
+      throw cellCodedError("content_claim_mismatch", "Decision review digest does not match the carried claim.");
+    if (change.path === input.expected) {
+      assertPhysicalReviewReport({
+        rootDir: input.rootDir,
+        packagePath: input.packagePath,
+        reviewId: input.reviewId,
+        subject: `Decision ${input.decisionId}`,
+        retry: `ha decision review ${input.decisionId} --review-id ${input.reviewId}`,
+        carriedReport: { path: input.expected, body },
+      });
+    } else if (!body.trim()) {
+      throw cellCodedError("review_report_invalid", `Decision review packet ${change.path} is empty.`);
+    }
+    return {
+      change: {
+        path: change.path,
+        baseBlobSha256: change.baseBlobSha256,
+        candidate: {
+          sha256: change.candidate.sha256,
+          size: change.candidate.size,
+          mediaType: classification.mediaType,
+        },
+        policyId: classification.policyId,
+        regionProofs: [],
+      } satisfies DocEventChange,
+      blob: {
+        sha256: change.candidate.sha256,
+        size: change.candidate.size,
+        mediaType: classification.mediaType,
+        body,
+      },
+    };
+  });
+  return {
+    changes: rows.map(({ change }) => change),
+    blobs: rows.map(({ blob }) => blob),
+  };
 }

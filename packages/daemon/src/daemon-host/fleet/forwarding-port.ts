@@ -25,6 +25,7 @@ import type { FleetEdgeRuntimeRequest } from "../fleet-edge-runtime.ts";
 import { FleetEdgeTaskError, runFleetEdgeTask } from "../fleet-edge-task.ts";
 import { readFleetOperationalClient, readFleetRepositoryMetadataClient, raceLifetime } from "../fleet-edge-write.ts";
 import { forwardingIntentIssue, type ForwardingIntent } from "./forwarding-intent.ts";
+import { resolveDecisionReviewAction } from "../repo-cell-action-parse.ts";
 
 const forwardedRuntimeAuthContext = new AsyncLocalStorage<DaemonAuthenticationContext>();
 
@@ -151,6 +152,49 @@ export async function forward(input: {
       signal,
     );
   }
+  if (action.kind === "decision-dispatch-review") {
+    if (input.auth.executionPrincipal && !input.auth.executionCredential) throw executionCredentialRejected();
+    if (input.auth.executionPrincipal && input.auth.executionPrincipal.role !== "session")
+      throw executionCredentialRejected("self-approval");
+    const bound = await bindPersonSession(input, workspaceRoot);
+    if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+    if (
+      input.auth.executionPrincipal &&
+      input.auth.executionPrincipal.personId !== localDefaultBinding(bound).actor.principal.personId
+    )
+      throw executionCredentialRejected();
+    const {
+      kind: _kind,
+      executor: _executor,
+      wait: _wait,
+      noStream: _noStream,
+      detach: _detach,
+      createMode: _createMode,
+      verb: _verb,
+      commandType: _commandType,
+      planSource: _planSource,
+      ...runtimeAction
+    } = action;
+    const forwardedAuth = {
+      ...bound,
+      ...(input.auth.executionPrincipal ? { executionPrincipal: input.auth.executionPrincipal } : {}),
+      ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
+      ...(signal ? { connectionSignal: signal } : {}),
+    };
+    return raceLifetime(
+      forwardedRuntimeAuthContext.run(forwardedAuth, () =>
+        input.runRuntime(
+          {
+            ...config,
+            method: "repo.decision.dispatchReview",
+            action: { ...runtimeAction, kind: action.kind } as JsonObject,
+          },
+          forwardedAuth,
+        ),
+      ),
+      signal,
+    );
+  }
   if (input.auth.executionPrincipal && !input.auth.executionCredential) throw executionCredentialRejected();
   const {
     executor: _executor,
@@ -165,6 +209,16 @@ export async function forward(input: {
   const personId = input.auth.executionPrincipal?.personId ?? localDefaultBinding(bound).actor.principal.personId;
   if (input.auth.executionPrincipal && personId !== localDefaultBinding(bound).actor.principal.personId)
     throw executionCredentialRejected();
+  const forwardedAction = (() => {
+    if (wireAction.kind === "decision-review" && typeof wireAction.fromFile === "string") {
+      const { fromFile: _droppedFromFile, ...expanded } = resolveDecisionReviewAction(
+        workspaceRoot,
+        wireAction as RepoTaskAction,
+      );
+      return expanded;
+    }
+    return wireAction;
+  })();
   const receipt = await runFleetEdgeTask(
     {
       ...(signal ? { signal } : {}),
@@ -173,7 +227,7 @@ export async function forward(input: {
         ...config,
         principalId: personId,
         ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
-        action: wireAction as never,
+        action: forwardedAction as never,
       },
     },
     readAccessToken,

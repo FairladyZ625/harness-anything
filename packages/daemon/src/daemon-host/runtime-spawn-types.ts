@@ -419,6 +419,12 @@ export interface RemoteRuntimePersistence {
     readonly reviewId: string;
     readonly runtimeSessionId: string;
   }) => Promise<boolean>;
+  /** Read the center-published Decision Review through the edge replica after settlement. */
+  readonly decisionReviewRegistered?: (input: {
+    readonly decisionId: string;
+    readonly digest: string;
+    readonly dispatchId: string;
+  }) => Promise<boolean>;
   /** The center receipt for the cancellation event most recently published by this edge. */
   readonly runtimeControlReceipt?: (runtimeSessionId: string) => JsonObject | null;
   readonly taskContext: (

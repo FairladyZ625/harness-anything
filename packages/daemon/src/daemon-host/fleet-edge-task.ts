@@ -27,6 +27,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { writeFileDurably } from "@harness-anything/storage";
 import {
+  classifyTextualArtifactPath,
   consumeKnownError,
   isHistoricalTaskCleanupAction,
   RAW_ARTIFACT_MAX_BYTES,
@@ -521,7 +522,12 @@ export async function runFleetEdgeTask(
       });
       action = target as FleetTaskAction;
     }
-    const bundle = readOnly || artifact ? null : await attachTaskDocs();
+    const bundle =
+      readOnly || artifact
+        ? null
+        : action.kind === "decision-review"
+          ? await attachDecisionReviewDocs()
+          : await attachTaskDocs();
     const commandTimeoutMs =
       waitMs +
       daemonProtocolFleetPolicy.defaultValue.fleet.taskCommandOverheadMs +
@@ -943,6 +949,64 @@ export async function runFleetEdgeTask(
       })),
       mirrorBaseCut: { revision: view.revision, headDigest: view.headDigest },
       acceptedWorktreeChanges: candidates.filter((change) => change.worktreeRoot !== undefined),
+    };
+  }
+
+  async function attachDecisionReviewDocs(): Promise<{
+    readonly docChanges: readonly {
+      readonly path: string;
+      readonly baseBlobSha256: string | null;
+      readonly policyId: string;
+      readonly candidate: FleetDescriptor;
+    }[];
+    readonly mirrorBaseCut: { readonly revision: number; readonly headDigest: string };
+    readonly acceptedWorktreeChanges: readonly [];
+  } | null> {
+    const decisionId = typeof action.decisionId === "string" ? action.decisionId : null,
+      reviewId = typeof action.reviewId === "string" ? action.reviewId : null;
+    if (decisionId === null || reviewId === null || workspaceRoot === null) return null;
+    const reportPath = reviewReportRelativePath(`decisions/decision-${decisionId}`, reviewId);
+    if (reportPath === null) return null;
+    const packetPath = `${reportPath.slice(0, -".md".length)}.json`,
+      view = locateFleetMirrorView(payload.viewRoot, payload.repoId, payload.nodeId, {
+        entryPaths: [reportPath, packetPath],
+      });
+    if (view === null) return null;
+    const authoredRoot = resolveHarnessLayout(workspaceRoot).authoredRoot,
+      readLocalReviewDoc = (logicalPath: string) => {
+        const absolute = path.join(authoredRoot, ...logicalPath.split("/")),
+          stat = lstatSync(absolute, { throwIfNoEntry: false });
+        if (!stat?.isFile() || stat.isSymbolicLink()) return null;
+        const classification = classifyTextualArtifactPath(logicalPath);
+        if (!classification) return null;
+        const bytes = readAuthoredDocumentBytes(authoredRoot, logicalPath);
+        if (!isUtf8(bytes)) return null;
+        const baseBlobSha256 = view.entries.get(logicalPath)?.sha256 ?? null;
+        if (baseBlobSha256 === sha256Bytes(bytes)) return null;
+        return { path: logicalPath, bytes, baseBlobSha256, ...classification };
+      },
+      reportDoc = readLocalReviewDoc(reportPath);
+    if (reportDoc === null) return null;
+    const packetDoc = readLocalReviewDoc(packetPath),
+      candidates = packetDoc === null ? [reportDoc] : [reportDoc, packetDoc],
+      descriptors = await runFleetEdgeUploadClient({
+        ...peer,
+        timeoutMs: daemonProtocolFleetPolicy.defaultValue.fleet.taskContentTimeoutMs,
+        changes: candidates.map((change) => ({
+          path: change.path,
+          body: Buffer.from(change.bytes),
+          mediaType: change.mediaType,
+        })),
+      });
+    return {
+      docChanges: candidates.map((change, index) => ({
+        path: change.path,
+        baseBlobSha256: change.baseBlobSha256,
+        policyId: change.policyId,
+        candidate: descriptors[index]!,
+      })),
+      mirrorBaseCut: { revision: view.revision, headDigest: view.headDigest },
+      acceptedWorktreeChanges: [] as const,
     };
   }
 }

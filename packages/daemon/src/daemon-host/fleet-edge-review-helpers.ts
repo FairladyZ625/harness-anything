@@ -1,17 +1,35 @@
+import path from "node:path";
 import {
   entitySlug,
   localDeclarationMatchesSharedValue,
   resolveHarnessLayout,
   type SettingsV1,
+  type TaskProjectionQueries,
 } from "@harness-anything/kernel";
 import { readAuthoredDocumentBytes } from "./authored-document-read-port.ts";
 import { readBundledAgentDeclaration } from "@harness-anything/preset";
 import type { RuntimeInstanceSummary } from "./agent-runtime-instances.ts";
 import { readProjectedAgentDeclaration } from "./agent-declaration-resolution.ts";
-import { locateFleetMirrorView } from "./fleet-edge-mirror.ts";
+import { applyFleetMirrorCut, locateFleetMirrorView } from "./fleet-edge-mirror.ts";
+import { readFleetRepositoryMetadataClient } from "./fleet-edge-write.ts";
+import { waitForFleetReplicaSequence } from "./fleet/replica-sync.ts";
 import { readLocalAgentRecord } from "./local-agent-store.ts";
+import { cellCodedError } from "./repo-cell-errors.ts";
+import { requiredCellText } from "./repo-cell-settlement.ts";
+import type { JsonObject } from "./protocol/json-rpc-types.ts";
+import { reviewDispatchGroupSettled } from "./review-dispatch-state.ts";
 import { applyLocalAgentBinding } from "./runtime-spawn-agent.ts";
 import type { RuntimeAgent } from "./runtime-spawn-types.ts";
+import {
+  buildDecisionReviewDispatchPayload,
+  decisionReviewAlreadyDispatchedReceipt,
+  decisionReviewAlreadyRecorded,
+  decisionReviewDispatchKey,
+  readDecisionReviewCut,
+  rejectOtherDecisionReviewInFlight,
+  reviewAttemptKey,
+  reviewDispatchIds,
+} from "./task-review-dispatch.ts";
 import { transitionDocumentReadinessContract } from "./transition-document-access.ts";
 
 /**
@@ -151,4 +169,164 @@ export function resolveMirroredAgentDeclaration(
     `${agentId} is neither in this node's mirrored view nor a bundled agent; ` +
       "run ha daemon fleet edge sync, then retry.",
   );
+}
+
+export async function runEdgeDecisionDispatchReview(input: {
+  readonly action: JsonObject;
+  readonly request: {
+    readonly viewRoot: string;
+    readonly repoId: string;
+    readonly nodeId: string;
+    readonly workspaceRoot: string;
+  };
+  readonly writePeer: Parameters<typeof readFleetRepositoryMetadataClient>[0];
+  readonly centerWriteWaitMs: number;
+  readonly executionCredential?: string;
+  readonly connectionSignal?: AbortSignal;
+  readonly pullRuntimeReplica: () => Promise<unknown>;
+  readonly readSettings: () => SettingsV1;
+  readonly resolveReviewer: (agentId: string, verticalId: string) => RuntimeAgent;
+  readonly readProjection: <T>(read: (projection: TaskProjectionQueries) => T) => Promise<T>;
+  readonly launchSession: (
+    payload: JsonObject,
+    options: { readonly trustedDecisionReview: true },
+  ) => Promise<JsonObject>;
+}): Promise<JsonObject> {
+  const decisionId = requiredCellText(input.action.decisionId, "decisionId");
+  const metadata = await readFleetRepositoryMetadataClient({
+    ...input.writePeer,
+    ...(input.connectionSignal ? { signal: input.connectionSignal } : {}),
+    ...(input.executionCredential ? { executionCredential: input.executionCredential } : {}),
+    actionKind: "decision-dispatch-review",
+  });
+  if (!metadata.actionAllowed)
+    throw cellCodedError("authorization_denied", "Decision dispatch review permission is required.");
+  await input.pullRuntimeReplica();
+  if (typeof metadata.replicationSequence === "number" && metadata.replicationSequence > 0) {
+    const timeoutSignal = AbortSignal.timeout(input.centerWriteWaitMs),
+      waitSignal = input.connectionSignal ? AbortSignal.any([timeoutSignal, input.connectionSignal]) : timeoutSignal;
+    await waitForFleetReplicaSequence(
+      { viewRoot: input.request.viewRoot, repoId: input.request.repoId, nodeId: input.request.nodeId },
+      metadata.replicationSequence,
+      waitSignal,
+    );
+  }
+  const plan = await input.readProjection((projection) => {
+    const cut = readDecisionReviewCut(projection, decisionId, input.action.expectedDigest),
+      baseKey = decisionReviewDispatchKey(cut.decisionId, cut.digest),
+      revision = projection.readCut().watermark;
+    rejectOtherDecisionReviewInFlight(projection, cut.decisionId, cut.digest, cut.current.reviews);
+    let index = 0,
+      key = reviewAttemptKey(baseKey, index),
+      ids = reviewDispatchIds(input.request.repoId, key),
+      existing = projection.readRuntimeDispatchByDispatchKey(key)?.event ?? null;
+    while (
+      existing !== null &&
+      reviewDispatchGroupSettled({ projection }, existing.payload) &&
+      !decisionReviewAlreadyRecorded(cut.current.reviews, cut.digest, ids.runtimeSessionId)
+    ) {
+      index += 1;
+      key = reviewAttemptKey(baseKey, index);
+      ids = reviewDispatchIds(input.request.repoId, key);
+      existing = projection.readRuntimeDispatchByDispatchKey(key)?.event ?? null;
+    }
+    if (existing !== null)
+      return {
+        kind: "already_dispatched" as const,
+        receipt: decisionReviewAlreadyDispatchedReceipt({
+          decisionId: cut.decisionId,
+          digest: cut.digest,
+          revision,
+          ids,
+          existing,
+          requestedAgentId: input.action.agentId,
+        }),
+      };
+    const settings = input.readSettings(),
+      reviewerId =
+        typeof input.action.agentId === "string" && input.action.agentId.length > 0
+          ? input.action.agentId
+          : (settings.roles?.defaultReviewer ?? "closeout-reviewer");
+    let resolvedId: string;
+    try {
+      resolvedId = input.resolveReviewer(reviewerId, settings.defaultVertical).id;
+    } catch (error) {
+      if ((error as { readonly code?: unknown } | null)?.code === "agent_not_found")
+        throw cellCodedError("review_dispatch_failed", `Reviewer ${reviewerId} is not bundled or installed.`);
+      throw error;
+    }
+    return {
+      kind: "dispatch" as const,
+      decisionId: cut.decisionId,
+      path: cut.path,
+      digest: cut.digest,
+      revision,
+      ids,
+      dispatchKey: key,
+      agentId: resolvedId,
+      reviews: cut.current.reviews,
+    };
+  });
+  if (plan.kind === "already_dispatched") return plan.receipt as unknown as JsonObject;
+  const materialized = applyFleetMirrorCut(
+    input.request.viewRoot,
+    input.request.repoId,
+    input.request.workspaceRoot,
+    "pull",
+    {
+      viewId: input.request.nodeId,
+      request: { paths: [plan.path] },
+    },
+  );
+  if (materialized.outcome === "pull_blocked")
+    throw cellCodedError(
+      "pull_blocked",
+      "The runtime workspace cannot materialize the canonical cut because local changes conflict.",
+    );
+  const decisionDir = path.dirname(
+      path.join(resolveHarnessLayout(input.request.workspaceRoot).authoredRoot, ...plan.path.split("/")),
+    ),
+    relativeDir = path.relative(input.request.workspaceRoot, decisionDir).replaceAll(path.sep, "/"),
+    cwd: JsonObject =
+      relativeDir && !relativeDir.startsWith("..") && !path.isAbsolute(relativeDir)
+        ? { scope: "repo-relative", path: relativeDir }
+        : { scope: "repo-root" },
+    payload = buildDecisionReviewDispatchPayload({
+      agentId: plan.agentId,
+      decisionId: plan.decisionId,
+      digest: plan.digest,
+      dispatchId: plan.ids.dispatchId,
+      dispatchKey: plan.dispatchKey,
+      cwd,
+      action: input.action,
+      reviews: plan.reviews,
+    }),
+    spawned = await input.launchSession(payload, { trustedDecisionReview: true }),
+    dispatched = await input.readProjection(
+      (projection) => projection.readRuntimeDispatchByDispatchKey(plan.dispatchKey)?.event,
+    ),
+    dispatchOpId = typeof spawned.opId === "string" ? spawned.opId : plan.ids.dispatchOpId,
+    instanceId =
+      dispatched?.payload.instanceId ??
+      (typeof (spawned.runtimeSelection as { readonly instanceId?: unknown } | undefined)?.instanceId === "string"
+        ? (spawned.runtimeSelection as { readonly instanceId: string }).instanceId
+        : undefined);
+  return {
+    outcome: "applied",
+    opId: dispatchOpId,
+    revision: typeof spawned.revision === "number" ? spawned.revision : plan.revision,
+    ...(spawned.proof ? { proof: spawned.proof } : {}),
+    summary: `Dispatched Decision ${plan.decisionId} review ${plan.ids.dispatchId} for ${plan.digest}.`,
+    dispatches: [
+      {
+        decisionId: plan.decisionId,
+        digest: plan.digest,
+        ...plan.ids,
+        dispatchOpId,
+        agentId: plan.agentId,
+        ...(instanceId === undefined ? {} : { instanceId }),
+        outcome: "dispatched",
+      },
+    ],
+  };
 }
