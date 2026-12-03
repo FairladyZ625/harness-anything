@@ -15,12 +15,17 @@ export type ResidentCeoHistoryCauseFilter = (typeof residentCeoHistoryCauseFilte
 
 export interface ResidentCeoHistoryExecutionSummary {
   readonly inputTokens?: number;
+  readonly cachedInputTokens?: number;
+  readonly cacheHitRate?: number;
   readonly outputTokens?: number;
   readonly totalTokens?: number;
   readonly toolCallCount?: number;
   readonly model?: string;
   readonly runtimeInstanceId?: string;
   readonly permissionMode?: string | null;
+  readonly sessionRotated?: boolean;
+  readonly rotationReason?: "idle_ttl" | "max_input_tokens" | "max_turns" | "manual_reset" | null;
+  readonly sessionTurnCount?: number;
 }
 
 export interface ResidentCeoHistoryEntry {

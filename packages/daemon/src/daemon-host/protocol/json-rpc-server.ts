@@ -697,6 +697,7 @@ export function createJsonRpcProtocolServer(options: {
       const residentCeoParams = params as { readonly repo: { readonly repoId: string }; readonly payload: JsonObject };
       const operation = method.slice("repo.residentCeo.".length) as
           | "config"
+          | "reset-session"
           | "start"
           | "stop"
           | "status"

@@ -1,13 +1,15 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { makeResidentCeoService } from "../src/resident-ceo.ts";
+import { createResidentCeoProfile } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
+import { buildResidentCeoColdStartDigest, makeResidentCeoService } from "../src/resident-ceo.ts";
 import type { ResidentCeoProfile } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 
-function fixture() {
-  let profile: ResidentCeoProfile | null = null;
+function fixture(seedProfile: ResidentCeoProfile | null = null) {
+  let profile: ResidentCeoProfile | null = seedProfile;
   let now = "2026-11-24T00:00:00.000Z";
-  const runs: { readonly persistentSessionId: string | null; readonly peerRequestId?: string }[] = [];
+  let execution: { readonly inputTokens: number; readonly cachedInputTokens: number; readonly cacheHitRate: number } | undefined;
+  const runs: { readonly persistentSessionId: string | null; readonly message: string; readonly peerRequestId?: string }[] = [];
   const service = makeResidentCeoService({
     profiles: {
       read: async () => profile,
@@ -20,6 +22,7 @@ function fixture() {
       run: async (request) => {
         runs.push({
           persistentSessionId: request.persistentSessionId,
+          message: request.message,
           ...(request.peerRequestId === undefined ? {} : { peerRequestId: request.peerRequestId }),
         });
         return {
@@ -27,6 +30,7 @@ function fixture() {
           awaitResponse: async () => ({
             response: `reply-${runs.length}`,
             persistentSessionId: `provider-session-${runs.length}`,
+            ...(execution === undefined ? {} : { execution }),
           }),
         };
       },
@@ -34,7 +38,7 @@ function fixture() {
     now: () => now,
     createId: () => `wake-${runs.length + 1}`,
   });
-  return { service, runs, setNow: (value: string) => (now = value) };
+  return { service, runs, setNow: (value: string) => (now = value), setExecution: (value: typeof execution) => (execution = value) };
 }
 
 test("resident CEO config, start, and stop preserve principal ownership", async () => {
@@ -48,6 +52,26 @@ test("resident CEO config, start, and stop preserve principal ownership", async 
   assert.equal((await service.start("person_owner")).status, "running");
   assert.equal((await service.stop("person_owner")).status, "stopped");
   await assert.rejects(service.status("person_other"), /belongs to person_owner/u);
+});
+
+test("legacy resident CEO profiles without rotation fields still start and wake", async () => {
+  const current = createResidentCeoProfile({
+    principalPersonId: "person_owner",
+    runtimeInstanceId: "instance-one",
+    model: "model-one",
+    heartbeatIntervalSec: 60,
+  }, "2026-11-24T00:00:00.000Z");
+  const addedFields = new Set([
+    "sessionIdleRotateSec", "sessionMaxInputTokens", "sessionMaxTurns", "sessionStartedAt",
+    "sessionTurnCount", "lastInputTokens", "lastCachedInputTokens", "lastRotationReason",
+  ]);
+  const legacy = Object.fromEntries(Object.entries(current).filter(([field]) => !addedFields.has(field))) as unknown as ResidentCeoProfile;
+  const { service, runs } = fixture(legacy);
+  await service.start("person_owner");
+  const wake = await service.wake("person_owner", "human-chat", "legacy profile request");
+  assert.equal(runs[0]?.persistentSessionId, null);
+  assert.equal(wake.profile.sessionIdleRotateSec, undefined);
+  assert.equal(wake.profile.sessionTurnCount, 1);
 });
 
 test("resident CEO actions reject a profile bound to another repository", async () => {
@@ -86,6 +110,61 @@ test("chat and peer wakes resume the same persistent session and record a receip
   assert.equal(second.profile.persistentSessionId, "provider-session-2");
   assert.equal(second.profile.lastWake?.cause, "peer-request");
   assert.equal(second.profile.lastWake?.status, "succeeded");
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0]?.message.includes("Resident CEO deterministic state digest"), true);
+  assert.equal(runs[1]?.message.includes("Resident CEO deterministic state digest"), false);
+});
+
+test("resident CEO rotates sessions after idle, input-token, turn limits, and manual reset", async () => {
+  const idle = fixture();
+  await idle.service.configure("person_owner", { runtimeInstanceId: "instance-one", model: "model-one", heartbeatIntervalSec: 60, sessionIdleRotateSec: 30 });
+  await idle.service.start("person_owner");
+  await idle.service.wake("person_owner", "human-chat", "first");
+  idle.setNow("2026-11-24T00:00:31.000Z");
+  const idleWake = await idle.service.wake("person_owner", "human-chat", "after idle");
+  assert.equal(idle.runs[1]?.persistentSessionId, null);
+  assert.equal(idleWake.profile.lastRotationReason, "idle_ttl");
+  assert.equal(idle.runs[1]?.message.includes("Resident CEO deterministic state digest"), true);
+
+  const tokens = fixture();
+  await tokens.service.configure("person_owner", { runtimeInstanceId: "instance-one", model: "model-one", heartbeatIntervalSec: 60, sessionMaxInputTokens: 100 });
+  await tokens.service.start("person_owner");
+  tokens.setExecution({ inputTokens: 100, cachedInputTokens: 15, cacheHitRate: 0.13 });
+  await tokens.service.wake("person_owner", "human-chat", "at token limit");
+  const tokenWake = await tokens.service.wake("person_owner", "human-chat", "rotate by tokens");
+  assert.equal(tokens.runs[1]?.persistentSessionId, null);
+  assert.equal(tokenWake.profile.lastRotationReason, "max_input_tokens");
+  assert.equal(tokenWake.profile.lastCachedInputTokens, 15);
+  const tokenHistory = await tokens.service.listHistoryPage("person_owner", { limit: 10 });
+  const tokenExecution = tokenHistory.entries.find((entry) => entry.execution?.rotationReason === "max_input_tokens")?.execution;
+  assert.equal(tokenExecution?.sessionRotated, true);
+  assert.equal(tokenExecution?.cacheHitRate, 0.13);
+
+  const turns = fixture();
+  await turns.service.configure("person_owner", { runtimeInstanceId: "instance-one", model: "model-one", heartbeatIntervalSec: 60, sessionMaxTurns: 1 });
+  await turns.service.start("person_owner");
+  await turns.service.wake("person_owner", "human-chat", "first turn");
+  const turnWake = await turns.service.wake("person_owner", "human-chat", "second turn");
+  assert.equal(turns.runs[1]?.persistentSessionId, null);
+  assert.equal(turnWake.profile.lastRotationReason, "max_turns");
+  const reset = await turns.service.resetSession("person_owner");
+  assert.equal(reset.persistentSessionId, null);
+  assert.equal(reset.lastRotationReason, "manual_reset");
+  const manualWake = await turns.service.wake("person_owner", "human-chat", "after reset");
+  assert.equal(turns.runs[2]?.persistentSessionId, null);
+  assert.equal(manualWake.profile.lastRotationReason, "manual_reset");
+});
+
+test("cold-start digest is deterministic and hard-capped at 6000 characters", () => {
+  const digest = buildResidentCeoColdStartDigest({
+    history: Array.from({ length: 20 }, (_, index) => ({
+      wakeId: `wake-${index}`, cause: "human-chat" as const, requestedAt: "2026-11-24T00:00:00Z", completedAt: null,
+      status: "succeeded" as const, runtimeSessionId: null, requestText: "long context ".repeat(100), responseText: null, detail: null,
+    })),
+    proposals: [],
+    auditLog: [],
+  });
+  assert.equal(digest.length, 6000);
 });
 
 test("heartbeat wakes only when due and persists the current session pointer", async () => {

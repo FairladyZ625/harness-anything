@@ -788,6 +788,10 @@ export function extractResidentCeoExecutionSummary(
     ...(metrics
       ? {
           inputTokens: metrics.inputTokens,
+          cachedInputTokens: metrics.cacheReadTokens,
+          cacheHitRate: metrics.inputTokens + metrics.cacheReadTokens > 0
+            ? metrics.cacheReadTokens / (metrics.inputTokens + metrics.cacheReadTokens)
+            : 0,
           outputTokens: metrics.outputTokens,
           totalTokens: metrics.totalTokens,
           toolCallCount: metrics.toolCallCount,
@@ -807,7 +811,12 @@ export function formatResidentCeoHistorySummary(
     const source = entry.fromPersonId ? ` · from=${entry.fromPersonId}` : "";
     const summary = entry.peerSummary ?? entry.requestText ?? entry.detail ?? entry.responseText ?? "";
     const preview = summary.replace(/\s+/gu, " ").trim().slice(0, 120);
-    return `${entry.requestedAt} · ${entry.cause} · ${entry.status}${source}${preview ? ` · ${preview}` : ""}`;
+    const metrics = entry.execution;
+    const usage = metrics
+      ? ` · input=${metrics.inputTokens ?? "-"} · cached=${metrics.cachedInputTokens ?? "-"} · cache-hit=${metrics.cacheHitRate ?? "-"}` +
+        `${metrics.sessionRotated ? ` · rotated=${metrics.rotationReason ?? "yes"}` : ""} · turns=${metrics.sessionTurnCount ?? "-"}`
+      : "";
+    return `${entry.requestedAt} · ${entry.cause} · ${entry.status}${usage}${source}${preview ? ` · ${preview}` : ""}`;
   });
   if (pageMeta?.hasMore && pageMeta.nextCursor) {
     lines.push(`more: use --cursor ${pageMeta.nextCursor}`);

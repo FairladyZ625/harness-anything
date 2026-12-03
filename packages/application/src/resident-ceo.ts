@@ -110,6 +110,34 @@ export interface ResidentCeoWakeMetadata {
   readonly requestText?: string | null;
 }
 
+export const RESIDENT_CEO_COLD_START_DIGEST_MAX_CHARS = 6_000;
+
+export function buildResidentCeoColdStartDigest(input: {
+  readonly history: readonly ResidentCeoHistoryEntry[];
+  readonly proposals: NonNullable<ResidentCeoProfile["proposals"]>;
+  readonly auditLog: NonNullable<ResidentCeoProfile["actionAuditLog"]>;
+}): string {
+  const lines = ["Resident CEO deterministic state digest", "Recent history:"];
+  const recentHistory = [...input.history]
+    .sort((left, right) => left.requestedAt.localeCompare(right.requestedAt))
+    .slice(-10);
+  for (const entry of recentHistory) {
+    const summary = (entry.requestText ?? entry.peerSummary ?? entry.responseText ?? entry.detail ?? "")
+      .replace(/\s+/gu, " ")
+      .trim();
+    lines.push(`${entry.requestedAt} ${entry.cause} ${entry.status}: ${summary}`);
+  }
+  lines.push("Open proposals:");
+  for (const proposal of input.proposals.filter((item) => item.status === "pending_approval").slice(-20)) {
+    lines.push(`${proposal.proposalId} ${proposal.proposedTitle}: ${proposal.summary}`);
+  }
+  lines.push("Recent audit:");
+  for (const audit of input.auditLog.slice(-10)) {
+    lines.push(`${audit.recordedAt} ${audit.actionKind} ${audit.outcome}`);
+  }
+  return lines.join("\n").slice(0, RESIDENT_CEO_COLD_START_DIGEST_MAX_CHARS);
+}
+
 export interface ResidentCeoDelegationExecutor {
   readonly promote: (input: {
     readonly peerRequestId: string;
@@ -786,12 +814,17 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           : existingHistory?.proposalId !== undefined
             ? { proposalId: existingHistory.proposalId }
             : {}),
-        execution: settlement.execution ??
-          existingHistory?.execution ?? {
-            model: profile.model,
-            runtimeInstanceId: profile.runtimeInstanceId,
-            permissionMode: "read-only",
-          },
+        execution: {
+          ...(settlement.execution ??
+            existingHistory?.execution ?? {
+              model: profile.model,
+              runtimeInstanceId: profile.runtimeInstanceId,
+              permissionMode: "read-only",
+            }),
+          sessionRotated: profile.lastRotationReason !== null && profile.lastRotationReason !== undefined,
+          rotationReason: profile.lastRotationReason ?? null,
+          sessionTurnCount: settlement.succeeded ? (profile.sessionTurnCount ?? 0) + 1 : profile.sessionTurnCount ?? 0,
+        },
       });
       const settled = residentCeoWakeReceipt({
         profile,
@@ -805,7 +838,17 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         ...(settlement.succeeded ? { persistentSessionId: settlement.persistentSessionId } : {}),
         detail: settlement.detail,
       });
-      return update(profile, settled);
+      return update(profile, {
+        ...settled,
+        ...(settlement.succeeded
+          ? {
+              sessionStartedAt: profile.sessionStartedAt ?? wake.requestedAt,
+              sessionTurnCount: (profile.sessionTurnCount ?? 0) + 1,
+              lastInputTokens: settlement.execution?.inputTokens ?? null,
+              lastCachedInputTokens: settlement.execution?.cachedInputTokens ?? null,
+            }
+          : {}),
+      });
     },
     configure: async (principalPersonId: string, configuration: Omit<ResidentCeoProfileInput, "principalPersonId">) => {
       const previous = await input.profiles.read(principalPersonId);
@@ -815,6 +858,15 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       const mergedConfig: ResidentCeoProfileInput = {
         ...configuration,
         principalPersonId,
+        ...(configuration.sessionIdleRotateSec === undefined && previous?.sessionIdleRotateSec !== undefined
+          ? { sessionIdleRotateSec: previous.sessionIdleRotateSec }
+          : {}),
+        ...(configuration.sessionMaxInputTokens === undefined && previous?.sessionMaxInputTokens !== undefined
+          ? { sessionMaxInputTokens: previous.sessionMaxInputTokens }
+          : {}),
+        ...(configuration.sessionMaxTurns === undefined && previous?.sessionMaxTurns !== undefined
+          ? { sessionMaxTurns: previous.sessionMaxTurns }
+          : {}),
         ...(configuration.executionPolicy === undefined && previous?.executionPolicy !== undefined
           ? { executionPolicy: previous.executionPolicy }
           : {}),
@@ -836,17 +888,22 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       };
       const created = createResidentCeoProfile(mergedConfig, input.now());
       if (previous) await migrateLegacyHistory(principalPersonId, previous);
+      const providerUnchanged =
+        previous !== null &&
+        previous.repoId === created.repoId &&
+        previous.runtimeInstanceId === created.runtimeInstanceId &&
+        previous.model === created.model;
       const next: ResidentCeoProfile = previous
         ? {
             ...created,
-            persistentSessionId:
-              previous.repoId === created.repoId &&
-              previous.runtimeInstanceId === created.runtimeInstanceId &&
-              previous.model === created.model
-                ? previous.persistentSessionId
-                : null,
+            persistentSessionId: providerUnchanged ? previous.persistentSessionId : null,
             status: previous.status,
             lastWake: previous.lastWake,
+            sessionStartedAt: providerUnchanged ? previous.sessionStartedAt ?? null : null,
+            sessionTurnCount: providerUnchanged ? previous.sessionTurnCount ?? 0 : 0,
+            lastInputTokens: providerUnchanged ? previous.lastInputTokens ?? null : null,
+            lastCachedInputTokens: providerUnchanged ? previous.lastCachedInputTokens ?? null : null,
+            lastRotationReason: providerUnchanged ? previous.lastRotationReason ?? null : null,
             ...(previous.proposals === undefined ? {} : { proposals: previous.proposals }),
             ...(previous.actionAuditLog === undefined ? {} : { actionAuditLog: previous.actionAuditLog }),
           }
@@ -867,6 +924,21 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         status: "stopped",
         updatedAt: input.now(),
       })),
+    resetSession: async (principalPersonId: string, repoId?: string) =>
+      commitProfileMutation(principalPersonId, repoId, (profile) => {
+        if (profile.lastWake?.status === "running")
+          throw codedError("resident_ceo_busy", "Resident CEO has a turn in progress.");
+        return {
+          ...profile,
+          persistentSessionId: null,
+          sessionStartedAt: null,
+          sessionTurnCount: 0,
+          lastInputTokens: null,
+          lastCachedInputTokens: null,
+          lastRotationReason: "manual_reset",
+          updatedAt: input.now(),
+        };
+      }),
     status: requiredProfile,
     listHistoryPage: async (
       principalPersonId: string,
@@ -1497,6 +1569,42 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       const wakeId = input.createId();
       const requestedAt = input.now();
       const requestText = metadata?.requestText !== undefined ? metadata.requestText : message;
+      const idleSeconds = profile.lastWake?.completedAt
+        ? (Date.parse(requestedAt) - Date.parse(profile.lastWake.completedAt)) / 1_000
+        : 0;
+      const manualResetPending =
+        profile.persistentSessionId === null &&
+        profile.lastRotationReason === "manual_reset" &&
+        (profile.sessionTurnCount ?? 0) === 0 &&
+        profile.sessionStartedAt == null;
+      const rotationReason = profile.persistentSessionId === null
+        ? manualResetPending
+          ? "manual_reset"
+          : null
+        : profile.sessionIdleRotateSec !== 0 && idleSeconds > (profile.sessionIdleRotateSec ?? 300)
+          ? "idle_ttl"
+          : (profile.lastInputTokens ?? 0) >= (profile.sessionMaxInputTokens ?? 60_000)
+            ? "max_input_tokens"
+            : (profile.sessionTurnCount ?? 0) >= (profile.sessionMaxTurns ?? 20)
+              ? "max_turns"
+              : null;
+      const sessionRotated = rotationReason !== null;
+      const coldStart = profile.persistentSessionId === null || sessionRotated;
+      const priorHistory = coldStart
+        ? await historyStore.queryPage(principalPersonId, {
+            limit: 10,
+            cause: "all",
+            legacyEntries: legacyFallbackEntriesFromProfile(profile),
+          })
+        : null;
+      const coldStartDigest = coldStart
+        ? buildResidentCeoColdStartDigest({
+            history: priorHistory?.entries ?? [],
+            proposals: profile.proposals ?? [],
+            auditLog: profile.actionAuditLog ?? [],
+          })
+        : undefined;
+      const runtimeMessage = coldStartDigest ? `${coldStartDigest}\n\nCurrent request:\n${message}` : message;
       const baseHistory = (
         current: ResidentCeoProfile,
         patch: {
@@ -1522,10 +1630,15 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         responseText: patch.responseText,
         detail: patch.detail,
         ...(patch.proposalId === undefined ? {} : { proposalId: patch.proposalId }),
-        execution: patch.execution ?? {
-          model: current.model,
-          runtimeInstanceId: current.runtimeInstanceId,
-          permissionMode: "read-only",
+        execution: {
+          ...(patch.execution ?? {
+            model: current.model,
+            runtimeInstanceId: current.runtimeInstanceId,
+            permissionMode: "read-only",
+          }),
+          sessionRotated,
+          rotationReason,
+          sessionTurnCount: (coldStart ? 0 : current.sessionTurnCount ?? 0) + 1,
         },
       });
       await migrateLegacyHistory(principalPersonId, profile);
@@ -1550,6 +1663,16 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           status: "running",
           runtimeSessionId: null,
           ...(peerRequestId === undefined ? {} : { peerRequestId }),
+          ...(coldStart
+            ? {
+                persistentSessionId: null,
+                sessionStartedAt: requestedAt,
+                sessionTurnCount: 0,
+                lastInputTokens: null,
+                lastCachedInputTokens: null,
+                lastRotationReason: rotationReason,
+              }
+            : {}),
         }),
       );
       let run: Awaited<ReturnType<ResidentCeoRuntime["run"]>>;
@@ -1558,9 +1681,9 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           principalPersonId,
           runtimeInstanceId: profile.runtimeInstanceId,
           model: profile.model,
-          persistentSessionId: profile.persistentSessionId,
+          persistentSessionId: coldStart ? null : profile.persistentSessionId,
           cause,
-          message,
+          message: runtimeMessage,
           wakeId,
           ...(peerRequestId === undefined ? {} : { peerRequestId }),
         });
@@ -1652,6 +1775,16 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         });
       }
       const completedAt = input.now();
+      const executionSummary: ResidentCeoHistoryExecutionSummary = {
+        ...(completedResponse.execution ?? {
+          model: profile.model,
+          runtimeInstanceId: profile.runtimeInstanceId,
+          permissionMode: "read-only",
+        }),
+        sessionRotated,
+        rotationReason,
+        sessionTurnCount: (coldStart ? 0 : profile.sessionTurnCount ?? 0) + 1,
+      };
       await historyStore.appendOrUpdate(
         principalPersonId,
         baseHistory(profile, {
@@ -1661,11 +1794,11 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           responseText: completedResponse.response,
           detail: null,
           ...(completedResponse.proposalId === undefined ? {} : { proposalId: completedResponse.proposalId }),
-          ...(completedResponse.execution === undefined ? {} : { execution: completedResponse.execution }),
+          execution: executionSummary,
         }),
       );
-      const saved = await commitProfileMutation(principalPersonId, repoId, (current) =>
-        residentCeoWakeReceipt({
+      const saved = await commitProfileMutation(principalPersonId, repoId, (current) => ({
+        ...residentCeoWakeReceipt({
           profile: current,
           wakeId,
           cause,
@@ -1680,7 +1813,12 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
             ? { persistentSessionId: completedResponse.persistentSessionId }
             : {}),
         }),
-      );
+        sessionStartedAt: coldStart ? requestedAt : current.sessionStartedAt ?? requestedAt,
+        sessionTurnCount: (coldStart ? 0 : current.sessionTurnCount ?? 0) + 1,
+        lastInputTokens: completedResponse.execution?.inputTokens ?? null,
+        lastCachedInputTokens: completedResponse.execution?.cachedInputTokens ?? null,
+        lastRotationReason: rotationReason,
+      }));
       return {
         profile: saved,
         response: completedResponse.response,

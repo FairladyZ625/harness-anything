@@ -550,6 +550,15 @@ const residentCeoProtocolCommands = Object.freeze([
           regex: "^(?:0|[1-9][0-9]*)$",
         },
       ),
+      cliInput("--session-idle-rotate-sec", "single", false, { code: "invalid_field" }, {
+        field: "sessionIdleRotateSec", pathKind: "non-path", projection: "number", regex: "^(?:0|[1-9][0-9]*)$",
+      }),
+      cliInput("--session-max-input-tokens", "single", false, { code: "invalid_field" }, {
+        field: "sessionMaxInputTokens", pathKind: "non-path", projection: "number", regex: "^[1-9][0-9]*$",
+      }),
+      cliInput("--session-max-turns", "single", false, { code: "invalid_field" }, {
+        field: "sessionMaxTurns", pathKind: "non-path", projection: "number", regex: "^[1-9][0-9]*$",
+      }),
       cliInput(
         "--policy",
         "single",
@@ -626,6 +635,16 @@ const residentCeoProtocolCommands = Object.freeze([
         },
       ),
     ],
+  }),
+  defineHostAdminCommand({
+    id: "ceo-reset-session",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    path: ["ceo", "reset-session"],
+    summary: "Clear the resident CEO provider session so the next wake starts with a deterministic state digest.",
+    method: "repo.residentCeo.reset-session",
+    payloadFields: [],
+    inputs: [],
   }),
   defineHostAdminCommand({
     id: "ceo-start",

@@ -53,6 +53,19 @@ test("resident CEO profile validates its principal, provider selection, and cont
   assert.equal(profile.principalPersonId, "person_owner");
   assert.equal(profile.runtimeInstanceId, "runtime_local");
   assert.equal(profile.model, "model-a");
+  assert.equal(profile.sessionIdleRotateSec, 300);
+  assert.equal(profile.sessionMaxInputTokens, 60_000);
+  assert.equal(profile.sessionMaxTurns, 20);
+  assert.throws(
+    () => createResidentCeoProfile({ ...profile, sessionIdleRotateSec: -1 }, "2026-11-24T00:00:00.000Z"),
+    (error: unknown) => error instanceof ResidentCeoProfileError && error.code === "resident_ceo_invalid_profile",
+  );
+  const legacySerializedProfile = JSON.parse(JSON.stringify(profile)) as Record<string, unknown>;
+  delete legacySerializedProfile.sessionIdleRotateSec;
+  delete legacySerializedProfile.sessionMaxInputTokens;
+  delete legacySerializedProfile.sessionMaxTurns;
+  delete legacySerializedProfile.sessionTurnCount;
+  assert.equal(legacySerializedProfile.persistentSessionId, null);
   assert.throws(
     () => assertResidentCeoPrincipal(profile, "person_other"),
     (error: unknown) => error instanceof ResidentCeoProfileError && error.code === "resident_ceo_principal_mismatch",
