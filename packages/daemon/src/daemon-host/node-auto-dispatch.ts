@@ -153,6 +153,9 @@ export interface NodeAutoDispatchSpawn {
   readonly completion: Promise<void>;
 }
 
+/** Slots freed by a settled dispatch wake a follow-up scan; the default cap keeps a node's auto-dispatch fan-out bounded. */
+const DEFAULT_MAX_CONCURRENT = 6;
+
 export function openNodeAutoDispatchLoop(input: {
   readonly signal?: AbortSignal;
   readonly read: (signal: AbortSignal) => Promise<readonly NodeAutoDispatchCandidate[]>;
@@ -163,9 +166,16 @@ export function openNodeAutoDispatchLoop(input: {
     signal: AbortSignal,
   ) => Promise<void | "continue"> | void | "continue";
   readonly onSuccess?: (candidate: NodeAutoDispatchCandidate, signal: AbortSignal) => Promise<void> | void;
+  /** Bounds concurrently running dispatches. Tests inject a smaller cap; production uses {@link DEFAULT_MAX_CONCURRENT}. */
+  readonly maxConcurrent?: number;
 }): NodeAutoDispatchLoop {
-  const controllers = new Set<AbortController>();
-  const accepted = new Set<string>();
+  const maxConcurrent = input.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
+  if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1)
+    throw new Error("maxConcurrent must be a positive integer");
+  const controllers = new Set<AbortController>(),
+    accepted = new Set<string>(),
+    inFlight = new Set<string>(),
+    tracks = new Set<Promise<void>>();
   let closed = false;
   let pending: Promise<void> | null = null;
   let queued = false;
@@ -174,6 +184,44 @@ export function openNodeAutoDispatchLoop(input: {
     const signalAborted = Boolean(input.signal?.aborted) && (error === input.signal?.reason || cancelled);
     const closedAborted = closed && controller.signal.aborted && (error === controller.signal.reason || cancelled);
     return signalAborted || closedAborted;
+  };
+  const reportBackgroundFailure = (error: unknown): void => {
+    process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
+      code: "NODE_AUTO_DISPATCH_COMPLETION_FAILED",
+    });
+  };
+  /** Aborts are expected while closing; any other completion failure is handed to onFailure or surfaced as a warning. */
+  const settleCompletionFailure = (
+    candidate: NodeAutoDispatchCandidate,
+    error: unknown,
+    controller: AbortController,
+  ): Promise<void> => {
+    if (isLoopAbortError(error, controller)) return Promise.resolve();
+    return Promise.resolve()
+      .then(() => input.onFailure?.(candidate, error, controller.signal))
+      .then(
+        (outcome) => {
+          if (outcome !== "continue") reportBackgroundFailure(error);
+        },
+        (failureError: unknown) => reportBackgroundFailure(failureError),
+      );
+  };
+  const trackCompletion = (
+    candidate: NodeAutoDispatchCandidate,
+    completion: Promise<void>,
+    controller: AbortController,
+  ): void => {
+    const key = candidate.dispatchKey,
+      run = completion
+        .catch((error: unknown) => settleCompletionFailure(candidate, error, controller))
+        .finally(() => {
+          inFlight.delete(key);
+          controllers.delete(controller);
+          tracks.delete(run);
+          if (!closed && !input.signal?.aborted)
+            void trigger("dispatch-settled").catch((error: unknown) => reportBackgroundFailure(error));
+        });
+    tracks.add(run);
   };
   const scan = async (): Promise<void> => {
     if (closed || input.signal?.aborted) return;
@@ -185,18 +233,35 @@ export function openNodeAutoDispatchLoop(input: {
       for (const key of accepted) if (!current.has(key)) accepted.delete(key);
       for (const candidate of candidates) {
         if (closed || input.signal?.aborted) return;
-        if (accepted.has(candidate.dispatchKey)) continue;
+        if (inFlight.size >= maxConcurrent) return;
+        const key = candidate.dispatchKey;
+        if (accepted.has(key) || inFlight.has(key)) continue;
+        const dispatchController = new AbortController();
+        controllers.add(dispatchController);
         let spawned: void | NodeAutoDispatchSpawn;
         try {
-          spawned = await input.spawn(candidate, controller.signal);
-          if (spawned) await spawned.completion;
+          spawned = await input.spawn(candidate, dispatchController.signal);
         } catch (error) {
+          controllers.delete(dispatchController);
           if (isLoopAbortError(error, controller)) throw error;
           if ((await input.onFailure?.(candidate, error, controller.signal)) === "continue") continue;
           throw error;
         }
-        await input.onSuccess?.(candidate, controller.signal);
-        accepted.add(candidate.dispatchKey);
+        accepted.add(key);
+        if (spawned) {
+          inFlight.add(key);
+          trackCompletion(candidate, spawned.completion, dispatchController);
+        }
+        try {
+          await input.onSuccess?.(candidate, dispatchController.signal);
+        } catch (error) {
+          if (!spawned) {
+            accepted.delete(key);
+            controllers.delete(dispatchController);
+          }
+          throw error;
+        }
+        if (!spawned) controllers.delete(dispatchController);
       }
     } catch (error) {
       if (!isLoopAbortError(error, controller)) throw error;
@@ -228,6 +293,7 @@ export function openNodeAutoDispatchLoop(input: {
       queued = false;
       for (const controller of controllers) controller.abort();
       await pending;
+      await Promise.all([...tracks].map((run) => run.catch(consumeKnownError)));
     },
   };
 }
