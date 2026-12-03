@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   harnessRuntimeReleaseReadiness,
   validateRuntimeReleaseReadiness,
@@ -54,7 +55,18 @@ function requireScript(packageJson, name, command) {
   }
 }
 
-const policyValidation = validateRuntimeReleaseReadiness(harnessRuntimeReleaseReadiness);
+const inventoryPath = path.join(root, "packages/daemon/src/runtime-engine/runtime-inventory.ts");
+let runtimeKinds;
+if (existsSync(inventoryPath)) {
+  const inventory = await import(pathToFileURL(inventoryPath).href);
+  if (!Array.isArray(inventory.runtimeKinds) || inventory.runtimeKinds.length === 0) {
+    record("packages/daemon/src/runtime-engine/runtime-inventory.ts must export non-empty runtimeKinds");
+  } else {
+    runtimeKinds = inventory.runtimeKinds;
+  }
+}
+
+const policyValidation = validateRuntimeReleaseReadiness(harnessRuntimeReleaseReadiness, runtimeKinds);
 for (const error of policyValidation.errors) {
   record(`runtime release readiness policy invalid: ${error.code}: ${error.message}`);
 }

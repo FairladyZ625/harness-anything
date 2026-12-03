@@ -134,12 +134,14 @@ export interface RuntimeProviderDeclaration {
     };
     readonly upstreamErrorCodes?: readonly string[];
   };
-  /** A task-bound ACP turn may be continued in the same session after command work when it
-   * reaches end_turn without attempting its declared settlement action. */
+  /** A task-bound turn may be continued in the same session after command work when it
+   * ends without attempting its declared settlement action. Every runtime kind must either
+   * declare `unsettledTurnContinuation` or declare `unsettledTurnContinuationUnsupportedReason`. */
   readonly unsettledTurnContinuation?: {
     readonly maxContinuations: number;
     readonly prompt?: string;
   };
+  readonly unsettledTurnContinuationUnsupportedReason?: string;
   readonly isolation: {
     readonly defaultState: OperationalStatus.RuntimeIsolationState;
     readonly states: readonly OperationalStatus.RuntimeIsolationState[];

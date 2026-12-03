@@ -1,5 +1,6 @@
 import { releaseFallbackResources } from "./runtime-spawn-fallback.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { CanonicalSquadRun, DispatchLifecycleView, RuntimeResultClaim } from "@harness-anything/kernel";
 import { consumeKnownError } from "@harness-anything/kernel";
@@ -437,7 +438,8 @@ export async function publishExit(
             : `${body}\n\nWorker branch push failed (no retry): ${detail || "GitHub credential resolution failed."}`;
       }
     }
-    const submissionRecovery = unsubmittedDeliveryRecovery(context, active, outcome, hasDelivery);
+    const hasRuling = ruling !== null;
+    const submissionRecovery = await unsubmittedDeliveryRecovery(context, active, outcome, hasDelivery, hasRuling);
     if (submissionRecovery) body = `${body}\n\n${submissionRecovery}`;
     const exitGuidance = unsubmittedExitGuidance(active, outcome);
     if (exitGuidance) body = `${body}\n\n${exitGuidance}`;
@@ -1030,28 +1032,134 @@ async function publishTerminalOutcome(
     });
 }
 
-function unsubmittedDeliveryRecovery(
+async function unsubmittedDeliveryRecovery(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
   outcome: "succeeded" | "failed" | "unknown" | "cancelled" | "stopped",
   hasDelivery: boolean,
-): string | null {
-  if (outcome !== "succeeded" || !active.task || active.role === "reviewer" || !hasDelivery) return null;
+  hasRuling: boolean,
+): Promise<string | null> {
+  if (
+    (outcome !== "succeeded" && !(outcome === "stopped" && active.squadId === null)) ||
+    hasRuling ||
+    !active.task ||
+    active.role === "reviewer" ||
+    active.permissionMode === "read-only"
+  )
+    return null;
   // The owner recovery reads this node's projection; an edge has none, and its center reports the task state.
   if (!context.input.projection) return null;
   const projection = context.requiredRuntimeProjection(context.input),
     read = projection.read(active.task.taskId),
     execution = read.snapshot.executions.find((candidate) => candidate.executionId === active.task?.executionId);
-  if (
-    execution?.submission ||
-    taskOutputShape(read.snapshot.task, presetSnapshotReader(projection)) !== "repository-diff" ||
-    !read.packagePath ||
-    !projection.readDocument(`${read.packagePath}/closeout.md`).document
-  )
-    return null;
+  if (execution?.submission || !read.packagePath) return null;
+  const outputShape = taskOutputShape(read.snapshot.task, presetSnapshotReader(projection));
+  if (outputShape === null) return null;
+  if (outputShape === "repository-diff") {
+    let branchDelivered = hasDelivery;
+    if (!branchDelivered && outcome === "stopped") {
+      branchDelivered = await workerBranchHasDelivery({
+        cwd: active.cwd,
+        canonicalRoot: context.input.rootDir,
+        taskId: active.task.taskId,
+      });
+    }
+    if (!branchDelivered || !closeoutDocumentPresent(context, active, projection, read.packagePath)) return null;
+    const detail =
+      outcome === "succeeded"
+        ? "runtime success and task submission are separate states"
+        : "branch commits and closeout were written before exit";
+    return (
+      `Task ${active.task.taskId} is not submitted: ${detail}. ` +
+      `The owner can recover this delivered closeout with: ha task submit ${active.task.taskId} --as-owner`
+    );
+  }
+  if (!packageArtifactPresent(context, active, projection, read.packagePath)) return null;
+  const detail =
+    outcome === "succeeded"
+      ? "runtime success and task submission are separate states"
+      : "task package artifacts were written before exit";
   return (
-    `Task ${active.task.taskId} is not submitted: runtime success and task submission are separate states. ` +
-    `The owner can recover this delivered closeout with: ha task submit ${active.task.taskId} --as-owner`
+    `Task ${active.task.taskId} is not submitted: ${detail}. ` +
+    `The owner can recover this delivered task package with: ha task submit ${active.task.taskId} --as-owner`
+  );
+}
+
+function closeoutDocumentPresent(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  projection: ReturnType<RuntimeSpawnerContext["requiredRuntimeProjection"]>,
+  packagePath: string,
+): boolean {
+  if (projection.readDocument(`${packagePath}/closeout.md`).document !== null) return true;
+  const packageRelative = packagePath.split("/"),
+    candidates = new Set([
+      path.join(active.cwd, "harness", ...packageRelative, "closeout.md"),
+      path.join(active.cwd, ...packageRelative, "closeout.md"),
+      path.join(active.cwd, "closeout.md"),
+      path.join(context.input.rootDir, "harness", ...packageRelative, "closeout.md"),
+    ]);
+  for (const candidate of candidates) {
+    const body = readFileIfPresent(candidate, 2 * 1024 * 1024);
+    if (body !== null && body.trim() !== "") return true;
+  }
+  return false;
+}
+
+function packageArtifactPresent(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  projection: ReturnType<RuntimeSpawnerContext["requiredRuntimeProjection"]>,
+  packagePath: string,
+): boolean {
+  const reader = projection as {
+    readDocuments?: (prefix: string) => { readonly documents?: readonly { readonly path: string }[] };
+  };
+  if (typeof reader.readDocuments === "function") {
+    const prefix = `${packagePath}/artifacts/`;
+    const documents = reader.readDocuments(prefix).documents ?? [];
+    const delivered = documents.some(
+      (doc) => doc.path.startsWith(prefix) && deliverableArtifactRelativePath(doc.path.slice(prefix.length)),
+    );
+    if (delivered) return true;
+  }
+  const packageRelative = packagePath.split("/"),
+    candidates = new Set([
+      path.join(active.cwd, "artifacts"),
+      path.join(active.cwd, "harness", ...packageRelative, "artifacts"),
+      path.join(active.cwd, ...packageRelative, "artifacts"),
+      path.join(context.input.rootDir, "harness", ...packageRelative, "artifacts"),
+    ]);
+  for (const candidate of candidates) {
+    if (artifactDirectoryHasDeliverable(candidate)) return true;
+  }
+  return false;
+}
+
+function artifactDirectoryHasDeliverable(directory: string, prefix = ""): boolean {
+  if (!existsSync(directory)) return false;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (!prefix && (entry.name === "reports" || entry.name === "rulings" || entry.name === "reflections")) continue;
+      if (artifactDirectoryHasDeliverable(path.join(directory, entry.name), relative)) return true;
+      continue;
+    }
+    if (entry.isFile() && deliverableArtifactRelativePath(relative)) return true;
+  }
+  return false;
+}
+
+function deliverableArtifactRelativePath(relative: string): boolean {
+  return (
+    relative !== "" &&
+    relative !== ".gitkeep" &&
+    !relative.endsWith("/.gitkeep") &&
+    relative !== "explainer.html" &&
+    !relative.startsWith("reports/") &&
+    !relative.startsWith("rulings/") &&
+    !relative.startsWith("reflections/")
   );
 }
 
