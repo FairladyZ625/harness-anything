@@ -5,6 +5,7 @@ import type {
   HeadObjectCommand,
   HeadObjectCommandOutput,
   S3Client,
+  S3ClientConfig,
 } from "@aws-sdk/client-s3";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { sha256Bytes } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
@@ -86,7 +87,7 @@ export class S3ContentBlobStore implements ContentBlobStore {
   readonly #bucket: string;
   readonly #prefix: string;
   readonly #requestTimeoutMs: number;
-  readonly #clientConfig: ConstructorParameters<typeof S3Client>[0];
+  readonly #clientConfig: S3ClientConfig;
   #client: Promise<{ readonly sdk: S3Sdk; readonly client: S3Client }> | undefined;
 
   constructor(config: S3BlobStoreConfig, env: Readonly<Record<string, string | undefined>> = process.env) {
