@@ -6415,7 +6415,7 @@
     ],
     "daemon-node-auto-claim": [
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.writeNodeReviewDispatchFailure:94d4ca6e115b9d41fd0bd72c6c06d677",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-edge-loops.ts#openDaemonHostEdgeLoops.writeNodeReviewDispatchFailure:94d4ca6e115b9d41fd0bd72c6c06d677",
         "route": "daemon-node-auto-claim",
         "role": "support",
         "order": 0
@@ -7100,19 +7100,19 @@
         "order": 5
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.autoDispatchLoop.spawn:9cf84fd4baefb3fac6cfe2ebab47b6c0",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-edge-loops.ts#openDaemonHostEdgeLoops.autoDispatchLoop.spawn:9cf84fd4baefb3fac6cfe2ebab47b6c0",
         "route": "runtime-run",
         "role": "effect",
         "order": 10
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.autoDispatchLoop.spawn:baa939e4830d07f8128e45acf641aed9",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-edge-loops.ts#openDaemonHostEdgeLoops.autoDispatchLoop.spawn:baa939e4830d07f8128e45acf641aed9",
         "route": "runtime-run",
         "role": "effect",
         "order": 8
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.autoDispatchLoop.spawn:baa939e4830d07f8128e45acf641aed9:2",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-edge-loops.ts#openDaemonHostEdgeLoops.autoDispatchLoop.spawn:baa939e4830d07f8128e45acf641aed9:2",
         "route": "runtime-run",
         "role": "effect",
         "order": 9
@@ -7328,7 +7328,7 @@
         "order": 13
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-submit.ts#finalizeCloseoutSubmission:9b41d05f65de8d9e3c9872c2007b849d",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-submit.ts#finalizeCloseoutSubmission:83528cd34447bac632394ec6af90ecdb",
         "route": "task-submit",
         "role": "support",
         "order": 1

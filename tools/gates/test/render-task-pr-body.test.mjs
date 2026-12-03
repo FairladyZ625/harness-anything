@@ -13,7 +13,7 @@ import { main as dependencyPolicyMain, validateDependencyDeclaration } from "../
 import { renderTaskPrBody } from "../render-task-pr-body.mjs";
 import { captureGate, commitAll, makeRepo, writeRepoFile } from "./helpers.mjs";
 import {
-  missingChineseCloseoutSections,
+  missingPublicPrCloseoutSections,
   submissionFromCloseout,
 } from "../../../packages/kernel/src/domain/transition-document-readiness.ts";
 
@@ -943,7 +943,7 @@ test("an English-only closeout is rejected instead of publishing English under C
 test("the renderer reports exactly the kernel judgment's missing Chinese sections", () => {
   const partial =
       "# Closeout\n\n## Summary\n\nEnglish.\n\n## What Changed\n\nChanged behavior.\n\n## Verification\n\n- exit 0.\n\n## 摘要\n\n中文摘要。\n",
-    missing = missingChineseCloseoutSections(partial);
+    missing = missingPublicPrCloseoutSections(partial).chinese;
   assert.deepEqual(missing, ["验证"], "the kernel understands the authored summary and wants only verification");
   assert.throws(
     () => render(codeSubmission, { closeout: partial }),

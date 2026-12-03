@@ -4,6 +4,8 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { CanonicalSquadRun, DispatchLifecycleView, RuntimeResultClaim } from "@harness-anything/kernel";
 import { consumeKnownError } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { ownerCancelForceKillReasonCode } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import {
   readDispatchStream,
   readDispatchStreamSummary,
@@ -54,12 +56,12 @@ export async function publishExit(
   _resumePublishedExit = false,
 ): Promise<void> {
   if ("terminal" in active) {
-    reclaimSessionSkillSnapshot(
-      context.input.rootDir,
-      active.attempt.runtimeSessionId,
-      readDispatchStream(context.input.rootDir, active.attempt.dispatchId)?.header.cwd,
-    );
-    return publishTerminalOutcome(context, active.terminal, active);
+    const replayHeader = readDispatchStream(context.input.rootDir, active.attempt.dispatchId)?.header;
+    reclaimSessionSkillSnapshot(context.input.rootDir, active.attempt.runtimeSessionId, replayHeader?.cwd);
+    return publishTerminalOutcome(context, active.terminal, {
+      ...active,
+      ...(replayHeader ? { role: replayHeader.role ?? null, cwd: replayHeader.cwd ?? null } : {}),
+    });
   }
   if (active.exitSettlement) return active.exitSettlement;
   if (context.exiting.has(active.runtimeSessionId)) return;
@@ -92,7 +94,14 @@ export async function publishExit(
           active.binding,
         );
     }
-    if (!(await runtimeProcessTreeStopped(context.input.rootDir, active.dispatchId, active.process))) {
+    if (
+      !(await runtimeProcessTreeStopped(
+        context.input.rootDir,
+        active.dispatchId,
+        active.process,
+        runtimeCancelStopOptions(active.cancelRequested),
+      ))
+    ) {
       if (active.process.cloud)
         throw context.runtimeSpawnError(
           "stop_unconfirmed",
@@ -452,7 +461,12 @@ export async function publishExit(
               ? "review_cut_superseded"
               : reviewResultMissing
                 ? "review_result_missing"
-                : null,
+                : cancelled &&
+                    readDispatchStream(context.input.rootDir, active.dispatchId)?.records.some(
+                      (record) => record.kind === "process_force_killed",
+                    )
+                  ? ownerCancelForceKillReasonCode
+                  : null,
       sha256 = createHash("sha256").update(body).digest("hex"),
       result: RuntimeResultClaim = {
         sha256,
@@ -878,20 +892,25 @@ export async function publishExit(
   }
 }
 
+export function runtimeCancelStopOptions(cancelRequested: boolean): { readonly graceMs: number } | undefined {
+  return cancelRequested ? { graceMs: daemonRuntimePolicy.defaultValue.process.cancelForceKillGraceMs } : undefined;
+}
+
 export async function runtimeProcessTreeStopped(
   rootDir: string,
   dispatchId: string,
   runtime: RuntimeExecutionHandle,
+  options?: { readonly graceMs?: number },
 ): Promise<boolean> {
   if (runtime.cloud) return runtime.cloud.stop();
   const pid = runtime.pid;
   if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return false;
   if (probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) === "proven_stopped") return true;
-  if (runtime.terminateTree) await runtime.terminateTree();
+  if (runtime.terminateTree) await runtime.terminateTree(options);
   else {
     runtime.terminate();
     if (probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) !== "proven_stopped")
-      await terminateRuntimeTree(rootDir, dispatchId, pid);
+      await terminateRuntimeTree(rootDir, dispatchId, pid, options);
   }
   return probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) === "proven_stopped";
 }
@@ -914,7 +933,7 @@ async function dispatchLifecycleForTerminal(
 
 type TerminalPublication =
   | { readonly active: ActiveRuntime; readonly previous?: DispatchLifecycleView; readonly archiveAllowed?: boolean }
-  | RuntimeTerminalReplay;
+  | (RuntimeTerminalReplay & { readonly role?: string | null; readonly cwd?: string | null });
 
 async function publishTerminalOutcome(
   context: RuntimeSpawnerContext,
@@ -1010,6 +1029,17 @@ async function publishTerminalOutcome(
           now: context.input.now,
         }),
       );
+  } else {
+    const replayHeader =
+      publication.role !== undefined || publication.cwd !== undefined
+        ? null
+        : readDispatchStream(context.input.rootDir, dispatchId)?.header;
+    await releaseFallbackResources(
+      context,
+      lifecycle,
+      publication.role ?? replayHeader?.role ?? null,
+      publication.cwd ?? replayHeader?.cwd ?? null,
+    );
   }
   if (publication.previous && !publication.previous.policy.attemptSettled && lifecycle.groupPhase !== "waiting_backoff")
     await context.input.onAttemptTerminal?.({

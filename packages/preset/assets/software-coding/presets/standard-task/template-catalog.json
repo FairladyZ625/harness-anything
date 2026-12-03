@@ -37,17 +37,17 @@
       "slot": "task.closeout",
       "materializeAs": "closeout.md",
       "frontmatterSchema": "task-package/v2",
-      "requiredAnchors": ["## Summary", "## What Changed", "## Verification"],
+      "requiredAnchors": ["## Summary", "## What Changed", "## Verification", "## 摘要", "## 验证"],
       "fallbackLocale": "en-US",
       "locales": [
         {
           "locale": "zh-CN",
-          "anchors": ["## Summary", "## What Changed", "## Verification"],
+          "anchors": ["## Summary", "## What Changed", "## Verification", "## 摘要", "## 验证"],
           "bodyPath": "templates/task.closeout.lightweight/zh-CN.md"
         },
         {
           "locale": "en-US",
-          "anchors": ["## Summary", "## What Changed", "## Verification"],
+          "anchors": ["## Summary", "## What Changed", "## Verification", "## 摘要", "## 验证"],
           "bodyPath": "templates/task.closeout.lightweight/en-US.md"
         }
       ]

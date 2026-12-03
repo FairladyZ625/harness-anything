@@ -7,29 +7,16 @@ import { taskLineageExecutorCandidates } from "./dispatch-read.ts";
 import { readIncidentActionReceipt } from "./decision-incident-receipt.ts";
 import { readReckoningAgenda } from "./reckoning-agenda-read.ts";
 import { isolateDaemonTaskSnapshotRows } from "./protocol/daemon-protocol.contract.ts";
-import { deliveryContainment, rebaseEquivalentDelivery } from "./task-delivery-containment.ts";
+import {
+  deliveryContainment,
+  rebaseEquivalentDelivery,
+  verifiedDeliveryMergeOnTarget,
+} from "./task-delivery-containment.ts";
 import { isLinkedWorktree, readWorktreeSetupSucceeded } from "./worktree-setup.ts";
 import { readDispatchRuling } from "../runtime-engine/runtime-ruling.ts";
 import { runProcessText } from "./process-port.ts";
 
 /** Live host probes. Cloud callers omit the port object instead of using this binding. */
-function verifiedDeliveryMergeOnTarget(rootDir: string, mergeSha: string, targetRef: string): boolean {
-  if (!targetRef.startsWith("refs/") || !/^[0-9a-f]{40}$/u.test(mergeSha)) return false;
-  const mergeRef = `refs/harness/delivery/merge/${mergeSha}`;
-  const listed = localGitObjectRefStore.listRefs(rootDir, [mergeRef]).trim();
-  if (listed !== `${mergeRef} ${mergeSha}`) return false;
-  if (
-    !localGitObjectRefStore.hasCommit(rootDir, `${mergeSha}^1`) ||
-    !localGitObjectRefStore.hasCommit(rootDir, `${mergeSha}^2`) ||
-    !localGitObjectRefStore.hasCommit(rootDir, targetRef)
-  )
-    return false;
-  return (
-    localGitObjectRefStore.isAncestor(rootDir, targetRef, `${mergeSha}^1`) &&
-    !localGitObjectRefStore.isAncestor(rootDir, `${mergeSha}^2`, `${mergeSha}^1`)
-  );
-}
-
 export const daemonTaskCoreQueryPorts: TaskCoreQueryPorts = {
   linkedWorktree: isLinkedWorktree,
   taskPlanPresent: (rootDir, packagePath) =>

@@ -290,6 +290,18 @@ export const daemonReadRoutes = Object.freeze([
     commandClass: "repo-read",
   },
   {
+    id: "tasks.submissionArtifacts.read",
+    repositoryRead: true,
+    phase: "W3",
+    method: "repo.tasks.submissionArtifacts.read",
+    requiresRepo: true,
+    params: shape({
+      repo: shape({ repoId: "string" }),
+      payload: shape({ taskId: "string", path: "string?" }),
+    }),
+    commandClass: "repo-read",
+  },
+  {
     id: "tasks.documents.list",
     repositoryRead: true,
     phase: "DocSync-B",

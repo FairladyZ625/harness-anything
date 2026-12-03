@@ -96,7 +96,9 @@ import {
   isFactDomainTypeSummaryRow,
   isRendererRecord,
   isTaskDocumentRead,
+  isTaskSubmissionArtifactsRead,
   localErrorHint,
+  type TaskSubmissionArtifactsRead,
   type FactDomainTypeSummaryRow,
 } from "./result-validation.ts";
 import { isSettingsSuccess } from "./settings-payload.ts";
@@ -504,6 +506,14 @@ export const harnessClient = {
     if (validateDaemonTaskCompletion(result).length)
       throw new Error(localErrorHint(result, "Task completion bridge returned an invalid result."));
     return result as TaskCompletionRead;
+  },
+  async getSubmissionArtifacts(
+    payload: RepoScope & { readonly taskId: string; readonly path?: string },
+  ): Promise<TaskSubmissionArtifactsRead> {
+    const result = await invoke("repo.tasks.submissionArtifacts.read", payload);
+    if (!isTaskSubmissionArtifactsRead(result))
+      throw new Error(localErrorHint(result, "Submission artifact bridge returned an invalid result."));
+    return result;
   },
   async getTaskDocuments(payload: RepoScope & { readonly taskId: string }): Promise<TaskDocumentListProjectionRead> {
     return readTaskDocumentListResult(await invoke("repo.tasks.documents.list", payload));

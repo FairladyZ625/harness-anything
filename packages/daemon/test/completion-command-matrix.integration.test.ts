@@ -496,7 +496,7 @@ test("review-exempt low-risk submit blocked by delivery_missing or gate_witness_
     git(deliveryWorktree, "commit", "-qm", "fix: unmerged low-risk fix");
     writeFileSync(
       path.join(ledger, deliveryPkg, "closeout.md"),
-      "## Summary\nPrepared low-risk code fix.\n## Verification\nTargeted check passed.\n## 摘要\n准备低风险代码修复。\n## 验证\n定向测试通过。\n",
+      "## Summary\nPrepared low-risk code fix.\n## What Changed\n- Added fix.txt.\n## Verification\nTargeted check passed.\n## 摘要\n准备低风险代码修复。\n## 验证\n定向测试通过。\n",
     );
     await applied({ kind: "doc-submit", taskId: deliveryTaskId });
     await applied({ kind: "task-submit", taskId: deliveryTaskId, executionId: deliveryExeId });

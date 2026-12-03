@@ -20,9 +20,11 @@ import { readDispatchStageClock, withDispatchStageClock } from "../src/daemon-ho
 import {
   applyTaskWorktreeLifecycle,
   checkoutTaskWorktree,
+  pinnedReviewWorktreeDefect,
   prepareTaskStartWorktree,
   reclaimReviewWorktree,
   reconcileClosedTaskWorktrees,
+  resolveManagedReviewWorktreePath,
   taskWorkspaceView,
   verifyReviewCheckout,
 } from "../src/daemon-host/task-worktree.ts";
@@ -1044,4 +1046,112 @@ test("concurrent review worktree reclaim and pinned checkout serialize without c
     orphanedDir = path.join(fixture.root, ".worktrees", ".review", "task-review-race", mainHead);
   mkdirSync(orphanedDir, { recursive: true });
   await assert.rejects(verifyReviewCheckout(orphanedDir, mainHead), { code: "review_checkout_commit_mismatch" });
+});
+
+test("pinned review checkout self-heals non-git, dirty, and wrong-head directories while leaving task worktree intact", async (t) => {
+  const fixture = repositoryFixture(t);
+  git(fixture.root, "checkout", "-qb", "task-self-heal");
+  commit(fixture.root, "commit-a.txt");
+  const commitA = git(fixture.root, "rev-parse", "HEAD");
+  commit(fixture.root, "commit-b.txt");
+  const commitB = git(fixture.root, "rev-parse", "HEAD");
+  git(fixture.root, "checkout", "-q", "main");
+
+  const workerBinding = bindingOf("task-self-heal");
+  const workerCheckout = await checkoutTaskWorktree(fixture.root, "task-self-heal", workerBinding, noWorktreeSetup());
+  assert.ok(workerCheckout);
+  writeFileSync(path.join(workerCheckout.cwd, "worker-local.txt"), "keep-me\n", "utf8");
+
+  const reviewBinding = bindingOf("task-self-heal");
+  const expectedReviewCwd = path.join(fixture.root, ".worktrees", ".review", "task-self-heal", commitB);
+
+  // Case 1: stale non-git directory (left over after partial removal or handle lock).
+  mkdirSync(expectedReviewCwd, { recursive: true });
+  writeFileSync(path.join(expectedReviewCwd, "stale-non-git.txt"), "stale", "utf8");
+  assert.notEqual(await pinnedReviewWorktreeDefect(fixture.root, expectedReviewCwd, commitB), null);
+
+  const recoveredFromNonGit = await checkoutTaskWorktree(
+    fixture.root,
+    "task-self-heal",
+    reviewBinding,
+    noWorktreeSetup(),
+    undefined,
+    undefined,
+    { pinnedCommit: commitB },
+  );
+  assert.ok(recoveredFromNonGit);
+  assert.equal(recoveredFromNonGit.cwd, expectedReviewCwd);
+  assert.equal(git(recoveredFromNonGit.cwd, "rev-parse", "HEAD"), commitB);
+  assert.equal(existsSync(path.join(recoveredFromNonGit.cwd, "stale-non-git.txt")), false);
+  assert.equal(await pinnedReviewWorktreeDefect(fixture.root, recoveredFromNonGit.cwd, commitB), null);
+
+  // Case 2: dirty linked review worktree is rebuilt cleanly.
+  writeFileSync(path.join(recoveredFromNonGit.cwd, "dirty-leak.txt"), "dirty\n", "utf8");
+  assert.notEqual(await pinnedReviewWorktreeDefect(fixture.root, recoveredFromNonGit.cwd, commitB), null);
+  const recoveredFromDirty = await checkoutTaskWorktree(
+    fixture.root,
+    "task-self-heal",
+    reviewBinding,
+    noWorktreeSetup(),
+    undefined,
+    undefined,
+    { pinnedCommit: commitB },
+  );
+  assert.ok(recoveredFromDirty);
+  assert.equal(existsSync(path.join(recoveredFromDirty.cwd, "dirty-leak.txt")), false);
+  assert.equal(git(recoveredFromDirty.cwd, "rev-parse", "HEAD"), commitB);
+
+  // Case 3: linked review worktree checked out at a wrong commit is rebuilt to pinnedCommit.
+  git(recoveredFromDirty.cwd, "checkout", "-q", "--detach", commitA);
+  assert.notEqual(await pinnedReviewWorktreeDefect(fixture.root, recoveredFromDirty.cwd, commitB), null);
+  const recoveredFromWrongHead = await checkoutTaskWorktree(
+    fixture.root,
+    "task-self-heal",
+    reviewBinding,
+    noWorktreeSetup(),
+    undefined,
+    undefined,
+    { pinnedCommit: commitB },
+  );
+  assert.ok(recoveredFromWrongHead);
+  assert.equal(git(recoveredFromWrongHead.cwd, "rev-parse", "HEAD"), commitB);
+  assert.equal(await pinnedReviewWorktreeDefect(fixture.root, recoveredFromWrongHead.cwd, commitB), null);
+
+  // Worker's primary worktree was never modified or removed.
+  assert.equal(existsSync(path.join(workerCheckout.cwd, "worker-local.txt")), true);
+});
+
+test("review worktree containment and non-git reclaim stay strictly inside .worktrees/.review/<task-id>/<sha>", async (t) => {
+  const fixture = repositoryFixture(t);
+  git(fixture.root, "checkout", "-qb", "task-containment");
+  commit(fixture.root, "contained.txt");
+  const commitSha = git(fixture.root, "rev-parse", "HEAD");
+  git(fixture.root, "checkout", "-q", "main");
+
+  const workerCheckout = await checkoutTaskWorktree(
+    fixture.root,
+    "task-containment",
+    bindingOf("task-containment"),
+    noWorktreeSetup(),
+  );
+  assert.ok(workerCheckout);
+
+  const reviewRoot = path.join(fixture.root, ".worktrees", ".review"),
+    taskBucket = path.join(reviewRoot, "task-containment"),
+    leafDir = path.join(taskBucket, commitSha);
+  mkdirSync(leafDir, { recursive: true });
+  writeFileSync(path.join(leafDir, "orphan.txt"), "orphan\n", "utf8");
+
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, reviewRoot), null);
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, taskBucket), null);
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, workerCheckout.cwd), null);
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, path.join(leafDir, "..", "..")), null);
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, leafDir), leafDir);
+
+  assert.equal(await reclaimReviewWorktree(fixture.root, workerCheckout.cwd), null);
+  assert.equal(existsSync(workerCheckout.cwd), true);
+
+  assert.equal(await reclaimReviewWorktree(fixture.root, leafDir), null);
+  assert.equal(existsSync(leafDir), false);
+  assert.equal(existsSync(workerCheckout.cwd), true);
 });

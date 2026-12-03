@@ -3,20 +3,19 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { resolveHarnessLayout } from "@harness-anything/kernel";
 import type { AgentSkillDeclarationV1 } from "@harness-anything/kernel";
+import { lookupAgentSkillGitTree, type AgentSkillGitTree } from "./agent-skill-git-tree.ts";
 
 export interface ResolvedAgentSkill {
   readonly id: string;
   readonly sourceDir: string;
   readonly skillFile: string;
+  /** Set when the work tree does not hold the directory and the repository's Git tree supplies it. */
+  readonly gitTree?: AgentSkillGitTree;
 }
 export interface AgentSkillCatalogRow {
   readonly id: string;
   readonly path: string;
   readonly source: "user" | "project";
-}
-
-export function resolveAgentSkillRoot(rootDir: string): string {
-  return resolveHarnessLayout(rootDir).authoredRoot;
 }
 
 export interface AgentSkillCatalogReadOptions {
@@ -96,10 +95,13 @@ export function resolveAgentSkills(input: {
   readonly rootDir: string;
   readonly skills?: readonly AgentSkillDeclarationV1[];
 }): readonly ResolvedAgentSkill[] {
-  const lexicalRoot = path.resolve(resolveAgentSkillRoot(input.rootDir)),
+  const layout = resolveHarnessLayout(input.rootDir),
+    lexicalRoot = path.resolve(layout.authoredRoot),
     rootDir = existsSync(lexicalRoot) ? realpathSync(lexicalRoot) : lexicalRoot,
+    lexicalRepoRoot = path.resolve(layout.rootDir),
+    repoRoot = existsSync(lexicalRepoRoot) ? realpathSync(lexicalRepoRoot) : lexicalRepoRoot,
     skills = input.skills ?? [];
-  return skills.map((skill) => resolveAgentSkill(rootDir, skill));
+  return skills.map((skill) => resolveAgentSkill(rootDir, repoRoot, skill));
 }
 
 /**
@@ -125,8 +127,12 @@ export function mergeRepositorySkills(
   }
   return merged;
 }
-function resolveAgentSkill(rootDir: string, skill: AgentSkillDeclarationV1): ResolvedAgentSkill {
+function resolveAgentSkill(rootDir: string, repoRoot: string, skill: AgentSkillDeclarationV1): ResolvedAgentSkill {
   const candidate = path.isAbsolute(skill.path) ? path.resolve(skill.path) : path.resolve(rootDir, skill.path);
+  // The work tree wins whenever it holds anything at the path; only an absent repository-relative
+  // path asks the Git tree (a --no-checkout center). An absolute declaration names host state.
+  if (!path.isAbsolute(skill.path) && diskEntryAbsent(candidate))
+    return resolveGitTreeSkill(repoRoot, candidate, skill);
   if (!existsSync(candidate))
     throw skillError(
       "agent_skill_not_found",
@@ -146,6 +152,29 @@ function resolveAgentSkill(rootDir: string, skill: AgentSkillDeclarationV1): Res
       `Agent skill "${skill.id}" directory "${resolved}" has no regular SKILL.md; add SKILL.md there or point the declaration at a complete skill directory.`,
     );
   return { id: skill.id, sourceDir: resolved, skillFile };
+}
+/** Only ENOENT is absence: a dangling link or a file blocking a parent is disk state that wins. */
+function diskEntryAbsent(candidate: string): boolean {
+  try {
+    lstatSync(candidate);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+function resolveGitTreeSkill(repoRoot: string, candidate: string, skill: AgentSkillDeclarationV1): ResolvedAgentSkill {
+  const lookup = lookupAgentSkillGitTree(repoRoot, candidate);
+  if (lookup.kind === "absent")
+    throw skillError(
+      "agent_skill_not_found",
+      `Agent skill "${skill.id}" was not found at "${candidate}" nor in the repository's Git tree; select an available skill directory containing SKILL.md, or correct the declaration path.`,
+    );
+  if (lookup.kind === "manifest_missing")
+    throw skillError(
+      "agent_skill_manifest_missing",
+      `Agent skill "${skill.id}" directory "${lookup.gitTree.path}" at commit ${lookup.gitTree.commit} has no regular SKILL.md; add SKILL.md there or point the declaration at a complete skill directory.`,
+    );
+  return { id: skill.id, sourceDir: candidate, skillFile: path.join(candidate, "SKILL.md"), gitTree: lookup.gitTree };
 }
 function discoverSkillRoot(
   root: string,

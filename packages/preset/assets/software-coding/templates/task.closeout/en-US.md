@@ -2,8 +2,9 @@
 
 This file is the fixed skeleton materialized with the task; rewrite each section in place. Submit
 reads the prose and never compares headings or rejects retained prompt sentences. A public PR
-delivery (repository-diff on a repository with a hosting origin) must also author `## 摘要` and
-`## 验证`: `ha task submit` and the PR body renderer call the same judgment, so a missing section is
+delivery (repository-diff on a repository with a hosting origin) must author all required bilingual
+sections (`## Summary`, `## What Changed`, `## Verification`, `## 摘要`, and `## 验证`):
+`ha task submit` and the PR body renderer call the same judgment, so any missing section is
 refused at submit with the closeout path. Closeout
 summarizes the verdict, but it does not replace the fact ledger or decision/relation records.
 
@@ -45,3 +46,11 @@ deleting the section.
 
 This is a question, not a checkbox. Answering it with a tick mark defeats the
 only thing it is for.
+
+## 摘要
+
+用中文总结完成的行为变化及其意义；仅公开 PR 交付（`repository-diff` 且仓库存在托管 origin）必填。
+
+## 验证
+
+用中文列出通过的检查命令、结果与评审结论；仅公开 PR 交付必填。
