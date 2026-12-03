@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { makeTaskEventReader, openSqliteEventStore } from "@harness-anything/storage";
-import { attributeEntityActionCriterion } from "@harness-anything/kernel";
+import { DomainConflictError, attributeEntityActionCriterion } from "@harness-anything/kernel";
+import { TaskEventStoreError } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
 
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
@@ -25,7 +26,7 @@ import {
   waitForFixturePublication,
 } from "./repo-settings.fixture.ts";
 import { grantArtifactKindScopes, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { git, initRepo } from "./task-surface.fixtures.ts";
+import { evidence, git, initRepo } from "./task-surface.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const binding = withPolicyGroup(
@@ -296,6 +297,91 @@ test("JSON-RPC returns domain conflicts during concurrent reads without recoveri
   }
 });
 
+test("domain CAS rejections answer only their command and keep the RepoCell attached", async (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-domain-cas-")),
+    admin = withPolicyGroup({ actor: binding.actor, source: "local" as const }, "admin");
+  initRepo(rootDir);
+  const cell = await openBootstrappedRepoCell({
+    repoId: workspaceId("domain-cas"),
+    rootDir: canonicalRoot(rootDir),
+    ownerId: "domain-cas",
+  });
+  const generation = cell.status().generation;
+  // Checked before the next run: a latched cell would otherwise be silently recovered by it.
+  const assertAttachedAfter = (label: string, receipt: Record<string, unknown>) => {
+    const status = cell.status();
+    t.diagnostic(`${label}: code=${String(receipt.code)} status=${JSON.stringify(status)}`);
+    assert.equal(receipt.outcome, "op_rejected", `${label} ${JSON.stringify(receipt)}`);
+    assert.match(String(receipt.code), /^(revision|version)_conflict$/u, `${label} ${JSON.stringify(receipt)}`);
+    assert.equal(status.state, "attached", `${label} ${JSON.stringify(status)}`);
+    assert.equal(status.causeClass, null, `${label} ${JSON.stringify(status)}`);
+    assert.equal(status.generation, generation, `${label} ${JSON.stringify(status)}`);
+  };
+  try {
+    for (const taskId of ["task_cas_source", "task_cas_target"]) {
+      const created = await cell.run({ kind: "task-create", taskId, title: taskId }, admin);
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      await waitForFixturePublication(cell, created.opId, admin);
+    }
+    const relate = {
+      kind: "relation-relate",
+      sourceRef: "task/task_cas_source",
+      targetRef: "task/task_cas_target",
+      relationType: "depends-on",
+      rationale: "first intent",
+      expectedVersion: 0,
+    };
+    const related = await cell.run(relate, admin);
+    assert.equal(related.outcome, "applied", JSON.stringify(related));
+    assertAttachedAfter(
+      "relation-relate changed facets",
+      await cell.run({ ...relate, rationale: "other intent" }, admin),
+    );
+    assertAttachedAfter(
+      "relation-unrelate stale fence",
+      await cell.run(
+        {
+          kind: "relation-unrelate",
+          relationId: String(related.relationId),
+          reason: "stale fence",
+          expectedVersion: Number(related.revision) + 7,
+        },
+        admin,
+      ),
+    );
+    const todo = await cell.run({ kind: "todo-add", text: "stale todo fence" }, admin);
+    assert.equal(todo.outcome, "applied", JSON.stringify(todo));
+    const todoId = (evidence(todo) as { todo: { id: string } }).todo.id;
+    assertAttachedAfter(
+      "todo-done stale fence",
+      await cell.run({ kind: "todo-done", todoId, expectedVersion: Number(todo.revision) + 7 }, admin),
+    );
+    const kind = await cell.run(
+      { kind: "vertical-kind-upsert", kindId: declaration.id, expectedVersion: 0, declaration },
+      admin,
+    );
+    assert.equal(kind.outcome, "applied", JSON.stringify(kind));
+    assertAttachedAfter(
+      "vertical-kind-upsert stale fence",
+      await cell.run(
+        {
+          kind: "vertical-kind-upsert",
+          kindId: declaration.id,
+          expectedVersion: Number(kind.revision) + 7,
+          declaration: { ...declaration, display: { singular: "Stale", plural: "Stales" } },
+        },
+        admin,
+      ),
+    );
+    const done = await cell.run({ kind: "todo-done", todoId }, admin);
+    assert.equal(done.outcome, "applied", JSON.stringify(done));
+    assert.equal(cell.status().generation, generation);
+  } finally {
+    await cell.close();
+    removeTempRepository(rootDir);
+  }
+});
+
 test("real SQLite writer divergence remains fatal while rejected entity CAS is recoverable", () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-conflict-storage-")),
     store = openSqliteEventStore({ repoId: "storage-conflict", databasePath: path.join(root, "ledger.sqlite") });
@@ -313,6 +399,11 @@ test("real SQLite writer divergence remains fatal while rejected entity CAS is r
     const contentConflict = new DecisionReviewContentConflictError("old-digest", "current-digest");
     assert.equal(contentConflict.code, "version_conflict");
     assert.equal(fatalCellError(contentConflict), false);
+    assert.ok(contentConflict instanceof DomainConflictError);
+    for (const code of ["revision_conflict", "version_conflict"] as const)
+      assert.equal(fatalCellError(new DomainConflictError(code, "stale aggregate fence")), false, `typed ${code}`);
+    assert.equal(fatalCellError(new TaskEventStoreError("revision_conflict", "store writer divergence")), true);
+    assert.equal(fatalCellError(new TaskEventStoreError("invalid_store", "unreadable canonical store")), true);
     assert.equal(
       fatalCellError(Object.assign(new Error(contentConflict.message), { code: "version_conflict" })),
       true,

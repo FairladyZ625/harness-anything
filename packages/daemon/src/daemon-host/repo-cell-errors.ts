@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ArtifactEntityServiceError } from "@harness-anything/application/internal/artifact-entity-service";
 import {
+  DomainConflictError,
   VcsCommandError,
   attributeEntityActionCriterion,
   entityActionCriterionFailure,
@@ -17,11 +18,9 @@ import { formatRejectionExplanation } from "./daemon-host-errors.ts";
 
 export type CellActionCriterionFailure = EntityActionCriterionFailure;
 
-export class DecisionReviewContentConflictError extends Error {
-  readonly code = "version_conflict";
-
+export class DecisionReviewContentConflictError extends DomainConflictError {
   constructor(expectedDigest: string, currentDigest: string) {
-    super(`Decision review content changed: expected=${expectedDigest} current=${currentDigest}.`);
+    super("version_conflict", `Decision review content changed: expected=${expectedDigest} current=${currentDigest}.`);
   }
 }
 
@@ -136,8 +135,9 @@ export function publishGeneratedArtifact(input: {
 }
 
 export function fatalCellError(error: unknown): boolean {
-  // A stale review content cut rejects only this command, not the repository writer.
-  if (error instanceof DecisionReviewContentConflictError) return false;
+  // A command's own stale fence rejects only that command, not the repository writer. Store and
+  // writer divergence carry the same codes under their own types and still latch below.
+  if (error instanceof DomainConflictError) return false;
   if (error instanceof SettingsProjectionError) return true;
   // Settings compiler judgments are expected command outcomes. Store revision/writer divergence
   // still latches below; the source type keeps both uses of revision_conflict distinct.

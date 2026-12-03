@@ -244,6 +244,10 @@ test("KB dual-scope positive & negative evidence: local isolation, shared CAS + 
     );
     assert.equal(casConflict.code, "revision_conflict", JSON.stringify(casConflict));
     assert.equal(await readCanonicalRevision(), revAfterShared);
+    // The stale fence rejects only this put; the center repository keeps serving writes.
+    const afterConflict = host.status().repos.find((row) => row.repoId === repoId);
+    assert.equal(afterConflict?.state, "attached", JSON.stringify(afterConflict));
+    assert.equal(afterConflict?.causeClass, null, JSON.stringify(afterConflict));
 
     // Viewer cannot write center-shared KB documents (RBAC contributor required).
     const readerWriteDenied = await host.run(

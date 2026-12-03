@@ -298,6 +298,13 @@ test(
     t.diagnostic(
       `first assignment used source revision ${String(shown.expectedVersion)}; repeated source fence rejected after relation revision ${String(assigned.revision)}`,
     );
+    // A stale fence is this command's own verdict: the center keeps serving every edge.
+    const repo = f.host.status().repos.find((row) => row.repoId === "lease-repo");
+    t.diagnostic(`center after stale task-assign: ${JSON.stringify(repo)}`);
+    assert.equal(repo?.state, "attached", JSON.stringify(repo));
+    assert.equal(repo?.causeClass, null, JSON.stringify(repo));
+    const next = await f.command("node-one", { kind: "task-create", taskId: "task-after-stale", title: "after stale" });
+    assert.equal(next.outcome, "applied", JSON.stringify(next));
   },
 );
 
