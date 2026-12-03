@@ -328,7 +328,7 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
             values,
           );
         if (result.rows[0]?.index_ready === false)
-          throw Object.assign(new Error("Task parent-index backfill is pending"), { code: "projection_pending" });
+          await assertPgTaskParentIndexReady(client, options.scope);
         const taskRows = result.rows.filter((row) => row.task_id !== null),
           truncated = limit !== null && taskRows.length > limit,
           hydrated = await hydrateSnapshots(
