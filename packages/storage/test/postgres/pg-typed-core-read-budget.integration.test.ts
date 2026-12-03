@@ -209,6 +209,14 @@ test("fleet lease reads stay inside the live-lease index range", async () => {
       `FLEET_LEASE_BUDGET ${JSON.stringify({ historicalTasks: 10000, liveLeases: 10, queries: taskReads.length, visited, elapsedMs })}\n`,
     );
     assert.ok(visited <= 10, `live lease query visited ${visited} rows for 10 leases`);
+    await fixture.adminPool.query(
+      `UPDATE ha_task_snapshots SET task_index_version=0
+       WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND task_id='leased-01'`,
+      [scope.tenantId, scope.projectId, scope.policyEpoch],
+    );
+    await assert.rejects(source.list({ status: "active", leaseOnly: true, presentationStatus: false, limit: 500 }), {
+      code: "projection_pending",
+    });
   } finally {
     await fixture.pool.end();
     await fixture.close();

@@ -186,7 +186,6 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
     withPostgresTransaction(
       options.pool,
       async (client) => {
-        await assertPgTaskParentIndexReady(client, options.scope);
         const cut = await readCutInTransaction(client, claims, readers, repoId),
           values: unknown[] = [claims.tenantId, claims.projectId, claims.policyEpoch, readers],
           where = [
@@ -294,7 +293,7 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
             ? presentationStatusSql(4, getClientDialectCapabilities(client))
             : "task_status",
           result = await client.query<{
-            task_id: string;
+            task_id: string | null;
             package_path: string | null;
             generation: "v0" | "v1";
             workspace_revision: string;
@@ -307,21 +306,40 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
             latest_node_id: string | null;
             latest_person_id: string | null;
             latest_at: string | null;
+            index_ready: boolean;
           }>(
-            `SELECT task_id, package_path, generation, workspace_revision::text, snapshot, ${pgTaskAttributionColumns(repoParameter)}, created_at::text, completed_at::text, updated_at::text, ${presentation} AS presentation_status FROM ha_task_snapshots
-           WHERE ${where.join(" AND ")} ORDER BY ${query.pinnedFirst ? "task_pinned DESC, " : ""}task_id${limitParameter === null ? "" : ` LIMIT $${limitParameter}`}`,
+            `WITH task_index_readiness AS MATERIALIZED (
+                   SELECT NOT EXISTS (
+                     SELECT 1 FROM ha_task_snapshots
+                     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+                       AND (parent_index_version=0 OR task_index_version<2)
+                   ) AS ready
+                 ), task_page AS MATERIALIZED (
+                   SELECT task_id, package_path, generation, workspace_revision::text, snapshot,
+                     task_pinned, ${pgTaskAttributionColumns(repoParameter)}, created_at::text, completed_at::text,
+                     updated_at::text, ${presentation} AS presentation_status
+                   FROM ha_task_snapshots CROSS JOIN task_index_readiness
+                   WHERE task_index_readiness.ready AND ${where.join(" AND ")}
+                   ORDER BY ${query.pinnedFirst ? "task_pinned DESC, " : ""}task_id${limitParameter === null ? "" : ` LIMIT $${limitParameter}`}
+                 )
+                 SELECT task_page.*, task_index_readiness.ready AS index_ready
+                 FROM task_index_readiness LEFT JOIN task_page ON task_index_readiness.ready
+                 ORDER BY ${query.pinnedFirst ? "task_page.task_pinned DESC, " : ""}task_page.task_id`,
             values,
           );
-        const truncated = limit !== null && result.rows.length > limit,
+        if (result.rows[0]?.index_ready === false)
+          throw Object.assign(new Error("Task parent-index backfill is pending"), { code: "projection_pending" });
+        const taskRows = result.rows.filter((row) => row.task_id !== null),
+          truncated = limit !== null && taskRows.length > limit,
           hydrated = await hydrateSnapshots(
             client,
             options.scope,
-            result.rows.map((row) => row.snapshot),
+            taskRows.map((row) => row.snapshot),
             now(),
             query.presentationStatus === false || query.decisionRelationsOnly === true,
           ),
-          rows = (limit === null ? result.rows : result.rows.slice(0, limit)).map((row, index) => ({
-            taskId: row.task_id,
+          rows = (limit === null ? taskRows : taskRows.slice(0, limit)).map((row, index) => ({
+            taskId: row.task_id!,
             packagePath: row.package_path,
             generation: row.generation,
             workspaceRevision: Number(row.workspace_revision),
