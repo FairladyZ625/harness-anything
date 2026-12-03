@@ -10,14 +10,19 @@ import {
   effectiveResidentCeoApprovalGate,
   effectiveResidentCeoExecutionPolicy,
   effectiveResidentCeoProposalActionKind,
+  encodeResidentCeoHistoryCursor,
   evaluateResidentCeoAutoApproval,
   evaluateResidentCeoGateDecision,
   evaluateResidentCeoOwnerDirectApproval,
   evaluateResidentCeoTier0Access,
+  isResidentCeoHistoryCauseFilter,
   isValidResidentCeoEntityId,
   isValidResidentCeoHeartbeatIntervalSec,
   isValidResidentCeoTargetNodeId,
+  matchesResidentCeoHistoryCause,
+  paginateResidentCeoHistoryRecords,
   parseResidentCeoDelegationDecision,
+  parseResidentCeoHistoryCursor,
   parseResidentCeoTurnActions,
   recordResidentCeoProposalGateVerdict,
   recordResidentCeoProposalTerminalOutcome,
@@ -31,6 +36,7 @@ import {
   transitionResidentCeoProposal,
   upsertResidentCeoProposal,
   type ResidentCeoDelegationProposal,
+  type SequencedResidentCeoHistoryRecord,
 } from "../../src/domain/resident-ceo.ts";
 
 const profile = createResidentCeoProfile(
@@ -789,4 +795,66 @@ test("dual-track trust evaluators enforce owner-direct on human-chat, whitelist 
   }
   assert.equal(audited.actionAuditLog?.length, RESIDENT_CEO_MAX_ACTION_AUDIT_ENTRIES);
   assert.equal(audited.actionAuditLog?.[0]?.auditId, "aud_15");
+});
+
+test("resident CEO history cursor codec, cause filtering, and reverse-chronological pagination", () => {
+  const encoded = encodeResidentCeoHistoryCursor({ ms: 1_700_000_000_000, seq: 42, wakeId: "wake:special/1" });
+  assert.deepEqual(parseResidentCeoHistoryCursor(encoded), {
+    v: 1,
+    ms: 1_700_000_000_000,
+    seq: 42,
+    wakeId: "wake:special/1",
+  });
+  for (const bad of ["", "v2:1:1:w", "v1:nan:1:w", "v1:1:1", "v1:1:1:", "v1:1:1:%E0%A4%A"]) {
+    assert.equal(parseResidentCeoHistoryCursor(bad), null, `expected malformed cursor ${bad} to return null`);
+  }
+
+  assert.equal(isResidentCeoHistoryCauseFilter("all"), true);
+  assert.equal(isResidentCeoHistoryCauseFilter("human-chat"), true);
+  assert.equal(isResidentCeoHistoryCauseFilter("unknown"), false);
+  assert.equal(matchesResidentCeoHistoryCause("heartbeat", undefined), false);
+  assert.equal(matchesResidentCeoHistoryCause("human-chat", undefined), true);
+  assert.equal(matchesResidentCeoHistoryCause("peer-request", undefined), true);
+  assert.equal(matchesResidentCeoHistoryCause("heartbeat", "all"), true);
+  assert.equal(matchesResidentCeoHistoryCause("heartbeat", "heartbeat"), true);
+
+  // Tie-breaking with identical timestamp across 155 entries: pagination recovers all 155 without gaps or duplicates.
+  const sameTime = "2026-12-01T00:00:00.000Z";
+  const sameMs = Date.parse(sameTime);
+  const records: SequencedResidentCeoHistoryRecord[] = Array.from({ length: 155 }, (_, i) => ({
+    ms: sameMs,
+    seq: i + 1,
+    entry: {
+      wakeId: `wake-${i + 1}`,
+      cause: i % 3 === 0 ? "peer-request" : "human-chat",
+      requestedAt: sameTime,
+      completedAt: sameTime,
+      status: "succeeded",
+      runtimeSessionId: `session-${i + 1}`,
+      requestText: `msg-${i + 1}`,
+      responseText: `resp-${i + 1}`,
+      detail: null,
+    },
+  }));
+
+  const pages: string[][] = [];
+  let cursor: string | undefined;
+  while (true) {
+    const page = paginateResidentCeoHistoryRecords(records, {
+      limit: 40,
+      cursor: cursor ? parseResidentCeoHistoryCursor(cursor) : null,
+    });
+    pages.push(page.entries.map((entry) => entry.wakeId));
+    if (!page.hasMore) {
+      assert.equal(page.nextCursor, null);
+      break;
+    }
+    assert.ok(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+  const reconstructed = pages.reverse().flat();
+  assert.equal(reconstructed.length, 155);
+  assert.equal(new Set(reconstructed).size, 155);
+  assert.equal(reconstructed[0], "wake-1");
+  assert.equal(reconstructed[154], "wake-155");
 });

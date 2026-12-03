@@ -105,11 +105,14 @@ export function validateResidentCeoRpcResult(method: string, value: unknown): re
     (!Array.isArray(value.proposals) || !value.proposals.every(isJsonObject))
   )
     return [validationError(method, "proposals", value.proposals, "must be an array of delegation proposals")];
-  if (
-    method === "repo.residentCeo.history" &&
-    (!Array.isArray(value.history) || !value.history.every(isValidHistoryEntry))
-  )
-    return [validationError(method, "history", value.history, "must be an array of resident CEO history entries")];
+  if (method === "repo.residentCeo.history") {
+    if (!Array.isArray(value.history) || !value.history.every(isValidHistoryEntry))
+      return [validationError(method, "history", value.history, "must be an array of resident CEO history entries")];
+    if (value.nextCursor !== undefined && !isNullableString(value.nextCursor))
+      return [validationError(method, "nextCursor", value.nextCursor, "must be a string or null")];
+    if (value.hasMore !== undefined && typeof value.hasMore !== "boolean")
+      return [validationError(method, "hasMore", value.hasMore, "must be a boolean")];
+  }
   if (
     (method === "repo.residentCeo.approve" || method === "repo.residentCeo.reject") &&
     value.proposal !== undefined &&

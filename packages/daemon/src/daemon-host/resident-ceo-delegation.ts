@@ -796,14 +796,21 @@ export function extractResidentCeoExecutionSummary(
   };
 }
 
-export function formatResidentCeoHistorySummary(entries: readonly ResidentCeoHistoryEntry[]): string {
-  if (entries.length === 0) return "No resident CEO history entries.";
-  return entries
-    .map((entry) => {
-      const source = entry.fromPersonId ? ` · from=${entry.fromPersonId}` : "";
-      const summary = entry.peerSummary ?? entry.requestText ?? entry.detail ?? entry.responseText ?? "";
-      const preview = summary.replace(/\s+/gu, " ").trim().slice(0, 120);
-      return `${entry.requestedAt} · ${entry.cause} · ${entry.status}${source}${preview ? ` · ${preview}` : ""}`;
-    })
-    .join("\n");
+export function formatResidentCeoHistorySummary(
+  entries: readonly ResidentCeoHistoryEntry[],
+  pageMeta?: { readonly nextCursor?: string | null; readonly hasMore?: boolean; readonly hasCursor?: boolean },
+): string {
+  if (entries.length === 0) {
+    return pageMeta?.hasCursor ? "No older resident CEO history entries." : "No resident CEO history entries.";
+  }
+  const lines = entries.map((entry) => {
+    const source = entry.fromPersonId ? ` · from=${entry.fromPersonId}` : "";
+    const summary = entry.peerSummary ?? entry.requestText ?? entry.detail ?? entry.responseText ?? "";
+    const preview = summary.replace(/\s+/gu, " ").trim().slice(0, 120);
+    return `${entry.requestedAt} · ${entry.cause} · ${entry.status}${source}${preview ? ` · ${preview}` : ""}`;
+  });
+  if (pageMeta?.hasMore && pageMeta.nextCursor) {
+    lines.push(`more: use --cursor ${pageMeta.nextCursor}`);
+  }
+  return lines.join("\n");
 }

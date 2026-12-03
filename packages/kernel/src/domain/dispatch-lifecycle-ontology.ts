@@ -696,9 +696,19 @@ export const daemonResidentCeoPolicySources = [
     "GUI Resident CEO wire guard tolerates omitted Phase 2/3 executionPolicy while checking string type when present.",
   ],
   [
-    "policy:packages/gui:packages/gui/src/renderer/views/ResidentCeoView.tsx#ResidentCeoView.historyQuery.queryFn.limit:281836eca24c2eb78d50f8542399ca4d",
+    "policy:packages/gui:packages/gui/src/renderer/views/ResidentCeoView.tsx#RESIDENT_CEO_HISTORY_PAGE_LIMIT:e2f2b4cfbf23a8a36c42f2bfd603f3a6",
     "residentCeoHistory",
-    "GUI Resident CEO cockpit requests the bounded 100-entry persisted conversation timeline.",
+    "GUI Resident CEO cockpit requests bounded 40-entry pages for incremental conversation pagination.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-history.ts#RESIDENT_CEO_DEFAULT_HISTORY_PAGE_LIMIT:f01a388a760ccadfbee646111bb5d942",
+    "residentCeoHistory",
+    "Resident CEO history pagination defaults page size to 50 entries when the caller omits limit.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-history.ts#clampResidentCeoHistoryLimit:af1e25b4d2d66c580d5e44e15104d6bd",
+    "residentCeoHistory",
+    "Resident CEO history pagination requires positive integer page limits before clamping to RESIDENT_CEO_MAX_HISTORY.",
   ],
   [
     "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#listResidentCeoHistoryEntries.limit:eba8fd443e16bbaec961dd9f8bfe43c9",

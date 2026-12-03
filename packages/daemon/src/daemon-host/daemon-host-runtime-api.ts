@@ -36,7 +36,7 @@ import {
   effectiveResidentCeoExecutionPolicy,
   isResidentCeoApprovalGateMode,
   isResidentCeoExecutionPolicy,
-  isResidentCeoWakeCause,
+  isResidentCeoHistoryCauseFilter,
   type ResidentCeoProposalStatus,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import { catalogRereadReceipt } from "./gui-catalog.ts";
@@ -246,24 +246,37 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       const service = residentCeoRuntime.service(repoId, auth);
       if (operation === "history") {
         const cause = payload.cause;
-        if (cause !== undefined && !isResidentCeoWakeCause(cause))
-          throw context.hostCodedError("invalid_field", "cause must be heartbeat, peer-request, or human-chat.");
+        if (cause !== undefined && !isResidentCeoHistoryCauseFilter(cause))
+          throw context.hostCodedError("invalid_field", "cause must be human-chat, peer-request, heartbeat, or all.");
         const limit = payload.limit;
         if (limit !== undefined && (!Number.isSafeInteger(limit) || Number(limit) < 1))
           throw context.hostCodedError("invalid_field", "limit must be a positive integer.");
-        const history = saved
-          ? await service.listHistory(
+        const cursor = payload.cursor;
+        if (cursor !== undefined && (typeof cursor !== "string" || cursor.trim().length === 0))
+          throw context.hostCodedError("invalid_field", "cursor must be a non-empty string.");
+        const page = saved
+          ? await service.listHistoryPage(
               principalPersonId,
               {
                 ...(cause === undefined ? {} : { cause }),
                 ...(limit === undefined ? {} : { limit: Number(limit) }),
+                ...(cursor === undefined ? {} : { cursor: cursor.trim() }),
               },
               repoId,
             )
-          : [];
+          : { entries: [], nextCursor: null, hasMore: false };
         return {
-          ...receipt(saved, formatResidentCeoHistorySummary(history)),
-          history: history as unknown as JsonObject[],
+          ...receipt(
+            saved,
+            formatResidentCeoHistorySummary(page.entries, {
+              nextCursor: page.nextCursor,
+              hasMore: page.hasMore,
+              hasCursor: cursor !== undefined,
+            }),
+          ),
+          history: page.entries as unknown as JsonObject[],
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore,
         };
       }
       if (operation === "proposals") {

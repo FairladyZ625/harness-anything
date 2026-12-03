@@ -107,6 +107,29 @@ test("resident CEO Phase 2 CLI parses policy config, proposals, approve, and rej
   assert.equal(history.command.method, "repo.residentCeo.history");
   assert.deepEqual(history.command.action, { kind: "ceo-history", limit: 25, cause: "peer-request" });
 
+  const pagedHistory = parseThinCommand([
+    "ceo",
+    "history",
+    "--limit",
+    "40",
+    "--cause",
+    "all",
+    "--cursor",
+    "v1:1700000000000:50:wake_50",
+  ]);
+  assert.equal(pagedHistory.ok, true);
+  if (!pagedHistory.ok) return;
+  assert.equal(pagedHistory.command.method, "repo.residentCeo.history");
+  assert.deepEqual(pagedHistory.command.action, {
+    kind: "ceo-history",
+    limit: 40,
+    cause: "all",
+    cursor: "v1:1700000000000:50:wake_50",
+  });
+
+  const invalidHistoryCause = parseThinCommand(["ceo", "history", "--cause", "invalid"]);
+  assert.equal(invalidHistoryCause.ok, false);
+
   const approved = parseThinCommand([
     "ceo",
     "approve",
