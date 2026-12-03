@@ -24,7 +24,6 @@ import path from "node:path";
 import type { CanonicalEventStore } from "@harness-anything/kernel";
 import {
   clampPermissionMode,
-  resolveScheduledPermissionMode,
   runtimeDefinitionSnapshotArtifact,
   runtimeSessionIdFromActor,
   submissionDigest,
@@ -190,6 +189,11 @@ import {
   registerSpawnedTaskThreadTurn,
 } from "./task-thread-spawner-bridge.ts";
 import { runtimeSpawnReceipt } from "../runtime-engine/runtime-spawn-receipt.ts";
+import {
+  activeRuntimeQueries, pendingSteerReceiptFlusher,
+  runtimeSpawnerCloser, scheduleRuntimeLiveness,
+} from "./runtime-spawner-active-queries.ts";
+import { scheduledRuntimePayload } from "./runtime-spawner-scheduled-payload.ts";
 export const resultMediaType = "text/plain; charset=utf-8" as const;
 const { providerErrorLimit } = daemonRuntimePolicy.defaultValue.process;
 // Captured at module level: spawnAttempt's local `process` names the launched RuntimeProcess.
@@ -228,6 +232,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       perOwnerCapacity: daemonRuntimePolicy.defaultValue.runtime.modelSlots.perOwnerCapacity,
     });
   const ownsModelSlotQueue = input.modelSlotQueue === undefined;
+  const activeQueries = activeRuntimeQueries(activeRuntimeHandles);
   let fallbackClosed = false;
   const fallbackAbort = new AbortController();
   const spawnAttempt = releaseFailedTaskClaim(spawnClaimAttempt);
@@ -1764,23 +1769,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       ...(runtimeProcess.pid === undefined ? {} : { pid: runtimeProcess.pid }),
       ...readDispatchStageClock(),
     });
-    if (!runtimeProcess.cloud)
-      input.schedule(async () => {
-        await publishRuntimeEvent(
-          "runtime_session_liveness_changed",
-          {
-            runtimeSessionId,
-            liveness: "live",
-            ...(runtimeProcess.pid !== globalThis.process.pid &&
-            Number.isSafeInteger(runtimeProcess.pid) &&
-            runtimeProcess.pid > 1
-              ? { processGroupPid: runtimeProcess.pid }
-              : {}),
-          },
-          randomUUID(),
-          binding,
-        );
-      }, activeBinding);
+    scheduleRuntimeLiveness(input, runtimeProcess, runtimeSessionId, binding, activeBinding, publishRuntimeEvent);
     // Attachment can refuse: a present workspace the liveness watcher cannot open is a real fault, not a
     // reason to run unwatched. The process is already launched, so the failed-launch path retires
     // it — terminate, release, and drop the stream — instead of leaving a live worker owned by a
@@ -1906,28 +1895,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         onPrepared,
       }),
     spawnScheduled: (scheduled: TrustedScheduleSpawn, binding: RuntimeBinding) => {
-      const agentPermissionMode = input.resolveAgent?.(scheduled.agentId)?.permissionMode,
-        scheduledPermissionMode = resolveScheduledPermissionMode({
-          ...(agentPermissionMode === undefined ? {} : { agentPermissionMode }),
-          scheduleDefault: "bypass",
-        });
-      return spawnAttempt(
-        {
-          agentId: scheduled.agentId,
-          prompt: scheduled.mission,
-          dispatchKey: `${scheduled.scheduleId}:${scheduled.occurrenceId}:${scheduled.claimFence}`,
-          cwd:
-            scheduled.cwd === input.rootDir
-              ? { scope: "repo-root" }
-              : { scope: "repo-relative", path: path.relative(input.rootDir, scheduled.cwd) },
-          ...(scheduled.effort ? { effort: scheduled.effort } : {}),
-          ...(scheduled.fast === undefined ? {} : { fast: scheduled.fast }),
-          // Honor declared Agent ceilings; only undeclared scheduled Agents take the headless bypass default.
-          ...(agentPermissionMode === undefined ? { permissionMode: scheduledPermissionMode } : {}),
-        },
-        binding,
-        { trustedSchedule: scheduled },
-      );
+      const agentPermissionMode = input.resolveAgent?.(scheduled.agentId)?.permissionMode;
+      return spawnAttempt(scheduledRuntimePayload(input.rootDir, scheduled, agentPermissionMode), binding, {
+        trustedSchedule: scheduled,
+      });
     },
     /** The same trusted-schedule channel for a caller-assembled payload: a scheduled Squad run's
      * leader turns carry the squad decision protocol, so their spawn comes from the coordinator. */
@@ -1947,43 +1918,22 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       binding: RuntimeBinding,
       options?: { readonly remoteControlRequestId?: string; readonly remoteControlOpId?: string },
     ) => steerRuntime(extracted, payload, binding, options),
-    activeRuntimeSessionIds: (): readonly string[] => [...activeRuntimeHandles.keys()],
-    activeRuntimeCount: (): number => activeRuntimeHandles.size,
-    isRuntimeActive: (runtimeSessionId: string) => activeRuntimeHandles.has(runtimeSessionId),
-    runtimeHandleActivity: (runtimeSessionId: string) =>
-      readRuntimeHandleActivity(activeRuntimeHandles.get(runtimeSessionId)),
-    activeDispatchId: (runtimeSessionId: string): string | null => {
-      const runtimeHandles = activeRuntimeHandles;
-      return runtimeHandles.get(runtimeSessionId)?.dispatchId ?? null;
-    },
-    activeRuntimeForSelector: (
-      selector: { readonly dispatchId: string } | { readonly runtimeSessionId: string },
-    ): { readonly runtimeSessionId: string; readonly dispatchId: string } | null => {
-      const runtimeHandles = activeRuntimeHandles;
-      if ("runtimeSessionId" in selector) {
-        const active = runtimeHandles.get(selector.runtimeSessionId);
-        return active ? { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId } : null;
-      }
-      for (const active of runtimeHandles.values()) {
-        if (active.dispatchId === selector.dispatchId)
-          return { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId };
-      }
-      return null;
-    },
-    flushPendingSteerReceipts: async (defaultBinding?: RuntimeBinding): Promise<void> => {
-      const { flushAllPendingSteerReceipts } = await import("./runtime-spawn-active.ts");
-      await flushAllPendingSteerReceipts(extracted, (id) => activeRuntimeHandles.get(id)?.binding, defaultBinding);
-    },
+    ...activeQueries,
+    flushPendingSteerReceipts: pendingSteerReceiptFlusher(extracted, activeRuntimeHandles),
     ...createTaskThreadSpawnerSurface(taskThreads),
     isIdle: () => activeRuntimeHandles.size === 0 && exiting.size === 0,
-    close: async () => {
-      fallbackClosed = true;
-      fallbackAbort.abort(new DOMException("Runtime spawner closed.", "AbortError"));
-      unregisterTaskThreadObserver?.();
-      if (taskThreads) await taskThreads.close();
-      if (ownsModelSlotQueue) modelSlotQueue.close();
-      return closeRuntimes(extracted);
-    },
+    close: runtimeSpawnerCloser({
+      abort: fallbackAbort,
+      closeTaskThreads: () => taskThreads?.close(),
+      closeModelSlotQueue: () => {
+        if (ownsModelSlotQueue) modelSlotQueue.close();
+      },
+      closeRuntimes: () => closeRuntimes(extracted),
+      markClosed: () => {
+        fallbackClosed = true;
+      },
+      unregisterTaskThreadObserver,
+    }),
   };
   async function publishRuntimeEvent<T extends RuntimeEventType>(
     type: T,

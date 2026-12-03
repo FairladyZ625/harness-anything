@@ -59,7 +59,7 @@ test("task-start RPC accepts an optional arrangement id while preserving its clo
 });
 
 test("runtime-spawn RPC accepts an optional arrangement id while preserving its closed payload", () => {
-  const payload = { taskId: "task_abc", dispatchKey: "dispatch-abc" };
+  const payload = { taskId: "task_abc", agentId: "agent_abc", dispatchKey: "dispatch-abc" };
   assert.equal(parseDaemonRpcParams("repo.agentRuntime.spawn", { repo: { repoId: "repo" }, payload }).ok, true);
   assert.equal(
     parseDaemonRpcParams("repo.agentRuntime.spawn", {
