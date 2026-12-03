@@ -4,6 +4,8 @@ import { artifactRetirementEntry, artifactTimelineEntry, flushPgArtifactDocument
 import { assertPgReadIndexReady } from "./pg-read-index-migration.ts";
 import { interpretReplayDeclaration } from "../projection/entity-declaration-replay.ts";
 import type { PoolClient } from "pg";
+import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
+import { readPgContentBlobDual } from "../postgres/pg-blob-read.ts";
 import type {
   EntityProjectionRow,
   LeaseInterval,
@@ -868,6 +870,7 @@ export async function initializePgTerminalMaterialization(
   scope: PgProjectionScope,
   revision: number,
   tracker?: PgRebuildMaterializationTracker,
+  blobStore?: ContentBlobStore,
 ): Promise<void> {
   if (!(await getPgProjectionValue(client, scope, "materialization-index", "v2"))) {
     const rows = await client.query<{ ref: string }>(
@@ -899,11 +902,8 @@ export async function initializePgTerminalMaterialization(
     readers: string[],
     preimage: NonNullable<ReturnType<typeof archivedFactDocumentPreimage>>,
   ) => {
-    const blob = await client.query<{ body: Buffer }>(
-      "SELECT body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
-      [scope.tenantId, scope.projectId, preimage.document.blobSha256],
-    );
-    if (!blob.rows[0]) throw new Error(`projection document blob ${preimage.document.blobSha256} is unavailable`);
+    const blobBytes = await readPgContentBlobDual(client, scope, preimage.document.blobSha256, blobStore);
+    if (!blobBytes) throw new Error(`projection document blob ${preimage.document.blobSha256} is unavailable`);
     const held = await client.query(
       "SELECT 1 FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model='materialization-hold' AND owner_id=$4 LIMIT 1",
       [scope.tenantId, scope.projectId, scope.policyEpoch, `fact/${factId}`],
@@ -918,7 +918,7 @@ export async function initializePgTerminalMaterialization(
       preimage.retiredAt,
       {
         ...preimage.document,
-        body: new TextDecoder("utf-8", { fatal: true }).decode(blob.rows[0].body),
+        body: new TextDecoder("utf-8", { fatal: true }).decode(blobBytes),
       },
     );
     if (targetModel === "document-history") tracker?.addDocumentHistoryPath(preimage.document.path);

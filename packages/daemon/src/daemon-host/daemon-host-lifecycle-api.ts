@@ -4,7 +4,12 @@ import { observeDaemonOperation, markDaemonOperationPhase } from "./daemon-opera
 import type { DaemonHost } from "./daemon-host-types.ts";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import type { RepoCell, RepoCellStatus } from "./repo-cell-types.ts";
-import { readDaemonRegistry, type RepoMetricsAggregates, type RepoMetricsSnapshot } from "@harness-anything/kernel";
+import {
+  consumeKnownError,
+  readDaemonRegistry,
+  type RepoMetricsAggregates,
+  type RepoMetricsSnapshot,
+} from "@harness-anything/kernel";
 
 export interface TrackedRepoObservability {
   readonly sortedRepoIds: () => readonly string[];
@@ -594,9 +599,36 @@ export function createDaemonHostLifecycleApi(
             ([repoId, warning]) => `[repoId=${repoId} role=remote-edge] ${warning.message}`,
           ),
         ],
-        statusSummary = fleetWarnings.length
-          ? `${summary}\nFleet version warning: ${fleetWarnings.join(" | ")} Run ha edge upgrade.`
-          : summary;
+        autoUpgrade = context.edgeAutoUpgradeStatus?.(),
+        autoUpgradeSummary = autoUpgrade
+          ? {
+              enabled: autoUpgrade.enabled,
+              configuration: autoUpgrade.configuration,
+              decision: autoUpgrade.decision,
+              targetCommit: autoUpgrade.targetCommit,
+              reason: autoUpgrade.reason,
+              lockHeld: autoUpgrade.lockHeld,
+              blockedCommitCount: autoUpgrade.blockedCommits.length,
+              activeRuntimeCount: autoUpgrade.activeRuntimeCount,
+              activeDispatchStreamCount: autoUpgrade.activeDispatchStreamCount,
+            }
+          : undefined,
+        autoUpgradeLine =
+          autoUpgrade &&
+          (autoUpgrade.enabled ||
+            autoUpgrade.blockedCommits.length > 0 ||
+            autoUpgrade.lockHeld ||
+            autoUpgrade.configuration !== "missing")
+            ? `\nEdge auto-upgrade: enabled=${autoUpgrade.enabled ? "yes" : "no"} decision=${autoUpgrade.decision}` +
+              `${autoUpgrade.targetCommit ? ` target=${autoUpgrade.targetCommit.slice(0, 12)}` : ""}` +
+              `${autoUpgrade.blockedCommits.length > 0 ? ` blocked=${autoUpgrade.blockedCommits.length}` : ""}` +
+              ` reason=${autoUpgrade.reason}`
+            : "",
+        statusSummary = `${
+          fleetWarnings.length
+            ? `${summary}\nFleet version warning: ${fleetWarnings.join(" | ")} Run ha edge upgrade.`
+            : summary
+        }${autoUpgradeLine}`;
       return {
         daemonId: context.input.daemonId,
         pid: process.pid,
@@ -615,6 +647,7 @@ export function createDaemonHostLifecycleApi(
           ...disabledRepos,
         ].sort((a, b) => a.repoId.localeCompare(b.repoId)),
         fleetVersionWarnings: fleetWarnings,
+        ...(autoUpgradeSummary ? { edgeAutoUpgrade: autoUpgradeSummary } : {}),
         summary: statusSummary,
       };
     },
@@ -749,4 +782,68 @@ export function createDaemonHostLifecycleApi(
       if (rejected) throw rejected.reason;
     },
   };
+}
+
+/**
+ * Coordinates single-flight managed RBAC resume attempts and retries failed resumes on later calls.
+ */
+export function createRbacResumeCoordinator(input: {
+  readonly resume: () => Promise<void>;
+  readonly recordLifecycle?: (event: {
+    readonly event: "identity_ready" | "rbac_resume_failed";
+    readonly error?: string;
+  }) => void;
+}) {
+  let succeeded = false,
+    inFlight: Promise<void> | null = null;
+  const ensureResumed = (): Promise<void> => {
+    if (succeeded) return Promise.resolve();
+    if (inFlight) return inFlight;
+    const attempt = Promise.resolve().then(() => input.resume());
+    const tracked = attempt
+      .then(() => {
+        succeeded = true;
+      })
+      .finally(() => {
+        if (inFlight === tracked) inFlight = null;
+      });
+    inFlight = tracked;
+    void tracked
+      .then(
+        () => input.recordLifecycle?.({ event: "identity_ready" }),
+        (error: unknown) =>
+          input.recordLifecycle?.({
+            event: "rbac_resume_failed",
+            error: error instanceof Error ? error.message : String(error),
+          }),
+      )
+      .catch(consumeKnownError);
+    return tracked;
+  };
+  return {
+    ensureResumed,
+    waitInFlight: async (): Promise<void> => {
+      await inFlight?.catch(consumeKnownError);
+    },
+  };
+}
+
+/**
+ * Runs every daemon teardown phase in sequence without stranding downstream handles on failure,
+ * rethrowing the first observed rejection after all phases settle.
+ */
+export async function runDaemonHostTeardown(
+  phases: readonly (readonly [phase: string, step: () => Promise<unknown>])[],
+): Promise<void> {
+  let failure: unknown;
+  for (const [phase, step] of phases) {
+    markDaemonOperationPhase(phase);
+    await step().then(
+      () => undefined,
+      (error: unknown) => {
+        failure = failure === undefined ? error : failure;
+      },
+    );
+  }
+  if (failure !== undefined) throw failure;
 }

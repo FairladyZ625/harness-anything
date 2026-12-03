@@ -2,6 +2,7 @@ import { Pool } from "pg";
 import type { StorageBackendConfig } from "../storage-backend.ts";
 import { openPGliteOwnerMigrationEndpoint } from "../pglite/owner-service.ts";
 import { resolvePostgresEventStoreScope } from "../pg/backend.ts";
+import { createContentBlobStore } from "../postgres/s3-content-blob-store.ts";
 import { openSqliteMigrationEndpoint } from "./sqlite-endpoint.ts";
 import { openPgMigrationEndpoint } from "./postgres-endpoint.ts";
 import { migrateStorage } from "./engine.ts";
@@ -32,10 +33,21 @@ export async function openStorageMigrationEndpoint(
     connectionString: storage.authorityConnectionString || storage.connectionString,
     max: 2,
   });
+  const blobStore = storage.blobStore ? createContentBlobStore(storage.blobStore) : undefined;
   try {
-    const endpoint = await openPgMigrationEndpoint({ pool, repoId, scope });
-    return { ...endpoint, close: () => pool.end() };
+    const endpoint = await openPgMigrationEndpoint({ pool, repoId, scope, blobStore });
+    return {
+      ...endpoint,
+      close: async () => {
+        try {
+          await blobStore?.close?.();
+        } finally {
+          await pool.end();
+        }
+      },
+    };
   } catch (error) {
+    await blobStore?.close?.();
     await pool.end();
     throw error;
   }

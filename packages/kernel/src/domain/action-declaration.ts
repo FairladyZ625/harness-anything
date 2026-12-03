@@ -101,6 +101,11 @@ export const actionPresentation = {
   "ledger-restore-drill": { domain: "ledger", name: "演练恢复", description: "验证台账备份的恢复流程。" },
   "daemon-control-request": { domain: "daemon", name: "请求节点控制", description: "向节点发出控制请求。" },
   "daemon-node-auto-claim": { domain: "daemon", name: "配置自动认领", description: "配置当前节点的任务自动认领策略。" },
+  "edge-auto-upgrade": {
+    domain: "edge",
+    name: "配置自动升级",
+    description: "配置边缘节点跟随中心版本的自动升级策略。",
+  },
   "daemon-fleet-center-start": { domain: "daemon", name: "启动中心", description: "启用舰队中心服务。" },
   "daemon-fleet-center-switch": {
     domain: "daemon",
@@ -480,6 +485,7 @@ export const actionDeclarations = Object.freeze([
   hostAdmin("ledger-restore-drill", "workspace.bootstrap"),
   hostAdmin("daemon-control-request", undefined, false),
   hostAdmin("daemon-node-auto-claim"),
+  hostAdmin("edge-auto-upgrade"),
   hostAdmin("daemon-fleet-center-start", undefined, false),
   hostAdmin("ceo-config", undefined, false),
   hostAdmin("ceo-start", undefined, false),

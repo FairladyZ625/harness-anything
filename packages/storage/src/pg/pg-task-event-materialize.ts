@@ -94,6 +94,8 @@ import type { EntityVersion } from "@harness-anything/kernel/internal/domain/ent
 import { requireEntityStoreKindContract } from "@harness-anything/kernel/internal/domain/entity-kind-registry.ts";
 import { interpretEntityValue } from "@harness-anything/kernel/internal/domain/entity-kind-projection.ts";
 import { interpretReplayDeclaration } from "../projection/entity-declaration-replay.ts";
+import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
+import { readPgContentBlobDual } from "../postgres/pg-blob-read.ts";
 
 export interface PgProjectionScope {
   readonly tenantId: string;
@@ -116,6 +118,8 @@ export interface PgProjectionEventInput {
   readonly projectionMetaWatermark?: { readonly watermark: number; readonly entityDeclarationWatermark: number };
   /** During bulk rebuild, tracks active `document-history` paths and `materialization-hold` edges in memory. */
   readonly rebuildMaterialization?: PgRebuildMaterializationTracker;
+  /** Optional external content blob store for dual-read of S3-offloaded blobs. */
+  readonly blobStore?: ContentBlobStore;
 }
 
 export interface PgProjectionMaterializationReceipt {
@@ -131,6 +135,7 @@ export interface PgProjectionRebuildInput {
   readonly sourceHeadRevision?: number;
   readonly stateDigest?: `sha256:${string}`;
   readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
+  readonly blobStore?: ContentBlobStore;
   /** Restore each event's authorization metadata from the replay source when the scope contains several reader sets. */
   readonly readEventReaders?: (event: PersistedCanonicalEventV1) => readonly string[];
 }
@@ -146,6 +151,7 @@ export interface PgProjectionRebuildStreamInput {
   readonly sourceHeadRevision?: number;
   readonly stateDigest?: `sha256:${string}`;
   readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
+  readonly blobStore?: ContentBlobStore;
   /** Override the bounded write-back coalescing buffer flush threshold (default 50,000 entries). */
   readonly valueBufferMaxEntries?: number;
   /** Skip redundant `fillPgDefaultEventSummaries` updates when callers already populated `ha_events.default_summary_json`. */
@@ -237,9 +243,9 @@ async function materializeProjectionEvent(
   await projectPgKbDocument(client, scope, event, input.readContentBlob);
   await storeEmbeddedRelations(client, scope, event, tables);
   if (!options.terminalMembershipReady)
-    await initializePgTerminalMaterialization(client, scope, revision, input.rebuildMaterialization);
+    await initializePgTerminalMaterialization(client, scope, revision, input.rebuildMaterialization, input.blobStore);
   await materializePgQueryModels(client, scope, { ...input, event }, snapshot);
-  if (!options.deferDecisionReads) await projectPgDecisionReads(client, scope, event);
+  if (!options.deferDecisionReads) await projectPgDecisionReads(client, scope, event, input.blobStore);
   tables.add("ha_projection_values");
   if (!options.deferProjectionMeta)
     await updateProjectionMeta(client, scope, revision, input.sourceHeadRevision ?? input.sourceRevision ?? revision);
@@ -252,31 +258,31 @@ export async function materializePgProjectionEvents(
   client: PoolClient,
   scope: PgProjectionScope,
   input: { readonly revision: number; readonly events: readonly PersistedCanonicalEventV1[] },
+  blobStore?: ContentBlobStore,
 ): Promise<void> {
   if (!Number.isSafeInteger(input.revision) || input.revision < 0)
     throw new TypeError("projection source head must be a non-negative safe integer");
   const last = input.events.at(-1);
   if (last && last.workspaceRevision !== input.revision)
     throw new Error("projection event batch does not end at its declared ledger head");
-  const readContentBlob = async (sha256: string): Promise<Uint8Array | null> => {
-    const result = await client.query<{ readonly body: Buffer }>(
-      `SELECT body FROM ha_content_blobs
-       WHERE tenant_id = $1 AND project_id = $2 AND sha256 = $3`,
-      [scope.tenantId, scope.projectId, sha256],
-    );
-    const body = result.rows[0]?.body;
-    return body === undefined ? null : Uint8Array.from(body);
-  };
+  const readContentBlob = (sha256: string): Promise<Uint8Array | null> =>
+    readPgContentBlobDual(client, scope, sha256, blobStore);
   await admitProjectionGeneration(client, scope);
   const replay = await pgEventShapeReplayInput(client, scope, input.events, input.revision, readContentBlob);
   if (replay) {
-    await rebuildPgProjection(client, scope, replay);
+    await rebuildPgProjection(client, scope, { ...replay, blobStore });
     return;
   }
   // Upgrade membership once in the accepting transaction; each event below still
   // settles its lifecycle/relation neighborhood against the current projection.
   await initializePgDecisionReadStatus(client, scope);
-  await initializePgTerminalMaterialization(client, scope, input.events[0]?.workspaceRevision ?? input.revision);
+  await initializePgTerminalMaterialization(
+    client,
+    scope,
+    input.events[0]?.workspaceRevision ?? input.revision,
+    undefined,
+    blobStore,
+  );
   const artifacts = new Map<string, import("./pg-artifact-timeline.ts").PgArtifactTimelineEntry | null>();
   for (const event of input.events)
     await materializeProjectionEvent(
@@ -288,6 +294,7 @@ export async function materializePgProjectionEvents(
         sourceHeadRevision: input.revision,
         readContentBlob,
         artifacts,
+        blobStore,
       },
       { decisionReadStatusReady: true, terminalMembershipReady: true },
     );
@@ -319,6 +326,7 @@ export async function rebuildPgProjection(
     sourceHeadRevision: input.sourceHeadRevision,
     stateDigest: input.stateDigest,
     readContentBlob: input.readContentBlob,
+    blobStore: input.blobStore,
   });
 }
 
@@ -431,7 +439,7 @@ export async function rebuildPgProjectionStream(
   await recomputeAllPgRelationFreshness(client, scope);
   // Refresh each surviving decision's search postings and review summary once at the final cut
   // instead of rewriting ha_decision_positions on every intermediate historical edit.
-  await rebuildPgDecisionSearchAll(client, scope, { assumeEmpty: true });
+  await rebuildPgDecisionSearchAll(client, scope, { assumeEmpty: true, blobStore: input.blobStore });
   const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? lastWatermark,
     snapshots = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
       `SELECT snapshot FROM ha_task_snapshots

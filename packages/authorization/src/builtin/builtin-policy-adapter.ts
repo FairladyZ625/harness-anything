@@ -487,6 +487,7 @@ export class BuiltinPolicyAdapter
       case "daemon-fleet-center-start":
       case "daemon-fleet-edge-sync":
       case "daemon-node-auto-claim":
+      case "edge-auto-upgrade":
       case "daemon-connection-add":
       case "daemon-connection-update":
       case "daemon-connection-remove":
@@ -532,6 +533,7 @@ export class BuiltinPolicyAdapter
       case "daemon-fleet-center-start":
       case "daemon-fleet-edge-sync":
       case "daemon-node-auto-claim":
+      case "edge-auto-upgrade":
       case "daemon-connection-add":
       case "daemon-connection-update":
       case "daemon-connection-remove":

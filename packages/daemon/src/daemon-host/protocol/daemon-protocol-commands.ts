@@ -42,8 +42,8 @@ import {
   daemonRepoModeWords,
   residentCeoApprovalGateModeWords,
   residentCeoExecutionPolicyWords,
+  residentCeoHistoryCauseFilterWords,
   residentCeoProposalStatusWords,
-  residentCeoWakeCauseWords,
 } from "./daemon-protocol-vocabulary.ts";
 
 const slotInput = cliInput(
@@ -675,7 +675,7 @@ const residentCeoProtocolCommands = Object.freeze([
     hostAuthority: "own-session",
     phase: "ResidentCeo",
     path: ["ceo", "history"],
-    summary: "Read bounded persisted resident CEO conversation, peer-request, and heartbeat history.",
+    summary: "Read paginated resident CEO conversation, peer-request, and heartbeat history.",
     method: "repo.residentCeo.history",
     payloadFields: [],
     inputs: [
@@ -691,8 +691,9 @@ const residentCeoProtocolCommands = Object.freeze([
         "single",
         false,
         { code: "invalid_field" },
-        { field: "cause", pathKind: "non-path", enum: residentCeoWakeCauseWords },
+        { field: "cause", pathKind: "non-path", enum: residentCeoHistoryCauseFilterWords },
       ),
+      cliInput("--cursor", "single", false, { code: "invalid_field" }, { field: "cursor", pathKind: "non-path" }),
     ],
   }),
   defineRepoReadCommand({
@@ -1196,6 +1197,17 @@ export const daemonProtocolMethods = Object.freeze([
     method: "daemon.nodeAutoClaim.configure",
     requiresRepo: false,
     params: shape({ policy: "json" }),
+  },
+  {
+    id: "edge-auto-upgrade",
+    phase: "Edge-Resident-H1",
+    method: "daemon.edgeAutoUpgrade.configure",
+    requiresRepo: false,
+    params: shape({
+      operation: { values: ["status", "enable", "disable", "unblock"] as const, optional: false },
+      commit: "string?",
+      stabilizeDelayMs: "number?",
+    }),
   },
   {
     id: "daemon.skillEval.case.add",

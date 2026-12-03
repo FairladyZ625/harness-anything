@@ -87,10 +87,47 @@ test("malformed external PG scope is rejected before any connection or local fal
       { ...valid, backend: "unknown" },
       { ...valid, materialize: "false" },
       { ...valid, gitFollower: { branch: "" } },
+      { ...valid, blobStore: "s3" },
+      { ...valid, blobStore: { backend: "gcs", bucket: "b", region: "us-east-1" } },
+      { ...valid, blobStore: { backend: "s3", bucket: "", region: "us-east-1" } },
+      { ...valid, blobStore: { backend: "s3", bucket: "b", region: "" } },
+      { ...valid, blobStore: { backend: "s3", bucket: "b", region: "us-east-1", endpoint: "ftp://invalid" } },
+      { ...valid, blobStore: { backend: "s3", bucket: "b", region: "us-east-1", prefix: "../escape" } },
+      { ...valid, blobStore: { backend: "s3", bucket: "b", region: "us-east-1", forcePathStyle: "yes" } },
+      {
+        ...valid,
+        blobStore: {
+          backend: "s3",
+          bucket: "b",
+          region: "us-east-1",
+          credentials: { accessKeyId: "ak", secretAccessKey: "sk" },
+          credentialsFromEnv: { accessKeyIdEnv: "AK", secretAccessKeyEnv: "SK" },
+        },
+      },
+      { backend: "sqlite", blobStore: { backend: "s3", bucket: "b", region: "us-east-1" } },
     ]) {
       writeFileSync(path.join(root, "daemon-storage.json"), JSON.stringify({ repo: config }));
       assert.throws(() => readDaemonStorageConfig(root), TypeError);
     }
+
+    const validS3 = {
+      ...valid,
+      blobStore: {
+        backend: "s3" as const,
+        bucket: "harness-blobs",
+        region: "ap-guangzhou",
+        endpoint: "https://cos.ap-guangzhou.myqcloud.com",
+        prefix: "prod/blobs",
+        forcePathStyle: true,
+        credentialsFromEnv: {
+          accessKeyIdEnv: "COS_SECRET_ID",
+          secretAccessKeyEnv: "COS_SECRET_KEY",
+        },
+        requestTimeoutMs: 15_000,
+      },
+    };
+    writeFileSync(path.join(root, "daemon-storage.json"), JSON.stringify({ repo: validS3 }));
+    assert.deepEqual(readDaemonStorageConfig(root), { repo: validS3 });
   } finally {
     removeTempRepository(root);
   }

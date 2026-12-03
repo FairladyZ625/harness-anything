@@ -24,6 +24,8 @@ import { registerBatchContentReader } from "../store/content-objects.ts";
 import { sqliteDatabasePath } from "../store/sqlite-ledger-layout.ts";
 import { openSqliteEventStore } from "../store/sqlite-event-store.ts";
 import type { SqliteCommandOutcome, SqliteEventRow, SqliteWriterFence } from "../store/sqlite-event-store-types.ts";
+import type { ContentBlobStore } from "./content-blob-store.ts";
+import { readPgContentBlobDual, resolvePgContentBlobRow } from "./pg-blob-read.ts";
 
 /** One PostgreSQL page and one SQLite/projection batch. Never retain the repository in a JS array. */
 export const SQLITE_IMPORT_BATCH_SIZE = 1000;
@@ -90,6 +92,7 @@ export async function materializeSqliteBaseBackup(input: {
   readonly writer: SqliteWriterFence;
   readonly tracker: HotSetTracker;
   readonly priorSqliteBaseBackupDirectory?: string;
+  readonly blobStore?: ContentBlobStore;
 }): Promise<void> {
   const ledgerPath = path.join(
       input.payloadRoot,
@@ -170,6 +173,7 @@ export async function materializeSqliteBaseBackup(input: {
     revision: input.position.revision,
     startRevision: prior?.revision ?? 0,
     discardPriorProjection: replayProjectionFromZero,
+    blobStore: input.blobStore,
   });
   rejectSqliteSidecars(ledgerPath);
   rejectSqliteSidecars(projectionPath);
@@ -435,6 +439,7 @@ async function projectLedgerSnapshot(input: {
   readonly revision: number;
   readonly startRevision: number;
   readonly discardPriorProjection?: boolean;
+  readonly blobStore?: ContentBlobStore;
 }): Promise<void> {
   const reader = openSqliteEventStore({
     repoId: input.repoId,
@@ -466,7 +471,7 @@ async function projectLedgerSnapshot(input: {
       watermark = 0;
     }
     for (let guard = 0; guard <= input.revision + 2; guard += 1) {
-      prepared = await prefetchProjectionWindow(input.client, input.scope, reader, cache, cursor);
+      prepared = await prefetchProjectionWindow(input.client, input.scope, reader, cache, cursor, input.blobStore);
       if (replayStart > 0 && requiresEventShapeReplay(prepared.events, replayStart)) {
         discardDatabase(input.projectionPath, eventStore, "event_shape_migration");
         replayStart = 0;
@@ -481,6 +486,7 @@ async function projectLedgerSnapshot(input: {
         eventStore,
         prepared,
         spill: cache,
+        blobStore: input.blobStore,
       });
       watermark = round.watermark;
       if (watermark === input.revision) break;
@@ -514,6 +520,7 @@ async function catchUpPreparedWindow(input: {
   readonly eventStore: EventStreamPort;
   readonly prepared: PreparedProjectionWindow;
   readonly spill: ProjectionBlobSpill;
+  readonly blobStore?: ContentBlobStore;
 }): Promise<{ readonly watermark: number }> {
   const fetchedOnDemand = new Set<string>();
   for (let fetchCount = 0; fetchCount <= SQLITE_IMPORT_BATCH_SIZE; fetchCount += 1) {
@@ -532,6 +539,7 @@ async function catchUpOrLoadMissingBlob(
     readonly scope: PostgresEventStoreScope;
     readonly projectionPath: string;
     readonly eventStore: EventStreamPort;
+    readonly blobStore?: ContentBlobStore;
   },
   fetchedOnDemand: Set<string>,
   fetchCount: number,
@@ -542,7 +550,7 @@ async function catchUpOrLoadMissingBlob(
     if (!(error instanceof ProjectionContentBlobError) || error.code !== "content_blob_missing") throw error;
     if (fetchedOnDemand.has(error.blobSha256) || fetchCount === SQLITE_IMPORT_BATCH_SIZE) throw error;
     fetchedOnDemand.add(error.blobSha256);
-    const loaded = await readPgContentBlob(input.client, input.scope, error.blobSha256);
+    const loaded = await readPgContentBlob(input.client, input.scope, error.blobSha256, input.blobStore);
     if (loaded === null) throw error;
     return { sha256: error.blobSha256, body: loaded };
   }
@@ -602,6 +610,7 @@ async function prefetchProjectionWindow(
   reader: ReturnType<typeof openSqliteEventStore>,
   spill: ProjectionBlobSpill,
   start: number,
+  blobStore?: ContentBlobStore,
 ): Promise<PreparedProjectionWindow> {
   const events = reader.eventsAfter(start, SQLITE_IMPORT_BATCH_SIZE);
   const sizes = new Map<string, number>();
@@ -612,7 +621,7 @@ async function prefetchProjectionWindow(
     }
   }
   const { interpretedDigests } = partitionBatchContentClaims(events);
-  const bytes = new Map(await readInterpretedBlobBytes(client, scope, interpretedDigests, sizes));
+  const bytes = new Map(await readInterpretedBlobBytes(client, scope, interpretedDigests, sizes, blobStore));
   for (const [sha256, body] of bytes) rememberProjectionContent(spill, sha256, body.byteLength, body);
   return { start, events, bytes, sizes };
 }
@@ -622,19 +631,25 @@ async function readInterpretedBlobBytes(
   scope: PostgresEventStoreScope,
   digests: ReadonlySet<string>,
   sizes: ReadonlyMap<string, number>,
+  blobStore?: ContentBlobStore,
 ): Promise<ReadonlyMap<string, Uint8Array>> {
   const bytes = new Map<string, Uint8Array>();
   const hashes = [...digests];
   for (let offset = 0; offset < hashes.length; offset += INTERPRETED_BLOB_QUERY_BATCH_SIZE) {
     const slice = hashes.slice(offset, offset + INTERPRETED_BLOB_QUERY_BATCH_SIZE);
     const rows = (
-      await client.query<{ sha256: string; body: Buffer }>(
-        "SELECT sha256, body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256 = ANY($3::text[])",
+      await client.query<{
+        sha256: string;
+        size: string | number;
+        body: Buffer | null;
+        storage_backend: string | null;
+      }>(
+        "SELECT sha256, body, size, storage_backend FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256 = ANY($3::text[])",
         [scope.tenantId, scope.projectId, slice],
       )
     ).rows;
     for (const row of rows) {
-      const body = row.body;
+      const body = await resolvePgContentBlobRow(row, scope, blobStore);
       if (body.byteLength !== sizes.get(row.sha256)) {
         throw new TaskEventStoreError(
           "invalid_store",
@@ -720,12 +735,9 @@ async function readPgContentBlob(
   client: PoolClient,
   scope: PostgresEventStoreScope,
   sha256: string,
+  blobStore?: ContentBlobStore,
 ): Promise<Uint8Array | null> {
-  const result = await client.query<{ readonly body: Buffer }>(
-    "SELECT body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
-    [scope.tenantId, scope.projectId, sha256],
-  );
-  return result.rows[0]?.body ?? null;
+  return readPgContentBlobDual(client, scope, sha256, blobStore);
 }
 
 function sealSqliteDatabase(databasePath: string, stamp?: ReplicationStamp): void {

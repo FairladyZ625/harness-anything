@@ -53,5 +53,17 @@ export interface DaemonStatusResult {
     readonly registrationState?: OperationalStatus.RepoRegistrationState;
     readonly nextAction?: string;
   }[];
+  readonly fleetVersionWarnings?: readonly string[];
+  readonly edgeAutoUpgrade?: {
+    readonly enabled: boolean;
+    readonly configuration: string;
+    readonly decision: OperationalStatus.EdgeAutoUpgradePhase;
+    readonly targetCommit: string | null;
+    readonly reason: string;
+    readonly lockHeld: boolean;
+    readonly blockedCommitCount: number;
+    readonly activeRuntimeCount: number;
+    readonly activeDispatchStreamCount: number;
+  };
   readonly summary: string;
 }

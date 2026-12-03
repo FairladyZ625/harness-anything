@@ -143,12 +143,18 @@ export interface NodeAutoClaimLoop {
   ) => Promise<void>;
   readonly close: () => Promise<void>;
   readonly diagnostics: () => readonly NodeAutoClaimDiagnosticRow[];
+  readonly inFlightCount: () => number;
 }
 
 export interface NodeAutoClaimDiagnosticRow {
   readonly repoId: string;
   readonly taskId: string | null;
-  readonly reason: NodeAutoClaimReason | "config_invalid" | "authentication_required" | "claim_failed";
+  readonly reason:
+    | NodeAutoClaimReason
+    | "config_invalid"
+    | "authentication_required"
+    | "claim_failed"
+    | "auto_upgrade_draining";
   readonly detail: string;
   readonly observedAt: string;
   readonly assignedByPersonId?: string;
@@ -176,6 +182,7 @@ export interface NodeAutoClaimLoopInput<TRepo, TCandidate> {
     signal: AbortSignal,
   ) => Promise<void>;
   readonly onDiagnostic?: (row: NodeAutoClaimDiagnosticRow) => void;
+  readonly pauseReason?: () => string | null;
 }
 
 export function openNodeAutoClaimLoop<TRepo, TCandidate>(
@@ -198,6 +205,20 @@ export function openNodeAutoClaimLoop<TRepo, TCandidate>(
     input.onDiagnostic?.(row);
   };
   const scan = async (_reason: string): Promise<void> => {
+    const paused = input.pauseReason?.();
+    if (paused) {
+      for (const repo of input.repos()) {
+        if (closed) return;
+        record({
+          repoId: input.repoIdOf(repo),
+          taskId: null,
+          reason: "auto_upgrade_draining",
+          detail: paused,
+          observedAt: input.now(),
+        });
+      }
+      return;
+    }
     const configured = readNodeAutoClaimPolicy(input.userRoot),
       policyFingerprint = configured.diagnostic === "valid" ? JSON.stringify(configured.policy) : configured.diagnostic;
     if (lastPolicyFingerprint !== null && policyFingerprint !== lastPolicyFingerprint) failed.clear();
@@ -446,5 +467,5 @@ export function openNodeAutoClaimLoop<TRepo, TCandidate>(
     }
     await Promise.allSettled([...runs]);
   };
-  return { trigger, close, diagnostics: () => rows };
+  return { trigger, close, diagnostics: () => rows, inFlightCount: () => inFlight.size };
 }

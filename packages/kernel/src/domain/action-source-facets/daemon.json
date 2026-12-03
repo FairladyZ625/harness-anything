@@ -166,24 +166,6 @@
         "order": 0
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.startReplicaSyncs.task.onVersionWarning:11458228b23fb455b6f2f31c1eb4653a",
-        "route": "daemon-fleet-edge-sync",
-        "role": "support",
-        "order": 1
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.startReplicaSyncs:11458228b23fb455b6f2f31c1eb4653a",
-        "route": "daemon-fleet-edge-sync",
-        "role": "support",
-        "order": 2
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.startReplicaSyncs:11458228b23fb455b6f2f31c1eb4653a:2",
-        "route": "daemon-fleet-edge-sync",
-        "role": "support",
-        "order": 3
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.startReplicaSyncs:18e370cd3f0915a4fab57640ee3a8b15",
         "route": "daemon-fleet-edge-sync",
         "role": "support",
@@ -200,12 +182,6 @@
         "route": "daemon-fleet-edge-sync",
         "role": "support",
         "order": 6
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.startReplicaSyncs:dde5ba80e4baaa78ca6d81d8999633c3",
-        "route": "daemon-fleet-edge-sync",
-        "role": "support",
-        "order": 7
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.withReplicaSyncFence:110a21b074f66cc39fe4305d86adaa44",
@@ -6598,6 +6574,14 @@
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/dossier-actions.ts#runDossierAction:3f59762dc7d2b18ec71a86a7dac3a222",
         "route": "dossier-synthesize",
         "role": "effect",
+        "order": 0
+      }
+    ],
+    "edge-auto-upgrade": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/daemon-host-open.ts#openDaemonHost.setFleetVersionWarning:dde5ba80e4baaa78ca6d81d8999633c3",
+        "route": "edge-auto-upgrade",
+        "role": "support",
         "order": 0
       }
     ],

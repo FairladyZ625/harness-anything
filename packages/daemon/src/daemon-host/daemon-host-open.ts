@@ -10,7 +10,6 @@ import {
   type ForwardingIntent,
 } from "./fleet/forwarding-intent.ts";
 import { runtimeInstanceUsesCredential } from "./runtime-hosting-credentials.ts";
-import { markDaemonOperationPhase } from "./daemon-operation.ts";
 import type { TaskReviewDispatchFailureV1 } from "@harness-anything/kernel";
 import { readHomeOverview } from "./home/home-overview-read.ts";
 import {
@@ -60,10 +59,12 @@ import {
 } from "./node-auto-claim.ts";
 import {
   createBackgroundAutoDispatchSessionGuard,
+  isUnconfiguredRemoteEdgeErrorCode,
   openNodeAutoDispatchLoop,
   parseNodeAutoDispatchSnapshot,
   type NodeAutoDispatchCandidate,
 } from "./node-auto-dispatch.ts";
+import { openDaemonEdgeAutoUpgradeService } from "./edge-auto-upgrade.ts";
 import {
   readNodeAutoClaimDiagnostics,
   readNodeAutoClaimPolicy,
@@ -103,7 +104,9 @@ import {
 import {
   createDaemonHostLifecycleApi,
   createIdentityReadinessController,
+  createRbacResumeCoordinator,
   instrumentTrackedRepoMaps,
+  runDaemonHostTeardown,
 } from "./daemon-host-lifecycle-api.ts";
 import {
   attachInitial as attachInitialImpl,
@@ -287,33 +290,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       closeDaemonWriterEpoch,
       daemonWriterBinding,
     } = openDaemonWriterEpochs({ userRoot: input.userRoot, daemonId: input.daemonId, now, storage: input.storage });
-  let rbacResumeSucceeded = false,
-    rbacResumeInFlight: Promise<void> | null = null;
   // host/managed-identity-lifecycle: a later request retries a failed resume; concurrent requests share it.
-  const ensureRbacResumed = (): Promise<void> => {
-    if (rbacResumeSucceeded) return Promise.resolve();
-    if (rbacResumeInFlight) return rbacResumeInFlight;
-    const attempt = Promise.resolve().then(() => managedRbac.resume());
-    const inFlight = attempt
-      .then(() => {
-        rbacResumeSucceeded = true;
-      })
-      .finally(() => {
-        if (rbacResumeInFlight === inFlight) rbacResumeInFlight = null;
-      });
-    rbacResumeInFlight = inFlight;
-    void inFlight
-      .then(
-        () => input.recordLifecycle?.({ event: "identity_ready" }),
-        (error: unknown) =>
-          input.recordLifecycle?.({
-            event: "rbac_resume_failed",
-            error: error instanceof Error ? error.message : String(error),
-          }),
-      )
-      .catch(consumeKnownError);
-    return inFlight;
-  };
+  const { ensureResumed: ensureRbacResumed, waitInFlight: waitRbacResumeInFlight } = createRbacResumeCoordinator({
+    resume: () => managedRbac.resume(),
+    ...(input.recordLifecycle ? { recordLifecycle: input.recordLifecycle } : {}),
+  });
   const identityCenter: import("@harness-anything/kernel").IdentitySessionPort["center"] = async (
     rejectedAccessToken,
   ) => {
@@ -520,6 +501,17 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         ...(row.agentId ? { agentId: row.agentId } : {}),
       });
     },
+    pauseReason: () => edgeAutoUpgradeService.loop.isAutoClaimPaused(),
+  });
+  const edgeAutoUpgradeService = openDaemonEdgeAutoUpgradeService({
+    userRoot: input.userRoot,
+    daemonId: input.daemonId,
+    now,
+    fleetVersionWarnings,
+    edgeRuntimeOwners,
+    remoteEdgeRoots: () => autoClaimRepos().map((repo) => repo.rootDir),
+    autoClaimInFlightCount: () => autoClaimLoop.inFlightCount(),
+    onAutoClaimResume: () => void autoClaimLoop.trigger("edge-auto-upgrade-resumed").catch(consumeKnownError),
   });
   const autoDispatchSessionGuard = createBackgroundAutoDispatchSessionGuard({
     readPersonalAccessToken: async (rootDir) =>
@@ -529,18 +521,27 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   const readAutoDispatchCandidates = async (
     repo: AutoClaimRepo,
     signal: AbortSignal,
-  ): Promise<readonly NodeAutoDispatchCandidate[]> =>
-    autoDispatchSessionGuard.readIfAuthenticated(repo, async () => {
-      const result = await forwardRuntime({
-        repoId: repo.repoId,
-        method: "repo.tasks.autoDispatchCandidates",
-        action: {},
-        auth: { transportKind: "unix-socket", connectionSignal: signal },
+  ): Promise<readonly NodeAutoDispatchCandidate[]> => {
+    try {
+      if (!readFleetEdgeConfig(input.userRoot, repo.repoId)) return [];
+      return await autoDispatchSessionGuard.readIfAuthenticated(repo, async () => {
+        const result = await forwardRuntime({
+          repoId: repo.repoId,
+          method: "repo.tasks.autoDispatchCandidates",
+          action: {},
+          auth: { transportKind: "unix-socket", connectionSignal: signal },
+        });
+        if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
+        return parseNodeAutoDispatchSnapshot(result).candidates;
       });
-      if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
-      return parseNodeAutoDispatchSnapshot(result).candidates;
-    });
+    } catch (error) {
+      if (signal.aborted || closeController.signal.aborted) throw error;
+      if (isUnconfiguredRemoteEdgeErrorCode(runtimeErrorCode(error))) return [];
+      throw error;
+    }
+  };
   const autoDispatchLoop = openNodeAutoDispatchLoop({
+    signal: closeController.signal,
     read: async (signal) =>
       (await Promise.all(autoClaimRepos().map((repo) => readAutoDispatchCandidates(repo, signal)))).flat(),
     spawn: async (candidate, signal) => {
@@ -584,6 +585,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       };
     },
     onFailure: async (candidate, error, signal) => {
+      if (signal.aborted || closeController.signal.aborted) return "continue" as const;
       if (autoDispatchSessionGuard.observeFailure(candidate.repoId, error)) return "continue" as const;
       if (candidate.kind !== "review") return;
       const failure = {
@@ -599,6 +601,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         await writeNodeReviewDispatchFailure(candidate, failure, signal);
         triggerCenterReviewFallback("edge-review-dispatch-failed");
       } catch (publicationError) {
+        if (signal.aborted || closeController.signal.aborted) throw publicationError;
         throw runtimeSpawnError(
           failure.code,
           `review dispatch failed: ${failure.code}; ${failure.message} ` +
@@ -607,6 +610,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       }
     },
     onSuccess: async (candidate, signal) => {
+      if (signal.aborted || closeController.signal.aborted) return;
       if (candidate.kind === "review") await writeNodeReviewDispatchFailure(candidate, null, signal);
     },
   });
@@ -651,6 +655,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     return cell;
   };
   const centerReviewLoop = openNodeAutoDispatchLoop({
+    signal: closeController.signal,
     read: async (signal) => {
       const center = fleetCenter;
       if (!center) return [];
@@ -687,7 +692,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         );
     },
     onFailure: async (candidate, error, signal) => {
-      if (signal.aborted || runtimeErrorCode(error) === "execution_scope_mismatch") return "continue" as const;
+      if (signal.aborted || closeController.signal.aborted || runtimeErrorCode(error) === "execution_scope_mismatch")
+        return "continue" as const;
       const failure = {
         executionId: candidate.executionId,
         dispatchKey: candidate.dispatchKey,
@@ -701,6 +707,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       return "continue" as const;
     },
     onSuccess: async (candidate) => {
+      if (closeController.signal.aborted) return;
       if (candidate.edgeDispatchFailed) await writeCenterReviewDispatchFailure(candidate, null);
     },
   });
@@ -771,6 +778,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             return receipt as JsonObject;
           },
           onTaskSettled: (taskId) => {
+            void edgeAutoUpgradeService.loop.trigger("runtime-terminal").catch(consumeKnownError);
             void autoClaimLoop.trigger("runtime-terminal", { repoId, taskId }).catch((error: unknown) => {
               process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
                 code: "NODE_AUTO_CLAIM_SCAN_FAILED",
@@ -1197,6 +1205,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     },
     edgeRuntimeOwners,
     fleetVersionWarnings,
+    edgeAutoUpgradeStatus: () => edgeAutoUpgradeService.loop.snapshot(),
     runtimeRecoveryWatch,
     runtimeDaemonRoute,
     scheduleScheduler,
@@ -1313,6 +1322,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         authorizationDecision: authorizationDecision as unknown as JsonObject,
       };
     },
+    configureEdgeAutoUpgrade: (request, auth) => edgeAutoUpgradeService.configure(request, auth),
     home,
     identityCenter: keycloakCenter,
     readRepositoryMembers: async (repoId, auth) => {
@@ -1644,9 +1654,9 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       closeController.abort(new Error("daemon closed"));
       // Run every teardown step even when one fails: a rejected step must not strand the rest of
       // the daemon's handles. The first failure still surfaces once teardown has completed.
-      let failure: unknown;
-      const teardown: readonly (readonly [phase: string, step: () => Promise<unknown>])[] = [
+      await runDaemonHostTeardown([
         ["auto-claim.close", () => autoClaimLoop.close()],
+        ["edge-auto-upgrade.close", () => edgeAutoUpgradeService.loop.close()],
         ["auto-dispatch.close", () => autoDispatchLoop.close()],
         ["center-review-fallback.close", () => centerReviewLoop.close()],
         ["resident-ceo.close", () => closeResidentCeos()],
@@ -1663,23 +1673,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         [
           "rbac-resume-and-access-admin.close",
           async () => {
-            await rbacResumeInFlight?.catch(consumeKnownError);
+            await waitRbacResumeInFlight();
             await accessAdmin.close();
           },
         ],
         ["managed-rbac.stop", () => managedRbac.stop()],
         ["lifecycle.close", () => lifecycle.close()],
-      ];
-      for (const [phase, step] of teardown) {
-        markDaemonOperationPhase(phase);
-        await step().then(
-          () => undefined,
-          (error: unknown) => {
-            failure = failure === undefined ? error : failure;
-          },
-        );
-      }
-      if (failure !== undefined) throw failure;
+      ]);
     },
   };
   const refreshRepoReplicaStatus = (repoId: string): void => {
@@ -1697,6 +1697,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     onRepointCommitted: (repoId) => restoreResidentCeos({ repoId, resetEventCursor: true }),
     recordLifecycle: input.recordLifecycle,
   });
+  const setFleetVersionWarning = (repoId: string, warning: FleetVersionWarning | null): void => {
+    if (warning === null) fleetVersionWarnings.delete(repoId);
+    else fleetVersionWarnings.set(repoId, warning);
+    void edgeAutoUpgradeService.loop.trigger("version-warning").catch(consumeKnownError);
+  };
   const startReplicaSyncs = (admittedRepoId?: string): void => {
     if (closing) return;
     if (admittedRepoId) autoRepointCoordinator.clearLatch(admittedRepoId);
@@ -1730,7 +1735,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             });
           }
         }
-        fleetVersionWarnings.delete(repo.repoId);
+        setFleetVersionWarning(repo.repoId, null);
         continue;
       }
       activeRemoteEdges.add(repo.repoId);
@@ -1741,7 +1746,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         connection = JSON.stringify([rootDir, streamConfig]);
       if (!stagedConfig && autoRepointCoordinator.isLatched(repo.repoId, connection)) continue;
       if (running?.config === connection) continue;
-      fleetVersionWarnings.delete(repo.repoId);
+      setFleetVersionWarning(repo.repoId, null);
       running?.controller.abort();
       const controller = new AbortController(),
         replicaSync = { controller, config: connection, task: Promise.resolve() };
@@ -1782,10 +1787,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         diskQuotaBytes: config.quotaBytes,
         signal: controller.signal,
         shutdownSignal: closeController.signal,
-        onVersionWarning: (warning) => {
-          if (warning === null) fleetVersionWarnings.delete(repo.repoId);
-          else fleetVersionWarnings.set(repo.repoId, warning);
-        },
+        onVersionWarning: (warning) => setFleetVersionWarning(repo.repoId, warning),
         onRevoked: () => {
           revokeFleetMirrorTree(rootDir);
           refreshEdgeReplicaStatus();
@@ -1892,7 +1894,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       replicaSyncControllers.delete(repoId);
       standbyCandidateAnnouncer.clear(repoId);
       autoRepointCoordinator.clearLatch(repoId);
-      fleetVersionWarnings.delete(repoId);
+      setFleetVersionWarning(repoId, null);
       runtimeRecoveryWatch.observeConfirm(repoId, null, now());
     }
   };

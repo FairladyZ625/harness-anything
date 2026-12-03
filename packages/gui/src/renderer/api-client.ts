@@ -35,6 +35,7 @@ export {
   type ResidentCeoGateVerdictRead,
   type ResidentCeoHaCommandProposalRead,
   type ResidentCeoHaCommandRiskTier,
+  type ResidentCeoHistoryCauseFilter,
   type ResidentCeoHistoryEntryRead,
   type ResidentCeoHistoryExecutionSummaryRead,
   type ResidentCeoHistoryQuery,

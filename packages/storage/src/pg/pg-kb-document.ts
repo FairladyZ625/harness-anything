@@ -30,6 +30,8 @@ import {
 } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { dialectUpsertValuesSql, getClientDialectCapabilities } from "../postgres/dialect.ts";
+import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
+import { readPgContentBlobDual } from "../postgres/pg-blob-read.ts";
 import { withPostgresTransaction, type PostgresScopeClaims } from "../postgres/transaction.ts";
 import { getPgProjectionValue, putPgProjectionValue } from "./pg-projection-values.ts";
 import { readCutInTransaction } from "./pg-event-queries.ts";
@@ -45,18 +47,14 @@ async function readPgViewMarkdown(
   scope: PgProjectionScope,
   viewSha256: string,
   readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>,
+  blobStore?: ContentBlobStore,
 ): Promise<string> {
   if (readContentBlob) {
     const bytes = await readContentBlob(viewSha256);
     if (bytes !== null) return utf8Decoder.decode(bytes);
   }
-  const result = await client.query<{ readonly body: Buffer }>(
-    `SELECT body FROM ha_content_blobs
-     WHERE tenant_id = $1 AND project_id = $2 AND sha256 = $3`,
-    [scope.tenantId, scope.projectId, viewSha256],
-  );
-  const body = result.rows[0]?.body;
-  return body === undefined ? "" : utf8Decoder.decode(Uint8Array.from(body));
+  const bytes = await readPgContentBlobDual(client, scope, viewSha256, blobStore);
+  return bytes === null ? "" : utf8Decoder.decode(bytes);
 }
 
 interface TermCounts {
@@ -186,13 +184,14 @@ export async function projectPgKbDocument(
   scope: PgProjectionScope,
   event: { readonly schema: string; readonly type: string },
   readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>,
+  blobStore?: ContentBlobStore,
 ): Promise<void> {
   if (!isKbDocumentEvent(event)) return;
   const input = event as KbDocumentEventV1,
     existing = await getPgProjectionValue<KbDocumentRecord>(client, scope, MODEL, input.payload.docId, OWNER),
     next = reduceKbDocumentEvent(existing, input);
   await putPgProjectionValue(client, scope, MODEL, input.payload.docId, OWNER, input.workspaceRevision, next);
-  const viewMarkdown = await readPgViewMarkdown(client, scope, next.view.sha256, readContentBlob);
+  const viewMarkdown = await readPgViewMarkdown(client, scope, next.view.sha256, readContentBlob, blobStore);
   await upsertPgKbSearchIndex(client, scope, next, viewMarkdown);
 }
 
@@ -210,6 +209,7 @@ export async function backfillPgKbDocuments(
   client: PoolClient,
   scope: PgProjectionScope,
   repoId: string,
+  blobStore?: ContentBlobStore,
 ): Promise<number> {
   const keys = [scope.tenantId, scope.projectId, repoId];
   await client.query(
@@ -240,7 +240,7 @@ export async function backfillPgKbDocuments(
   for (const row of events.rows) {
     const event = JSON.parse(row.event_json) as { readonly schema: string; readonly type: string };
     if (!isKbDocumentEvent(event)) continue;
-    await projectPgKbDocument(client, { ...scope, readers: row.readers }, event);
+    await projectPgKbDocument(client, { ...scope, readers: row.readers }, event, undefined, blobStore);
     folded += 1;
   }
   await client.query(

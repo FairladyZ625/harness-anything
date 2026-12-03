@@ -20,6 +20,8 @@ import {
   contentClaims,
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import { resolveConfirmedRepoCut, withPostgresTransaction } from "../postgres/transaction.ts";
+import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
+import { resolvePgContentBlobRow } from "../postgres/pg-blob-read.ts";
 import type { PostgresEventStoreScope } from "../postgres/pg-event-store.ts";
 import { createPgTaskProjectionSource } from "../pg/pg-task-source.ts";
 import { assertMigrationValue, sameMigrationValue } from "./manifest.ts";
@@ -56,6 +58,7 @@ export async function openPgMigrationEndpoint(input: {
   readonly scope: PostgresEventStoreScope;
   readonly backend?: "postgres" | "pglite";
   readonly identity?: string;
+  readonly blobStore?: ContentBlobStore;
   /** Mint in the healthy phase; the caller owns cleanup after synchronous replication recovers. */
   readonly preparedGrant?: Awaited<ReturnType<typeof createMigrationGrant>>;
 }): Promise<MigrationEndpoint> {
@@ -393,11 +396,12 @@ export async function openPgMigrationEndpoint(input: {
                   const blobRows = await client.query<{
                     sha256: string;
                     size: string;
-                    body: Buffer;
+                    body: Buffer | null;
+                    storage_backend: string | null;
                     readers: string[];
                     policy_epoch: string;
                   }>(
-                    "SELECT sha256, size, body, readers, policy_epoch FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
+                    "SELECT sha256, size, body, storage_backend, readers, policy_epoch FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
                     [tupleScope.tenantId, tupleScope.projectId, batchHashes],
                   );
                   const byHash = new Map(blobRows.rows.map((row) => [row.sha256, row]));
@@ -405,11 +409,12 @@ export async function openPgMigrationEndpoint(input: {
                     const row = byHash.get(sha256);
                     if (!row) throw new StorageMigrationError("storage_migration_mismatch", `missing blob ${sha256}`);
                     const expectedSize = claimedBlobSizes.get(sha256),
-                      size = Number(row.size);
+                      size = Number(row.size),
+                      body = await resolvePgContentBlobRow(row, tupleScope, input.blobStore);
                     if (
                       (expectedSize !== undefined && size !== expectedSize) ||
-                      row.body.byteLength !== size ||
-                      sha256Bytes(row.body) !== sha256
+                      body.byteLength !== size ||
+                      sha256Bytes(body) !== sha256
                     )
                       throw new StorageMigrationError("storage_migration_mismatch", `blob ${sha256} differs`);
                     if (expectedSize !== undefined) verifiedBlobCount++;
@@ -423,7 +428,7 @@ export async function openPgMigrationEndpoint(input: {
                     noteScope(entry);
                     blobCount++;
                     blobBytes += size;
-                    blobWriter?.stage(sha256, row.body);
+                    blobWriter?.stage(sha256, body);
                     blobsWriter?.emit(entry);
                   }
                 };
@@ -645,6 +650,7 @@ export async function openPgMigrationEndpoint(input: {
                   scope: tupleScope,
                   repoId,
                   cutRevision: scanResult.cut.revision,
+                  blobStore: input.blobStore,
                 });
                 const projection = createPgTaskProjectionSource({
                   pool: reader,
@@ -794,6 +800,7 @@ export async function openPgMigrationEndpoint(input: {
         exportDirectory,
         authority,
         manifestValidated: options?.manifestValidated,
+        blobStore: input.blobStore,
       }),
     close: async () => {},
   };

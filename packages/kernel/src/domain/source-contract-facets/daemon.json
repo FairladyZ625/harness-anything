@@ -454,6 +454,18 @@
         "order": 183
       },
       {
+        "id": "daemon/src/edge-auto-upgrade.ts#decideEdgeAutoUpgrade",
+        "symbol": "packages/daemon/src/daemon-host/edge-auto-upgrade.ts#decideEdgeAutoUpgrade",
+        "explain": "Edge auto-upgrade coordinator deciding delay wait, draining auto-claim pause, retry backoff, circuit-break, or detached launch.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/edge-auto-upgrade.ts#decideEdgeAutoUpgrade:8729cb700480790947f34a6bcf753cac",
+            "route": "packages/daemon/src/daemon-host/edge-auto-upgrade.ts#decideEdgeAutoUpgrade"
+          }
+        ],
+        "order": 241
+      },
+      {
         "id": "daemon/src/entity-rows-read.ts#validateDescriptor",
         "symbol": "packages/daemon/src/daemon-host/entity-rows-read.ts#validateDescriptor",
         "explain": "Artifact/entity descriptor metadata shape validator inside `entity-rows-read` responses.",
@@ -1628,7 +1640,7 @@
         "explain": "Daemon protocol result validator for all repo.residentCeo.* JSON-RPC methods so custom Resident CEO responses do not fall through to command-receipt/v2 validation.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:bf8c972109e189de0900c1d9219cef6e",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:c467ffd2a4311d5ffad3e125cae202a3",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult"
           }
         ]

@@ -8,8 +8,8 @@ import {
   decisionProviderVendorWords,
   residentCeoApprovalGateModeWords,
   residentCeoExecutionPolicyWords,
+  residentCeoHistoryCauseFilterWords,
   residentCeoProposalStatusWords,
-  residentCeoWakeCauseWords,
 } from "./daemon-protocol-vocabulary.ts";
 import { daemonReadRoutes } from "./daemon-protocol-read-routes.ts";
 import { todoActionRoutes } from "./todo-action-routes.ts";
@@ -126,7 +126,8 @@ export const daemonActionRoutes = Object.freeze([
       repo: shape({ repoId: "string" }),
       payload: shape({
         limit: "number?",
-        cause: optionalEnum(residentCeoWakeCauseWords),
+        cause: optionalEnum(residentCeoHistoryCauseFilterWords),
+        cursor: "string?",
       }),
     }),
   },

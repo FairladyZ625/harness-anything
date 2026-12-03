@@ -18,6 +18,8 @@ import {
   projectDecisionListReview,
 } from "../projection/decision-projection-documents.ts";
 import { getClientDialectCapabilities, type PgDialectCapabilities } from "../postgres/dialect.ts";
+import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
+import { resolvePgContentBlobRow } from "../postgres/pg-blob-read.ts";
 
 const REBUILD_DECISION_BATCH_SIZE = 64;
 const TERM_BATCH_CHUNK_SIZE = 5_000;
@@ -29,6 +31,32 @@ interface DecisionBodyRow {
   readonly repo_id: string;
   readonly head_readers: readonly string[];
   readonly blob_readers: readonly string[];
+}
+
+interface RawDecisionBodyRow {
+  readonly sha256: string;
+  readonly size: string | number;
+  readonly body: Buffer | null;
+  readonly storage_backend: string | null;
+  readonly repo_id: string;
+  readonly head_readers: readonly string[];
+  readonly blob_readers: readonly string[];
+}
+
+async function resolveDecisionBodyRows<Row extends RawDecisionBodyRow>(
+  rows: readonly Row[],
+  scope: PgProjectionScope,
+  blobStore?: ContentBlobStore,
+): Promise<readonly (Omit<Row, "body"> & { readonly body: Buffer })[]> {
+  const resolved: (Omit<Row, "body"> & { readonly body: Buffer })[] = [];
+  for (const row of rows) {
+    const bytes = await resolvePgContentBlobRow(row, scope, blobStore);
+    resolved.push({
+      ...row,
+      body: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+    });
+  }
+  return resolved;
 }
 
 interface PendingPosting {
@@ -299,9 +327,10 @@ export async function projectPgDecisionReads(
   client: PoolClient,
   scope: PgProjectionScope,
   event: PersistedCanonicalEventV1,
+  blobStore?: ContentBlobStore,
 ): Promise<void> {
   const documentOwners = changedDecisionDocuments(event);
-  for (const id of documentOwners) await refreshPgDecisionSearch(client, scope, id);
+  for (const id of documentOwners) await refreshPgDecisionSearch(client, scope, id, true, blobStore);
 
   const relationIds = changedDecisionEvidenceRelations(event);
   if (relationIds.length === 0) return;
@@ -311,7 +340,8 @@ export async function projectPgDecisionReads(
       AND source_ref LIKE 'decision/%' AND relation_type IN ('evidenced-by','refuted-by')`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, relationIds],
   );
-  for (const { id } of edges.rows) if (!documentOwners.has(id)) await refreshPgDecisionSearch(client, scope, id, false);
+  for (const { id } of edges.rows)
+    if (!documentOwners.has(id)) await refreshPgDecisionSearch(client, scope, id, false, blobStore);
 }
 
 /** Called only by projection writes/management backfill, inside their existing transaction. */
@@ -320,6 +350,7 @@ export async function refreshPgDecisionSearch(
   scope: PgProjectionScope,
   id: string,
   withSearch = true,
+  blobStore?: ContentBlobStore,
 ): Promise<void> {
   const keys: readonly [string, string, number] = [scope.tenantId, scope.projectId, scope.policyEpoch],
     decision = (
@@ -330,7 +361,7 @@ export async function refreshPgDecisionSearch(
     ).rows[0];
   if (!decision) return;
   const review = await projectPgDecisionListReview(client, scope, id, decision.value);
-  if (withSearch) await refreshSearchPositions(client, scope, id, decision);
+  if (withSearch) await refreshSearchPositions(client, scope, id, decision, blobStore);
   await client.query(
     `UPDATE ha_decisions SET search_ready=search_ready OR $5,review_summary=$6::jsonb,
         list_summary=COALESCE(list_summary,ha_decision_list_summary(value))
@@ -344,16 +375,18 @@ async function refreshSearchPositions(
   scope: PgProjectionScope,
   id: string,
   decision: { readonly value: DecisionDocumentState; readonly readers: string[] },
+  blobStore?: ContentBlobStore,
 ): Promise<void> {
   const keys: readonly [string, string, number] = [scope.tenantId, scope.projectId, scope.policyEpoch],
-    body = (
-      await client.query<DecisionBodyRow>(
-        `SELECT blob.body,head.repo_id,head.readers AS head_readers,blob.readers AS blob_readers FROM ha_document_heads head
+    rawBody = (
+      await client.query<RawDecisionBodyRow>(
+        `SELECT blob.sha256,blob.size,blob.body,blob.storage_backend,head.repo_id,head.readers AS head_readers,blob.readers AS blob_readers FROM ha_document_heads head
       JOIN ha_content_blobs blob ON blob.tenant_id=head.tenant_id AND blob.project_id=head.project_id AND blob.sha256=head.sha256
       WHERE head.tenant_id=$1 AND head.project_id=$2 AND head.policy_epoch=$3 AND head.path=$4`,
         [...keys, decisionDocumentPath(id)],
       )
     ).rows,
+    body = await resolveDecisionBodyRows(rawBody, scope, blobStore),
     postings = decisionSearchPostings(id, decision.value, decision.readers, body);
   await client.query(
     "DELETE FROM ha_decision_positions WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND decision_id=$4",
@@ -383,7 +416,7 @@ interface RebuildDecisionRow {
 export async function rebuildPgDecisionSearchAll(
   client: PoolClient,
   scope: PgProjectionScope,
-  options: { readonly assumeEmpty?: boolean } = {},
+  options: { readonly assumeEmpty?: boolean; readonly blobStore?: ContentBlobStore } = {},
 ): Promise<void> {
   const keys: [string, string, number] = [scope.tenantId, scope.projectId, scope.policyEpoch],
     capabilities = getClientDialectCapabilities(client),
@@ -437,14 +470,15 @@ export async function rebuildPgDecisionSearchAll(
            AND model IN ('document','document-history') AND owner_id='' AND entity_id=ANY($4::text[])`,
         [...keys, paths],
       ),
-      bodyRows = await client.query<DecisionBodyRow & { readonly path: string }>(
-        `SELECT head.path,blob.body,head.repo_id,head.readers AS head_readers,blob.readers AS blob_readers
+      rawBodyRows = await client.query<RawDecisionBodyRow & { readonly path: string }>(
+        `SELECT head.path,blob.sha256,blob.size,blob.body,blob.storage_backend,head.repo_id,head.readers AS head_readers,blob.readers AS blob_readers
          FROM ha_document_heads head
          JOIN ha_content_blobs blob
            ON blob.tenant_id=head.tenant_id AND blob.project_id=head.project_id AND blob.sha256=head.sha256
          WHERE head.tenant_id=$1 AND head.project_id=$2 AND head.policy_epoch=$3 AND head.path=ANY($4::text[])`,
         [...keys, paths],
-      );
+      ),
+      bodyRows = await resolveDecisionBodyRows(rawBodyRows.rows, scope, options.blobStore);
     const docByPath = new Map<string, { readonly model: string; readonly value: string }>();
     for (const row of docRows.rows) {
       const previous = docByPath.get(row.entity_id);
@@ -490,7 +524,7 @@ export async function rebuildPgDecisionSearchAll(
       }
     }
     const bodiesByPath = new Map<string, DecisionBodyRow[]>();
-    for (const row of bodyRows.rows) {
+    for (const row of bodyRows) {
       let bucket = bodiesByPath.get(row.path);
       if (!bucket) bodiesByPath.set(row.path, (bucket = []));
       bucket.push(row);

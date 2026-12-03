@@ -157,7 +157,7 @@ export const statusVocabularies: readonly StatusVocabulary[] = [
     id: "resident-ceo.wake-status",
     entity: "RuntimeSession",
     field: "resident CEO wake status",
-    module: "packages/kernel/src/domain/resident-ceo.ts",
+    module: "packages/kernel/src/domain/resident-ceo-history.ts",
     anchor: "residentCeoWakeStatuses",
     words: residentCeoWakeStatuses,
   },

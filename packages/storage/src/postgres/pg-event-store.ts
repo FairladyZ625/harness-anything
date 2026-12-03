@@ -5,7 +5,6 @@ import {
   validateStorageReadWindow,
 } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { migrationWritable, type StorageMigrationRecord } from "../migration/types.ts";
-import { validateContentRange } from "../content-blob-range.ts";
 import type { Pool, PoolClient } from "pg";
 import {
   serializePersistedCanonicalEvent,
@@ -46,9 +45,18 @@ import {
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 
 import type { PostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
+import type { ContentBlobStore } from "./content-blob-store.ts";
+import {
+  readPgContentBlobBase64Dual,
+  readPgContentBlobRangeDual,
+  resolvePgContentBlobRow,
+  s3RowReadable,
+  uploadContentBlobsForClaimCheck,
+} from "./pg-blob-read.ts";
 import { readPgEventWindow, type PgReadEventWindowPayload } from "./pg-event-window.ts";
 export type { PostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 export interface PostgresAppendHooks {
+  readonly blobStore?: ContentBlobStore;
   readonly onSyncRepInterrupted?: (notice: {
     readonly repoId: string;
     readonly opId: string;
@@ -84,12 +92,24 @@ export type PostgresReadOperation =
   | "batch"
   | "window";
 
+export interface PostgresReadOptions {
+  readonly blobStore?: ContentBlobStore;
+  readonly signal?: AbortSignal;
+}
+
 export async function executePostgresRead(
   pool: Pool,
   scope: PostgresEventStoreScope,
   operation: PostgresReadOperation,
   payload: unknown,
+  options: PostgresReadOptions = {},
 ): Promise<unknown> {
+  if (operation === "content-blob") {
+    return readPgContentBlobBase64Dual(pool, scope, (payload as ReadContentBlobPayload).sha256, options);
+  }
+  if (operation === "content-blob-range") {
+    return readPgContentBlobRangeDual(pool, scope, payload as ReadContentBlobRangePayload, options);
+  }
   return withPostgresTransaction(
     pool,
     async (client) => {
@@ -144,10 +164,6 @@ export async function executePostgresRead(
         }
         case "outcome":
           return readOutcome(client, scope, payload as ReadOutcomePayload, cut?.confirmedSequence ?? 0);
-        case "content-blob":
-          return readContentBlob(client, scope, payload as ReadContentBlobPayload);
-        case "content-blob-range":
-          return readContentBlobRange(client, scope, payload as ReadContentBlobRangePayload);
         case "content-blob-size":
           return readContentBlobSize(client, scope, payload as ReadContentBlobPayload);
         default:
@@ -220,7 +236,14 @@ export async function executePostgresAppend(
     intentDigest = prepared?.intentDigest ?? input.rejection!.intentDigest,
     summary = input.bundle?.event.type ?? input.rejection!.summary,
     rejectionCode = input.rejection?.rejectionCode,
-    genesisHeadDigest = canonicalLedgerCut(repoId, null).headDigest;
+    genesisHeadDigest = canonicalLedgerCut(repoId, null).headDigest,
+    useExternalBlobStore = hooks.blobStore?.backend === "s3";
+
+  // Claim-Check write: upload immutable content blobs to external S3 outside any PG transaction
+  // and outside the ha_repo_heads FOR UPDATE lock.
+  if (useExternalBlobStore && blobs.length > 0) {
+    await uploadContentBlobsForClaimCheck(hooks.blobStore!, scope, blobs, signal);
+  }
 
   let committing = false;
   return withPostgresTransaction(
@@ -305,22 +328,40 @@ export async function executePostgresAppend(
 
       const insertedBlobShas = new Set<string>();
       for (const blob of blobs) {
-        const inserted = await client.query(
-          dialectUpsertValuesSql(capabilities, {
-            table: "ha_content_blobs",
-            columns: [
-              { name: "tenant_id", valueSql: "$1::text" },
-              { name: "project_id", valueSql: "$2::text" },
-              { name: "sha256", valueSql: "$3::text" },
-              { name: "size", valueSql: "$4::bigint" },
-              { name: "body", valueSql: "$5::bytea" },
-              { name: "readers", valueSql: "$6::text[]" },
-              { name: "policy_epoch", valueSql: "$7::bigint" },
-            ],
-            conflictColumns: ["tenant_id", "project_id", "sha256"],
-          }),
-          [scope.tenantId, scope.projectId, blob.sha256, blob.size, blob.body, scope.readers, scope.policyEpoch],
-        );
+        const inserted = useExternalBlobStore
+          ? await client.query(
+              dialectUpsertValuesSql(capabilities, {
+                table: "ha_content_blobs",
+                columns: [
+                  { name: "tenant_id", valueSql: "$1::text" },
+                  { name: "project_id", valueSql: "$2::text" },
+                  { name: "sha256", valueSql: "$3::text" },
+                  { name: "size", valueSql: "$4::bigint" },
+                  { name: "body", valueSql: "$5::bytea" },
+                  { name: "readers", valueSql: "$6::text[]" },
+                  { name: "policy_epoch", valueSql: "$7::bigint" },
+                  { name: "storage_backend", valueSql: "$8::text" },
+                ],
+                conflictColumns: ["tenant_id", "project_id", "sha256"],
+              }),
+              [scope.tenantId, scope.projectId, blob.sha256, blob.size, null, scope.readers, scope.policyEpoch, "s3"],
+            )
+          : await client.query(
+              dialectUpsertValuesSql(capabilities, {
+                table: "ha_content_blobs",
+                columns: [
+                  { name: "tenant_id", valueSql: "$1::text" },
+                  { name: "project_id", valueSql: "$2::text" },
+                  { name: "sha256", valueSql: "$3::text" },
+                  { name: "size", valueSql: "$4::bigint" },
+                  { name: "body", valueSql: "$5::bytea" },
+                  { name: "readers", valueSql: "$6::text[]" },
+                  { name: "policy_epoch", valueSql: "$7::bigint" },
+                ],
+                conflictColumns: ["tenant_id", "project_id", "sha256"],
+              }),
+              [scope.tenantId, scope.projectId, blob.sha256, blob.size, blob.body, scope.readers, scope.policyEpoch],
+            );
         if (inserted.rowCount === 1) insertedBlobShas.add(blob.sha256);
       }
       // Blobs inserted above were validated by prepareBundle() before FOR UPDATE; verify remaining
@@ -536,9 +577,11 @@ async function authorizeReplacements(
       size: string | null;
       node_kind: DocumentHead["nodeKind"] | null;
       body: Buffer | null;
+      blob_size: string | null;
+      storage_backend: string | null;
       terminal_event_json: string | null;
     }>(
-      `SELECT head.path,head.sha256,head.size,head.node_kind,blob.body,terminal.event_json AS terminal_event_json FROM ha_document_heads head
+      `SELECT head.path,head.sha256,head.size,head.node_kind,blob.body,blob.size AS blob_size,blob.storage_backend,terminal.event_json AS terminal_event_json FROM ha_document_heads head
        LEFT JOIN ha_content_blobs blob ON blob.tenant_id=head.tenant_id AND blob.project_id=head.project_id AND blob.sha256=head.sha256
        LEFT JOIN ha_events terminal ON head.sha256 IS NULL AND head.path LIKE 'decisions/%'
          AND terminal.tenant_id=head.tenant_id AND terminal.project_id=head.project_id AND terminal.repo_id=head.repo_id AND terminal.revision=head.revision
@@ -567,7 +610,21 @@ async function authorizeReplacements(
           : "retired"
         : { sha256: row.sha256, size: Number(row.size), nodeKind: row.node_kind! },
     );
-    if (row.sha256 !== null && row.body !== null) bodies.set(row.sha256, row.body);
+    if (row.sha256 !== null && row.blob_size !== null) {
+      bodies.set(
+        row.sha256,
+        await resolvePgContentBlobRow(
+          {
+            sha256: row.sha256,
+            size: row.blob_size,
+            body: row.body,
+            storage_backend: row.storage_backend,
+          },
+          scope,
+          hooks.blobStore,
+        ),
+      );
+    }
   }
   for (const target of paths) local.set(target, (await hooks.readAuthoredDocument?.(target)) ?? null);
   const existing = new Set(
@@ -814,48 +871,18 @@ async function readOutcome(
   return row ?? null;
 }
 
-async function readContentBlob(client: PoolClient, scope: PostgresEventStoreScope, input: ReadContentBlobPayload) {
-  const row = (
-    await client.query<{ readonly size: string; readonly body: Buffer }>(
-      "SELECT size,body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
-      [scope.tenantId, scope.projectId, input.sha256],
-    )
-  ).rows[0];
-  if (!row) return null;
-  const body = Buffer.from(row.body);
-  return body.toString("base64");
-}
-
-async function readContentBlobRange(
-  client: PoolClient,
-  scope: PostgresEventStoreScope,
-  input: ReadContentBlobRangePayload,
-): Promise<Uint8Array | null> {
-  validateContentRange(input.offset, input.maxBytes);
-  const row = (
-    await client.query<{ readonly body: Buffer }>(
-      `SELECT CASE WHEN $4::bigint >= size THEN ''::bytea
-                   ELSE substring(body FROM ($4::bigint + 1)::integer FOR LEAST($5::bigint, size - $4::bigint)::integer)
-              END AS body
-         FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3`,
-      [scope.tenantId, scope.projectId, input.sha256, input.offset, input.maxBytes],
-    )
-  ).rows[0];
-  return row ? Uint8Array.from(row.body) : null;
-}
-
 async function readContentBlobSize(
   client: PoolClient,
   scope: PostgresEventStoreScope,
   input: ReadContentBlobPayload,
 ): Promise<number | null> {
   const row = (
-    await client.query<{ readonly size: string }>(
-      "SELECT size FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
+    await client.query<{ readonly size: string; readonly external: boolean; readonly readers: readonly string[] }>(
+      "SELECT size, body IS NULL AS external, readers FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
       [scope.tenantId, scope.projectId, input.sha256],
     )
   ).rows[0];
-  if (!row) return null;
+  if (!row || (row.external && !s3RowReadable(row.readers, scope.readers))) return null;
   const size = Number(row.size);
   if (!Number.isSafeInteger(size) || size < 0) throw new RangeError("stored content object size is invalid");
   return size;

@@ -133,7 +133,9 @@ test("daemon host migration and observation slice has zero frozen ontology debt"
   // task_0c21f32136a93ca9edd13b16e5 adds the repo.residentCeo.history limit policy scope (56 -> 57);
   // task_547856174bf4ab2670bfc901a5 extracts resident-ceo-runtime.ts into this zero-debt slice (47 -> 48 files)
   // and registers restoreResidentCeos (181 -> 182 actions) and WATCHER_RETRY_DELAY_MS (57 -> 58 policies).
-  assert.equal(classified.filter((row) => row.category === "action").length, 182);
+  // task_204f69de81190a1cfe94bc04aa consolidates four inline fleetVersionWarnings updates in startReplicaSyncs
+  // into setFleetVersionWarning (182 -> 179 actions).
+  assert.equal(classified.filter((row) => row.category === "action").length, 179);
   assert.equal(classified.filter((row) => row.category === "policy").length, 58);
   assertRegistered(classified); // Includes the node-local replica settlement branch.
   assertEmpty(result.findings.filter((row) => scope.test(row.file)));
