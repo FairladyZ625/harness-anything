@@ -837,7 +837,10 @@ test(
       // The backup reviewer must see the frozen cut: the drifted checkout is reclaimed and rebuilt,
       // never reviewed in place at a commit the ledger submission does not name.
       await f.waitForLaunches(2);
-      const backupDispatch = f.events().filter((event) => event.type === "runtime_dispatch_requested").at(-1);
+      const backupDispatch = f
+        .events()
+        .filter((event) => event.type === "runtime_dispatch_requested")
+        .at(-1);
       assert.ok(backupDispatch?.type === "runtime_dispatch_requested");
       assert.notEqual(backupDispatch.payload.dispatchId, firstDispatch.payload.dispatchId);
       const backupCwd = f.launches[1]!.cwd;
