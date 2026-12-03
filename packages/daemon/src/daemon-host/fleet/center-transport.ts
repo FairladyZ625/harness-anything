@@ -277,6 +277,7 @@ export async function serve(
   });
   const replicationFrames: ReplicationFrame[] = [];
   const replicationWaiters: ((frame: ReplicationFrame) => void)[] = [];
+  const sessionCapabilities = new Set<string>();
   const reader = new FleetUtf8LineDecoder(),
     transfers = new FleetTransferAssembler({
       direction: "request",
@@ -288,6 +289,7 @@ export async function serve(
     }),
     window: SessionWindow = {
       holderId: randomUUID(),
+      capabilities: sessionCapabilities,
       // bytesWritten includes queued writes; subtract the bytes still held by the writable.
       drainedBytes: () => socket.bytesWritten - socket.writableLength,
       requestRepos: new Map(),
@@ -838,6 +840,7 @@ export async function serve(
         if (socket.destroyed) return;
         helloAdmitted();
         nodeId = frame.nodeId;
+        for (const capability of frame.capabilities ?? []) sessionCapabilities.add(capability);
         nodeSessions.hello(nodeId, frame.buildCommit ?? null, frame.runtimeInstances);
         if (!isFleetProtocolVersionCompatible(frame.protocolVersion))
           throw new FleetFault(

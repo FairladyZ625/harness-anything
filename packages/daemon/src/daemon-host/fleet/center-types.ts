@@ -209,6 +209,7 @@ export type State = { uploads: Record<string, Upload> };
 
 export type SessionWindow = {
   readonly holderId: string;
+  readonly capabilities: ReadonlySet<string>;
   readonly drainedBytes: () => number;
   readonly requestRepos: Map<string, string>;
   readonly retainRetirementReply: (request: FleetFrameV1) => void;

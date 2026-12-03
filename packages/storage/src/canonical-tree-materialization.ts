@@ -8,6 +8,12 @@ import { writeFileDurably, writeSymbolicLinkDurably, removeFileDurably, type Wri
 import { projectedDocumentMode } from "./document-node-kind.ts";
 import type { MaterializationSettlement } from "@harness-anything/kernel";
 
+export interface DegradedSymbolicLinkDiagnostic {
+  readonly path: string;
+  readonly target: string;
+  readonly code: "EPERM";
+}
+
 type MaterializedFileStat = readonly [size: number, mtimeMs: number, ctimeMs: number];
 type CanonicalTreeEntry = { readonly sha256: string; readonly mediaType: string };
 
@@ -55,6 +61,7 @@ export function applyCanonicalTree(input: {
       readonly entries?: Record<string, string>;
       readonly statTime?: number;
       readonly stats?: Record<string, MaterializedFileStat>;
+      readonly symbolicLinkPointers?: readonly string[];
     } = markerExists ? JSON.parse(readFileSync(markerPath, "utf8")) : {},
     previous = { revision: marker.revision ?? null, generation: marker.generation, entries: marker.entries ?? {} },
     hasMaterializationBaseline =
@@ -68,13 +75,21 @@ export function applyCanonicalTree(input: {
     previousStats: Record<string, MaterializedFileStat> =
       hasMaterializationBaseline && marker.stats ? marker.stats : {},
     stats: Record<string, MaterializedFileStat> = { ...previousStats },
+    previousSymbolicLinkPointers = new Set<string>(
+      hasMaterializationBaseline && Array.isArray(marker.symbolicLinkPointers) ? marker.symbolicLinkPointers : [],
+    ),
+    symbolicLinkPointers: Record<string, true> = Object.fromEntries(
+      [...previousSymbolicLinkPointers].map((logical) => [logical, true] as const),
+    ),
+    symbolicLinkPointerList = () => Object.keys(symbolicLinkPointers).sort(),
     nowMs = Date.now(),
     statSafeCutoffMs =
       hasMaterializationBaseline && typeof marker.statTime === "number"
         ? Math.min(marker.statTime, nowMs) - STAT_RACY_WINDOW_MS
         : null,
     dirtyPaths: string[] = [],
-    settlements: MaterializationSettlement[] = [];
+    settlements: MaterializationSettlement[] = [],
+    degradedSymbolicLinks: DegradedSymbolicLinkDiagnostic[] = [];
   const selected = input.selectedPaths
     ? new Set(input.selectedPaths)
     : hasMaterializationBaseline && input.changedPaths
@@ -99,6 +114,7 @@ export function applyCanonicalTree(input: {
           entries,
           statTime: typeof marker.statTime === "number" ? marker.statTime : nowMs,
           stats,
+          ...(Object.keys(symbolicLinkPointers).length > 0 ? { symbolicLinkPointers: symbolicLinkPointerList() } : {}),
         }),
         undefined,
         input.withFence,
@@ -138,8 +154,9 @@ export function applyCanonicalTree(input: {
     // not the newer center blob. Explicit selections also preserve an unowned local file.
     if (targetStat) {
       const recorded = previousStats[logical];
+      const materializedAsPointer = symbolicLink && previousSymbolicLinkPointers.has(logical);
       if (
-        !symbolicLink &&
+        (!symbolicLink || materializedAsPointer) &&
         selected === null &&
         statSafeCutoffMs !== null &&
         recorded !== undefined &&
@@ -155,10 +172,13 @@ export function applyCanonicalTree(input: {
         continue;
       }
       const local = documentDigest(target, targetStat);
-      if (local === blob.sha256 && targetStat.isSymbolicLink() === symbolicLink) {
+      const kindMatches =
+        targetStat.isSymbolicLink() === symbolicLink || (materializedAsPointer && targetStat.isFile());
+      if (local === blob.sha256 && kindMatches) {
         entries[logical] = blob.sha256;
         if (targetStat.isFile()) stats[logical] = [targetStat.size, targetStat.mtimeMs, targetStat.ctimeMs];
         else delete stats[logical];
+        if (!symbolicLink || targetStat.isSymbolicLink()) delete symbolicLinkPointers[logical];
         continue;
       }
       if (
@@ -175,8 +195,19 @@ export function applyCanonicalTree(input: {
       throw Object.assign(new Error(`Replica document object is missing: ${logical}`), { code: "replica_corrupt" });
     settlements.push({ path: logical, action: targetStat ? "overwrite" : "restore", copy: null });
     if (!input.preview) {
-      if (symbolicLink) writeSymbolicLinkDurably(target, Buffer.from(bytes).toString("utf8"), input.withFence);
-      else writeFileDurably(target, bytes, undefined, input.withFence);
+      if (symbolicLink) {
+        const linkTarget = Buffer.from(bytes).toString("utf8");
+        const materialized = writeSymbolicLinkDurably(target, linkTarget, input.withFence);
+        if (materialized === "pointer-file") {
+          symbolicLinkPointers[logical] = true;
+          degradedSymbolicLinks.push({ path: logical, target: linkTarget, code: "EPERM" });
+        } else {
+          delete symbolicLinkPointers[logical];
+        }
+      } else {
+        writeFileDurably(target, bytes, undefined, input.withFence);
+        delete symbolicLinkPointers[logical];
+      }
       const writtenStat = lstatSync(target, { throwIfNoEntry: false });
       if (writtenStat?.isFile()) stats[logical] = [writtenStat.size, writtenStat.mtimeMs, writtenStat.ctimeMs];
       else delete stats[logical];
@@ -192,6 +223,7 @@ export function applyCanonicalTree(input: {
     if (targetStat === undefined) {
       delete entries[logical];
       delete stats[logical];
+      delete symbolicLinkPointers[logical];
       continue;
     }
     if (target === null || targetStat === null || documentDigest(target, targetStat) !== previousSha) {
@@ -203,6 +235,7 @@ export function applyCanonicalTree(input: {
     if (!input.preview) removeFileDurably(target, input.withFence);
     delete entries[logical];
     delete stats[logical];
+    delete symbolicLinkPointers[logical];
   }
   const historicalCandidates = new Map<string, string>();
   if (input.acceptedRetired)
@@ -254,12 +287,25 @@ export function applyCanonicalTree(input: {
     }
     writeFileDurably(
       markerPath,
-      JSON.stringify({ revision: input.revision, generation: input.generation, entries, statTime: nowMs, stats }),
+      JSON.stringify({
+        revision: input.revision,
+        generation: input.generation,
+        entries,
+        statTime: nowMs,
+        stats,
+        ...(Object.keys(symbolicLinkPointers).length > 0 ? { symbolicLinkPointers: symbolicLinkPointerList() } : {}),
+      }),
       undefined,
       input.withFence,
     );
   }
-  return { fromRevision: previous.revision, toRevision: input.revision, dirtyPaths, settlements };
+  return {
+    fromRevision: previous.revision,
+    toRevision: input.revision,
+    dirtyPaths,
+    settlements,
+    ...(degradedSymbolicLinks.length > 0 ? { degradedSymbolicLinks } : {}),
+  };
 }
 
 /** Revocation withdraws every mirror-owned path, including locally edited copies. */
