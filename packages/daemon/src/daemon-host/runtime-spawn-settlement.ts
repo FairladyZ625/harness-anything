@@ -54,12 +54,12 @@ export async function publishExit(
   _resumePublishedExit = false,
 ): Promise<void> {
   if ("terminal" in active) {
-    reclaimSessionSkillSnapshot(
-      context.input.rootDir,
-      active.attempt.runtimeSessionId,
-      readDispatchStream(context.input.rootDir, active.attempt.dispatchId)?.header.cwd,
-    );
-    return publishTerminalOutcome(context, active.terminal, active);
+    const replayHeader = readDispatchStream(context.input.rootDir, active.attempt.dispatchId)?.header;
+    reclaimSessionSkillSnapshot(context.input.rootDir, active.attempt.runtimeSessionId, replayHeader?.cwd);
+    return publishTerminalOutcome(context, active.terminal, {
+      ...active,
+      ...(replayHeader ? { role: replayHeader.role ?? null, cwd: replayHeader.cwd ?? null } : {}),
+    });
   }
   if (active.exitSettlement) return active.exitSettlement;
   if (context.exiting.has(active.runtimeSessionId)) return;
@@ -914,7 +914,7 @@ async function dispatchLifecycleForTerminal(
 
 type TerminalPublication =
   | { readonly active: ActiveRuntime; readonly previous?: DispatchLifecycleView; readonly archiveAllowed?: boolean }
-  | RuntimeTerminalReplay;
+  | (RuntimeTerminalReplay & { readonly role?: string | null; readonly cwd?: string | null });
 
 async function publishTerminalOutcome(
   context: RuntimeSpawnerContext,
@@ -1010,6 +1010,17 @@ async function publishTerminalOutcome(
           now: context.input.now,
         }),
       );
+  } else {
+    const replayHeader =
+      publication.role !== undefined || publication.cwd !== undefined
+        ? null
+        : readDispatchStream(context.input.rootDir, dispatchId)?.header;
+    await releaseFallbackResources(
+      context,
+      lifecycle,
+      publication.role ?? replayHeader?.role ?? null,
+      publication.cwd ?? replayHeader?.cwd ?? null,
+    );
   }
   if (publication.previous && !publication.previous.policy.attemptSettled && lifecycle.groupPhase !== "waiting_backoff")
     await context.input.onAttemptTerminal?.({

@@ -29,6 +29,7 @@ import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RuntimeSpawnerInput } from "./runtime-spawn-types.ts";
 import {
   checkoutTaskWorktree,
+  isHealthyPinnedReviewWorktree,
   openTaskWorktreeBinding,
   presetSnapshotReader,
   resolveManagedReviewWorktreePath,
@@ -648,11 +649,13 @@ export async function ensureFallbackReviewWorktree(
       requireCurrentTaskProjection(requiredRuntimeProjection(input), params.taskId, "runtime.run").snapshot,
     );
   if (existsSync(params.cwd)) {
-    if (
-      typeof pinnedCommit === "string" &&
-      (params.trustedManagedCwd === "worktree" || resolveManagedReviewWorktreePath(input.rootDir, params.cwd) !== null)
-    )
-      await verifyReviewCheckout(params.cwd, pinnedCommit);
+    if (typeof pinnedCommit === "string") {
+      if (resolveManagedReviewWorktreePath(input.rootDir, params.cwd) !== null) {
+        if (await isHealthyPinnedReviewWorktree(input.rootDir, params.cwd, pinnedCommit)) return null;
+        return prepareDispatchWorktree(input, worktreePayload, projectedWorktreeBinding(input), pinnedCommit);
+      }
+      if (params.trustedManagedCwd === "worktree") await verifyReviewCheckout(params.cwd, pinnedCommit);
+    }
     return null;
   }
   return prepareDispatchWorktree(input, worktreePayload, projectedWorktreeBinding(input), pinnedCommit);

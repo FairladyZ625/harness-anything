@@ -14,6 +14,7 @@ import {
 import path from "node:path";
 import {
   consumeKnownError,
+  resolveHarnessLayout,
   type TaskProjection,
   type TaskV2,
   type TaskWorktreeBindingV1,
@@ -47,8 +48,12 @@ import {
   type WorktreeReclaim,
 } from "./schedule-occurrence-workspace.ts";
 import {
+  cleanupWorktreeSetup,
   isLinkedWorktree,
+  removeMirrorEntry,
   runWorktreeSetup,
+  unlinkWorktreeLedger,
+  worktreeAuthoredRelative,
   worktreeSetupFailure,
   type WorktreeSetupResult,
   type WorktreeSetupSettings,
@@ -202,9 +207,20 @@ export async function checkoutTaskWorktree(
     bumpReviewWorktreeGeneration(turnKey);
     return inWorktreeTurn(reviewCwd, async () => {
       bumpReviewWorktreeGeneration(turnKey);
-      const fresh = !existsSync(reviewCwd);
       await ensurePinnedCommit(rootDir, binding.branch, pinnedCommit);
-      if (fresh) await addPinnedReviewWorktree(rootDir, reviewCwd, pinnedCommit);
+      let fresh = lstatSync(reviewCwd, { throwIfNoEntry: false }) === undefined;
+      if (!fresh && !(await isHealthyPinnedReviewWorktree(rootDir, reviewCwd, pinnedCommit))) {
+        await removeManagedReviewWorktreeDirectory(rootDir, reviewCwd);
+        fresh = true;
+      }
+      if (fresh) {
+        try {
+          await addPinnedReviewWorktree(rootDir, reviewCwd, pinnedCommit);
+        } catch (error) {
+          await removeManagedReviewWorktreeDirectory(rootDir, reviewCwd).catch(consumeKnownError);
+          throw error;
+        }
+      }
       const verify = () => verifyReviewCheckout(reviewCwd, pinnedCommit);
       await verify();
       const prepared = await runWorktreeSetup({
@@ -434,9 +450,15 @@ function reviewGit(rootDir: string, ...args: string[]): Promise<string> {
 }
 
 /** The reviewer's checkout is the frozen cut or it is not prepared: never advance, reset, or silently accept another HEAD. */
-export async function verifyReviewCheckout(cwd: string, commit: string): Promise<void> {
+async function reviewCheckoutMismatch(
+  cwd: string,
+  commit: string,
+): Promise<{ readonly code: string; readonly message: string } | null> {
   if (!/^[0-9a-f]{40}$/u.test(commit))
-    throw cellCodedError("review_checkout_commit_unavailable", "The frozen delivery commit is not a full Git SHA.");
+    return {
+      code: "review_checkout_commit_unavailable",
+      message: "The frozen delivery commit is not a full Git SHA.",
+    };
   const head = await runProcessExitAsync(
       "git",
       ["-C", cwd, "rev-parse", "--show-toplevel", "HEAD"],
@@ -450,20 +472,27 @@ export async function verifyReviewCheckout(cwd: string, commit: string): Promise
     actualRoot = lines[0]?.trim() ?? "",
     actualHead = lines[1]?.trim() ?? "";
   if (!actualRoot || canonicalWorktreeTurnKey(actualRoot) !== canonicalWorktreeTurnKey(cwd))
-    throw cellCodedError(
-      "review_checkout_commit_mismatch",
-      `Reviewer checkout ${cwd} is not an independent Git worktree for frozen delivery commit ${commit}; ` +
+    return {
+      code: "review_checkout_commit_mismatch",
+      message:
+        `Reviewer checkout ${cwd} is not an independent Git worktree for frozen delivery commit ${commit}; ` +
         "the cut must be reviewed at its frozen commit.",
-    );
+    };
   if (actualHead !== commit)
-    throw cellCodedError(
-      "review_checkout_commit_mismatch",
-      actualHead
+    return {
+      code: "review_checkout_commit_mismatch",
+      message: actualHead
         ? `Reviewer checkout ${cwd} is at ${actualHead}, not the frozen delivery commit ${commit}; ` +
-            "the cut must be reviewed at its frozen commit."
+          "the cut must be reviewed at its frozen commit."
         : `Reviewer checkout ${cwd} has no readable Git HEAD for frozen delivery commit ${commit}; ` +
-            "the cut must be reviewed at its frozen commit.",
-    );
+          "the cut must be reviewed at its frozen commit.",
+    };
+  return null;
+}
+
+export async function verifyReviewCheckout(cwd: string, commit: string): Promise<void> {
+  const mismatch = await reviewCheckoutMismatch(cwd, commit);
+  if (mismatch !== null) throw cellCodedError(mismatch.code, mismatch.message);
 }
 
 /**
@@ -622,14 +651,101 @@ export function writeTaskWorktreeExecutionBinding(
   }
 }
 
-/** Resolves a managed detached review checkout path using the same realpath containment rule as admission. */
+/** Resolves a managed detached review checkout path (`<rootDir>/.worktrees/.review/<task-id>/<sha>`) under realpath containment. */
 export function resolveManagedReviewWorktreePath(rootDir: string, cwd: string): string | null {
-  const reviewRoot = path.join(rootDir, ".worktrees", ".review");
-  if (!existsSync(reviewRoot) || !existsSync(cwd)) return null;
-  const resolvedRoot = resolveContainedPath(reviewRoot, "."),
-    resolvedTarget = resolveContainedPath(reviewRoot, path.relative(reviewRoot, cwd));
-  if (resolvedRoot === null || resolvedTarget === null || resolvedTarget === resolvedRoot) return null;
-  return resolvedTarget;
+  const reviewRoot = path.join(rootDir, ".worktrees", ".review"),
+    resolvedRoot = existsSync(reviewRoot) ? resolveContainedPath(reviewRoot, ".") : null;
+  if (resolvedRoot === null) return null;
+  const entry = lstatSync(cwd, { throwIfNoEntry: false });
+  if (!entry) return null;
+  if (existsSync(cwd)) {
+    const resolvedTarget = resolveContainedPath(reviewRoot, path.relative(reviewRoot, cwd));
+    if (resolvedTarget === null || resolvedTarget === resolvedRoot) return null;
+    const relative = path.relative(resolvedRoot, resolvedTarget),
+      segments = relative.split(path.sep);
+    if (
+      path.isAbsolute(relative) ||
+      segments.length !== 2 ||
+      segments.some((segment) => !segment || segment === "." || segment === "..")
+    )
+      return null;
+    return resolvedTarget;
+  }
+  if (!entry.isSymbolicLink()) return null;
+  const base = path.basename(cwd),
+    resolvedParent = resolveContainedPath(reviewRoot, path.relative(reviewRoot, path.dirname(cwd)));
+  if (resolvedParent === null || !base || base === "." || base === "..") return null;
+  const parentRel = path.relative(resolvedRoot, resolvedParent),
+    parentSegments = parentRel.split(path.sep);
+  if (
+    path.isAbsolute(parentRel) ||
+    parentSegments.length !== 1 ||
+    !parentSegments[0] ||
+    parentSegments[0] === "." ||
+    parentSegments[0] === ".."
+  )
+    return null;
+  return path.join(resolvedParent, base);
+}
+
+function isManagedReviewSetupEntry(rootDir: string, porcelainLine: string): boolean {
+  if (!porcelainLine.startsWith("?? ")) return false;
+  const entry = porcelainLine
+      .slice(3)
+      .trim()
+      .replace(/^"(.*)"$/u, "$1"),
+    layout = resolveHarnessLayout(rootDir),
+    localRelative = path.relative(rootDir, layout.localRoot).split(path.sep).join("/"),
+    authoredRelative = worktreeAuthoredRelative(layout).split(path.sep).join("/"),
+    managedPrefixes = ["node_modules", localRelative, authoredRelative].filter(
+      (value) => value.length > 0 && value !== ".",
+    );
+  return managedPrefixes.some((prefix) => entry === prefix || entry.startsWith(`${prefix}/`));
+}
+
+/** True only when `cwd` is a healthy, clean independent linked Git worktree checked out at `commit`. */
+export async function isHealthyPinnedReviewWorktree(rootDir: string, cwd: string, commit: string): Promise<boolean> {
+  if (!isLinkedWorktree(cwd)) return false;
+  if ((await reviewCheckoutMismatch(cwd, commit)) !== null) return false;
+  const status = await runProcessExitAsync(
+    "git",
+    ["-C", cwd, "status", "--porcelain", "--ignore-submodules=none"],
+    undefined,
+    { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    undefined,
+    undefined,
+    { timeoutMs: 30_000 },
+  );
+  if (status.exitCode !== 0) return false;
+  const dirtyLines = status.stdout
+    .split(/\r?\n/u)
+    .filter((line) => line.length > 0 && !isManagedReviewSetupEntry(rootDir, line));
+  return dirtyLines.length === 0;
+}
+
+async function removeManagedReviewWorktreeDirectory(rootDir: string, target: string): Promise<void> {
+  const current = resolveManagedReviewWorktreePath(rootDir, target);
+  if (current === null) return;
+  await cleanupWorktreeSetup(current, rootDir).catch(() => undefined);
+  try {
+    unlinkWorktreeLedger(rootDir, current);
+  } catch {
+    // Corrupted non-git review snapshots may have broken ledger links; directory removal below reclaims them.
+  }
+  if (isLinkedWorktree(current)) {
+    await runProcessExitAsync(
+      "git",
+      ["-C", rootDir, "worktree", "remove", "--force", current],
+      undefined,
+      { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      undefined,
+      undefined,
+      { timeoutMs: 30_000 },
+    );
+  }
+  const remaining = resolveManagedReviewWorktreePath(rootDir, current);
+  if (remaining !== null) removeMirrorEntry(remaining, true);
+  await reviewGit(rootDir, "worktree", "prune", "--expire=now");
 }
 
 /** Removes a detached reviewer snapshot after settlement; returns a diagnostic for the caller to record. */
@@ -645,11 +761,8 @@ export async function reclaimReviewWorktree(
   return inWorktreeTurn(target, async () => {
     if ((reviewWorktreeGenerations.get(turnKey) ?? 0) !== observedGeneration) return null;
     if (shouldReclaim && !shouldReclaim()) return null;
-    const current = resolveManagedReviewWorktreePath(rootDir, target);
-    if (current === null) return null;
     try {
-      await reviewGit(rootDir, "worktree", "remove", "--force", current);
-      await reviewGit(rootDir, "worktree", "prune");
+      await removeManagedReviewWorktreeDirectory(rootDir, target);
       return null;
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));

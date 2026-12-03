@@ -23,7 +23,7 @@ import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RepoCellBinding, RuntimeIngressAction } from "./repo-cell-types.ts";
 import type { RepoCellActionContext } from "./repo-cell-types.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
-import { reviewDispatchGroupSettled } from "./review-dispatch-state.ts";
+import { matchesCutReviewDispatchKey, reviewDispatchGroupSettled } from "./review-dispatch-state.ts";
 import {
   rejectOtherDecisionReviewInFlight,
   decisionReviewAlreadyRecorded,
@@ -127,22 +127,29 @@ export function appendAuxiliaryRuntimeIngress(
           "remote runtime dispatch",
         ).snapshot;
         if (dispatch.role === "reviewer") {
-          if (
-            !currentSubmittedExecutions(snapshot).some(
-              (execution) =>
-                execution.executionId === dispatch.executionId &&
-                stableStringify(action.payload.reviewTarget) ===
-                  stableStringify({
-                    kind: "task",
-                    taskId: dispatch.taskId,
-                    executionId: dispatch.executionId,
-                    digest: submissionDigest(execution.submission!),
-                  }),
-            )
-          )
+          const submittedExecution = currentSubmittedExecutions(snapshot).find(
+            (execution) => execution.executionId === dispatch.executionId && execution.submission !== null,
+          );
+          if (!submittedExecution)
             throw cell.cellCodedError(
               "task_not_submitted",
               "Reviewer dispatch requires the current submitted execution.",
+            );
+          const expectedReviewTarget = {
+            kind: "task",
+            taskId: dispatch.taskId,
+            executionId: dispatch.executionId,
+            digest: submissionDigest(submittedExecution.submission!),
+          };
+          if (stableStringify(action.payload.reviewTarget) !== stableStringify(expectedReviewTarget))
+            throw cell.cellCodedError(
+              "review_cut_superseded",
+              `Submitted cut for task ${dispatch.taskId} execution ${dispatch.executionId} was amended or superseded.`,
+            );
+          if (!matchesCutReviewDispatchKey(action.payload.dispatchKey, dispatch.taskId, submittedExecution))
+            throw cell.cellCodedError(
+              "review_cut_superseded",
+              `Reviewer dispatch key ${String(action.payload.dispatchKey)} belongs to an earlier submission cut for task ${dispatch.taskId}.`,
             );
         } else {
           const held = cell.projection.currentLease(dispatch.taskId);
@@ -301,6 +308,25 @@ export function appendAuxiliaryRuntimeIngress(
     }
     const key = cell.requiredCellText(action.payload.dispatchKey, "dispatchKey"),
       hash = createHash("sha256").update(`${cell.input.repoId}\0${key}`).digest("hex");
+    if (
+      !remote &&
+      action.payload.role === "reviewer" &&
+      typeof action.payload.taskId === "string" &&
+      typeof action.payload.executionId === "string" &&
+      (key.startsWith("task-review:") || key.startsWith("complete-review:"))
+    ) {
+      const taskId = action.payload.taskId,
+        executionId = action.payload.executionId,
+        snapshot = requireCurrentTaskProjection(cell.projection, taskId, "local runtime dispatch").snapshot,
+        submittedExecution = currentSubmittedExecutions(snapshot).find(
+          (execution) => execution.executionId === executionId && execution.submission !== null,
+        );
+      if (submittedExecution && !matchesCutReviewDispatchKey(key, taskId, submittedExecution))
+        throw cell.cellCodedError(
+          "review_cut_superseded",
+          `Reviewer dispatch key ${key} belongs to an earlier submission cut for task ${taskId}.`,
+        );
+    }
     if (
       action.payload.dispatchId !== `dispatch_${hash.slice(0, 24)}` ||
       action.payload.runtimeSessionId !== `runtime_${hash.slice(24, 48)}`

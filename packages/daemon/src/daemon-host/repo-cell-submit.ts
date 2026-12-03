@@ -29,6 +29,7 @@ import { runDocAction } from "./doc-sync-actions.ts";
 import { prepareSubmittedCloseoutFacts, publishSubmittedCloseoutFacts } from "./submit-closeout-facts.ts";
 import { readTaskTransitionDocument } from "./transition-document-access.ts";
 import { dispatchInReviewCutReview } from "./task-review-dispatch.ts";
+import { staleCutReviewDispatches } from "./review-dispatch-state.ts";
 import { presetSnapshotReader, taskOutputShape, taskWorktreeBinding } from "./task-worktree.ts";
 import { taskWorktreeCandidateInventory, taskWorktreeRoot } from "./task-worktree-candidates.ts";
 import { isReviewerDispatch, readTaskLineageDispatches } from "./dispatch-read.ts";
@@ -576,6 +577,44 @@ async function submittedCutReview(
     cell.projection.readTaskSubmissionOperation(taskId, execution.executionId) !== receipt.opId
   )
     return { steps: [], warnings: [] };
+  const {
+      executionPrincipal: _executionPrincipal,
+      authorizationDecision: _authorizationDecision,
+      ...principal
+    } = binding,
+    reviewBinding: RepoCellBinding = {
+      ...principal,
+      actor: { principal: binding.actor.principal, executor: null },
+    };
+  const staleWarnings: string[] = [];
+  for (const { event } of staleCutReviewDispatches(cell, taskId, execution)) {
+    const cancelPayload = {
+      runtimeSessionId: event.payload.runtimeSessionId,
+      reason: `Superseded by amended submission cut ${submissionDigest(execution.submission)}.`,
+    };
+    try {
+      const revision = cell.store.readHead()?.revision ?? 0,
+        authorizationDecision = await evaluateRepoCellAction({
+          action: { kind: "runtime-cancel", ...cancelPayload },
+          repoId: cell.input.repoId,
+          binding: reviewBinding,
+          actionId: `submit-amend-cancel-review:${taskId}:${event.payload.runtimeSessionId}:${revision}`,
+          revision,
+          now: cell.now(),
+          readTask: (id) => cell.projection.read(id).snapshot.task,
+        });
+      if (authorizationDecision.outcome !== "allowed") {
+        staleWarnings.push(
+          `Could not cancel superseded review dispatch ${event.payload.dispatchId}: authorization_denied.`,
+        );
+        continue;
+      }
+      await cell.runtimeSpawner.cancel(cancelPayload, { ...reviewBinding, authorizationDecision });
+    } catch (error) {
+      const detail = String(scrubProviderValue(error instanceof Error ? error.message : String(error))).slice(0, 256);
+      staleWarnings.push(`Could not cancel superseded review dispatch ${event.payload.dispatchId}: ${detail}`);
+    }
+  }
   if (
     snapshot.task?.status === "in_review" &&
     execution?.submission &&
@@ -611,13 +650,13 @@ async function submittedCutReview(
           cell.projection.readEntityVersionWitness(executionRef).currentVersion === executionVersion &&
           cell.projection.readTaskSubmissionOperation(taskId, execution.executionId) === receipt.opId,
       });
-      if (!current) return { steps: [], warnings: [] };
+      if (!current) return { steps: [], warnings: staleWarnings };
     } catch (error) {
       const detail = String(scrubProviderValue(error instanceof Error ? error.message : String(error))).slice(0, 512),
         warning = `The cut is frozen, but publication failed before review: ${detail} Retry: ha task submit ${taskId} --amend.`;
       return {
         steps: [cell.failed(receipt.opId, error)],
-        warnings: [warning],
+        warnings: [...staleWarnings, warning],
       };
     }
   }
@@ -626,17 +665,18 @@ async function submittedCutReview(
   // the time this post-write hook runs; carrying it into reviewer admission makes a durable submit
   // succeed while suppressing the only reviewer dispatch. Keep the authenticated principal and
   // source, while letting the reviewer dispatch perform its own repository authorization.
-  const { executionPrincipal: _executionPrincipal, ...principalBinding } = binding,
-    dispatched = await dispatchInReviewCutReview(
-      cell,
-      taskId,
-      action,
-      { ...principalBinding, actor: { principal: binding.actor.principal, executor: null } },
-      receipt,
-      enqueuePublication,
-      receipt.opId,
-    );
-  return dispatched ? { steps: [dispatched.step], warnings: dispatched.warnings } : { steps: [], warnings: [] };
+  const dispatched = await dispatchInReviewCutReview(
+    cell,
+    taskId,
+    action,
+    reviewBinding,
+    receipt,
+    enqueuePublication,
+    receipt.opId,
+  );
+  return dispatched
+    ? { steps: [dispatched.step], warnings: [...staleWarnings, ...dispatched.warnings] }
+    : { steps: [], warnings: staleWarnings };
 }
 
 export async function submitTask(
