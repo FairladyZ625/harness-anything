@@ -161,9 +161,10 @@ function agendaViewerContext(binding: RepoCellBinding): {
   return { principalId: binding.actor.principal.personId, ...(nodeId === undefined ? {} : { nodeId }), teamIds: [] };
 }
 
-export function createRepoCellApi(
-  apiContext: RepoCellApiContext,
-): Omit<RepoCell, "terminal"> & RepoCellSynchronousRead {
+export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell, "terminal" | "liveRuntimeActivity"> &
+  RepoCellSynchronousRead & {
+    liveRuntimeActivity?: RepoCell["liveRuntimeActivity"];
+  } {
   // Backup lifetimes serialize independently of ledger writes: retention cannot remove
   // another builtin's in-progress snapshot. A replay shares the same claim's execution.
   const builtinRuns = new Map<string, Promise<WriteReceipt>>();
