@@ -6463,16 +6463,51 @@
         "order": 7
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.scan:879d30b129955329ee083ad6675c24af",
+        "route": "daemon-node-auto-claim",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.scan:879d30b129955329ee083ad6675c24af:2",
+        "route": "daemon-node-auto-claim",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.scan:879d30b129955329ee083ad6675c24af:3",
+        "route": "daemon-node-auto-claim",
+        "role": "support"
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.scan:d887354279a7c20e58e7dbff5685d551",
         "route": "daemon-node-auto-claim",
         "role": "support",
         "order": 8
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.scan:d887354279a7c20e58e7dbff5685d551:2",
+        "route": "daemon-node-auto-claim",
+        "role": "support"
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.scan:fe7f0e0c029bdf9a55322e9d3446354d",
         "route": "daemon-node-auto-claim",
         "role": "support",
         "order": 9
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.trackCompletion.run:7b1667b1ce30547f5c10c39658ebee92",
+        "route": "daemon-node-auto-claim",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.trackCompletion.run:9207ee4afcff1a2e1eff270986095e82",
+        "route": "daemon-node-auto-claim",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.trackCompletion.run:fe7f0e0c029bdf9a55322e9d3446354d",
+        "route": "daemon-node-auto-claim",
+        "role": "support"
       }
     ],
     "daemon-repo-register": [
@@ -7095,7 +7130,7 @@
         "order": 7
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.scan:1397e1f18ee7ccdedfeee7755f3dbf23",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop.scan:9648a5ee9f5233b31613e94dfc64dc4e",
         "route": "runtime-run",
         "role": "effect",
         "order": 11

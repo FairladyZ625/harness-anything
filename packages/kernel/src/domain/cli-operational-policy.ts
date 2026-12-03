@@ -814,6 +814,23 @@ export const daemonOntologyPolicies = [
       "policy:packages/daemon:packages/daemon/src/daemon-host/submit-old-data-copy.ts#parseReceiptTier:b8fc3c14abdefc77a9031b1dc36397fa",
     ].map((candidateId) => ({ candidateId, route: "daemon-old-data-copy-tier" })),
   },
+  {
+    id: "daemon-node-auto-dispatch-concurrency",
+    ownerRef: "host",
+    unit: "concurrent automatic review/rework dispatches",
+    bounds:
+      "An edge node dispatches at most six automatic review/rework sessions concurrently by default; the cap must be a positive integer and tests may inject a smaller bound. A dispatch key is spawned at most once while in flight, and a settled dispatch releases its slot and wakes one follow-up scan.",
+    defaultValue: 6,
+    version: 1,
+    scope: "Edge node automatic review and rework dispatch fan-out",
+    reason:
+      "Declare the node auto-dispatch concurrency so independent review and rework sessions stop serializing behind one 20-35 minute completion.",
+    fixtures: ["packages/daemon/test/node-auto-dispatch-guards.test.ts"],
+    sources: [
+      "policy:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#DEFAULT_MAX_CONCURRENT:3a64ea2eea41af867ffc54b8bc072883",
+      "policy:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop:d570efb8c60271c3d040da7d1f4cad88",
+    ].map((candidateId) => ({ candidateId, route: "daemon-node-auto-dispatch-concurrency" })),
+  },
 ] as const satisfies readonly OntologyPolicyDeclaration[];
 
 // dec_7E44897ECDCAEF2B92EC66A260/CH1: host-wide action catalog vocabulary and read budgets declared by the kernel.
