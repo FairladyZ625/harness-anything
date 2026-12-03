@@ -63,6 +63,14 @@ test(
         digest: secondDigest,
       });
 
+      // Re-amending with identical deliverables after cancelled-dispatch archive excludes runtime archive artifacts.
+      const idempotentAmend = await f.amendSubmit("Amended cut v2");
+      assert.equal(idempotentAmend.outcome, "applied", JSON.stringify(idempotentAmend));
+      const reamendedSubmitted = submittedEvents().at(-1);
+      assert.ok(reamendedSubmitted?.type === "execution_submitted" && reamendedSubmitted.payload.execution.submission);
+      assert.equal(submissionDigest(reamendedSubmitted.payload.execution.submission), secondDigest);
+      assert.equal(f.launches.length, 2, "runtime dispatch archive must not alter digest or cancel active cut review");
+
       // Old cut reviewer session cannot record a review against the amended cut.
       const stalePacket = `${f.packagePath}/artifacts/reports/review-${firstDispatch.payload.dispatchId}.json`;
       mkdirSync(path.dirname(path.join(f.root, "harness", stalePacket)), { recursive: true });
