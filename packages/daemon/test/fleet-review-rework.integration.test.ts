@@ -359,8 +359,9 @@ test(
     const waiting = (await readCandidates("node-one")).find((candidate) => candidate.taskId === created.taskId);
     assert.equal(waiting?.kind, "review");
     assert.equal(waiting?.payload.agentId, "alternate-reviewer");
-    // Without --to the dispatch stays on the implementation node, and the caller-scoped instance name
-    // is never persisted into that node's queue: the edge resolves its own instance for the agent.
+    // Without --to the dispatch stays on the remote implementation node, so the caller-scoped
+    // instance name is never persisted into that node's queue: the edge resolves its own instance
+    // for the agent. A same-node dispatch keeps the caller's --instance instead.
     assert.equal(waiting?.payload.runtimeInstanceId, undefined);
     assert.equal(waiting?.payload.model, definition.model);
     assert.equal(waiting?.payload.effort, "high");
@@ -669,6 +670,8 @@ test(
         );
         assert.equal(pinned?.kind, "review", JSON.stringify(pinned));
         assert.equal(pinned?.payload.agentId, "fleet-reviewer");
+        // Center-run, untargeted: the reviewer runs on the remote implementation node, which
+        // resolves its own instance, so the caller's --instance is not persisted there.
         assert.equal(pinned?.payload.runtimeInstanceId, undefined);
         assert.equal(pinned?.payload.model, definition.model);
         assert.equal(pinned?.payload.effort, "high");

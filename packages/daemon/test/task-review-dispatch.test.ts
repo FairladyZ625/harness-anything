@@ -311,6 +311,22 @@ test("a default review dispatch writes a minimal intent and its node consumer sp
     executionId,
     reviewerId: "closeout-reviewer",
   });
+  // Without --to, a reviewer that stays on this daemon's own node keeps the explicit instance: no
+  // remote queue can be contaminated and the local instance selection must not be silently dropped.
+  const sameNodeCell = {
+    ...cell,
+    input: { ...cell.input, edgeConfig: () => ({ nodeId: "node-laptop" }) as never },
+  } as Parameters<typeof prepareTaskReviewDispatch>[0];
+  const sameNodeIntent = await prepareTaskReviewDispatch(
+    sameNodeCell,
+    { kind: "task-dispatch-review", taskIds: [taskId], runtimeInstanceId: "local-instance" },
+    binding,
+  );
+  assert.deepEqual((sameNodeIntent.steps[0] as { readonly intent: Record<string, unknown> }).intent, {
+    executionId,
+    reviewerId: "closeout-reviewer",
+    runtimeInstanceId: "local-instance",
+  });
 
   // Only the selected edge consumes the persisted intent and creates the reviewer candidate.
   persistedTask = { ...task, reviewDispatchIntent: writtenIntent! };
