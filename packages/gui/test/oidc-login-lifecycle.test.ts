@@ -49,7 +49,7 @@ function fixture(ports: Partial<OidcSessionPorts> = {}) {
         url.searchParams.get("code_challenge"),
       );
       return Response.json({
-        access_token: `x.${Buffer.from(JSON.stringify({ iss: `${authority.url}/realms/${authority.realm}` })).toString("base64url")}.x`,
+        access_token: `x.${Buffer.from(JSON.stringify({ iss: `${authority.url}/realms/${authority.realm}`, exp: Math.ceil((Date.now() + 300_000) / 1_000) })).toString("base64url")}.x`,
         refresh_token: "fixture-refresh",
         expires_in: 300,
         refresh_expires_in: 1800,
@@ -182,7 +182,7 @@ for (const action of ["none", "retry", "logout"] as const) {
           await release.promise;
         }
         return Response.json({
-          access_token: `${person}.${Buffer.from(JSON.stringify({ iss: `${authority.url}/realms/${authority.realm}` })).toString("base64url")}.x`,
+          access_token: `${person}.${Buffer.from(JSON.stringify({ iss: `${authority.url}/realms/${authority.realm}`, exp: Math.ceil((Date.now() + 300_000) / 1_000) })).toString("base64url")}.x`,
           refresh_token: "fixture-refresh",
           expires_in: 300,
           refresh_expires_in: 1800,

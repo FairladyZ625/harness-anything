@@ -21,7 +21,7 @@ for (const kind of ["builtin", "keycloak"] as const) {
     if (realm) realm.bind(root);
     let now = Date.now(),
       deviceApproved = false;
-    const userToken = `fixture.${Buffer.from(JSON.stringify({ iss: `${realm?.url}/realms/harness` })).toString("base64url")}.fixture`;
+    const userToken = `fixture.${Buffer.from(JSON.stringify({ iss: `${realm?.url}/realms/harness`, exp: Math.ceil((now + 3_600_000) / 1_000) })).toString("base64url")}.fixture`;
     const session: IdentitySessionPort = realm
       ? createIdentitySession(root, {
           now: () => now,
