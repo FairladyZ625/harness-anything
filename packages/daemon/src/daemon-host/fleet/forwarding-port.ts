@@ -127,20 +127,38 @@ export async function forward(input: {
     return receipt;
   }
   const action = input.intent.inputs as RepoTaskAction;
-  const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule",
-    squadControl = action.kind === "squad-run" || action.kind === "squad-cancel",
-    decisionDispatchReview = action.kind === "decision-dispatch-review";
-  if (scheduleAction || squadControl || decisionDispatchReview) {
+  const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule";
+  if (scheduleAction) {
+    if (input.auth.executionPrincipal || input.auth.executionCredential) throw executionCredentialRejected();
+    const bound = await bindPersonSession(input, workspaceRoot);
+    if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+    const {
+      kind: _kind,
+      executor: _executor,
+      wait: _wait,
+      noStream: _noStream,
+      detach: _detach,
+      ...runtimeAction
+    } = action;
+    return raceLifetime(
+      input.runRuntime(
+        {
+          ...config,
+          method: "repo.schedule.run",
+          action: { ...runtimeAction, kind: action.kind } as JsonObject,
+        },
+        { ...bound, ...(signal ? { connectionSignal: signal } : {}) },
+      ),
+      signal,
+    );
+  }
+  if (action.kind === "decision-dispatch-review") {
     if (input.auth.executionPrincipal && !input.auth.executionCredential) throw executionCredentialRejected();
-    if (scheduleAction && (input.auth.executionPrincipal || input.auth.executionCredential))
-      throw executionCredentialRejected();
-    if (decisionDispatchReview && input.auth.executionPrincipal && input.auth.executionPrincipal.role !== "session")
+    if (input.auth.executionPrincipal && input.auth.executionPrincipal.role !== "session")
       throw executionCredentialRejected("self-approval");
-    const bound =
-      scheduleAction || decisionDispatchReview ? await bindPersonSession(input, workspaceRoot) : runtimeAuth;
+    const bound = await bindPersonSession(input, workspaceRoot);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
     if (
-      decisionDispatchReview &&
       input.auth.executionPrincipal &&
       input.auth.executionPrincipal.personId !== localDefaultBinding(bound).actor.principal.personId
     )
@@ -168,11 +186,7 @@ export async function forward(input: {
         input.runRuntime(
           {
             ...config,
-            method: scheduleAction
-              ? "repo.schedule.run"
-              : decisionDispatchReview
-                ? "repo.decision.dispatchReview"
-                : "repo.squad.control",
+            method: "repo.decision.dispatchReview",
             action: { ...runtimeAction, kind: action.kind } as JsonObject,
           },
           forwardedAuth,

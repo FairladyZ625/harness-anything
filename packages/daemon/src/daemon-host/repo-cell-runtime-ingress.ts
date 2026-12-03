@@ -2,7 +2,6 @@ import { projectedRepositorySettings } from "./repo-cell-settings-state.ts";
 import { executionRuntimeBudgetPolicy } from "@harness-anything/kernel/internal/domain/task-submission-policy.ts";
 import { runtimeExecutionBudgetRefusal } from "./runtime-spend-cap.ts";
 import { createAgentRuntimeEvent } from "@harness-anything/kernel";
-import { requireSquadRuntimeOwner, requireSquadRuntimeAdmission } from "./squad-runtime-ingress.ts";
 import { admitHandoffDispatch } from "./runtime-handoff-store.ts";
 import { createHash } from "node:crypto";
 import {
@@ -31,7 +30,6 @@ import {
   decisionReviewDispatchKey,
   readDecisionReviewCut,
 } from "./task-review-dispatch.ts";
-import { noChanges } from "@harness-anything/application/internal/commands/entity-action-write-helpers.ts";
 import { requireTaskWriterAdmission, requireDispatchLifecycleAdmission } from "./runtime-dispatch-admission.ts";
 import {
   commitRuntimeSessionBundle,
@@ -43,7 +41,6 @@ import { resolveWriteSessionIdentity } from "./session-identity/index.ts";
 const auxiliaryEventTypes = Object.freeze([
   "runtime_installation_observed",
   "runtime_dispatch_requested",
-  "runtime_squad_run_observed",
   "runtime_dispatch_outcome_unknown",
   "runtime_handoff_exported",
   "runtime_handoff_revoked",
@@ -107,32 +104,11 @@ export function appendAuxiliaryRuntimeIngress(
     );
   if (action.resultBody !== undefined && action.type !== "runtime_dispatch_requested")
     throw cell.cellCodedError("invalid_runtime_event", "Only a runtime dispatch can carry auxiliary content bytes.");
-  requireSquadRuntimeOwner(cell, action, binding);
   if (action.dispatchContext !== undefined && action.type !== "runtime_dispatch_requested")
     throw cell.cellCodedError(
       "invalid_runtime_event",
       "Runtime dispatch admission context is only valid on runtime_dispatch_requested.",
     );
-  if (action.type === "runtime_squad_run_observed") {
-    const current = cell.projection.readSquadRun(String(action.payload.squadRunId))?.state as
-      | Record<string, unknown>
-      | undefined;
-    if (current && Number(action.payload.runRevision) === Number(current.runRevision)) {
-      const currentPayload = Object.fromEntries(Object.keys(action.payload).map((key) => [key, current[key]]));
-      if (stableStringify(currentPayload) === stableStringify(action.payload))
-        return noChanges({
-          opId: action.opId,
-          revision: cell.store.readHead()?.revision ?? 0,
-          headRevision: cell.projection.readCut().watermark,
-          evidence: JSON.stringify({
-            schema: "squad-observation-no-changes/v1",
-            squadRunId: action.payload.squadRunId,
-            runRevision: action.payload.runRevision,
-          }),
-          origin: "runtime-squad-observation",
-        }) as unknown as JsonObject;
-    }
-  }
   if (action.type === "runtime_dispatch_requested") {
     if (remote && action.dispatchContext === undefined)
       throw cell.cellCodedError("invalid_runtime_event", "Remote runtime dispatch requires center admission context.");
@@ -389,7 +365,6 @@ export function appendAuxiliaryRuntimeIngress(
       (code, message) => cell.cellCodedError(code, message),
     );
   }
-  requireSquadRuntimeAdmission(cell, action, binding);
   const value = createAgentRuntimeEvent({
     eventId: `event-${createHash("sha256").update(action.opId).digest("hex")}`,
     workspaceRevision: (cell.store.readHead()?.revision ?? 0) + 1,

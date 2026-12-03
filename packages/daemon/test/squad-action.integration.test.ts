@@ -8,15 +8,9 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { makeTaskEventStore, openSqliteEventStore } from "@harness-anything/storage";
 import { getEntityKindContract } from "@harness-anything/kernel";
-import {
-  makeDaemonCommandReceipt,
-  validateDaemonGuiCommandReceipt,
-  canonicalRoot,
-  workspaceId,
-} from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
-import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { openBootstrappedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
 import { evidence, initRepo } from "./task-surface.fixtures.ts";
-import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const owner = withPolicyGroup(
@@ -24,16 +18,6 @@ const owner = withPolicyGroup(
       actor: {
         principal: { personId: "person-squad-owner" },
         executor: { kind: "agent" as const, id: "squad-owner" },
-      },
-      source: "local" as const,
-    },
-    "admin",
-  ),
-  contender = withPolicyGroup(
-    {
-      actor: {
-        principal: { personId: "person-squad-contender" },
-        executor: { kind: "agent" as const, id: "squad-contender" },
       },
       source: "local" as const,
     },
@@ -72,20 +56,7 @@ test("Squad Action catalog owns install, read surfaces, and exact rejected crite
     assert.ok(catalog);
     assert.deepEqual(
       catalog.actions.map(({ id }) => id),
-      [
-        "install",
-        "delete",
-        "validate",
-        "list",
-        "inspect",
-        "run",
-        "status",
-        "cancel",
-        "assign",
-        "unassign",
-        "pin",
-        "unpin",
-      ],
+      ["install", "delete", "validate", "list", "inspect", "status", "assign", "unassign", "pin", "unpin"],
     );
     assert.deepEqual(
       catalog.actions.filter(({ execution }) => execution?.read).map(({ id }) => id),
@@ -155,20 +126,7 @@ test("Squad Action catalog owns install, read surfaces, and exact rejected crite
       );
     assert.deepEqual(
       explainedCatalog.subjects[0]!.actions.map(({ action }) => action.id),
-      [
-        "install",
-        "delete",
-        "validate",
-        "list",
-        "inspect",
-        "run",
-        "status",
-        "cancel",
-        "assign",
-        "unassign",
-        "pin",
-        "unpin",
-      ],
+      ["install", "delete", "validate", "list", "inspect", "status", "assign", "unassign", "pin", "unpin"],
     );
     assert.equal(
       explainedCatalog.subjects[0]!.actions.every(({ available }) => available === null),
@@ -186,10 +144,10 @@ test("Squad Action catalog owns install, read surfaces, and exact rejected crite
     }
     assert.equal(explainedObject.subjects[0]!.ref, `squad/${squad.id}`);
     assert.equal(
-      explainedObject.subjects[0]!.actions.find(({ action }) => action.id === "run")?.criteria.find(
-        ({ ref }) => ref === "squad/execution-lease-holder",
+      explainedObject.subjects[0]!.actions.find(({ action }) => action.id === "inspect")?.criteria.find(
+        ({ ref }) => ref === "squad/entity-present",
       )?.status,
-      "invocation-required",
+      "met",
     );
 
     await assertRejectedWithoutEvent(
@@ -262,117 +220,6 @@ test("Squad list retains one invalid declaration projection beside healthy rows"
     const healthy = rows.find(({ id }) => id === squad.id);
     assert.equal(Object.hasOwn(healthy ?? {}, "state"), false);
   } finally {
-    await cell?.close();
-    removeTempRepository(rootDir);
-  }
-});
-
-test("two actors contending for one Task fence reject the non-holder before Squad state or artifacts", async () => {
-  const rootDir = workspace("fence"),
-    repoId = workspaceId("squad-action-fence"),
-    taskId = "task-squad-fence",
-    executionId = "execution-squad-fence";
-  let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
-  try {
-    cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "squad-action-fence" });
-    await installFixture(cell);
-    const created = await cell.run({ kind: "task-create", taskId, title: "Squad fence contention" }, owner);
-    assert.equal(created.outcome, "applied");
-    await waitForFixturePublication(cell, created.opId, owner);
-    await realizeTaskPlanFixture(rootDir, String((created as Record<string, unknown>).packagePath), (planPath) =>
-      cell!.run({ kind: "doc-submit", paths: [planPath] }, owner),
-    );
-    assert.equal((await cell.run({ kind: "task-start", taskId, executionId }, owner)).outcome, "applied");
-
-    const beforeEvents = makeTaskEventStore({ repoId, rootDir, mutable: false }).read().events.length,
-      beforeRuns = (await cell.read("repo.squad.runs.list", {}, owner)).runs.length,
-      rejected = await cell.run(
-        {
-          kind: "squad-run",
-          squadId: squad.id,
-          runtimeInstanceId: "runtime-not-reached",
-          taskId,
-          cwd: { scope: "repo-root" },
-        },
-        contender,
-      ),
-      afterEvents = makeTaskEventStore({ repoId, rootDir, mutable: false }).read().events.length;
-    assert.equal(rejected.outcome, "op_rejected", JSON.stringify(rejected));
-    assert.equal(rejected.code, "lease_conflict");
-    for (const field of ["opId", "proof", "acceptance", "status"])
-      assert.equal(Object.hasOwn(rejected, field), false, field);
-    assert.deepEqual(rejected.unmetCriteria, [
-      {
-        ref: "squad/execution-lease-holder",
-        failureCode: "lease_conflict",
-        explain: "The authenticated coordinator holds the Task current execution lease.",
-      },
-    ]);
-    assert.ok(rejected.nextActions?.some((next) => next.includes(`ha task release ${taskId}`)));
-    assert.equal(afterEvents, beforeEvents, JSON.stringify(rejected));
-    assert.equal(
-      (await cell.read("repo.squad.runs.list", {}, owner)).runs.length,
-      beforeRuns,
-      "the losing actor must not create Squad run state",
-    );
-  } finally {
-    await cell?.close();
-    removeTempRepository(rootDir);
-  }
-});
-
-test("Squad control failure after a committed child never borrows that child's acceptance", async () => {
-  const rootDir = workspace("control-child-failure"),
-    repoId = workspaceId("squad-control-child-failure"),
-    taskId = "task-squad-control-failure";
-  let armed = false,
-    injected = false,
-    cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
-  try {
-    cell = await openRepoCell({
-      repoId,
-      rootDir: canonicalRoot(rootDir),
-      ownerId: "squad-control-failure",
-      killpoint: (point) => {
-        if (armed && point === "after_store_commit") {
-          armed = false;
-          injected = true;
-          throw new Error("injected failure after the Squad child committed");
-        }
-      },
-    });
-    await installFixture(cell);
-    const created = await cell.run({ kind: "task-create", taskId, title: "Squad control child failure" }, owner);
-    assert.equal(created.outcome, "applied");
-    await waitForFixturePublication(cell, created.opId!, owner);
-    await realizeTaskPlanFixture(rootDir, String((created as Record<string, unknown>).packagePath), (planPath) =>
-      cell!.run({ kind: "doc-submit", paths: [planPath] }, owner),
-    );
-    const beforeReader = makeTaskEventStore({ repoId, rootDir, mutable: false }),
-      before = beforeReader.read().revision;
-    await beforeReader.drain();
-    armed = true;
-    const result = await cell.run(
-      { kind: "squad-run", squadId: squad.id, taskId, runtimeInstanceId: "not-launched" },
-      owner,
-    );
-    assert.equal(injected, true, "the negative control must fail only after a real accepting commit");
-    const reader = makeTaskEventStore({ repoId, rootDir, mutable: false });
-    try {
-      const head = reader.readHead()!;
-      assert.ok(head.revision > before, "Squad lease acquisition must have committed its own child event");
-      assert.equal(reader.readCommandOutcome(head.opId)?.status, "accepted_durable");
-    } finally {
-      await reader.drain();
-    }
-    assert.equal(result.outcome, "op_rejected", JSON.stringify(result));
-    for (const field of ["opId", "proof", "acceptance", "status", "revision", "git", "projection"])
-      assert.equal(Object.hasOwn(result, field), false, field);
-    const wire = makeDaemonCommandReceipt("squad-run", result);
-    assert.equal(wire.ok, false);
-    assert.deepEqual(validateDaemonGuiCommandReceipt(wire), []);
-  } finally {
-    armed = false;
     await cell?.close();
     removeTempRepository(rootDir);
   }

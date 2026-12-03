@@ -29,7 +29,6 @@ interface TransitionDocumentBinding {
 
 const transitionDocumentBindings: readonly TransitionDocumentBinding[] = Object.freeze([
   { transition: "runtime.run", documentKind: "task.plan" },
-  { transition: "squad.run", documentKind: "task.plan" },
   { transition: "decision.accept", documentKind: "decision.body" },
   { transition: "agent.install", documentKind: "agent.instructions" },
   { transition: "squad.install", documentKind: "squad.roster" },

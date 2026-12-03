@@ -62,7 +62,6 @@ import {
   runtimeRulingPath,
   runtimeRulingResolutionPath,
 } from "../runtime-engine/runtime-ruling.ts";
-import { squadRulingResumeNext } from "./squad-ruling-resume.ts";
 import { dispatchLifecyclePendingError } from "./runtime-dispatch-admission.ts";
 import { commitRuntimeSessionAction } from "./runtime-session-action-runtime.ts";
 import { readCanonicalRuntimeResult } from "./runtime-result-read.ts";
@@ -802,25 +801,9 @@ async function resolveTaskEscalation(
     // Strip foreign unmetCriteria so settlement returns a structured op_rejected receipt instead
     // of throwing invalid_store (data-shape) and tripping the repo cell into unavailable.
     transitioned =
-      rawTransitioned.outcome === "op_rejected" ? { ...rawTransitioned, unmetCriteria: [] } : rawTransitioned,
-    escalatedDispatch = cell.projection.readRuntimeDispatchById(dispatchId)?.event,
-    // A leader turn owns its ruling. The answered task is planned, but its old execution is
-    // consumed: the run can only continue as a new Squad run under the execution `ha task start`
-    // opens next, so the receipt names that continuation instead of leaving the operator to bridge
-    // it by hand.
-    squadResume =
-      transitioned.outcome === "op_rejected"
-        ? null
-        : squadRulingResumeNext({
-            runs: cell.projection.readSquadRuns(),
-            dispatchId,
-            runtimeInstanceId:
-              escalatedDispatch?.type === "runtime_dispatch_requested" ? escalatedDispatch.payload.instanceId : null,
-          }),
-    next = Array.isArray(transitioned.next) ? transitioned.next : [];
+      rawTransitioned.outcome === "op_rejected" ? { ...rawTransitioned, unmetCriteria: [] } : rawTransitioned;
   return {
     ...transitioned,
-    ...(squadResume === null ? {} : { next: [...next, squadResume] }),
     evidence: JSON.stringify({ answer, dispatchId, artifact: artifact?.evidence ?? null, retried: artifact === null }),
   };
 }

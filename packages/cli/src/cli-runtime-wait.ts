@@ -248,26 +248,6 @@ function daemonStoppedReceipt(
   };
 }
 
-export async function waitForSquadRun(command: ThinCommand, squadRunId: string): Promise<JsonObject> {
-  const readCommand = {
-    ...command,
-    method: "repo.task.read",
-    action: { kind: "squad-status", squadRunId },
-  };
-  for (;;) {
-    const status = await readDaemonSubscription(() =>
-      runCommandThroughDaemon(readCommand, () => undefined, { autostart: false }),
-    );
-    if (isDaemonStopped(status)) return daemonStoppedReceipt("squad-run", "running", { squadRunId }, status.stoppedAt);
-    if (isDaemonGone(status))
-      return daemonGoneReceipt("squad-run", status.cause, "running", { squadRunId }, `squad-run ${squadRunId}`);
-    if (status.ok !== true) return status;
-    // The read outcome remains applied; the daemon supplies exitCode only for a terminal run.
-    if (Number.isInteger(status.exitCode)) return { ...status, outcome: status.status, command: "squad-run" };
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-}
-
 async function readDaemonSubscription(
   read: () => Promise<JsonObject>,
   stopped: () => Promise<string | null> = async () => null,

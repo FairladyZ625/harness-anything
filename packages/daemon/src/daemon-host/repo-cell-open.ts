@@ -81,7 +81,6 @@ import type {
 } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
 import { makeRuntimeSpawner, type RuntimeAttemptTerminal } from "./runtime-spawn.ts";
 import { withOnlineRuntimeSession } from "./runtime-online-binding.ts";
-import { makeRepoCellSquadCoordinator } from "./repo-cell-squad-coordinator.ts";
 import { reconcileAbandonedTaskWorktrees } from "./task-worktree.ts";
 import { makeAgentActionRuntime, makeSquadActionRuntime } from "./squad-action-runtime.ts";
 
@@ -545,7 +544,6 @@ export async function openRepoWriterCell(
         verticalId: verticalId ?? projectedRepositorySettings(projection)?.defaultVertical,
       }),
     onRuntimeOutcome: (event) => {
-      schedule(() => squadCoordinator.observeOutcome(event));
       outcomeWaiters.notify();
       input.onRuntimeOutcome?.(event);
     },
@@ -766,7 +764,6 @@ export async function openRepoWriterCell(
     setKnownTaskIds: (value) => {
       knownTaskIds = value;
     },
-    getSquadCoordinator: () => squadCoordinator,
   });
   const runtimeContext = Object.assign(extracted, {
     mode,
@@ -867,11 +864,6 @@ export async function openRepoWriterCell(
       "runtime-session": runtimeSessionActionPreparer(() => projection),
     },
   };
-  const squadCoordinator = makeRepoCellSquadCoordinator(runtimeContext, {
-    readWorktreeSetup: () => readSettings().worktree,
-    authorizeRuntimeAction,
-    onlineBinding,
-  });
   const operationalContext = Object.defineProperty(runtimeContext, "settings", {
     value: settings,
     writable: true,
@@ -993,15 +985,9 @@ export async function openRepoWriterCell(
   let restoringRuntimes = true;
   scheduleBackgroundImmediate(() =>
     recoveryWork
-      .run(async () => {
-        const [recoveryResults, squadRecoveryDispatchIds] = await Promise.all([
-          runtimeSpawner.adopt(),
-          squadCoordinator.retentionProtectedDispatchIds(),
-        ]);
-        return { recoveryResults, squadRecoveryDispatchIds };
-      })
+      .run(async () => runtimeSpawner.adopt())
       .then(
-        ({ recoveryResults, squadRecoveryDispatchIds }) => {
+        (recoveryResults) => {
           if (state === "closed") return;
           const adoptionProtectedIds = recoveryResults.flatMap((entry) =>
             entry.outcome !== "settled" && entry.dispatchId !== null ? [entry.dispatchId] : [],
@@ -1011,7 +997,7 @@ export async function openRepoWriterCell(
             projection: () => projection,
             readRetention: () => readEffectiveDispatchArchiveRetention(projection),
             schedule,
-            recoveryDispatchIds: [...squadRecoveryDispatchIds, ...adoptionProtectedIds],
+            recoveryDispatchIds: adoptionProtectedIds,
             onComplete: () => {
               if (state !== "closed") scheduleArchivedDispatchStreamCompaction(rootDir, schedule);
             },
@@ -1045,19 +1031,9 @@ export async function openRepoWriterCell(
       operationalContext.lifecycleAction(action, authorized);
     }, authorized);
   };
-  schedule(() => squadCoordinator.reconcile());
   scheduleBackgroundImmediate(() => runtimeSpawner.reconcileTaskThreads().then(() => undefined));
-  // The close-run reconciliation, once more at attach: failed reclaims and rejected Squad children get another chance.
-  schedule(() =>
-    reconcileAbandonedTaskWorktrees(taskWorktreeInput(operationalContext), {
-      cancelSquadOrphans: () =>
-        squadCoordinator.cancelRejectedChildren({
-          readTask: (taskId) => projection.read(taskId).snapshot.task,
-          cancel: async (action, binding, actionId) =>
-            operationalContext.lifecycleAction(action, await authorizeRuntimeAction(action, binding, actionId)),
-        }),
-    }),
-  );
+  // The close-run reconciliation, once more at attach: failed reclaims get another chance.
+  schedule(() => reconcileAbandonedTaskWorktrees(taskWorktreeInput(operationalContext)));
 
   const apiContext = {
     canHibernate: () => {
@@ -1155,7 +1131,6 @@ export async function openRepoWriterCell(
     },
     now,
     executeAction: extracted.executeAction,
-    squadCoordinator,
     presetProcess,
     get runtimeReads() {
       return runtimeReads;

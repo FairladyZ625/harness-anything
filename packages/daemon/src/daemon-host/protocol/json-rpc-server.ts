@@ -860,8 +860,8 @@ export function createJsonRpcProtocolServer(options: {
     markDaemonOperationPhase(commandClassForAction(action.kind) === "repo-read" ? "projection-read" : "write-queue");
     const receipt = await options.host.run(repo, action, options.authContext);
     try {
-      // Receipt assembly is result validation too: a squad-control result naming another
-      // command must answer on this request id, not tear the connection down past the handler.
+      // Receipt assembly is result validation too: contract errors must answer on this request id,
+      // not tear the connection down past the handler.
       const result = makeDaemonCommandReceipt(action.kind, receipt);
       return reply(
         commandMethod,

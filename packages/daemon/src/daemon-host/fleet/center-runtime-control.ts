@@ -1,10 +1,8 @@
 import type { JsonObject } from "../protocol/json-rpc-types.ts";
 import { randomUUID } from "node:crypto";
-import type { SquadRunObservation } from "@harness-anything/kernel";
 import { steerReceiptOpId } from "../dispatch-steer-state.ts";
 import { runtimeErrorCode, runtimeErrorMessage } from "../../runtime-engine/runtime-spawn-errors.ts";
 import type { DaemonAuthenticationContext } from "../transport/auth-context.ts";
-import { squadObservationEventOpId } from "../squad-observation.ts";
 import { FleetFault, type FleetCenterOptions } from "./center-types.ts";
 
 export async function dispatchCenterRuntimeControl(
@@ -53,7 +51,5 @@ export function runtimeEventStorageOpId(
   eventType: string,
   payload: Readonly<Record<string, unknown>>,
 ): string {
-  if (eventType === "runtime_squad_run_observed")
-    return squadObservationEventOpId(payload as unknown as Pick<SquadRunObservation, "squadRunId" | "runRevision">);
   return runtimeControlReceiptOpId(repoId, eventType, payload) ?? randomUUID();
 }
