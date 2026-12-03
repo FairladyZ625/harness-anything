@@ -118,12 +118,14 @@ export function nodeReviewDispatchCandidate(
   const placement = taskExecutionPlacement(cell, input.taskId, execution.executionId);
   if (placement.kind !== "node") return null;
   const centerFallback = "centerFallback" in input;
-  if (!centerFallback && placement.nodeId !== input.requiredNodeId) return null;
   const intent =
       snapshot.task.reviewDispatchIntent?.executionId === execution.executionId
         ? snapshot.task.reviewDispatchIntent
         : undefined,
-    reverify = cutReverifyRoute(snapshot, execution);
+    reviewerNodeId = intent?.targetNodeId ?? placement.nodeId;
+  if (!centerFallback && reviewerNodeId !== input.requiredNodeId) return null;
+  const reverify = cutReverifyRoute(snapshot, execution);
+  if (centerFallback && intent?.targetNodeId) return null;
   // An owner-verify cut waits on the owner, not a reviewer; only an explicit owner request dispatches one.
   if (reverify.kind === "owner-verify" && !intent) return null;
   const selection = intent
@@ -206,7 +208,7 @@ export function nodeReviewDispatchCandidate(
         gates: completionGateIds(snapshot.task.completionGateIds, execution.submission),
         artifactPrefix: worktreeAuthoredRelative(resolveHarnessLayout(cell.rootDir)),
         implementationNodeId: placement.nodeId,
-        ...(!centerFallback ? { reviewerNodeId: placement.nodeId } : {}),
+        ...(!centerFallback ? { reviewerNodeId } : {}),
         reverify,
       }) + seatPrompt,
     ...selectionHints,
@@ -220,7 +222,7 @@ export function nodeReviewDispatchCandidate(
     taskId: input.taskId,
     executionId: execution.executionId,
     kind: "review",
-    requiredNodeId: placement.nodeId,
+    requiredNodeId: reviewerNodeId,
     ...(centerFallback && failed ? { edgeDispatchFailed: true } : {}),
     dispatchKey: key,
     payload,
@@ -1652,16 +1654,22 @@ export async function prepareTaskReviewDispatch(
     const submissionOpId = cell.projection.readTaskSubmissionOperation(taskId, execution.executionId),
       target = { taskId, execution, submissionOpId, reviewerId, placement };
     if (placement.kind === "node") {
-      const intent: TaskReviewDispatchIntentV1 = {
-        executionId: execution.executionId,
-        reviewerId,
-        ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),
-        ...(typeof action.model === "string" ? { model: action.model } : {}),
-        ...(typeof action.effort === "string" ? { effort: action.effort as TaskReviewDispatchIntentV1["effort"] } : {}),
-        ...(typeof action.fast === "boolean" ? { fast: action.fast } : {}),
-      };
+      const nodeId = typeof action.targetNodeId === "string" ? action.targetNodeId : placement.nodeId,
+        intent: TaskReviewDispatchIntentV1 = {
+          executionId: execution.executionId,
+          reviewerId,
+          ...(typeof action.targetNodeId === "string" ? { targetNodeId: action.targetNodeId } : {}),
+          ...(typeof action.targetNodeId === "string" && typeof action.runtimeInstanceId === "string"
+            ? { runtimeInstanceId: action.runtimeInstanceId }
+            : {}),
+          ...(typeof action.model === "string" ? { model: action.model } : {}),
+          ...(typeof action.effort === "string"
+            ? { effort: action.effort as TaskReviewDispatchIntentV1["effort"] }
+            : {}),
+          ...(typeof action.fast === "boolean" ? { fast: action.fast } : {}),
+        };
       const failure = recordedReviewFailureForCut(snapshot.task?.reviewDispatchFailure, execution);
-      steps.push({ ...target, kind: "node", nodeId: placement.nodeId, intent, failure });
+      steps.push({ ...target, kind: "node", nodeId, intent, failure });
       continue;
     }
     const seatPrompt = seat.source === "path" ? reviewPathSeatPrompt({ seat }) : null,

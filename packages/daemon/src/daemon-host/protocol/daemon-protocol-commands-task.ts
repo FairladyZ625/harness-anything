@@ -270,6 +270,7 @@ export const taskExecutionProtocolCommands = Object.freeze([
         items: { field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" },
       },
       { field: "agentId", type: "string", required: false, regex: "^[A-Za-z0-9_-]{1,96}$" },
+      { field: "targetNodeId", type: "string", required: false, regex: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
       { field: "runtimeInstanceId", type: "string", required: false, regex: "^[A-Za-z0-9_-]{1,96}$" },
       { field: "executionId", type: "string", required: false, regex: "^[A-Za-z0-9_-]{1,96}$" },
     ],
@@ -281,6 +282,7 @@ export const taskExecutionProtocolCommands = Object.freeze([
     inputs: [
       cliInput("--task", "repeated", false, { code: "invalid_field" }, { pathKind: "non-path", field: "taskIds" }),
       cliInput("--agent", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "agentId" }),
+      cliInput("--to", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "targetNodeId" }),
       cliInput("--execution-id", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
       cliInput(
         "--instance",

@@ -553,6 +553,7 @@ test("task snapshot protocol keeps a writer-validated node review dispatch inten
         reviewDispatchIntent: {
           executionId: "execution-review-intent",
           reviewerId: "alternate-reviewer",
+          targetNodeId: "edge.node-1",
           runtimeInstanceId: "runtime-instance",
           model: "review-model",
           effort: "high",
@@ -574,6 +575,17 @@ test("task snapshot protocol keeps a writer-validated node review dispatch inten
     },
   };
   assert.equal(isolateDaemonTaskSnapshotRows([malformed]).invalidRows[0]?.field, "rows[0].snapshot.task");
+  const malformedTarget = {
+    ...valid,
+    snapshot: {
+      ...valid.snapshot,
+      task: {
+        ...valid.snapshot.task,
+        reviewDispatchIntent: { ...valid.snapshot.task.reviewDispatchIntent, targetNodeId: "../invalid" },
+      },
+    },
+  };
+  assert.equal(isolateDaemonTaskSnapshotRows([malformedTarget]).invalidRows[0]?.field, "rows[0].snapshot.task");
 });
 
 test("task snapshot protocol carries a validated node review dispatch failure", () => {

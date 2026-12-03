@@ -973,6 +973,26 @@ export function createDaemonHostRepositoryApi(
       }
       if (!modeAdmission.ok && !forwardThroughPort)
         return context.rejectHostAction(action, modeAdmission.code, modeAdmission.nextAction);
+      if (action.kind === "task-dispatch-review" && typeof action.targetNodeId === "string" && context.fleetCenter) {
+        const target = context.fleetCenter.status().nodeSessions.find((node) => node.nodeId === action.targetNodeId);
+        if (!target?.connected)
+          return context.rejectHostAction(
+            action,
+            "fleet_node_unavailable",
+            `Review target node ${action.targetNodeId} is not online.`,
+          );
+        if (
+          typeof action.runtimeInstanceId === "string" &&
+          !target.runtimeInstances?.some(
+            (instance) => instance.instanceId === action.runtimeInstanceId && instance.enabled,
+          )
+        )
+          return context.rejectHostAction(
+            action,
+            "runtime_instance_not_found",
+            `Runtime instance ${action.runtimeInstanceId} is not enabled on review target node ${action.targetNodeId}.`,
+          );
+      }
       if (action.kind === "agent-install" || action.kind === "agent-delete") {
         try {
           const edgeScopeReceipt = await runEdgeAgentScopeAction({

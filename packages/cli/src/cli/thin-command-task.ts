@@ -248,6 +248,7 @@ function parseTaskDispatchReview(
     kind: "task-dispatch-review",
     taskIds,
     ...(f.one.get("--agent") ? { agentId: f.one.get("--agent") } : {}),
+    ...(f.one.get("--to") ? { targetNodeId: f.one.get("--to") } : {}),
     ...(f.one.get("--execution-id") ? { executionId: f.one.get("--execution-id") } : {}),
     ...(f.one.get("--instance") ? { runtimeInstanceId: f.one.get("--instance") } : {}),
     ...(f.one.get("--model") ? { model: f.one.get("--model") } : {}),

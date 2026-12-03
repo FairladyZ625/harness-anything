@@ -283,29 +283,49 @@ test("a default review dispatch writes a minimal intent and its node consumer sp
     },
     operationId: () => "op-review-default-intent",
   } as unknown as Parameters<typeof dispatchTaskReview>[0];
-  const action = { kind: "task-dispatch-review", taskIds: [taskId] },
+  const action = {
+      kind: "task-dispatch-review",
+      taskIds: [taskId],
+      targetNodeId: "node-reviewer",
+      runtimeInstanceId: "review-instance",
+    },
     binding = { actor: { principal: { personId: "owner" }, executor: null }, source: "local" as const },
     prepared = await prepareTaskReviewDispatch(cell, action, binding),
     result = await dispatchTaskReview(cell, action, binding, prepared);
   const step = (result.dispatches as readonly Record<string, unknown>[])[0];
-  assert.deepEqual(writtenIntent, { executionId, reviewerId: "closeout-reviewer" });
+  assert.deepEqual(writtenIntent, {
+    executionId,
+    reviewerId: "closeout-reviewer",
+    targetNodeId: "node-reviewer",
+    runtimeInstanceId: "review-instance",
+  });
   assert.equal(result.outcome, "pending", JSON.stringify(result));
   assert.equal(step?.outcome, "pending", JSON.stringify(step));
-  assert.equal(step?.requiredNodeId, "node-laptop");
+  assert.equal(step?.requiredNodeId, "node-reviewer");
+  const callerInstanceIntent = await prepareTaskReviewDispatch(
+    cell,
+    { kind: "task-dispatch-review", taskIds: [taskId], runtimeInstanceId: "caller-only-instance" },
+    binding,
+  );
+  assert.deepEqual((callerInstanceIntent.steps[0] as { readonly intent: Record<string, unknown> }).intent, {
+    executionId,
+    reviewerId: "closeout-reviewer",
+  });
 
-  // The node-side consumer must turn the persisted minimal intent into the reviewer spawn the edge runs.
+  // Only the selected edge consumes the persisted intent and creates the reviewer candidate.
   persistedTask = { ...task, reviewDispatchIntent: writtenIntent! };
-  const candidate = nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: "node-laptop" });
+  assert.equal(nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: "node-laptop" }), null);
+  const candidate = nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: "node-reviewer" });
   assert.equal(candidate?.kind, "review", JSON.stringify(candidate));
   assert.equal(candidate?.taskId, taskId);
   assert.equal(candidate?.executionId, executionId);
-  assert.equal(candidate?.requiredNodeId, "node-laptop");
+  assert.equal(candidate?.requiredNodeId, "node-reviewer");
   assert.equal(candidate?.payload.agentId, "closeout-reviewer");
   assert.equal(candidate?.payload.role, "reviewer");
   assert.equal(candidate?.payload.taskId, taskId);
   assert.equal(candidate?.payload.executionId, executionId);
-  for (const omitted of ["runtimeInstanceId", "model", "effort", "fast"])
-    assert.equal(candidate?.payload[omitted], undefined);
+  assert.equal(candidate?.payload.runtimeInstanceId, "review-instance");
+  for (const omitted of ["model", "effort", "fast"]) assert.equal(candidate?.payload[omitted], undefined);
   assert.match(String(candidate?.payload.prompt), /Independently review task task-review-default-intent/u);
 });
 
