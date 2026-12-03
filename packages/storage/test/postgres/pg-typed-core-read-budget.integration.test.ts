@@ -191,7 +191,6 @@ test("fleet lease reads stay inside the live-lease index range", async () => {
     const startedAt = performance.now(),
       result = await source.list({
         status: "active",
-        statusSource: "raw",
         leaseOnly: true,
         presentationStatus: false,
         limit: 500,
