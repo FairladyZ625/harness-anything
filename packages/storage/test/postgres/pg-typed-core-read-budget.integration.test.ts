@@ -14,6 +14,7 @@ import { refreshPgDecisionSearch } from "../../src/pg/pg-decision-search.ts";
 import { PG_PROJECTION_SCHEMA_VERSION } from "../../src/pg/pg-projection-schema.ts";
 import { createPgTaskProjectionSource } from "../../src/pg/pg-task-source.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
+import { readRelationsInTransaction } from "../../src/pg/pg-relation-queries.ts";
 import {
   tracedPgReads,
   explainNodes,
@@ -75,9 +76,34 @@ test("batched task hydration keeps decision-relation SQL constant across candida
       scope,
     );
 
-    const result = await measurePgRead("postgres", "task-list/decision-relations/32-candidates", () =>
+    const previousPlans: unknown[] = [],
+      previousPool = tracedPgReads(fixture.pool, previousPlans, (sql) => /^\s*(SELECT|WITH)\b/iu.test(sql)),
+      previousStartedAt = performance.now();
+    await withPostgresTransaction(
+      previousPool,
+      async (client) => {
+        for (const taskId of taskIds)
+          await readRelationsInTransaction(client, scope, [], {
+            target: `task/${taskId}`,
+            sourceRoot: "decision/",
+            relationType: "derives",
+          });
+      },
+      scope,
+    );
+    const previousElapsedMs = performance.now() - previousStartedAt,
+      previousRelationReads = previousPlans.filter((plan) =>
+        /ha_relations/iu.test(String((plan as { sql?: unknown }).sql)),
+      );
+    assert.equal(previousRelationReads.length, taskIds.length);
+    assert.equal(pgTableRowsVisited(previousRelationReads, "ha_relations"), 0);
+
+    plans.length = 0;
+    const afterStartedAt = performance.now(),
+      result = await measurePgRead("postgres", "task-list/decision-relations/32-candidates", () =>
         source.list({ taskIds, presentationStatus: false, decisionRelationsOnly: true }),
       ),
+      afterElapsedMs = performance.now() - afterStartedAt,
       relationReads = plans.filter((plan) => /ha_relations/iu.test(String((plan as { sql?: unknown }).sql)));
     assert.equal(result.status, "ready");
     assert.deepEqual(
@@ -93,7 +119,10 @@ test("batched task hydration keeps decision-relation SQL constant across candida
       `TASK_HYDRATION_BUDGET ${JSON.stringify({
         candidates: taskIds.length,
         unrelatedRelations: 10000,
-        relationQueries: relationReads.length,
+        beforeRelationQueries: previousRelationReads.length,
+        beforeElapsedMs: previousElapsedMs,
+        afterRelationQueries: relationReads.length,
+        afterElapsedMs,
         relationRowsVisited,
       })}\n`,
     );

@@ -218,6 +218,13 @@ test("nodeReviewDispatchCandidate short-circuits once current cut is reviewed, a
     readsBeforePageCandidate + 1,
     "a candidate page row must remove one of the candidate's task point reads",
   );
+  process.stdout.write(
+    `AUTO_DISPATCH_TASK_READ_BUDGET ${JSON.stringify({
+      candidateRows: 1,
+      beforePointReads: readsBeforePageCandidate,
+      afterPointReads: initial.taskReads.count - readsBeforePageCandidate,
+    })}\n`,
+  );
 
   const baseKey = reviewDispatchKey(taskId, initial.execution, "closeout-reviewer");
   const dispatch0 = makeReviewDispatchRow(baseKey, "r0", 5, true);
