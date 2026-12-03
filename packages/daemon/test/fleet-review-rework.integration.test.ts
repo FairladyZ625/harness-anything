@@ -359,7 +359,9 @@ test(
     const waiting = (await readCandidates("node-one")).find((candidate) => candidate.taskId === created.taskId);
     assert.equal(waiting?.kind, "review");
     assert.equal(waiting?.payload.agentId, "alternate-reviewer");
-    assert.equal(waiting?.payload.runtimeInstanceId, definition.instanceId);
+    // Without --to the dispatch stays on the implementation node, and the caller-scoped instance name
+    // is never persisted into that node's queue: the edge resolves its own instance for the agent.
+    assert.equal(waiting?.payload.runtimeInstanceId, undefined);
     assert.equal(waiting?.payload.model, definition.model);
     assert.equal(waiting?.payload.effort, "high");
     assert.equal(waiting?.payload.fast, true);
@@ -667,7 +669,7 @@ test(
         );
         assert.equal(pinned?.kind, "review", JSON.stringify(pinned));
         assert.equal(pinned?.payload.agentId, "fleet-reviewer");
-        assert.equal(pinned?.payload.runtimeInstanceId, definition.instanceId);
+        assert.equal(pinned?.payload.runtimeInstanceId, undefined);
         assert.equal(pinned?.payload.model, definition.model);
         assert.equal(pinned?.payload.effort, "high");
         assert.equal(pinned?.payload.fast, true);

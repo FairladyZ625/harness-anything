@@ -2638,11 +2638,7 @@
         "explain": "TaskV2: Persisted Task document decoding; transitions remain aggregate-owned.",
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:e2f7ec1de26e559225ba7b420a9514be",
-            "route": "packages/kernel/src/domain/task.ts#validateTaskV2"
-          },
-          {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:e1eb571883392cefe1906b72b72c0510",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:ace56b4be71394f40dd49b3f5c9b1927",
             "route": "packages/kernel/src/domain/task.ts#validateTaskV2"
           }
         ],
