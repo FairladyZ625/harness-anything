@@ -5407,13 +5407,6 @@
         "order": 1216
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#spawnCutReviewDispatch.prepareAndLaunch:4b54ec2a75952035e3a0282cfe320f28",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/daemon-host/runtime-spawner.ts#makeRuntimeSpawner.spawn",
-        "order": 1244
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree-candidates.ts#taskWorktreeRoot.top:bee44f4a5e17a386ebe1ff65e6d6d61f",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -7221,6 +7214,12 @@
         "route": "task-dispatch-review",
         "role": "effect",
         "order": 0
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#spawnCutReviewDispatch.prepareAndLaunch:4b54ec2a75952035e3a0282cfe320f28",
+        "route": "task-dispatch-review",
+        "role": "effect",
+        "order": 1
       }
     ],
     "task-review-execution": [
