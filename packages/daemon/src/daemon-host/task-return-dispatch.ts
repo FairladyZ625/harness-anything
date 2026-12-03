@@ -1,6 +1,7 @@
 import {
   documentWorkspacePath,
   reviewsForExecution,
+  type TaskProjectionListRow,
   type ExecutionV1,
   type TaskEventV1,
   type WriteReceiptDraft,
@@ -67,9 +68,11 @@ export async function dispatchReviewRework(
  */
 export function nodeReworkDispatchCandidate(
   cell: RepoCellOperationalContext,
-  input: { readonly taskId: string; readonly requiredNodeId: string },
+  input: { readonly taskId: string; readonly requiredNodeId: string } & {
+    readonly taskRow?: Pick<TaskProjectionListRow, "taskId" | "snapshot" | "packagePath">;
+  },
 ): NodeAutoDispatchCandidate | null {
-  const read = cell.projection.read(input.taskId),
+  const read = input.taskRow ?? cell.projection.read(input.taskId),
     task = read.snapshot.task;
   if (task?.status !== "active" || !read.packagePath) return null;
   if (!currentExecutionArrangement(read.snapshot)?.agentId && !automaticReworkIsUnclaimed(read.snapshot)) return null;

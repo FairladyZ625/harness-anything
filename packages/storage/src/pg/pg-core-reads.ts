@@ -62,17 +62,15 @@ async function hydrateSnapshots(
   if (!snapshots.length) return [];
   const relations: Awaited<ReturnType<typeof readRelationsInTransaction>>[number][] = [];
   if (decisionRelationsOnly) {
-    // One indexed seek per task: an ANY list over task ids lets the planner scan every relation
-    // that targets an unrelated task, which is the session history an aggregate page must not pay.
-    for (const { task } of snapshots)
-      if (task)
-        relations.push(
-          ...(await readRelationsInTransaction(client, scope, [...(scope.readers ?? [])], {
-            target: `task/${task.taskId}`,
-            sourceRoot: "decision/",
-            relationType: "derives",
-          })),
-        );
+    // The relation reader expands this target set into parameterized lateral index seeks. This
+    // keeps heap visits bounded by requested targets without issuing one round-trip per task.
+    relations.push(
+      ...(await readRelationsInTransaction(client, scope, [...(scope.readers ?? [])], {
+        targets: snapshots.flatMap(({ task }) => (task ? [`task/${task.taskId}`] : [])),
+        sourceRoot: "decision/",
+        relationType: "derives",
+      })),
+    );
   } else
     relations.push(
       ...(await readRelationsInTransaction(client, scope, [...(scope.readers ?? [])], {
