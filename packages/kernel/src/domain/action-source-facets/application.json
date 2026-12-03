@@ -38,7 +38,7 @@
         "route": "ceo-config"
       },
       {
-        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.reconcileWake:47703706ad785ec0779faf82b9020f1d",
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.reconcileWake:85b07bd246b659fa9f8b67ff139e06cb",
         "route": "ceo-config"
       },
       {
@@ -63,6 +63,14 @@
       },
       {
         "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:57750f1230d8a50817065395165b8353",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:8aaf64f6766a60c14179be3f1e11b6e4",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake:be9f162aed34472ebee2749b1105f07d",
         "route": "ceo-config"
       },
       {
