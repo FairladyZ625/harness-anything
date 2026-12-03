@@ -1,7 +1,6 @@
-import { realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { localGitObjectRefStore, localGitText } from "@harness-anything/storage";
-import { makeGitReadinessSource } from "./process-port.ts";
 import { remoteDefaultBranch } from "./schedule-occurrence-workspace.ts";
 
 /**
@@ -25,7 +24,6 @@ interface AgentSkillGitTreeFile {
 
 type TreeEntry = { readonly mode: string; readonly type: string; readonly oid: string; readonly size: string };
 
-const gitReadiness = makeGitReadinessSource();
 const regularBlobModes = new Set(["100644", "100755"]);
 
 type AgentSkillGitTreeLookup =
@@ -35,8 +33,8 @@ type AgentSkillGitTreeLookup =
 
 /**
  * Looks up a skill directory that the work tree does not hold. Only a directory inside repoRoot
- * qualifies: a candidate that resolves above the root, or a repository whose Git top level is not
- * repoRoot, is absent. A SKILL.md that is a symlink or any non-regular blob does not count.
+ * qualifies: a candidate that resolves above the root, or a repoRoot without its own .git, is
+ * absent. A SKILL.md that is a symlink or any non-regular blob does not count.
  */
 export function lookupAgentSkillGitTree(repoRoot: string, candidate: string): AgentSkillGitTreeLookup {
   const relative = path.relative(repoRoot, candidate);
@@ -71,13 +69,13 @@ export function readAgentSkillGitTreeFiles(
 }
 
 // HEAD is the commit the center serves; an unborn HEAD falls back to the published default branch.
+// Only repoRoot's own repository qualifies: without .git there, git would answer for an enclosing one.
 function servedCommit(repoRoot: string): string | null {
-  const topLevel = gitRead(repoRoot, ["rev-parse", "--show-toplevel"]);
-  if (topLevel === null || realpathSync(topLevel) !== repoRoot) return null;
-  const head = gitRead(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (!existsSync(path.join(repoRoot, ".git"))) return null;
+  const head = localGitObjectRefStore.headCommit(repoRoot);
   if (head) return head;
   const published = remoteDefaultBranch(repoRoot);
-  return published && gitRead(repoRoot, ["rev-parse", "--verify", "--quiet", `${published}^{commit}`]);
+  return published && localGitObjectRefStore.resolveCommit(repoRoot, `${published}^{commit}`);
 }
 
 function treeEntry(repoRoot: string, treeish: string, target: string): TreeEntry | null {
@@ -98,9 +96,4 @@ function listTree(
         [mode = "", type = "", oid = "", size = ""] = record.slice(0, tab).trim().split(/\s+/u);
       return { name: record.slice(tab + 1), entry: { mode, type, oid, size } };
     });
-}
-
-function gitRead(repoRoot: string, args: readonly string[]): string | null {
-  const result = gitReadiness.run(repoRoot, args);
-  return result.ok && result.stdout ? result.stdout : null;
 }
