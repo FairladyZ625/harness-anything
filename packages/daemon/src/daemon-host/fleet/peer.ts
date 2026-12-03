@@ -649,7 +649,9 @@ export async function readFleetRepositoryMetadataClient(
     ...(options.readRepointToken
       ? {
           readAccessToken: async () => repointToken,
-          sessionCapabilities: [FLEET_SESSION_CAPABILITY.extendedLoginAuthority],
+          sessionCapabilities: [
+            ...new Set([...(options.sessionCapabilities ?? []), FLEET_SESSION_CAPABILITY.extendedLoginAuthority]),
+          ],
         }
       : {}),
   });

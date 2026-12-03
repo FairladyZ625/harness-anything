@@ -88,7 +88,11 @@ import {
 } from "./center-listener-relocation.ts";
 import type { Delivery, FleetCenterOptions, FleetTlsCenter, SessionWindow } from "./center-types.ts";
 import { FleetFault } from "./center-types.ts";
-import { fleetBusinessOperationalReadMethods, type FleetFrameV1 } from "./command-protocol.ts";
+import {
+  FLEET_SESSION_CAPABILITY,
+  fleetBusinessOperationalReadMethods,
+  type FleetFrameV1,
+} from "./command-protocol.ts";
 import type { FleetOverviewResult } from "./fleet-overview-read.ts";
 import { openFleetStorage, hasDaemonGitFollower } from "@harness-anything/storage";
 import {
@@ -1010,7 +1014,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         originPushUrls: centerGit.originPushUrls,
         defaultBranch: centerGit.defaultBranch,
         defaultBranchCommit: centerGit.defaultBranchCommit,
-        deliveryBundleSupported: true,
+        ...(window.capabilities.has(FLEET_SESSION_CAPABILITY.deliveryBundle) ? { deliveryBundleSupported: true } : {}),
         ...(lineage ? { lineage: lineage.witness } : {}),
       });
     }

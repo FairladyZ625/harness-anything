@@ -13,7 +13,7 @@ import {
   runFleetEdgeFileUploadClient,
   type FleetPeerOptions,
 } from "./fleet-edge-write.ts";
-import { FLEET_UPLOAD_MAX_BYTES, type FleetDescriptor } from "./fleet/command-protocol.ts";
+import { FLEET_SESSION_CAPABILITY, FLEET_UPLOAD_MAX_BYTES, type FleetDescriptor } from "./fleet/command-protocol.ts";
 
 const FLEET_DELIVERY_BUNDLE_MEDIA_TYPE = "application/vnd.harness.git-bundle";
 
@@ -78,6 +78,9 @@ export async function prepareEdgeSubmitDeliveryBundle(input: {
 }): Promise<FleetDescriptor | null> {
   const metadata = await readFleetRepositoryMetadataClient({
     ...input.peer,
+    sessionCapabilities: [
+      ...new Set([...(input.peer.sessionCapabilities ?? []), FLEET_SESSION_CAPABILITY.deliveryBundle]),
+    ],
     includeGitMetadata: true,
     actionKind: "task-submit",
     taskId: input.taskId,
@@ -141,6 +144,9 @@ export async function prepareEdgeCompleteDeliveryBundle(input: {
   if (!(await localGitObjectRefStoreAsync.hasCommit(input.workspaceRoot, mergeSha))) return null;
   const metadata = await readFleetRepositoryMetadataClient({
     ...input.peer,
+    sessionCapabilities: [
+      ...new Set([...(input.peer.sessionCapabilities ?? []), FLEET_SESSION_CAPABILITY.deliveryBundle]),
+    ],
     includeGitMetadata: true,
     actionKind: "task-complete",
     taskId: input.taskId,

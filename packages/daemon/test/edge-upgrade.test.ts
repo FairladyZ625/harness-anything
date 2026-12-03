@@ -1,11 +1,13 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { registerDaemonRepo } from "@harness-anything/storage";
+import { resolveHarnessLayout, sha256Text } from "@harness-anything/kernel";
+import { applyCanonicalTree, registerDaemonRepo } from "@harness-anything/storage";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
   checkEdgeUpgradeStatus,
@@ -686,4 +688,110 @@ test("runEdgeUpgrade --auto records circuit break after rollback so second trigg
     lockHeld: false,
   });
   assert.equal(nextDecision.decision, "circuit_broken");
+});
+
+test("runEdgeUpgrade first-sync does not roll back when Windows symlink materialization hits EPERM", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  let head = COMMIT_A;
+  let daemonBuild = COMMIT_A;
+  let daemonPid = 1001;
+  let drifted = false;
+  const linkLogical = "context/development/external-source-packs/personal-agent-context/raw-local/alter-ego-app";
+  const linkTarget = "/Users/example/Projects/alter-ego-app";
+  const layout = resolveHarnessLayout(fixture.repoRoot);
+  const markerPath = path.join(layout.localRoot, "fleet-materialized.json");
+
+  const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  const originalSymlinkSync = fs.symlinkSync;
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  fs.symlinkSync = function failingSymlinkSync() {
+    throw Object.assign(new Error("EPERM: operation not permitted, symlink"), { code: "EPERM" });
+  } as typeof fs.symlinkSync;
+  syncBuiltinESMExports();
+  t.after(() => {
+    fs.symlinkSync = originalSymlinkSync;
+    syncBuiltinESMExports();
+    if (originalPlatformDescriptor) Object.defineProperty(process, "platform", originalPlatformDescriptor);
+  });
+
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    rootDir: fixture.repoRoot,
+    env: {},
+    pollIntervalMs: 5,
+    handoffTimeoutMs: 2_000,
+    readDiskBuildId: () => head,
+    runGit: async (_root, args) => {
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${head}\n`, stderr: "" };
+      if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+      if (args[0] === "status") return { stdout: "", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "--verify") {
+        const ref = args.at(-1)!.replace(/\^\{commit\}$/u, "");
+        if (ref === COMMIT_A || ref === COMMIT_B || ref === "main")
+          return { stdout: `${ref === "main" ? COMMIT_A : ref}\n`, stderr: "" };
+        throw new Error("not found");
+      }
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async (invocation) => {
+      head = invocation.ref;
+      drifted = true;
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    },
+    requestDaemonRpc: async (_socket, method) => {
+      if (method === "daemon.status") {
+        if (drifted) {
+          drifted = false;
+          daemonBuild = head;
+          daemonPid = 2002;
+        }
+        return {
+          ok: true,
+          pid: daemonPid,
+          build: { commit: daemonBuild, loadedBuildId: daemonBuild, diskBuildId: head, drifted: false },
+        };
+      }
+      if (method === "repo.fleet.overview.read") {
+        return { ok: true, center: { commitSha: COMMIT_B } };
+      }
+      if (method === "daemon.fleet.edge.sync") {
+        try {
+          const materialized = applyCanonicalTree({
+            layout,
+            markerPath,
+            generation: 1,
+            revision: 42,
+            entries: new Map([
+              [linkLogical, { sha256: sha256Text(linkTarget), mediaType: "application/vnd.harness.symbolic-link" }],
+            ]),
+            readContent: (logical) => (logical === linkLogical ? Buffer.from(linkTarget, "utf8") : null),
+          });
+          return {
+            ok: materialized.dirtyPaths.length === 0,
+            ackCut: 42,
+            lagRevisions: 0,
+            mirrorOutcome: "applied",
+          };
+        } catch (error) {
+          const code =
+            typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+              ? error.code
+              : "EPERM";
+          return {
+            ok: false,
+            code,
+            error: { code, hint: `First sync failed for ${fixture.repoId} (${code})` },
+          };
+        }
+      }
+      throw new Error(`unexpected RPC ${method}`);
+    },
+  });
+
+  assert.equal(receipt.ok, true, JSON.stringify(receipt));
+  assert.equal(receipt.outcome, "upgraded");
+  assert.equal(receipt.rolledBack, false);
+  assert.equal(readFileSync(path.join(layout.authoredRoot, ...linkLogical.split("/")), "utf8"), linkTarget);
 });
