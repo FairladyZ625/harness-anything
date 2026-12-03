@@ -190,7 +190,8 @@ export async function consumeRemoteQueuedSteersOnEdge(input: {
       const pending = collectPendingRemoteSteers(projection, inboxId, trigger, lineage);
       if (pending.length === 0) return { kind: "empty" as const };
       const snapshot = projection.read(trigger.taskId).snapshot;
-      const arrangementAgentId = currentExecutionArrangement(snapshot)?.agentId ?? null;
+      const arrangement = currentExecutionArrangement(snapshot);
+      const arrangementAgentId = arrangement?.agentId ?? null;
       const effectiveAgentId = arrangementAgentId ?? trigger.previousAgentId ?? null;
       const kind = trigger.previousKindId ? runtimeKindForId(trigger.previousKindId) : null;
       const previousIdentity = buildContinuationIdentityKey({
@@ -232,6 +233,7 @@ export async function consumeRemoteQueuedSteersOnEdge(input: {
         kind: "ready" as const,
         lineage,
         effectiveAgentId,
+        arrangementId: arrangement?.id,
         continuationSafety,
         canInPlaceResume,
         items,
@@ -257,6 +259,7 @@ export async function consumeRemoteQueuedSteersOnEdge(input: {
       prompt,
       dispatchKey: suffix ? `${lineageDispatchKey}:${suffix}` : lineageDispatchKey,
       ...(inspected.effectiveAgentId ? { agentId: inspected.effectiveAgentId } : {}),
+      ...(inspected.arrangementId ? { arrangementId: inspected.arrangementId } : {}),
       ...(!inspected.effectiveAgentId && trigger.previousInstanceId
         ? { runtimeInstanceId: trigger.previousInstanceId }
         : {}),
@@ -280,6 +283,7 @@ export async function consumeRemoteQueuedSteersOnEdge(input: {
         prompt: resumePrompt,
         dispatchKey: lineageDispatchKey,
         ...(inspected.effectiveAgentId ? { agentId: inspected.effectiveAgentId } : {}),
+        ...(inspected.arrangementId ? { arrangementId: inspected.arrangementId } : {}),
       };
       const attemptResume = async (): Promise<
         | { readonly resumed: JsonObject; readonly downgradeReasonCode: null }

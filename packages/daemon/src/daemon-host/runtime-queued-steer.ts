@@ -601,7 +601,8 @@ export async function consumeQueuedSteersAfterTurn(
 
     const currentProjection = context.requiredRuntimeProjection(context.input),
       taskSnapshot = currentProjection.read(trigger.taskId).snapshot,
-      arrangementAgentId = currentExecutionArrangement(taskSnapshot)?.agentId ?? null,
+      arrangement = currentExecutionArrangement(taskSnapshot),
+      arrangementAgentId = arrangement?.agentId ?? null,
       effectiveAgentId = arrangementAgentId ?? trigger.previousAgentId ?? null,
       kind = trigger.previousKindId ? runtimeKindForId(trigger.previousKindId) : null,
       previousIdentity = buildContinuationIdentityKey({
@@ -670,6 +671,7 @@ export async function consumeQueuedSteersAfterTurn(
       dispatchKey: keySuffix ? `${lineageDispatchKey}:${keySuffix}` : lineageDispatchKey,
       ...(trigger.threadMode ? { thread: true } : {}),
       ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
+      ...(arrangement ? { arrangementId: arrangement.id } : {}),
       ...(!effectiveAgentId && trigger.previousInstanceId ? { runtimeInstanceId: trigger.previousInstanceId } : {}),
       ...(trigger.previousModel ? { model: trigger.previousModel } : {}),
       ...(trigger.previousPermissionMode ? { permissionMode: trigger.previousPermissionMode } : {}),
@@ -758,6 +760,7 @@ export async function consumeQueuedSteersAfterTurn(
         dispatchKey: lineageDispatchKey,
         ...(trigger.threadMode ? { thread: true } : {}),
         ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
+        ...(arrangement ? { arrangementId: arrangement.id } : {}),
       };
       const authorizedResume = await authorizeContinuation(resumePayload, "resume");
       const spawnTurn = context.spawnQueuedSteerTurn;

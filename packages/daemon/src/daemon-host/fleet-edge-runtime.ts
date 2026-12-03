@@ -578,7 +578,7 @@ export function openFleetEdgeRuntime(input: {
         );
       },
       runtimeControlReceipt: (runtimeSessionId) => runtimeControlReceipts.get(runtimeSessionId) ?? null,
-      taskContext: async (taskId, missionName, review, onClaimed, purpose) => {
+      taskContext: async (taskId, missionName, review, onClaimed, purpose, arrangementId) => {
         const { request, centerWriteWaitMs, writePeer } = context();
 
         await pullRuntimeReplica();
@@ -619,6 +619,7 @@ export function openFleetEdgeRuntime(input: {
                     kind: "task-start",
                     taskId,
                     ...(activeExecution ? { executionId: activeExecution.executionId } : {}),
+                    ...(arrangementId ? { arrangementId } : {}),
                   },
                   waitMs: centerWriteWaitMs,
                   timeoutMs: centerWriteWaitMs + daemonProtocolFleetPolicy.defaultValue.fleet.receiptResponseOverheadMs,

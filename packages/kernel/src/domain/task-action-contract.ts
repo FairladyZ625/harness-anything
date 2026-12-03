@@ -410,6 +410,7 @@ export const declarations: readonly Declaration[] = Object.freeze([
       wire(cli("stackOn", "string", false, "--stack-on"), { pattern: "^[A-Za-z0-9_-]{1,96}$" }),
       expectedVersion,
       wire(cli("executionId", "string", false, "--execution-id"), { pattern: "^[A-Za-z0-9_-]{1,96}$" }),
+      field("arrangementId", "string"),
       wire(
         cli("ttlMs", "number", false, "--ttl-ms", "single", {
           regex: "^[1-9][0-9]*$",

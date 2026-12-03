@@ -401,6 +401,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
           : requiredRuntimeSpawnText(payload.taskId, "taskId"),
       requestedExecutionId =
         payload.executionId === undefined ? undefined : requiredRuntimeSpawnText(payload.executionId, "executionId"),
+      requestedArrangementId =
+        payload.arrangementId === undefined
+          ? undefined
+          : requiredRuntimeSpawnText(payload.arrangementId, "arrangementId"),
       decisionReviewTarget = parseDecisionReviewTarget(payload.reviewTarget),
       taskReviewTarget = parseTaskReviewTarget(payload.reviewTarget),
       providerSessionId =
@@ -432,6 +436,8 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
               (release) => {
                 claim.release = release;
               },
+              undefined,
+              requestedArrangementId,
             )
           : null,
       projection = input.remote ? null : requiredRuntimeProjection(input);
@@ -505,15 +511,12 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         requestedDispatchId && projection
           ? projection.readRuntimeDispatchById(requestedDispatchId)?.event.payload.dispatchKey
           : undefined,
-      arrangementId =
-        payload.arrangementId !== undefined
-          ? requiredRuntimeSpawnText(payload.arrangementId, "arrangementId")
-          : arrangementKey &&
-              (inheritedFallback?.rootDispatchKey === arrangementKey ||
-                resumeKey === arrangementKey ||
-                resumeKey?.startsWith(`${arrangementKey}:fallback:`))
-            ? arrangement?.id
-            : undefined;
+      continuesArrangement =
+        arrangementKey !== undefined &&
+        (inheritedFallback?.rootDispatchKey === arrangementKey ||
+          resumeKey === arrangementKey ||
+          resumeKey?.startsWith(`${arrangementKey}:fallback:`)),
+      arrangementId = requestedArrangementId ?? (continuesArrangement ? arrangement?.id : undefined);
     if (taskId && !input.remote && !reviewerBinding) {
       if (
         !dryRun &&
