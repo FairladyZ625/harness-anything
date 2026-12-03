@@ -1,4 +1,3 @@
-import { consumeKnownError } from "@harness-anything/kernel";
 import { localGitObjectRefStore } from "@harness-anything/storage";
 import type { TaskGitProbe } from "@harness-anything/application/internal/queries/task-query-ports.ts";
 import {
@@ -89,16 +88,14 @@ export function requestGitFacts(): RequestGitFacts {
   const answer = (questions: Questions) => {
     for (const [rootDir, entries] of groupBy([...questions.commits.entries()], ([, { rootDir }]) => rootDir)) {
       const batchable = entries.filter(([, { revision }]) => /^[^\s\p{Cc}]+$/u.test(revision)),
-        resolved = batched(() =>
-          localGitObjectRefStore.resolveCommits(
-            rootDir,
-            batchable.map(([, { revision }]) => revision),
-          ),
+        resolved = localGitObjectRefStore.resolveCommits(
+          rootDir,
+          batchable.map(([, { revision }]) => revision),
         );
       for (const [entryKey, { revision }] of entries)
         commits.set(
           entryKey,
-          resolved?.has(revision)
+          resolved.has(revision)
             ? resolved.get(revision) !== null
             : localGitObjectRefStore.hasCommit(rootDir, revision),
         );
@@ -107,16 +104,18 @@ export function requestGitFacts(): RequestGitFacts {
     // common delivery shape (the delivered head is the merge commit or one of its parents).
     for (const [rootDir, entries] of groupBy([...questions.ancestry.entries()], ([, { rootDir }]) => rootDir)) {
       const direct = entries.filter(
-          ([, { ancestor, descendant }]) => FULL_COMMIT_ID.test(ancestor) && FULL_COMMIT_ID.test(descendant),
+          ([, { ancestor, descendant }]) =>
+            FULL_COMMIT_ID.test(ancestor) &&
+            FULL_COMMIT_ID.test(descendant) &&
+            commits.get(key(rootDir, ancestor)) === true &&
+            commits.get(key(rootDir, descendant)) === true,
         ),
-        parents = batched(() =>
-          localGitObjectRefStore.commitParents(
-            rootDir,
-            direct.map(([, { descendant }]) => descendant),
-          ),
+        parents = localGitObjectRefStore.commitParents(
+          rootDir,
+          direct.map(([, { descendant }]) => descendant),
         );
       for (const [entryKey, { ancestor, descendant }] of direct) {
-        const read = parents?.get(descendant);
+        const read = parents.get(descendant);
         if (read !== undefined && (ancestor === descendant || read.includes(ancestor))) {
           ancestry.set(entryKey, true);
           questions.ancestry.delete(entryKey);
@@ -127,15 +126,20 @@ export function requestGitFacts(): RequestGitFacts {
       key(rootDir, descendant),
     )) {
       const { rootDir, descendant } = entries[0]![1],
-        candidates = entries.map(([, { ancestor }]) => ancestor),
+        batchable = entries.filter(
+          ([, { ancestor }]) => FULL_COMMIT_ID.test(ancestor) && commits.get(key(rootDir, ancestor)) === true,
+        ),
+        candidates = batchable.map(([, { ancestor }]) => ancestor),
         reached =
-          entries.length > 1 && candidates.every((candidate) => FULL_COMMIT_ID.test(candidate))
-            ? batched(() => localGitObjectRefStore.ancestorsOf(rootDir, candidates, descendant))
+          batchable.length > 1 && commits.get(key(rootDir, descendant)) === true
+            ? localGitObjectRefStore.ancestorsOf(rootDir, candidates, descendant)
             : null;
       for (const [entryKey, { ancestor }] of entries)
         ancestry.set(
           entryKey,
-          reached ? reached.has(ancestor) : localGitObjectRefStore.isAncestor(rootDir, ancestor, descendant),
+          reached && commits.get(key(rootDir, ancestor)) === true
+            ? reached.has(ancestor)
+            : localGitObjectRefStore.isAncestor(rootDir, ancestor, descendant),
         );
     }
   };
@@ -167,16 +171,6 @@ function remember<T>(facts: Map<string, unknown>, factKey: string, read: () => T
   const value = read();
   facts.set(factKey, value);
   return value;
-}
-
-/** A batch that Git refuses (an unknown object among the candidates) is answered pair by pair. */
-function batched<T>(read: () => T): T | null {
-  try {
-    return read();
-  } catch (error) {
-    consumeKnownError(error);
-    return null;
-  }
 }
 
 function groupBy<T>(values: readonly T[], keyOf: (value: T) => string): Map<string, T[]> {
