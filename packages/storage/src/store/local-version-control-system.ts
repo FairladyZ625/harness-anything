@@ -332,6 +332,10 @@ function localGitBytes(repoRoot: string, args: readonly string[], input?: Uint8A
     });
   }
 }
+/** One line of a Git batch protocol: a revision with no whitespace or control character. */
+function batchRevision(revision: string): boolean {
+  return /^[^\s\p{Cc}]+$/u.test(revision);
+}
 // Synchronous git input always travels through a regular-file descriptor: a socketpair stdin
 // wedges intermittently on macOS worker threads (task_fc929174), whatever the payload size.
 // This spool is process scratch for one git invocation — never ledger content — so it belongs in
@@ -771,6 +775,73 @@ export const localGitObjectRefStore = Object.freeze({
       consumeKnownError(error);
       return false;
     }
+  },
+  /**
+   * `hasCommit` for many revisions in one process: `cat-file --batch-check` peels each
+   * `<revision>^{commit}` exactly as `cat-file -e` does and answers per input line, so a
+   * page of task reads pays one Git process instead of one per revision. Each revision maps
+   * to the commit it names, or null when it names none. A revision a line protocol cannot
+   * carry is rejected; callers ask those through `hasCommit`.
+   */
+  resolveCommits: (repoRoot: string, revisions: readonly string[]): ReadonlyMap<string, string | null> => {
+    const unique = [...new Set(revisions)];
+    if (unique.length === 0) return new Map();
+    for (const revision of unique)
+      if (!batchRevision(revision)) throw new TypeError(`Revision cannot be batched: ${JSON.stringify(revision)}`);
+    const lines = withStdinFile(
+      repoRoot,
+      ".ha-cat-file-check-",
+      [unique.map((revision) => `${revision}^{commit}\n`).join("")],
+      (inputFd) => localGitBytes(repoRoot, ["cat-file", "--batch-check"], inputFd),
+    )
+      .toString("utf8")
+      .split("\n");
+    return new Map(
+      unique.map((revision, index) => [
+        revision,
+        /^([0-9a-f]{40}|[0-9a-f]{64}) commit \d+$/u.exec(lines[index] ?? "")?.[1] ?? null,
+      ]),
+    );
+  },
+  /**
+   * The candidates `descendant` reaches, in one process: `rev-list ^descendant` lists exactly
+   * the commits the candidates reach and the descendant does not, so a candidate is an
+   * ancestor (or the descendant itself) iff it is absent from that list — the relation
+   * `merge-base --is-ancestor` answers one pair at a time. Candidates are full commit ids.
+   */
+  ancestorsOf: (repoRoot: string, candidates: readonly string[], descendant: string): ReadonlySet<string> => {
+    const unique = [...new Set(candidates)];
+    if (unique.length === 0) return new Set();
+    if (!batchRevision(descendant) || unique.some((candidate) => !/^([0-9a-f]{40}|[0-9a-f]{64})$/u.test(candidate)))
+      throw new TypeError("Ancestry candidates must be full commit ids and the descendant a batchable revision.");
+    const unreached = new Set(
+      withStdinFile(repoRoot, ".ha-rev-list-", [unique.map((candidate) => `${candidate}\n`).join("")], (inputFd) =>
+        localGitBytes(repoRoot, ["rev-list", `^${descendant}`, "--stdin"], inputFd),
+      )
+        .toString("utf8")
+        .split("\n"),
+    );
+    return new Set(unique.filter((candidate) => !unreached.has(candidate)));
+  },
+  /** Each commit's parents in one process (`rev-list --no-walk --parents`). Commits are full ids. */
+  commitParents: (repoRoot: string, commits: readonly string[]): ReadonlyMap<string, readonly string[]> => {
+    const unique = [...new Set(commits)];
+    if (unique.length === 0) return new Map();
+    if (unique.some((commit) => !/^([0-9a-f]{40}|[0-9a-f]{64})$/u.test(commit)))
+      throw new TypeError("Parent reads take full commit ids.");
+    const parents = new Map<string, readonly string[]>();
+    for (const line of withStdinFile(
+      repoRoot,
+      ".ha-rev-list-",
+      [unique.map((commit) => `${commit}\n`).join("")],
+      (inputFd) => localGitBytes(repoRoot, ["rev-list", "--no-walk", "--parents", "--stdin"], inputFd),
+    )
+      .toString("utf8")
+      .split("\n")) {
+      const [commit, ...rest] = line.split(" ");
+      if (commit) parents.set(commit, rest);
+    }
+    return parents;
   },
   pathsMatch: (repoRoot: string, left: string, right: string, targets: readonly string[]): boolean => {
     let batch: string[] = [],

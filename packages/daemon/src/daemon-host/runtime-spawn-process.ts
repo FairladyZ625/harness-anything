@@ -372,19 +372,58 @@ async function awaitRuntimeProcessExit(pids: readonly number[], timeoutMs: numbe
   return survivors;
 }
 
-export async function terminateRuntimeTree(rootDir: string, dispatchId: string, rootPid: number): Promise<void> {
-  if (!Number.isInteger(rootPid) || rootPid < 1) return;
+export async function terminateRuntimeTree(
+  rootDir: string,
+  dispatchId: string,
+  rootPid: number,
+  options?: { readonly graceMs?: number },
+): Promise<{ readonly forceKilled: boolean }> {
+  if (!Number.isInteger(rootPid) || rootPid < 1) return { forceKilled: false };
+  // The daemon is never a member of a provider tree. Refusing here is a failed stop, not a
+  // successful one: a silent return would release the slot while this process was still alive.
+  if (rootPid === process.pid)
+    throw runtimeSpawnError("runtime_cancel_failed", `Runtime cancel left descendant processes alive: ${rootPid}.`);
+  const graceMs = options?.graceMs ?? daemonRuntimePolicy.defaultValue.process.terminationGraceMs;
   if (process.platform === "win32") {
-    requestProcessGroupStop({ pid: rootPid, dispatch: { rootDir, dispatchId } });
-    return;
+    if (options?.graceMs === undefined) {
+      requestProcessGroupStop({ pid: rootPid, dispatch: { rootDir, dispatchId } });
+      return { forceKilled: true };
+    }
+    terminateRuntimeProcess({ killed: false, pid: rootPid, kill: () => false }, false);
+    const descendants = await liveDescendantPidsOf(rootPid);
+    const watched = [rootPid, ...(descendants.available ? descendants.pids : [])];
+    let survivors = await awaitRuntimeProcessExit(watched, graceMs);
+    const forceKilled = survivors.length > 0 || !descendants.available;
+    if (forceKilled) {
+      terminateRuntimeProcess({ killed: false, pid: rootPid, kill: () => false }, true);
+      appendRuntimeWorkerRecord(rootDir, dispatchId, {
+        kind: "process_force_killed",
+        occurredAt: new Date().toISOString(),
+        rootPid,
+        reasonCode: "owner_cancel_force_kill",
+      });
+      survivors = await awaitRuntimeProcessExit(survivors, graceMs);
+    }
+    if (survivors.length > 0)
+      throw runtimeSpawnError(
+        "runtime_cancel_failed",
+        `Runtime cancel left descendant processes alive: ${survivors.join(", ")}.`,
+      );
+    return { forceKilled };
   }
   let allRows: readonly ProcessTableRow[];
   try {
     allRows = await readPosixProcessRows();
   } catch (error) {
     consumeKnownError(error);
-    terminateRuntimePid(rootPid);
-    return;
+    terminateRuntimePid(rootPid, "SIGKILL");
+    appendRuntimeWorkerRecord(rootDir, dispatchId, {
+      kind: "process_force_killed",
+      occurredAt: new Date().toISOString(),
+      rootPid,
+      reasonCode: "owner_cancel_force_kill",
+    });
+    return { forceKilled: true };
   }
   const rows = descendantProcessRows(allRows, rootPid),
     pids = rows.map(({ pid }) => pid),
@@ -400,15 +439,22 @@ export async function terminateRuntimeTree(rootDir: string, dispatchId: string, 
     processGroupIds,
   });
   signalRuntimeTargets(rows, rootPid, ownProcessGroupId, "SIGTERM");
-  let survivors = await awaitRuntimeProcessExit(pids, daemonRuntimePolicy.defaultValue.process.terminationGraceMs);
-  if (survivors.length > 0) {
+  let survivors = await awaitRuntimeProcessExit(pids, graceMs);
+  const forceKilled = survivors.length > 0;
+  if (forceKilled) {
     signalRuntimeTargets(
       rows.filter(({ pid }) => survivors.includes(pid)),
       rootPid,
       ownProcessGroupId,
       "SIGKILL",
     );
-    survivors = await awaitRuntimeProcessExit(pids, daemonRuntimePolicy.defaultValue.process.terminationGraceMs);
+    appendRuntimeWorkerRecord(rootDir, dispatchId, {
+      kind: "process_force_killed",
+      occurredAt: new Date().toISOString(),
+      rootPid,
+      reasonCode: "owner_cancel_force_kill",
+    });
+    survivors = await awaitRuntimeProcessExit(pids, graceMs);
   }
   appendRuntimeWorkerRecord(rootDir, dispatchId, {
     kind: "process_descendants_terminated",
@@ -421,6 +467,7 @@ export async function terminateRuntimeTree(rootDir: string, dispatchId: string, 
       "runtime_cancel_failed",
       `Runtime cancel left descendant processes alive: ${survivors.join(", ")}.`,
     );
+  return { forceKilled };
 }
 
 export function launchExitNotification(input: {
@@ -788,9 +835,9 @@ function observeDispatchProcess(
       requestProcessGroupStop({ pid, dispatch: { rootDir, dispatchId } });
       removeRuntimeCallbackRelay(dispatchId);
     },
-    terminateTree: async () => {
+    terminateTree: async (options) => {
       try {
-        await terminateRuntimeTree(rootDir, dispatchId, pid);
+        await terminateRuntimeTree(rootDir, dispatchId, pid, options);
       } finally {
         removeRuntimeCallbackRelay(dispatchId);
       }

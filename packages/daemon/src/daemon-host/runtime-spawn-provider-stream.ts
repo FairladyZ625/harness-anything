@@ -145,7 +145,7 @@ export async function consumeProviderLine(
   // The worker host persists provider frames before the daemon tails them.  Persistence
   // provenance controls whether we append a duplicate record, not whether the frame is
   // meaningful progress for the idle watchdog.
-  active.recordProviderProgress?.();
+  await active.recordProviderProgress?.();
   let parsed: ProviderFrame;
   try {
     parsed = context.parseProviderFrame(active.kindId, scrubProviderValue(value) as Record<string, unknown>);

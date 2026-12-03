@@ -79,6 +79,8 @@ export interface FleetDispatchFact {
   readonly agentName: string | null;
   readonly startedAt: string;
   readonly status: string;
+  readonly lastObservedAt?: string | null;
+  readonly cancelRequestedAt?: string | null;
 }
 
 /** canonical 事件摘要(来自 observe.tail kind=events 的条目)。 */
@@ -133,6 +135,10 @@ export interface FleetTaskLeaseRow {
   readonly agentLabel: string | null;
   readonly startedAt: string | null;
   readonly dispatchStatus: string | null;
+  readonly lastObservedAt?: string | null;
+  readonly runningForMs?: number;
+  readonly idleForMs?: number;
+  readonly cancelRequestedAt?: string | null;
 }
 
 type RedactableRows<T> = readonly T[] | { readonly redacted: string };
@@ -169,6 +175,8 @@ export interface FleetNodeRow {
   readonly replicaReason: string;
   readonly watch: FleetFieldState;
   readonly lastFailure: FleetFieldState;
+  /** Active leases whose cancel was recorded and whose slot is still held. Absent when leases are redacted. */
+  readonly pendingCancelCount?: number;
 }
 
 export interface FleetLinkRow {
@@ -291,7 +299,10 @@ export function buildFleetOverview(input: FleetOverviewInput): FleetOverviewResu
       replica = isCenter ? null : (replicaByNode.get(nodeId) ?? null),
       session = sessionByNode.get(nodeId),
       activity = activityByNode.get(nodeId),
-      redaction = input.leaseReads.ok ? null : { redacted: input.leaseReads.code };
+      redaction = input.leaseReads.ok ? null : { redacted: input.leaseReads.code },
+      leases = input.leaseReads.ok
+        ? leaseRows(leasesByNode.get(nodeId) ?? [], dispatchByTask, input.generatedAt)
+        : { redacted: input.leaseReads.code };
     return {
       nodeId,
       role: isCenter ? "center" : "edge",
@@ -316,9 +327,10 @@ export function buildFleetOverview(input: FleetOverviewInput): FleetOverviewResu
                 ? "connected"
                 : `disconnected; lastOnlineAt=${session.lastOnlineAt ?? "unavailable (no-replication-session-observed)"}`,
             },
-      leases: input.leaseReads.ok
-        ? leaseRows(leasesByNode.get(nodeId) ?? [], dispatchByTask)
-        : { redacted: input.leaseReads.code },
+      leases,
+      ...(Array.isArray(leases)
+        ? { pendingCancelCount: leases.filter((lease) => typeof lease.cancelRequestedAt === "string").length }
+        : {}),
       recentTasks: redaction ?? activity?.recentTasks.slice(0, FLEET_RECENT_TASK_LIMIT) ?? [],
       recentDispatches: redaction ?? activity?.recentDispatches.slice(0, FLEET_RECENT_DISPATCH_LIMIT) ?? [],
       recentEvents:
@@ -436,9 +448,16 @@ function moreRecentlyAcked(candidate: FleetReplicaStatus, existing: FleetReplica
 function leaseRows(
   leases: readonly FleetLeaseFact[],
   dispatchByTask: ReadonlyMap<string, FleetDispatchFact>,
+  generatedAt: string,
 ): readonly FleetTaskLeaseRow[] {
+  const nowMs = Date.parse(generatedAt);
   return leases.map((lease) => {
-    const dispatch = dispatchByTask.get(lease.taskId) ?? null;
+    const dispatch = dispatchByTask.get(lease.taskId) ?? null,
+      startedMs = dispatch?.startedAt === undefined ? Number.NaN : Date.parse(dispatch.startedAt),
+      observedMs =
+        dispatch?.lastObservedAt === undefined || dispatch.lastObservedAt === null
+          ? Number.NaN
+          : Date.parse(dispatch.lastObservedAt);
     return {
       taskId: lease.taskId,
       title: lease.title,
@@ -455,6 +474,10 @@ function leaseRows(
       agentLabel: dispatch?.agentName ?? null,
       startedAt: dispatch?.startedAt ?? null,
       dispatchStatus: dispatch?.status ?? null,
+      ...(dispatch?.lastObservedAt === undefined ? {} : { lastObservedAt: dispatch.lastObservedAt }),
+      ...(Number.isFinite(nowMs) && Number.isFinite(startedMs) ? { runningForMs: Math.max(0, nowMs - startedMs) } : {}),
+      ...(Number.isFinite(nowMs) && Number.isFinite(observedMs) ? { idleForMs: Math.max(0, nowMs - observedMs) } : {}),
+      ...(dispatch?.cancelRequestedAt === undefined ? {} : { cancelRequestedAt: dispatch.cancelRequestedAt }),
     };
   });
 }
@@ -583,10 +606,22 @@ function validateNodeRow(node: unknown, at: string): readonly string[] {
   for (const field of ["owner", "build", "online", "watch", "lastFailure"] as const)
     errors.push(...validateFieldState(row[field], `${at}.${field}`));
   if (typeof row.replicaReason !== "string") errors.push(`${at}.replicaReason must be a string`);
+  if (
+    row.pendingCancelCount !== undefined &&
+    (typeof row.pendingCancelCount !== "number" ||
+      !Number.isSafeInteger(row.pendingCancelCount) ||
+      row.pendingCancelCount < 0)
+  )
+    errors.push(`${at}.pendingCancelCount must be a non-negative integer`);
   if (Array.isArray(row.leases)) {
     for (const [index, lease] of row.leases.entries()) {
       const entry = lease as Record<string, unknown>;
       if (typeof entry.taskId !== "string") errors.push(`${at}.leases[${index}].taskId must be a string`);
+      for (const field of ["runningForMs", "idleForMs"] as const) {
+        const value = entry[field];
+        if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0))
+          errors.push(`${at}.leases[${index}].${field} must be a non-negative integer`);
+      }
     }
   } else if (
     row.leases === null ||
@@ -771,6 +806,10 @@ export async function readFleetOverviewFromHost(input: {
             agentName: row.agentName ?? null,
             startedAt: row.startedAt,
             status: row.status,
+            ...(row.lastObservedAt === undefined ? {} : { lastObservedAt: row.lastObservedAt }),
+            ...(row.lifecycle?.cancelRequestedAt === undefined
+              ? {}
+              : { cancelRequestedAt: row.lifecycle.cancelRequestedAt }),
           })),
         );
       }

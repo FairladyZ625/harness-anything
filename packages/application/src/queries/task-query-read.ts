@@ -140,6 +140,8 @@ export interface TaskQueryJudgments {
   readonly closeout: (
     ...args: [...Parameters<typeof closeoutReadiness>, rootDir?: string]
   ) => ReturnType<typeof closeoutReadiness>;
+  /** Gathers the evidence a page of `closeout` verdicts will ask, so a host can answer it in batches. */
+  readonly prepareCloseout?: (snapshots: readonly Parameters<typeof closeoutReadiness>[0][], rootDir: string) => void;
   readonly blocking: typeof blockingOf;
 }
 export function makeTaskQueryReadModel(input: {
@@ -384,25 +386,30 @@ export function makeTaskQueryReadModel(input: {
       if (edge.state === "active" && edge.direction === "directed" && edge.relationType === "derives")
         activeDerives.set(edge.targetRef, [...(activeDerives.get(edge.targetRef) ?? []), edge]);
     const decisions = new Map(decisionRead.decisions.map((row) => [row.decisionId, row]));
+    const snapshots = lifecycle.rows.map((row) => {
+      const task = row.snapshot.task,
+        assignment = assignmentByTaskId.get(row.taskId) ?? null;
+      return task == null
+        ? row.snapshot
+        : {
+            ...row.snapshot,
+            task: { ...task, assignment: assignment === null ? null : assignmentFromRelation(assignment) },
+          };
+    });
+    // One page asks its closeout evidence together; the per-row verdicts below read those answers.
+    judgments.prepareCloseout?.(snapshots, rootDir);
     const result: Omit<DaemonTaskSnapshotListResult, "invalidRows"> = {
       ok: true,
       ...lifecycle,
-      rows: lifecycle.rows.map((row) => {
+      rows: lifecycle.rows.map((row, index) => {
         const task = row.snapshot.task,
-          assignment = assignmentByTaskId.get(row.taskId) ?? null,
           assignmentRevision = Math.max(
             row.workspaceRevision,
             ...assignmentRead.rows
               .filter(({ sourceRef }) => sourceRef === `task/${row.taskId}`)
               .map(({ workspaceRevision }) => workspaceRevision ?? 0),
           ),
-          snapshot: typeof row.snapshot =
-            task == null
-              ? row.snapshot
-              : {
-                  ...row.snapshot,
-                  task: { ...task, assignment: assignment === null ? null : assignmentFromRelation(assignment) },
-                },
+          snapshot = snapshots[index]!,
           metadata = task?.metadata,
           disposition = taskPackageDisposition(task?.packageDisposition),
           derived = activeDerives.get(`task/${row.taskId}`) ?? [],
