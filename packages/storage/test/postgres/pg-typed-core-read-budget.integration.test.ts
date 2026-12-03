@@ -133,6 +133,89 @@ test("batched task hydration keeps decision-relation SQL constant across candida
   }
 });
 
+test("fleet lease reads stay inside the live-lease index range", async () => {
+  const fixture = await pgRuntimeFixture(),
+    scope = { tenantId: "fleet-lease-budget", projectId: "fleet-lease-budget", policyEpoch: 1 },
+    taskSnapshot = reduceTaskEvent(
+      emptyTaskLifecycleSnapshot(),
+      lifecycleFixture({ taskId: "fleet-lease-template" }).events[0]!,
+    ),
+    plans: unknown[] = [],
+    source = createPgTaskProjectionSource({
+      pool: tracedPgReads(fixture.pool, plans, (sql) => /^\s*(SELECT|WITH)\b/iu.test(sql)),
+      scope,
+      repoId: "fleet-lease-budget",
+      ownsPool: false,
+    });
+  try {
+    await withPostgresTransaction(
+      fixture.adminPool,
+      async (client) => {
+        await client.query(
+          `INSERT INTO ha_repo_heads
+        (tenant_id,project_id,policy_epoch,repo_id,revision,head_op_id,head_event_digest,head_digest)
+        VALUES($1,$2,$3,'fleet-lease-budget',10010,'fixture','fixture','fixture')`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch],
+        );
+        await client.query(
+          `INSERT INTO ha_projection_meta
+        (tenant_id,project_id,policy_epoch,schema_version,watermark,source_revision)
+        VALUES($1,$2,$3,$4,10010,10010)`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, PG_PROJECTION_SCHEMA_VERSION],
+        );
+        await client.query(
+          `INSERT INTO ha_task_snapshots
+        (tenant_id,project_id,policy_epoch,task_id,workspace_revision,snapshot)
+        SELECT $1,$2,$3,'history-'||lpad(n::text,5,'0'),1,
+          jsonb_set(jsonb_set($4::jsonb,'{task,taskId}',to_jsonb('history-'||lpad(n::text,5,'0'))),
+            '{task,status}','"done"'::jsonb)
+        FROM generate_series(1,10000)n`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, JSON.stringify(taskSnapshot)],
+        );
+        await client.query(
+          `INSERT INTO ha_task_snapshots
+        (tenant_id,project_id,policy_epoch,task_id,workspace_revision,snapshot,raw_lease)
+        SELECT $1,$2,$3,'leased-'||lpad(n::text,2,'0'),1,
+          jsonb_set(jsonb_set($4::jsonb,'{task,taskId}',to_jsonb('leased-'||lpad(n::text,2,'0'))),
+            '{task,status}','"active"'::jsonb),
+          jsonb_build_object('phase','active','expiresAt','2099-01-01T00:00:00.000Z')
+        FROM generate_series(1,10)n`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, JSON.stringify(taskSnapshot)],
+        );
+        await client.query("ANALYZE ha_task_snapshots");
+      },
+      scope,
+    );
+
+    plans.length = 0;
+    const startedAt = performance.now(),
+      result = await source.list({
+        status: "active",
+        statusSource: "raw",
+        leaseOnly: true,
+        presentationStatus: false,
+        limit: 500,
+      }),
+      elapsedMs = performance.now() - startedAt,
+      taskReads = plans.filter((plan) => /ha_task_snapshots/iu.test(String((plan as { sql?: unknown }).sql)));
+    assert.equal(result.status, "ready");
+    assert.equal(result.rows.length, 10);
+    assert.deepEqual(
+      result.rows.map(({ taskId }) => taskId),
+      Array.from({ length: 10 }, (_, index) => `leased-${String(index + 1).padStart(2, "0")}`),
+    );
+    assert.equal(taskReads.length, 1);
+    const visited = pgTableRowsVisited(taskReads, "ha_task_snapshots");
+    process.stdout.write(
+      `FLEET_LEASE_BUDGET ${JSON.stringify({ historicalTasks: 10000, liveLeases: 10, queries: taskReads.length, visited, elapsedMs })}\n`,
+    );
+    assert.ok(visited <= 10, `live lease query visited ${visited} rows for 10 leases`);
+  } finally {
+    await fixture.pool.end();
+    await fixture.close();
+  }
+});
+
 test("typed-core ready-cut result budgets at 100001 rows", async (t) => {
   const fixture = await pgRuntimeFixture(),
     scope = { tenantId: "typed-budget", projectId: "typed-budget", policyEpoch: 1 },
