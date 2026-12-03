@@ -4,6 +4,7 @@ import test from "node:test";
 import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
 import {
   createBackgroundAutoDispatchSessionGuard,
+  isUnconfiguredRemoteEdgeErrorCode,
   openNodeAutoDispatchLoop,
   type NodeAutoDispatchCandidate,
 } from "../src/daemon-host/node-auto-dispatch.ts";
@@ -347,4 +348,28 @@ test("node auto-dispatch loop consumes lifetime signal abort before close while 
   failed.releaseRead();
   await assert.rejects(closingFailed, /unrelated dispatch scan failure/u);
   await assert.rejects(failed.scan, /unrelated dispatch scan failure/u);
+
+  const cancelledRead = Object.assign(new Error("Repository read was cancelled before execution."), {
+    code: "read_aborted",
+  });
+  const readAbortedLoop = gatedLoop(new AbortController().signal, () => cancelledRead);
+  await readAbortedLoop.reading;
+  const closingReadAborted = readAbortedLoop.loop.close();
+  readAbortedLoop.releaseRead();
+  await closingReadAborted;
+  await readAbortedLoop.scan;
+});
+
+test("isUnconfiguredRemoteEdgeErrorCode matches missing, invalid, unreadable, and residue configs", () => {
+  for (const code of [
+    "fleet_edge_config_missing",
+    "fleet_edge_config_invalid",
+    "fleet_edge_config_unreadable",
+    "fleet_edge_config_workspace_residue",
+  ]) {
+    assert.equal(isUnconfiguredRemoteEdgeErrorCode(code), true, code);
+  }
+  for (const code of ["authorization_denied", "human_confirmation_required", undefined, null]) {
+    assert.equal(isUnconfiguredRemoteEdgeErrorCode(code), false);
+  }
 });

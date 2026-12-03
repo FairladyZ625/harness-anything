@@ -59,6 +59,7 @@ import {
 } from "./node-auto-claim.ts";
 import {
   createBackgroundAutoDispatchSessionGuard,
+  isUnconfiguredRemoteEdgeErrorCode,
   openNodeAutoDispatchLoop,
   parseNodeAutoDispatchSnapshot,
   type NodeAutoDispatchCandidate,
@@ -520,17 +521,25 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   const readAutoDispatchCandidates = async (
     repo: AutoClaimRepo,
     signal: AbortSignal,
-  ): Promise<readonly NodeAutoDispatchCandidate[]> =>
-    autoDispatchSessionGuard.readIfAuthenticated(repo, async () => {
-      const result = await forwardRuntime({
-        repoId: repo.repoId,
-        method: "repo.tasks.autoDispatchCandidates",
-        action: {},
-        auth: { transportKind: "unix-socket", connectionSignal: signal },
+  ): Promise<readonly NodeAutoDispatchCandidate[]> => {
+    try {
+      if (!readFleetEdgeConfig(input.userRoot, repo.repoId)) return [];
+      return await autoDispatchSessionGuard.readIfAuthenticated(repo, async () => {
+        const result = await forwardRuntime({
+          repoId: repo.repoId,
+          method: "repo.tasks.autoDispatchCandidates",
+          action: {},
+          auth: { transportKind: "unix-socket", connectionSignal: signal },
+        });
+        if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
+        return parseNodeAutoDispatchSnapshot(result).candidates;
       });
-      if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
-      return parseNodeAutoDispatchSnapshot(result).candidates;
-    });
+    } catch (error) {
+      if (signal.aborted || closeController.signal.aborted) throw error;
+      if (isUnconfiguredRemoteEdgeErrorCode(runtimeErrorCode(error))) return [];
+      throw error;
+    }
+  };
   const autoDispatchLoop = openNodeAutoDispatchLoop({
     signal: closeController.signal,
     read: async (signal) =>

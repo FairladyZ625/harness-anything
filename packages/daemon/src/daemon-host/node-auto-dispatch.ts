@@ -61,6 +61,28 @@ export function parseNodeAutoDispatchSnapshot(value: unknown): NodeAutoDispatchS
   return { schema: "node-auto-dispatch-candidates/v1", candidates };
 }
 
+const unconfiguredRemoteEdgeErrorCodes = new Set([
+  "fleet_edge_config_missing",
+  "fleet_edge_config_invalid",
+  "fleet_edge_config_unreadable",
+  "fleet_edge_config_workspace_residue",
+]);
+
+/** Returns true when an error code indicates missing, invalid, or unmigrated remote-edge config. */
+export function isUnconfiguredRemoteEdgeErrorCode(code: string | null | undefined): boolean {
+  return typeof code === "string" && unconfiguredRemoteEdgeErrorCodes.has(code);
+}
+
+function isAbortCancellationError(error: unknown): boolean {
+  if (error instanceof Error && error.name === "AbortError") return true;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { readonly code?: unknown }).code === "read_aborted"
+  );
+}
+
 const backgroundHumanAuthCodes = new Set([
   "authentication_required",
   "human_confirmation_required",
@@ -150,6 +172,10 @@ export function openNodeAutoDispatchLoop(input: {
   let closed = false;
   let pending: Promise<void> | null = null;
   let queued = false;
+  const isLoopAbortError = (error: unknown, controller: AbortController): boolean => {
+    if (input.signal?.aborted && (error === input.signal.reason || isAbortCancellationError(error))) return true;
+    return closed && controller.signal.aborted && (error === controller.signal.reason || isAbortCancellationError(error));
+  };
   const scan = async (): Promise<void> => {
     if (closed || input.signal?.aborted) return;
     const controller = new AbortController();
@@ -166,12 +192,7 @@ export function openNodeAutoDispatchLoop(input: {
           spawned = await input.spawn(candidate, controller.signal);
           if (spawned) await spawned.completion;
         } catch (error) {
-          const ownAbort =
-            closed &&
-            controller.signal.aborted &&
-            (error === controller.signal.reason || (error instanceof Error && error.name === "AbortError"));
-          const lifetimeAbort = Boolean(input.signal?.aborted && error === input.signal.reason);
-          if (ownAbort || lifetimeAbort) throw error;
+          if (isLoopAbortError(error, controller)) throw error;
           if ((await input.onFailure?.(candidate, error, controller.signal)) === "continue") continue;
           throw error;
         }
@@ -179,12 +200,7 @@ export function openNodeAutoDispatchLoop(input: {
         accepted.add(candidate.dispatchKey);
       }
     } catch (error) {
-      const closedByOwnController =
-        closed &&
-        controller.signal.aborted &&
-        (error === controller.signal.reason || (error instanceof Error && error.name === "AbortError"));
-      const closedByLifetime = Boolean(input.signal?.aborted && error === input.signal.reason);
-      if (!closedByOwnController && !closedByLifetime) throw error;
+      if (!isLoopAbortError(error, controller)) throw error;
       consumeKnownError(error);
     } finally {
       controllers.delete(controller);
