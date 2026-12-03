@@ -78,11 +78,18 @@ export const POSTGRES_EVENT_OCCURRED_MS_SCHEMA_STATEMENTS: readonly string[] = O
   postgresEventOccurredMsSchemaStatements(),
 );
 
+const CONTENT_BLOB_VALIDATE_CONSTRAINT_STATEMENTS: readonly string[] = Object.freeze([
+  "ALTER TABLE ha_content_blobs VALIDATE CONSTRAINT ha_content_blobs_storage_backend_check",
+  "ALTER TABLE ha_content_blobs VALIDATE CONSTRAINT ha_content_blobs_body_backend_check",
+]);
+
 /**
  * Online-safe schema evolution for `ha_content_blobs` (dec_7570523882C3EEB5122A2B2388):
  * adds `storage_backend` (`DEFAULT 'pg'`, O(1) metadata-only on PG 11+), drops `NOT NULL` on `body`,
- * and replaces the legacy `CHECK (octet_length(body) = size)` with a dual-mode constraint using
- * `NOT VALID` + `VALIDATE CONSTRAINT` on PostgreSQL to avoid blocking concurrent traffic.
+ * and replaces the legacy `CHECK (octet_length(body) = size)` with a dual-mode constraint.
+ * On PostgreSQL the lock-taking DDL only adds constraints `NOT VALID` (no table scan); the full-table
+ * `VALIDATE CONSTRAINT` scans are separate trailing statements. Callers must run the returned
+ * statements in autocommit mode for the ACCESS EXCLUSIVE lock to be released before validation.
  */
 export function postgresContentBlobSchemaStatements(
   capabilities: PgDialectCapabilities = STANDARD_POSTGRES_DIALECT_CAPABILITIES,
@@ -91,8 +98,7 @@ export function postgresContentBlobSchemaStatements(
       capabilities.engine === "postgresql"
         ? `ALTER TABLE ha_content_blobs
              ADD CONSTRAINT ha_content_blobs_storage_backend_check
-             CHECK (storage_backend IN ('pg', 's3')) NOT VALID;
-           ALTER TABLE ha_content_blobs VALIDATE CONSTRAINT ha_content_blobs_storage_backend_check;`
+             CHECK (storage_backend IN ('pg', 's3')) NOT VALID;`
         : `ALTER TABLE ha_content_blobs
              ADD CONSTRAINT ha_content_blobs_storage_backend_check
              CHECK (storage_backend IN ('pg', 's3'));`,
@@ -101,8 +107,7 @@ export function postgresContentBlobSchemaStatements(
         ? `ALTER TABLE ha_content_blobs
              ADD CONSTRAINT ha_content_blobs_body_backend_check
              CHECK ((storage_backend = 'pg' AND body IS NOT NULL AND octet_length(body) = size)
-                 OR (storage_backend = 's3' AND body IS NULL)) NOT VALID;
-           ALTER TABLE ha_content_blobs VALIDATE CONSTRAINT ha_content_blobs_body_backend_check;`
+                 OR (storage_backend = 's3' AND body IS NULL)) NOT VALID;`
         : `ALTER TABLE ha_content_blobs
              ADD CONSTRAINT ha_content_blobs_body_backend_check
              CHECK ((storage_backend = 'pg' AND body IS NOT NULL AND octet_length(body) = size)
@@ -154,6 +159,10 @@ export function postgresContentBlobSchemaStatements(
         ${addBodyBackendConstraint}
       END IF;
     END $blob_mig$`,
+    // Phase 2 runs as separate statements after the DDL above has committed and released its
+    // ACCESS EXCLUSIVE lock: VALIDATE CONSTRAINT scans existing rows under SHARE UPDATE EXCLUSIVE only,
+    // so reads and writes continue. It is a no-op for constraints that are already valid.
+    ...(capabilities.engine === "postgresql" ? CONTENT_BLOB_VALIDATE_CONSTRAINT_STATEMENTS : []),
   ];
 }
 

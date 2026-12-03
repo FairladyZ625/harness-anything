@@ -118,6 +118,23 @@ test("managed PostgreSQL content blob storage fulfills inline default, online mi
           ).rows[0]!;
           assert.equal(migrated.storage_backend, "pg");
           assert.deepEqual(migrated.body, legacyBody);
+          // The trailing VALIDATE CONSTRAINT statements validated both NOT VALID constraints on the legacy table.
+          const constraints = (
+            await client.query<{ readonly conname: string; readonly convalidated: boolean }>(
+              `SELECT c.conname, c.convalidated FROM pg_catalog.pg_constraint c
+                 JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+                WHERE t.relname = 'ha_content_blobs' AND pg_catalog.pg_table_is_visible(t.oid) AND c.contype = 'c'
+                ORDER BY c.conname`,
+            )
+          ).rows;
+          assert.deepEqual(
+            constraints.filter((row) => row.conname.startsWith("ha_content_blobs_")),
+            [
+              { conname: "ha_content_blobs_body_backend_check", convalidated: true },
+              { conname: "ha_content_blobs_size_check", convalidated: true },
+              { conname: "ha_content_blobs_storage_backend_check", convalidated: true },
+            ],
+          );
 
           // New S3 row with body=NULL and storage_backend='s3' is accepted; invalid combinations are rejected.
           const s3Sha = sha256Bytes(Buffer.from("new-s3-row-after-migration"));
@@ -241,6 +258,23 @@ test("managed PostgreSQL content blob storage fulfills inline default, online mi
           assert.equal(s3.requests.length, 0, `${label}: PG RLS must block before any S3 call`);
         }
 
+        // 4b. RLS admits the scope but the application-layer readers gate rejects a principal outside
+        //     the row's readers set, again before any S3 GetObject (RLS does not compare readers).
+        const outsiderStore = makePostgresTaskEventStore({
+          pool: fixture.pool,
+          repoId,
+          scope: { ...dualScope, readers: ["reader-outsider"] },
+          blobStore,
+        });
+        s3.clearRequests();
+        assert.equal(await outsiderStore.execute({ operation: "content", sha256: s3Sha }), null);
+        assert.equal(
+          await outsiderStore.execute({ operation: "content-range", sha256: s3Sha, offset: 0, maxBytes: 8 }),
+          null,
+        );
+        assert.equal(await outsiderStore.execute({ operation: "content-size", sha256: s3Sha }), null);
+        assert.equal(s3.requests.length, 0, "readers gate must block before any S3 call");
+
         // 5. Basebackup (split + monolithic) handles mixed legacy inline + S3 rows identically.
         const backupStorage = {
           backend: "postgres" as const,
@@ -311,6 +345,11 @@ test("managed PostgreSQL content blob storage fulfills inline default, online mi
           code: "invalid_store",
           message: /SHA-256 integrity verification/u,
         });
+        // A partial range read whose window lies inside the tampered bytes also fails closed.
+        await assert.rejects(s3Store.execute({ operation: "content-range", sha256: s3Sha, offset: 2, maxBytes: 4 }), {
+          code: "invalid_store",
+          message: /SHA-256 integrity verification/u,
+        });
 
         assert.equal(s3.deleteObject(expectedKey), true);
         await assert.rejects(s3Store.execute({ operation: "content", sha256: s3Sha }), {
@@ -325,7 +364,7 @@ test("managed PostgreSQL content blob storage fulfills inline default, online mi
     );
   } finally {
     await sqlite.drain();
-    blobStore.close();
+    await blobStore.close();
     await s3.close();
     await fixture.pool.end();
     await fixture.close();

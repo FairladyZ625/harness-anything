@@ -50,6 +50,7 @@ import {
   readPgContentBlobBase64Dual,
   readPgContentBlobRangeDual,
   resolvePgContentBlobRow,
+  s3RowReadable,
   uploadContentBlobsForClaimCheck,
 } from "./pg-blob-read.ts";
 import { readPgEventWindow, type PgReadEventWindowPayload } from "./pg-event-window.ts";
@@ -609,13 +610,13 @@ async function authorizeReplacements(
           : "retired"
         : { sha256: row.sha256, size: Number(row.size), nodeKind: row.node_kind! },
     );
-    if (row.sha256 !== null && (row.body !== null || row.blob_size !== null)) {
+    if (row.sha256 !== null && row.blob_size !== null) {
       bodies.set(
         row.sha256,
         await resolvePgContentBlobRow(
           {
             sha256: row.sha256,
-            size: row.blob_size ?? row.size ?? 0,
+            size: row.blob_size,
             body: row.body,
             storage_backend: row.storage_backend,
           },
@@ -876,12 +877,12 @@ async function readContentBlobSize(
   input: ReadContentBlobPayload,
 ): Promise<number | null> {
   const row = (
-    await client.query<{ readonly size: string }>(
-      "SELECT size FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
+    await client.query<{ readonly size: string; readonly external: boolean; readonly readers: readonly string[] }>(
+      "SELECT size, body IS NULL AS external, readers FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
       [scope.tenantId, scope.projectId, input.sha256],
     )
   ).rows[0];
-  if (!row) return null;
+  if (!row || (row.external && !s3RowReadable(row.readers, scope.readers))) return null;
   const size = Number(row.size);
   if (!Number.isSafeInteger(size) || size < 0) throw new RangeError("stored content object size is invalid");
   return size;

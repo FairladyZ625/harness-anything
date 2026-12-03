@@ -112,15 +112,16 @@ test("S3ContentBlobStore fulfills put/get/getRange/stat/exists, ChecksumSHA256, 
     assert.deepEqual(await store.stat(address), { size: body.byteLength, sha256 });
     assert.deepEqual(Buffer.from((await store.get(address, { expectedSize: body.byteLength }))!), body);
 
-    // Native Range reads (middle window, EOF clamp, past-EOF empty slice).
+    // Range reads stream the whole object once to verify its SHA-256 and return only the window
+    // (middle window, EOF clamp, past-EOF empty slice). No S3 Range header is sent.
     s3.clearRequests();
     const slice = await store.getRange(address, 6, 10, { expectedSize: body.byteLength });
     assert.deepEqual(Buffer.from(slice!), body.subarray(6, 16));
-    assert.equal(s3.requests.at(-1)?.range, "bytes=6-15");
+    assert.equal(s3.requests.at(-1)?.method, "GET");
+    assert.equal(s3.requests.at(-1)?.range, undefined);
 
     const tail = await store.getRange(address, body.byteLength - 4, 32, { expectedSize: body.byteLength });
     assert.deepEqual(Buffer.from(tail!), body.subarray(-4));
-    assert.equal(s3.requests.at(-1)?.range, `bytes=${body.byteLength - 4}-${body.byteLength - 1}`);
 
     const empty = await store.getRange(address, body.byteLength + 10, 4, { expectedSize: body.byteLength });
     assert.equal(empty!.byteLength, 0);
@@ -138,13 +139,35 @@ test("S3ContentBlobStore fulfills put/get/getRange/stat/exists, ChecksumSHA256, 
       code: "invalid_store",
       message: /SHA-256 integrity verification/u,
     });
+    // Same-length tamper inside the requested partial window fails closed.
+    const windowTamper = Buffer.from(body);
+    windowTamper[8] ^= 0x01;
+    s3.tamperObject(expectedKey, windowTamper);
+    await assert.rejects(store.getRange(address, 6, 10, { expectedSize: body.byteLength }), {
+      code: "invalid_store",
+      message: /SHA-256 integrity verification/u,
+    });
+    // Same-length tamper outside the requested window still fails closed: integrity covers the object.
+    const outsideTamper = Buffer.from(body);
+    outsideTamper[body.byteLength - 1] ^= 0x01;
+    s3.tamperObject(expectedKey, outsideTamper);
+    await assert.rejects(store.getRange(address, 0, 4, { expectedSize: body.byteLength }), {
+      code: "invalid_store",
+      message: /SHA-256 integrity verification/u,
+    });
+    // Truncated object fails closed on size before any byte is returned.
+    s3.tamperObject(expectedKey, body.subarray(0, body.byteLength - 1));
+    await assert.rejects(store.getRange(address, 0, 4, { expectedSize: body.byteLength }), {
+      code: "invalid_store",
+      message: /size mismatch/u,
+    });
 
     // Missing object after deletion returns null from S3ContentBlobStore.
     assert.equal(s3.deleteObject(expectedKey), true);
     assert.equal(await store.get(address), null);
     assert.equal(await store.exists(address), false);
   } finally {
-    store.close();
+    await store.close();
     await s3.close();
   }
 });
@@ -168,7 +191,12 @@ test("Claim-Check append uploads to S3 strictly BEFORE ha_repo_heads FOR UPDATE 
     const timeline: string[] = [];
     const storedRows = new Map<
       string,
-      { readonly size: number; readonly body: Buffer | null; readonly storage_backend: string }
+      {
+        readonly size: number;
+        readonly body: Buffer | null;
+        readonly storage_backend: string;
+        readonly readers: readonly string[];
+      }
     >();
 
     // Wrap blobStore.put to record exact timeline ordering relative to PG BEGIN / FOR UPDATE.
@@ -238,7 +266,7 @@ test("Claim-Check append uploads to S3 strictly BEFORE ha_repo_heads FOR UPDATE 
         }
         if (normalized.startsWith("INSERT INTO ha_content_blobs")) {
           timeline.push("pg:insert_blob_meta");
-          const [, , sha256, size, body, , , storageBackend] = params as [
+          const [, , sha256, size, body, readers, , storageBackend] = params as [
             string,
             string,
             string,
@@ -250,7 +278,7 @@ test("Claim-Check append uploads to S3 strictly BEFORE ha_repo_heads FOR UPDATE 
           ];
           assert.equal(body, null, "S3 Claim-Check PG insert must store body = NULL");
           assert.equal(storageBackend, "s3", "S3 Claim-Check PG insert must store storage_backend = 's3'");
-          storedRows.set(sha256, { size, body, storage_backend: storageBackend });
+          storedRows.set(sha256, { size, body, storage_backend: storageBackend, readers });
           return { rows: [], rowCount: 1 };
         }
         if (normalized.startsWith("INSERT INTO ha_replication_positions")) {
@@ -268,13 +296,16 @@ test("Claim-Check append uploads to S3 strictly BEFORE ha_repo_heads FOR UPDATE 
                   storage_backend: row.storage_backend,
                   body_is_null: row.body === null,
                   body: row.body,
+                  readers: row.readers,
                 },
               ],
               rowCount: 1,
             };
           }
           return {
-            rows: [{ size: String(row.size), body: row.body, storage_backend: row.storage_backend }],
+            rows: [
+              { size: String(row.size), body: row.body, storage_backend: row.storage_backend, readers: row.readers },
+            ],
             rowCount: 1,
           };
         }
@@ -322,7 +353,7 @@ test("Claim-Check append uploads to S3 strictly BEFORE ha_repo_heads FOR UPDATE 
     });
   } finally {
     await sqlite.drain();
-    blobStore.close();
+    await blobStore.close();
     await s3.close();
     removeTempRepository(rootDir);
   }

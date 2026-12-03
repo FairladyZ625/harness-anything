@@ -66,7 +66,6 @@ export {
   type S3BlobStoreCredentialsConfig,
   type S3BlobStoreCredentialsFromEnvConfig,
 } from "./content-blob-store.ts";
-export { S3ContentBlobStore, createContentBlobStore } from "./s3-content-blob-store.ts";
 export type { PostgresAppendHooks, PostgresEventStoreScope } from "./pg-event-store.ts";
 export { makePostgresTaskEventStore } from "./pg-task-event-store.ts";
 export type {

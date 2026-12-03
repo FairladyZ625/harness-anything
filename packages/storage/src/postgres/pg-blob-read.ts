@@ -103,6 +103,18 @@ export async function uploadContentBlobsForClaimCheck(
 }
 
 /**
+ * Application-layer reader gate for principal-facing reads of S3 rows (dec_7570523882C3EEB5122A2B2388 CH2).
+ * PG RLS only isolates tenant/project/epoch; it does not compare `readers`. An empty caller reader set
+ * is the existing unrestricted convention (`cardinality(readers)=0`). Inline rows keep their legacy
+ * semantics (C1); S3 rows the caller cannot read are reported as absent, like RLS-invisible rows,
+ * and no S3 request is issued.
+ */
+export function s3RowReadable(rowReaders: readonly string[], callerReaders: readonly string[] | undefined): boolean {
+  if (!callerReaders || callerReaders.length === 0) return true;
+  return rowReaders.some((reader) => callerReaders.includes(reader));
+}
+
+/**
  * Full content blob read for `executePostgresRead`: enforces PG FORCE ROW LEVEL SECURITY first and
  * releases the PG transaction/connection before performing any external S3 I/O.
  */
@@ -116,8 +128,13 @@ export async function readPgContentBlobBase64Dual(
     pool,
     async (client) =>
       (
-        await client.query<{ readonly size: string; readonly body: Buffer | null; readonly storage_backend: string }>(
-          "SELECT size, body, storage_backend FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
+        await client.query<{
+          readonly size: string;
+          readonly body: Buffer | null;
+          readonly storage_backend: string;
+          readonly readers: readonly string[];
+        }>(
+          "SELECT size, body, storage_backend, readers FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
           [scope.tenantId, scope.projectId, sha256],
         )
       ).rows[0] ?? null,
@@ -125,6 +142,7 @@ export async function readPgContentBlobBase64Dual(
     { isolationLevel: "repeatable read", readOnly: true },
   );
   if (!row) return null;
+  if (row.body === null && !s3RowReadable(row.readers, scope.readers)) return null;
   const bytes = await resolvePgContentBlobRow({ ...row, sha256 }, scope, options.blobStore, options.signal);
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 }
@@ -150,9 +168,11 @@ export async function readPgContentBlobRangeDual(
           readonly storage_backend: string;
           readonly body_is_null: boolean;
           readonly body: Buffer | null;
+          readonly readers: readonly string[];
         }>(
           `SELECT size,
                   storage_backend,
+                  readers,
                   body IS NULL AS body_is_null,
                   CASE WHEN body IS NULL THEN NULL
                        WHEN $4::bigint >= size THEN ''::bytea
@@ -167,6 +187,7 @@ export async function readPgContentBlobRangeDual(
   );
   if (!row) return null;
   if (!row.body_is_null && row.body !== null) return Uint8Array.from(row.body);
+  if (!s3RowReadable(row.readers, scope.readers)) return null;
   const size = Number(row.size);
   if (!Number.isSafeInteger(size) || size < 0) throw new RangeError("stored content object size is invalid");
   if (row.storage_backend !== "s3") {

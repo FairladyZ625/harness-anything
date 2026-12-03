@@ -1,10 +1,10 @@
-import {
+import { createHash } from "node:crypto";
+import type {
   GetObjectCommand,
+  GetObjectCommandOutput,
   HeadObjectCommand,
-  PutObjectCommand,
+  HeadObjectCommandOutput,
   S3Client,
-  type GetObjectCommandOutput,
-  type HeadObjectCommandOutput,
 } from "@aws-sdk/client-s3";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { sha256Bytes } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
@@ -23,6 +23,18 @@ import {
   type S3BlobStoreConfig,
   type S3BlobStoreCredentialsConfig,
 } from "./content-blob-store.ts";
+
+type S3Sdk = typeof import("@aws-sdk/client-s3");
+
+/**
+ * The AWS SDK pulls in node:http/http2/child_process. Load it only when an S3 operation runs so that
+ * writer cells and unconfigured PG hosts never import it (dec_7570523882C3EEB5122A2B2388 C1, check-writer-isolate).
+ */
+let sdkLoad: Promise<S3Sdk> | undefined;
+function loadS3Sdk(): Promise<S3Sdk> {
+  sdkLoad ??= import("@aws-sdk/client-s3");
+  return sdkLoad;
+}
 
 type S3CommandOutcome<Response> =
   | { readonly outcome: "found"; readonly response: Response }
@@ -65,14 +77,6 @@ function resolveS3Credentials(
   return { accessKeyId, secretAccessKey, ...(sessionToken === undefined ? {} : { sessionToken }) };
 }
 
-function parseContentRangeTotal(header: string | undefined): number | null {
-  if (!header) return null;
-  const match = /^bytes\s+\d+-\d+\/(\d+)$/u.exec(header.trim());
-  if (!match) return null;
-  const total = Number(match[1]);
-  return Number.isSafeInteger(total) && total >= 0 ? total : null;
-}
-
 /**
  * Standard S3-compatible ContentBlobStore built exclusively on `@aws-sdk/client-s3`.
  * Works with AWS S3, COS, OSS, R2, MinIO, Silo, and local S3 test servers without vendor SDKs.
@@ -82,7 +86,8 @@ export class S3ContentBlobStore implements ContentBlobStore {
   readonly #bucket: string;
   readonly #prefix: string;
   readonly #requestTimeoutMs: number;
-  readonly #client: S3Client;
+  readonly #clientConfig: ConstructorParameters<typeof S3Client>[0];
+  #client: Promise<{ readonly sdk: S3Sdk; readonly client: S3Client }> | undefined;
 
   constructor(config: S3BlobStoreConfig, env: Readonly<Record<string, string | undefined>> = process.env) {
     const validated = parseContentBlobStoreConfig(config);
@@ -90,7 +95,7 @@ export class S3ContentBlobStore implements ContentBlobStore {
     this.#bucket = validated.bucket;
     this.#prefix = normalizeS3Prefix(validated.prefix);
     this.#requestTimeoutMs = validated.requestTimeoutMs ?? storageReadPolicy.defaultValue.deadlines.query;
-    this.#client = new S3Client({
+    this.#clientConfig = {
       region: validated.region,
       ...(validated.endpoint === undefined ? {} : { endpoint: validated.endpoint }),
       forcePathStyle: validated.forcePathStyle ?? false,
@@ -99,7 +104,12 @@ export class S3ContentBlobStore implements ContentBlobStore {
       // explicitly sending ChecksumSHA256 on PutObjectCommand.
       requestChecksumCalculation: "WHEN_REQUIRED",
       responseChecksumValidation: "WHEN_REQUIRED",
-    });
+    };
+  }
+
+  #sdk(): Promise<{ readonly sdk: S3Sdk; readonly client: S3Client }> {
+    this.#client ??= loadS3Sdk().then((sdk) => ({ sdk, client: new sdk.S3Client(this.#clientConfig) }));
+    return this.#client;
   }
 
   keyFor(address: ContentBlobAddress): string {
@@ -112,11 +122,12 @@ export class S3ContentBlobStore implements ContentBlobStore {
   }
 
   async #sendGet(
-    command: GetObjectCommand,
+    command: (sdk: S3Sdk) => GetObjectCommand,
     callerSignal?: AbortSignal,
   ): Promise<S3CommandOutcome<GetObjectCommandOutput>> {
+    const { sdk, client } = await this.#sdk();
     try {
-      const response = await this.#client.send(command, {
+      const response = await client.send(command(sdk), {
         abortSignal: this.#requestSignal(callerSignal),
       });
       return { outcome: "found", response };
@@ -129,11 +140,12 @@ export class S3ContentBlobStore implements ContentBlobStore {
   }
 
   async #sendHead(
-    command: HeadObjectCommand,
+    command: (sdk: S3Sdk) => HeadObjectCommand,
     callerSignal?: AbortSignal,
   ): Promise<S3CommandOutcome<HeadObjectCommandOutput>> {
+    const { sdk, client } = await this.#sdk();
     try {
-      const response = await this.#client.send(command, {
+      const response = await client.send(command(sdk), {
         abortSignal: this.#requestSignal(callerSignal),
       });
       return { outcome: "found", response };
@@ -168,8 +180,9 @@ export class S3ContentBlobStore implements ContentBlobStore {
     }
     const key = this.keyFor(address);
     const checksumSha256 = Buffer.from(address.sha256, "hex").toString("base64");
-    await this.#client.send(
-      new PutObjectCommand({
+    const { sdk, client } = await this.#sdk();
+    await client.send(
+      new sdk.PutObjectCommand({
         Bucket: this.#bucket,
         Key: key,
         Body: body,
@@ -189,7 +202,7 @@ export class S3ContentBlobStore implements ContentBlobStore {
     normalizeContentBlobAddress(address);
     options?.signal?.throwIfAborted();
     const result = await this.#sendGet(
-      new GetObjectCommand({ Bucket: this.#bucket, Key: this.keyFor(address) }),
+      (sdk) => new sdk.GetObjectCommand({ Bucket: this.#bucket, Key: this.keyFor(address) }),
       options?.signal,
     );
     if (result.outcome === "not_found") return null;
@@ -220,6 +233,12 @@ export class S3ContentBlobStore implements ContentBlobStore {
     return bytes;
   }
 
+  /**
+   * Bounded range read with full-object integrity. A standard S3 byte range carries no checksum that
+   * covers the returned slice, so the whole object is streamed once: SHA-256 and length are computed
+   * incrementally over every byte while only `[offset, offset + maxBytes)` is retained (O(slice) memory).
+   * Any size or digest mismatch fails closed before a single byte is returned.
+   */
   async getRange(
     address: ContentBlobAddress,
     offset: number,
@@ -232,65 +251,48 @@ export class S3ContentBlobStore implements ContentBlobStore {
     if (options?.expectedSize !== undefined && offset >= options.expectedSize) {
       return new Uint8Array(0);
     }
-    const end =
-      options?.expectedSize !== undefined
-        ? Math.min(options.expectedSize - 1, offset + maxBytes - 1)
-        : offset + maxBytes - 1;
     const result = await this.#sendGet(
-      new GetObjectCommand({
-        Bucket: this.#bucket,
-        Key: this.keyFor(address),
-        Range: `bytes=${offset}-${end}`,
-      }),
+      (sdk) => new sdk.GetObjectCommand({ Bucket: this.#bucket, Key: this.keyFor(address) }),
       options?.signal,
     );
     if (result.outcome === "not_found") return null;
-    if (result.outcome === "invalid_range") {
-      const meta = await this.stat(address, options);
-      if (meta === null) return null;
-      if (offset >= meta.size) return new Uint8Array(0);
-      throw new TaskEventStoreError(
-        "invalid_store",
-        `S3 content blob ${address.sha256} rejected valid byte range ${offset}-${end}`,
-      );
+    if (result.outcome !== "found") {
+      throw new TaskEventStoreError("invalid_store", `unexpected S3 GetObject outcome for ${address.sha256}`);
     }
-    const response = result.response;
-    if (!response.Body) {
-      throw new TaskEventStoreError("invalid_store", `S3 content blob ${address.sha256} returned an empty range body`);
+    const body = result.response.Body as AsyncIterable<Uint8Array> | undefined;
+    if (!body || typeof body[Symbol.asyncIterator] !== "function") {
+      throw new TaskEventStoreError("invalid_store", `S3 content blob ${address.sha256} returned no readable body`);
     }
-    const bytes = await response.Body.transformToByteArray();
-    const totalFromHeader = parseContentRangeTotal(response.ContentRange);
-    if (options?.expectedSize !== undefined) {
-      if (totalFromHeader !== null && totalFromHeader !== options.expectedSize) {
-        throw new TaskEventStoreError(
-          "invalid_store",
-          `S3 content blob ${address.sha256} Content-Range total ${totalFromHeader} does not match expected ${options.expectedSize}`,
+    const hash = createHash("sha256"),
+      sliceEnd = offset + maxBytes,
+      kept: Uint8Array[] = [];
+    let position = 0;
+    for await (const chunk of body) {
+      hash.update(chunk);
+      const chunkEnd = position + chunk.byteLength;
+      if (chunkEnd > offset && position < sliceEnd) {
+        kept.push(
+          Uint8Array.from(
+            chunk.subarray(Math.max(0, offset - position), Math.min(chunk.byteLength, sliceEnd - position)),
+          ),
         );
       }
-      const expectedLength = Math.min(maxBytes, options.expectedSize - offset);
-      if (bytes.byteLength !== expectedLength) {
-        throw new TaskEventStoreError(
-          "invalid_store",
-          `S3 content blob ${address.sha256} range length mismatch: expected ${expectedLength}, got ${bytes.byteLength}`,
-        );
-      }
-      // When a range read covers the full object, verify full SHA-256 as well.
-      if (offset === 0 && bytes.byteLength === options.expectedSize) {
-        const actualSha256 = sha256Bytes(bytes);
-        if (actualSha256 !== address.sha256) {
-          throw new TaskEventStoreError(
-            "invalid_store",
-            `S3 content blob ${address.sha256} failed SHA-256 integrity verification (actual ${actualSha256})`,
-          );
-        }
-      }
-    } else if (bytes.byteLength > maxBytes) {
+      position = chunkEnd;
+    }
+    if (options?.expectedSize !== undefined && position !== options.expectedSize) {
       throw new TaskEventStoreError(
         "invalid_store",
-        `S3 content blob ${address.sha256} range response exceeded maxBytes (${bytes.byteLength} > ${maxBytes})`,
+        `S3 content blob ${address.sha256} size mismatch: expected ${options.expectedSize}, got ${position}`,
       );
     }
-    return bytes;
+    const actualSha256 = hash.digest("hex");
+    if (actualSha256 !== address.sha256) {
+      throw new TaskEventStoreError(
+        "invalid_store",
+        `S3 content blob ${address.sha256} failed SHA-256 integrity verification (actual ${actualSha256})`,
+      );
+    }
+    return Buffer.concat(kept);
   }
 
   async stat(
@@ -300,7 +302,7 @@ export class S3ContentBlobStore implements ContentBlobStore {
     normalizeContentBlobAddress(address);
     options?.signal?.throwIfAborted();
     const result = await this.#sendHead(
-      new HeadObjectCommand({ Bucket: this.#bucket, Key: this.keyFor(address) }),
+      (sdk) => new sdk.HeadObjectCommand({ Bucket: this.#bucket, Key: this.keyFor(address) }),
       options?.signal,
     );
     if (result.outcome === "not_found") return null;
@@ -322,8 +324,10 @@ export class S3ContentBlobStore implements ContentBlobStore {
     return (await this.stat(address, options)) !== null;
   }
 
-  close(): void {
-    this.#client.destroy();
+  async close(): Promise<void> {
+    const opened = this.#client;
+    this.#client = undefined;
+    if (opened) (await opened).client.destroy();
   }
 }
 
