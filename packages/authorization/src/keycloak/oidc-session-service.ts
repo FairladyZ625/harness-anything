@@ -1506,8 +1506,15 @@ export class OidcSessionService {
       now = this.#ports.now(),
       accessTokenLifespanMs = requiredNumber(tokens.expires_in, "expires_in") * 1_000,
       exp = decodeJwtPayload(accessToken).exp;
-    if (typeof exp !== "number" || !Number.isFinite(exp) || exp <= 0 || !Number.isFinite(exp * 1_000))
+    if (
+      exp !== undefined &&
+      (typeof exp !== "number" || !Number.isFinite(exp) || exp <= 0 || !Number.isFinite(exp * 1_000))
+    )
       throw coded("oidc_access_token_exp_invalid", "The access token has no valid exp claim.");
+    const expiresAt =
+      exp === undefined
+        ? now + accessTokenLifespanMs - this.#clockSkewMarginMs(accessTokenLifespanMs)
+        : Math.min(now + accessTokenLifespanMs, exp * 1_000 - this.#clockSkewMarginMs(exp * 1_000 - now));
     return {
       schema: "harness-oidc-session/v3",
       issuer,
@@ -1515,7 +1522,7 @@ export class OidcSessionService {
       refreshToken: requiredString(tokens.refresh_token, "refresh_token"),
       subject: identity.subject,
       personId: identity.personId,
-      expiresAt: Math.min(now + accessTokenLifespanMs, exp * 1_000 - this.#clockSkewMarginMs(exp * 1_000 - now)),
+      expiresAt,
       accessTokenLifespanMs,
       sessionExpiresAt:
         typeof tokens.scope === "string" && tokens.scope.split(" ").includes("offline_access")
