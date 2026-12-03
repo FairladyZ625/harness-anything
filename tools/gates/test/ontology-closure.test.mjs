@@ -122,12 +122,12 @@ test("the full repository passes the classified closure gate", (t) => {
 // projection-readiness.ts and unique-id-prefix.ts are re-exports; their candidates live in application/queries.
 test("daemon host migration and observation slice has zero frozen ontology debt", () => {
   const scope =
-    /^packages\/daemon\/(?:scripts\/(?:copy-assets|smoke-package)\.mjs|src\/(?:daemon-host|runtime-engine)\/(?:bin|conn-log|daemon-diagnostics(?:-worker)?|daemon-host-(?:control-api|open|recovery|registry|repository-api|runtime-api|writer-epoch)|daemon-operation(?:-table)?|daemon-singleton|daemon-trace-(?:buckets|completions)|dispatch-(?:activity|causal-context|read|stream(?:-archive|-lines)?)|edge-replica-doctor|gui-catalog|lifecycle-log|migration-import(?:-(?:authored-audit|backfill|dispositions|entities|legacy|oracle-rebuild|projection-restatement|relations|run|task-restatement|tasks))?|node-auto-(?:claim-config|claim|dispatch)|observe-(?:jsonl-tail|tail)|probe-log-sink|projection-readiness|request-log|resident-ceo-runtime|secret-scrub|unique-id-prefix)\.ts)$/u;
+    /^packages\/daemon\/(?:scripts\/(?:copy-assets|smoke-package)\.mjs|src\/(?:daemon-host|runtime-engine)\/(?:bin|conn-log|daemon-diagnostics(?:-worker)?|daemon-host-(?:control-api|edge-loops|open|recovery|registry|repository-api|runtime-api|writer-epoch)|daemon-operation(?:-table)?|daemon-singleton|daemon-trace-(?:buckets|completions)|dispatch-(?:activity|causal-context|read|stream(?:-archive|-lines)?)|edge-replica-doctor|gui-catalog|lifecycle-log|migration-import(?:-(?:authored-audit|backfill|dispositions|entities|legacy|oracle-rebuild|projection-restatement|relations|run|task-restatement|tasks))?|node-auto-(?:claim-config|claim|dispatch)|observe-(?:jsonl-tail|tail)|probe-log-sink|projection-readiness|request-log|resident-ceo-runtime|secret-scrub|unique-id-prefix)\.ts)$/u;
   const baseline = loadGateAllowlist("ontology-closure", { report: false }).candidates;
   assertEmpty(baseline.filter((row) => scope.test(row.path)));
   const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
   const classified = result.classified.filter((row) => scope.test(row.file));
-  assert.equal(new Set(classified.map((row) => row.file)).size, 48);
+  assert.equal(new Set(classified.map((row) => row.file)).size, 49);
   // dec_89D06D7360CBEC09795F7B12EC/CH4 moves two migration scratch removals to the host I/O port.
   // task_211789c20aee8c48a40535b9ac adds three registered actions and four policy scopes;
   // task_0c21f32136a93ca9edd13b16e5 adds the repo.residentCeo.history limit policy scope (56 -> 57);
@@ -142,7 +142,7 @@ test("daemon host migration and observation slice has zero frozen ontology debt"
   for (const [symbol, owner] of [
     ["runMigrationImport", "migrate-import"],
     ["createDaemonHostRuntimeApi.terminalAction", "terminal-"],
-    ["openDaemonHost.autoDispatchLoop.spawn", "runtime-run"],
+    ["openDaemonHostEdgeLoops.autoDispatchLoop.spawn", "runtime-run"],
   ]) {
     const effects = classified.filter((row) => row.category === "action" && row.symbol === symbol);
     assert.ok(
