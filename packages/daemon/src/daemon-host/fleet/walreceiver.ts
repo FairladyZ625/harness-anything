@@ -390,10 +390,14 @@ async function receivePackStream(input: {
   return objectsReceived;
 }
 
+/** Process-lifetime identity used by direct walreceiver callers (e.g. edge child processes) when no per-sync id is supplied. */
+const defaultDaemonInstanceId = randomUUID();
+
 export async function runWalReceiver(input: {
   readonly peer: ReplicationPeer;
   readonly resumeOnly?: boolean;
   readonly repoId: string;
+  readonly daemonInstanceId?: string;
   readonly target: ReplicationTarget;
   readonly directory: string;
   readonly quotaBytes: number;
@@ -447,6 +451,7 @@ export async function runWalReceiver(input: {
       type: "replica.start",
       repoId: input.repoId,
       position: initialPosition,
+      daemonInstanceId: input.daemonInstanceId ?? defaultDaemonInstanceId,
       edgeBuildCommit: daemonBuildStamp().commit,
       taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
       capabilities: [

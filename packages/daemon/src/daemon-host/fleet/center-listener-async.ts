@@ -33,6 +33,23 @@ export function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Pr
   });
 }
 
+export async function waitForReplicationHead(input: {
+  readonly keepaliveMs: number;
+  readonly pollMs: number;
+  readonly waitSignal: AbortSignal;
+  readonly registerWakeWait?: (wake: () => void) => () => void;
+  readonly hasAdvanced: () => boolean;
+}): Promise<void> {
+  const wake = new AbortController();
+  const unregister = input.registerWakeWait?.(() => wake.abort());
+  const until = AbortSignal.any([input.waitSignal, wake.signal, AbortSignal.timeout(input.keepaliveMs)]);
+  try {
+    while (!until.aborted && !input.hasAdvanced()) await delay(input.pollMs, until);
+  } finally {
+    unregister?.();
+  }
+}
+
 export async function bindTlsServer(server: Server, port: number, hostname: string): Promise<AddressInfo> {
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);

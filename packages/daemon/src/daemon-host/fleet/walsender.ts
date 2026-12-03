@@ -118,6 +118,8 @@ export async function runWalSender(input: {
   readonly slots: ReplicationSlots;
   readonly lease: ReplicationSlotLease;
   readonly signal: AbortSignal;
+  /** Steady-state ACK timeout for replica.progress and commit acknowledgements. */
+  readonly ackTimeoutMs?: number;
   readonly onFailure?: (failure: { readonly code: string; readonly message: string }) => void;
   readonly onAcknowledged?: () => void;
   readonly onActivity?: (
@@ -135,8 +137,8 @@ export async function runWalSender(input: {
     signal.throwIfAborted();
     if (!slots.current(lease)) throw new Error("replication session fenced");
   };
-  const receiveExpecting = async (): Promise<ReplicationFrame> => {
-    const frame = await peer.receive(signal);
+  const receiveExpecting = async (receiveSignal = signal): Promise<ReplicationFrame> => {
+    const frame = await peer.receive(receiveSignal);
     if (frame.type === "replica.failure") {
       input.onFailure?.({ code: frame.code, message: frame.message });
       const failure = new Error(frame.message) as Error & { code: string };
@@ -145,9 +147,28 @@ export async function runWalSender(input: {
     }
     return frame;
   };
-  const acknowledge = async (sent: ReplicationPosition, phase: ReplicaSyncPhase = "awaiting_ack") => {
+  const acknowledge = async (
+    sent: ReplicationPosition,
+    phase: ReplicaSyncPhase = "awaiting_ack",
+    enforceAckTimeout = false,
+  ) => {
     input.onActivity?.(phase);
-    const frame = await receiveExpecting();
+    const timeoutMs = enforceAckTimeout ? input.ackTimeoutMs : undefined;
+    const ackSignal =
+      timeoutMs !== undefined && Number.isFinite(timeoutMs)
+        ? AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, timeoutMs))])
+        : signal;
+    let frame: ReplicationFrame;
+    try {
+      frame = await receiveExpecting(ackSignal);
+    } catch (error) {
+      if (ackSignal.aborted && !signal.aborted) {
+        const timeoutError = new Error(`replication ACK timed out after ${timeoutMs}ms`) as Error & { code: string };
+        timeoutError.code = "replica_keepalive_missed";
+        throw timeoutError;
+      }
+      throw error;
+    }
     if (
       frame.type !== "replica.ack" ||
       frame.durable.sequence !== sent.sequence ||
@@ -356,7 +377,7 @@ export async function runWalSender(input: {
     }
     commitProgress();
     await peer.send({ type: "replica.progress", head: position! });
-    await acknowledge(position!);
+    await acknowledge(position!, "awaiting_ack", true);
     // S advances on every commit, including eventless outcomes. Only the reader's done terminates a page walk.
     if (page.done) {
       input.onActivity?.("waiting_for_commit");

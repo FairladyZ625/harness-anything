@@ -68,14 +68,18 @@ import {
   verifyTaskCommandClaims,
 } from "./center-lease-claims.ts";
 import {
+  connectedReplicationNodeIds,
   digestId,
   immediate,
+  isReplicationOwnerConnected,
   loadState,
   mid,
   ownedUpload,
   serve,
   withFleetRequestMetrics,
   writeCenterDurableJson,
+  type ReplicationOwnerEntry,
+  type ReplicationSessionControl,
 } from "./center-transport.ts";
 import { createHelloRateLimiter } from "./center-hello-guard.ts";
 import { dispatchCenterRuntimeControl, runtimeEventStorageOpId } from "./center-runtime-control.ts";
@@ -131,7 +135,12 @@ import {
 } from "./center-listener-errors.ts";
 import { readCenterRepointLineage } from "./center-listener-repoint.ts";
 import { centerSqliteBaseBackupCacheDirectory } from "./center-sqlite-basebackup-cache.ts";
-import { awaitWithSignal, bindTlsServer, closeFleetListenerResources, delay } from "./center-listener-async.ts";
+import {
+  awaitWithSignal,
+  bindTlsServer,
+  closeFleetListenerResources,
+  waitForReplicationHead,
+} from "./center-listener-async.ts";
 import { fleetFrameBusinessOutcome } from "./frame-business-outcome.ts";
 import { handleSwitchoverFleetFrame, resolveListenerSwitchoverControl } from "./center-switchover-transport.ts";
 import { handleFleetBlobGetFrame } from "./blob-fetch.ts";
@@ -497,9 +506,11 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     frame: import("../../fleet-sync/fleet/protocol.ts").ReplicationFrame & { readonly type: "replica.start" },
     peer: import("../../fleet-sync/fleet/protocol.ts").ReplicationPeer,
     signal: AbortSignal,
+    control?: ReplicationSessionControl,
   ) => {
     const replicaKeyForNode = { nodeId, repoId: frame.repoId },
       supportsCenterMovedDetails = frame.capabilities?.includes(CENTER_MOVED_DETAILS_CAPABILITY) ?? false;
+    control?.setPhase("authorizing");
     replicaStatus.recordActivity(replicaKeyForNode, "authorizing");
     let readerProfile: { personId: string; nodeId: string };
     try {
@@ -554,6 +565,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     const rootDir = repoRoot(frame.repoId);
     const store = openFleetStorage({ rootDir, repoId: frame.repoId, storage: options.storage?.[frame.repoId] });
     const slots = replicationSlots;
+    signal.throwIfAborted();
     nodeAdmission.assertOpen(nodeId);
     const owned = ownedEpochFor(frame.repoId),
       lease = writerEpoch.withAppendFence(frame.repoId, owned.epoch, owned.holderId, () =>
@@ -612,14 +624,14 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       // Commits land in the repo writer process, so this process polls the head on a short timer; an
       // idle stream costs one indexed read per interval, never a spinning event loop.
       // Returning without a new commit makes the sender emit `replica.progress`: the idle keepalive.
-      wait: async (after: import("@harness-anything/storage").ReplicationPosition, waitSignal: AbortSignal) => {
-        const until = AbortSignal.any([
+      wait: (after: import("@harness-anything/storage").ReplicationPosition, waitSignal: AbortSignal) =>
+        waitForReplicationHead({
+          keepaliveMs: options.replicationKeepaliveMs ?? REPLICATION_KEEPALIVE_MS,
+          pollMs: REPLICATION_HEAD_POLL_MS,
           waitSignal,
-          AbortSignal.timeout(options.replicationKeepaliveMs ?? REPLICATION_KEEPALIVE_MS),
-        ]);
-        while (!until.aborted && store.replicationPosition().sequence <= after.sequence)
-          await delay(REPLICATION_HEAD_POLL_MS, until);
-      },
+          registerWakeWait: control?.registerWakeWait,
+          hasAdvanced: () => store.replicationPosition().sequence > after.sequence,
+        }),
       backup: async (
         backupSignal: AbortSignal,
         resumeSnapshot?: { readonly snapshotId: string; readonly offset: number },
@@ -822,10 +834,17 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         slots,
         lease,
         signal,
+        ackTimeoutMs:
+          options.replicationAckTimeoutMs ?? daemonProtocolFleetPolicy.defaultValue.fleet.replicationIdleTimeoutMs,
         onActivity: (phase, transfer) => {
-          if (!signal.aborted) replicaStatus.recordActivity(replicaKeyForNode, phase, transfer);
+          if (!signal.aborted) {
+            control?.setPhase(phase);
+            replicaStatus.recordActivity(replicaKeyForNode, phase, transfer);
+          }
         },
-        onAcknowledged: () => replicaStatus.clearFailure(replicaKeyForNode),
+        onAcknowledged: () => {
+          if (!signal.aborted) replicaStatus.clearFailure(replicaKeyForNode);
+        },
       });
     } finally {
       store.close();
@@ -1728,7 +1747,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   // stalls before its hello — or one still in the handshake — is owned by this listener and by no
   // session row, and `server.close()` waits for it indefinitely.
   const connections = new Set<TLSSocket>(),
-    replicationOwners = new Map<string, TLSSocket>(),
+    replicationOwners = new Map<string, ReplicationOwnerEntry>(),
     { stateRoot, host } = options,
     nodeSessions = createNodeSessionStatus({ file: path.join(stateRoot, "node-sessions.json"), now, host });
   // Slot ACKs against each repository's log head; a slot on another history must base-backup again.
@@ -1742,7 +1761,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           .map((repo) => repo.repoId),
       ),
     head: readReplicationHead,
-    isConnected: (key) => replicationOwners.has(replicationSlotKey(key)),
+    isConnected: (key) => isReplicationOwnerConnected(replicationOwners, replicationSlotKey(key)),
     diskQuotaBytes: options.replicaDiskQuotaBytes ?? null,
     now,
   });
@@ -1954,9 +1973,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     },
     status: () => {
       const replicas = replicaStatus.snapshot();
-      const connectedNodes = new Set(
-        [...replicationOwners].flatMap(([key, socket]) => (socket.destroyed ? [] : [key.split("\0", 1)[0]!])),
-      );
+      const connectedNodes = connectedReplicationNodeIds(replicationOwners);
       return {
         replicas,
         nodeSessions: nodeSessions.snapshot(
