@@ -1,5 +1,5 @@
 import { REPLAY_TASK_GRAPH } from "../../src/domain/task-graph.ts";
-import { submissionDigest } from "../../src/domain/execution.ts";
+import { submissionDigest, type ArtifactDelivery } from "../../src/domain/execution.ts";
 import {
   applyTransition,
   emptyTaskLifecycleSnapshot,
@@ -60,6 +60,7 @@ export function lifecycleFixture(
     readonly closeoutGates?: FrozenCompletionContract["closeoutGates"];
     /** False stops after the consent event: an unwitnessed gated cut cannot complete. */
     readonly complete?: boolean;
+    readonly artifacts?: readonly ArtifactDelivery[];
   } = {},
 ): {
   readonly events: readonly TaskEventV1[];
@@ -128,6 +129,7 @@ export function lifecycleFixture(
         knownGaps: [],
         residualRisks: [],
         commitSha,
+        ...(options.artifacts ? { artifacts: options.artifacts } : {}),
         completionContract,
       },
     }),
@@ -136,7 +138,7 @@ export function lifecycleFixture(
   // A review-lifted cut completes straight off `submitted`; only a review-required cut carries
   // the review, consent, and complete tail.
   if (snapshot.task?.status !== "in_review") return { events, snapshot };
-  run(reviewCommand(4, taskId, executionId, "approved", reviewId, completionContract), {
+  run(reviewCommand(4, taskId, executionId, "approved", reviewId, completionContract, undefined, options.artifacts), {
     actorBinding: reviewer,
     capability: "execution-review@v1",
     capabilityRef: "cap-review",
@@ -290,6 +292,7 @@ function reviewCommand(
   reviewId: string,
   completionContract: FrozenCompletionContract = fixtureCompletionContract,
   findings?: RecordReviewCommand["findings"],
+  artifacts?: readonly ArtifactDelivery[],
 ): RecordReviewCommand {
   const submission = {
     completionClaim: "implemented",
@@ -299,6 +302,7 @@ function reviewCommand(
     knownGaps: [],
     residualRisks: [],
     commitSha,
+    ...(artifacts ? { artifacts } : {}),
     completionContract,
   };
   return command(reviewer, revision, {

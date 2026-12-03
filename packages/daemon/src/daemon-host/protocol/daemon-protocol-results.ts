@@ -571,6 +571,7 @@ type DaemonGuiReadDataMap = {
    * query against their authorized replica cut. */
   readonly "repo.tasks.runtimeContext.read": DaemonTaskRuntimeContextResult;
   readonly "repo.tasks.documents.list": DaemonTaskDocumentListResult;
+  readonly "repo.tasks.submissionArtifacts.read": import("@harness-anything/application/queries").TaskSubmissionArtifactsRead;
   readonly "repo.tasks.deliveryDiff.read": DaemonTaskDeliveryDiffResult;
   readonly "repo.artifacts.list": ArtifactsListResult;
   readonly "repo.agentRuntime.overview": AgentRuntimeOverviewResult;
@@ -677,6 +678,7 @@ export type DaemonGuiReadPayloadMap = {
     readonly excludeDispatchId?: string;
   };
   readonly "repo.tasks.documents.list": { readonly taskId: string };
+  readonly "repo.tasks.submissionArtifacts.read": { readonly taskId: string; readonly path?: string };
   readonly "repo.tasks.deliveryDiff.read": { readonly taskId: string };
   /** absent kind = html(时间线默认面);md 是显式 opt-in。 */
   readonly "repo.artifacts.list": CollaboratorScope & {

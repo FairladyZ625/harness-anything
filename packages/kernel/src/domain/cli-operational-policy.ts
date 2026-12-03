@@ -1245,6 +1245,7 @@ export const daemonCliPresentationContractPolicy = {
     "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-task.ts#taskExecutionProtocolCommands.helpTier:ef0d19ce89e0c8520ee6e11d64157b31",
     "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-task.ts#taskExecutionProtocolCommands.helpTier:ef0d19ce89e0c8520ee6e11d64157b31:2",
     "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-task.ts#taskExecutionProtocolCommands.helpTier:ef0d19ce89e0c8520ee6e11d64157b31:3",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-task.ts#taskExecutionProtocolCommands.helpTier:ef0d19ce89e0c8520ee6e11d64157b31:4",
     "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-task.ts#taskExecutionProtocolCommands.helpTier:0ad5118f75336ee917582e43ce77c33b",
   ].map((candidateId) => ({ candidateId, route: "daemonCliPresentationContractPolicy" })),
 } as const satisfies OntologyPolicyDeclaration;
