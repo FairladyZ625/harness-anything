@@ -652,3 +652,39 @@ test("object-manifest-totals/v1 supports optional global totals on replica.objec
     assert.throws(() => parseReplicationFrame(JSON.stringify(invalid)), undefined, JSON.stringify(invalid));
   }
 });
+
+test("replica.start optional daemonInstanceId round-trips, preserves N-1 omitted frames, and rejects malformed ids", () => {
+  const withInstance: ReplicationFrame = {
+    type: "replica.start",
+    repoId: "repo",
+    position,
+    daemonInstanceId: "daemon-inst-abc-123",
+    edgeBuildCommit: "5b496c24",
+    taskEventShapeVersion: 1,
+  };
+  assert.deepEqual(parseReplicationFrame(serializeReplicationFrame(withInstance).trimEnd()), withInstance);
+
+  const legacyWithoutInstance = parseReplicationFrame(
+    JSON.stringify({
+      type: "replica.start",
+      repoId: "repo",
+      position: null,
+      edgeBuildCommit: null,
+      taskEventShapeVersion: 1,
+    }),
+  );
+  assert.equal(Object.hasOwn(legacyWithoutInstance, "daemonInstanceId"), false);
+
+  for (const invalidDaemonInstanceId of ["", null, 42, "x".repeat(513)]) {
+    assert.throws(() =>
+      parseReplicationFrame(
+        JSON.stringify({
+          type: "replica.start",
+          repoId: "repo",
+          position: null,
+          daemonInstanceId: invalidDaemonInstanceId,
+        }),
+      ),
+    );
+  }
+});

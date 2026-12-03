@@ -15,7 +15,6 @@ import {
   renameSync,
   rmdirSync,
   statSync,
-  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -37,7 +36,7 @@ import { VcsCommandError } from "@harness-anything/kernel/internal/ports/version
 import { cmdShellInvocation } from "./cmd-command-line.ts";
 import { makeLocalVersionControlCommands } from "./local-version-control-commands.ts";
 import { followerIndexCommands, type FollowerIndexCut } from "./git-follower-index.ts";
-import { writeFileDurably, type WriteFence } from "../durable-file.ts";
+import { tryCreateSymbolicLink, writeFileDurably, type WriteFence } from "../durable-file.ts";
 
 const gitMaxBuffer = 256 * 1024 * 1024,
   gitBatchChunkBytes = 64 * 1024 * 1024,
@@ -948,31 +947,38 @@ export const localGitWorktreeSettlement = Object.freeze({
   ): void => {
     // A directory an entity owns but puts no file in has nothing to rename into place: creating it is the
     // whole operation. It travels through this same writer so materialization stays one path.
-    const pending = files.flatMap((file, index) => {
-      const directory =
-        "directory" in file
-          ? path.join(repoRoot, ...file.directory.split("/"))
-          : path.dirname(path.join(repoRoot, ...file.target.split("/")));
-      const create = () => {
-        /* @gate-identity state-store/task.source.storage.src.store.local-version-control-system.filesystem-store */
-        mkdirSync(directory, { recursive: true });
-      };
-      if ("directory" in file && hooks.withFence) hooks.withFence(create);
-      else create();
-      sweepStaleSettlementMarkers(directory);
-      if ("directory" in file) return [];
-      const target = path.join(repoRoot, ...file.target.split("/"));
-      const temporary = path.join(directory, `.ha-visible-${process.pid}-${index}`);
-      removeNode(temporary);
-      if (file.mode === "120000")
-        /* @gate-identity state-store/task.source.storage.src.store.local-version-control-system.filesystem-store */
-        symlinkSync(linkTarget(file.body), temporary);
-      else
-        /* @gate-identity state-store/task.source.storage.src.store.local-version-control-system.filesystem-store */
-        writeFileSync(temporary, file.body, { mode: 0o644 });
-      return [{ target, temporary }];
-    });
+    const createdTemporaries: string[] = [];
     try {
+      const pending = files.flatMap((file, index) => {
+        const directory =
+          "directory" in file
+            ? path.join(repoRoot, ...file.directory.split("/"))
+            : path.dirname(path.join(repoRoot, ...file.target.split("/")));
+        const create = () => {
+          /* @gate-identity state-store/task.source.storage.src.store.local-version-control-system.filesystem-store */
+          mkdirSync(directory, { recursive: true });
+        };
+        if ("directory" in file && hooks.withFence) hooks.withFence(create);
+        else create();
+        sweepStaleSettlementMarkers(directory);
+        if ("directory" in file) return [];
+        const target = path.join(repoRoot, ...file.target.split("/"));
+        const temporary = path.join(directory, `.ha-visible-${process.pid}-${index}`);
+        removeNode(temporary);
+        let materializeAsRegularFile = file.mode !== "120000";
+        if (!materializeAsRegularFile) {
+          if (tryCreateSymbolicLink(linkTarget(file.body), temporary) === "windows-eperm") {
+            removeNode(temporary);
+            materializeAsRegularFile = true;
+          }
+        }
+        if (materializeAsRegularFile) {
+          /* @gate-identity state-store/task.source.storage.src.store.local-version-control-system.filesystem-store */
+          writeFileSync(temporary, file.body, { mode: 0o644 });
+        }
+        createdTemporaries.push(temporary);
+        return [{ target, temporary }];
+      });
       for (const item of pending) {
         hooks.beforeRename?.();
         const publish = () => {
@@ -984,7 +990,7 @@ export const localGitWorktreeSettlement = Object.freeze({
         hooks.afterRename?.();
       }
     } finally {
-      for (const item of pending) removeNode(item.temporary);
+      for (const temporary of createdTemporaries) removeNode(temporary);
     }
   },
   /**

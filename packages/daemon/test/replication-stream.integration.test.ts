@@ -5,7 +5,8 @@
 // 重来;同一节点的第二个接收者被明确拒绝(单 owner fence);sequence 缺口被拒绝而不是跳号。
 // 待对齐: 见 fleet-replication.fixture.ts 文头;resync.reason 为自由文本(A 已落地),killpoint 阶段名见子进程 fixture。
 import assert from "node:assert/strict";
-import test from "node:test";
+import { createServer, connect, type Socket } from "node:net";
+import test, { type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
@@ -15,6 +16,7 @@ import {
   replicationRepoId,
   replicationPeer,
   seedCenterData,
+  waitForState,
   type FleetReplicationFixture,
 } from "./fleet-replication.fixture.ts";
 
@@ -358,3 +360,349 @@ test("a sequence gap is rejected instead of skipped", { timeout: 180_000 }, asyn
     "the record after the gap was not applied — the receiver refuses to jump the sequence",
   );
 });
+
+async function halfOpenRelay(t: TestContext, targetPort: number) {
+  const sessions: Array<{
+    client: Socket;
+    upstream: Socket;
+    upstreamClosed: Promise<void>;
+    dropWithoutFin: () => void;
+  }> = [];
+  const server = createServer((client) => {
+    const upstream = connect(targetPort, "127.0.0.1");
+    let dropSilent = false;
+    const upstreamClosed = new Promise<void>((resolve) => upstream.once("close", resolve));
+    client.on("data", (chunk) => {
+      if (!dropSilent && !upstream.destroyed) upstream.write(chunk);
+    });
+    upstream.on("data", (chunk) => {
+      if (!dropSilent && !client.destroyed) client.write(chunk);
+    });
+    const tearDown = () => {
+      if (!dropSilent) upstream.destroy();
+    };
+    client.on("error", tearDown).on("close", tearDown);
+    upstream.on("error", () => client.destroy()).on("close", () => client.destroy());
+    sessions.push({
+      client,
+      upstream,
+      upstreamClosed,
+      dropWithoutFin: () => {
+        // Sever only the edge side while keeping the center-facing socket open and silent (no FIN/RST).
+        dropSilent = true;
+        client.destroy();
+      },
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    for (const s of sessions) {
+      s.client.destroy();
+      s.upstream.destroy();
+    }
+    server.close();
+  });
+  return {
+    port: (server.address() as { port: number }).port,
+    latestSession: () => sessions.at(-1),
+  };
+}
+
+test(
+  "same daemonInstanceId reconnect immediately evicts a half-open socket without FIN and takes over",
+  { timeout: 60_000 },
+  async (t) => {
+    const fixture = await fleetReplicationFixture(t);
+    await seedCenterData(fixture, seededTask);
+    const center = await fixture.openCenter();
+    const relay = await halfOpenRelay(t, center.port);
+
+    const peer1 = await replicationPeer(fixture.track, relay.port, fixture.cert, "edge-one", "secret-edge-one");
+    const accept1 = await peer1.request({
+      type: "replica.start",
+      repoId: replicationRepoId,
+      position: null,
+      daemonInstanceId: "daemon-inst-same",
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    });
+    assert.equal(accept1.type, "replica.accept");
+    let pos = null as { history: string; sequence: number; revision: number } | null;
+    for (;;) {
+      const frame = await peer1.receive();
+      if (frame.type === "replica.backup") pos = frame.metadata.position;
+      if (frame.type === "replica.backup.end") break;
+    }
+    assert.ok(pos);
+    peer1.sendRawBytes(Buffer.from(JSON.stringify({ type: "replica.ack", durable: pos, applied: pos }) + "\n"));
+    const initialProgress = await peer1.receive();
+    assert.equal(initialProgress.type, "replica.progress");
+    peer1.sendRawBytes(Buffer.from(JSON.stringify({ type: "replica.ack", durable: pos, applied: pos }) + "\n"));
+    await waitForState(
+      () => center.status().replicas.find((r) => r.nodeId === "edge-one")?.activity?.phase === "waiting_for_commit",
+      "peer1 to enter waiting_for_commit",
+    );
+
+    const session1 = relay.latestSession()!;
+    session1.dropWithoutFin();
+    await peer1.closed;
+    // Center still considers the half-open socket connected until takeover.
+    assert.equal(center.status().replicas.find((r) => r.nodeId === "edge-one")?.connected, true);
+
+    const peer2 = await replicationPeer(fixture.track, center.port, fixture.cert, "edge-one", "secret-edge-one");
+    const accept2 = await peer2.request({
+      type: "replica.start",
+      repoId: replicationRepoId,
+      position: pos,
+      daemonInstanceId: "daemon-inst-same",
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    });
+    assert.equal(
+      accept2.type,
+      "replica.accept",
+      "same daemonInstanceId must immediately take over without duplicate rejection",
+    );
+    await session1.upstreamClosed;
+
+    const appended = await fixture.centerRun({
+      kind: "task-create",
+      taskId: createPressure(),
+      title: "after same-instance takeover",
+    });
+    assert.equal(appended.outcome, "applied", JSON.stringify(appended));
+    let commitFrame = await peer2.receive();
+    while (commitFrame.type === "replica.progress") {
+      peer2.sendRawBytes(
+        Buffer.from(
+          JSON.stringify({ type: "replica.ack", durable: commitFrame.head, applied: commitFrame.head }) + "\n",
+        ),
+      );
+      commitFrame = await peer2.receive();
+    }
+    assert.equal(commitFrame.type, "replica.commit");
+    assert.equal(center.status().replicas.find((r) => r.nodeId === "edge-one")?.connected, true);
+  },
+);
+
+test(
+  "distinct daemonInstanceIds remain mutually exclusive and reject duplicate connections",
+  { timeout: 60_000 },
+  async (t) => {
+    const fixture = await fleetReplicationFixture(t);
+    await seedCenterData(fixture, seededTask);
+    const center = await fixture.openCenter();
+
+    const peer1 = await replicationPeer(fixture.track, center.port, fixture.cert, "edge-one", "secret-edge-one");
+    const accept1 = await peer1.request({
+      type: "replica.start",
+      repoId: replicationRepoId,
+      position: null,
+      daemonInstanceId: "daemon-inst-alpha",
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    });
+    assert.equal(accept1.type, "replica.accept");
+    let pos = null as { history: string; sequence: number; revision: number } | null;
+    for (;;) {
+      const frame = await peer1.receive();
+      if (frame.type === "replica.backup") pos = frame.metadata.position;
+      if (frame.type === "replica.backup.end") break;
+    }
+    assert.ok(pos);
+    peer1.sendRawBytes(Buffer.from(JSON.stringify({ type: "replica.ack", durable: pos, applied: pos }) + "\n"));
+    const progress1 = await peer1.receive();
+    assert.equal(progress1.type, "replica.progress");
+    peer1.sendRawBytes(Buffer.from(JSON.stringify({ type: "replica.ack", durable: pos, applied: pos }) + "\n"));
+    await waitForState(
+      () => center.status().replicas.find((r) => r.nodeId === "edge-one")?.activity?.phase === "waiting_for_commit",
+      "peer1 to settle in waiting_for_commit",
+    );
+
+    // Keep peer1 answering keepalive probes while peer2 attempts to connect.
+    const pumpPeer1 = (async () => {
+      for (;;) {
+        const frame = await peer1.receive();
+        if (frame.type === "replica.progress") {
+          peer1.sendRawBytes(
+            Buffer.from(JSON.stringify({ type: "replica.ack", durable: frame.head, applied: frame.head }) + "\n"),
+          );
+        } else if (frame.type === "replica.commit") {
+          return frame;
+        }
+      }
+    })();
+
+    const peer2 = await replicationPeer(fixture.track, center.port, fixture.cert, "edge-one", "secret-edge-one");
+    const reject2 = await peer2.request({
+      type: "replica.start",
+      repoId: replicationRepoId,
+      position: pos,
+      daemonInstanceId: "daemon-inst-beta",
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    });
+    assert.equal(reject2.type, "replica.reject");
+    if (reject2.type === "replica.reject") assert.equal(reject2.code, "replica_duplicate_connection");
+    await peer2.closed;
+
+    const appended = await fixture.centerRun({
+      kind: "task-create",
+      taskId: createPressure(),
+      title: "alpha survives beta rejection",
+    });
+    assert.equal(appended.outcome, "applied", JSON.stringify(appended));
+    const receivedCommit = await pumpPeer1;
+    assert.equal(receivedCommit.type, "replica.commit");
+  },
+);
+
+test(
+  "legacy N-1 edge without daemonInstanceId remains compatible and bounded keepalive probe evicts half-open orphans",
+  { timeout: 60_000 },
+  async (t) => {
+    const fixture = await fleetReplicationFixture(t, { replicationProbeTimeoutMs: 200 });
+    await seedCenterData(fixture, seededTask);
+    const center = await fixture.openCenter();
+    const relay = await halfOpenRelay(t, center.port);
+
+    // N-1 edge omits daemonInstanceId (and capabilities).
+    const legacy1 = await replicationPeer(fixture.track, relay.port, fixture.cert, "edge-one", "secret-edge-one");
+    const accept1 = await legacy1.request({
+      type: "replica.start",
+      repoId: replicationRepoId,
+      position: null,
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    });
+    assert.equal(accept1.type, "replica.accept");
+    let pos = null as { history: string; sequence: number; revision: number } | null;
+    for (;;) {
+      const frame = await legacy1.receive();
+      if (frame.type === "replica.backup") pos = frame.metadata.position;
+      if (frame.type === "replica.backup.end") break;
+    }
+    assert.ok(pos);
+    legacy1.sendRawBytes(Buffer.from(JSON.stringify({ type: "replica.ack", durable: pos, applied: pos }) + "\n"));
+    assert.equal((await legacy1.receive()).type, "replica.progress");
+    legacy1.sendRawBytes(Buffer.from(JSON.stringify({ type: "replica.ack", durable: pos, applied: pos }) + "\n"));
+    await waitForState(
+      () => center.status().replicas.find((r) => r.nodeId === "edge-one")?.activity?.phase === "waiting_for_commit",
+      "legacy1 to settle in waiting_for_commit",
+    );
+
+    // While legacy1 is live and answers the probe, a second N-1 edge must still be rejected.
+    let stopAutoAck = false;
+    const autoAck = (async () => {
+      while (!stopAutoAck) {
+        const frame = await legacy1.receive().catch(() => null);
+        if (!frame) break;
+        if (frame.type === "replica.progress") {
+          legacy1.sendRawBytes(
+            Buffer.from(JSON.stringify({ type: "replica.ack", durable: frame.head, applied: frame.head }) + "\n"),
+          );
+        }
+      }
+    })();
+
+    const legacyDup = await replicationPeer(fixture.track, center.port, fixture.cert, "edge-one", "secret-edge-one");
+    const rejectDup = await legacyDup.request({
+      type: "replica.start",
+      repoId: replicationRepoId,
+      position: pos,
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    });
+    assert.equal(rejectDup.type, "replica.reject");
+    if (rejectDup.type === "replica.reject") assert.equal(rejectDup.code, "replica_duplicate_connection");
+    await legacyDup.closed;
+
+    // Now legacy1 drops without FIN: bounded probe must evict the orphan socket and admit legacy2.
+    stopAutoAck = true;
+    const session1 = relay.latestSession()!;
+    session1.dropWithoutFin();
+    await legacy1.closed;
+    await autoAck;
+
+    const legacy2 = await replicationPeer(fixture.track, center.port, fixture.cert, "edge-one", "secret-edge-one");
+    const accept2 = await legacy2.request({
+      type: "replica.start",
+      repoId: replicationRepoId,
+      position: pos,
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    });
+    assert.equal(
+      accept2.type,
+      "replica.accept",
+      "unresponsive N-1 half-open socket must be evicted after bounded probe",
+    );
+    await session1.upstreamClosed;
+
+    const appended = await fixture.centerRun({
+      kind: "task-create",
+      taskId: createPressure(),
+      title: "after N-1 orphan eviction",
+    });
+    assert.equal(appended.outcome, "applied", JSON.stringify(appended));
+    let commitFrame = await legacy2.receive();
+    while (commitFrame.type === "replica.progress") {
+      legacy2.sendRawBytes(
+        Buffer.from(
+          JSON.stringify({ type: "replica.ack", durable: commitFrame.head, applied: commitFrame.head }) + "\n",
+        ),
+      );
+      commitFrame = await legacy2.receive();
+    }
+    assert.equal(commitFrame.type, "replica.commit");
+  },
+);
+
+test(
+  "autonomous steady-state ACK timeout evicts a half-open orphan socket without waiting for a reconnect",
+  { timeout: 60_000 },
+  async (t) => {
+    const fixture = await fleetReplicationFixture(t, {
+      replicationKeepaliveMs: 100,
+      replicationAckTimeoutMs: 250,
+    });
+    await seedCenterData(fixture, seededTask);
+    const center = await fixture.openCenter();
+    const relay = await halfOpenRelay(t, center.port);
+
+    const peer1 = await replicationPeer(fixture.track, relay.port, fixture.cert, "edge-one", "secret-edge-one");
+    const accept1 = await peer1.request({
+      type: "replica.start",
+      repoId: replicationRepoId,
+      position: null,
+      daemonInstanceId: "daemon-inst-idle-timeout",
+      edgeBuildCommit: null,
+      taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+    });
+    assert.equal(accept1.type, "replica.accept");
+    let pos = null as { history: string; sequence: number; revision: number } | null;
+    for (;;) {
+      const frame = await peer1.receive();
+      if (frame.type === "replica.backup") pos = frame.metadata.position;
+      if (frame.type === "replica.backup.end") break;
+    }
+    assert.ok(pos);
+    peer1.sendRawBytes(Buffer.from(JSON.stringify({ type: "replica.ack", durable: pos, applied: pos }) + "\n"));
+    assert.equal((await peer1.receive()).type, "replica.progress");
+    peer1.sendRawBytes(Buffer.from(JSON.stringify({ type: "replica.ack", durable: pos, applied: pos }) + "\n"));
+
+    const session1 = relay.latestSession()!;
+    session1.dropWithoutFin();
+    await peer1.closed;
+
+    await session1.upstreamClosed;
+    await waitForState(
+      () => center.status().replicas.find((r) => r.nodeId === "edge-one")?.connected === false,
+      "center to mark half-open replica disconnected after ACK timeout",
+    );
+    assert.equal(
+      center.status().nodeSessions.find((row) => row.nodeId === "edge-one")?.lastFailure?.code,
+      "replica_keepalive_missed",
+    );
+  },
+);

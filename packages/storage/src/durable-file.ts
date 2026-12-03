@@ -73,6 +73,32 @@ export const localImmutableCloneFileSystem = {
 } as const;
 
 export type WriteFence = <T>(operation: () => T) => T;
+export type SymbolicLinkMaterialization = "symbolic-link" | "pointer-file";
+
+/** Non-elevated Windows without Developer Mode raises EPERM on symlinkSync; other errors stay fatal. */
+export function isWindowsSymlinkPermissionError(error: unknown, platform: NodeJS.Platform = process.platform): boolean {
+  return (
+    platform === "win32" &&
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as NodeJS.ErrnoException).code === "EPERM"
+  );
+}
+
+/** Attempt symlink creation, returning an explicit degradation sentinel only on Windows EPERM. */
+export function tryCreateSymbolicLink(target: string, linkPath: string): "symbolic-link" | "windows-eperm" {
+  try {
+    /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ symlinkSync(
+      target,
+      linkPath,
+    );
+    return "symbolic-link";
+  } catch (error) {
+    if (!isWindowsSymlinkPermissionError(error)) throw error;
+    return "windows-eperm";
+  }
+}
 
 const windowsRenameDelaysMs = [10, 25, 50, 100, 200, null] as const;
 const windowsRenameWaitBuffer = new Int32Array(new SharedArrayBuffer(4));
@@ -177,8 +203,12 @@ export function writeFileDurably(file: string, body: string | Uint8Array, mode?:
 }
 
 /** Publish a link with an atomic rename, flushing its directory entry without opening the referent. */
-export function writeSymbolicLinkDurably(file: string, target: string, withFence?: WriteFence): void {
-  writeFileDurablyFrom(file, { symbolicLink: target }, undefined, withFence);
+export function writeSymbolicLinkDurably(
+  file: string,
+  target: string,
+  withFence?: WriteFence,
+): SymbolicLinkMaterialization {
+  return writeFileDurablyFrom(file, { symbolicLink: target }, undefined, withFence) ?? "symbolic-link";
 }
 
 /**
@@ -223,7 +253,7 @@ export function writeFileDurablyFrom(
   writer: { readonly write: (descriptor: number) => void } | { readonly symbolicLink: string },
   mode?: number,
   withFence?: WriteFence,
-): void {
+): SymbolicLinkMaterialization | void {
   const directory = path.dirname(file);
   /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ mkdirSync(directory, {
     recursive: true,
@@ -236,10 +266,10 @@ export function writeFileDurablyFrom(
   // surviving 7h46m under a fleet edge .staging/ after its writer was killed).
   try {
     if ("symbolicLink" in writer) {
-      /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ symlinkSync(
-        writer.symbolicLink,
-        temp,
-      );
+      if (tryCreateSymbolicLink(writer.symbolicLink, temp) === "windows-eperm") {
+        writeFileDurably(file, writer.symbolicLink, mode, withFence);
+        return "pointer-file";
+      }
       created = true;
     } else {
       const descriptor =
@@ -277,6 +307,7 @@ export function writeFileDurablyFrom(
     throw error;
   }
   syncDirectory(directory);
+  return "symbolicLink" in writer ? "symbolic-link" : undefined;
 }
 
 // Positioned read for replay comparison: both fleet upload paths retry one

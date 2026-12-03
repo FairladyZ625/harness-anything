@@ -155,7 +155,11 @@ export * from "./migration-values.ts";
 export { runStorageMigration } from "./migration/open.ts";
 export type { StorageMigrationLocation } from "./migration/open.ts";
 
-export { applyCanonicalTree, revokeCanonicalTree } from "./canonical-tree-materialization.ts";
+export {
+  applyCanonicalTree,
+  revokeCanonicalTree,
+  type DegradedSymbolicLinkDiagnostic,
+} from "./canonical-tree-materialization.ts";
 
 export { hydrateReplicaSeed } from "./fleet-replica-seed.ts";
 export { configureWriterEpochStorage } from "./writer-epoch-storage.ts";
