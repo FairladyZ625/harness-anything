@@ -46,7 +46,6 @@ const GROUP = "dispatch-lifecycle-group",
   TASK_CAS_CONTEXT = "dispatch-lifecycle-task-lease";
 const MODELS = [GROUP, SESSION, DISPATCH, ACTIVE, EXECUTION, TASK, TASK_CAS_CONTEXT] as const;
 const BACKFILL_PAGE_SIZE = 500;
-const lifecycleEventTypes = [...dispatchLifecycleEventTypes, ...dispatchLifecycleTaskEventTypes];
 
 /** Fold one event; a rejected step leaves the group unchanged. */
 export async function projectPgDispatchLifecycle(
@@ -188,9 +187,7 @@ export async function backfillPgDispatchLifecycle(
     "DELETE FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model = ANY($4::text[])",
     [scope.tenantId, scope.projectId, scope.policyEpoch, [...MODELS]],
   );
-  const buffer = new PgProjectionValueBuffer(scope),
-    eventTypes = [...lifecycleEventTypes],
-    schemas = ["agent-runtime-event/v1", "task-event/v1"];
+  const buffer = new PgProjectionValueBuffer(scope);
   attachPgProjectionValueBuffer(client, buffer);
   let folded = 0,
     afterRevision = 0;
@@ -199,9 +196,17 @@ export async function backfillPgDispatchLifecycle(
       const events = await client.query<{ revision: number; event_json: string; readers: string[] }>(
         `SELECT revision, event_json, readers FROM ha_events
          WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3
-           AND revision>$4 AND event_schema = ANY($5::text[]) AND event_type = ANY($6::text[])
+           AND revision>$4
+           AND ((event_schema='agent-runtime-event/v1' AND event_type = ANY($5::text[]))
+             OR (event_schema='task-event/v1' AND event_type = ANY($6::text[])))
          ORDER BY revision LIMIT $7`,
-        [...keys, afterRevision, schemas, eventTypes, BACKFILL_PAGE_SIZE],
+        [
+          ...keys,
+          afterRevision,
+          [...dispatchLifecycleEventTypes],
+          [...dispatchLifecycleTaskEventTypes],
+          BACKFILL_PAGE_SIZE,
+        ],
       );
       if (events.rows.length === 0) break;
       for (const row of events.rows) {
