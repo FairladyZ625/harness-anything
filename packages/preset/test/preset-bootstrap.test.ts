@@ -386,7 +386,7 @@ test("the lightweight profile materializes the minimal plan and closeout and fre
         [...closeout.body.matchAll(/^## .+$/gmu)].map((match) => match[0]),
         presetId === "docs-task"
           ? ["## Summary", "## Verification"]
-          : ["## Summary", "## What Changed", "## Verification"],
+          : ["## Summary", "## What Changed", "## Verification", "## 摘要", "## 验证"],
       );
       assert.equal(compiled.event.payload.task.archiveOnComplete, true);
       assert.equal(
@@ -573,7 +573,15 @@ test("an authored plan rides the bootstrap write while readiness keeps deriving 
     // carries no readiness contract because submit never compares it to a scaffold. The plan keeps one.
     assert.deepEqual(
       [...closeout.body.matchAll(/^## .+$/gmu)].map((match) => match[0]),
-      ["## Summary", "## What Changed", "## Verification", "## Residual Risk", "## Same Mechanism Elsewhere"],
+      [
+        "## Summary",
+        "## What Changed",
+        "## Verification",
+        "## Residual Risk",
+        "## Same Mechanism Elsewhere",
+        "## 摘要",
+        "## 验证",
+      ],
     );
     const contract = JSON.parse(
         compiled.documents.find((document) => document.relativePath === "task-contract.json")!.body,

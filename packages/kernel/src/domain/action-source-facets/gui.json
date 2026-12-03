@@ -1893,6 +1893,13 @@
         "order": 185
       },
       {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getSubmissionArtifacts.result:a3c19bee4b9c33cecde29960925f42f8",
+        "route": "task-artifact-read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 194
+      },
+      {
         "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getSystemStatus:a843c35aa0559e835561d848a23c94af",
         "route": "gui.system.read",
         "role": "client",

@@ -618,6 +618,7 @@ export class OidcSessionService {
     auth: T,
     loginTarget?: string,
     replicaRead = false,
+    rejectedAccessToken?: string,
   ): Promise<T & IdentityAuthenticationContext> {
     if (auth.transportKind === "fleet-tls") {
       if (!auth.humanAccessToken)
@@ -672,7 +673,7 @@ export class OidcSessionService {
     if (!center) return cleanAuth;
     const { sessionStore } = center,
       generation = this.#sessionGeneration,
-      { session, unavailable, rejected, expired } = await this.#use(sessionStore),
+      { session, unavailable, rejected, expired } = await this.#use(sessionStore, rejectedAccessToken),
       sessionExpired =
         session !== undefined && session.sessionExpiresAt !== null && session.sessionExpiresAt <= this.#ports.now();
     if (replicaRead && (rejected || expired || sessionExpired)) return { ...cleanAuth, replicaReadDenied: true };
@@ -1268,16 +1269,16 @@ export class OidcSessionService {
     return session;
   }
 
-  /** A use near or past the access token's end renews the session first. */
-  #use(sessionStore: OidcSessionStorePort): Promise<SessionUse> {
+  /** A use near or past the access token's end, or matching a center-rejected token, renews the session first. */
+  #use(sessionStore: OidcSessionStorePort, rejectedAccessToken?: string): Promise<SessionUse> {
     const session = this.#session(sessionStore);
-    if (!session || !this.#lapsing(session)) return Promise.resolve({ session });
+    if (!session || !this.#needsRenewal(session, rejectedAccessToken)) return Promise.resolve({ session });
     const inFlight = this.#renewal;
     if (inFlight && inFlight.issuer === session.issuer && inFlight.refreshToken === session.refreshToken)
       return inFlight.promise;
     const promise = this.serialize(async () => {
       // Uses that queued behind a renewal find the session it wrote and do not renew again.
-      return this.#useCurrent(sessionStore);
+      return this.#useCurrent(sessionStore, rejectedAccessToken);
     });
     this.#renewal = { issuer: session.issuer, refreshToken: session.refreshToken, promise };
     const clear = (): void => {
@@ -1287,11 +1288,17 @@ export class OidcSessionService {
     return promise;
   }
 
-  async #useCurrent(sessionStore: OidcSessionStorePort): Promise<SessionUse> {
+  async #useCurrent(sessionStore: OidcSessionStorePort, rejectedAccessToken?: string): Promise<SessionUse> {
     return withSessionStoreLock(sessionStore, async () => {
       const current = this.#session(sessionStore);
-      return current && this.#lapsing(current) ? this.#renew(current, sessionStore) : { session: current };
+      return current && this.#needsRenewal(current, rejectedAccessToken)
+        ? this.#renew(current, sessionStore)
+        : { session: current };
     });
+  }
+
+  #needsRenewal(session: StoredSession, rejectedAccessToken?: string): boolean {
+    return this.#lapsing(session) || (rejectedAccessToken !== undefined && session.accessToken === rejectedAccessToken);
   }
 
   #lapsing(session: StoredSession): boolean {

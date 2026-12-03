@@ -590,6 +590,8 @@ async function cancelSubmittingWorker(
   await cell.runtimeSpawner.cancel(payload, { ...binding, authorizationDecision });
 }
 
+export const stopTaskRuntimeSession = cancelSubmittingWorker;
+
 /** The last dispatch of the execution's lease holders — the session that submitted the cut. */
 function submittingWorkerDispatch(
   cell: RepoCellOperationalContext,

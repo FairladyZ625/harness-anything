@@ -172,7 +172,22 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
       await add({ event, plan: taskLifecycleWritePlan(event), blobs: [] });
     }
   }
-  for (const source of lifecycleFixture({ taskId: READ_DONE_TASK_ID, executionId: "execution-done" }).events) {
+  const doneArtifactBody = "Frozen submission artifact\n";
+  const doneArtifactPath = `tasks/${READ_DONE_TASK_ID}-fixture/artifacts/delivery.md`;
+  const doneArtifactRevision = next + 1;
+  const doneLifecycle = lifecycleFixture({
+    taskId: READ_DONE_TASK_ID,
+    executionId: "execution-done",
+    artifacts: [
+      {
+        path: doneArtifactPath,
+        revision: doneArtifactRevision,
+        blobSha256: sha256Text(doneArtifactBody),
+      },
+    ],
+  }).events;
+  for (let index = 0; index < doneLifecycle.length; index++) {
+    const source = doneLifecycle[index];
     const event = {
       ...source,
       workspaceRevision: next,
@@ -180,6 +195,9 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
       eventId: `seed-done-${source.type}`,
     };
     await add({ event, plan: taskLifecycleWritePlan(event), blobs: [] });
+    if (index === 0) {
+      await add(docBundle({ currentCut }, doneArtifactBody, next, "done-artifact", doneArtifactPath));
+    }
   }
   await appendTaskEventQueryFixtures(add, () => next);
   await appendRuntimeQueryFixtures(add, () => next);

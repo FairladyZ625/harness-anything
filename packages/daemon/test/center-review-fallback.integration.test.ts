@@ -199,9 +199,13 @@ async function submitFromEdge(t: TestContext, delivery: "git" | "ledger", edgeRe
     git(workerRoot, "add", "delivery.txt");
     git(workerRoot, "commit", "-qm", "feat: publish frozen edge delivery");
   }
+  // The worker authors its own package. The dispatch mirrors it into the checkout, but the fixture must not
+  // depend on that mirror landing before this write: create the package directory it authors in, as the other
+  // worktree fixtures do, so a slow dispatch cannot turn the write into ENOENT.
+  mkdirSync(workerPackage, { recursive: true });
   writeFileSync(
     path.join(workerPackage, "closeout.md"),
-    "## 摘要\n\n边缘交付。\n\n## 验证\n\n验证冻结交付。\n\n## Summary\n\nEdge delivery.\n\n## Verification\n\nVerified frozen delivery.\n",
+    "## 摘要\n\n边缘交付。\n\n## 验证\n\n验证冻结交付。\n\n## Summary\n\nEdge delivery.\n\n## What Changed\n\n- Added delivery.\n\n## Verification\n\nVerified frozen delivery.\n",
   );
   mkdirSync(path.join(workerPackage, "artifacts"), { recursive: true });
   writeFileSync(path.join(workerPackage, "artifacts", "delivery.md"), "Frozen Edge evidence.\n");

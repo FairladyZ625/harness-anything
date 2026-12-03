@@ -372,11 +372,11 @@
       "slot": "task.closeout",
       "materializeAs": "closeout.md",
       "frontmatterSchema": "task-package/v2",
-      "requiredAnchors": ["## Summary", "## What Changed", "## Verification", "## Residual Risk", "## Same Mechanism Elsewhere"],
+      "requiredAnchors": ["## Summary", "## What Changed", "## Verification", "## Residual Risk", "## Same Mechanism Elsewhere", "## 摘要", "## 验证"],
       "fallbackLocale": "en-US",
       "locales": [
-        { "locale": "zh-CN", "anchors": ["## Summary", "## What Changed", "## Verification", "## Residual Risk", "## Same Mechanism Elsewhere"], "bodyPath": "templates/task.closeout/zh-CN.md" },
-        { "locale": "en-US", "anchors": ["## Summary", "## What Changed", "## Verification", "## Residual Risk", "## Same Mechanism Elsewhere"], "bodyPath": "templates/task.closeout/en-US.md" }
+        { "locale": "zh-CN", "anchors": ["## Summary", "## What Changed", "## Verification", "## Residual Risk", "## Same Mechanism Elsewhere", "## 摘要", "## 验证"], "bodyPath": "templates/task.closeout/zh-CN.md" },
+        { "locale": "en-US", "anchors": ["## Summary", "## What Changed", "## Verification", "## Residual Risk", "## Same Mechanism Elsewhere", "## 摘要", "## 验证"], "bodyPath": "templates/task.closeout/en-US.md" }
       ]
     },
     {
@@ -386,11 +386,11 @@
       "slot": "task.closeout",
       "materializeAs": "closeout.md",
       "frontmatterSchema": "task-package/v2",
-      "requiredAnchors": ["## Summary", "## What Changed", "## Verification"],
+      "requiredAnchors": ["## Summary", "## What Changed", "## Verification", "## 摘要", "## 验证"],
       "fallbackLocale": "en-US",
       "locales": [
-        { "locale": "zh-CN", "anchors": ["## Summary", "## What Changed", "## Verification"], "bodyPath": "templates/task.closeout.lightweight/zh-CN.md" },
-        { "locale": "en-US", "anchors": ["## Summary", "## What Changed", "## Verification"], "bodyPath": "templates/task.closeout.lightweight/en-US.md" }
+        { "locale": "zh-CN", "anchors": ["## Summary", "## What Changed", "## Verification", "## 摘要", "## 验证"], "bodyPath": "templates/task.closeout.lightweight/zh-CN.md" },
+        { "locale": "en-US", "anchors": ["## Summary", "## What Changed", "## Verification", "## 摘要", "## 验证"], "bodyPath": "templates/task.closeout.lightweight/en-US.md" }
       ]
     },
     {
