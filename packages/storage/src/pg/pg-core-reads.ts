@@ -327,8 +327,7 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
                  ORDER BY ${query.pinnedFirst ? "task_page.task_pinned DESC, " : ""}task_page.task_id`,
             values,
           );
-        if (result.rows[0]?.index_ready === false)
-          await assertPgTaskParentIndexReady(client, options.scope);
+        if (result.rows[0]?.index_ready === false) await assertPgTaskParentIndexReady(client, options.scope);
         const taskRows = result.rows.filter((row) => row.task_id !== null),
           truncated = limit !== null && taskRows.length > limit,
           hydrated = await hydrateSnapshots(
