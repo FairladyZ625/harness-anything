@@ -314,7 +314,7 @@ export type {} from "./entity-freshness.ts";
 export { deriveTaskReadSet, taskReadSetRelationCandidates } from "./task-read-set.ts";
 export type { TaskReadSet, TaskReadSetCounterpart } from "./task-read-set.ts";
 
-export { normalizeDomainError } from "./errors.ts";
+export { DomainConflictError, normalizeDomainError } from "./errors.ts";
 export type { CoreDomainError } from "./errors.ts";
 
 export { createScheduleV1, nextScheduleOccurrence, validateScheduleV1 } from "./schedule.ts";

@@ -1,4 +1,5 @@
 import type { AuthorizationDecision, WriteReceiptDraft } from "@harness-anything/kernel";
+import { domainConflict } from "@harness-anything/kernel/internal/domain/errors.ts";
 
 export function noChanges(input: {
   readonly opId: string;
@@ -29,6 +30,11 @@ export function noChanges(input: {
   } as WriteReceiptDraft;
 }
 
+/**
+ * A command's own guard rejected it. A stale aggregate fence is typed as a domain conflict so the
+ * writer answers only this command; every other code stays a plain coded rejection.
+ */
 export function reject(code: string, message: string): never {
+  if (code === "revision_conflict" || code === "version_conflict") domainConflict(code, message);
   throw Object.assign(new Error(message), { code });
 }

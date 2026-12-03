@@ -23,6 +23,7 @@ import {
   isKbSpreadsheetMediaType,
   validateSpreadsheetViewMarkdown,
 } from "@harness-anything/kernel/internal/domain/kb-ingest-adapter.ts";
+import { DomainConflictError } from "@harness-anything/kernel/internal/domain/errors.ts";
 import type { ActorIdentity, CanonicalEventStore, TaskProjection, WriteSource } from "@harness-anything/kernel";
 
 export class KbCommandError extends Error {
@@ -212,7 +213,7 @@ export function executeKbPut(ports: KbPutPorts, request: KbPutRequest): KbPutRes
   const current = currentRead.records[0] ?? null;
   const currentRevision = current?.revision ?? 0;
   if (request.expectedVersion !== undefined && request.expectedVersion !== currentRevision) {
-    throw new KbCommandError(
+    throw new DomainConflictError(
       "revision_conflict",
       `Shared KB document ${request.docId} expected revision ${request.expectedVersion}, current revision is ${currentRevision}.`,
     );
