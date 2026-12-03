@@ -30,7 +30,7 @@ test(
     const installation = {
       installationId: "resident-ceo-codex",
       kindId: "codex" as const,
-      executablePath: writeProviderStub(path.join(parent, "codex.mjs"), "codex", argsPath),
+      executablePath: writeProviderStub(path.join(parent, "codex.mjs"), "codex", argsPath, 40, true),
       version: "codex-cli 0.159.1",
       observedAt: new Date().toISOString(),
     };
@@ -94,12 +94,34 @@ test(
       }, "resident CEO peer wake settlement");
       assert.equal(peerWake.lastWake?.cause, "peer-request");
       assert.equal(peerWake.persistentSessionId, "codex-provider-session");
+      assert.equal((peerWake as unknown as { lastInputTokens: number }).lastInputTokens, 10);
+      assert.equal((peerWake as unknown as { lastCachedInputTokens: number }).lastCachedInputTokens, 4);
+      assert.equal((peerWake as unknown as { sessionTurnCount: number }).sessionTurnCount, 1);
+      const history = await ceo("history", { cause: "peer-request", limit: 10 });
+      assert.equal(history.ok, true, JSON.stringify(history));
+      const execution = (history.history as { execution?: { cachedInputTokens?: number; cacheHitRate?: number } }[])[0]
+        ?.execution;
+      assert.equal(execution?.cachedInputTokens, 4);
+      assert.equal(execution?.cacheHitRate, 4 / 14);
       assert.ok(!(JSON.parse(readFileSync(argsPath, "utf8")) as string[]).includes("resume"));
 
       const chat = await ceo("chat", { message: "Continue our migration review" });
       assert.equal(chat.ok, true, JSON.stringify(chat));
       assert.ok((JSON.parse(readFileSync(argsPath, "utf8")) as string[]).includes("resume"));
       assert.ok((JSON.parse(readFileSync(argsPath, "utf8")) as string[]).includes(peerWake.persistentSessionId));
+      const reset = await ceo("reset-session");
+      assert.equal(reset.ok, true, JSON.stringify(reset));
+      assert.equal((reset.profile as { persistentSessionId: string | null }).persistentSessionId, null);
+      assert.equal((reset.profile as { lastRotationReason: string }).lastRotationReason, "manual_reset");
+      const coldChat = await ceo("chat", { message: "Continue after the reset" });
+      assert.equal(coldChat.ok, true, JSON.stringify(coldChat));
+      assert.ok(!(JSON.parse(readFileSync(argsPath, "utf8")) as string[]).includes("resume"));
+      const resetHistory = await ceo("history", { cause: "human-chat", limit: 10 });
+      const coldExecution = (
+        resetHistory.history as { execution?: { sessionRotated?: boolean; rotationReason?: string } }[]
+      ).find((entry) => entry.execution?.rotationReason === "manual_reset")?.execution;
+      assert.equal(coldExecution?.sessionRotated, true);
+      assert.equal(coldExecution?.rotationReason, "manual_reset");
       const stopped = await ceo("stop");
       assert.equal(stopped.ok, true, JSON.stringify(stopped));
       assert.equal((stopped.profile as { status: string }).status, "stopped");

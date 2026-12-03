@@ -60,6 +60,41 @@ test("resident CEO config CLI carries the selected instance, model, and heartbea
   });
 });
 
+test("resident CEO config exposes session rotation settings and reset-session command", () => {
+  const configured = parseThinCommand([
+    "ceo",
+    "config",
+    "--instance",
+    "instance_owner",
+    "--model",
+    "model-a",
+    "--heartbeat-interval-sec",
+    "60",
+    "--session-idle-rotate-sec",
+    "0",
+    "--session-max-input-tokens",
+    "80000",
+    "--session-max-turns",
+    "32",
+  ]);
+  assert.equal(configured.ok, true);
+  if (!configured.ok) return;
+  assert.deepEqual(configured.command.action, {
+    kind: "ceo-config",
+    runtimeInstanceId: "instance_owner",
+    model: "model-a",
+    heartbeatIntervalSec: 60,
+    sessionIdleRotateSec: 0,
+    sessionMaxInputTokens: 80_000,
+    sessionMaxTurns: 32,
+  });
+  const reset = parseThinCommand(["ceo", "reset-session"]);
+  assert.equal(reset.ok, true);
+  if (!reset.ok) return;
+  assert.equal(reset.command.method, "repo.residentCeo.reset-session");
+  assert.deepEqual(reset.command.action, { kind: "ceo-reset-session" });
+});
+
 test("resident CEO Phase 2 CLI parses policy config, proposals, approve, and reject commands", () => {
   const configured = parseThinCommand([
     "ceo",

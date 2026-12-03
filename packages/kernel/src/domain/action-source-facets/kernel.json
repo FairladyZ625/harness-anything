@@ -165,6 +165,31 @@
         "read": false
       }
     },
+    "ceo-reset-session": {
+      "owner": "daemon",
+      "concurrency": {
+        "expectedVersion": {
+          "authority": "not-applicable"
+        },
+        "leasePolicy": {
+          "authority": "daemon-host"
+        },
+        "occurrenceClaim": {
+          "authority": "not-applicable"
+        },
+        "idempotency": {
+          "authority": "caller-owned"
+        },
+        "artifactOwnership": {
+          "owner": "host-local",
+          "refTemplate": "daemon-host"
+        }
+      },
+      "execution": {
+        "ingress": "ceo-reset-session",
+        "read": false
+      }
+    },
     "ceo-start": {
       "owner": "daemon",
       "concurrency": {

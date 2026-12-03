@@ -74,6 +74,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   // agent raise its own trust, approve its own proposals, or wake itself recursively.
   "ceo-start": "operational",
   "ceo-stop": "operational",
+  "ceo-reset-session": "operational",
   "ceo-config": "host_admin_forbidden",
   "ceo-chat": "host_admin_forbidden",
   "ceo-approve": "host_admin_forbidden",

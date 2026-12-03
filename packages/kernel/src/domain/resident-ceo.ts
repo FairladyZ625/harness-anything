@@ -35,6 +35,9 @@ export const RESIDENT_CEO_PROFILE_SCHEMA = "resident-ceo-profile/v1" as const;
 export const RESIDENT_CEO_HEARTBEAT_DISABLED_SEC = 0;
 export const RESIDENT_CEO_MIN_HEARTBEAT_INTERVAL_SEC = 30;
 export const RESIDENT_CEO_MAX_HEARTBEAT_INTERVAL_SEC = 86_400;
+export const RESIDENT_CEO_DEFAULT_SESSION_IDLE_ROTATE_SEC = 300;
+export const RESIDENT_CEO_DEFAULT_SESSION_MAX_INPUT_TOKENS = 60_000;
+export const RESIDENT_CEO_DEFAULT_SESSION_MAX_TURNS = 20;
 export const RESIDENT_CEO_MAX_PROPOSALS = 50;
 export const RESIDENT_CEO_DEFAULT_GATE_MIN_CONFIDENCE = 0.85;
 export const RESIDENT_CEO_GATE_ABSTAIN_OPTION_ID = "insufficient_information" as const;
@@ -169,6 +172,14 @@ export interface ResidentCeoProfile {
   readonly runtimeInstanceId: string;
   readonly model: string;
   readonly heartbeatIntervalSec: number;
+  readonly sessionIdleRotateSec?: number;
+  readonly sessionMaxInputTokens?: number;
+  readonly sessionMaxTurns?: number;
+  readonly sessionStartedAt?: string | null;
+  readonly sessionTurnCount?: number;
+  readonly lastInputTokens?: number | null;
+  readonly lastCachedInputTokens?: number | null;
+  readonly lastRotationReason?: "idle_ttl" | "max_input_tokens" | "max_turns" | "manual_reset" | null;
   readonly executionPolicy?: ResidentCeoExecutionPolicy;
   readonly defaultWorkId?: string | null;
   readonly defaultAgentId?: string | null;
@@ -191,6 +202,9 @@ export type ResidentCeoProfileInput = Pick<
   | "runtimeInstanceId"
   | "model"
   | "heartbeatIntervalSec"
+  | "sessionIdleRotateSec"
+  | "sessionMaxInputTokens"
+  | "sessionMaxTurns"
   | "executionPolicy"
   | "defaultWorkId"
   | "defaultAgentId"
@@ -633,11 +647,51 @@ export function isValidResidentCeoHeartbeatIntervalSec(value: unknown): value is
   );
 }
 
+export function isValidResidentCeoSessionRotationMetadata(value: {
+  readonly sessionIdleRotateSec?: unknown;
+  readonly sessionMaxInputTokens?: unknown;
+  readonly sessionMaxTurns?: unknown;
+  readonly sessionStartedAt?: unknown;
+  readonly sessionTurnCount?: unknown;
+  readonly lastInputTokens?: unknown;
+  readonly lastCachedInputTokens?: unknown;
+  readonly lastRotationReason?: unknown;
+}): boolean {
+  return (
+    (value.sessionIdleRotateSec === undefined ||
+      (Number.isSafeInteger(value.sessionIdleRotateSec) && Number(value.sessionIdleRotateSec) >= 0)) &&
+    (value.sessionMaxInputTokens === undefined ||
+      (Number.isSafeInteger(value.sessionMaxInputTokens) && Number(value.sessionMaxInputTokens) >= 1)) &&
+    (value.sessionMaxTurns === undefined ||
+      (Number.isSafeInteger(value.sessionMaxTurns) && Number(value.sessionMaxTurns) >= 1)) &&
+    (value.sessionStartedAt === undefined ||
+      value.sessionStartedAt === null ||
+      typeof value.sessionStartedAt === "string") &&
+    (value.sessionTurnCount === undefined ||
+      (Number.isSafeInteger(value.sessionTurnCount) && Number(value.sessionTurnCount) >= 0)) &&
+    (value.lastInputTokens === undefined ||
+      value.lastInputTokens === null ||
+      (Number.isSafeInteger(value.lastInputTokens) && Number(value.lastInputTokens) >= 0)) &&
+    (value.lastCachedInputTokens === undefined ||
+      value.lastCachedInputTokens === null ||
+      (Number.isSafeInteger(value.lastCachedInputTokens) && Number(value.lastCachedInputTokens) >= 0)) &&
+    (value.lastRotationReason === undefined ||
+      value.lastRotationReason === null ||
+      ["idle_ttl", "max_input_tokens", "max_turns", "manual_reset"].includes(String(value.lastRotationReason)))
+  );
+}
+
 export function createResidentCeoProfile(input: ResidentCeoProfileInput, updatedAt: string): ResidentCeoProfile {
   const fields = [input.principalPersonId, input.runtimeInstanceId, input.model, updatedAt];
   if (
     fields.some((field) => field.trim().length === 0) ||
     !isValidResidentCeoHeartbeatIntervalSec(input.heartbeatIntervalSec) ||
+    (input.sessionIdleRotateSec !== undefined &&
+      (!Number.isSafeInteger(input.sessionIdleRotateSec) || input.sessionIdleRotateSec < 0)) ||
+    (input.sessionMaxInputTokens !== undefined &&
+      (!Number.isSafeInteger(input.sessionMaxInputTokens) || input.sessionMaxInputTokens < 1)) ||
+    (input.sessionMaxTurns !== undefined &&
+      (!Number.isSafeInteger(input.sessionMaxTurns) || input.sessionMaxTurns < 1)) ||
     (input.executionPolicy !== undefined && !isResidentCeoExecutionPolicy(input.executionPolicy))
   ) {
     throw new ResidentCeoProfileError(
@@ -658,6 +712,14 @@ export function createResidentCeoProfile(input: ResidentCeoProfileInput, updated
     runtimeInstanceId: input.runtimeInstanceId,
     model: input.model,
     heartbeatIntervalSec,
+    sessionIdleRotateSec: input.sessionIdleRotateSec ?? RESIDENT_CEO_DEFAULT_SESSION_IDLE_ROTATE_SEC,
+    sessionMaxInputTokens: input.sessionMaxInputTokens ?? RESIDENT_CEO_DEFAULT_SESSION_MAX_INPUT_TOKENS,
+    sessionMaxTurns: input.sessionMaxTurns ?? RESIDENT_CEO_DEFAULT_SESSION_MAX_TURNS,
+    sessionStartedAt: null,
+    sessionTurnCount: 0,
+    lastInputTokens: null,
+    lastCachedInputTokens: null,
+    lastRotationReason: null,
     ...(input.executionPolicy === undefined ? {} : { executionPolicy: input.executionPolicy }),
     ...(defaultWorkId === undefined ? {} : { defaultWorkId }),
     ...(defaultAgentId === undefined ? {} : { defaultAgentId }),
@@ -712,7 +774,8 @@ export function residentCeoWakeReceipt(input: {
   };
   return {
     ...input.profile,
-    persistentSessionId: input.persistentSessionId ?? input.profile.persistentSessionId,
+    persistentSessionId:
+      input.persistentSessionId === undefined ? input.profile.persistentSessionId : input.persistentSessionId,
     lastWake: receipt,
     updatedAt: input.completedAt ?? input.requestedAt,
   };
