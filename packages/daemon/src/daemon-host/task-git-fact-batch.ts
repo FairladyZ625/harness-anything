@@ -1,4 +1,5 @@
 import { localGitObjectRefStore } from "@harness-anything/storage";
+import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import type { TaskGitProbe } from "@harness-anything/application/internal/queries/task-query-ports.ts";
 import {
   deliveryContainment,
@@ -118,13 +119,11 @@ export function requestGitFacts(): RequestGitFacts {
         const read = parents.get(descendant);
         if (read !== undefined && (ancestor === descendant || read.includes(ancestor))) {
           ancestry.set(entryKey, true);
-          questions.ancestry.delete(entryKey);
         }
       }
     }
-    for (const [, entries] of groupBy([...questions.ancestry.entries()], ([, { rootDir, descendant }]) =>
-      key(rootDir, descendant),
-    )) {
+    const unresolvedAncestry = [...questions.ancestry.entries()].filter(([entryKey]) => !ancestry.has(entryKey));
+    for (const [, entries] of groupBy(unresolvedAncestry, ([, { rootDir, descendant }]) => key(rootDir, descendant))) {
       const { rootDir, descendant } = entries[0]![1],
         batchable = entries.filter(
           ([, { ancestor }]) => FULL_COMMIT_ID.test(ancestor) && commits.get(key(rootDir, ancestor)) === true,
@@ -156,6 +155,7 @@ export function requestGitFacts(): RequestGitFacts {
             judgment(probe);
           } catch (error) {
             if (!(error instanceof UnknownGitFact)) throw error;
+            consumeKnownError(error);
             unfinished.push(judgment);
           }
         if (questions.commits.size === 0 && questions.ancestry.size === 0) return;
