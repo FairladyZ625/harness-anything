@@ -74,7 +74,6 @@ import { readAuthoredDocumentBytes } from "./authored-document-read-port.ts";
 import { prepareEdgeTaskDelivery, type FleetDeliveryTask } from "./fleet-task-delivery.ts";
 import { readEdgeRepository } from "./fleet-edge-task-read.ts";
 import { runFleetEdgeDocSubmit } from "./fleet-edge-doc-submit.ts";
-import { resolveDecisionReviewAction } from "./repo-cell-action-parse.ts";
 
 export interface FleetEdgeTaskRequest {
   /** Daemon-close lifetime: aborting cancels in-flight center attempts and their retry budget. */
@@ -503,10 +502,6 @@ export async function runFleetEdgeTask(
           return current.snapshot as unknown as FleetDeliveryTask;
         },
       });
-    if (action.kind === "decision-review" && typeof action.fromFile === "string" && workspaceRoot !== null) {
-      const { fromFile: _droppedFromFile, ...expanded } = resolveDecisionReviewAction(workspaceRoot, action as never);
-      action = expanded as FleetTaskAction;
-    }
     let artifact: FleetDescriptor | undefined;
     if (action.kind === "task-artifact-add") {
       const { source, content, ...target } = action;
