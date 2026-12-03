@@ -20,22 +20,13 @@ import {
 import {
   chineseCloseoutSectionBodies,
   chineseCloseoutSections,
-  markdownSectionEntries,
-  missingChineseCloseoutSections,
+  englishPrCloseoutSectionBodies,
+  englishPrCloseoutSections,
+  missingPublicPrCloseoutSections,
 } from "./transition-document-readiness.ts";
 
 const START = SUBMISSION_FACTS_START,
   END = SUBMISSION_FACTS_END;
-
-// The PR template owns the four authored sections; this mapping only says which closeout section
-// feeds each one. The closeout is the single authoring place (dec_BB2BCE9F995CD3A126E2918734 CH1),
-// so no second PR-body template lives here.
-const PR_SECTIONS = Object.freeze([
-  { title: "Summary", aliases: Object.freeze(["summary"]), required: true },
-  { title: "What Changed", aliases: Object.freeze(["what changed"]), required: true },
-  { title: "Verification", aliases: Object.freeze(["verification"]), required: true },
-  { title: "Residual Risk", aliases: Object.freeze(["residual risk"]), required: false },
-]);
 
 const CHINESE_HEADING = /^#\s+中文\s*$/mu;
 
@@ -62,39 +53,18 @@ export function governanceDecisionAuthority(relations: readonly CoverageRelation
   return decision ? decision.sourceRef.slice("decision/".length) : null;
 }
 
-function findSection(sections: readonly (readonly [string, string])[], aliases: readonly string[]): string | undefined {
-  const matched = sections
-    .filter(([heading]) =>
-      aliases.some(
-        (alias) =>
-          heading === alias || (heading.startsWith(alias) && /^[ \t(（—–\-:：]/u.test(heading.slice(alias.length))),
-      ),
-    )
-    .map(([, content]) => content);
-  return matched.length > 0 ? matched.join("\n\n") : undefined;
-}
-
-function hasAuthoredProse(content: string | undefined): boolean {
-  return (content ?? "").replace(/<!--[\s\S]*?-->/gu, "").trim().length > 0;
-}
-
 function authoredSources(closeout: string): {
   readonly sources: Record<string, string | undefined>;
   readonly chinese: Readonly<Record<string, string | undefined>>;
 } {
-  const sections = [...markdownSectionEntries(closeout)],
-    chinese = chineseCloseoutSectionBodies(closeout),
-    sources: Record<string, string | undefined> = Object.fromEntries(
-      PR_SECTIONS.map(({ title, aliases }) => [title, findSection(sections, aliases)]),
-    );
+  const sources: Record<string, string | undefined> = { ...englishPrCloseoutSectionBodies(closeout) },
+    chinese = chineseCloseoutSectionBodies(closeout);
   sources["Residual Risk"] ??= DEFAULT_RESIDUAL_RISK;
   return { sources, chinese };
 }
 
-function requirePrCloseoutSections(sources: Readonly<Record<string, string | undefined>>): void {
-  const missing = PR_SECTIONS.filter(({ title, required }) => required && !hasAuthoredProse(sources[title])).map(
-    ({ title }) => title,
-  );
+function requirePrCloseoutSections(closeout: string): void {
+  const missing = missingPublicPrCloseoutSections(closeout).english;
   if (missing.length > 0)
     throw new Error(
       `closeout.md must include non-empty level-two sections ${missing.map((title) => `## ${title}`).join(", ")}; ` +
@@ -181,7 +151,7 @@ function chineseContent(content: string): string {
 /** Same closeout, second language block; no second template and no translated hand copy. */
 function chineseSection(closeout: string, chinese: Readonly<Record<string, string | undefined>>): string {
   // The kernel owns the judgment; the renderer only renders its verdict.
-  const missing = missingChineseCloseoutSections(closeout).map((title) => `## ${title}`);
+  const missing = missingPublicPrCloseoutSections(closeout).chinese.map((title) => `## ${title}`);
   if (missing.length > 0)
     throw new Error(
       `closeout must include ${missing.join(" and ")} so the PR body carries Chinese summary and verification; ` +
@@ -273,7 +243,7 @@ export function renderTaskPrBody(input: TaskPrBodyRenderInput): string {
     baseline = withoutFacts(template),
     { sources, chinese } = authoredSources(authored),
     dependencyDescription = input.dependencyDescription ?? "none";
-  requirePrCloseoutSections(sources);
+  requirePrCloseoutSections(authored);
   let rendered = stripped;
   if (new RegExp(`^##[ \\t]+${MACHINE_READABLE_DECLARATIONS}[ \\t]*$`, "mu").test(rendered)) {
     const { start, end } = sectionBounds(rendered, MACHINE_READABLE_DECLARATIONS);
@@ -282,7 +252,7 @@ export function renderTaskPrBody(input: TaskPrBodyRenderInput): string {
       setDependencyDeclaration(rendered.slice(start, end), authoredContent(declarationLine(dependencyDescription))) +
       rendered.slice(end);
   }
-  for (const { title } of PR_SECTIONS) {
+  for (const { title } of englishPrCloseoutSections) {
     if (normalizedSection(stripped, title) !== normalizedSection(baseline, title)) continue;
     const content = sources[title];
     if (content?.trim()) rendered = fillSection(rendered, title, content);

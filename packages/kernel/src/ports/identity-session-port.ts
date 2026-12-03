@@ -46,6 +46,7 @@ export interface IdentitySessionPort {
     auth: T,
     loginTarget?: string,
     replicaRead?: boolean,
+    rejectedAccessToken?: string,
   ): Promise<T & IdentityAuthenticationContext>;
   /** Identifies a registered node service account for replication; returns null for human sessions. */
   bindReplica?<T extends IdentityAuthenticationContext>(auth: T): Promise<(T & IdentityAuthenticationContext) | null>;
