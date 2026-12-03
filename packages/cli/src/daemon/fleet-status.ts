@@ -83,6 +83,7 @@ function renderNodeLines(node: FleetNode, center: FleetOverview["center"]): stri
     renderSyncLine(node),
     `  watch ${field(node.watch)}`,
     `  lastFailure ${field(node.lastFailure)}`,
+    ...(typeof node.pendingCancelCount === "number" ? [`  runtime-cancel backlog ${node.pendingCancelCount}`] : []),
   ];
 }
 
@@ -91,15 +92,22 @@ function renderLeaseLines(leases: FleetNode["leases"]): string[] {
   if ("redacted" in leases) return [`  doing leases redacted (${leases.redacted})`];
   if (leases.length === 0) return ["  doing no task leases"];
   const lines = [`  doing ${leases.length} lease(s)`];
-  for (const lease of leases)
+  for (const lease of leases) {
+    const runningForMs = lease.runningForMs;
+    const idleForMs = lease.idleForMs;
+    const cancelRequestedAt = lease.cancelRequestedAt;
     lines.push(
       `    task ${lease.taskId} "${lease.title ?? "untitled"}" status=${lease.coordinationStatus}` +
         ` phase=${lease.phase ?? "unavailable"} person=${lease.personId ?? "unavailable"}` +
         `${lease.agentId === null ? "" : ` agent=${lease.agentLabel ?? lease.agentId}`}` +
         `${lease.runtimeSessionId === null ? "" : ` session=${lease.runtimeSessionId}`}` +
         `${lease.startedAt === null ? "" : ` started=${lease.startedAt}`}` +
+        `${typeof runningForMs === "number" ? ` runningForMs=${runningForMs}` : ""}` +
+        `${typeof idleForMs === "number" ? ` idleForMs=${idleForMs}` : ""}` +
+        `${typeof cancelRequestedAt === "string" ? ` cancelRequestedAt=${cancelRequestedAt}` : ""}` +
         `${lease.dispatchStatus === null ? "" : ` dispatch=${lease.dispatchStatus}`}`,
     );
+  }
   return lines;
 }
 

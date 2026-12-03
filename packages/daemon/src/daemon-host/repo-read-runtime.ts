@@ -287,6 +287,7 @@ export function makeRepoReadRuntime(
         activeRuntimeSessionIds: () => [],
         activeRuntimeCount: () => 0,
         isRuntimeActive: () => false,
+        runtimeHandleActivity: () => null,
         activeDispatchId: () => null,
         activeRuntimeForSelector: () => null,
         flushPendingSteerReceipts: unsupportedWrite,

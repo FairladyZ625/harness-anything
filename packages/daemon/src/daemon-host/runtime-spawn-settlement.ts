@@ -4,6 +4,8 @@ import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { CanonicalSquadRun, DispatchLifecycleView, RuntimeResultClaim } from "@harness-anything/kernel";
 import { consumeKnownError } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { ownerCancelForceKillReasonCode } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import {
   readDispatchStream,
   readDispatchStreamSummary,
@@ -92,7 +94,14 @@ export async function publishExit(
           active.binding,
         );
     }
-    if (!(await runtimeProcessTreeStopped(context.input.rootDir, active.dispatchId, active.process))) {
+    if (
+      !(await runtimeProcessTreeStopped(
+        context.input.rootDir,
+        active.dispatchId,
+        active.process,
+        runtimeCancelStopOptions(active.cancelRequested),
+      ))
+    ) {
       if (active.process.cloud)
         throw context.runtimeSpawnError(
           "stop_unconfirmed",
@@ -452,7 +461,12 @@ export async function publishExit(
               ? "review_cut_superseded"
               : reviewResultMissing
                 ? "review_result_missing"
-                : null,
+                : cancelled &&
+                    readDispatchStream(context.input.rootDir, active.dispatchId)?.records.some(
+                      (record) => record.kind === "process_force_killed",
+                    )
+                  ? ownerCancelForceKillReasonCode
+                  : null,
       sha256 = createHash("sha256").update(body).digest("hex"),
       result: RuntimeResultClaim = {
         sha256,
@@ -878,20 +892,25 @@ export async function publishExit(
   }
 }
 
+export function runtimeCancelStopOptions(cancelRequested: boolean): { readonly graceMs: number } | undefined {
+  return cancelRequested ? { graceMs: daemonRuntimePolicy.defaultValue.process.cancelForceKillGraceMs } : undefined;
+}
+
 export async function runtimeProcessTreeStopped(
   rootDir: string,
   dispatchId: string,
   runtime: RuntimeExecutionHandle,
+  options?: { readonly graceMs?: number },
 ): Promise<boolean> {
   if (runtime.cloud) return runtime.cloud.stop();
   const pid = runtime.pid;
   if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return false;
   if (probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) === "proven_stopped") return true;
-  if (runtime.terminateTree) await runtime.terminateTree();
+  if (runtime.terminateTree) await runtime.terminateTree(options);
   else {
     runtime.terminate();
     if (probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) !== "proven_stopped")
-      await terminateRuntimeTree(rootDir, dispatchId, pid);
+      await terminateRuntimeTree(rootDir, dispatchId, pid, options);
   }
   return probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) === "proven_stopped";
 }
