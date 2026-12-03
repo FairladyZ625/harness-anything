@@ -51,7 +51,7 @@ import { enqueueRuntimePublication } from "../src/daemon-host/runtime-publicatio
 import type { RepoCellApiContext } from "../src/daemon-host/repo-cell-types.ts";
 import { appendRuntimeWorkerRecord } from "../src/daemon-host/dispatch-stream.ts";
 import type { RuntimeLauncher } from "../src/daemon-host/runtime-spawn-types.ts";
-import { realizedTaskPlan, realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
+import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import { waitForArrival } from "../../../tools/fixtures/event-arrival.ts";
 
@@ -611,7 +611,7 @@ test("a queued write rechecks Cell state after close begins", async () => {
 });
 
 test(
-  "squad coordinator routes reads, spawns, and schedule settlements to replacement handles after in-place latch recovery",
+  "scheduled runtime settlements and task starts route to replacement handles after in-place latch recovery",
   { timeout: 90_000 },
   async (t) => {
     type StubProvider = {
@@ -621,13 +621,13 @@ test(
       output?: (chunk: string) => void;
       exit?: (code: number | null) => void;
     };
-    const parent = mkdtempSync(path.join(tmpdir(), "ha-cell-squad-latch-recovery-")),
+    const parent = mkdtempSync(path.join(tmpdir(), "ha-cell-schedule-latch-recovery-")),
       rootDir = path.join(parent, "repo"),
       userRoot = path.join(parent, "user"),
       bare = path.join(parent, "remote.git"),
-      repoId = workspaceId("cell-squad-latch-recovery"),
-      taskId = "task_squad_after_latch",
-      scheduleId = "schedule-squad-after-latch",
+      repoId = workspaceId("cell-schedule-latch-recovery"),
+      taskId = "task_after_latch",
+      scheduleId = "schedule-after-latch",
       binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
       providers: StubProvider[] = [],
       activityWaiters = new Set<() => void>(),
@@ -818,10 +818,7 @@ test(
           return read();
         }, onActivity);
 
-      for (const [id, role] of [
-        ["leader", "commander"],
-        ["one", "worker"],
-      ] as const) {
+      for (const [id, role] of [["one", "worker"]] as const) {
         const receipt = await cell.run(
           {
             kind: "agent-install",
@@ -838,24 +835,8 @@ test(
         );
         assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
       }
-      const squadInstalled = await cell.run(
-        {
-          kind: "squad-install",
-          declaration: {
-            schema: "squad-declaration/v1",
-            id: "squad",
-            name: "Squad",
-            leader: "leader",
-            workers: ["one"],
-            leaderTurnBudget: 4,
-            roster: "Leader coordinates worker one and writes artifacts/reports/{squadRunId}.md.",
-          },
-        },
-        binding,
-      );
-      assert.equal(squadInstalled.outcome, "applied", JSON.stringify(squadInstalled));
 
-      // Start a scheduled Squad occurrence before the latch so its post-recovery terminal
+      // Start a scheduled agent occurrence before the latch so its post-recovery terminal
       // settlement must execute against the replacement entityActionExecutor/store/projection.
       assert.equal(
         (
@@ -863,10 +844,10 @@ test(
             {
               kind: "schedule-create",
               scheduleId,
-              name: "Scheduled Squad Before Latch",
+              name: "Scheduled Agent Before Latch",
               mode: "detect",
               everyMs: 300_000,
-              squadId: "squad",
+              agentId: "one",
               mission: "Verify schedule settlement after in-place latch recovery.",
               idempotencyKey: "create-schedule-before-latch",
             },
@@ -883,11 +864,11 @@ test(
       const scheduledDispatchId = providers.at(-1)?.dispatchId;
       assert.ok(
         scheduledDispatchId,
-        `the schedule launched a durable leader runtime: ${JSON.stringify({ scheduled, dispatchIds: providers.map(({ dispatchId }) => dispatchId) })}`,
+        `the schedule launched a durable runtime: ${JSON.stringify({ scheduled, dispatchIds: providers.map(({ dispatchId }) => dispatchId) })}`,
       );
 
       const createdTask = await cell.run(
-        { kind: "task-create", taskId, title: "Squad run after latch recovery", presetId: "docs-task" },
+        { kind: "task-create", taskId, title: "Task start after latch recovery", presetId: "docs-task" },
         binding,
       );
       assert.equal(createdTask.outcome, "applied", JSON.stringify(createdTask));
@@ -899,39 +880,21 @@ test(
       const originalReplica = cell.replica;
       failAfterCommit = true;
       const lost = await cell.run(
-        { kind: "task-create", taskId: "task_latch_before_squad", title: "Triggers in-place latch" },
+        { kind: "task-create", taskId: "task_latch_before_start", title: "Triggers in-place latch" },
         binding,
       );
       assert.equal(lost.code, "publication_indeterminate", JSON.stringify(lost));
       assert.equal(cell.status().state, "unavailable");
 
-      // Directly invoke squad-run on the latched cell: attemptRecovery closes the initial SQLite
-      // handles in place and rebinds the replacement core before SquadCoordinator starts.
-      const started = await cell.run(
-        {
-          kind: "squad-run",
-          squadId: "squad",
-          taskId,
-          runtimeInstanceId: "stub",
-          cwd: { scope: "repo-root" },
-        },
-        binding,
-      );
+      // Directly invoke task-start on the latched cell: attemptRecovery closes the initial SQLite
+      // handles in place and rebinds the replacement core before executing the command.
+      const started = await cell.run({ kind: "task-start", taskId }, binding);
       assert.equal(cell.status().state, "attached");
       assert.notEqual(cell.replica, originalReplica, "in-place recovery replaced the initial ledger core");
-      assert.equal(started.outcome, "completed", JSON.stringify(started));
-      const squadRunId = String((started as { readonly squadRunId?: string }).squadRunId);
-      assert.match(squadRunId, /^squad_[a-f0-9]{24}$/u);
+      assert.equal(started.outcome, "applied", JSON.stringify(started));
 
-      // Settle the pre-latch scheduled Squad occurrence through the replacement entityActionExecutor.
-      await finishProvider(
-        scheduledDispatchId,
-        JSON.stringify({
-          schema: "squad-decision/v1",
-          action: "converged",
-          report: "# Scheduled Squad\nSettled after recovery.",
-        }),
-      );
+      // Settle the pre-latch scheduled agent occurrence through the replacement entityActionExecutor.
+      await finishProvider(scheduledDispatchId, "Scheduled run finished.\n\nHARNESS-OUTCOME: succeeded");
       const settledSchedule = await until(async () => {
         const shown = (await cell!.run({ kind: "schedule-show", scheduleId }, binding)) as unknown as {
           readonly schedule?: {
@@ -942,69 +905,9 @@ test(
           };
         };
         return shown.schedule?.status.activeRun === null ? shown.schedule.status : null;
-      }, "scheduled squad occurrence settlement");
+      }, "scheduled agent occurrence settlement");
       assert.equal(settledSchedule.lastRun?.outcome, "succeeded");
-
-      // Drive the post-recovery task Squad run through worker fan-out, ownership check, and convergence.
-      type SquadStatusView = {
-        readonly status: string;
-        readonly error: string | null;
-        readonly leaderTurns: readonly { readonly dispatchId: string }[];
-        readonly workerAttempts: readonly { readonly dispatchId: string | null; readonly taskId: string | null }[];
-      };
-      const readSquadStatus = async (): Promise<SquadStatusView> => {
-        const receipt = await cell!.run({ kind: "squad-status", squadRunId }, binding);
-        assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
-        return JSON.parse(String(receipt.evidence)) as SquadStatusView;
-      };
-
-      const initialStatus = await readSquadStatus();
-      assert.equal(initialStatus.leaderTurns.length, 1);
-      await finishProvider(
-        initialStatus.leaderTurns[0]!.dispatchId,
-        JSON.stringify({
-          schema: "runtime-batch/v1",
-          dispatches: [
-            {
-              to: "one",
-              prompt: realizedTaskPlan("Worker mission on replacement handles"),
-              ownedPaths: ["recovered.txt"],
-            },
-          ],
-        }),
-      );
-
-      const fannedOut = await until(async () => {
-        const current = await readSquadStatus();
-        if (current.status === "failed") throw new Error(JSON.stringify(current));
-        return current.workerAttempts[0]?.dispatchId ? current : null;
-      }, "squad worker fan-out after recovery");
-      await finishProvider(fannedOut.workerAttempts[0]!.dispatchId!, "Worker completed on replacement handles.");
-
-      const callbackTurn = await until(async () => {
-        const current = await readSquadStatus();
-        if (current.status === "failed") throw new Error(JSON.stringify(current));
-        return current.leaderTurns.length === 2 ? current : null;
-      }, "squad leader callback after recovery");
-      await finishProvider(
-        callbackTurn.leaderTurns[1]!.dispatchId,
-        JSON.stringify({
-          schema: "squad-decision/v1",
-          action: "converged",
-          report: "# Recovered Squad Synthesis\nAll handles routed to live core.",
-        }),
-      );
-
-      const converged = await until(async () => {
-        const current = await readSquadStatus();
-        if (current.status === "failed") throw new Error(JSON.stringify(current));
-        return current.status === "converged" ? current : null;
-      }, "squad convergence after recovery");
-      assert.equal(converged.error, null);
-
-      const canonicalRun = await cell.read("repo.squad.run.read", { squadRunId }, binding);
-      assert.equal(canonicalRun.run.phase, "converged");
-      t.diagnostic(JSON.stringify({ squadRunId, settledSchedule, phase: canonicalRun.run.phase }));
+      t.diagnostic(JSON.stringify({ taskId, settledSchedule }));
     } finally {
       await Promise.all(providers.map((provider) => stopStubProcess(provider.process)));
       await cell?.close();

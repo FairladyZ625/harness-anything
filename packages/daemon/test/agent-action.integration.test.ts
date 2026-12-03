@@ -16,7 +16,6 @@ import {
 import { compileEntityUpsert, sha256Bytes } from "@harness-anything/kernel";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 import { git, initRepo } from "./task-surface.fixtures.ts";
-import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { renderEvidencePayload } from "@harness-anything/application/queries";
 import {
   assertAgentDispatchable,
@@ -526,31 +525,6 @@ test("Agent retire publishes lifecycle state, is idempotent by operation, and bl
       declaration,
     );
     assert.equal((await cell.run({ kind: "squad-inspect", squadId: squad.id }, binding)).outcome, "applied");
-    const task = await cell.run(
-      { kind: "task-create", taskId: "retire-task", title: "Retired squad dispatch" },
-      binding,
-    );
-    assert.equal(task.outcome, "applied", JSON.stringify(task));
-    await waitForFixturePublication(cell, task.opId, binding);
-    await realizeTaskPlanFixture(rootDir, String((task as Record<string, unknown>).packagePath), (planPath) =>
-      cell.run({ kind: "doc-submit", paths: [planPath] }, binding),
-    );
-    assert.equal(
-      (await cell.run({ kind: "task-start", taskId: "retire-task", executionId: "execution-retire" }, binding)).outcome,
-      "applied",
-    );
-    const squadRun = await cell.run(
-      {
-        kind: "squad-run",
-        squadId: squad.id,
-        taskId: "retire-task",
-        runtimeInstanceId: "not-launched",
-        cwd: { scope: "repo-root" },
-      },
-      binding,
-    );
-    assert.equal(squadRun.code, "squad_agent_not_found", JSON.stringify(squadRun));
-    assert.match(JSON.stringify(squadRun), /replacement-agent/u);
     const repeated = await cell.run(
       {
         kind: "agent-retire",

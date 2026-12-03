@@ -38,6 +38,7 @@ export interface FleetEdgeConfig {
   readonly waitTimeoutMs?: number;
   readonly maxAgeMs?: number;
   readonly maxLagRevisions?: number;
+  readonly deliveryBundle?: boolean;
 }
 export class FleetEdgeConfigError extends Error {
   readonly code: string;
@@ -149,6 +150,8 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     fail("maxAgeMs must be a non-negative integer when present");
   if (maxLagRevisions !== undefined && (!Number.isSafeInteger(maxLagRevisions) || maxLagRevisions < 0))
     fail("maxLagRevisions must be a non-negative integer when present");
+  if (row.deliveryBundle !== undefined && typeof row.deliveryBundle !== "boolean")
+    fail("deliveryBundle must be a boolean when present");
   let trustAnchors: FleetEdgeTrustAnchors | undefined;
   if (row.trustAnchors !== undefined) {
     if (row.trustAnchors === null || typeof row.trustAnchors !== "object" || Array.isArray(row.trustAnchors))
@@ -183,6 +186,7 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
     ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
     ...(maxLagRevisions !== undefined ? { maxLagRevisions } : {}),
+    ...(typeof row.deliveryBundle === "boolean" ? { deliveryBundle: row.deliveryBundle } : {}),
   };
 }
 /** Writes the config a successful edge sync admitted; the file carries the node's machine credential. */

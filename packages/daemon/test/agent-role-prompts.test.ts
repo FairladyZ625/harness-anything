@@ -254,7 +254,10 @@ for (const role of [undefined, "worker"] as const)
     assert.match(prompt, /removing one needs equivalent coverage/u);
     assert.match(prompt, /Let errors surface with their own code/u);
     assert.match(prompt, /Measure before attributing performance/u);
-    assert.match(prompt, /A Squad child hands its local code commits to the Commander and stops/u);
+    assert.match(
+      prompt,
+      /A child task dispatched by a Commander hands its local code commits to the Commander and stops/u,
+    );
     assert.match(prompt, /branch is not published at settlement/u);
     assert.match(prompt, /delivery, verification, residual risks and same-mechanism evidence.*closeout.md/u);
     assert.match(prompt, /Start only when the task's stated preconditions hold and its dependencies are proven ready/u);
@@ -276,7 +279,8 @@ test("commander owns child waiting, the CEO delivery contract and final integrat
   assert.match(prompt, /Your attention is the budget/u);
   assert.match(prompt, /Give workers a map/u);
   assert.match(prompt, /shared exclusions.*ownership disjoint/u);
-  assert.match(prompt, /Harness spawns workers and calls back.*return the waiting decision/u);
+  assert.match(prompt, /persistent thread orchestration.*ha agent run --thread.*thread_waiting/u);
+  assert.doesNotMatch(prompt, /legacy Squad run/u);
   assert.match(
     prompt,
     /receipt's wait command.*ha runtime status <id> <id> --wait.*nextAction.*ha task dispatches <task-id>/u,

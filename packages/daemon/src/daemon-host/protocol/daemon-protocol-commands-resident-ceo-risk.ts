@@ -98,8 +98,6 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "agent-unassign": "operational",
   "squad-install": "high_impact_governance",
   "squad-delete": "high_impact_governance",
-  "squad-run": "operational",
-  "squad-cancel": "operational",
   "squad-assign": "operational",
   "squad-unassign": "operational",
   // Runtime control. A task-bound agent dispatch is operational; a taskless raw runtime or batch is

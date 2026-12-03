@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { serializeFleetAction, materializeCommandFileInputs } from "../src/daemon/fleet-payload-serializer.ts";
 import { parseThinCommand } from "../src/cli/thin-command.ts";
-import { SQUAD_RUN_DEPRECATION_WARNING } from "../src/cli-squad-run.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 test("runtime steer accepts --prompt-file and materializes it into the steer prompt", () => {
@@ -277,7 +276,7 @@ test("runtime report, runtime collect, and runtime status --cursor parse cleanly
   assert.equal(statusCursor.command.action.cursor, "runtime-session:runtime_abc");
 });
 
-test("PR2 CLI: agent run --thread, runtime report --summary-file, squad run deprecation, and no MCP server", () => {
+test("PR2/PR3 CLI: agent run --thread, runtime report --summary-file, squad run/cancel removed, and no MCP server", () => {
   const root = mkdtempSync(path.join(tmpdir(), "pr2-cli-thread-"));
   try {
     const threadRun = parseThinCommand(
@@ -315,9 +314,16 @@ test("PR2 CLI: agent run --thread, runtime report --summary-file, squad run depr
     assert.equal(materializedReport.action.summary, "Milestone: package A green\nwith quotes ' and `backticks`");
     assert.equal(materializedReport.action.summaryFile, undefined);
 
-    // squad run deprecation notice points to --thread
-    assert.match(SQUAD_RUN_DEPRECATION_WARNING, /deprecated/iu);
-    assert.match(SQUAD_RUN_DEPRECATION_WARNING, /--thread/u);
+    // PR 3: legacy squad run and squad cancel are removed
+    const legacySquadRun = parseThinCommand(
+      ["squad", "run", "core-squad", "--instance", "codex-local", "--task", "task_abcdef0123456789abcdef01"],
+      root,
+    );
+    assert.equal(legacySquadRun.ok, false);
+    if (!legacySquadRun.ok) assert.equal(legacySquadRun.code, "unsupported_command");
+    const legacySquadCancel = parseThinCommand(["squad", "cancel", "squad_0123456789abcdef01234567"], root);
+    assert.equal(legacySquadCancel.ok, false);
+    if (!legacySquadCancel.ok) assert.equal(legacySquadCancel.code, "unsupported_command");
 
     // Explicitly no `ha mcp serve` command
     const mcpServe = parseThinCommand(["mcp", "serve"], root);

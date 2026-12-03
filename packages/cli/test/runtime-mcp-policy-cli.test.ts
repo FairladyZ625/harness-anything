@@ -4,7 +4,7 @@ import test from "node:test";
 import { renderCliReceipt } from "../src/cli/receipt-render-registry.ts";
 import { parseThinCommand } from "../src/cli/thin-command.ts";
 
-test("parseThinCommand forwards --mcp-policy on runtime instance, dispatch, agent, and squad commands", () => {
+test("parseThinCommand forwards --mcp-policy on runtime instance, dispatch, and agent commands", () => {
   const createParsed = parseThinCommand([
     "runtime",
     "instance",
@@ -217,11 +217,8 @@ test("parseThinCommand forwards --mcp-policy on runtime instance, dispatch, agen
     "--mcp-policy",
     "inherit",
   ]);
-  assert.equal(squadRunParsed.ok, true);
-  if (squadRunParsed.ok) {
-    assert.equal(squadRunParsed.command.method, "repo.task.run");
-    assert.equal(squadRunParsed.command.action.mcpPolicy, "inherit");
-  }
+  assert.equal(squadRunParsed.ok, false);
+  if (!squadRunParsed.ok) assert.equal(squadRunParsed.code, "unsupported_command");
 });
 
 test("renderCliReceipt formats mcp policy line on runtime spawn and instance receipts", () => {

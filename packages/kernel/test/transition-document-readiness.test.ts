@@ -80,13 +80,12 @@ const planTemplate = readFileSync(
 
 test("transition document bindings enumerate canonical consumers and omit work closeout without a transition", () => {
   assert.deepEqual(
-    ["task.start", "runtime.run", "squad.run", "decision.accept", "agent.install", "squad.install"].map(
+    ["task.start", "runtime.run", "decision.accept", "agent.install", "squad.install"].map(
       (transition) => `${transition}:${requireTransitionDocumentKind(transition)}`,
     ),
     [
       "task.start:task.plan",
       "runtime.run:task.plan",
-      "squad.run:task.plan",
       "decision.accept:decision.body",
       "agent.install:agent.instructions",
       "squad.install:squad.roster",
@@ -94,7 +93,9 @@ test("transition document bindings enumerate canonical consumers and omit work c
   );
   // dec_E369B8616F50A6208B293997E7 CH2: a closeout is authored prose. `task.complete` names no
   // readiness-judged document, so completion never compares it to a scaffold and never rejects it
-  // for retaining a template sentence. `work.closeout` still has no transition of its own.
+  // for retaining a template sentence. `work.closeout` still has no transition of its own, and
+  // `squad.run` retired with the legacy JSON-Oracle Squad engine.
+  assert.throws(() => requireTransitionDocumentKind("squad.run"), /no canonical document binding/u);
   assert.throws(() => requireTransitionDocumentKind("task.complete"), /no canonical document binding/u);
   assert.throws(() => requireTransitionDocumentKind("work.closeout"), /no canonical document binding/u);
 });

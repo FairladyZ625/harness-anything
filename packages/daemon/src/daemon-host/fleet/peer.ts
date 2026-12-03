@@ -1,7 +1,7 @@
 import { CANONICAL_EVENT_WAIT_MAX_MS } from "@harness-anything/kernel/internal/ports/canonical-event-page.ts";
 // dec_9284BD6119D453EEECEED62450: authenticated command transport; replication uses its own stream.
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import { uploadFleetChange } from "./upload-client.ts";
+import { uploadFleetChange, uploadFleetFile } from "./upload-client.ts";
 import { encodeFleetFrames, FleetTransferAssembler } from "./command-transfer.ts";
 import { tlsPeerIdentityOptions } from "../tls-ca-certificate.ts";
 import { checkServerIdentity, connect, type TLSSocket } from "node:tls";
@@ -604,6 +604,31 @@ export async function runFleetUploadClient(
     session.close();
   }
 }
+export async function runFleetFileUploadClient(
+  options: FleetPeerOptions & {
+    readonly filePath: string;
+    readonly mediaType: string;
+    readonly opId?: string;
+    readonly maxBytes?: number;
+  },
+): Promise<FleetDescriptor> {
+  const session = await openPeer(options);
+  try {
+    await session.request({
+      schema: "fleet.repo.metadata.get/v1",
+      messageId: session.messageId(),
+      repoId: options.repoId,
+    });
+    return await uploadFleetFile(session, options.repoId, {
+      filePath: options.filePath,
+      mediaType: options.mediaType,
+      ...(options.opId ? { opId: options.opId } : {}),
+      ...(options.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+    });
+  } finally {
+    session.close();
+  }
+}
 export async function readFleetRepositoryMetadataClient(
   options: FleetPeerOptions & {
     readonly actionKind?: string;
@@ -843,6 +868,7 @@ export async function readFleetOperationalClient(
 export interface FleetTaskCommandClientOptions extends FleetPeerOptions {
   readonly privatePayload?: Uint8Array;
   readonly artifact?: FleetDescriptor;
+  readonly deliveryBundle?: FleetDescriptor;
   readonly accessToken?: string;
   readonly opId: string;
   readonly repoId: string;
@@ -911,6 +937,7 @@ export async function runFleetTaskCommandClient(
         taskId: options.taskId,
         action: { ...options.action, ...(candidate ? { candidate } : {}) },
         ...(options.artifact ? { artifact: options.artifact } : {}),
+        ...(options.deliveryBundle ? { deliveryBundle: options.deliveryBundle } : {}),
         docChanges: options.docChanges ?? null,
         mirrorBaseCut: options.mirrorBaseCut ?? null,
         ...(options.accessToken ? { accessToken: options.accessToken } : {}),

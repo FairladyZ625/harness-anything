@@ -144,8 +144,9 @@ test("policy metadata from both production providers omits technical actions and
     // task_72457562bfa00acb8aa018d482 (dec_A7A88E2079CA1DE548234A6CC3): Commander PR 1 runtime-report (195 -> 196).
     // task_0cb0602df0442361e46ff018e9 (dec_D75C5F36D3E0C4D2346D4B3961): KB S1 kb-put & kb-mount (196 -> 198).
     // task_9765ac6aeefa19de69310e2b6c (dec_D75C5F36D3E0C4D2346D4B3961/CH3): KB S3 kb-publish (198 -> 199).
-    // task_204f69de81190a1cfe94bc04aa: opt-in ha edge auto-upgrade (199 -> 200).
-    assert.equal(actions.length, 200);
+    // task_ee311f26260dffe0cb9b81d579 (dec_A7A88E2079CA1DE548234A6CC3): Commander PR 3 retires squad-run & squad-cancel (199 -> 197).
+    // task_204f69de81190a1cfe94bc04aa: opt-in ha edge auto-upgrade (197 -> 198).
+    assert.equal(actions.length, 198);
     assert.ok(actions.includes("dossier-synthesize"));
     for (const scope of technicalScopes) assert.equal(actions.includes(scope), false, scope);
     for (const scope of business.scopes) assert.equal(actions.includes(scope), true, scope);

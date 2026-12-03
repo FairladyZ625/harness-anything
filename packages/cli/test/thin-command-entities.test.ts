@@ -1158,61 +1158,15 @@ test("Agent and Squad package sources resolve against caller cwd independently o
   }
 });
 
-test("squad run derives its mission from task unless prompt overrides it", () => {
-  const promptFile = parseThinCommand([
-      "squad",
-      "run",
-      "core-squad",
-      "--instance",
-      "worker",
-      "--prompt-file",
-      "mission.md",
-      "--cwd",
-      "work",
-      "--task",
-      "task-1",
-    ]),
-    prompt = parseThinCommand([
-      "squad",
-      "run",
-      "core-squad",
-      "--instance",
-      "worker",
-      "--prompt",
-      "mission",
-      "--cwd",
-      "work",
-      "--task",
-      "task-1",
-      "--permission-mode",
-      "workspace-write",
-    ]),
-    both = parseThinCommand([
-      "squad",
-      "run",
-      "core-squad",
-      "--instance",
-      "worker",
-      "--prompt",
-      "mission",
-      "--prompt-file",
-      "mission.md",
-      "--cwd",
-      "work",
-      "--task",
-      "task-1",
-    ]),
-    taskOnly = parseThinCommand(["squad", "run", "core-squad", "--instance", "worker", "--task", "task-1"]);
-  assert.equal(promptFile.ok, false);
-  assert.equal(prompt.ok, true);
-  if (prompt.ok) {
-    assert.equal(prompt.command.action.prompt, "mission");
-    assert.equal(prompt.command.action.permissionMode, "workspace-write");
+test("retired squad run and squad cancel commands are rejected as unsupported", () => {
+  for (const argv of [
+    ["squad", "run", "core-squad", "--instance", "worker", "--task", "task-1"],
+    ["squad", "cancel", "squad_0123456789abcdef01234567"],
+  ]) {
+    const parsed = parseThinCommand(argv);
+    assert.equal(parsed.ok, false, argv.join(" "));
+    if (!parsed.ok) assert.equal(parsed.code, "unsupported_command");
   }
-  assert.equal(both.ok, false);
-  assert.equal(taskOnly.ok, true);
-  // Without --cwd the daemon runs the Squad in the task's own worktree.
-  if (taskOnly.ok) assert.equal(taskOnly.command.action.cwd, undefined);
 });
 
 test("Agent and Squad declaration commands route reads directly and writes through the daemon entity lifecycle", () => {

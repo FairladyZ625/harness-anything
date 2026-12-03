@@ -126,12 +126,10 @@ export async function forward(input: {
     return receipt;
   }
   const action = input.intent.inputs as RepoTaskAction;
-  const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule",
-    squadControl = action.kind === "squad-run" || action.kind === "squad-cancel";
-  if (scheduleAction || squadControl) {
-    if (scheduleAction && (input.auth.executionPrincipal || input.auth.executionCredential))
-      throw executionCredentialRejected();
-    const bound = scheduleAction ? await bindPersonSession(input, workspaceRoot) : runtimeAuth;
+  const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule";
+  if (scheduleAction) {
+    if (input.auth.executionPrincipal || input.auth.executionCredential) throw executionCredentialRejected();
+    const bound = await bindPersonSession(input, workspaceRoot);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
     const {
       kind: _kind,
@@ -145,7 +143,7 @@ export async function forward(input: {
       input.runRuntime(
         {
           ...config,
-          method: scheduleAction ? "repo.schedule.run" : "repo.squad.control",
+          method: "repo.schedule.run",
           action: { ...runtimeAction, kind: action.kind } as JsonObject,
         },
         { ...bound, ...(signal ? { connectionSignal: signal } : {}) },

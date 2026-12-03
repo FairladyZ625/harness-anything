@@ -6,7 +6,6 @@ import {
   defineLedgerWriteCommand,
   defineRepoReadCommand,
   defineEdgeReplicaQueryOnlyReadCommand,
-  defineRuntimeLocalWriteCommand,
   workspacePathFormat,
 } from "@harness-anything/preset/internal/preset-command-contract";
 import { agentRunProtocolCommand } from "./daemon-protocol-commands-runtime-fleet.ts";
@@ -324,18 +323,8 @@ export const agentProtocolCommands = Object.freeze([
     id: "squad-status",
     phase: "Runtime-B",
     path: ["squad", "status", "<squad-run-id>"],
-    summary: "Read a durable Squad run and its leader and worker dispatches; --wait blocks until the run settles.",
+    summary: "Read a historical Squad run and its leader and worker dispatches.",
     method: "repo.task.read",
-    positional: "squadRunId",
-    positionalInputs: [{ name: "<squad-run-id>", pathKind: "non-path", pathReader: "none" }],
-    inputs: [cliInput("--wait", "boolean", false, { code: "invalid_field" })],
-  }),
-  defineRuntimeLocalWriteCommand({
-    id: "squad-cancel",
-    phase: "Runtime-B",
-    path: ["squad", "cancel", "<squad-run-id>"],
-    summary: "Durably cancel a Squad run and terminate its leader and worker runtimes.",
-    method: "repo.task.run",
     positional: "squadRunId",
     positionalInputs: [{ name: "<squad-run-id>", pathKind: "non-path", pathReader: "none" }],
     inputs: [],
@@ -970,94 +959,6 @@ export const agentProtocolCommands = Object.freeze([
     positional: "squadId",
     positionalInputs: [{ name: "<id>", pathKind: "non-path", pathReader: "none" }],
     inputs: [],
-  }),
-  defineRuntimeLocalWriteCommand({
-    id: "squad-run",
-    phase: "Runtime-B",
-    path: ["squad", "run", "<id>"],
-    summary: [
-      "[DEPRECATED: use ha agent run <commander> --task <task-id> --thread] ",
-      "Start a durable task-derived Squad run; the selected instance and model apply only to its leader. ",
-      "Without --cwd the run uses the task's worktree; Harness creates and reclaims worker worktrees itself.",
-    ].join(""),
-    method: "repo.task.run",
-    positional: "squadId",
-    positionalInputs: [{ name: "<id>", pathKind: "non-path", pathReader: "none" }],
-    inputs: [
-      cliInput(
-        "--instance",
-        "single",
-        true,
-        {
-          code: "missing_field",
-        },
-        { pathKind: "non-path" },
-      ),
-      cliInput(
-        "--effort",
-        "single",
-        false,
-        {
-          code: "invalid_runtime_effort",
-        },
-        { pathKind: "non-path", enum: ["minimal", "low", "medium", "high", "xhigh", "max"] },
-      ),
-      cliInput(
-        "--model",
-        "single",
-        false,
-        {
-          code: "invalid_field",
-        },
-        { pathKind: "non-path" },
-      ),
-      cliInput(
-        "--permission-mode",
-        "single",
-        false,
-        {
-          code: "invalid_runtime_permission",
-        },
-        { pathKind: "non-path", enum: ["bypass", "workspace-write", "read-only"] },
-      ),
-      cliInput(
-        "--mcp-policy",
-        "single",
-        false,
-        {
-          code: "invalid_runtime_mcp_policy",
-        },
-        { pathKind: "non-path", enum: ["disabled", "inherit"] },
-      ),
-      cliInput(
-        "--cwd",
-        "single",
-        false,
-        {
-          code: "invalid_field",
-        },
-        { pathKind: "host-path" },
-      ),
-      cliInput(
-        "--task",
-        "single",
-        true,
-        {
-          code: "missing_field",
-        },
-        { pathKind: "non-path" },
-      ),
-      cliInput(
-        "--prompt",
-        "single",
-        false,
-        {
-          code: "invalid_field",
-        },
-        { pathKind: "non-path" },
-      ),
-      cliInput("--detach", "boolean", false, { code: "invalid_field" }, { field: "detach" }),
-    ],
   }),
   defineRepoReadCommand({
     id: "squad-validate",

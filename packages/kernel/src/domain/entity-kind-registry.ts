@@ -1174,8 +1174,6 @@ const daemonSchedulePolicy = daemonDomainPolicy("schedule", daemonSchedulePolicy
 ]);
 
 const daemonSquadPolicy = daemonDomainPolicy("squad", daemonSquadPolicySources, [
-  "packages/daemon/test/squad-coordinator.test.ts",
-  "packages/daemon/test/squad-runtime-ingress.test.ts",
   "packages/daemon/test/squad-run.contract.test.ts",
 ]);
 

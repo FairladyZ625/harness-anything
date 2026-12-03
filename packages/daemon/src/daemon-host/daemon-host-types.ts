@@ -1,6 +1,5 @@
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import type { DaemonHomeOverviewResult } from "./home/home-overview-types.ts";
-import type { SquadControlResult } from "./squad-control-result.ts";
 import {
   type AuthorizationDecision,
   type DaemonRepoMode,
@@ -93,11 +92,7 @@ export interface DaemonHost {
     params: JsonObject,
   ) => Promise<DaemonAuthenticationContext["oidcPrincipal"]>;
   readonly parkedWaitSignal: AbortSignal;
-  readonly run: (
-    repoId: string,
-    action: RepoTaskAction,
-    auth: DaemonAuthenticationContext,
-  ) => Promise<WriteReceipt | SquadControlResult>;
+  readonly run: (repoId: string, action: RepoTaskAction, auth: DaemonAuthenticationContext) => Promise<WriteReceipt>;
   readonly presetRun: (
     repoId: string,
     action: RepoTaskAction,
