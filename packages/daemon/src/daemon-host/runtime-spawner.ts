@@ -60,7 +60,11 @@ import {
 } from "../runtime-engine/runtime-permissions.ts";
 import { dispatchCallbackRelay, removeRuntimeCallbackRelay } from "./runtime-callback-relay.ts";
 import { cancelRuntime, closeRuntimes, enforceRuntimeSpendCap, steerRuntime } from "./runtime-spawn-control.ts";
-import { createActiveRuntime, attachActiveRuntime } from "./runtime-spawn-active.ts";
+import {
+  createActiveRuntime,
+  attachActiveRuntime,
+  runtimeHandleActivity as readRuntimeHandleActivity,
+} from "./runtime-spawn-active.ts";
 import {
   adoptRuntimes,
   reclaimFailedLaunchTempDirectory,
@@ -1942,10 +1946,9 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
     ) => steerRuntime(extracted, payload, binding, options),
     activeRuntimeSessionIds: (): readonly string[] => [...activeRuntimeHandles.keys()],
     activeRuntimeCount: (): number => activeRuntimeHandles.size,
-    isRuntimeActive: (runtimeSessionId: string): boolean => {
-      const runtimeHandles = activeRuntimeHandles;
-      return runtimeHandles.has(runtimeSessionId);
-    },
+    isRuntimeActive: (runtimeSessionId: string) => activeRuntimeHandles.has(runtimeSessionId),
+    runtimeHandleActivity: (runtimeSessionId: string) =>
+      readRuntimeHandleActivity(activeRuntimeHandles.get(runtimeSessionId)),
     activeDispatchId: (runtimeSessionId: string): string | null => {
       const runtimeHandles = activeRuntimeHandles;
       return runtimeHandles.get(runtimeSessionId)?.dispatchId ?? null;

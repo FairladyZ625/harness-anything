@@ -469,6 +469,10 @@ export interface RepoCell {
     query: import("@harness-anything/kernel").DispatchLifecycleQuery,
     signal?: AbortSignal,
   ) => Promise<import("@harness-anything/kernel").DispatchLifecycleRead>;
+  /** Process-table clock for a runtime this daemon still holds. Absent on a cell with no spawner. */
+  readonly liveRuntimeActivity?: (
+    runtimeSessionId: string,
+  ) => { readonly processAlive: boolean; readonly outputAtMs: number } | null;
   /** Canonical actor witness for an event revision; used by local policy decisions. */
   readonly readEventWitness: (
     revision: number,

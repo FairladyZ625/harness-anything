@@ -18,7 +18,12 @@ import {
   recordPendingSteerReceipt,
   steerReceiptOpId,
 } from "./dispatch-steer-state.ts";
-import { DEFAULT_RUNTIME_STALL_TIMEOUT_MS, type DispatchLifecycleView } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import {
+  consumeKnownError,
+  DEFAULT_RUNTIME_STALL_TIMEOUT_MS,
+  type DispatchLifecycleView,
+} from "@harness-anything/kernel";
 import { dispatchLifecyclePendingError, readDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { consumeDurableOutput } from "./runtime-spawn-provider-stream.ts";
 import { noteProviderProgress } from "./runtime-provider-connectivity.ts";
@@ -49,6 +54,8 @@ type ActiveRuntimeBase = Omit<
   | "cancelOpId"
   | "spendCapExceeded"
   | "lastProgressAtMs"
+  | "lastOutputAtMs"
+  | "lastCanonicalActivityAtMs"
   | "lastRealProgressAtMs"
   | "providerUnreachable"
   | "workspaceActivityCount"
@@ -126,6 +133,8 @@ export function createActiveRuntime(base: ActiveRuntimeBase): ActiveRuntime {
     cancelOpId: null,
     spendCapExceeded: false,
     lastProgressAtMs,
+    lastOutputAtMs: lastProgressAtMs,
+    lastCanonicalActivityAtMs: lastProgressAtMs,
     lastRealProgressAtMs,
     providerUnreachable: base.providerUnreachable ?? null,
     workspaceActivityCount: base.workspaceActivityCount ?? 0,
@@ -293,15 +302,21 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
     if ((handles.disposed && !handles.flushOnExit) || active.exitSettlement || active.stalledAt !== null) return;
     const observedAtMs = observationAtMs ?? Date.now();
     active.lastProgressAtMs = Math.max(active.lastProgressAtMs, observedAtMs);
+    active.lastOutputAtMs = Math.max(
+      Number.isFinite(active.lastOutputAtMs) ? active.lastOutputAtMs : observedAtMs,
+      observedAtMs,
+    );
+    const heartbeat = publishActivityHeartbeat(context, active, observedAtMs);
     if (workspaceChanged) {
       active.workspaceActivityCount += 1;
       active.lastRealProgressAtMs = Math.max(active.lastRealProgressAtMs, observedAtMs);
       active.stream.appendWorkspaceActivity?.(new Date(observedAtMs).toISOString());
       const publication = noteProviderProgress(context, active, observedAtMs);
       armStallDeadline(context, active, handles);
-      return publication;
+      return Promise.all([publication, heartbeat]).then(() => undefined);
     }
     armStallDeadline(context, active, handles);
+    return heartbeat;
   };
   active.recordProviderProgress = () => progress(false);
   active.recordWorkspaceProgress = (observedAtMs) => progress(true, observedAtMs);
@@ -361,6 +376,55 @@ function retireObservationFault(
     .catch((terminationError: unknown) => console.error("[runtime-observation] termination failed", terminationError));
 }
 
+function activityHeartbeatIntervalMs(): number {
+  return Math.max(1, Math.floor(daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs / 2));
+}
+
+/** Canonical `lastObservedAt` does not move on stream output. Publish `live` at a bounded rate while it does. */
+async function publishActivityHeartbeat(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  observedAtMs: number,
+): Promise<void> {
+  if (!Number.isFinite(observedAtMs) || active.cancelRequested || active.stalledAt !== null || active.exitSettlement)
+    return;
+  const intervalMs = activityHeartbeatIntervalMs();
+  if (!Number.isFinite(active.lastCanonicalActivityAtMs)) {
+    active.lastCanonicalActivityAtMs = observedAtMs;
+    return;
+  }
+  if (observedAtMs - active.lastCanonicalActivityAtMs < intervalMs) return;
+  if (context.exiting?.has(active.runtimeSessionId) === true || typeof context.publishRuntimeEvent !== "function")
+    return;
+  const previous = active.lastCanonicalActivityAtMs;
+  active.lastCanonicalActivityAtMs = observedAtMs;
+  try {
+    await context.publishRuntimeEvent(
+      "runtime_session_liveness_changed",
+      { runtimeSessionId: active.runtimeSessionId, liveness: "live" },
+      `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
+      active.binding,
+    );
+  } catch (error) {
+    active.lastCanonicalActivityAtMs = previous;
+    consumeKnownError(error);
+    process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
+      code: "RUNTIME_ACTIVITY_HEARTBEAT_FAILED",
+    });
+  }
+}
+
+/** Local process table fact. Streaming output lives here; canonical `lastObservedAt` does not. */
+export function runtimeHandleActivity(
+  active: ActiveRuntime | undefined,
+): { readonly processAlive: boolean; readonly outputAtMs: number } | null {
+  if (active === undefined || active.exitSettlement !== undefined) return null;
+  const outputAtMs = Number.isFinite(active.lastOutputAtMs)
+    ? Math.max(active.lastProgressAtMs, active.lastOutputAtMs)
+    : active.lastProgressAtMs;
+  return { processAlive: true, outputAtMs };
+}
+
 export function attachActiveRuntime(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
@@ -383,7 +447,16 @@ export function attachActiveRuntime(
           return context.input.schedule(async () => {
             if (!active.exitSettlement && !context.closed?.()) {
               active.stdoutObserved ||= chunk.length > 0;
+              if (chunk.length > 0) {
+                const observedAtMs = Date.parse(context.input.now());
+                if (Number.isFinite(observedAtMs))
+                  active.lastOutputAtMs = Math.max(
+                    Number.isFinite(active.lastOutputAtMs) ? active.lastOutputAtMs : observedAtMs,
+                    observedAtMs,
+                  );
+              }
               await context.consumeChunk(active, chunk, false, persisted);
+              if (chunk.length > 0) await publishActivityHeartbeat(context, active, active.lastOutputAtMs);
               if (active.spendCapExceeded && !context.exiting.has(runtimeSessionId))
                 await context.enforceSpendCap(active);
             }
