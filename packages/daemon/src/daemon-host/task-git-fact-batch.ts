@@ -146,7 +146,7 @@ export function requestGitFacts(): RequestGitFacts {
       for (let round = 0; round < MAX_PREFETCH_ROUNDS && pending.length > 0; round += 1) {
         const questions: Questions = { commits: new Map(), ancestry: new Map() },
           probe = probeOver(asking(questions)),
-          unfinished: typeof pending = [];
+          unfinished: ((probe: TaskGitProbe) => unknown)[] = [];
         for (const judgment of pending)
           try {
             judgment(probe);
