@@ -15,14 +15,6 @@ import {
 
 export type LocalAgentRecord = LocalAgentRecordV1;
 
-class LocalAgentStoreError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
-
 function parsePendingTransfer(value: unknown): LocalAgentTransferIntent | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== "object" || value === null || Array.isArray(value))
