@@ -82,6 +82,7 @@ export async function handleCenterReadFrame(
     ) => { readonly release: () => void };
     readonly versionWarnings: ReadonlyMap<string, string>;
     readonly markDaemonOperationPhase: (phase: string) => void;
+    readonly isReadAuthorizationFault: (code: string | null) => code is string;
     readonly deliverWithReservation: (
       frame: FleetFrameV1,
       reservation: { readonly release: () => void } | null,
@@ -108,6 +109,7 @@ export async function handleCenterReadFrame(
     reserveDocShowBudget,
     versionWarnings,
     markDaemonOperationPhase,
+    isReadAuthorizationFault,
     deliverWithReservation,
     requestSignal,
   } = input;
@@ -347,11 +349,7 @@ export async function handleCenterReadFrame(
     if (error instanceof FleetFault) throw error;
     const code = runtimeErrorCode(error);
     if (code === "resource_exhausted") throw new FleetFault(code, runtimeErrorMessage(error), true);
-    if (
-      code &&
-      ["authentication_required", "authorization_denied", "keycloak_unavailable", "projection_pending"].includes(code)
-    )
-      throw new FleetFault(code, runtimeErrorMessage(error));
+    if (isReadAuthorizationFault(code)) throw new FleetFault(code, runtimeErrorMessage(error));
     if (code && FLEET_READ_FAULT_CODES.has(code)) throw new FleetFault(code, runtimeErrorMessage(error));
     throw error;
   }

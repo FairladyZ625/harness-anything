@@ -135,6 +135,13 @@ const REPLICATION_HEAD_POLL_MS = 50;
 export const REPLICATION_KEEPALIVE_MS = 15_000;
 /** Active (unfinished) uploads one node may hold across all of its sessions. */
 const FLEET_NODE_ACTIVE_UPLOADS = 16;
+const isReadAuthorizationFault = (code: string | null): code is string => {
+  // prettier-ignore
+  return code !== null &&
+    ["authentication_required", "authorization_denied", "keycloak_unavailable", "projection_pending"].includes(
+      code,
+    );
+};
 export async function listenFleetTls(options: FleetCenterOptions): Promise<FleetTlsCenter> {
   /* @gate-identity non-state/environment-io.f4d8382218704581 */ mkdirSync(options.stateRoot, { recursive: true });
   const closing = new AbortController(),
@@ -933,6 +940,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         reserveDocShowBudget,
         versionWarnings,
         markDaemonOperationPhase,
+        isReadAuthorizationFault,
         deliverWithReservation,
         shouldVerifyDeliveryHolder: (actionAllowed, readFrame) =>
           actionAllowed === true &&
