@@ -1,4 +1,4 @@
-import type { WriteReceipt } from "@harness-anything/kernel";
+import { DomainConflictError, type WriteReceipt } from "@harness-anything/kernel";
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
 import { withEdgeReadModel } from "./fleet-edge-task-read.ts";
@@ -88,7 +88,10 @@ export async function materializeFleetEdgeDocuments(input: {
     // Authorization may await the identity service. No canonical append fences this host-local
     // write, so a changed replica cut must be reauthorized rather than borrowing the earlier grant.
     if (frame.cut.revision !== cut.revision || frame.cut.headDigest !== cut.headDigest)
-      throw cellCodedError("revision_conflict", "The replica advanced during authorization; retry materialization.");
+      throw new DomainConflictError(
+        "revision_conflict",
+        "The replica advanced during authorization; retry materialization.",
+      );
     requireCurrentExecutionScope({ action: input.action, binding, projection, now: input.now });
     const selected = withWorkspaceDocumentPaths({ rootDir: input.rootDir, action: input.action });
     requireDocCommandFrame(selected.action);

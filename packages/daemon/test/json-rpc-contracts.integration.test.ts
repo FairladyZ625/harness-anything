@@ -222,6 +222,7 @@ test("GUI action facets are exact, typed, and exclude the generic runner", () =>
   // dec_DBF9CCB96B1A7D35A3214615E1 CH2/CH6: a single explicit handoff facet.
   const cases = new Map<string, Record<string, unknown>>([
     ["repo.residentCeo.config", { runtimeInstanceId: "instance-codex", model: "gpt-5.6-sol", heartbeatIntervalSec: 300 }],
+    ["repo.residentCeo.reset-session", {}],
     ["repo.residentCeo.start", {}],
     ["repo.residentCeo.stop", {}],
     ["repo.residentCeo.status", {}],

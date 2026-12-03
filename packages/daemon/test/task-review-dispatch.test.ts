@@ -286,35 +286,71 @@ test("a default review dispatch writes a minimal intent and its node consumer sp
     },
     operationId: () => "op-review-default-intent",
   } as unknown as Parameters<typeof dispatchTaskReview>[0];
-  const action = { kind: "task-dispatch-review", taskIds: [taskId] },
+  const action = {
+      kind: "task-dispatch-review",
+      taskIds: [taskId],
+      targetNodeId: "node-reviewer",
+      runtimeInstanceId: "review-instance",
+    },
     binding = { actor: { principal: { personId: "owner" }, executor: null }, source: "local" as const },
     prepared = await prepareTaskReviewDispatch(cell, action, binding),
     result = await dispatchTaskReview(cell, action, binding, prepared);
   const step = (result.dispatches as readonly Record<string, unknown>[])[0];
-  assert.deepEqual(writtenIntent, { executionId, reviewerId: "closeout-reviewer" });
+  assert.deepEqual(writtenIntent, {
+    executionId,
+    reviewerId: "closeout-reviewer",
+    targetNodeId: "node-reviewer",
+    runtimeInstanceId: "review-instance",
+  });
   assert.equal(result.outcome, "pending", JSON.stringify(result));
   assert.equal(step?.outcome, "pending", JSON.stringify(step));
-  assert.equal(step?.requiredNodeId, "node-laptop");
+  assert.equal(step?.requiredNodeId, "node-reviewer");
+  const callerInstanceIntent = await prepareTaskReviewDispatch(
+    cell,
+    { kind: "task-dispatch-review", taskIds: [taskId], runtimeInstanceId: "caller-only-instance" },
+    binding,
+  );
+  assert.deepEqual((callerInstanceIntent.steps[0] as { readonly intent: Record<string, unknown> }).intent, {
+    executionId,
+    reviewerId: "closeout-reviewer",
+  });
+  // Without --to, a reviewer that stays on this daemon's own node keeps the explicit instance: no
+  // remote queue can be contaminated and the local instance selection must not be silently dropped.
+  const sameNodeCell = {
+    ...cell,
+    input: { ...cell.input, edgeConfig: () => ({ nodeId: "node-laptop" }) as never },
+  } as Parameters<typeof prepareTaskReviewDispatch>[0];
+  const sameNodeIntent = await prepareTaskReviewDispatch(
+    sameNodeCell,
+    { kind: "task-dispatch-review", taskIds: [taskId], runtimeInstanceId: "local-instance" },
+    binding,
+  );
+  assert.deepEqual((sameNodeIntent.steps[0] as { readonly intent: Record<string, unknown> }).intent, {
+    executionId,
+    reviewerId: "closeout-reviewer",
+    runtimeInstanceId: "local-instance",
+  });
 
-  // The node-side consumer must turn the persisted minimal intent into the reviewer spawn the edge runs.
+  // Only the selected edge consumes the persisted intent and creates the reviewer candidate.
   persistedTask = { ...task, reviewDispatchIntent: writtenIntent! };
-  const candidate = nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: "node-laptop" });
+  assert.equal(nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: "node-laptop" }), null);
+  const candidate = nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: "node-reviewer" });
   assert.equal(candidate?.kind, "review", JSON.stringify(candidate));
   assert.equal(candidate?.taskId, taskId);
   assert.equal(candidate?.executionId, executionId);
-  assert.equal(candidate?.requiredNodeId, "node-laptop");
+  assert.equal(candidate?.requiredNodeId, "node-reviewer");
   assert.equal(candidate?.payload.agentId, "closeout-reviewer");
   assert.equal(candidate?.payload.role, "reviewer");
   assert.equal(candidate?.payload.taskId, taskId);
   assert.equal(candidate?.payload.executionId, executionId);
+  assert.equal(candidate?.payload.runtimeInstanceId, "review-instance");
   assert.deepEqual(candidate?.payload.reviewTarget, {
     kind: "task",
     taskId,
     executionId,
     digest: submissionDigest(snapshot.executions[0]!.submission as unknown as ExecutionV1["submission"] & {}),
   });
-  for (const omitted of ["runtimeInstanceId", "model", "effort", "fast"])
-    assert.equal(candidate?.payload[omitted], undefined);
+  for (const omitted of ["model", "effort", "fast"]) assert.equal(candidate?.payload[omitted], undefined);
   assert.match(String(candidate?.payload.prompt), /Independently review task task-review-default-intent/u);
 });
 

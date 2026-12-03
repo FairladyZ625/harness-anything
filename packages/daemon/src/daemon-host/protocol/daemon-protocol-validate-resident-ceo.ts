@@ -1,6 +1,7 @@
 import { isJsonObject } from "./json-rpc-types.ts";
 import { validationError } from "./daemon-protocol-validate-entities.ts";
 import { residentCeoWakeCauseWords } from "./daemon-protocol-vocabulary.ts";
+import { isValidResidentCeoSessionRotationMetadata } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 
 function isNullableString(value: unknown): boolean {
   return value === null || typeof value === "string";
@@ -24,6 +25,7 @@ function isValidResidentCeoProfileValue(value: unknown): boolean {
   // and validated loosely by type when present; additive fields from newer daemons are preserved.
   if (value.repoId !== undefined && typeof value.repoId !== "string") return false;
   if (value.executionPolicy !== undefined && typeof value.executionPolicy !== "string") return false;
+  if (!isValidResidentCeoSessionRotationMetadata(value)) return false;
   if (value.defaultWorkId !== undefined && !isNullableString(value.defaultWorkId)) return false;
   if (value.defaultAgentId !== undefined && !isNullableString(value.defaultAgentId)) return false;
   if (

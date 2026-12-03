@@ -20,6 +20,7 @@ import {
   type ReviewReverifyRoute,
   type ReviewV1,
   type TaskProjectionQueries,
+  type TaskProjectionListRow,
   type TaskReviewDispatchIntentV1,
   type TaskReviewDispatchFailureV1,
   type WriteReceiptDraft,
@@ -104,11 +105,12 @@ export const centerReviewFailurePrefix = "Center review fallback:";
 
 export function nodeReviewDispatchCandidate(
   cell: RepoCellOperationalContext,
-  input:
+  input: (
     | { readonly taskId: string; readonly requiredNodeId: string }
-    | { readonly taskId: string; readonly centerFallback: true },
+    | { readonly taskId: string; readonly centerFallback: true }
+  ) & { readonly taskRow?: Pick<TaskProjectionListRow, "taskId" | "snapshot" | "packagePath"> },
 ): NodeAutoDispatchCandidate | null {
-  const read = cell.projection.read(input.taskId),
+  const read = input.taskRow ?? cell.projection.read(input.taskId),
     snapshot = read.snapshot;
   if (snapshot.task?.status !== "in_review") return null;
   const execution = currentSubmittedExecutions(snapshot).find(
@@ -118,12 +120,14 @@ export function nodeReviewDispatchCandidate(
   const placement = taskExecutionPlacement(cell, input.taskId, execution.executionId);
   if (placement.kind !== "node") return null;
   const centerFallback = "centerFallback" in input;
-  if (!centerFallback && placement.nodeId !== input.requiredNodeId) return null;
   const intent =
       snapshot.task.reviewDispatchIntent?.executionId === execution.executionId
         ? snapshot.task.reviewDispatchIntent
         : undefined,
-    reverify = cutReverifyRoute(snapshot, execution);
+    reviewerNodeId = intent?.targetNodeId ?? placement.nodeId;
+  if (!centerFallback && reviewerNodeId !== input.requiredNodeId) return null;
+  const reverify = cutReverifyRoute(snapshot, execution);
+  if (centerFallback && intent?.targetNodeId) return null;
   // An owner-verify cut waits on the owner, not a reviewer; only an explicit owner request dispatches one.
   if (reverify.kind === "owner-verify" && !intent) return null;
   const selection = intent
@@ -212,7 +216,7 @@ export function nodeReviewDispatchCandidate(
         gates: completionGateIds(snapshot.task.completionGateIds, execution.submission),
         artifactPrefix: worktreeAuthoredRelative(resolveHarnessLayout(cell.rootDir)),
         implementationNodeId: placement.nodeId,
-        ...(!centerFallback ? { reviewerNodeId: placement.nodeId } : {}),
+        ...(!centerFallback ? { reviewerNodeId } : {}),
         reverify,
       }) + seatPrompt,
     ...selectionHints,
@@ -226,7 +230,7 @@ export function nodeReviewDispatchCandidate(
     taskId: input.taskId,
     executionId: execution.executionId,
     kind: "review",
-    requiredNodeId: placement.nodeId,
+    requiredNodeId: reviewerNodeId,
     ...(centerFallback && failed ? { edgeDispatchFailed: true } : {}),
     dispatchKey: key,
     payload,
@@ -1476,6 +1480,20 @@ export async function dispatchInReviewCutReview(
 }
 
 /**
+ * The node this daemon acts for: an edge's own node id from its Fleet edge config, or the center.
+ * `--instance` names are scoped to the node that defines them, so this identity decides whether an
+ * untargeted review dispatch pins the caller's instance or lets the remote node resolve its own.
+ */
+function reviewDispatchLocalNodeId(cell: RepoCellOperationalContext, binding: RepoCellBinding): string {
+  const edgeNodeId = cell.input.edgeConfig?.()?.nodeId;
+  if (typeof edgeNodeId === "string" && edgeNodeId.length > 0) return edgeNodeId;
+  const sourceNodeId = binding.sourceNodeId;
+  if (typeof sourceNodeId === "string" && sourceNodeId.length > 0 && !sourceNodeId.startsWith("local:"))
+    return sourceNodeId;
+  return "center";
+}
+
+/**
  * `ha task dispatch-review`: expand one batch invocation into one independent reviewer dispatch per
  * task. Each dispatch is keyed by the task's submitted cut and binds to that execution only — never
  * to the task's active implementation lease — so a review cannot open or claim an implementation
@@ -1664,16 +1682,29 @@ export async function prepareTaskReviewDispatch(
     const submissionOpId = cell.projection.readTaskSubmissionOperation(taskId, execution.executionId),
       target = { taskId, execution, submissionOpId, reviewerId, placement };
     if (placement.kind === "node") {
-      const intent: TaskReviewDispatchIntentV1 = {
-        executionId: execution.executionId,
-        reviewerId,
-        ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),
-        ...(typeof action.model === "string" ? { model: action.model } : {}),
-        ...(typeof action.effort === "string" ? { effort: action.effort as TaskReviewDispatchIntentV1["effort"] } : {}),
-        ...(typeof action.fast === "boolean" ? { fast: action.fast } : {}),
-      };
+      const explicitTarget = typeof action.targetNodeId === "string" ? action.targetNodeId : undefined,
+        nodeId = explicitTarget ?? placement.nodeId,
+        runtimeInstanceId = typeof action.runtimeInstanceId === "string" ? action.runtimeInstanceId : undefined,
+        // An --instance name is meaningful only on the node that defines it. An explicit --to targets a
+        // node whose instances are checked before dispatch, so keep the name. Without --to, keep it only
+        // when the reviewer stays on this daemon's own node; a remote implementation node resolves its
+        // own instance for the agent, so a caller-local name must not be persisted into its queue.
+        keepRuntimeInstance =
+          runtimeInstanceId !== undefined &&
+          (explicitTarget !== undefined || nodeId === reviewDispatchLocalNodeId(cell, binding)),
+        intent: TaskReviewDispatchIntentV1 = {
+          executionId: execution.executionId,
+          reviewerId,
+          ...(explicitTarget !== undefined ? { targetNodeId: explicitTarget } : {}),
+          ...(keepRuntimeInstance && runtimeInstanceId !== undefined ? { runtimeInstanceId } : {}),
+          ...(typeof action.model === "string" ? { model: action.model } : {}),
+          ...(typeof action.effort === "string"
+            ? { effort: action.effort as TaskReviewDispatchIntentV1["effort"] }
+            : {}),
+          ...(typeof action.fast === "boolean" ? { fast: action.fast } : {}),
+        };
       const failure = recordedReviewFailureForCut(snapshot.task?.reviewDispatchFailure, execution);
-      steps.push({ ...target, kind: "node", nodeId: placement.nodeId, intent, failure });
+      steps.push({ ...target, kind: "node", nodeId, intent, failure });
       continue;
     }
     const seatPrompt = seat.source === "path" ? reviewPathSeatPrompt({ seat }) : null,

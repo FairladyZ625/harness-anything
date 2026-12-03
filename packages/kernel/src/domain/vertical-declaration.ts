@@ -2,6 +2,7 @@ import { sha256Text, stableStringify } from "../integrity/stable-hash.ts";
 import { eventObjectTarget } from "../layout/ledger-object-layout.ts";
 import type { ArtifactEntityKindDefinition, VerticalDefinition } from "./vertical-definition.ts";
 import { ENTITY_KIND_ID_PATTERN, entityKindRef } from "./entity-ref.ts";
+import { domainConflict } from "./errors.ts";
 import {
   freezeDeclaredWritePlan,
   hasContractFields,
@@ -114,7 +115,7 @@ export function applyVerticalKindCommand(input: {
     verticalError("kind_exists", `Vertical kind ${artifact.id} already exists.`);
   const fence = artifact ? acceptedRevision(artifact) : 0;
   if (input.expectedVersion !== fence)
-    verticalError(
+    domainConflict(
       "revision_conflict",
       `Vertical kind ${requested} expected revision ${input.expectedVersion}, current revision is ${fence}.`,
     );
@@ -183,7 +184,7 @@ export function applyVerticalKindCommand(input: {
     verticalError("destructive_kind_change", "A vertical kind keeps the opaque identity it was minted with.");
   // A caller may restate the revision it read back, but restating an older one is a stale write.
   if (declaredRevision !== undefined && declaredRevision !== artifact.revision)
-    verticalError(
+    domainConflict(
       "revision_conflict",
       `Vertical kind ${artifact.id} was read at revision ${String(declaredRevision)}, ` +
         `current revision is ${acceptedRevision(artifact)}.`,

@@ -16,6 +16,7 @@ export const actionExecutionClasses: Readonly<Record<string, ActionExecutionClas
     ["ceo-chat", "admin"],
     ["ceo-config", "admin"],
     ["ceo-reject", "admin"],
+    ["ceo-reset-session", "admin"],
     ["ceo-start", "admin"],
     ["ceo-stop", "admin"],
     ["channel-deliver", "repo-write"],

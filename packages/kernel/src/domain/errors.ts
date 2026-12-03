@@ -46,6 +46,28 @@ export function coreDomainError<Tag extends CoreDomainError["_tag"]>(
   return { _tag: tag, code: coreDomainErrorCodes[tag], message } as Extract<CoreDomainError, { readonly _tag: Tag }>;
 }
 
+type DomainConflictCode = "revision_conflict" | "version_conflict";
+
+/**
+ * A command's own optimistic-concurrency fence rejected it: the caller read an older aggregate
+ * revision than the one now current. This is an expected command outcome, never a store fault —
+ * store or writer divergence keeps its own error type (`TaskEventStoreError`) with the same codes.
+ * A bare `{ code: "revision_conflict" }` is therefore not this type and stays unclassified.
+ */
+export class DomainConflictError extends Error {
+  readonly code: DomainConflictCode;
+
+  constructor(code: DomainConflictCode, message: string) {
+    super(message);
+    this.name = "DomainConflictError";
+    this.code = code;
+  }
+}
+
+export function domainConflict(code: DomainConflictCode, message: string): never {
+  throw new DomainConflictError(code, message);
+}
+
 export function normalizeDomainError(error: unknown): NormalizedDomainError {
   const message = thrownMessage(error),
     code = thrownCode(error);

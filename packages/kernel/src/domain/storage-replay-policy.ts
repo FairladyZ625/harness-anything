@@ -200,7 +200,7 @@ export const canonicalContractDecodePolicy = {
     "policy:packages/kernel:packages/kernel/src/domain/task-progress-event.ts#validEvidence:b1458165d2f2467951c9c6574e105ded",
     "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:0f11e5827ba5e701cb2c8fb31aca66a0",
     "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:243f60f019a5175180da9ff21101012b",
-    "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:6f2f77c8768d348ee79461422b144af0",
+    "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:ccffae3eddb0033ccba60c65f06982c8",
     "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:067e74e7080666738e23f7bb65d0855b",
     "policy:packages/kernel:packages/kernel/src/domain/task.ts#metadataIssue:d6b597a4af42ba49549a3195a695bd91",
     "policy:packages/kernel:packages/kernel/src/domain/vertical-declaration.ts#validateVerticalDeclarationEventFields:76cea6d00e794b3605ee70b8120127ed",

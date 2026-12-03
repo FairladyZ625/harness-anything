@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import {
+  DomainConflictError,
   SETTINGS_ID,
   attributeEntityActionCriterion,
   gateWitnessMappingIssues,
@@ -80,7 +81,7 @@ export function makeSettingsActionRuntime(
       existing = cell.store.readEvent(opId);
     if (existing) {
       if (!isSettingsEvent(existing))
-        throw cell.cellCodedError("revision_conflict", `Operation ${opId} belongs to a non-Settings event.`);
+        throw new DomainConflictError("revision_conflict", `Operation ${opId} belongs to a non-Settings event.`);
       const localChanged = local === null ? false : settingsState.writeLocal(local),
         receipt = cell.receiptForOperation(opId, binding);
       return replayReceipt(receipt, settingsState.read(), localChanged, targetRef);

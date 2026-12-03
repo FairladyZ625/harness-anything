@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { DomainConflictError } from "@harness-anything/kernel/internal/domain/errors.ts";
 import { kbCatalogCardFromBundle } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
@@ -67,7 +68,7 @@ test("local-private KB store manages bundles with CAS, assets, and external moun
           expectedVersion: 0,
           now,
         }),
-      (error: unknown) => error instanceof LocalKbStoreError && error.code === "revision_conflict",
+      (error: unknown) => error instanceof DomainConflictError && error.code === "revision_conflict",
     );
 
     // 2. External Markdown directory mounts: readonly vs readwrite
@@ -216,7 +217,7 @@ test("local-private KB store manages bundles with CAS, assets, and external moun
           expectedVersion: 1,
           now: "2026-11-27T04:05:00.000Z",
         }),
-      (error: unknown) => error instanceof LocalKbStoreError && error.code === "revision_conflict",
+      (error: unknown) => error instanceof DomainConflictError && error.code === "revision_conflict",
     );
   });
 });

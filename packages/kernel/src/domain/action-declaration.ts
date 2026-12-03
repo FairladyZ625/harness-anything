@@ -10,6 +10,11 @@ export const actionPresentation = {
   "ceo-config": { domain: "daemon", name: "配置常驻 CEO", description: "配置当前主理人的常驻 CEO 模型与心跳。" },
   "ceo-start": { domain: "daemon", name: "启动常驻 CEO", description: "启动当前主理人的常驻 CEO。" },
   "ceo-stop": { domain: "daemon", name: "停止常驻 CEO", description: "停止当前主理人的常驻 CEO。" },
+  "ceo-reset-session": {
+    domain: "daemon",
+    name: "重置常驻 CEO 会话",
+    description: "清除当前主理人的常驻 CEO provider session。",
+  },
   "ceo-chat": { domain: "daemon", name: "续聊常驻 CEO", description: "向当前主理人的常驻 CEO 发送消息。" },
   "ceo-approve": {
     domain: "daemon",
@@ -490,6 +495,7 @@ export const actionDeclarations = Object.freeze([
   hostAdmin("ceo-config", undefined, false),
   hostAdmin("ceo-start", undefined, false),
   hostAdmin("ceo-stop", undefined, false),
+  hostAdmin("ceo-reset-session", undefined, false),
   hostAdmin("ceo-chat", undefined, false),
   hostAdmin("ceo-approve", undefined, false),
   hostAdmin("ceo-reject", undefined, false),
