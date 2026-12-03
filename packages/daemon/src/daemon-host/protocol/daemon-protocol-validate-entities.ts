@@ -45,13 +45,14 @@ const closeoutOverridesEnvelope = (value: unknown): value is JsonObject =>
   isJsonObject(value) && Object.values(value).every((entry) => typeof entry === "boolean");
 
 function reviewDispatchIntent(value: unknown): boolean {
-  const fields = ["executionId", "reviewerId", "runtimeInstanceId", "model", "effort", "fast"];
+  const fields = ["executionId", "reviewerId", "targetNodeId", "runtimeInstanceId", "model", "effort", "fast"];
   return (
     recordWith(value, ["executionId", "reviewerId"]) &&
     Object.keys(value).every((field) => fields.includes(field)) &&
     nonEmpty(value.executionId) &&
     typeof value.reviewerId === "string" &&
     /^[A-Za-z0-9_-]{1,96}$/u.test(value.reviewerId) &&
+    (value.targetNodeId === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(String(value.targetNodeId))) &&
     (value.runtimeInstanceId === undefined || nonEmpty(value.runtimeInstanceId)) &&
     (value.model === undefined || nonEmpty(value.model)) &&
     (value.effort === undefined ||

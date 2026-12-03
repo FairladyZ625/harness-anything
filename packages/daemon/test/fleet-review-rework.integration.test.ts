@@ -359,7 +359,10 @@ test(
     const waiting = (await readCandidates("node-one")).find((candidate) => candidate.taskId === created.taskId);
     assert.equal(waiting?.kind, "review");
     assert.equal(waiting?.payload.agentId, "alternate-reviewer");
-    assert.equal(waiting?.payload.runtimeInstanceId, definition.instanceId);
+    // Without --to the dispatch stays on the remote implementation node, so the caller-scoped
+    // instance name is never persisted into that node's queue: the edge resolves its own instance
+    // for the agent. A same-node dispatch keeps the caller's --instance instead.
+    assert.equal(waiting?.payload.runtimeInstanceId, undefined);
     assert.equal(waiting?.payload.model, definition.model);
     assert.equal(waiting?.payload.effort, "high");
     assert.equal(waiting?.payload.fast, true);
@@ -667,7 +670,9 @@ test(
         );
         assert.equal(pinned?.kind, "review", JSON.stringify(pinned));
         assert.equal(pinned?.payload.agentId, "fleet-reviewer");
-        assert.equal(pinned?.payload.runtimeInstanceId, definition.instanceId);
+        // Center-run, untargeted: the reviewer runs on the remote implementation node, which
+        // resolves its own instance, so the caller's --instance is not persisted there.
+        assert.equal(pinned?.payload.runtimeInstanceId, undefined);
         assert.equal(pinned?.payload.model, definition.model);
         assert.equal(pinned?.payload.effort, "high");
         assert.equal(pinned?.payload.fast, true);
@@ -750,3 +755,106 @@ test(
     assert.equal(launches, 7);
   },
 );
+
+test("an explicit --to target routes the review to the healthy node only", { timeout: 90_000 }, async (t) => {
+  const fixture = await dualSyncFixture(scheduleRuntimePorts().runtimeInstances(), {
+    runtimeDiscover: () => [
+      {
+        installationId: definition.installationId,
+        kindId: definition.kindId,
+        executablePath: "/opt/test/codex",
+        version: "1.0.0",
+        observedAt: "2026-08-26T00:00:00.000Z",
+      },
+    ],
+  });
+  t.after(() => fixture.close());
+  await fixture.registerRuntimeInstance({
+    instanceId: definition.instanceId,
+    name: "Schedule Codex",
+    kindId: definition.kindId,
+    installationId: definition.installationId,
+    providerId: definition.providerId,
+    models: [definition.model],
+    authMode: definition.authMode,
+  });
+  const installed = await fixture.centerRun({
+    kind: "agent-install",
+    declaration: {
+      schema: "agent-declaration/v1",
+      id: "fleet-reviewer",
+      name: "Fleet reviewer",
+      instructions: "Review the submitted cut.",
+      runtimes: [{ type: "codex", model: definition.model }],
+      role: "reviewer",
+    },
+  });
+  assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+  const settings = await fixture.centerRun({
+    kind: "settings-update",
+    roles: { defaultReviewer: "fleet-reviewer" },
+  });
+  assert.equal(settings.outcome, "applied", JSON.stringify(settings));
+  const created = await fixture.createTask("node-one", "task-cross-node-review", "Cross-node review", "docs-task"),
+    executionId = "execution-cross-node-review",
+    started = await fixture.edgeTask("node-one", { kind: "task-start", taskId: created.taskId, executionId });
+  assert.equal(started.ok, true, JSON.stringify(started));
+  writeFileSync(path.join(fixture.repo, "verification.md"), "Verified the cross-node review cut.\n");
+  const artifact = await fixture.centerRun({
+    kind: "task-artifact-add",
+    taskId: created.taskId,
+    source: "verification.md",
+    destination: "verification.md",
+  });
+  assert.equal(artifact.outcome, "applied", JSON.stringify(artifact));
+  await fixture.waitPublished(String(artifact.opId));
+  assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+  fixture.writeWorktree(
+    "node-one",
+    `${created.packagePath}/closeout.md`,
+    "# Closeout\n\n## Summary\n\nCross-node review routing cut.\n\n## Verification\n\nChecked the task artifact.\n\n" +
+      "## Residual Risk\n\nNone.\n\n## Same Mechanism Elsewhere\n\nCross-node review routing.\n",
+  );
+  const submitted = await fixture.edgeTask("node-one", { kind: "task-submit", taskId: created.taskId, executionId });
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+  const readCandidates = async (nodeId: "node-one" | "node-two") => {
+    const channel = fixture.channel(nodeId);
+    return parseNodeAutoDispatchSnapshot(
+      await readFleetOperationalClient({
+        hostname: channel.host,
+        port: channel.port,
+        ca: readFileSync(channel.caPath),
+        servername: channel.servername,
+        nodeId: channel.nodeId,
+        credential: channel.credential,
+        repoId: channel.repoId,
+        readAccessToken: channel.readAccessToken,
+        method: "repo.tasks.autoDispatchCandidates",
+        payload: {},
+      }),
+    ).candidates;
+  };
+  // A targeted dispatch is accepted and only the named node consumes it; the implementation
+  // node's loop and queue stay empty for this cut.
+  const routed = await fixture.centerRun({
+    kind: "task-dispatch-review",
+    taskIds: [created.taskId],
+    agentId: "fleet-reviewer",
+    targetNodeId: "node-two",
+    model: definition.model,
+  });
+  assert.equal(routed.outcome, "pending", JSON.stringify(routed));
+  const implementationNodeCandidates = await readCandidates("node-one"),
+    targetNodeCandidates = await readCandidates("node-two");
+  assert.equal(
+    implementationNodeCandidates.some((candidate) => candidate.taskId === created.taskId),
+    false,
+    JSON.stringify(implementationNodeCandidates),
+  );
+  const routedCandidate = targetNodeCandidates.find((candidate) => candidate.taskId === created.taskId);
+  assert.equal(routedCandidate?.kind, "review", JSON.stringify(targetNodeCandidates));
+  assert.equal(routedCandidate?.requiredNodeId, "node-two");
+  assert.equal(routedCandidate?.payload.role, "reviewer");
+  assert.match(String(routedCandidate?.payload.prompt), /Reviewer node: node-two/u);
+});

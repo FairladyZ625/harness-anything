@@ -1090,6 +1090,8 @@ test("runtime work commands parse into closed daemon facade actions", () => {
       "closeout-reviewer",
       "--model",
       "review-model",
+      "--to",
+      "node-reviewer",
     ]),
     reviewDispatchOne = parseThinCommand(["task", "dispatch-review", "task-1", "--execution-id", "exec-1"]),
     reviewDispatchFlagOnly = parseThinCommand([
@@ -1111,6 +1113,7 @@ test("runtime work commands parse into closed daemon facade actions", () => {
       taskIds: ["task-1", "task-2"],
       agentId: "closeout-reviewer",
       model: "review-model",
+      targetNodeId: "node-reviewer",
     });
   if (reviewDispatchOne.ok)
     assert.deepEqual(reviewDispatchOne.command.action, {

@@ -166,6 +166,7 @@ export interface TaskV2 extends BaseEntityPinState {
 const reviewDispatchIntentFields: readonly string[] = [
   "executionId",
   "reviewerId",
+  "targetNodeId",
   "runtimeInstanceId",
   "model",
   "effort",
@@ -174,6 +175,7 @@ const reviewDispatchIntentFields: readonly string[] = [
 export interface TaskReviewDispatchIntentV1 {
   readonly executionId: string;
   readonly reviewerId: string;
+  readonly targetNodeId?: string;
   readonly runtimeInstanceId?: string;
   readonly model?: string;
   readonly effort?: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -332,6 +334,7 @@ export function validateTaskV2(value: unknown, allowUnknownFields = false): read
       (!allowUnknownFields && !Object.keys(intent).every((field) => reviewDispatchIntentFields.includes(field))) ||
       !isNonEmptyString(intent.executionId) ||
       !/^[A-Za-z0-9_-]{1,96}$/u.test(String(intent.reviewerId)) ||
+      (intent.targetNodeId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(String(intent.targetNodeId))) ||
       (intent.runtimeInstanceId !== undefined && !isNonEmptyString(intent.runtimeInstanceId)) ||
       (intent.model !== undefined && !isNonEmptyString(intent.model)) ||
       (intent.effort !== undefined &&

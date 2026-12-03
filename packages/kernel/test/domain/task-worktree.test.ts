@@ -74,9 +74,21 @@ test("Task/v2 does not store a worktree binding: every reader derives it", () =>
       reviewDispatchIntent: {
         executionId: "execution-review-intent",
         reviewerId: "reviewer-one",
+        targetNodeId: "edge.node-1",
       },
     }),
     [],
+  );
+  assert.deepEqual(
+    validateTaskV2({
+      ...task,
+      reviewDispatchIntent: {
+        executionId: "execution-review-intent",
+        reviewerId: "reviewer-one",
+        targetNodeId: "../invalid",
+      },
+    }),
+    [{ code: "invalid_task", message: "review dispatch intent is invalid" }],
   );
   assert.deepEqual(
     validateTaskV2({
