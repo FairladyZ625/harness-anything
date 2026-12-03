@@ -22,6 +22,88 @@ import {
   reportPgVersion,
 } from "./pg-explain.fixture.ts";
 
+test("batched task hydration keeps decision-relation SQL constant across candidate rows", async () => {
+  const fixture = await pgRuntimeFixture(),
+    scope = { tenantId: "task-hydration-budget", projectId: "task-hydration-budget", policyEpoch: 1 },
+    taskIds = Array.from({ length: 32 }, (_, index) => `candidate-${String(index).padStart(2, "0")}`),
+    taskSnapshot = reduceTaskEvent(
+      emptyTaskLifecycleSnapshot(),
+      lifecycleFixture({ taskId: "candidate-template" }).events[0]!,
+    ),
+    plans: unknown[] = [],
+    source = createPgTaskProjectionSource({
+      pool: tracedPgReads(fixture.pool, plans, (sql) => /^\s*(SELECT|WITH)\b/iu.test(sql)),
+      scope,
+      repoId: "task-hydration-budget",
+      ownsPool: false,
+    });
+  try {
+    await withPostgresTransaction(
+      fixture.adminPool,
+      async (client) => {
+        await client.query(
+          `INSERT INTO ha_repo_heads
+        (tenant_id,project_id,policy_epoch,repo_id,revision,head_op_id,head_event_digest,head_digest)
+        VALUES($1,$2,$3,'task-hydration-budget',32,'fixture','fixture','fixture')`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch],
+        );
+        await client.query(
+          `INSERT INTO ha_projection_meta
+        (tenant_id,project_id,policy_epoch,schema_version,watermark,source_revision)
+        VALUES($1,$2,$3,$4,32,32)`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, PG_PROJECTION_SCHEMA_VERSION],
+        );
+        await client.query(
+          `INSERT INTO ha_task_snapshots
+        (tenant_id,project_id,policy_epoch,task_id,workspace_revision,snapshot)
+        SELECT $1,$2,$3,'candidate-'||lpad(n::text,2,'0'),1,
+          jsonb_set($4::jsonb,'{task,taskId}',to_jsonb('candidate-'||lpad(n::text,2,'0')))
+        FROM generate_series(0,31)n`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, JSON.stringify(taskSnapshot)],
+        );
+        await client.query(
+          `INSERT INTO ha_relations
+        (tenant_id,project_id,policy_epoch,relation_id,source_ref,target_ref,relation_type,relation_state,workspace_revision,value)
+        SELECT $1,$2,$3,'history-'||lpad(n::text,5,'0'),'decision/history-'||n,'task/history-'||n,
+          'derives','active',1,jsonb_build_object('relationId','history-'||n,'direction','directed')
+        FROM generate_series(1,10000)n`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch],
+        );
+        await client.query("ANALYZE ha_task_snapshots");
+        await client.query("ANALYZE ha_relations");
+      },
+      scope,
+    );
+
+    const result = await measurePgRead("postgres", "task-list/decision-relations/32-candidates", () =>
+        source.list({ taskIds, presentationStatus: false, decisionRelationsOnly: true }),
+      ),
+      relationReads = plans.filter((plan) => /ha_relations/iu.test(String((plan as { sql?: unknown }).sql)));
+    assert.equal(result.status, "ready");
+    assert.deepEqual(
+      result.rows.map(({ taskId }) => taskId),
+      taskIds,
+    );
+    assert.ok(result.rows.every(({ snapshot }) => snapshot.decisionRelations?.length === 0));
+    assert.equal(relationReads.length, 1, "candidate task count must not add relation-query round-trips");
+    const relationSql = String((relationReads[0] as { sql?: unknown }).sql);
+    assert.match(relationSql, /unnest\(\$5::text\[\]\).*CROSS JOIN LATERAL/isu);
+    const relationRowsVisited = pgTableRowsVisited(relationReads, "ha_relations");
+    process.stdout.write(
+      `TASK_HYDRATION_BUDGET ${JSON.stringify({
+        candidates: taskIds.length,
+        unrelatedRelations: 10000,
+        relationQueries: relationReads.length,
+        relationRowsVisited,
+      })}\n`,
+    );
+    assert.equal(relationRowsVisited, 0, "empty derivation sets must not scan unrelated relation history");
+  } finally {
+    await fixture.pool.end();
+    await fixture.close();
+  }
+});
+
 test("typed-core ready-cut result budgets at 100001 rows", async (t) => {
   const fixture = await pgRuntimeFixture(),
     scope = { tenantId: "typed-budget", projectId: "typed-budget", policyEpoch: 1 },
@@ -208,88 +290,6 @@ test("typed-core ready-cut result budgets at 100001 rows", async (t) => {
         "the first-owner seek must not traverse historical heap pages",
       );
     });
-  } finally {
-    await fixture.pool.end();
-    await fixture.close();
-  }
-});
-
-test("batched task hydration keeps decision-relation SQL constant across candidate rows", async () => {
-  const fixture = await pgRuntimeFixture(),
-    scope = { tenantId: "task-hydration-budget", projectId: "task-hydration-budget", policyEpoch: 1 },
-    taskIds = Array.from({ length: 32 }, (_, index) => `candidate-${String(index).padStart(2, "0")}`),
-    taskSnapshot = reduceTaskEvent(
-      emptyTaskLifecycleSnapshot(),
-      lifecycleFixture({ taskId: "candidate-template" }).events[0]!,
-    ),
-    plans: unknown[] = [],
-    source = createPgTaskProjectionSource({
-      pool: tracedPgReads(fixture.pool, plans, (sql) => /^\s*(SELECT|WITH)\b/iu.test(sql)),
-      scope,
-      repoId: "task-hydration-budget",
-      ownsPool: false,
-    });
-  try {
-    await withPostgresTransaction(
-      fixture.adminPool,
-      async (client) => {
-        await client.query(
-          `INSERT INTO ha_repo_heads
-        (tenant_id,project_id,policy_epoch,repo_id,revision,head_op_id,head_event_digest,head_digest)
-        VALUES($1,$2,$3,'task-hydration-budget',32,'fixture','fixture','fixture')`,
-          [scope.tenantId, scope.projectId, scope.policyEpoch],
-        );
-        await client.query(
-          `INSERT INTO ha_projection_meta
-        (tenant_id,project_id,policy_epoch,schema_version,watermark,source_revision)
-        VALUES($1,$2,$3,$4,32,32)`,
-          [scope.tenantId, scope.projectId, scope.policyEpoch, PG_PROJECTION_SCHEMA_VERSION],
-        );
-        await client.query(
-          `INSERT INTO ha_task_snapshots
-        (tenant_id,project_id,policy_epoch,task_id,workspace_revision,snapshot)
-        SELECT $1,$2,$3,'candidate-'||lpad(n::text,2,'0'),1,
-          jsonb_set($4::jsonb,'{task,taskId}',to_jsonb('candidate-'||lpad(n::text,2,'0')))
-        FROM generate_series(0,31)n`,
-          [scope.tenantId, scope.projectId, scope.policyEpoch, JSON.stringify(taskSnapshot)],
-        );
-        await client.query(
-          `INSERT INTO ha_relations
-        (tenant_id,project_id,policy_epoch,relation_id,source_ref,target_ref,relation_type,relation_state,workspace_revision,value)
-        SELECT $1,$2,$3,'history-'||lpad(n::text,5,'0'),'decision/history-'||n,'task/history-'||n,
-          'derives','active',1,jsonb_build_object('relationId','history-'||n,'direction','directed')
-        FROM generate_series(1,10000)n`,
-          [scope.tenantId, scope.projectId, scope.policyEpoch],
-        );
-        await client.query("ANALYZE ha_task_snapshots");
-        await client.query("ANALYZE ha_relations");
-      },
-      scope,
-    );
-
-    const result = await measurePgRead("postgres", "task-list/decision-relations/32-candidates", () =>
-        source.list({ taskIds, presentationStatus: false, decisionRelationsOnly: true }),
-      ),
-      relationReads = plans.filter((plan) => /ha_relations/iu.test(String((plan as { sql?: unknown }).sql)));
-    assert.equal(result.status, "ready");
-    assert.deepEqual(
-      result.rows.map(({ taskId }) => taskId),
-      taskIds,
-    );
-    assert.ok(result.rows.every(({ snapshot }) => snapshot.decisionRelations?.length === 0));
-    assert.equal(relationReads.length, 1, "candidate task count must not add relation-query round-trips");
-    const relationSql = String((relationReads[0] as { sql?: unknown }).sql);
-    assert.match(relationSql, /unnest\(\$5::text\[\]\).*CROSS JOIN LATERAL/isu);
-    const relationRowsVisited = pgTableRowsVisited(relationReads, "ha_relations");
-    process.stdout.write(
-      `TASK_HYDRATION_BUDGET ${JSON.stringify({
-        candidates: taskIds.length,
-        unrelatedRelations: 10000,
-        relationQueries: relationReads.length,
-        relationRowsVisited,
-      })}\n`,
-    );
-    assert.equal(relationRowsVisited, 0, "empty derivation sets must not scan unrelated relation history");
   } finally {
     await fixture.pool.end();
     await fixture.close();
