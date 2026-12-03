@@ -1,6 +1,5 @@
-import type { PoolClient } from "pg";
 import { withPostgresTransaction, type PostgresScopeClaims } from "../postgres/transaction.ts";
-import { POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS, POSTGRES_EVENT_LEDGER_TABLES } from "../postgres/index.ts";
+import { POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS } from "../postgres/index.ts";
 import type { PostgresAppendHooks } from "../postgres/pg-event-store.ts";
 import { backfillPgDecisionSearchPage } from "../pg/pg-decision-search.ts";
 import { backfillPgRelationFreshnessPage } from "../pg/pg-relation-freshness.ts";
@@ -58,10 +57,7 @@ async function initializeSchema(
   repoId: string,
 ): Promise<void> {
   await withPostgresTransaction(pool, async (client) => {
-    for (const statement of POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS) {
-      if (statement.startsWith("CREATE POLICY ")) await ensurePolicy(client, statement, POSTGRES_EVENT_LEDGER_TABLES);
-      else await client.query(statement);
-    }
+    for (const statement of POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS) await client.query(statement);
     await ensurePgProjectionSchema(client, { indexBuild: "isolated" });
   });
   for (;;) {
@@ -162,18 +158,4 @@ async function initializeSchema(
     );
     if (page.done) break;
   }
-}
-
-async function ensurePolicy(client: PoolClient, statement: string, tables: readonly string[]): Promise<void> {
-  const match = /^CREATE POLICY "([a-z0-9_]+)" ON "([a-z0-9_]+)"/u.exec(statement);
-  if (!match) throw new Error("unexpected PostgreSQL scope policy statement");
-  const [, policy, table] = match;
-  if (!tables.includes(table!)) throw new Error(`unexpected PostgreSQL scope policy table: ${table}`);
-  await client.query(
-    `DO $policy$ BEGIN
-       IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = current_schema() AND tablename = '${table}' AND policyname = '${policy}') THEN
-         EXECUTE $policy_sql$${statement}$policy_sql$;
-       END IF;
-     END $policy$`,
-  );
 }

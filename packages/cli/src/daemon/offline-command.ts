@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import { daemonServeEntry } from "./client.ts";
 
 export function runOfflineCommandThroughDaemonBin(
@@ -6,9 +8,12 @@ export function runOfflineCommandThroughDaemonBin(
   emit: (receipt: Record<string, unknown>, json: boolean) => void,
 ): number {
   const json = argv.includes("--json"),
-    result = spawnSync(process.execPath, [daemonServeEntry(), "offline", ...argv, ...(json ? [] : ["--json"])], {
+    distEntry = daemonServeEntry(),
+    entry = existsSync(distEntry) ? distEntry : path.resolve(path.dirname(distEntry), "../src/daemon-host/bin.ts"),
+    result = spawnSync(process.execPath, [entry, "offline", ...argv, ...(json ? [] : ["--json"])], {
       encoding: "utf8",
       env: process.env,
+      ...(argv.includes("--url-stdin") ? { stdio: ["inherit", "pipe", "pipe"] as const } : {}),
       // Offline receipts scale with the ledger: a conversion plan maps every source event and an
       // events tail returns every event, so the default 1 MiB buffer aborts real repositories.
       maxBuffer: Number.POSITIVE_INFINITY,

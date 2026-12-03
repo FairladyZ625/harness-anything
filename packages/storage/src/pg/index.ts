@@ -8,6 +8,23 @@ export {
   projectionDdl,
 } from "./pg-projection-schema.ts";
 export {
+  PG_SCHEMA_MIGRATION_REMEDIATION,
+  PostgresSchemaMigrationError,
+  applyPostgresEventLedgerSchemaOnline,
+  expectedPostgresSchemaShape,
+  grantPostgresRuntimeAccess,
+  inspectPostgresSchema,
+  migratePostgresSchema,
+  normalizePostgresRuntimeError,
+  redactPostgresUrl,
+  verifyPostgresRuntimeSchema,
+  type PostgresExpectedSchemaShape,
+  type PostgresSchemaInspection,
+  type PostgresSchemaMigrationMode,
+  type PostgresSchemaMigrationPlan,
+  type PostgresSchemaMigrationResult,
+} from "./pg-schema-migration.ts";
+export {
   materializePgProjectionEvent,
   materializePgProjectionEvents,
   projectionStateDigest,

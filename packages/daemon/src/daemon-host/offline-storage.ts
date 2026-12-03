@@ -1,10 +1,13 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import {
+  PostgresSchemaMigrationError,
+  migratePostgresSchema,
   readOfflineLedgerEvents,
   restoreLedgerBackup,
   resolveActiveGeneration,
   runCompletionGenerationConversion,
+  type PostgresSchemaMigrationMode,
 } from "@harness-anything/storage";
 import { canonicalRoot } from "./protocol/daemon-protocol-identifiers.ts";
 import { acquireWorkspaceLock } from "./repo-cell-lock.ts";
@@ -13,6 +16,7 @@ import {
   agentDeclarationMigrationCommand,
   completionMigrationCommand,
   generationMigrationCommand,
+  pgSchemaMigrationCommand,
   writerEpochMigrationCommand,
 } from "./offline-storage-command.ts";
 import { migrateAgentDeclarations } from "./agent-declaration-migration.ts";
@@ -28,6 +32,49 @@ export async function runOfflineStorageCommand(argv: readonly string[]): Promise
       throw new Error("--generation must be 1 or 2");
     const rootInput = option(argv, "--root") ?? process.cwd();
     const commandIndex = firstCommandIndex(argv);
+    if (argv[commandIndex] === "migrate" && argv[commandIndex + 1] === "pg") {
+      try {
+        if (argv.includes("--help")) {
+          emitReceipt({
+            ok: true,
+            usage: pgSchemaMigrationCommand.usage,
+            summary: `${pgSchemaMigrationCommand.usage}\n  ${pgSchemaMigrationCommand.summary}\n${pgSchemaMigrationCommand.help}`,
+            hint: pgSchemaMigrationCommand.help,
+          });
+          return 0;
+        }
+        const parsedPg = pgMigrationArguments(argv.slice(commandIndex + 2)),
+          result = await migratePostgresSchema({
+            connectionString: parsedPg.connectionString,
+            mode: parsedPg.mode,
+            ...(parsedPg.schemaOwner ? { schemaOwner: parsedPg.schemaOwner } : {}),
+          }),
+          exitCode = result.ok ? 0 : 1;
+        emitReceipt({ ...result, exitCode });
+        return exitCode;
+      } catch (error) {
+        if (error instanceof PostgresSchemaMigrationError) {
+          emitReceipt({
+            ok: false,
+            schema: "pg-schema-migration-receipt/v1",
+            exitCode: 1,
+            code: error.code,
+            hint: error.message,
+            next: error.nextAction,
+            data: error.data,
+          });
+          return 1;
+        }
+        emitReceipt({
+          ok: false,
+          schema: "pg-schema-migration-receipt/v1",
+          exitCode: 1,
+          code: isErrorCode(error) ? error.code : "pg_schema_migration_failed",
+          hint: error instanceof Error ? error.message : String(error),
+        });
+        return 1;
+      }
+    }
     if (argv[commandIndex] === "migrate" && argv[commandIndex + 1] === "writer-epoch") {
       try {
         const trailing = argv.slice(commandIndex + 2).filter((argument) => argument !== "--json");
@@ -271,4 +318,103 @@ function commandFlags(
   const modes: readonly string[] = command.inputs.find((input) => input.name === "--mode")!.enum;
   if (!modes.includes(mode as (typeof modes)[number])) throw new Error(`Use ${modes.join(", ")} for --mode.`);
   return values;
+}
+
+class PgMigrationInputError extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function pgMigrationArguments(argv: readonly string[]): {
+  readonly mode: PostgresSchemaMigrationMode;
+  readonly connectionString: string;
+  readonly schemaOwner?: string;
+} {
+  const valueFlags = new Set<string>(
+      pgSchemaMigrationCommand.inputs.filter((input) => input.kind === "single").map((input) => input.name),
+    ),
+    booleanFlags = new Set<string>(
+      pgSchemaMigrationCommand.inputs.filter((input) => input.kind === "boolean").map((input) => input.name),
+    ),
+    allowedModes: readonly string[] = pgSchemaMigrationCommand.inputs.find((input) => input.name === "--mode")!.enum,
+    values = new Map<string, string>(),
+    booleans = new Set<string>();
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index]!;
+    if (token === "--json") continue;
+    if (booleanFlags.has(token)) {
+      booleans.add(token);
+      continue;
+    }
+    if (!valueFlags.has(token)) {
+      throw new PgMigrationInputError(
+        "unknown_field",
+        `Unknown input ${token}. Run ${pgSchemaMigrationCommand.helpCommand}.`,
+      );
+    }
+    const value = argv[index + 1];
+    if (!value || value.startsWith("--")) {
+      throw new PgMigrationInputError(
+        "invalid_field",
+        `Add a value for ${token}. Run ${pgSchemaMigrationCommand.helpCommand}.`,
+      );
+    }
+    if (values.has(token)) {
+      throw new PgMigrationInputError("duplicate_field", `Provide ${token} only once.`);
+    }
+    values.set(token, value);
+    index += 1;
+  }
+
+  const explicitMode = values.get("--mode");
+  if (explicitMode !== undefined && !allowedModes.includes(explicitMode)) {
+    throw new PgMigrationInputError("invalid_field", `Use ${allowedModes.join(", ")} for --mode.`);
+  }
+  if (booleans.has("--check") && booleans.has("--dry-run")) {
+    throw new PgMigrationInputError("invalid_field", "Pass at most one of --check and --dry-run.");
+  }
+  if (explicitMode && booleans.has("--check") && explicitMode !== "check") {
+    throw new PgMigrationInputError("invalid_field", "--check conflicts with --mode.");
+  }
+  if (explicitMode && booleans.has("--dry-run") && explicitMode !== "dry-run") {
+    throw new PgMigrationInputError("invalid_field", "--dry-run conflicts with --mode.");
+  }
+  const mode: PostgresSchemaMigrationMode = booleans.has("--check")
+    ? "check"
+    : booleans.has("--dry-run")
+      ? "dry-run"
+      : ((explicitMode as PostgresSchemaMigrationMode | undefined) ?? "apply");
+
+  const urlSources = [values.has("--url"), values.has("--url-env"), booleans.has("--url-stdin")].filter(Boolean).length;
+  if (urlSources > 1) {
+    throw new PgMigrationInputError("invalid_field", "Pass at most one of --url, --url-env, and --url-stdin.");
+  }
+  let connectionString: string | undefined;
+  if (values.has("--url")) {
+    connectionString = values.get("--url")!.trim();
+  } else if (values.has("--url-env")) {
+    const envName = values.get("--url-env")!.trim();
+    connectionString = process.env[envName]?.trim();
+    if (!connectionString) {
+      throw new PgMigrationInputError("missing_field", `Environment variable ${envName} is empty or unset.`);
+    }
+  } else if (booleans.has("--url-stdin")) {
+    connectionString = readFileSync(0, "utf8").trim();
+  } else {
+    connectionString = process.env.HARNESS_PG_SCHEMA_OWNER_URL?.trim() || process.env.HARNESS_PG_MIGRATION_URL?.trim();
+  }
+  if (!connectionString) {
+    throw new PgMigrationInputError(
+      "missing_field",
+      `Missing PostgreSQL connection URL. Pass --url <postgres-url>, --url-env <env-var>, --url-stdin, or set HARNESS_PG_SCHEMA_OWNER_URL.`,
+    );
+  }
+  return {
+    mode,
+    connectionString,
+    ...(values.has("--schema-owner") ? { schemaOwner: values.get("--schema-owner")!.trim() } : {}),
+  };
 }

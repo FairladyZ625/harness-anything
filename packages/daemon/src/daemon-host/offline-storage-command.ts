@@ -61,3 +61,33 @@ export const writerEpochMigrationCommand = {
   helpCommand: "ha migrate writer-epoch --help",
   inputs: [],
 } as const;
+
+export const pgSchemaMigrationCommand = {
+  id: "migrate-pg",
+  path: ["migrate", "pg"],
+  usage:
+    "ha migrate pg [--check|--dry-run|--mode <check|dry-run|apply>] [--url <postgres-url>|--url-env <env-var>|--url-stdin] [--schema-owner <role>] [--json]",
+  summary:
+    "Check or apply online-safe, idempotent PostgreSQL DDL migrations, projection schema, and least-privilege runtime grants.",
+  help:
+    "    Runs outside the resident daemon in autocommit mode (two-phase NOT VALID -> VALIDATE CONSTRAINT and concurrent index builds).\n" +
+    "    `--check` inspects `pg_catalog` for missing tables, columns, validated CHECK constraints, RLS policies, and `ha_runtime` DML grants without writing (exits 1 when pending).\n" +
+    "    `--dry-run` inspects pending schema gaps and previews the online migration plan without writing.\n" +
+    "    `apply` (default) requires an explicit `ha_schema_owner` or database admin connection (defaults to `HARNESS_PG_SCHEMA_OWNER_URL` / `HARNESS_PG_MIGRATION_URL`), assumes `--schema-owner` (default `ha_schema_owner`) when present, and refuses `ha_runtime`.",
+  helpCommand: "ha migrate pg --help",
+  inputs: [
+    { name: "--check", kind: "boolean", required: false, error: { code: "invalid_field" } },
+    { name: "--dry-run", kind: "boolean", required: false, error: { code: "invalid_field" } },
+    {
+      name: "--mode",
+      kind: "single",
+      required: false,
+      enum: ["check", "dry-run", "apply"],
+      error: { code: "invalid_field" },
+    },
+    { name: "--url", kind: "single", required: false, error: { code: "invalid_field" } },
+    { name: "--url-env", kind: "single", required: false, error: { code: "invalid_field" } },
+    { name: "--url-stdin", kind: "boolean", required: false, error: { code: "invalid_field" } },
+    { name: "--schema-owner", kind: "single", required: false, error: { code: "invalid_field" } },
+  ],
+} as const;
