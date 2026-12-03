@@ -76,6 +76,8 @@ export interface IdentitySessionPort {
     readonly accessToken: string;
     readonly provider: AuthorizationProvider;
   }>;
+  /** Stops daemon-owned background identity work during shutdown. */
+  close?(): Promise<void> | void;
   bootstrapAdmin(input: {
     readonly username: string;
     readonly email: string;

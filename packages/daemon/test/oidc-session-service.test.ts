@@ -124,7 +124,12 @@ function fixture(start: number, ports: Partial<OidcSessionPorts>, t: TestContext
     live = { refreshToken: "", lapsesAt: 0 },
     issue = () => {
       const serial = ++keycloak.issued,
-        claims = { iss: testIssuer, realm_access: { roles: ["access-admin"] }, serial };
+        claims = {
+          iss: testIssuer,
+          exp: Math.ceil((clock.now + accessTokenSeconds * 1_000) / 1_000),
+          realm_access: { roles: ["access-admin"] },
+          serial,
+        };
       live.refreshToken = `refresh-${serial}`;
       live.lapsesAt = clock.now + keycloak.lifetimeSeconds * 1_000;
       return Response.json({
@@ -494,7 +499,7 @@ test("first administrator closes after one success and fleet policy admin withou
   mkdirSync(rbac, { recursive: true });
   writeFileSync(path.join(rbac, "config.json"), JSON.stringify({ url: "http://127.0.0.1:8080", realm: "harness" }));
   writeFileSync(path.join(rbac, "center-client-secret"), "fixture-secret");
-  const jwt = `x.${Buffer.from(JSON.stringify({ iss: testIssuer, realm_access: { roles: [] } })).toString("base64url")}.x`,
+  const jwt = `x.${Buffer.from(JSON.stringify({ iss: testIssuer, exp: Math.ceil((Date.now() + 60_000) / 1_000), realm_access: { roles: [] } })).toString("base64url")}.x`,
     service = createIdentitySession(root, {
       fetch: (async (input, init) => {
         const url = String(input);
@@ -629,7 +634,7 @@ test("an invitation inside the OIDC write queue renews a lapsing session in plac
   let refreshes = 0;
   const keycloak = fakeKeycloak();
   keycloak.accessAdmin("person-admin");
-  const adminJwt = `x.${Buffer.from(JSON.stringify({ iss: testIssuer, realm_access: { roles: ["access-admin"] } })).toString("base64url")}.x`,
+  const adminJwt = `x.${Buffer.from(JSON.stringify({ iss: testIssuer, exp: Math.ceil((Date.now() + 3_600_000) / 1_000), realm_access: { roles: ["access-admin"] } })).toString("base64url")}.x`,
     service = createIdentitySession(root, {
       fetch: (async (input, init) => {
         const url = String(input),
@@ -753,7 +758,7 @@ for (const stage of ["token", "userinfo"] as const) {
           return Response.json(
             token
               ? {
-                  access_token: `x.${Buffer.from(JSON.stringify({ iss: testIssuer, person: code })).toString("base64url")}.x`,
+                  access_token: `x.${Buffer.from(JSON.stringify({ iss: testIssuer, person: code, exp: 301 })).toString("base64url")}.x`,
                   refresh_token: "fixture-refresh",
                   expires_in: 300,
                   refresh_expires_in: 1800,
@@ -878,7 +883,7 @@ for (const end of ["expiry", "logout"] as const)
               await waiting;
               if (response === "unreachable") throw new TypeError("unreachable");
               return Response.json({
-                access_token: `x.${Buffer.from(JSON.stringify({ iss: testIssuer })).toString("base64url")}.x`,
+                access_token: `x.${Buffer.from(JSON.stringify({ iss: testIssuer, exp: Math.ceil((active.clock.now + 60_000) / 1_000) })).toString("base64url")}.x`,
                 refresh_token: "new",
                 expires_in: 60,
                 refresh_expires_in: 120,
@@ -886,7 +891,7 @@ for (const end of ["expiry", "logout"] as const)
             }
             if (String(input).endsWith("/token"))
               return Response.json({
-                access_token: `x.${Buffer.from(JSON.stringify({ iss: testIssuer })).toString("base64url")}.x`,
+                access_token: `x.${Buffer.from(JSON.stringify({ iss: testIssuer, exp: Math.ceil((active.clock.now + 60_000) / 1_000) })).toString("base64url")}.x`,
                 refresh_token: "refresh",
                 expires_in: 60,
                 refresh_expires_in: 120,

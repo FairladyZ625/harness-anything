@@ -88,6 +88,52 @@ test("background auto-dispatch guard skips polling without token and latches rej
   assert.equal(centerCalls, 2);
 });
 
+test("background auto-dispatch forces one refresh and retries candidate polling once", async () => {
+  const tokens: (string | undefined)[] = [];
+  let centerCalls = 0;
+  const guard = createBackgroundAutoDispatchSessionGuard({
+    readPersonalAccessToken: async (_rootDir, rejectedAccessToken) => {
+      tokens.push(rejectedAccessToken);
+      return rejectedAccessToken ? "fresh-personal-token" : "center-rejected-token";
+    },
+    errorCode: (error) =>
+      typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+        ? error.code
+        : undefined,
+  });
+  const candidates = await guard.readIfAuthenticated({ repoId: "canonical", rootDir: "/edge/repo" }, async () => {
+    centerCalls += 1;
+    if (centerCalls === 1)
+      throw Object.assign(new Error("The center rejected the cached token."), {
+        code: "human_confirmation_required",
+      });
+    return [makeCandidate()];
+  });
+  assert.equal(candidates.length, 1);
+  assert.equal(centerCalls, 2);
+  assert.deepEqual(tokens, [undefined, "center-rejected-token"]);
+});
+
+test("background auto-dispatch does not retry when the rejected token cannot be renewed", async () => {
+  let centerCalls = 0;
+  const guard = createBackgroundAutoDispatchSessionGuard({
+    readPersonalAccessToken: async (_rootDir, rejectedAccessToken) =>
+      rejectedAccessToken ? undefined : "center-rejected-token",
+    errorCode: (error) =>
+      typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+        ? error.code
+        : undefined,
+  });
+  const candidates = await guard.readIfAuthenticated({ repoId: "canonical", rootDir: "/edge/repo" }, async () => {
+    centerCalls += 1;
+    throw Object.assign(new Error("The center rejected the cached token."), {
+      code: "human_confirmation_required",
+    });
+  });
+  assert.deepEqual(candidates, []);
+  assert.equal(centerCalls, 1);
+});
+
 test("background auto-dispatch suppresses task-amend on spawn human_confirmation_required", async () => {
   const token = "expired-mid-flight-token";
   let readCalls = 0;

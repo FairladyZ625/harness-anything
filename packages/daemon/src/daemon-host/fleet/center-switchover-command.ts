@@ -539,7 +539,8 @@ async function runForwardSwitchoverCommand(
       const status = await queryRemoteSwitchoverStatusClient(
         {
           ...buildRemotePeerOptions(Math.max(15_000, timeoutMs + 5_000)),
-          readAccessToken: async () => catchupToken,
+          readAccessToken: async (rejectedAccessToken) =>
+            resolveSwitchoverAccessToken({ sourceUserRoot, sourceRoot }, rejectedAccessToken),
         },
         {
           repoId: targetRepo,
@@ -593,7 +594,8 @@ async function runForwardSwitchoverCommand(
           const authRecheck = await queryRemoteSwitchoverStatusClient(
             {
               ...buildRemotePeerOptions(cliOperationalPolicy.defaultValue.probe.timeoutMs),
-              readAccessToken: async () => activeToken,
+              readAccessToken: async (rejectedAccessToken) =>
+                resolveSwitchoverAccessToken({ sourceUserRoot, sourceRoot }, rejectedAccessToken),
             },
             {
               repoId: fenceInput.repoId,
@@ -694,11 +696,11 @@ async function runForwardSwitchoverCommand(
             "Missing verified Phase 1 switchover access token for remote activation.",
           );
         }
-        const pinnedAccessToken = capturedSwitchoverAccessToken;
         const remote = await activateRemoteSwitchoverClient(
           {
             ...buildRemotePeerOptions(60_000),
-            readAccessToken: async () => pinnedAccessToken,
+            readAccessToken: async (rejectedAccessToken) =>
+              resolveSwitchoverAccessToken({ sourceUserRoot, sourceRoot }, rejectedAccessToken),
           },
           {
             repoId: activationInput.repoId,
@@ -1138,11 +1140,14 @@ function buildSwitchoverPeerOptions(input: {
     nodeId: input.sourceIdentity.nodeId,
     credential: input.sourceIdentity.credential,
     ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
-    readAccessToken: () =>
-      resolveSwitchoverAccessToken({
-        sourceUserRoot: input.sourceUserRoot,
-        sourceRoot: input.sourceRoot,
-      }),
+    readAccessToken: (rejectedAccessToken) =>
+      resolveSwitchoverAccessToken(
+        {
+          sourceUserRoot: input.sourceUserRoot,
+          sourceRoot: input.sourceRoot,
+        },
+        rejectedAccessToken,
+      ),
   };
 }
 
@@ -1189,9 +1194,15 @@ async function tryRefreshPriorOidcSelection(
 async function tryResolveLocalIdentityToken(
   sourceUserRoot: string,
   sourceRoot: string,
+  rejectedAccessToken?: string,
 ): Promise<{ readonly ok: true; readonly token: string } | { readonly ok: false; readonly reason: string }> {
   try {
-    const bound = await createIdentitySession(sourceUserRoot).bind({ transportKind: "unix-socket" }, sourceRoot);
+    const bound = await createIdentitySession(sourceUserRoot).bind(
+      { transportKind: "unix-socket" },
+      sourceRoot,
+      undefined,
+      rejectedAccessToken,
+    );
     const token = await resolveBoundAccessToken(bound);
     return token ? { ok: true, token } : { ok: false, reason: "no_active_session_token" };
   } catch (error) {
@@ -1202,11 +1213,14 @@ async function tryResolveLocalIdentityToken(
 
 // F12: Switchover control frames require a verified personal human session authorized for daemon-fleet-center-switch;
 // never silently substitute a replica-read machine token that will later fail Phase 2 activation/rollback.
-async function resolveSwitchoverAccessToken(input: {
-  readonly sourceUserRoot: string;
-  readonly sourceRoot: string;
-}): Promise<string | undefined> {
-  const localToken = await tryResolveLocalIdentityToken(input.sourceUserRoot, input.sourceRoot);
+async function resolveSwitchoverAccessToken(
+  input: {
+    readonly sourceUserRoot: string;
+    readonly sourceRoot: string;
+  },
+  rejectedAccessToken?: string,
+): Promise<string | undefined> {
+  const localToken = await tryResolveLocalIdentityToken(input.sourceUserRoot, input.sourceRoot, rejectedAccessToken);
   return localToken.ok ? localToken.token : undefined;
 }
 

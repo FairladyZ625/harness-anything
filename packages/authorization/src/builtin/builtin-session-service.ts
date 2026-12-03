@@ -253,6 +253,9 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
     if (external) return external.centerConfigured();
     return this.configured();
   }
+  async close(): Promise<void> {
+    await this.#externalSession()?.close?.();
+  }
   async bind<T extends IdentityAuthenticationContext>(
     auth: T,
     loginTarget?: string,

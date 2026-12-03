@@ -212,7 +212,9 @@ export function openFleetEdgeRuntime(input: {
     refreshRejectedToken = createDeduplicatedTokenRefresher(input.readAccessToken);
   const context = () => {
     const request = input.resolveLocation();
-    return runtimeForwardingContext(request, () => input.readAccessToken(request));
+    return runtimeForwardingContext(request, (rejectedAccessToken) =>
+      input.readAccessToken(request, rejectedAccessToken),
+    );
   };
   const readSettings = () => {
     const { request } = context();
