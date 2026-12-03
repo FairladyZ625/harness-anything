@@ -76,6 +76,9 @@ export async function fleetReplicationFixture(
     /** Commit-count retention window handed to the center (拟名 knob, see file header). */
     readonly retentionWindowCommits?: number;
     readonly replicationKeepaliveMs?: number;
+    readonly replicationProbeTimeoutMs?: number;
+    readonly replicationAckTimeoutMs?: number;
+    readonly replicationWriteTimeoutMs?: number;
     readonly now?: () => string;
     readonly storage?: DaemonStorageConfig;
     readonly replicaAdmission?: boolean;
@@ -230,6 +233,15 @@ export async function fleetReplicationFixture(
         ...(options.replicationKeepaliveMs === undefined
           ? {}
           : { replicationKeepaliveMs: options.replicationKeepaliveMs }),
+        ...(options.replicationProbeTimeoutMs === undefined
+          ? {}
+          : { replicationProbeTimeoutMs: options.replicationProbeTimeoutMs }),
+        ...(options.replicationAckTimeoutMs === undefined
+          ? {}
+          : { replicationAckTimeoutMs: options.replicationAckTimeoutMs }),
+        ...(options.replicationWriteTimeoutMs === undefined
+          ? {}
+          : { replicationWriteTimeoutMs: options.replicationWriteTimeoutMs }),
         ...(options.now ? { now: options.now } : {}),
         authenticate: (nodeId: string, credential: string) =>
           (replicationNodes as readonly string[]).includes(nodeId) && credential === `secret-${nodeId}`,

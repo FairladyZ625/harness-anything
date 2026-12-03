@@ -558,6 +558,8 @@ test(
  */
 async function relay(t: TestContext, target: number) {
   const live = new Set<Socket>(),
+    upstreams = new Set<Socket>(),
+    upstreamCloses: Promise<void>[] = [],
     held: [Socket, Buffer][] = [],
     closes: (() => void)[] = [];
   let refusing = false,
@@ -569,24 +571,51 @@ async function relay(t: TestContext, target: number) {
     }
     const upstream = connect(target, "127.0.0.1");
     live.add(client).add(upstream);
-    let dropped = false;
+    upstreams.add(upstream);
+    upstreamCloses.push(new Promise<void>((resolve) => upstream.once("close", resolve)));
+    let dropped = false,
+      dropSilent = false;
     const drop = () => {
       client.destroy();
-      upstream.destroy();
       live.delete(client);
-      live.delete(upstream);
+      if (!dropSilent) {
+        upstream.destroy();
+        live.delete(upstream);
+      }
       if (dropped) return;
       dropped = true;
       for (const notify of closes.splice(0)) notify();
     };
     client.on("error", drop).on("close", drop);
-    upstream.on("error", drop).on("close", drop);
-    client.pipe(upstream);
-    upstream.on("data", (chunk: Buffer) => (holding ? held.push([client, chunk]) : client.write(chunk)));
+    upstream
+      .on("error", () => client.destroy())
+      .on("close", () => {
+        live.delete(upstream);
+        upstreams.delete(upstream);
+        client.destroy();
+        if (!dropped) {
+          dropped = true;
+          for (const notify of closes.splice(0)) notify();
+        }
+      });
+    client.on("data", (chunk: Buffer) => {
+      if (!dropSilent && !upstream.destroyed) upstream.write(chunk);
+    });
+    upstream.on("data", (chunk: Buffer) => {
+      if (dropSilent) return;
+      if (holding) held.push([client, chunk]);
+      else if (!client.destroyed) client.write(chunk);
+    });
+    (client as Socket & { __dropSilent?: () => void }).__dropSilent = () => {
+      dropSilent = true;
+      live.delete(upstream);
+      client.destroy();
+    };
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => {
     for (const socket of live) socket.destroy();
+    for (const upstream of upstreams) upstream.destroy();
     server.close();
   });
   return {
@@ -594,6 +623,13 @@ async function relay(t: TestContext, target: number) {
     cut: () => {
       for (const socket of live) socket.destroy();
     },
+    dropEdgeWithoutFin: () => {
+      for (const socket of [...live]) {
+        const fn = (socket as Socket & { __dropSilent?: () => void }).__dropSilent;
+        if (fn) fn();
+      }
+    },
+    waitAllUpstreamsClosed: () => Promise.all(upstreamCloses),
     refuse: (value: boolean) => {
       refusing = value;
     },
@@ -953,4 +989,41 @@ test(
   "Switchover Slice 2 (Mode 1): 3-node A->B CA & SPKI zero-basebackup auto-repoint with independent stable loginUrl + unanchored/untrusted/stale-epoch refusals",
   { timeout: process.platform === "win32" ? 300_000 : 120_000 },
   runSwitchoverSlice2Mode1E2e,
+);
+
+test(
+  "resident stream with persistent daemonInstanceId evicts half-open socket on reconnect without hitting duplicate rejection",
+  { timeout: 120_000 },
+  async (t) => {
+    const fixture = await fleetReplicationFixture(t);
+    await seedCenterData(fixture, seededTask);
+    const center = await fixture.openCenter();
+    const viewRoot = mkdtempSync(path.join(tmpdir(), "ha-resident-halfopen-")),
+      viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-one"),
+      mirrorSequence = () => readReplicaGeneration(viewDir)?.metadata.position.sequence ?? -1;
+    t.after(() => removeTempRepository(viewRoot));
+
+    const link = await relay(t, center.port);
+    const stream = startStream(t, fixture, viewRoot, link.port);
+    await waitForState(() => mirrorSequence() === centerSequence(fixture), "initial convergence", 60_000);
+    await waitForState(
+      () => center.status().replicas.find((r) => r.nodeId === "edge-one")?.activity?.phase === "waiting_for_commit",
+      "center sender to settle in waiting_for_commit",
+    );
+
+    // Cut only the edge side without FIN so the center keeps the old TCP socket open and silent.
+    link.dropEdgeWithoutFin();
+    await waitForState(() => slotFence(fixture) === 2, "resident stream to reconnect and claim fence 2", 60_000);
+    assert.equal(
+      stream.failures.some((error) => (error as { code?: unknown }).code === "replica_duplicate_connection"),
+      false,
+      `same-instance half-open reconnect must never hit replica_duplicate_connection: ${JSON.stringify(stream.failures.map(String))}`,
+    );
+
+    await pressure(fixture, 2);
+    await waitForState(() => mirrorSequence() === centerSequence(fixture), "post-takeover convergence", 60_000);
+    assert.equal(readReplicaHealth(viewDir).syncFailure, null);
+    await stream.stop();
+    await link.waitAllUpstreamsClosed();
+  },
 );

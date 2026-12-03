@@ -8,6 +8,7 @@ import {
   openSqliteEventStore,
   readNodeMaterializationDocuments,
   requireTaskMaterializationMetadata,
+  type DegradedSymbolicLinkDiagnostic,
 } from "@harness-anything/storage";
 import {
   documentPath,
@@ -97,6 +98,7 @@ export interface FleetMirrorApplyResult {
   readonly toRevision: number | null;
   readonly dirtyPaths: readonly string[];
   readonly conflicts: readonly FleetStagedConflict[];
+  readonly degradedSymbolicLinks?: readonly DegradedSymbolicLinkDiagnostic[];
 }
 export class FleetMirrorError extends Error {
   readonly code: string;

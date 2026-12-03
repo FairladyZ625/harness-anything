@@ -122,6 +122,7 @@ export type FleetPeer = Awaited<ReturnType<typeof openPeer>>;
 const REPLICATION_IDLE_TIMEOUT_MS = daemonProtocolFleetPolicy.defaultValue.fleet.replicationIdleTimeoutMs;
 
 export interface FleetReplicaStreamOptions extends FleetPeerOptions {
+  readonly daemonInstanceId?: string;
   readonly resumeOnly?: boolean;
   readonly onRevoked?: () => void;
   readonly viewRoot: string;
@@ -515,6 +516,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
       peer: replicationPeer,
       resumeOnly: options.resumeOnly,
       repoId: options.repoId,
+      daemonInstanceId: options.daemonInstanceId ?? randomUUID(),
       target,
       directory: path.join(viewRoot, "staging"),
       quotaBytes: options.diskQuotaBytes,
@@ -649,7 +651,9 @@ export async function readFleetRepositoryMetadataClient(
     ...(options.readRepointToken
       ? {
           readAccessToken: async () => repointToken,
-          sessionCapabilities: [FLEET_SESSION_CAPABILITY.extendedLoginAuthority],
+          sessionCapabilities: [
+            ...new Set([...(options.sessionCapabilities ?? []), FLEET_SESSION_CAPABILITY.extendedLoginAuthority]),
+          ],
         }
       : {}),
   });
