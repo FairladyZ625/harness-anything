@@ -55,11 +55,13 @@ test("positive control: a fast or contract test reaching pgRuntimeFixture is rej
 test("positive control: indirect reach through a cross-package helper, re-export, type import or dynamic import is rejected", () => {
   const cases = {
     "packages/daemon/test/helper-chain.test.ts": {
-      "packages/daemon/test/pg.helper.ts": 'export { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";\n',
+      "packages/daemon/test/pg.helper.ts":
+        'export { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";\n',
       source: 'import { pgRuntimeFixture } from "./pg.helper.ts";\n',
     },
     "packages/daemon/test/type-only.test.ts": {
-      source: 'import type { ManagedPostgresFixture } from "../../storage/test/postgres/managed-postgres.fixture.ts";\n',
+      source:
+        'import type { ManagedPostgresFixture } from "../../storage/test/postgres/managed-postgres.fixture.ts";\n',
     },
     "packages/daemon/test/dynamic.test.mjs": {
       source: 'const { pgRuntimeFixture } = await import("../../storage/test/postgres/pg-runtime.fixture.ts");\n',
