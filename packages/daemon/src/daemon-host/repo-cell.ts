@@ -38,6 +38,7 @@ import type { CommandAction } from "@harness-anything/application/internal/comma
 import { cellErrorCode, cellErrorMessage } from "./repo-cell-errors.ts";
 import { readEffectiveCloseoutGates, readRepositorySettings } from "./repo-cell-settings-state.ts";
 import { readCompletionDeliveryStatus } from "./task-completion-read.ts";
+import { requestGitFacts } from "./task-git-fact-batch.ts";
 import { observeProjectionCommitForCollectWaiters } from "./runtime-report-collect-action.ts";
 import type { DaemonLifecycleRecorder } from "./lifecycle-log.ts";
 import type {
@@ -74,18 +75,45 @@ export type {
  * this size lets the supervisor observe advancing watermarks during reconstruction, before ready. */
 const coldAttachCatchUpLimit = storageReadPolicy.defaultValue.recovery.coldAttachCatchUpLimit;
 
-/** Read judgments bound to one projection cut: the closeout verdict follows the effective gate set. */
+/**
+ * Read judgments bound to one projection cut: the closeout verdict follows the effective gate set.
+ * Its delivery evidence comes from one read's Git facts, so a page of rows asks Git in batches.
+ */
 export function repoCellTaskQueryJudgmentsFor(projection: TaskProjectionQueries): TaskQueryJudgments {
+  const git = requestGitFacts(),
+    delivery = deliveryReadsAtCut(projection);
   return {
     closeout: (snapshot, availability, _gates, _delivery, rootDir) =>
       closeoutReadiness(
         snapshot,
         availability,
         readEffectiveCloseoutGates(projection, snapshot),
-        readCompletionDeliveryStatus(projection, snapshot, rootDir),
+        readCompletionDeliveryStatus(delivery, snapshot, rootDir, git.probe),
+      ),
+    prepareCloseout: (snapshots, rootDir) =>
+      git.prefetch(
+        snapshots.map((snapshot) => (probe) => readCompletionDeliveryStatus(delivery, snapshot, rootDir, probe)),
       ),
     blocking: (tasks, relations, state) => blockingOf(tasks, relations, state),
   };
+}
+
+/** The delivery judgment reads each task's package once per cut, however many Git rounds it takes. */
+function deliveryReadsAtCut(projection: TaskProjectionQueries): TaskProjectionQueries {
+  const reads = new Map<string, ReturnType<TaskProjectionQueries["read"]>>();
+  return new Proxy(projection, {
+    get: (target, property, receiver) =>
+      property === "read"
+        ? (...args: Parameters<TaskProjectionQueries["read"]>) => {
+            const readKey = JSON.stringify(args);
+            const known = reads.get(readKey);
+            if (known !== undefined) return known;
+            const read = target.read(...args);
+            reads.set(readKey, read);
+            return read;
+          }
+        : Reflect.get(target, property, receiver),
+  });
 }
 
 export interface RepoCellCoreInput {
