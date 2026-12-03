@@ -490,7 +490,7 @@ const TASK_PAGE_GIT_PROCESS_BUDGET = 24;
 // per-edge lookup (an N+1 read behind each edge) or a whole-graph pass fails the budget.
 const RELATION_PAGE_ROWS_PER_EDGE = 4;
 
-async function taskListPage(t, merged, judgmentsFor) {
+async function taskListPage(t, merged, judgmentsFor, rowCount) {
   const [{ localGitObjectRefStore }, { makeTaskQueryReadModel }, { repoCellTaskQueryJudgmentsFor }, fixtures, repo] =
     await Promise.all([
       import("../../../packages/storage/src/index.ts"),
@@ -500,7 +500,11 @@ async function taskListPage(t, merged, judgmentsFor) {
       import("../../../packages/daemon/test/fixtures/task-delivery-repository.ts"),
     ]);
   const delivery = repo.deliveryRepository(t, merged),
-    rows = delivery.snapshots.map((snapshot, index) => {
+    snapshots =
+      rowCount === undefined
+        ? delivery.snapshots
+        : Array.from({ length: rowCount }, (_, index) => delivery.snapshots[index % delivery.snapshots.length]),
+    rows = snapshots.map((snapshot, index) => {
       const row = fixtures.protocolTaskRow(`task_merged_${String(index).padStart(4, "0")}`, [], { status: "done" });
       return { ...row, snapshot: { ...row.snapshot, executions: snapshot.executions } };
     }),
@@ -519,11 +523,16 @@ async function taskListPage(t, merged, judgmentsFor) {
 }
 
 test("G38 a repo.tasks.list page asks Git a fixed number of times however many merged rows it serves", async (t) => {
-  const small = await taskListPage(t, 6),
-    large = await taskListPage(t, 48);
+  const small = await taskListPage(t, 48),
+    large = await taskListPage(t, 48, undefined, 500);
   t.diagnostic(JSON.stringify({ small, large }));
-  assert.equal(large.rows - small.rows, 42);
-  assert.equal(large.gitProcesses, small.gitProcesses, "42 more merged rows must not add Git processes");
+  assert.equal(small.rows, 55);
+  assert.equal(large.rows, 500, "the fixture serves a full 500-row page");
+  assert.equal(
+    large.gitProcesses,
+    small.gitProcesses,
+    "445 more rows with the same Git facts must not add Git processes",
+  );
   assert.ok(large.gitProcesses <= TASK_PAGE_GIT_PROCESS_BUDGET, `${large.gitProcesses} Git processes for one page`);
 });
 
