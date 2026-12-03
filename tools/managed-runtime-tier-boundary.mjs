@@ -12,35 +12,37 @@ const constructionPattern = /\bnew ManagedRbacService\(|\bcreateIdentityManageme
 const installPattern = /\.ensurePostgresBinaries\(|\bmode:\s*["']managed["']/u;
 const installOperations = new Set(["bootstrap", "upgrade"]);
 const cachelessTiers = Object.freeze(["fast", "contract"]);
+const globalObjects = new Set(["globalThis", "global", "window", "self"]);
 
 /**
  * Returns the 1-based line of a managed identity service built with the network fetch when the same
  * file also installs a managed runtime (`ensurePostgresBinaries()`, or `run({ mode: "managed" })`
- * bootstrap/upgrade); otherwise null. A service whose ports inject `fetch` (or are not a literal)
- * cannot download, and a construction that never installs cannot either.
+ * bootstrap/upgrade); otherwise null. Ports passed as an identifier are followed to their local
+ * initializer, and a ports parameter of a local helper to the arguments of its in-file call sites; ports
+ * or a `fetch` port that cannot be followed to a stub count as the network fetch (fail closed). Only an
+ * injected function (local function, import, parameter, arrow, or call result) replaces it.
  */
 export function managedRuntimeDownloadSite(file, source) {
   if (!constructionPattern.test(source) || !installPattern.test(source)) return null;
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   const constructions = [];
-  let installs = false,
-    declaresFetch = false;
+  const scope = { bindings: new Map(), calls: new Map() };
+  let installs = false;
   const visit = (node) => {
-    if (
-      (ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) &&
-      ts.isIdentifier(node.name) &&
-      node.name.text === "fetch"
-    )
-      declaresFetch = true;
-    if (ts.isImportSpecifier(node) && node.name.text === "fetch") declaresFetch = true;
+    const bound = bindingName(node);
+    if (bound !== undefined) scope.bindings.set(bound, node);
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+      const calls = scope.calls.get(node.expression.text) ?? [];
+      scope.calls.set(node.expression.text, [...calls, node]);
+    }
     const ports = constructionPorts(node);
     if (ports !== undefined) constructions.push({ node, ports });
-    if (isManagedInstall(node)) installs = true;
+    if (managedInstallCall(node)) installs = true;
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
   if (!installs) return null;
-  const network = constructions.find(({ ports }) => usesNetworkFetch(ports, declaresFetch));
+  const network = constructions.find(({ ports }) => usesNetworkFetch(ports, scope, new Set()));
   return network === undefined ? null : sourceFile.getLineAndCharacterOfPosition(network.node.getStart()).line + 1;
 }
 
@@ -101,31 +103,91 @@ function constructionPorts(node) {
   return node.arguments?.[isNew ? 2 : 1] ?? null;
 }
 
-function usesNetworkFetch(ports, declaresFetch) {
+function bindingName(node) {
+  if (
+    (ts.isVariableDeclaration(node) ||
+      ts.isParameter(node) ||
+      ts.isBindingElement(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isImportSpecifier(node) ||
+      ts.isImportClause(node) ||
+      ts.isNamespaceImport(node)) &&
+    node.name !== undefined &&
+    ts.isIdentifier(node.name)
+  )
+    return node.name.text;
+  return undefined;
+}
+
+// Follows identifiers to their local `const`/`let` initializer. Returns the expression, the declaring
+// node for a function/import/parameter binding, or undefined when the identifier has no binding here.
+function followBinding(expression, { bindings }, seen) {
+  let current = expression;
+  while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current))
+    current = current.expression;
+  if (!ts.isIdentifier(current)) return current;
+  const binding = bindings.get(current.text);
+  if (binding === undefined || seen.has(binding)) return undefined;
+  seen.add(binding);
+  if (ts.isVariableDeclaration(binding))
+    return binding.initializer === undefined ? undefined : followBinding(binding.initializer, { bindings }, seen);
+  return binding;
+}
+
+function usesNetworkFetch(ports, scope, seen) {
   if (ports === null) return true;
-  if (!ts.isObjectLiteralExpression(ports)) return false;
-  const fetchPort = ports.properties.find(
-    (property) => property.name !== undefined && propertyName(property.name) === "fetch",
-  );
-  if (fetchPort === undefined) return !ports.properties.some(ts.isSpreadAssignment);
-  if (ts.isShorthandPropertyAssignment(fetchPort)) return !declaresFetch;
-  if (!ts.isPropertyAssignment(fetchPort)) return false;
-  const value = fetchPort.initializer;
-  if (ts.isIdentifier(value)) return value.text === "fetch" && !declaresFetch;
+  const literal = followBinding(ports, scope, seen);
+  if (literal !== undefined && ts.isParameter(literal)) return parameterUsesNetworkFetch(literal, scope, seen);
+  if (literal === undefined || !ts.isObjectLiteralExpression(literal)) return true;
+  // ManagedRbacService defaults an absent fetch port to globalThis.fetch; later properties win.
+  let network = true;
+  for (const property of literal.properties) {
+    if (ts.isSpreadAssignment(property)) network = usesNetworkFetch(property.expression, scope, seen);
+    else if (property.name !== undefined && propertyName(property.name) === "fetch")
+      network = ts.isMethodDeclaration(property)
+        ? false
+        : networkFetchValue(
+            ts.isShorthandPropertyAssignment(property) ? property.name : property.initializer,
+            scope,
+            seen,
+          );
+  }
+  return network;
+}
+
+// A helper's ports parameter is as safe as every in-file call site's argument; a helper with no
+// local call site (exported, or passed around) cannot be resolved and fails closed.
+function parameterUsesNetworkFetch(parameter, scope, seen) {
+  const owner = parameter.parent;
+  const name = ts.isFunctionDeclaration(owner)
+    ? owner.name?.text
+    : ts.isVariableDeclaration(owner.parent) && ts.isIdentifier(owner.parent.name)
+      ? owner.parent.name.text
+      : undefined;
+  const calls = name === undefined ? [] : (scope.calls.get(name) ?? []);
+  const index = owner.parameters.indexOf(parameter);
   return (
-    ts.isPropertyAccessExpression(value) &&
-    value.name.text === "fetch" &&
-    ts.isIdentifier(value.expression) &&
-    value.expression.text === "globalThis"
+    calls.length === 0 || calls.some((call) => usesNetworkFetch(call.arguments[index] ?? null, scope, new Set(seen)))
   );
 }
 
-function isManagedInstall(node) {
+function networkFetchValue(value, scope, seen) {
+  if (value === undefined) return true;
+  const target = followBinding(value, scope, seen);
+  if (target === undefined || ts.isVoidExpression(target)) return true;
+  if (ts.isPropertyAccessExpression(target))
+    return (
+      target.name.text === "fetch" && ts.isIdentifier(target.expression) && globalObjects.has(target.expression.text)
+    );
+  return ts.isIdentifier(target) || target.kind === ts.SyntaxKind.UndefinedKeyword;
+}
+
+function managedInstallCall(node) {
   if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false;
   const method = node.expression.name.text;
-  if (method === "ensurePostgresBinaries") return true;
   const request = node.arguments[0];
-  if (method !== "run" || request === undefined || !ts.isObjectLiteralExpression(request)) return false;
+  if (method !== "run" || request === undefined || !ts.isObjectLiteralExpression(request))
+    return method === "ensurePostgresBinaries";
   const literal = (key) => {
     const property = request.properties.find(
       (candidate) => ts.isPropertyAssignment(candidate) && propertyName(candidate.name) === key,

@@ -71,6 +71,25 @@ test("positive control: a fast test bootstrapping managed Keycloak with the netw
       "const service = new ManagedRbacService(root, host, { spawn });\nawait service.run({ mode: 'managed' });\n",
     "packages/daemon/test/kc-upgrade.test.ts":
       'const s = createIdentityManagement(root, { fetch });\nawait s.run({ operation: "upgrade", mode: "managed" });\n',
+    "packages/daemon/test/kc-const-global.test.ts":
+      "const ports = { fetch: globalThis.fetch };\nconst service = createIdentityManagement(root, ports);\n" +
+      'await service.run({ operation: "bootstrap", mode: "managed" });\n',
+    "packages/daemon/test/kc-const-empty.test.ts": `const ports = {};\n${keycloakBootstrap(", ports")}`,
+    "packages/daemon/test/kc-const-alias.test.ts":
+      "const net = globalThis.fetch;\nconst base = { fetch: net };\nconst ports = { ...base };\n" +
+      keycloakBootstrap(", ports"),
+    "packages/daemon/test/kc-override.test.ts":
+      "const fake = async () => new Response(null);\n" +
+      keycloakBootstrap(", { fetch: fake, ...{ fetch: globalThis.fetch } }"),
+    "packages/daemon/test/kc-unknown-ports.test.ts": keycloakBootstrap(", managedPorts"),
+    "packages/daemon/test/kc-helper-uncalled.test.ts": `export async function boot(ports) {\n${keycloakBootstrap(", ports")}}\n`,
+    "packages/daemon/test/kc-helper-global.test.ts":
+      "const make = (ports) => new ManagedRbacService(root, host, { platform: 'linux', ...ports });\n" +
+      "await make({ fetch: async () => new Response(null) }).ensurePostgresBinaries();\n" +
+      "await make({ fetch: globalThis.fetch }).ensurePostgresBinaries();\n",
+    "packages/daemon/test/kc-unknown-spread.test.ts": keycloakBootstrap(", { ...ports }"),
+    "packages/daemon/test/kc-unknown-fetch.test.ts":
+      "const s = new ManagedRbacService(root, host, { fetch: fake });\nawait s.ensurePostgresBinaries();\n",
   };
   for (const [file, source] of Object.entries(cases)) {
     const violations = check({ [file]: `// harness-test-tier: fast\n${source}` });
@@ -129,14 +148,26 @@ test("negative control: integration tests and fast tests with a fake fetch or no
       "packages/daemon/test/kc-local-fetch.test.ts":
         "// harness-test-tier: fast\nconst fetch = async () => new Response(null);\n" +
         keycloakBootstrap(", { fetch }"),
-      "packages/daemon/test/kc-spread.test.ts": `// harness-test-tier: fast\n${keycloakBootstrap(", { ...ports }")}`,
-      "packages/daemon/test/kc-variable.test.ts": `// harness-test-tier: fast\n${keycloakBootstrap(", managedPorts")}`,
+      "packages/daemon/test/kc-const-fake.test.ts":
+        "// harness-test-tier: fast\nconst ports = { fetch: async () => new Response(null) };\n" +
+        keycloakBootstrap(", ports"),
+      "packages/daemon/test/kc-spread-fake.test.ts":
+        '// harness-test-tier: fast\nimport { fakeFetch } from "./fake-fetch.ts";\nconst base = { fetch: fakeFetch };\n' +
+        keycloakBootstrap(", { ...base, platform: 'linux' }"),
+      "packages/daemon/test/kc-method-fetch.test.ts": `// harness-test-tier: fast\n${keycloakBootstrap(
+        ", { async fetch() { return new Response(null); } }",
+      )}`,
+      "packages/daemon/test/kc-helper-fake.test.ts":
+        "// harness-test-tier: fast\nfunction make(root, ports) {\n" +
+        "  return new ManagedRbacService(root, host, { platform: 'linux', ...ports });\n}\n" +
+        "await make(root, { fetch: async () => new Response(null) }).ensurePostgresBinaries();\n",
       "packages/daemon/test/kc-external.test.ts":
         '// harness-test-tier: fast\nconst s = createIdentityManagement(root);\nawait s.run({ mode: "external", url });\n',
       "packages/daemon/test/kc-health.test.ts":
         '// harness-test-tier: fast\nconst s = createIdentityManagement(root);\nawait s.run({ mode: "managed", operation: "health" });\n',
       "packages/daemon/test/kc-download-retry.test.ts":
-        "// harness-test-tier: fast\nconst s = new ManagedRbacService(root, host, { fetch: fake });\nawait s.ensurePostgresBinaries();\n",
+        "// harness-test-tier: fast\nfunction fake() {}\nconst s = new ManagedRbacService(root, host, { fetch: fake });\n" +
+        "await s.ensurePostgresBinaries();\n",
       [`${pgDir}/pure.test.ts`]:
         '// harness-test-tier: fast\nimport { Pool } from "pg";\nimport { helper } from "./pure.helper.ts";\n// pgRuntimeFixture is only named in a comment\n',
       [`${pgDir}/pure.helper.ts`]: 'export const helper = "new ManagedRbacService(root).ensurePostgresBinaries()";\n',
