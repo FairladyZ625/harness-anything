@@ -31,22 +31,33 @@ test("resident CEO profiles persist through the supplied repository-writer setti
 });
 
 test("resident CEO profile store loads legacy JSON without rotation fields", async () => {
-  const legacy = createResidentCeoProfile({
-    principalPersonId: "person_legacy",
-    runtimeInstanceId: "instance-one",
-    model: "model-a",
-    heartbeatIntervalSec: 60,
-  }, "2026-11-24T00:00:00.000Z");
+  const legacy = createResidentCeoProfile(
+    {
+      principalPersonId: "person_legacy",
+      runtimeInstanceId: "instance-one",
+      model: "model-a",
+      heartbeatIntervalSec: 60,
+    },
+    "2026-11-24T00:00:00.000Z",
+  );
   const legacyFields = new Set([
-    "sessionIdleRotateSec", "sessionMaxInputTokens", "sessionMaxTurns", "sessionStartedAt",
-    "sessionTurnCount", "lastInputTokens", "lastCachedInputTokens", "lastRotationReason",
+    "sessionIdleRotateSec",
+    "sessionMaxInputTokens",
+    "sessionMaxTurns",
+    "sessionStartedAt",
+    "sessionTurnCount",
+    "lastInputTokens",
+    "lastCachedInputTokens",
+    "lastRotationReason",
   ]);
   const legacyShape = Object.fromEntries(Object.entries(legacy).filter(([field]) => !legacyFields.has(field)));
   let serialized = JSON.stringify({ person_legacy: legacyShape });
   const store = openResidentCeoProfileStore({
     key: "legacy-profile",
     readSerialized: async () => serialized,
-    writeSerialized: async (value) => { serialized = value; },
+    writeSerialized: async (value) => {
+      serialized = value;
+    },
   });
   const loaded = await store.read("person_legacy");
   assert.equal(loaded?.persistentSessionId, null);

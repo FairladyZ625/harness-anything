@@ -985,6 +985,21 @@ export const daemonResidentCeoPolicySources = [
     "residentCeoProfileCas",
     "Resident CEO profile CAS retry rethrows immediately on non-conflict errors or after the final attempt.",
   ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake.priorHistory.limit:b77ec581ecf75368d1dd58b3e8111fc1",
+    "daemonResidentCeo",
+    "Resident CEO cold-start digest reads a bounded ten-entry history page.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#createResidentCeoProfile:64b6d91bac240b32fa876713c6edd682",
+    "daemonResidentCeo",
+    "Resident CEO rotation settings require non-negative idle seconds and positive integer input-token and turn budgets.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:b20a293d50effa2ac5be901897498334",
+    "daemonResidentCeo",
+    "Daemon Resident CEO wire validation preserves optional session-rotation metadata types.",
+  ],
 ] as const;
 
 export const residentCeoJudgments = [

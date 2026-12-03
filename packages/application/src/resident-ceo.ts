@@ -823,7 +823,9 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
             }),
           sessionRotated: profile.lastRotationReason !== null && profile.lastRotationReason !== undefined,
           rotationReason: profile.lastRotationReason ?? null,
-          sessionTurnCount: settlement.succeeded ? (profile.sessionTurnCount ?? 0) + 1 : profile.sessionTurnCount ?? 0,
+          sessionTurnCount: settlement.succeeded
+            ? (profile.sessionTurnCount ?? 0) + 1
+            : (profile.sessionTurnCount ?? 0),
         },
       });
       const settled = residentCeoWakeReceipt({
@@ -899,11 +901,11 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
             persistentSessionId: providerUnchanged ? previous.persistentSessionId : null,
             status: previous.status,
             lastWake: previous.lastWake,
-            sessionStartedAt: providerUnchanged ? previous.sessionStartedAt ?? null : null,
-            sessionTurnCount: providerUnchanged ? previous.sessionTurnCount ?? 0 : 0,
-            lastInputTokens: providerUnchanged ? previous.lastInputTokens ?? null : null,
-            lastCachedInputTokens: providerUnchanged ? previous.lastCachedInputTokens ?? null : null,
-            lastRotationReason: providerUnchanged ? previous.lastRotationReason ?? null : null,
+            sessionStartedAt: providerUnchanged ? (previous.sessionStartedAt ?? null) : null,
+            sessionTurnCount: providerUnchanged ? (previous.sessionTurnCount ?? 0) : 0,
+            lastInputTokens: providerUnchanged ? (previous.lastInputTokens ?? null) : null,
+            lastCachedInputTokens: providerUnchanged ? (previous.lastCachedInputTokens ?? null) : null,
+            lastRotationReason: providerUnchanged ? (previous.lastRotationReason ?? null) : null,
             ...(previous.proposals === undefined ? {} : { proposals: previous.proposals }),
             ...(previous.actionAuditLog === undefined ? {} : { actionAuditLog: previous.actionAuditLog }),
           }
@@ -1577,17 +1579,18 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         profile.lastRotationReason === "manual_reset" &&
         (profile.sessionTurnCount ?? 0) === 0 &&
         profile.sessionStartedAt == null;
-      const rotationReason = profile.persistentSessionId === null
-        ? manualResetPending
-          ? "manual_reset"
-          : null
-        : profile.sessionIdleRotateSec !== 0 && idleSeconds > (profile.sessionIdleRotateSec ?? 300)
-          ? "idle_ttl"
-          : (profile.lastInputTokens ?? 0) >= (profile.sessionMaxInputTokens ?? 60_000)
-            ? "max_input_tokens"
-            : (profile.sessionTurnCount ?? 0) >= (profile.sessionMaxTurns ?? 20)
-              ? "max_turns"
-              : null;
+      const rotationReason =
+        profile.persistentSessionId === null
+          ? manualResetPending
+            ? "manual_reset"
+            : null
+          : profile.sessionIdleRotateSec !== 0 && idleSeconds > (profile.sessionIdleRotateSec ?? 300)
+            ? "idle_ttl"
+            : (profile.lastInputTokens ?? 0) >= (profile.sessionMaxInputTokens ?? 60_000)
+              ? "max_input_tokens"
+              : (profile.sessionTurnCount ?? 0) >= (profile.sessionMaxTurns ?? 20)
+                ? "max_turns"
+                : null;
       const sessionRotated = rotationReason !== null;
       const coldStart = profile.persistentSessionId === null || sessionRotated;
       const priorHistory = coldStart
@@ -1638,7 +1641,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           }),
           sessionRotated,
           rotationReason,
-          sessionTurnCount: (coldStart ? 0 : current.sessionTurnCount ?? 0) + 1,
+          sessionTurnCount: (coldStart ? 0 : (current.sessionTurnCount ?? 0)) + 1,
         },
       });
       await migrateLegacyHistory(principalPersonId, profile);
@@ -1783,7 +1786,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         }),
         sessionRotated,
         rotationReason,
-        sessionTurnCount: (coldStart ? 0 : profile.sessionTurnCount ?? 0) + 1,
+        sessionTurnCount: (coldStart ? 0 : (profile.sessionTurnCount ?? 0)) + 1,
       };
       await historyStore.appendOrUpdate(
         principalPersonId,
@@ -1813,8 +1816,8 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
             ? { persistentSessionId: completedResponse.persistentSessionId }
             : {}),
         }),
-        sessionStartedAt: coldStart ? requestedAt : current.sessionStartedAt ?? requestedAt,
-        sessionTurnCount: (coldStart ? 0 : current.sessionTurnCount ?? 0) + 1,
+        sessionStartedAt: coldStart ? requestedAt : (current.sessionStartedAt ?? requestedAt),
+        sessionTurnCount: (coldStart ? 0 : (current.sessionTurnCount ?? 0)) + 1,
         lastInputTokens: completedResponse.execution?.inputTokens ?? null,
         lastCachedInputTokens: completedResponse.execution?.cachedInputTokens ?? null,
         lastRotationReason: rotationReason,

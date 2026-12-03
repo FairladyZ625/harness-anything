@@ -789,9 +789,10 @@ export function extractResidentCeoExecutionSummary(
       ? {
           inputTokens: metrics.inputTokens,
           cachedInputTokens: metrics.cacheReadTokens,
-          cacheHitRate: metrics.inputTokens + metrics.cacheReadTokens > 0
-            ? metrics.cacheReadTokens / (metrics.inputTokens + metrics.cacheReadTokens)
-            : 0,
+          cacheHitRate:
+            metrics.inputTokens + metrics.cacheReadTokens > 0
+              ? metrics.cacheReadTokens / (metrics.inputTokens + metrics.cacheReadTokens)
+              : 0,
           outputTokens: metrics.outputTokens,
           totalTokens: metrics.totalTokens,
           toolCallCount: metrics.toolCallCount,

@@ -8,8 +8,14 @@ import type { ResidentCeoProfile } from "@harness-anything/kernel/internal/domai
 function fixture(seedProfile: ResidentCeoProfile | null = null) {
   let profile: ResidentCeoProfile | null = seedProfile;
   let now = "2026-11-24T00:00:00.000Z";
-  let execution: { readonly inputTokens: number; readonly cachedInputTokens: number; readonly cacheHitRate: number } | undefined;
-  const runs: { readonly persistentSessionId: string | null; readonly message: string; readonly peerRequestId?: string }[] = [];
+  let execution:
+    | { readonly inputTokens: number; readonly cachedInputTokens: number; readonly cacheHitRate: number }
+    | undefined;
+  const runs: {
+    readonly persistentSessionId: string | null;
+    readonly message: string;
+    readonly peerRequestId?: string;
+  }[] = [];
   const service = makeResidentCeoService({
     profiles: {
       read: async () => profile,
@@ -38,7 +44,12 @@ function fixture(seedProfile: ResidentCeoProfile | null = null) {
     now: () => now,
     createId: () => `wake-${runs.length + 1}`,
   });
-  return { service, runs, setNow: (value: string) => (now = value), setExecution: (value: typeof execution) => (execution = value) };
+  return {
+    service,
+    runs,
+    setNow: (value: string) => (now = value),
+    setExecution: (value: typeof execution) => (execution = value),
+  };
 }
 
 test("resident CEO config, start, and stop preserve principal ownership", async () => {
@@ -55,17 +66,28 @@ test("resident CEO config, start, and stop preserve principal ownership", async 
 });
 
 test("legacy resident CEO profiles without rotation fields still start and wake", async () => {
-  const current = createResidentCeoProfile({
-    principalPersonId: "person_owner",
-    runtimeInstanceId: "instance-one",
-    model: "model-one",
-    heartbeatIntervalSec: 60,
-  }, "2026-11-24T00:00:00.000Z");
+  const current = createResidentCeoProfile(
+    {
+      principalPersonId: "person_owner",
+      runtimeInstanceId: "instance-one",
+      model: "model-one",
+      heartbeatIntervalSec: 60,
+    },
+    "2026-11-24T00:00:00.000Z",
+  );
   const addedFields = new Set([
-    "sessionIdleRotateSec", "sessionMaxInputTokens", "sessionMaxTurns", "sessionStartedAt",
-    "sessionTurnCount", "lastInputTokens", "lastCachedInputTokens", "lastRotationReason",
+    "sessionIdleRotateSec",
+    "sessionMaxInputTokens",
+    "sessionMaxTurns",
+    "sessionStartedAt",
+    "sessionTurnCount",
+    "lastInputTokens",
+    "lastCachedInputTokens",
+    "lastRotationReason",
   ]);
-  const legacy = Object.fromEntries(Object.entries(current).filter(([field]) => !addedFields.has(field))) as unknown as ResidentCeoProfile;
+  const legacy = Object.fromEntries(
+    Object.entries(current).filter(([field]) => !addedFields.has(field)),
+  ) as unknown as ResidentCeoProfile;
   const { service, runs } = fixture(legacy);
   await service.start("person_owner");
   const wake = await service.wake("person_owner", "human-chat", "legacy profile request");
@@ -117,7 +139,12 @@ test("chat and peer wakes resume the same persistent session and record a receip
 
 test("resident CEO rotates sessions after idle, input-token, turn limits, and manual reset", async () => {
   const idle = fixture();
-  await idle.service.configure("person_owner", { runtimeInstanceId: "instance-one", model: "model-one", heartbeatIntervalSec: 60, sessionIdleRotateSec: 30 });
+  await idle.service.configure("person_owner", {
+    runtimeInstanceId: "instance-one",
+    model: "model-one",
+    heartbeatIntervalSec: 60,
+    sessionIdleRotateSec: 30,
+  });
   await idle.service.start("person_owner");
   await idle.service.wake("person_owner", "human-chat", "first");
   idle.setNow("2026-11-24T00:00:31.000Z");
@@ -127,7 +154,12 @@ test("resident CEO rotates sessions after idle, input-token, turn limits, and ma
   assert.equal(idle.runs[1]?.message.includes("Resident CEO deterministic state digest"), true);
 
   const tokens = fixture();
-  await tokens.service.configure("person_owner", { runtimeInstanceId: "instance-one", model: "model-one", heartbeatIntervalSec: 60, sessionMaxInputTokens: 100 });
+  await tokens.service.configure("person_owner", {
+    runtimeInstanceId: "instance-one",
+    model: "model-one",
+    heartbeatIntervalSec: 60,
+    sessionMaxInputTokens: 100,
+  });
   await tokens.service.start("person_owner");
   tokens.setExecution({ inputTokens: 100, cachedInputTokens: 15, cacheHitRate: 0.13 });
   await tokens.service.wake("person_owner", "human-chat", "at token limit");
@@ -136,12 +168,19 @@ test("resident CEO rotates sessions after idle, input-token, turn limits, and ma
   assert.equal(tokenWake.profile.lastRotationReason, "max_input_tokens");
   assert.equal(tokenWake.profile.lastCachedInputTokens, 15);
   const tokenHistory = await tokens.service.listHistoryPage("person_owner", { limit: 10 });
-  const tokenExecution = tokenHistory.entries.find((entry) => entry.execution?.rotationReason === "max_input_tokens")?.execution;
+  const tokenExecution = tokenHistory.entries.find(
+    (entry) => entry.execution?.rotationReason === "max_input_tokens",
+  )?.execution;
   assert.equal(tokenExecution?.sessionRotated, true);
   assert.equal(tokenExecution?.cacheHitRate, 0.13);
 
   const turns = fixture();
-  await turns.service.configure("person_owner", { runtimeInstanceId: "instance-one", model: "model-one", heartbeatIntervalSec: 60, sessionMaxTurns: 1 });
+  await turns.service.configure("person_owner", {
+    runtimeInstanceId: "instance-one",
+    model: "model-one",
+    heartbeatIntervalSec: 60,
+    sessionMaxTurns: 1,
+  });
   await turns.service.start("person_owner");
   await turns.service.wake("person_owner", "human-chat", "first turn");
   const turnWake = await turns.service.wake("person_owner", "human-chat", "second turn");
@@ -158,8 +197,15 @@ test("resident CEO rotates sessions after idle, input-token, turn limits, and ma
 test("cold-start digest is deterministic and hard-capped at 6000 characters", () => {
   const digest = buildResidentCeoColdStartDigest({
     history: Array.from({ length: 20 }, (_, index) => ({
-      wakeId: `wake-${index}`, cause: "human-chat" as const, requestedAt: "2026-11-24T00:00:00Z", completedAt: null,
-      status: "succeeded" as const, runtimeSessionId: null, requestText: "long context ".repeat(100), responseText: null, detail: null,
+      wakeId: `wake-${index}`,
+      cause: "human-chat" as const,
+      requestedAt: "2026-11-24T00:00:00Z",
+      completedAt: null,
+      status: "succeeded" as const,
+      runtimeSessionId: null,
+      requestText: "long context ".repeat(100),
+      responseText: null,
+      detail: null,
     })),
     proposals: [],
     auditLog: [],

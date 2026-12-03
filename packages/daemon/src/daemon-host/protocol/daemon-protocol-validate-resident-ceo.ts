@@ -1,6 +1,7 @@
 import { isJsonObject } from "./json-rpc-types.ts";
 import { validationError } from "./daemon-protocol-validate-entities.ts";
 import { residentCeoWakeCauseWords } from "./daemon-protocol-vocabulary.ts";
+import { isValidResidentCeoSessionRotationMetadata } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 
 function isNullableString(value: unknown): boolean {
   return value === null || typeof value === "string";
@@ -24,15 +25,7 @@ function isValidResidentCeoProfileValue(value: unknown): boolean {
   // and validated loosely by type when present; additive fields from newer daemons are preserved.
   if (value.repoId !== undefined && typeof value.repoId !== "string") return false;
   if (value.executionPolicy !== undefined && typeof value.executionPolicy !== "string") return false;
-  if (value.sessionIdleRotateSec !== undefined && (!Number.isSafeInteger(value.sessionIdleRotateSec) || Number(value.sessionIdleRotateSec) < 0)) return false;
-  if (value.sessionMaxInputTokens !== undefined && (!Number.isSafeInteger(value.sessionMaxInputTokens) || Number(value.sessionMaxInputTokens) < 1)) return false;
-  if (value.sessionMaxTurns !== undefined && (!Number.isSafeInteger(value.sessionMaxTurns) || Number(value.sessionMaxTurns) < 1)) return false;
-  if (value.sessionStartedAt !== undefined && !isNullableString(value.sessionStartedAt)) return false;
-  if (value.sessionTurnCount !== undefined && (!Number.isSafeInteger(value.sessionTurnCount) || Number(value.sessionTurnCount) < 0)) return false;
-  if (value.lastInputTokens !== undefined && value.lastInputTokens !== null && (!Number.isSafeInteger(value.lastInputTokens) || Number(value.lastInputTokens) < 0)) return false;
-  if (value.lastCachedInputTokens !== undefined && value.lastCachedInputTokens !== null && (!Number.isSafeInteger(value.lastCachedInputTokens) || Number(value.lastCachedInputTokens) < 0)) return false;
-  if (value.lastRotationReason !== undefined && value.lastRotationReason !== null &&
-      !["idle_ttl", "max_input_tokens", "max_turns", "manual_reset"].includes(String(value.lastRotationReason))) return false;
+  if (!isValidResidentCeoSessionRotationMetadata(value)) return false;
   if (value.defaultWorkId !== undefined && !isNullableString(value.defaultWorkId)) return false;
   if (value.defaultAgentId !== undefined && !isNullableString(value.defaultAgentId)) return false;
   if (

@@ -305,10 +305,17 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
         const executionPolicy = payload.executionPolicy;
         if (executionPolicy !== undefined && !isResidentCeoExecutionPolicy(executionPolicy))
           throw context.hostCodedError("invalid_field", "executionPolicy must be advisory-only or approval-gated.");
-        for (const [field, minimum] of [["sessionIdleRotateSec", 0], ["sessionMaxInputTokens", 1], ["sessionMaxTurns", 1]] as const) {
+        for (const [field, minimum] of [
+          ["sessionIdleRotateSec", 0],
+          ["sessionMaxInputTokens", 1],
+          ["sessionMaxTurns", 1],
+        ] as const) {
           const value = payload[field];
           if (value !== undefined && (!Number.isSafeInteger(value) || Number(value) < minimum))
-            throw context.hostCodedError("invalid_field", `${field} must be an integer greater than or equal to ${minimum}.`);
+            throw context.hostCodedError(
+              "invalid_field",
+              `${field} must be an integer greater than or equal to ${minimum}.`,
+            );
         }
         const autoApproveSenders =
           payload.autoApproveSenders !== undefined
@@ -360,8 +367,12 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           model,
           heartbeatIntervalSec:
             typeof payload.heartbeatIntervalSec === "number" ? payload.heartbeatIntervalSec : Number.NaN,
-          ...(typeof payload.sessionIdleRotateSec === "number" ? { sessionIdleRotateSec: payload.sessionIdleRotateSec } : {}),
-          ...(typeof payload.sessionMaxInputTokens === "number" ? { sessionMaxInputTokens: payload.sessionMaxInputTokens } : {}),
+          ...(typeof payload.sessionIdleRotateSec === "number"
+            ? { sessionIdleRotateSec: payload.sessionIdleRotateSec }
+            : {}),
+          ...(typeof payload.sessionMaxInputTokens === "number"
+            ? { sessionMaxInputTokens: payload.sessionMaxInputTokens }
+            : {}),
           ...(typeof payload.sessionMaxTurns === "number" ? { sessionMaxTurns: payload.sessionMaxTurns } : {}),
           ...(executionPolicy === undefined ? {} : { executionPolicy }),
           ...(payload.defaultWorkId === null || typeof payload.defaultWorkId === "string"

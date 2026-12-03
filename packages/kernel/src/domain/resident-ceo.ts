@@ -647,14 +647,51 @@ export function isValidResidentCeoHeartbeatIntervalSec(value: unknown): value is
   );
 }
 
+export function isValidResidentCeoSessionRotationMetadata(value: {
+  readonly sessionIdleRotateSec?: unknown;
+  readonly sessionMaxInputTokens?: unknown;
+  readonly sessionMaxTurns?: unknown;
+  readonly sessionStartedAt?: unknown;
+  readonly sessionTurnCount?: unknown;
+  readonly lastInputTokens?: unknown;
+  readonly lastCachedInputTokens?: unknown;
+  readonly lastRotationReason?: unknown;
+}): boolean {
+  return (
+    (value.sessionIdleRotateSec === undefined ||
+      (Number.isSafeInteger(value.sessionIdleRotateSec) && Number(value.sessionIdleRotateSec) >= 0)) &&
+    (value.sessionMaxInputTokens === undefined ||
+      (Number.isSafeInteger(value.sessionMaxInputTokens) && Number(value.sessionMaxInputTokens) >= 1)) &&
+    (value.sessionMaxTurns === undefined ||
+      (Number.isSafeInteger(value.sessionMaxTurns) && Number(value.sessionMaxTurns) >= 1)) &&
+    (value.sessionStartedAt === undefined ||
+      value.sessionStartedAt === null ||
+      typeof value.sessionStartedAt === "string") &&
+    (value.sessionTurnCount === undefined ||
+      (Number.isSafeInteger(value.sessionTurnCount) && Number(value.sessionTurnCount) >= 0)) &&
+    (value.lastInputTokens === undefined ||
+      value.lastInputTokens === null ||
+      (Number.isSafeInteger(value.lastInputTokens) && Number(value.lastInputTokens) >= 0)) &&
+    (value.lastCachedInputTokens === undefined ||
+      value.lastCachedInputTokens === null ||
+      (Number.isSafeInteger(value.lastCachedInputTokens) && Number(value.lastCachedInputTokens) >= 0)) &&
+    (value.lastRotationReason === undefined ||
+      value.lastRotationReason === null ||
+      ["idle_ttl", "max_input_tokens", "max_turns", "manual_reset"].includes(String(value.lastRotationReason)))
+  );
+}
+
 export function createResidentCeoProfile(input: ResidentCeoProfileInput, updatedAt: string): ResidentCeoProfile {
   const fields = [input.principalPersonId, input.runtimeInstanceId, input.model, updatedAt];
   if (
     fields.some((field) => field.trim().length === 0) ||
     !isValidResidentCeoHeartbeatIntervalSec(input.heartbeatIntervalSec) ||
-    (input.sessionIdleRotateSec !== undefined && (!Number.isSafeInteger(input.sessionIdleRotateSec) || input.sessionIdleRotateSec < 0)) ||
-    (input.sessionMaxInputTokens !== undefined && (!Number.isSafeInteger(input.sessionMaxInputTokens) || input.sessionMaxInputTokens < 1)) ||
-    (input.sessionMaxTurns !== undefined && (!Number.isSafeInteger(input.sessionMaxTurns) || input.sessionMaxTurns < 1)) ||
+    (input.sessionIdleRotateSec !== undefined &&
+      (!Number.isSafeInteger(input.sessionIdleRotateSec) || input.sessionIdleRotateSec < 0)) ||
+    (input.sessionMaxInputTokens !== undefined &&
+      (!Number.isSafeInteger(input.sessionMaxInputTokens) || input.sessionMaxInputTokens < 1)) ||
+    (input.sessionMaxTurns !== undefined &&
+      (!Number.isSafeInteger(input.sessionMaxTurns) || input.sessionMaxTurns < 1)) ||
     (input.executionPolicy !== undefined && !isResidentCeoExecutionPolicy(input.executionPolicy))
   ) {
     throw new ResidentCeoProfileError(
