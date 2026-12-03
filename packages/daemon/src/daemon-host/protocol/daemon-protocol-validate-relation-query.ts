@@ -511,6 +511,10 @@ export function validDispatchLifecycleSummary(value: unknown): value is Dispatch
     (value.effectivePermissionMode === undefined || validEffectivePermissionMode(value.effectivePermissionMode)) &&
     (value.requestedPermissionMode === undefined || validRequestedPermissionMode(value.requestedPermissionMode)) &&
     (value.permissionModeSource === undefined || validPermissionModeSource(value.permissionModeSource)) &&
+    (value.admittedAt === undefined || value.admittedAt === null || typeof value.admittedAt === "string") &&
+    (value.cancelRequestedAt === undefined ||
+      value.cancelRequestedAt === null ||
+      typeof value.cancelRequestedAt === "string") &&
     (policy === null ||
       (isJsonObject(policy) &&
         [

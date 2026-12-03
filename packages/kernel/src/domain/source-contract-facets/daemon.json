@@ -651,7 +651,7 @@
         "explain": "Daemon exit wire-response validator for `FleetNodeRow` entries in `daemon.fleet-overview/v1`, checking center/edge role, matching lease and recent-activity redactions, activity bounds and replica progress fields.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow:2700a18d39127295a46cce7cdc8fc1e2",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow:27ea843afd9cbac43d4e28d191c0e3cb",
             "route": "packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow"
           }
         ],
@@ -2319,6 +2319,18 @@
           }
         ],
         "order": 41
+      },
+      {
+        "id": "daemon/src/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead",
+        "symbol": "packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead",
+        "explain": "Wire-response validator for `repo.tasks.submissionArtifacts.read` frozen submission artifact bytes.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead:fab285537e102729464c9025e67c7c55",
+            "route": "packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead"
+          }
+        ],
+        "order": 45
       },
       {
         "id": "daemon/src/protocol/daemon-result-validation.ts#validateTaskRuntimeContextRead",

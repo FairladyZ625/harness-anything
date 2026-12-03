@@ -185,6 +185,7 @@ export function resolveTaskReadTargetFromMethod(
   if (
     method === "repo.tasks.document.read" ||
     method === "repo.tasks.documents.list" ||
+    method === "repo.tasks.submissionArtifacts.read" ||
     method === "repo.tasks.runtimeContext.read" ||
     method === "repo.tasks.completion.read" ||
     method === "repo.tasks.deliveryDiff.read" ||

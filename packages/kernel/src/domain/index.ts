@@ -110,7 +110,7 @@ export type { BlockingLabel } from "./task-blocking.ts";
 
 export {
   assessTransitionDocument,
-  missingChineseCloseoutSections,
+  missingPublicPrCloseoutSections,
   submissionFromCloseout,
   assertTransitionDocumentReady,
   requireTransitionDocumentKind,

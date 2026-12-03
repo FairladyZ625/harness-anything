@@ -84,7 +84,7 @@ const taskDeliveryCloseoutDiscipline =
   "- Before ending a task-bound session, submit a cut that meets the task's completion criteria and update closeout.md with completed work, exact remaining scope, test results and unverified checks. Never hand off without a submitted cut. Task submit accepts the current task-package documents and freezes the cut; do not run a separate document sync for them.";
 
 const publicPrCloseoutDiscipline =
-  "- A public PR delivery (repository-diff on a repository with a hosting origin) must author `## 摘要` and `## 验证` in closeout.md; `ha task submit` and the PR body renderer call the same kernel judgment, so a missing section is refused at submit with the closeout path rather than at the CEO's first render.";
+  "- A public PR delivery (repository-diff on a repository with a hosting origin) must author `## Summary`, `## What Changed`, `## Verification`, `## 摘要`, and `## 验证` in closeout.md; `ha task submit` and the PR body renderer call the same kernel judgment, so any missing section is refused at submit with the closeout path rather than at the CEO's first render.";
 
 function workerDiscipline(outputShape?: string | null): string {
   const repositoryDiffLines =

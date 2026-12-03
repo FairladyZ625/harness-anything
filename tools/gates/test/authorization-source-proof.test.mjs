@@ -1410,7 +1410,8 @@ test("all live non-main GUI client and daemon-local-state sources pass source pr
   // dec_166C5D2EAB57F8BCA3F15107E2/CH2,CH4 adds 3 channel/peer client callsites (+2 action kinds: peer-reply, peer-promote).
   // task_211789c20aee8c48a40535b9ac (dec_166C5D2EAB57F8BCA3F15107E2/CH1,CH4) adds 5 resident CEO renderer callsites (+4 action kinds: ceo-config, ceo-start, ceo-stop, ceo-chat; status binds repository-read).
   // task_0c21f32136a93ca9edd13b16e5 adds 4 resident CEO renderer callsites (+2 action kinds: ceo-approve, ceo-reject; history and proposals bind repository-read).
-  assert.equal(guiClientPairs.length, 263);
+  // task_c5938d66941e48971d1d112178 adds 1 archived submission artifact read callsite (harnessClient.getSubmissionArtifacts -> repository-read).
+  assert.equal(guiClientPairs.length, 264);
   assert.equal(new Set(guiClientPairs.map(({ action }) => action.kind)).size, 97);
   // Stream cancellation adds two local support sites, with source proof for every entry.
   // task_4b278f23905b1cb00ab2c6d2fd adds 4 host-local edge-upgrade callsites (3 preload IPC channels + UpdatesSettingsPanel.executeEdgeAction).

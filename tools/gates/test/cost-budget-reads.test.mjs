@@ -34,9 +34,9 @@ test("G38 production read inventory has registered measurements for every protoc
   validateReadCoverage(section, await readInventory(rootDir), READ_PROBES);
 });
 
-test("G38 dossier reads use the same bounded cut as accepted history grows", async () => {
+test("G38 dossier and submission-artifact reads use the same bounded cut as accepted history grows", async () => {
   const { measureReadScale } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs");
-  const probeIds = ["dossier-status", "dossier-content", "dossier-context"];
+  const probeIds = ["dossier-status", "dossier-content", "dossier-context", "task-submission-artifacts"];
   const small = await measureReadScale("sqlite", "task-history", 20, { probeIds });
   const large = await measureReadScale("sqlite", "task-history", 200, { probeIds });
   for (const id of probeIds) {
@@ -478,4 +478,119 @@ test("G38 entrypoint rejects a protocol registration without a measurement befor
     () => evaluateReadCostScaling({ rootDir, backends: ["sqlite"] }),
     /readCoverage is missing reads: method:repo.new.read/u,
   );
+});
+
+// A served page may cost per row it returns, but never a Git process per row: on the
+// 2026-12-03 edge ledger a 500-row repo.tasks.list page spawned 360-730 synchronous Git
+// processes for its delivery evidence and held a reader worker for 6-30 s. The page
+// asks its Git facts in batches, so its process count stays fixed as merged rows grow.
+// Measured 2026-12-03: 12 processes for a 13-row and a 55-row page; a 500-row page used at most 22.
+const TASK_PAGE_GIT_PROCESS_BUDGET = 24;
+// A relation page reads its edges once: rows read per served edge stay bounded, so a
+// per-edge lookup (an N+1 read behind each edge) or a whole-graph pass fails the budget.
+const RELATION_PAGE_ROWS_PER_EDGE = 4;
+
+async function taskListPage(t, merged, judgmentsFor, rowCount) {
+  const [{ localGitObjectRefStore }, { makeTaskQueryReadModel }, { repoCellTaskQueryJudgmentsFor }, fixtures, repo] =
+    await Promise.all([
+      import("../../../packages/storage/src/index.ts"),
+      import("../../../packages/daemon/src/daemon-host/task-query-read.ts"),
+      import("../../../packages/daemon/src/daemon-host/repo-cell.ts"),
+      import("../../../packages/daemon/test/task-query-read.fixtures.ts"),
+      import("../../../packages/daemon/test/fixtures/task-delivery-repository.ts"),
+    ]);
+  const delivery = repo.deliveryRepository(t, merged),
+    snapshots =
+      rowCount === undefined
+        ? delivery.snapshots
+        : Array.from({ length: rowCount }, (_, index) => delivery.snapshots[index % delivery.snapshots.length]),
+    rows = snapshots.map((snapshot, index) => {
+      const row = fixtures.protocolTaskRow(`task_merged_${String(index).padStart(4, "0")}`, [], { status: "done" });
+      return { ...row, snapshot: { ...row.snapshot, executions: snapshot.executions } };
+    }),
+    stub = fixtures.projectionStub({ taskRows: rows }),
+    projection = {
+      ...stub,
+      getEntity: (kind, id) =>
+        kind === "settings" && id === "repository" ? delivery.projection.getEntity() : stub.getEntity(kind, id),
+      readPresetSnapshot: delivery.projection.readPresetSnapshot,
+    },
+    judgments = (judgmentsFor ?? repoCellTaskQueryJudgmentsFor)(projection),
+    model = makeTaskQueryReadModel({ rootDir: delivery.root, projection, readPinnedEntities: () => [], judgments }),
+    before = localGitObjectRefStore.processCount(),
+    result = model.guiTasks({ limit: rows.length });
+  return { rows: result.rows.length, gitProcesses: localGitObjectRefStore.processCount() - before };
+}
+
+test("G38 a repo.tasks.list page asks Git a fixed number of times however many merged rows it serves", async (t) => {
+  const small = await taskListPage(t, 48),
+    large = await taskListPage(t, 48, undefined, 500);
+  t.diagnostic(JSON.stringify({ small, large }));
+  assert.equal(small.rows, 55);
+  assert.equal(large.rows, 500, "the fixture serves a full 500-row page");
+  assert.equal(
+    large.gitProcesses,
+    small.gitProcesses,
+    "445 more rows with the same Git facts must not add Git processes",
+  );
+  assert.ok(large.gitProcesses <= TASK_PAGE_GIT_PROCESS_BUDGET, `${large.gitProcesses} Git processes for one page`);
+});
+
+test("G38 task page positive control: per-row delivery probes exceed the page Git budget", async (t) => {
+  const { repoCellTaskQueryJudgmentsFor } = await import("../../../packages/daemon/src/daemon-host/repo-cell.ts"),
+    perRow = await taskListPage(t, 48, (projection) => {
+      const { prepareCloseout: _batched, ...judgments } = repoCellTaskQueryJudgmentsFor(projection);
+      return judgments;
+    });
+  t.diagnostic(JSON.stringify(perRow));
+  assert.ok(perRow.gitProcesses > TASK_PAGE_GIT_PROCESS_BUDGET * 4, "the pre-batch read asks Git per row");
+});
+
+function relationPageWidthErrors(narrow, wide) {
+  const errors = [];
+  if (narrow.counts.gitProcesses !== 0 || wide.counts.gitProcesses !== 0) errors.push("relation page spawned Git");
+  const extraEdges = wide.edges - narrow.edges,
+    extraRows = wide.counts.sqlRowsRead - narrow.counts.sqlRowsRead;
+  if (extraEdges <= 0) errors.push("relation page width did not grow");
+  else if (extraRows > extraEdges * RELATION_PAGE_ROWS_PER_EDGE)
+    errors.push(`relation page read ${extraRows} rows for ${extraEdges} more edges`);
+  return errors;
+}
+
+test("G38 relation page width budget is red for a per-edge lookup and green for a single page read", () => {
+  const narrow = { edges: 50, counts: { gitProcesses: 0, sqlRowsRead: 60 } };
+  assert.deepEqual(relationPageWidthErrors(narrow, { edges: 500, counts: { gitProcesses: 0, sqlRowsRead: 520 } }), []);
+  assert.match(
+    relationPageWidthErrors(narrow, { edges: 500, counts: { gitProcesses: 0, sqlRowsRead: 60 + 450 * 40 } }).join(),
+    /read 18000 rows for 450 more edges/u,
+  );
+  assert.match(
+    relationPageWidthErrors(narrow, { edges: 500, counts: { gitProcesses: 3, sqlRowsRead: 520 } }).join(),
+    /spawned Git/u,
+  );
+});
+
+test("G38 a repo.triadic.relationGraph page reads its edges once on the SQLite projection", async (t) => {
+  const [{ openReadBackend }, { createReadFixtureRuntime }] = await Promise.all([
+      import("../../../packages/daemon/test/fixtures/g38-read-backend.mjs"),
+      import("../../../packages/daemon/test/fixtures/g38-read-runtime.mjs"),
+    ]),
+    fixture = await openReadBackend("sqlite", "relations", 2000),
+    runtime = await createReadFixtureRuntime(fixture, () => "2026-12-03T00:00:00Z");
+  try {
+    const measure = async (limit) => {
+      await runtime.read("repo.triadic.relationGraph", { limit });
+      fixture.reset();
+      const result = await runtime.read("repo.triadic.relationGraph", { limit });
+      return { edges: result.edges.length, counts: fixture.snapshot() };
+    };
+    const narrow = await measure(50),
+      wide = await measure(500);
+    t.diagnostic(JSON.stringify({ narrow, wide }));
+    assert.equal(wide.edges, 500, "the fixture serves a full 500-edge page");
+    assert.deepEqual(relationPageWidthErrors(narrow, wide), [], JSON.stringify({ narrow, wide }));
+  } finally {
+    await runtime.close();
+    await fixture.close();
+  }
 });

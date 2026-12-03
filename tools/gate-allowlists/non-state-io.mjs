@@ -1689,4 +1689,34 @@ export const nonStateIoDeclarations = Object.freeze([
     api: "rm",
     scope: "runWalReceiver",
   },
+  {
+    id: "environment-io.a1c5938d66941e48",
+    path: "packages/cli/src/cli/submission-artifact-export.ts",
+    category: "environment-io",
+    subtype: "operator-export",
+    reason:
+      "Copies bytes already returned by the submission-artifact read into a directory the operator named. It does not record ledger state. Signal: mkdir in exportSubmissionArtifacts.",
+    api: "mkdir",
+    scope: "exportSubmissionArtifacts",
+  },
+  {
+    id: "environment-io.b1c5938d66941e48",
+    path: "packages/cli/src/cli/submission-artifact-export.ts",
+    category: "environment-io",
+    subtype: "operator-export",
+    reason:
+      "Creates the parent directory of one exported submission artifact under the operator-named directory. Signal: mkdir in exportSubmissionArtifacts.",
+    api: "mkdir",
+    scope: "exportSubmissionArtifacts",
+  },
+  {
+    id: "environment-io.c1c5938d66941e48",
+    path: "packages/cli/src/cli/submission-artifact-export.ts",
+    category: "environment-io",
+    subtype: "operator-export",
+    reason:
+      "Writes one exported submission artifact from the read receipt into the operator-named directory. Signal: createWriteStream in writeOperatorCopy.",
+    api: "createWriteStream",
+    scope: "stream",
+  },
 ]);

@@ -89,6 +89,7 @@ export const fleetBusinessOperationalReadMethods = [
   "repo.task.read",
   "repo.tasks.document.read",
   "repo.tasks.documents.list",
+  "repo.tasks.submissionArtifacts.read",
   "observe.tail",
   "repo.events.read",
   "repo.agentRuntime.events.read",

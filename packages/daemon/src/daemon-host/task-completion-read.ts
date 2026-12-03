@@ -11,6 +11,7 @@ import {
   readTaskCompletion as readApplicationTaskCompletion,
   requireFactRetirementAssessment,
 } from "@harness-anything/application/internal/queries/task-completion-read.ts";
+import type { TaskGitProbe } from "@harness-anything/application/internal/queries/task-query-ports.ts";
 import { daemonTaskCoreQueryPorts } from "./task-core-query-ports.ts";
 
 export { factRetirementAssessment, requireFactRetirementAssessment };
@@ -38,8 +39,9 @@ export function readCompletionDeliveryStatus(
   projection: TaskProjectionQueries,
   snapshot: CloseoutSnapshot,
   rootDir?: string,
+  git: TaskGitProbe | undefined = daemonTaskCoreQueryPorts.git,
 ) {
-  return readApplicationCompletionDeliveryStatus(projection, snapshot, rootDir, daemonTaskCoreQueryPorts.git);
+  return readApplicationCompletionDeliveryStatus(projection, snapshot, rootDir, git);
 }
 
 export function readTaskCompletion(
