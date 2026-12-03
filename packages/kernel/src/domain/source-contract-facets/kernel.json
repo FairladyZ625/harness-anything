@@ -462,14 +462,14 @@
       },
       {
         "id": "closeoutBilingualDelivery",
-        "symbol": "packages/kernel/src/domain/transition-document-readiness.ts#missingChineseCloseoutSections",
+        "symbol": "packages/kernel/src/domain/transition-document-readiness.ts#missingPublicPrCloseoutSections",
         "declaration": "function",
         "inputs": [
           "closeout: string"
         ],
-        "output": "readonly string[]",
+        "output": "MissingPublicPrCloseoutSections",
         "failureCodes": [],
-        "explain": "Canonical closeoutBilingualDelivery; existing unique kernel definition and result semantics are preserved.",
+        "explain": "Canonical closeoutBilingualDelivery; single bilingual PR/submit judgment covering English and Chinese sections.",
         "consumers": [],
         "sources": [],
         "order": 4

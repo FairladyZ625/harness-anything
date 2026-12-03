@@ -125,7 +125,7 @@ async function publicationFixture(
   const writeCloseout = () => {
     writeFileSync(
       path.join(f.root, "harness", f.packagePath, "closeout.md"),
-      "# Closeout\n\n## Summary\n\nPublish before review.\n\n## Verification\n\nDirected tests.\n\n" +
+      "# Closeout\n\n## Summary\n\nPublish before review.\n\n## What Changed\n\n- Added delivery.txt.\n\n## Verification\n\nDirected tests.\n\n" +
         "## 摘要\n\n先推送后评审。\n\n## 验证\n\n定向测试。\n",
     );
   };

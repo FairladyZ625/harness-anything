@@ -560,3 +560,127 @@ test("beginDevice retries transient pre-response ECONNRESET and fails fast on TL
   await assert.rejects(certService.beginDevice(root, authority), { code: "keycloak_tls_certificate_error" });
   assert.equal(certAttempts, 1, "TLS certificate errors must fail closed on first attempt without retrying");
 });
+
+test("bind refreshes a non-lapsing rejected access token once across concurrent callers and fails closed on invalid_grant", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-oidc-rejected-refresh-")),
+    issuer = "https://identity.example.test/realms/harness",
+    authority = { url: "https://identity.example.test", realm: "harness", clientId: "harness-node-node-a" };
+  mkdirSync(root, { recursive: true });
+  writeFileSync(
+    path.join(root, "fleet-edge.json"),
+    JSON.stringify({
+      schema: "fleet-edge-config/v1",
+      repoId: "repo-a",
+      host: "edge.example.test",
+      port: 443,
+      caPath: path.join(root, "edge-ca.pem"),
+      nodeId: "node-a",
+      credential: "edge-credential",
+      viewRoot: root,
+      quotaBytes: 1_024,
+    }),
+  );
+  t.after(() => removeTempRepository(root));
+
+  let stored: string | undefined = JSON.stringify({
+    schema: "harness-oidc-session/v3",
+    issuer,
+    accessToken: "token-v1",
+    refreshToken: "refresh-v1",
+    subject: "subject-a",
+    personId: "person-a",
+    expiresAt: 1_000_000,
+    accessTokenLifespanMs: 300_000,
+    sessionExpiresAt: null,
+    roles: [],
+    loginTarget: root,
+    authority,
+  });
+  const store: OidcSessionStorePort = {
+    read: () => stored,
+    write: (value: string) => {
+      stored = value;
+    },
+    delete: () => {
+      stored = undefined;
+    },
+    retireBootstrap: () => {},
+  };
+  const selections = new Map<string, { readonly authority: OidcLoginAuthority; readonly issuer: string }>([
+    [root, { authority, issuer }],
+  ]);
+  const host: KeycloakSessionHost = {
+    centers: {
+      read: (target) => selections.get(target ?? ""),
+      write: (target, selection) => selections.set(target ?? "", selection),
+    },
+    readFleetEdgeConfig: (target) => {
+      const file = path.join(target, "fleet-edge.json");
+      return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as KeycloakEdgeLogin) : null;
+    },
+    readFleetLoginAuthorityClient: async () => authority,
+    reportFleetDeviceLogin: async () => {},
+    errorMessageWithCause: (error) => String(error),
+    rootCaFromCertificateChain: () => undefined,
+    systemCaCertificates: () => [],
+    probeSystemCaTrust: async () => true,
+    fetchWithTlsCa: (fetcher, _ca, input, init) => fetcher(input, init),
+  };
+
+  let refreshMode: "ok" | "invalid_grant" = "ok";
+  let refreshCalls = 0;
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  const service = new OidcSessionService(root, host, {
+    now: () => 1_000,
+    sessionStore: () => store,
+    fetch: async (_input, init) => {
+      refreshCalls += 1;
+      const form = init?.body as URLSearchParams;
+      assert.equal(form.get("grant_type"), "refresh_token");
+      if (refreshMode === "ok") {
+        await refreshGate;
+        return Response.json({
+          access_token: `token-v2.${Buffer.from(JSON.stringify({ iss: issuer })).toString("base64url")}.sig`,
+          refresh_token: "refresh-v2",
+          expires_in: 300,
+          refresh_expires_in: 0,
+          scope: "openid profile email offline_access",
+        });
+      }
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    },
+  });
+
+  // Without rejectedAccessToken, non-lapsing token-v1 is reused directly.
+  const cached = await service.bind({ transportKind: "unix-socket" }, root);
+  assert.equal(cached.oidcPrincipal?.accessToken, "token-v1");
+  assert.equal(refreshCalls, 0);
+
+  // Three concurrent callers rejecting token-v1 share ONE refresh grant.
+  const pending = Promise.all([
+    service.bind({ transportKind: "unix-socket" }, root, false, "token-v1"),
+    service.bind({ transportKind: "unix-socket" }, root, false, "token-v1"),
+    service.bind({ transportKind: "unix-socket" }, root, false, "token-v1"),
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseRefresh();
+  const bound = await pending;
+  assert.equal(refreshCalls, 1, "concurrent rejectedAccessToken refreshes must deduplicate to 1 Keycloak request");
+  for (const item of bound) assert.match(String(item.oidcPrincipal?.accessToken), /^token-v2\./u);
+
+  // A late caller still naming stale token-v1 adopts token-v2 without refreshing again.
+  const adopted = await service.bind({ transportKind: "unix-socket" }, root, false, "token-v1");
+  assert.match(String(adopted.oidcPrincipal?.accessToken), /^token-v2\./u);
+  assert.equal(refreshCalls, 1);
+
+  // Negative control: rejecting the current token when refresh_token is invalid clears session once without looping.
+  refreshMode = "invalid_grant";
+  const currentToken = adopted.oidcPrincipal!.accessToken;
+  const revoked = await service.bind({ transportKind: "unix-socket" }, root, false, currentToken);
+  assert.equal(revoked.oidcPrincipal, undefined);
+  assert.equal(stored, undefined, "invalid_grant clears the dead session");
+  assert.equal(refreshCalls, 2);
+});

@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   historicalReadConclusions,
   REPLAY_TASK_GRAPH,
+  submissionDigest,
   validateTaskV2,
   reviewReverifyRoute,
   type ExecutionV1,
@@ -22,6 +23,8 @@ import {
   nodeReviewDispatchCandidate,
   reviewDispatchPrompt,
 } from "../src/daemon-host/task-review-dispatch.ts";
+import { matchesCutReviewDispatchKey, staleCutReviewDispatches } from "../src/daemon-host/review-dispatch-state.ts";
+import { reviewDispatchKey } from "../src/daemon-host/review-dispatch-key.ts";
 import { taskExecutionPlacement } from "../src/daemon-host/task-execution-placement.ts";
 import { openNodeAutoDispatchLoop, parseNodeAutoDispatchSnapshot } from "../src/daemon-host/node-auto-dispatch.ts";
 import { nodeReworkDispatchCandidate } from "../src/daemon-host/task-return-dispatch.ts";
@@ -341,6 +344,12 @@ test("a default review dispatch writes a minimal intent and its node consumer sp
   assert.equal(candidate?.payload.taskId, taskId);
   assert.equal(candidate?.payload.executionId, executionId);
   assert.equal(candidate?.payload.runtimeInstanceId, "review-instance");
+  assert.deepEqual(candidate?.payload.reviewTarget, {
+    kind: "task",
+    taskId,
+    executionId,
+    digest: submissionDigest(snapshot.executions[0]!.submission as unknown as ExecutionV1["submission"] & {}),
+  });
   for (const omitted of ["model", "effort", "fast"]) assert.equal(candidate?.payload[omitted], undefined);
   assert.match(String(candidate?.payload.prompt), /Independently review task task-review-default-intent/u);
 });
@@ -1057,4 +1066,110 @@ test("reviewDispatchPrompt surfaces bounded risk-tier assessment reasons when pr
   assert.doesNotMatch(prompt, /^part-b/mu);
   assert.equal(JSON.parse(data).reasons.at(-1), execution.submission!.riskTierAssessment!.reasons[9]);
   assert.equal(JSON.parse(data).omittedReasons, 3);
+});
+
+test("matchesCutReviewDispatchKey and staleCutReviewDispatches distinguish live superseded cuts from backoff and current cuts", () => {
+  const mkExecution = (summary: string) =>
+    ({
+      taskId: "task_cut_digest",
+      executionId: "exe_cut_digest",
+      state: "in_review",
+      work: { kind: "repository-diff", branch: "task_cut_digest", baseRef: "main" },
+      submission: {
+        submittedAt: "2026-12-03T00:00:00.000Z",
+        submittedBy: "worker",
+        summary,
+        closeout: summary,
+        completionContract: { gates: [], closeoutGates: { review: true, consent: true, factDisposition: false } },
+        artifacts: [],
+      },
+    }) as unknown as ExecutionV1;
+
+  const oldExecution = mkExecution("cut v1");
+  const currentExecution = mkExecution("cut v2");
+  const oldDigest = submissionDigest(oldExecution.submission!);
+  const currentDigest = submissionDigest(currentExecution.submission!);
+
+  const oldKey = reviewDispatchKey("task_cut_digest", oldExecution);
+  const currentKey = reviewDispatchKey("task_cut_digest", currentExecution);
+  assert.equal(matchesCutReviewDispatchKey(currentKey, "task_cut_digest", currentExecution), true);
+  assert.equal(matchesCutReviewDispatchKey(`${currentKey}:center`, "task_cut_digest", currentExecution), true);
+  assert.equal(matchesCutReviewDispatchKey(oldKey, "task_cut_digest", currentExecution), false);
+  assert.equal(
+    matchesCutReviewDispatchKey(
+      oldKey.replace(/^task-review:/u, "complete-review:"),
+      "task_cut_digest",
+      currentExecution,
+    ),
+    false,
+  );
+
+  const dispatches = [
+    {
+      event: {
+        payload: {
+          dispatchId: "disp_old_live",
+          runtimeSessionId: "rt_old_live",
+          role: "reviewer",
+          dispatchKey: oldKey,
+          reviewTarget: { kind: "task", taskId: "task_cut_digest", executionId: "exe_cut_digest", digest: oldDigest },
+        },
+      },
+    },
+    {
+      event: {
+        payload: {
+          dispatchId: "disp_old_backoff",
+          runtimeSessionId: "rt_old_backoff",
+          role: "reviewer",
+          dispatchKey: oldKey,
+          reviewTarget: { kind: "task", taskId: "task_cut_digest", executionId: "exe_cut_digest", digest: oldDigest },
+        },
+      },
+    },
+    {
+      event: {
+        payload: {
+          dispatchId: "disp_current_live",
+          runtimeSessionId: "rt_current_live",
+          role: "reviewer",
+          dispatchKey: currentKey,
+          reviewTarget: {
+            kind: "task",
+            taskId: "task_cut_digest",
+            executionId: "exe_cut_digest",
+            digest: currentDigest,
+          },
+        },
+      },
+    },
+  ];
+
+  const stale = staleCutReviewDispatches(
+    {
+      projection: {
+        readRuntimeDispatchesByTaskExecution: () =>
+          dispatches as unknown as ReturnType<
+            Parameters<typeof staleCutReviewDispatches>[0]["projection"]["readRuntimeDispatchesByTaskExecution"]
+          >,
+        readRuntimeSessionEventsByType: () => [],
+        readDispatchLifecycle: () =>
+          ({
+            status: "ready",
+            rows: [
+              { attempt: { dispatchId: "disp_old_live" }, policy: { attemptSettled: false, groupSettled: false } },
+              { attempt: { dispatchId: "disp_old_backoff" }, policy: { attemptSettled: true, groupSettled: false } },
+            ],
+          }) as unknown as ReturnType<
+            NonNullable<Parameters<typeof staleCutReviewDispatches>[0]["projection"]["readDispatchLifecycle"]>
+          >,
+      },
+    },
+    "task_cut_digest",
+    currentExecution,
+  );
+  assert.deepEqual(
+    stale.map((item) => item.event.payload.dispatchId),
+    ["disp_old_live"],
+  );
 });

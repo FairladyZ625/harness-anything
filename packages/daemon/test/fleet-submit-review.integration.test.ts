@@ -632,7 +632,7 @@ test(
     );
     writeFileSync(
       path.join(workerRoot, "harness", packagePath, "closeout.md"),
-      "## Summary\nHosted edge delivery.\n## Verification\nFrozen head verified.\n## 摘要\n边缘交付。\n## 验证\n冻结head。\n",
+      "## Summary\nHosted edge delivery.\n## What Changed\n- Shipped edge commit.\n## Verification\nFrozen head verified.\n## 摘要\n边缘交付。\n## 验证\n冻结head。\n",
     );
     const artifactPath = `${packagePath}/artifacts/new-evidence.png`,
       artifactBytes = Buffer.from([137, 80, 78, 71, 0, 255]);
@@ -679,7 +679,7 @@ test(
     assert.equal(
       readFileSync(path.join(f.repo, "harness", packagePath, "closeout.md"), "utf8"),
       upsertCloseoutSubmissionFacts(
-        "## Summary\nHosted edge delivery.\n## Verification\nFrozen head verified.\n## 摘要\n边缘交付。\n## 验证\n冻结head。\n",
+        "## Summary\nHosted edge delivery.\n## What Changed\n- Shipped edge commit.\n## Verification\nFrozen head verified.\n## 摘要\n边缘交付。\n## 验证\n冻结head。\n",
         frozenEvent.payload.execution.submission!,
       ),
       "one submit accepts the worktree closeout and appends managed submission facts",
@@ -920,7 +920,7 @@ test(
     }
     writeFileSync(
       path.join(edgeRoot, "harness", packagePath, "closeout.md"),
-      "## Summary\nDeclared-executor delivery.\n## Verification\nHosted PR pre-publish.\n" +
+      "## Summary\nDeclared-executor delivery.\n## What Changed\n- Declared external worker.\n## Verification\nHosted PR pre-publish.\n" +
         "## 摘要\n显式声明执行器交付。\n## 验证\n评审前预发布。\n",
     );
     const submitted = await runFleetEdgeTask(

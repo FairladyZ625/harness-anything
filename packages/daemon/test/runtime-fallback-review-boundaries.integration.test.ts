@@ -798,7 +798,7 @@ test(
 );
 
 test(
-  "review fallback verifies existing review checkout HEAD against frozen commitSha and refuses launch when drifted",
+  "review fallback rebuilds a drifted review checkout to the frozen commitSha before launching the backup reviewer",
   { timeout: 120_000 },
   async () => {
     let nowMs = Date.now() + 60_000;
@@ -833,27 +833,32 @@ test(
 
       nowMs += 65_000;
       await f.reopen();
-      await waitForDurableCondition(async () => {
-        const read = await f
-          .cell()
-          .readDispatchLifecycle({ by: "dispatch", dispatchIds: [firstDispatch.payload.dispatchId] });
-        return read.status === "ready" && read.rows[0]?.policy.groupSettled === true;
-      });
-      await f.cell().settlePendingMaterialization("drifted review checkout exhausted");
 
-      assert.equal(f.launches.length, 1, "backup reviewer must not launch on a drifted checkout");
-      const shown = JSON.parse(String((await f.run({ kind: "task-show", taskId })).evidence)) as {
-        readonly completionBlocker: { readonly code: string; readonly gate: string } | null;
-        readonly completionNext: { readonly action: string; readonly reason: string } | null;
-      };
-      assert.deepEqual(shown.completionBlocker, { code: "review_pending", gate: "review" });
-      assert.equal(shown.completionNext?.action, `ha task dispatch-review ${taskId}`);
-      assert.match(shown.completionNext?.reason ?? "", new RegExp(driftedSha, "u"));
-      assert.match(shown.completionNext?.reason ?? "", new RegExp(frozenSha, "u"));
-
-      const agenda = await f.cell().read("repo.agenda.read", {}, owner);
-      assert.match(agenda.summary, new RegExp(driftedSha, "u"));
-      assert.match(agenda.summary, new RegExp(`ha task dispatch-review ${taskId}`, "u"));
+      // The backup reviewer must see the frozen cut: the drifted checkout is reclaimed and rebuilt,
+      // never reviewed in place at a commit the ledger submission does not name.
+      await f.waitForLaunches(2);
+      const backupDispatch = f
+        .events()
+        .filter((event) => event.type === "runtime_dispatch_requested")
+        .at(-1);
+      assert.ok(backupDispatch?.type === "runtime_dispatch_requested");
+      assert.notEqual(backupDispatch.payload.dispatchId, firstDispatch.payload.dispatchId);
+      const backupCwd = f.launches[1]!.cwd;
+      assert.equal(backupCwd, reviewCwd, "backup reviewer reuses the managed review checkout path");
+      assert.equal(
+        execFileSync("git", ["-C", backupCwd, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+        frozenSha,
+        "backup reviewer must start at the frozen delivery commit after the drifted checkout is rebuilt",
+      );
+      assert.equal(
+        execFileSync("git", ["-C", backupCwd, "status", "--porcelain", "--untracked-files=no"], {
+          encoding: "utf8",
+        }).trim(),
+        "",
+        "rebuilt review checkout must carry no tracked modifications",
+      );
+      f.endPending();
+      await f.awaitOutcome(String(backupDispatch.payload.runtimeSessionId));
     } finally {
       await f.close();
     }

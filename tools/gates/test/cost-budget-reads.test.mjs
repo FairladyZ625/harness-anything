@@ -34,9 +34,9 @@ test("G38 production read inventory has registered measurements for every protoc
   validateReadCoverage(section, await readInventory(rootDir), READ_PROBES);
 });
 
-test("G38 dossier reads use the same bounded cut as accepted history grows", async () => {
+test("G38 dossier and submission-artifact reads use the same bounded cut as accepted history grows", async () => {
   const { measureReadScale } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs");
-  const probeIds = ["dossier-status", "dossier-content", "dossier-context"];
+  const probeIds = ["dossier-status", "dossier-content", "dossier-context", "task-submission-artifacts"];
   const small = await measureReadScale("sqlite", "task-history", 20, { probeIds });
   const large = await measureReadScale("sqlite", "task-history", 200, { probeIds });
   for (const id of probeIds) {
