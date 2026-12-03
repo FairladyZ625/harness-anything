@@ -10,6 +10,8 @@ import type { TaskProjectionQueries } from "@harness-anything/kernel";
 import {
   DISPATCH_LIFECYCLE_MODEL_VERSION,
   DISPATCH_LIFECYCLE_PAGE_LIMIT,
+  dispatchLifecycleEventTypes,
+  dispatchLifecycleTaskEventTypes,
   currentDispatchAttempt,
   dispatchGroupIsActive,
   dispatchLifecycleAddress,
@@ -25,7 +27,13 @@ import {
 } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
 import { withPostgresTransaction, type PostgresScopeClaims } from "../postgres/transaction.ts";
 import { deletePgProjectionValue, getPgProjectionValue, putPgProjectionValue } from "./pg-projection-values.ts";
-import { getActivePgProjectionValueBuffer, isBufferedProjectionValueModel } from "./pg-projection-value-buffer.ts";
+import {
+  attachPgProjectionValueBuffer,
+  detachPgProjectionValueBuffer,
+  getActivePgProjectionValueBuffer,
+  isBufferedProjectionValueModel,
+  PgProjectionValueBuffer,
+} from "./pg-projection-value-buffer.ts";
 import { readCutInTransaction } from "./pg-event-queries.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 
@@ -37,6 +45,8 @@ const GROUP = "dispatch-lifecycle-group",
   TASK = "dispatch-lifecycle-task",
   TASK_CAS_CONTEXT = "dispatch-lifecycle-task-lease";
 const MODELS = [GROUP, SESSION, DISPATCH, ACTIVE, EXECUTION, TASK, TASK_CAS_CONTEXT] as const;
+const BACKFILL_PAGE_SIZE = 500;
+const lifecycleEventTypes = [...dispatchLifecycleEventTypes, ...dispatchLifecycleTaskEventTypes];
 
 /** Fold one event; a rejected step leaves the group unchanged. */
 export async function projectPgDispatchLifecycle(
@@ -178,16 +188,34 @@ export async function backfillPgDispatchLifecycle(
     "DELETE FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model = ANY($4::text[])",
     [scope.tenantId, scope.projectId, scope.policyEpoch, [...MODELS]],
   );
-  const events = await client.query<{ event_json: string; readers: string[] }>(
-    "SELECT event_json, readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision",
-    keys,
-  );
-  let folded = 0;
-  for (const row of events.rows) {
-    const event = JSON.parse(row.event_json) as { readonly schema: string; readonly type: string };
-    if (!isDispatchLifecycleInput(event)) continue;
-    await projectPgDispatchLifecycle(client, { ...scope, readers: row.readers }, event);
-    folded++;
+  const buffer = new PgProjectionValueBuffer(scope),
+    eventTypes = [...lifecycleEventTypes],
+    schemas = ["agent-runtime-event/v1", "task-event/v1"];
+  attachPgProjectionValueBuffer(client, buffer);
+  let folded = 0,
+    afterRevision = 0;
+  try {
+    for (;;) {
+      const events = await client.query<{ revision: number; event_json: string; readers: string[] }>(
+        `SELECT revision, event_json, readers FROM ha_events
+         WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3
+           AND revision>$4 AND event_schema = ANY($5::text[]) AND event_type = ANY($6::text[])
+         ORDER BY revision LIMIT $7`,
+        [...keys, afterRevision, schemas, eventTypes, BACKFILL_PAGE_SIZE],
+      );
+      if (events.rows.length === 0) break;
+      for (const row of events.rows) {
+        afterRevision = Number(row.revision);
+        const event = JSON.parse(row.event_json) as { readonly schema: string; readonly type: string };
+        if (!isDispatchLifecycleInput(event)) continue;
+        await projectPgDispatchLifecycle(client, { ...scope, readers: row.readers }, event);
+        await buffer.flushIfNeeded(client);
+        folded++;
+      }
+    }
+    await buffer.flush(client);
+  } finally {
+    detachPgProjectionValueBuffer(client);
   }
   await client.query(
     `UPDATE ha_projection_meta SET dispatch_lifecycle_version=$4
