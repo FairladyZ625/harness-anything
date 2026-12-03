@@ -345,6 +345,7 @@
       "packages/application/src/queries/task-completion-read.ts#readTaskCompletion",
       "packages/daemon/src/daemon-host/task-review-dispatch.ts#dispatchTaskReview",
       "packages/daemon/src/daemon-host/task-review-dispatch.ts#spawnCutReviewDispatch",
+      "packages/daemon/src/daemon-host/task-git-fact-batch.ts#prefetch",
       "packages/daemon/src/daemon-host/task-witness-runner.ts#runCompletionSources",
       "packages/daemon/src/daemon-host/task-worktree.ts#prepareTaskStartWorktree",
       "packages/daemon/src/daemon-host/terminal-environment.ts#terminalEnvironment",

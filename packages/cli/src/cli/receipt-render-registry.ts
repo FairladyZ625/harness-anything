@@ -28,6 +28,7 @@ import {
 } from "./thin-command-schedule.ts";
 import { renderTodoList } from "./thin-command-todo.ts";
 import { kbCommandRenderers } from "./thin-command-kb.ts";
+import { renderSubmissionArtifacts } from "./submission-artifact-export.ts";
 
 export interface RenderedCliReceipt {
   readonly stream: "stdout" | "stderr";
@@ -37,6 +38,7 @@ export interface RenderedCliReceipt {
 type ReceiptRenderer = (receipt: Record<string, unknown>, explainRequestRefs?: readonly string[]) => string;
 
 const schemaRenderers = new Map<string, ReceiptRenderer>([
+  ["task-submission-artifacts/v1", renderSubmissionArtifacts],
   [
     "entity-action-explanation/v1",
     (receipt, explainRequestRefs) =>

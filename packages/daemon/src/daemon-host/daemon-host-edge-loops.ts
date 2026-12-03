@@ -45,6 +45,10 @@ export interface DaemonHostEdgeLoopsContext {
   readonly binding: DaemonHostApiContext["binding"];
   readonly oidc: DaemonHostApiContext["oidc"];
   readonly forwardRuntime: (request: RuntimeForwardingRequest) => Promise<JsonObject | null>;
+  readonly onAutoClaimTrigger: (
+    reason: string,
+    releasedTask?: { readonly repoId: string; readonly taskId: string },
+  ) => void;
   readonly fleetCenter: () => FleetTlsCenter | null;
 }
 
@@ -228,6 +232,10 @@ export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
     onFailure: async (candidate, error, signal) => {
       if (signal.aborted || ctx.closeSignal.aborted) return "continue" as const;
       if (autoDispatchSessionGuard.observeFailure(candidate.repoId, error)) return "continue" as const;
+      if (runtimeErrorCode(error) === "review_cut_superseded") {
+        queueMicrotask(() => ctx.onAutoClaimTrigger("review-cut-superseded"));
+        return "continue" as const;
+      }
       if (candidate.kind !== "review") return;
       const failure = {
         executionId: candidate.executionId,
@@ -333,8 +341,17 @@ export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
         );
     },
     onFailure: async (candidate, error, signal) => {
-      if (signal.aborted || ctx.closeSignal.aborted || runtimeErrorCode(error) === "execution_scope_mismatch")
+      const errorCode = runtimeErrorCode(error);
+      if (
+        signal.aborted ||
+        ctx.closeSignal.aborted ||
+        errorCode === "execution_scope_mismatch" ||
+        errorCode === "review_cut_superseded"
+      ) {
+        if (!signal.aborted && !ctx.closeSignal.aborted && errorCode === "review_cut_superseded")
+          triggerCenterReviewFallback("review-cut-superseded");
         return "continue" as const;
+      }
       const failure = {
         executionId: candidate.executionId,
         dispatchKey: candidate.dispatchKey,

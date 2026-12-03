@@ -5,7 +5,7 @@ import { DocReader } from "../DocReader.tsx";
 import { HtmlArtifactPreview } from "../HtmlArtifactPreview.tsx";
 import { buildDocTree, projectedDocuments } from "../../model/docTree.ts";
 import type { TaskRow } from "../../model/types.ts";
-import { useTaskDocumentListQuery, useTaskDocumentQuery } from "../../task-data.ts";
+import { useTaskDocumentListQuery, useTaskDocumentQuery, useTaskSubmissionArtifactsQuery } from "../../task-data.ts";
 import { BinaryArtifactPanel } from "../BinaryArtifactPanel.tsx";
 import { DocTree } from "./DocTree.tsx";
 import { isHtmlDocument } from "../../entity-locator-renderer.ts";
@@ -22,8 +22,10 @@ export function TaskDocumentSidebar(props: TaskDocumentSidebarProps) {
   const activeDoc = props.activeDoc;
   const onActiveDocChange = props.onActiveDocChange;
   const onOpenDoc = props.onOpenDoc;
+  const archived = task.visibility.archived;
   const documentList = useTaskDocumentListQuery(task.projectId, task.taskId);
-  const documents = useMemo(
+  const frozen = useTaskSubmissionArtifactsQuery(task.projectId, task.taskId, archived);
+  const projected = useMemo(
     () =>
       projectedDocuments(
         documentList.data?.status === "ready"
@@ -35,16 +37,29 @@ export function TaskDocumentSidebar(props: TaskDocumentSidebarProps) {
       ),
     [documentList.data],
   );
+  const documents = useMemo(() => {
+    if (!archived || !frozen.data) return projected;
+    const seen = new Set(projected.map((document) => document.path));
+    return [
+      ...projected,
+      ...projectedDocuments(
+        frozen.data.artifacts
+          .filter((artifact) => !seen.has(artifact.path))
+          .map((artifact) => ({ path: artifact.path })),
+      ),
+    ];
+  }, [archived, frozen.data, projected]);
   const tree = useMemo(() => buildDocTree(documents), [documents]);
+  const listReady = documentList.data?.status === "ready" || (archived && frozen.data !== undefined);
 
   useEffect(() => {
-    if (documentList.data?.status !== "ready") return;
+    if (!listReady) return;
     if (documents.length === 0) {
       if (activeDoc !== "") onActiveDocChange("");
       return;
     }
     if (!documents.some((document) => document.path === activeDoc)) onActiveDocChange(documents[0]!.path);
-  }, [activeDoc, documentList.data?.status, documents, onActiveDocChange]);
+  }, [activeDoc, documents, listReady, onActiveDocChange]);
 
   // 头部行不随树滚动(控件要一直在);树体在窗内自己滚,展开大树不扩大外层区域。
   return (
@@ -60,14 +75,21 @@ export function TaskDocumentSidebar(props: TaskDocumentSidebarProps) {
           <RegionLayoutControls />
         </span>
       </div>
+      {archived && frozen.data ? (
+        <p data-testid="archived-submission-artifacts" className="px-3 ui-micro text-text-faint">
+          已归档交付 · 账本 blob
+        </p>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3" data-testid="task-document-tree-scroll">
         {tree.length === 0 ? (
           <p className="border border-dashed border-border px-2 py-3 ui-meta leading-5 text-text-faint">
-            {documentList.isPending
+            {documentList.isPending || (archived && frozen.isPending)
               ? "正在读取任务包文件清单…"
-              : documentList.isError
-                ? `文件清单读取失败：${documentList.error.message}`
-                : "投影没有返回任务包文件。"}
+              : documentList.isError || frozen.isError
+                ? `文件清单读取失败：${(frozen.error ?? documentList.error)?.message ?? ""}`
+                : archived
+                  ? "归档交付没有可读取的提交产物。"
+                  : "投影没有返回任务包文件。"}
           </p>
         ) : (
           <DocTree nodes={tree} activeDoc={activeDoc} onSelectDoc={onOpenDoc} />
@@ -95,6 +117,7 @@ export function TaskFilesTab({
         taskId={task.taskId}
         path={activeDoc || null}
         packagePath={task.packagePath ?? null}
+        archived={task.visibility.archived}
         onOpenDoc={onOpenDoc}
       />
     </section>
@@ -107,12 +130,33 @@ interface TaskFileBodyProps {
   readonly path: string | null;
   /** 台账上的任务包路径(`tasks/<pkg>`);相对链接据此落回包内。 */
   readonly packagePath: string | null;
+  readonly archived: boolean;
   readonly onOpenDoc?: (path: string) => void;
 }
 
-function TaskFileBody({ repoId, taskId, path, packagePath, onOpenDoc }: TaskFileBodyProps) {
-  const document = useTaskDocumentQuery(repoId, taskId, path);
+function TaskFileBody({ repoId, taskId, path, packagePath, archived, onOpenDoc }: TaskFileBodyProps) {
+  const frozen = useTaskSubmissionArtifactsQuery(repoId, taskId, archived && path !== null);
+  const artifact = path === null ? undefined : frozen.data?.artifacts.find((candidate) => candidate.path === path);
+  const waitingForFrozen = archived && (path?.startsWith("artifacts/") ?? false) && frozen.isPending;
+  const document = useTaskDocumentQuery(repoId, taskId, artifact || waitingForFrozen ? null : path);
   if (!path) return <FileEmpty text="先从左侧选择一个任务包文件。" />;
+  if (archived && path.startsWith("artifacts/") && frozen.isPending) return <FileEmpty text="正在读取归档交付…" />;
+  if (artifact) {
+    if (artifact.encoding !== "utf8")
+      return (
+        <div data-testid="archived-submission-artifact-binary" className="ui-meta text-text-faint">
+          二进制交付 {artifact.size} 字节（{artifact.encoding}）。使用 ha task artifact read --out 导出。
+        </div>
+      );
+    return (
+      <DocReader
+        content={artifact.body}
+        status={{ testId: "task-document-status", text: "已归档交付 · 账本 blob" }}
+        packageBasePath={packagePath !== null ? `${packagePath}/${path}` : null}
+        onOpenPackageDoc={onOpenDoc}
+      />
+    );
+  }
   if (document.isPending) return <FileEmpty text="正在读取文档投影…" />;
   if (document.isError) return <p className="ui-meta text-danger">文档读取失败：{document.error.message}</p>;
   if (document.data.status !== "ready") return <FileEmpty text="文档投影尚未追平。" />;

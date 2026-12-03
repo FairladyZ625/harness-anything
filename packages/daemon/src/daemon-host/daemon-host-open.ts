@@ -411,6 +411,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     binding: hostBinding,
     oidc,
     forwardRuntime,
+    onAutoClaimTrigger: (reason, releasedTask) => extracted.onAutoClaimTrigger(reason, releasedTask),
     fleetCenter: () => fleetCenter,
   });
   const zombieReaper = openRuntimeZombieReaper({
@@ -449,8 +450,10 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             );
             return { ...binding, source: { kind: "node", nodeId } };
           },
-          readAccessToken: async (request) =>
-            resolveBoundAccessToken(await oidc.bind({ transportKind: "unix-socket" }, request.workspaceRoot)),
+          readAccessToken: async (request, rejectedAccessToken) =>
+            resolveBoundAccessToken(
+              await oidc.bind({ transportKind: "unix-socket" }, request.workspaceRoot, false, rejectedAccessToken),
+            ),
           controlBinding: async (request = location()) => {
             const binding = await hostBinding(request.workspaceRoot, { transportKind: "unix-socket" });
             return { ...binding, source: { kind: "node", nodeId } };

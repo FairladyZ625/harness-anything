@@ -1,6 +1,6 @@
 # Closeout
 
-这个文件是 issue 时物化的固定骨架，直接改写每一节的内容即可；提交只读取正文，不比较章节标题，也不检查是否还留着提示句。以公开 PR 交付的任务（repository-diff，且仓库有托管 origin）还必须写 `## 摘要` 与 `## 验证` 两节：`ha task submit` 与 PR 正文生成器调用同一个判定，缺任一节即拒绝并给出 closeout 路径。closeout 总结 verdict，但不能替代 fact 账本或 decision/relation。
+这个文件是 issue 时物化的固定骨架，直接改写每一节的内容即可；提交只读取正文，不比较章节标题，也不检查是否还留着提示句。以公开 PR 交付的任务（repository-diff，且仓库有托管 origin）必须填写全部中英双语必填节（`## Summary`、`## What Changed`、`## Verification`、`## 摘要`、`## 验证`）：`ha task submit` 与 PR 正文生成器调用同一个判定，缺任一节即拒绝并给出 closeout 路径。closeout 总结 verdict，但不能替代 fact 账本或 decision/relation。
 
 ## Summary
 
@@ -34,3 +34,11 @@ ADR-0027 D7）。
 写清楚这个问题为什么在这里不适用，而不是把这一节删掉。
 
 这是一个问题，不是一个勾选框。用打钩的方式回答它，就把它唯一的作用消掉了。
+
+## 摘要
+
+用中文总结完成的行为变化及其意义；仅公开 PR 交付（`repository-diff` 且仓库存在托管 origin）必填。
+
+## 验证
+
+用中文列出通过的检查命令、结果与评审结论；仅公开 PR 交付必填。

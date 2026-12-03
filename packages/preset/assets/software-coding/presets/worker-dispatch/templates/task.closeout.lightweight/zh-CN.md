@@ -13,3 +13,11 @@
 ## Verification
 
 一行测试命令与回执：写下你跑的命令和它的结果（退出码或通过计数）。其余适用的检查与已接受的残余风险，如有就附在本段内；本 profile 不设独立的 Residual Risk 与 Same Mechanism Elsewhere 段。
+
+## 摘要
+
+用中文总结本次交付的行为变化；仅公开 PR 交付（`repository-diff` 且仓库存在托管 origin）必填。
+
+## 验证
+
+用中文列出通过的验证命令与结果；仅公开 PR 交付必填。

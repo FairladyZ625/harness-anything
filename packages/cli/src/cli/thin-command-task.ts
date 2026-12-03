@@ -34,6 +34,7 @@ export function parseTask(
   if (delegatedParse !== undefined) return delegatedParse;
   if (id === "task-progress-append") return parseProgress(rootDir, repoId, json, args, inputs);
   if (id === "task-artifact-add") return parseTaskArtifactAdd(args, rootDir, repoId, json, inputs);
+  if (id === "task-artifact-read") return parseTaskArtifactRead(args, rootDir, repoId, json, inputs);
   if (id === "task-escalate") return parseTaskEscalate(args, rootDir, repoId, json, inputs, false);
   if (id === "task-escalation-resolve") return parseTaskEscalate(args, rootDir, repoId, json, inputs, true);
   const taskId = args[2];
@@ -204,6 +205,28 @@ function parseTaskShow(
         taskId: positional ?? flagged,
       })
     : rejected("missing_field", "Run ha task show <task-id>.", json);
+}
+
+function parseTaskArtifactRead(
+  args: readonly string[],
+  rootDir: SafePath,
+  repoId: string | undefined,
+  json: boolean,
+  inputs: ThinCliInputDirectory,
+): ThinParseResult {
+  const taskId = args[3];
+  if (!nonEmpty(taskId)) return rejected("missing_field", "Run ha task artifact read <task-id>.", json);
+  const parsed = parseProjected("task-artifact-read", args.slice(4), rootDir, repoId, json, inputs, { taskId });
+  if (!parsed.ok) return parsed;
+  const { out: exportDir, ...action } = parsed.command.action;
+  return {
+    ...parsed,
+    command: {
+      ...parsed.command,
+      action,
+      ...(typeof exportDir === "string" && exportDir.length > 0 ? { artifactExportDir: exportDir } : {}),
+    },
+  };
 }
 
 function parseTaskArtifactAdd(
