@@ -1772,10 +1772,7 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
         "daemonRuntimePolicy.defaultValue.runtime.unsettledTurnMaxContinuations",
       ],
     ],
-    [
-      "packages/daemon/src/daemon-host/runtime.ts",
-      ["daemonRuntimePolicy.defaultValue.daemon"],
-    ],
+    ["packages/daemon/src/daemon-host/runtime.ts", ["daemonRuntimePolicy.defaultValue.daemon"]],
     [
       "packages/daemon/src/daemon-host/daemon-host-recovery.ts",
       ["daemonRuntimePolicy.defaultValue.daemon.initialAttachConcurrency"],
