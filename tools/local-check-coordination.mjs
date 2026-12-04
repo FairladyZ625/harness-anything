@@ -28,15 +28,14 @@ export async function acquireLocalCheckLocks({
   const worktreeId = createHash("sha256").update(realpathSync(repoRoot)).digest("hex");
   const token = `${pid}-${randomUUID()}`;
   const worktreeLock = path.join(lockRoot, "worktrees", `${worktreeId}.lock`);
-  const slotLocks = Array.from({ length: maxConcurrency }, (_, index) =>
-    path.join(lockRoot, "slots", `${index}.lock`),
-  );
+  const slotLocks = Array.from({ length: maxConcurrency }, (_, index) => path.join(lockRoot, "slots", `${index}.lock`));
   let announcedWait = false;
 
   for (;;) {
     const worktreeOwner = acquireOne(worktreeLock, token, { pid, isAlive });
     if (worktreeOwner === null) {
-      if (!wait) throw new LocalCheckLockBusyError("a local check already runs in this worktree; --no-wait set, exiting.");
+      if (!wait)
+        throw new LocalCheckLockBusyError("a local check already runs in this worktree; --no-wait set, exiting.");
       if (!announcedWait) {
         console.log("Another local check is running in this worktree. Waiting for its lock...");
         announcedWait = true;
@@ -62,9 +61,7 @@ export async function acquireLocalCheckLocks({
 
     release(worktreeOwner, token);
     if (!wait) {
-      throw new LocalCheckLockBusyError(
-        `all ${maxConcurrency} local check slots are in use; --no-wait set, exiting.`,
-      );
+      throw new LocalCheckLockBusyError(`all ${maxConcurrency} local check slots are in use; --no-wait set, exiting.`);
     }
     if (!announcedWait) {
       console.log(`All ${maxConcurrency} local check slots are in use. Waiting for a host slot...`);

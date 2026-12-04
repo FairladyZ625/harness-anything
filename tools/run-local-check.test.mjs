@@ -107,9 +107,10 @@ test("worktree locks isolate repositories, cap host concurrency, wait, and rejec
   waiter.stdin.end();
   await Promise.all(
     [first, second, waiter].map(
-      (child) => new Promise((resolve, reject) => {
-        child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`worker exited ${code}`))));
-      }),
+      (child) =>
+        new Promise((resolve, reject) => {
+          child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`worker exited ${code}`))));
+        }),
     ),
   );
 });
@@ -130,7 +131,18 @@ test("stale PID locks are reclaimed", async (t) => {
 test("build cache restores matching workspace outputs and ignores changed source and main checkouts", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "worktree-build-cache-"));
   const cacheRoot = path.join(root, "cache");
-  const workspaces = ["kernel", "storage", "application", "authorization", "preset", "dsh-plugin", "daemon", "cli", "gui", "gui-fde"];
+  const workspaces = [
+    "kernel",
+    "storage",
+    "application",
+    "authorization",
+    "preset",
+    "dsh-plugin",
+    "daemon",
+    "cli",
+    "gui",
+    "gui-fde",
+  ];
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const createLinkedRepo = (repoRoot) => {
     mkdirSync(repoRoot, { recursive: true });

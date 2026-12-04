@@ -1,5 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -40,7 +52,8 @@ export function prewarmWorkspaceBuildCache({
     const packageRoot = path.join(repoRoot, "packages", workspace);
     const distTarget = path.join(packageRoot, "dist");
     const infoTarget = path.join(packageRoot, "tsconfig.tsbuildinfo");
-    if (!existsSync(distSource) || !existsSync(infoSource) || existsSync(distTarget) || existsSync(infoTarget)) continue;
+    if (!existsSync(distSource) || !existsSync(infoSource) || existsSync(distTarget) || existsSync(infoTarget))
+      continue;
 
     const stagedDist = `${distTarget}.restore-${randomUUID()}`;
     const stagedInfo = `${infoTarget}.restore-${randomUUID()}`;
@@ -59,7 +72,11 @@ export function prewarmWorkspaceBuildCache({
   return { enabled: true, restored, keys };
 }
 
-export function publishWorkspaceBuildCache({ repoRoot, keys, cacheRoot = path.join(tmpdir(), "harness-local-check-build-cache") }) {
+export function publishWorkspaceBuildCache({
+  repoRoot,
+  keys,
+  cacheRoot = path.join(tmpdir(), "harness-local-check-build-cache"),
+}) {
   if (!isLinkedWorktree(repoRoot)) return { published: [] };
   const published = [];
   mkdirSync(cacheRoot, { recursive: true });
@@ -93,8 +110,9 @@ export function publishWorkspaceBuildCache({ repoRoot, keys, cacheRoot = path.jo
 }
 
 function workspaceKeys(repoRoot) {
-  const compilerVersion = JSON.parse(readFileSync(path.join(repoRoot, "node_modules/typescript/package.json"), "utf8"))
-    .version;
+  const compilerVersion = JSON.parse(
+    readFileSync(path.join(repoRoot, "node_modules/typescript/package.json"), "utf8"),
+  ).version;
   const rootConfig = readFileSync(path.join(repoRoot, "tsconfig.json"));
   const rootLock = readFileSync(path.join(repoRoot, "package-lock.json"));
   const rootManifest = readFileSync(path.join(repoRoot, "package.json"));
@@ -103,7 +121,14 @@ function workspaceKeys(repoRoot) {
     if (memo.has(workspace)) return memo.get(workspace);
     const packageRoot = path.join(repoRoot, "packages", workspace);
     const hash = createHash("sha256");
-    hash.update(JSON.stringify([compilerVersion, rootConfig.toString("base64"), rootLock.toString("base64"), rootManifest.toString("base64")]));
+    hash.update(
+      JSON.stringify([
+        compilerVersion,
+        rootConfig.toString("base64"),
+        rootLock.toString("base64"),
+        rootManifest.toString("base64"),
+      ]),
+    );
     const packageJsonPath = path.join(packageRoot, "package.json");
     const configPath = path.join(packageRoot, "tsconfig.json");
     hash.update(readFileSync(packageJsonPath)).update(readFileSync(configPath));
