@@ -349,10 +349,26 @@ export async function proofFor(
         settings.reviewIndependence === "principal" &&
         execution !== undefined &&
         !isIndependentFrom(execution.actor, command.actor, settings.reviewIndependence),
-      externalCompletionEvidence = independentActor
-        ? false
-        : validExternalCompletionEvidence(command, projection, rootDir),
-      explicitlyUnreviewed = independentActor ? false : validNoIndependentReview(command, projection);
+      // A high effective tier keeps execution and verification apart: the dispatch-less escapes
+      // below record a dependent review, so they admit only cuts below high.
+      highRisk =
+        (execution?.submission?.riskTierAssessment?.effectiveTier ?? snapshot.task?.metadata?.riskTier) === "high",
+      externalCompletionEvidence =
+        independentActor || highRisk ? false : validExternalCompletionEvidence(command, projection, rootDir),
+      explicitlyUnreviewed = independentActor || highRisk ? false : validNoIndependentReview(command, projection);
+    if (
+      !independentActor &&
+      highRisk &&
+      (command.noIndependentReview === true || command.externalCompletionAnchor !== undefined)
+    )
+      throw cellCriterionError(
+        "actor_unauthorized",
+        "Task review actor independence proof was not satisfied: a high-risk cut requires a reviewer independent " +
+          "from the execution actor; noIndependentReview and externalCompletionAnchor admit only cuts below high.",
+        "review",
+        REVIEW_PROOF_CRITERION,
+        reviewCriterion.nextActions,
+      );
     if (!independentActor && !externalCompletionEvidence && !explicitlyUnreviewed) {
       // The dispatch lineage read exists only to explain this rejection, so it runs inside the branch.
       const dispatchlessExecution =
