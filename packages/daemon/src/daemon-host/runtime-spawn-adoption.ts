@@ -2,6 +2,7 @@ import { openCloudRuntime } from "./runtime-cloud-target.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_RUNTIME_STALL_TIMEOUT_MS,
+  dispatchOwner,
   dispatchOwnerForNode,
   sameWriteSource,
   type DispatchLifecycleView,
@@ -232,15 +233,23 @@ export async function adoptRuntimes(
                 "Dispatch is missing from its lifecycle.",
               );
             if (!view.attempt.fence.verified || view.attempt.fence.owner !== owner) return "foreign" as const;
-            const session = context.input.remote
-              ? await context.input.remote.readRuntimeSession(runtimeSessionId)
-              : context.requiredRuntimeProjection(context.input).readRuntimeSession(runtimeSessionId);
+            const session =
+              (context.input.remote
+                ? await context.input.remote.readRuntimeSession(runtimeSessionId)
+                : context.requiredRuntimeProjection(context.input).readRuntimeSession(runtimeSessionId)) ?? undefined;
             if (context.closed?.()) return "ready" as const;
-            if (!session) return "foreign" as const;
             const header = readDispatchStreamHeader(context.input.rootDir, dispatchId!);
+            if (!session && header) {
+              const dispatch = context.input.remote
+                  ? await context.input.remote.readRuntimeDispatch(runtimeSessionId)
+                  : readLocalDispatchForRecovery(context, runtimeSessionId),
+                dispatchSource = dispatch && dispatchOwner(dispatch.source);
+              if (!dispatch?.actor || !dispatchSource?.verified || dispatchSource.owner !== owner)
+                return "foreign" as const;
+            }
             if (!header) {
               const canProbeRecordedPid = !view.attempt.executionTarget;
-              if (view.attempt.stopProof === "proven_stopped" || canProbeRecordedPid) {
+              if (isViewStopProven(view.attempt.stopProof) || canProbeRecordedPid) {
                 const dispatch = context.input.remote
                   ? await context.input.remote.readRuntimeDispatch(runtimeSessionId)
                   : readLocalDispatchForRecovery(context, runtimeSessionId);
@@ -252,10 +261,11 @@ export async function adoptRuntimes(
                     ? dispatch.processGroupPid
                     : null;
                 const stopProven =
-                  view.attempt.stopProof === "proven_stopped" ||
+                  isViewStopProven(view.attempt.stopProof) ||
                   (recordedPid !== null && probeProcessGroup(recordedPid) === "proven_stopped");
-                if (stopProven && dispatch?.actor) {
-                  await settleMissingDispatchStream(context, session, dispatchId!, {
+                const dispatchSource = dispatch && dispatchOwner(dispatch.source);
+                if (stopProven && dispatch?.actor && dispatchSource?.verified && dispatchSource.owner === owner) {
+                  await settleMissingDispatchStream(context, runtimeSessionId, dispatchId!, {
                     actor: dispatch.actor,
                     source: dispatch.source,
                   });
@@ -358,7 +368,7 @@ export async function assertRuntimeRecoveryReady(
 
 async function settleMissingDispatchStream(
   context: RuntimeSpawnerContext,
-  session: RuntimeSessionSelection,
+  runtimeSessionId: string,
   dispatchId: string,
   binding: RuntimeBinding,
 ): Promise<void> {
@@ -367,14 +377,14 @@ async function settleMissingDispatchStream(
     opId = `runtime-recovery-${dispatchId}`;
   await context.publishRuntimeEvent(
     "runtime_session_exited",
-    { runtimeSessionId: session.runtimeSessionId },
+    { runtimeSessionId, dispatchId },
     `${opId}-exited`,
     binding,
   );
   await context.publishRuntimeEvent(
     "runtime_session_outcome_observed",
     {
-      runtimeSessionId: session.runtimeSessionId,
+      runtimeSessionId,
       outcome: "unknown",
       exitCode: null,
       resultRef: `artifact:runtime-result/sha256/${resultSha256}`,

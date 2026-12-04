@@ -89,7 +89,7 @@ const actionFields: Readonly<Record<RuntimeSessionActionId, readonly EntityActio
     field("controlReceipt", "json-object", false),
   ]),
   runtime_session_cancelled: Object.freeze([runtimeSessionId]),
-  runtime_session_exited: Object.freeze([runtimeSessionId]),
+  runtime_session_exited: Object.freeze([runtimeSessionId, field("dispatchId", "string", false)]),
   runtime_session_outcome_observed: Object.freeze([
     runtimeSessionId,
     field("outcome", "string", true, ["succeeded", "failed", "unknown", "cancelled", "stopped"]),
