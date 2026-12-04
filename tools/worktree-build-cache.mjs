@@ -46,7 +46,7 @@ export function prewarmWorkspaceBuildCache({
     const stagedInfo = `${infoTarget}.restore-${randomUUID()}`;
     try {
       cpSync(distSource, stagedDist, { recursive: true, errorOnExist: true });
-      copyFileSync(infoSource, stagedInfo, { flag: "wx" });
+      copyFileSync(infoSource, stagedInfo);
       if (existsSync(distTarget) || existsSync(infoTarget)) continue;
       renameSync(stagedDist, distTarget);
       renameSync(stagedInfo, infoTarget);
