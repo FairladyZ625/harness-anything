@@ -1119,6 +1119,8 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           readAccessToken = createFleetReplicaAccessTokenReader({
             config: {
               ...effectiveSyncPayload,
+              ...(matchingConfig?.endpoints ? { endpoints: matchingConfig.endpoints } : {}),
+              ...(matchingConfig?.loginUrls ? { loginUrls: matchingConfig.loginUrls } : {}),
               ...(matchingConfig?.loginUrl ? { loginUrl: matchingConfig.loginUrl } : {}),
               ...(matchingConfig?.loginRealm ? { loginRealm: matchingConfig.loginRealm } : {}),
               ...(matchingConfig?.loginServername ? { loginServername: matchingConfig.loginServername } : {}),
