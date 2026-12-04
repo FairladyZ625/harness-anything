@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/temporary-directory-cleanup.mjs#removeTemporaryDirectory:81d4946dc3e2b7d91aefcf232014f8b8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 408
+      },
+      {
+        "candidateId": "action:tools:tools/temporary-directory-cleanup.mjs#removeTemporaryDirectorySync:6c34930778cce0f8549fe71eeb799a78",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 407
+      }
+    ]
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-pr-body-workflow.mjs#main:1939fe1ee0138879229d631f2512aa34",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 17
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body-workflow.mjs#main:1ec3a432167ae63947ed4fc7c0834378",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 18
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body-workflow.mjs#main:76906672055e63e293978c12cc455a36",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 16
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body-workflow.mjs#printHelp:6593d20c4f2f1a870cbe8812cae97da8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 15
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body-workflow.mjs#printHelp:d877d1337a0d8cf41b3aca542a5eb05e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 14
+      }
+    ]
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/test-center-update.mjs#updateTestCenter:11c29f12e9e92f03d6718be61ab531b3",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.execFile.__promisify__",
+        "order": 411
+      },
+      {
+        "candidateId": "action:tools:tools/test-center-update.mjs#updateTestCenter:440bba063d8d621e83782880e44d5c27",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 412
+      },
+      {
+        "candidateId": "action:tools:tools/test-center-update.mjs#updateTestCenter:8c82f2484a0f3e517df987dd8cf0a8d7",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 413
+      },
+      {
+        "candidateId": "action:tools:tools/test-center-update.mjs#updateTestCenter:9560881f045b279b12cd833ffc7b1e4b",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.execFile.__promisify__",
+        "order": 410
+      },
+      {
+        "candidateId": "action:tools:tools/test-center-update.mjs#updateTestCenter:ce08fc928ec44bed13574f133cd7b751",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 409
+      }
+    ]
+  }
+}

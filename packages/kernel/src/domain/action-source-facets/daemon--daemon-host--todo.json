@@ -1,0 +1,26 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/todo-action.ts#runTodoAction.todoId:30f871a3d2c3777b96f4272e0843449f",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1225
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/todo-action.ts#runTodoAction:d4eea77d5206e85226e9c9a4024a0c17",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1226
+      }
+    ],
+    "todo-add": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/todo-action.ts#runTodoAction:3026cfab2e7274a19f0149669c0d0919",
+        "route": "todo-add",
+        "role": "effect",
+        "order": 2
+      }
+    ]
+  }
+}

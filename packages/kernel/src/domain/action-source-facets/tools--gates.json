@@ -1,0 +1,314 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/gates/authorization-flow-graph.mjs#buildFlowGraph.freeParameters:3c9fca234f4ad9f2418d646b2ccda49d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 57
+      },
+      {
+        "candidateId": "action:tools:tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.traceDescriptor.visit:1eac277935cdb8eca8746986f90055e4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 58
+      },
+      {
+        "candidateId": "action:tools:tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.traceDescriptor.walkIf:1eac277935cdb8eca8746986f90055e4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 59
+      },
+      {
+        "candidateId": "action:tools:tools/gates/authorization-flow-trace.mjs#makeAuthorizationTracer.traceDescriptor.walkSwitch:e5866848db7103165856364612a51f2f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 60
+      },
+      {
+        "candidateId": "action:tools:tools/gates/authorization-provider-boundary.mjs#providerLineFingerprint:3af3461df438d6c33b9b341f9691dddf",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 61
+      },
+      {
+        "candidateId": "action:tools:tools/gates/canonical-event-compat.mjs#gitBlobSha:812a9aec8f696d1fbc70e065f9227005",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 62
+      },
+      {
+        "candidateId": "action:tools:tools/gates/canonical-event-compat.mjs#gitBlobSha:f5f96c3e99c5a146a95626f18159dea2",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 63
+      },
+      {
+        "candidateId": "action:tools:tools/gates/canonical-event-compat.mjs#positionFixtureProjection:31a136cbf3d8348cd76cbd38a8d69a5d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 65
+      },
+      {
+        "candidateId": "action:tools:tools/gates/canonical-event-compat.mjs#projectFrozenDaemonResponses:adafbf90e7de339d1089ee2fde9068a2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 66
+      },
+      {
+        "candidateId": "action:tools:tools/gates/canonical-event-compat.mjs#readContentObject:b46bd6134bb1a6e160a70fe1b0801eba",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 64
+      },
+      {
+        "candidateId": "action:tools:tools/gates/clean-build.mjs#evaluateCleanBuild.result:5e3c47d59c8ee4a820e2377c2bd635a1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/gates/clean-build.mjs#run",
+        "order": 67
+      },
+      {
+        "candidateId": "action:tools:tools/gates/clean-build.mjs#evaluateCleanBuild.result:b12525da79f4722eaeb512cfc6afef89",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/gates/clean-build.mjs#run",
+        "order": 68
+      },
+      {
+        "candidateId": "action:tools:tools/gates/combine-pr-bodies.mjs#main:9211c7538d5499bdf3ec4b909f9f0c56",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 71
+      },
+      {
+        "candidateId": "action:tools:tools/gates/combine-pr-bodies.mjs#printHelp:6593d20c4f2f1a870cbe8812cae97da8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 70
+      },
+      {
+        "candidateId": "action:tools:tools/gates/combine-pr-bodies.mjs#printHelp:a4406ca6d13b0b636a06553353b61925",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 69
+      },
+      {
+        "candidateId": "action:tools:tools/gates/cost-budget-read-lane.mjs#runReadLane:85e01b52b33ec016bf1d5a8d36203934",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 72
+      },
+      {
+        "candidateId": "action:tools:tools/gates/cost-budget.mjs#canonicalWriteActions.sourceDigest:76d0d607b60c1addc47fad9578849052",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 75
+      },
+      {
+        "candidateId": "action:tools:tools/gates/cost-budget.mjs#canonicalWriteActions:8376de88fcdcef59ae6331477a68153a",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 76
+      },
+      {
+        "candidateId": "action:tools:tools/gates/cost-budget.mjs#measureProjectionRebuild:766e193fc233a1d8dc72555108501fc3",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/sqlite-task-event-store.ts#SqliteCanonicalEventStore.append",
+        "order": 74
+      },
+      {
+        "candidateId": "action:tools:tools/gates/cost-budget.mjs#measureProjectionRebuild:993bd809507d4cd45ed0185330aaf94e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 73
+      },
+      {
+        "candidateId": "action:tools:tools/gates/eslint-rules/no-swallowed-failure.js#contentHash:f893be47d4243e8385792b15695da48a",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 77
+      },
+      {
+        "candidateId": "action:tools:tools/gates/eslint-rules/process-port-only.js#fingerprint:f893be47d4243e8385792b15695da48a",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 78
+      },
+      {
+        "candidateId": "action:tools:tools/gates/import-cycle-graph.mjs#stronglyConnectedComponents.strongConnect:434b6ab508f8aa39e89e6c109814caea",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 79
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke-process.mjs#localDaemonSocketEndpoint.hash:5d0336bcd10abf44eca03ff6f3bac2e4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 430
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke-process.mjs#removeDirectorySafely:3dbef057bf60e434ec4ed1f7ff722422",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 426
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke-process.mjs#requestOwnedDaemonCooperativeStop.sendRpc:296d49d59513dbcaa7b63a29c6bea9f1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 431
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke-process.mjs#runBoundedCommandAsync.child:24d31ff23434f29d9ba20653414d112e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 427
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke-process.mjs#spawnOwnedDaemon.child:87e1f1887afe0ccd60c7e02927edb091",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 429
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke.mjs#buildWorkspacePackage:a7bd49f3352fbc05b92180fdbad63507",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 428
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke.mjs#packAndInstallArm64Packages:8ec7ff51fdb6cc1cb028b5bd54ed26a4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 423
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke.mjs#runPackagedDaemonAndEdgeSmoke:b7333ff7f6305b6dbb503ce3c1f56bfb",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 424
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke.mjs#verifyNodePty.child:0ad2bc9ab81156900dfaf720ada90305",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/node-pty/typings/node-pty.d.ts#node-pty.spawn",
+        "order": 421
+      },
+      {
+        "candidateId": "action:tools:tools/gates/linux-arm64-smoke.mjs#verifyNodeSqlite:c457ff497d6aaad85c6476fb52d24117",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 422
+      },
+      {
+        "candidateId": "action:tools:tools/gates/ontology-closure-scan.mjs#scanOntologyText.visit.hash:d86e15eaca87ccdbb5b93ac03de17408",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 80
+      },
+      {
+        "candidateId": "action:tools:tools/gates/ontology-closure-scan.mjs#scanOntologyText.visit:2ff918178f46f4f47fe65b80a6b36f27",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 82
+      },
+      {
+        "candidateId": "action:tools:tools/gates/ontology-closure-scan.mjs#scanOntologyText.visit:782cf46f352ec846ee3af9b823155b7f",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 81
+      },
+      {
+        "candidateId": "action:tools:tools/gates/production-delta.mjs#reportComputedDelta:9ea27a44f572af95f8221c54bd0e5573",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.appendFileSync",
+        "order": 83
+      },
+      {
+        "candidateId": "action:tools:tools/gates/receipt-verify.mjs#signReceipt:567a8699abbecee9cd9c3fa9a200f5f6",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hmac.update",
+        "order": 84
+      },
+      {
+        "candidateId": "action:tools:tools/gates/render-task-pr-body.mjs#main:6f62f4bdac1e2fd81fd78d5f623e4e85",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 85
+      },
+      {
+        "candidateId": "action:tools:tools/gates/sample-canonical-events.mjs#sha256:ed35f90e307750d3519268d2434125b0",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 86
+      },
+      {
+        "candidateId": "action:tools:tools/gates/sample-canonical-events.mjs#visitGitObjects.child:f85bc9e1d46304a9dff442d616a0a88d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 87
+      },
+      {
+        "candidateId": "action:tools:tools/gates/sample-canonical-events.mjs#writeCanonicalEventSamples:4bb6343cff7e3c30929b51400f248e9f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 88
+      },
+      {
+        "candidateId": "action:tools:tools/gates/sample-canonical-events.mjs#writeCanonicalEventSamples:ce3f592b9997b531d751a21b8703530f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 89
+      },
+      {
+        "candidateId": "action:tools:tools/gates/sample-canonical-events.mjs#writeCanonicalEventSamples:e474ebc20380ec3f16d5dcbc99a08f49",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 90
+      },
+      {
+        "candidateId": "action:tools:tools/gates/state-residency.mjs#finding.digest:fde6027e18350fed38b01c2061a88804",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 91
+      },
+      {
+        "candidateId": "action:tools:tools/gates/windows-first-run.mjs#evaluateWindowsFirstRun:7c47df6b100f2598e08cb3860b5446bf",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 92
+      }
+    ]
+  }
+}

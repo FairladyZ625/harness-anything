@@ -1,0 +1,104 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#decisionPackage:4d72c52e85609b21c93fffb09cc34359",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 302
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#eventFile:66db6864563b30dc62bfaf337f1fe717",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 304
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#factPackage:f5d2a96611112d94b9141f7da97e225b",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 303
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#main:273bf23c419aa2978d8e68f70e0f4b94",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 305
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#main:7e7f9fff98544c27f769be5f1cb70f11",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 306
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#taskPackage:036be55a642df5fb2ab4f2ab7c485cab",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 300
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#taskPackage:0a7012fd1d766ab120aaaa6f3ac36085",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 294
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#taskPackage:72adeddd727843770b93daeee41ab13f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 297
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#taskPackage:8f7bf3633a9158e4bf8f0bd8096ddcb1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 296
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#taskPackage:b991bd3e5a79eaa5cdb28edecb4bd0b9",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 295
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#taskPackage:be009dd24ac2e765b52278f58bf9f30d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 301
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#taskPackage:d27255a773d9a33eb2271a3d07fa5080",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 299
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#taskPackage:edc73cddbbc0c8adf8de54fa29620890",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/scale/generate.mjs#write",
+        "order": 298
+      },
+      {
+        "candidateId": "action:tools:tools/scale/generate.mjs#write:bb4a62d743124513a0c899faccd0c3ea",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 293
+      }
+    ]
+  }
+}

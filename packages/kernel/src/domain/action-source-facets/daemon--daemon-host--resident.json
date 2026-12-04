@@ -1,0 +1,130 @@
+{
+  "sources": {
+    "ceo-approve": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.archiveOrCancelUnleased.archived:e20ac7f1152c29d480108f55e16803b8",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.archiveOrCancelUnleased.cancelled:406e4c66becb15b2c4f71a0b43762e23",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.archiveOrCancelUnleased.released:f26a9405b3c945c73ec8e4965a77d38f",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.archiveOrCancelUnleased.shown:70ca165c4795462b000d9cd0aee84709",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.createTask.receipt:7abdc4debe73e4162c9561b424f56a2f",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.startExistingTask.shown:70ca165c4795462b000d9cd0aee84709",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.startExistingTask.started:30852e29a2d9d015eaf2ef674a67bfa5",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.syncTaskPlan.shown:70ca165c4795462b000d9cd0aee84709",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.syncTaskPlan.submitted:ec4bfedfa5c617ea0f2f4d1ee1c2876c",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.assignToNode.assigned:4e7754ae9425e4b1955f51d49c121a1b",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.assignToNode.shown:70ca165c4795462b000d9cd0aee84709",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.dispatchAgent.shown:70ca165c4795462b000d9cd0aee84709",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.dispatchAgent.started:30852e29a2d9d015eaf2ef674a67bfa5",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.promote.receipt:f9fc0fc46931d13370241ad86343c8ac",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.reportTerminalOutcome.receipt:3bcdc1252cd55f1797e63838ced0121e",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.supersedeTask.released:40df9a532ac3c3a9995b52e71cd6d7aa",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.supersedeTask.shown:70ca165c4795462b000d9cd0aee84709",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.supersedeTask.transitioned:c91475cc66ec52d2e39d11bc481460ed",
+        "route": "ceo-approve"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#syncResidentCeoPromotedTaskOutcomes.shown:809d759c406ca7feb8318e52f51f548b",
+        "route": "ceo-approve"
+      }
+    ],
+    "ceo-config": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.peerAsk.receipt:07cd9c76730d2e8376da5f7d57c73cac",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-action-executor.ts#makeResidentCeoExtendedActionMethods.peerReply.receipt:9b6f528ac14044c90d61101d6202111f",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#lookupOpenPeerRequest.receipt:8ebcee0bb2001254284114be18157e1e",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.execute.receipt:982f5db603ba46335cbf45ec15ed7ec8",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-ha-broker.ts#makeResidentCeoHaBroker.taskLeaseOwnership.shown:0fa2259f3cd3731be852b27a49246995",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-profile-store.ts#openResidentCeoProfileStore.write:95dc514598a4657c1c4ae3480de2f19b",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.acknowledgeResidentCeoPeer.reply:7e250c8a72d653aa08d5e7d049462d13",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.restoreResidentCeos:574f16f0b8f13db6819f707100890abc",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onIteration.receipt:1f2b4d7b8ecc40d945ea7977d78a9e79",
+        "route": "ceo-config"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onStopped:5d93495c314b2642dad4340b4b7b0bb6",
+        "route": "ceo-config"
+      }
+    ],
+    "ceo-reject": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#makeResidentCeoDelegationExecutor.rejectPeerRequest.receipt:b66309a4633fe343cf66078041242979",
+        "route": "ceo-reject"
+      }
+    ]
+  }
+}

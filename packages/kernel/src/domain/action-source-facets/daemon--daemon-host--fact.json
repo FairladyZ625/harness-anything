@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fact-observed-commit.ts#withObservedCommit.canonical:117d3cc6999a8e99a289a1a9188e0a83",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/process-port.ts#makeGitReadinessSource.run",
+        "order": 1181
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fact-observed-commit.ts#withObservedCommit.head:48e1258a2a1e57bda20fcf90ec9930c2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/process-port.ts#makeGitReadinessSource.run",
+        "order": 1180
+      }
+    ]
+  }
+}

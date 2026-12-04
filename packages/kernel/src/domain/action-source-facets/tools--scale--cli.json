@@ -1,0 +1,816 @@
+{
+  "sources": {
+    "agent-delete": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:582723dbfa1790e55b25b532bf4cc843",
+        "route": "agent-delete",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "agent-install": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:aae1206508d25e53509b286dc3c3567d",
+        "route": "agent-install",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 7
+      }
+    ],
+    "daemon-start": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:34d7319835fbf7b4517b9271a22b4323",
+        "route": "daemon-start",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "daemon-stop": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#stopDaemon.stopped:6a97d03f9699256dba9b8d76cb75a2ee",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 2
+      }
+    ],
+    "decision-accept": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:3528424ae45d4349697f2ab79a199087",
+        "route": "decision-accept",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-amend": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:082440e4d36dbf27178513e46e48dee3",
+        "route": "decision-amend",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-claim-add": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:b781fded774cdeed81918ea24d4c46e2",
+        "route": "decision-claim-add",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-claim-fulfill": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:4c6352b7cbbcf9bc1bbd68718946ca92",
+        "route": "decision-claim-fulfill",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-defer": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:c6826ba63d0746cc94de6844c439eb6f",
+        "route": "decision-defer",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-propose": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:853f1ccd3dd438d785c17c78c0fe327e",
+        "route": "decision-propose",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-reckon": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:6dbe9728c60d4a06303d3dacfdda8c6c",
+        "route": "decision-reckon",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-reject": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:03355dd92aef9c0d8bcf6dc1dde04a8b",
+        "route": "decision-reject",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-repin": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:00ea49bd866cda5c6d1ccb115516fbe9",
+        "route": "decision-repin",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-retire": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:1e483623af814ae3d749ac02d215e355",
+        "route": "decision-retire",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "decision-transition": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:1511225cd79c6aa35b8869ec2c04fb5a",
+        "route": "decision-transition",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "distill-candidate": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:3b61d30afbba351d03238aa35cead0a7",
+        "route": "distill-candidate",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "distill-promote": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:8c492f39daf82f04135ee9c96c2222f5",
+        "route": "distill-promote",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "doc-materialize": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:e8af67f5bf458eca21045d483c6f1a84",
+        "route": "doc-materialize",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 2
+      }
+    ],
+    "doc-retire": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:78904356f7068ba19700f3e8e8b12981",
+        "route": "doc-retire",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "doc-submit": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:8a337dd9bc156cab40fe6d111e787dd4",
+        "route": "doc-sync-submit",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 8
+      }
+    ],
+    "entity-archive": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:3f35df3242e71e0976d420118be35bb8",
+        "route": "entity-archive",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "entity-delete": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:b3a6295aaae1b6ec9d1dc0c04fe263ff",
+        "route": "entity-delete",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "entity-import": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:498cd02a2642723392324b53762c825d",
+        "route": "entity-import",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "entity-pin": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:f0c1767f321fffa510ccc11901dd5739",
+        "route": "task-pin",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "entity-unpin": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:4b37d14eeb0ff919c1551cac2e58251d",
+        "route": "task-unpin",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "entity-update": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:811f3eba91db9ce94f1f5542d1b6d693",
+        "route": "entity-update",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "fact-reclassify": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:4b19ea0700d31f56c1da7312100b525f",
+        "route": "fact-reclassify",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "fact-record": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:b2974dec33e1453cb09d550ad456fade",
+        "route": "fact-record",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 3
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:f8b17872781e0e25316eb946723a8eb4",
+        "route": "fact-record",
+        "role": "client",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 2
+      }
+    ],
+    "fact-type-register": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:ae62b017d4a569bbb51db752670aabfb",
+        "route": "fact-type-register",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "ledger-backup": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:ba0bb8131ad86b9d0cc41730c975440a",
+        "route": "ledger-backup",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 1
+      }
+    ],
+    "ledger-restore-drill": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:4c07bf1335dedd91b5ae29d29f81af0a",
+        "route": "ledger-restore-drill",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#digestRows.sha256:092ae3d8cd38b787f7c7a8437b774fb4",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 280
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:0d306349dbe25475668892a2bf306b07",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 420
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:4a330738645388191b6f1abd0fc67a12",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 419
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:a9fe792adda3e8db3775758f42ed3ee0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 418
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:05e0aa5d19a57b478e5ea61b2129426c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 278
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:4df25a4154e738ba2fe388f85f8ece2e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 277
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:75217bd5ce16b8476fe2f26354a9193d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 276
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:d4477a9bfb05b35339d0aabc4fe0d0a4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 275
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:fa7f185832d6f43cdcdb505896f8ec24",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 279
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.oracles.mjs#readbackOracle.digest:0ccc268ada852fcc8fe826cf1b3f3227",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 281
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#benchContext.realizePlan:11d471d5fc225501d4ffc16bce48a939",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 288
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#benchContext.repoFile:7531def611480f5ff103a16d0eceafc8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 287
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#benchContext.review:c8ddb5b92bf66c8117fe4a7227b90e6d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 291
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#benchContext.writeCloseout:177271052e42a42dff848ecb01182f44",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 289
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#benchContext.writeCloseout:99a697fd2a05a778b302c7f0bc02e8d6",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 290
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#benchContext.writeJson:ed8b9a4c6a53d4f2c3cd3ed3ed99e44d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 286
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#hashIndex:b30863686ae0aaf07179a26fff11db84",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 292
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#importOp:5ac302fe7784067491af36cb81850ab3",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 285
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#importOp:b9f89912e55af652940619d945c9b6cd",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 284
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#issueServer.server:3304d9eafdcd04a74c4b6831c94f712c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 283
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.workload.mjs#nonce:e12dfa488326ae21981cbd35c6f54785",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 282
+      }
+    ],
+    "preset-install": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:d813596bc213a847cddf3b47b3fef449",
+        "route": "preset-install",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 4
+      }
+    ],
+    "preset-seed": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:d40ee674065b65cb7e597c993896f112",
+        "route": "preset-seed",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 3
+      }
+    ],
+    "preset-uninstall": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:d3520a317ed06946e57a1d739c5d0517",
+        "route": "preset-uninstall",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 1
+      }
+    ],
+    "preset-upgrade": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:e120cb72493c5168225fde028e5d4778",
+        "route": "preset-upgrade",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 2
+      }
+    ],
+    "projection-rebuild": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:d45570a10b24d67a82f7097e037429b2",
+        "route": "daemon-projection-rebuild",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "relation-reconfirm": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:a99611a7789beb34c3d46f377c191adf",
+        "route": "relation-reconfirm",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "relation-relate": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:bc1eab28a03dabfc241aeb00af18e45c",
+        "route": "relation-relate",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 3
+      }
+    ],
+    "relation-unrelate": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:f9a36be1a755c8c85390a6a6da8b0bf6",
+        "route": "relation-unrelate",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "repo-bootstrap": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:f67f31b7475330cff10ad44e0a07ba3a",
+        "route": "repo-bootstrap",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 3
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeReadBenchCommand.runRead:06b7dd18fda34ee0a9ae04c8000069df",
+        "route": "repository-read",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 153
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:26c917913640e7495c41db2e0040a01a",
+        "route": "repository-read",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 146
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:44e56f1f6a60907a5d22273cb5014ba0",
+        "route": "repository-read",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 147
+      },
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main:e9d649db7ef1b3387d4709e57aa76700",
+        "route": "task-show",
+        "role": "client",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 145
+      }
+    ],
+    "runtime-instance-create": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:709e82ddf0901a01ae20520c90dd2811",
+        "route": "runtime-instance-create",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "runtime-instance-delete": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:bd9c5a88220ec838ba1ccd0c6907075d",
+        "route": "runtime-instance-delete",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "runtime-instance-list": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:0bf82ef094d2f5eb84edc77fa2bc1b1c",
+        "route": "runtime-instance-list",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "runtime-instance-show": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:6d3edd1f0133ec064123925d23b79d1e",
+        "route": "runtime-instance-show",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "runtime-instance-update": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:5760456c8a5823b0205c52adfb0064db",
+        "route": "runtime-instance-update",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "schedule-create": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:87cf30b7843a1ad1dddc43f1f124af70",
+        "route": "schedule-create",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 2
+      }
+    ],
+    "schedule-delete": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:4f01ef5317719b611a0a97132fb761b2",
+        "route": "schedule-delete",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "schedule-disable": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:9d9db6541164dee948a790c8661d7adc",
+        "route": "schedule-disable",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "schedule-update": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:7275c5c5a898eaa57999dd1c0981daa8",
+        "route": "schedule-update",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "settings-update": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:e114a5215ac2023c03ab2a03c695abe4",
+        "route": "settings-update",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 2
+      }
+    ],
+    "squad-delete": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:965dcb99ba16258fc12ca89f8a90a65d",
+        "route": "squad-delete",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "squad-install": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:3a009ac121a64a9e22cc4af6d51b548e",
+        "route": "squad-install",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-amend": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:b507a5cce0442142b87f7663ca58e6e1",
+        "route": "task-amend",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 1
+      }
+    ],
+    "task-archive": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:00fef3a441186bb6567a8b538f79bcf6",
+        "route": "task-archive",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-artifact-add": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:517aa2f5dd5e4b0b54e0664dd466629a",
+        "route": "task-artifact-add",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 4
+      }
+    ],
+    "task-complete": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:5a9a49a8c9b328fc830591e2aa1dc597",
+        "route": "task-complete",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-contract-migrate": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:893220db289410a070b15bd0e0cfb979",
+        "route": "task-contract-migrate",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-create": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:8d9da53c13f1bcbfa40f69d5721c18cd",
+        "route": "task-create",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 10
+      }
+    ],
+    "task-declare-executor": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:b3cd49cc112df87c5afa8e478924f224",
+        "route": "task-declare-executor",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 1
+      }
+    ],
+    "task-delete": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:5191629efda20fd86f16bb97df658808",
+        "route": "task-delete",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-progress-append": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:7735c983767fc655faece8db003a5da5",
+        "route": "task-progress-append",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 1
+      }
+    ],
+    "task-release": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:72e08bde94bc5234af09233eea312242",
+        "route": "task-release",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-reopen": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:9b707ba006ba78dbed07e5ba25345f0e",
+        "route": "task-reopen",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-review-consent": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:94c49ac951f47c04272ff02b1b5712f3",
+        "route": "task-review-consent",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-review-execution": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:c552f33df8b71881cfa57012515e7adf",
+        "route": "task-review-execution",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 1
+      }
+    ],
+    "task-start": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:f2c78e6a198973a255e3df7e90284e31",
+        "route": "task-start",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 3
+      }
+    ],
+    "task-submit": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:ab5f4d17780b060adfa70a2c33dd389c",
+        "route": "task-submit",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 25
+      }
+    ],
+    "task-supersede": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:3bde91843b1bf991877cba39cdd66db8",
+        "route": "task-supersede",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ],
+    "task-transition": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:5637d761228f164c5065617e8138682e",
+        "route": "task-transition",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 1
+      }
+    ],
+    "vertical-declaration-migrate": [
+      {
+        "candidateId": "action:tools:tools/scale/cli-entity-bench.mjs#main.invokeBenchCommand:abddfbe281e8d1c7364ef39b76f6ec43",
+        "route": "vertical-declaration-migrate",
+        "role": "client",
+        "port": "tools/stress/entity-cli-calibration.fixture.mjs#fixture.invoke",
+        "order": 0
+      }
+    ]
+  }
+}

@@ -301,7 +301,7 @@ test("incremental selection follows reverse import, re-export, type and dynamic 
 test("shared contracts, routing, graph infrastructure and unknown production inputs force the full descriptor set", () => {
   for (const file of [
     "packages/kernel/src/ports/authorization-port.ts",
-    "packages/kernel/src/domain/action-source-facets/daemon.json",
+    "packages/kernel/src/domain/action-source-facets/daemon--daemon-host--daemon.json",
     "packages/kernel/src/domain/source-contract-facets/daemon.json",
     "packages/daemon/src/daemon-host/protocol/daemon-protocol.contract.ts",
     ...["open", "api", "command", "action-context", "action-dispatch", "command-run"].map(

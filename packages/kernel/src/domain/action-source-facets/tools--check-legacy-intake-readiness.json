@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-legacy-intake-readiness.mjs#runGitCheckIgnoreChunk:04d8d6b51d298f77d68eb6920cb1606c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawnSync",
+        "order": 10
+      },
+      {
+        "candidateId": "action:tools:tools/check-legacy-intake-readiness.mjs#runGitCheckIgnoreChunk:7f97d2fdcfbc6aefb02ca16c73f65a00",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 11
+      },
+      {
+        "candidateId": "action:tools:tools/check-legacy-intake-readiness.mjs#runGitCheckIgnoreChunk:af4262d66bdbcd6b744cbe386a657675",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawnSync",
+        "order": 8
+      },
+      {
+        "candidateId": "action:tools:tools/check-legacy-intake-readiness.mjs#runGitCheckIgnoreChunk:cb69e616c45a25dc4d6229e0fe10d817",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 9
+      }
+    ]
+  }
+}

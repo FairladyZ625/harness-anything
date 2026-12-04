@@ -1,0 +1,153 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-basebackup-worker.ts#<module>:6199fd9a6aba5b1b2fcfb90f14604e7b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 19
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-basebackup-worker.ts#<module>:d5a7718735d70577dd06dd357b8d3eed",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/tar/dist/esm/server/index.d.ts#create",
+        "order": 18
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-basebackup.ts#startBaseBackup.abort:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 21
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-basebackup.ts#startBaseBackup:71e952bb81e431c9be044e268123bf93",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/diagnostics_channel.d.ts#diagnostics_channel.Channel.publish",
+        "order": 23
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-basebackup.ts#startBaseBackup:baf607380caf38f4e696e86355016848",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/diagnostics_channel.d.ts#diagnostics_channel.Channel.publish",
+        "order": 20
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-basebackup.ts#startBaseBackup:e62d9da5d200b4c674cd113d9254ca94",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/diagnostics_channel.d.ts#diagnostics_channel.Channel.publish",
+        "order": 22
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-delivery-lease.ts#replicaDeliveryLeases.claim:ef3b9fdb979cc060327eae3407bac489",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 24
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-delivery-lease.ts#replicaDeliveryLeases.record:01baff2c40581dfe7f37fa8eb3f1eb71",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 28
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-delivery-lease.ts#replicaDeliveryLeases.record:a3ba348be6a73980bcb200418be79576",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 27
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-delivery-lease.ts#replicaDeliveryLeases.release:3d8bda60e3b57f7f8bb4c8ccad22640b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 26
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-delivery-lease.ts#replicaDeliveryLeases.renew.renewed:38f169ca0e87df66405ede8824f6e588",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 25
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-delivery-lease.ts#replicaDeliveryLeases.retire:5410fd32f74034cab145279f8032dc34",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 30
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-delivery-lease.ts#replicaDeliveryLeases.retire:91c57d0cce5b35b7813a854ce433e358",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 29
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-seed.ts#hydrateReplicaSeed:3a605ecd6580562dc6c9ad7353e09269",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 31
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replica-seed.ts#hydrateReplicaSeed:af754cc0b32d9cbebc6d81d9fe64a1e7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 32
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replication-slot.ts#openReplicationSlots.claim:460103765887b7383122e357de782d71",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/fleet-replication-slot.ts#openSqliteReplicationSlots.claim",
+        "order": 36
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replication-slot.ts#openSqliteReplicationSlots.acknowledge.result:f47f529c147efe3511806897507d1bd1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 33
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replication-slot.ts#openSqliteReplicationSlots.invalidateOffline:6282ad4328b549def92b875631028e02",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 35
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replication-slot.ts#openSqliteReplicationSlots.removeNode:b19cf26a5acb9da715ef31df8cb8cd3b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 34
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-basebackup-worker.ts#<module>:458ee87f02a8be7ef072be4d53d5eb6f",
+        "route": "repository-read",
+        "role": "support",
+        "order": 37
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/fleet-replication-slot.ts#createReplicationRetention.pin:c1194f91beb2d7f16f5785e57ec89d15",
+        "route": "repository-read",
+        "role": "support",
+        "order": 38
+      }
+    ]
+  }
+}

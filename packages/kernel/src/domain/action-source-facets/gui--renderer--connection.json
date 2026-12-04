@@ -1,0 +1,22 @@
+{
+  "sources": {
+    "daemon-connection-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/connection-admin-client.ts#updateConnection:8465ba27e7a7cf67885be1354d108167",
+        "route": "daemon-connection-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/connection-admin-client.ts#ConnectionsBridge.update",
+        "order": 1
+      }
+    ],
+    "daemon-repo-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/connection-admin-client.ts#updateRepo:0bb5bf6b09e73d119dca98e025ce2232",
+        "route": "daemon-repo-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/connection-admin-client.ts#RepoAdminBridge.update",
+        "order": 1
+      }
+    ]
+  }
+}

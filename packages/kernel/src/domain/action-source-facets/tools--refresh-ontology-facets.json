@@ -1,0 +1,19 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/refresh-ontology-facets.mjs#writeOntologyFacetShards:35515328ad449afe029ddd830295a5e4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync"
+      },
+      {
+        "candidateId": "action:tools:tools/refresh-ontology-facets.mjs#writeOntologyFacetShards:c87cd8cc54085ddf6849874c08cdcd96",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 999
+      }
+    ]
+  }
+}

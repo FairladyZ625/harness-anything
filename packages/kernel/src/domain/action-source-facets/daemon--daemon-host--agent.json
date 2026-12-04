@@ -1,0 +1,229 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-declaration-migration.ts#migrateAgentDeclarations:593eb60762474a945055f37ea5d09ada",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1230
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-declaration-migration.ts#migrateAgentDeclarations:73681f4ddda1c539eea9587cd4ae75be",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1229
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-declaration-resolution.ts#assertBundledAgentLifecycleOpen:aa04334c562b1a19ca24f4189decded8",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1122
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-declaration-resolution.ts#readAgentDeclaration:8ce8bf18e9afcc35734ade2b2cda8bed",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1123
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#assertAgentDispatchable:a0bc23bc2fb03ba6b03a7fe0c5e0b46c",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1126
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#declarationRevision:5d6e09ee99e442c00c88198f4bd18fad",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1124
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#entityError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1129
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#prepareAgentEntityDelete:c27e9b3962c2b3f6945d7b985aef1eaa",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1127
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#prepareAgentEntityDelete:ca7b22aadaf8f22370c92a29f7b0c4f6",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1128
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-entities.ts#prepareAgentEntityRetire:c27e9b3962c2b3f6945d7b985aef1eaa",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1125
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#credentialPort.remove:d20529fffbc72fe71dc7ea2886d7a2b3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#CredentialBackend.remove",
+        "order": 1254
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#credentialPort.remove:f9cc3cc96c3830652306e6e448a2b24e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#CredentialRunner",
+        "order": 1255
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#credentialPort.resolve:dad487fa8bdf43390f167bccedd544d4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#CredentialRunner",
+        "order": 1233
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#credentialPort.store:cfb22cbb198a835c1210c43e9026964e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#CredentialRunner",
+        "order": 1253
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#credentialUnavailable:3d9e481d8f50480b9838cb1de4954daa",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1130
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-installation-discovery.ts#discoverRuntimeInstallations.discovered.installationId:c874f7dce72a1902e24c10726990a55a",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1131
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-storage.ts#ensureSharedAuthFile:e7c7fe2694ae129d1aaf336f54ea6b6b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 710
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-storage.ts#writeCodexConfig:80d25e7706455ad7bd1dc54360a69e48",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 712
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-storage.ts#writeCodexConfig:983c8fc5334e766c48cc79198746156c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 711
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-storage.ts#writeZcodeConfig:628f6ed5fcc56d5cf507641c275c3b28",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 713
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-storage.ts#writeZcodeConfig:80d25e7706455ad7bd1dc54360a69e48",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 714
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.command:370dae9915533839044582bd2bce7f71",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.remove",
+        "order": 716
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.persist:48caf35afde41e45f663d2d29775369a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 718
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.persist:80d25e7706455ad7bd1dc54360a69e48",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 719
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.reclaimRuntimeTempDirectory:a6375b6925f287852d668f524241466b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 717
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.remove:64927c6305060610ac0bfca6d0898137",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 715
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-values.ts#runtimeInstanceError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 720
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-stream.ts#makeAgentRuntimeStreamHub.attach.detach:8c65dc4fcecb6dcb7792613016cd97a5",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1132
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-stream.ts#makeAgentRuntimeStreamHub.bindWitness:fe8e6d2d729525323daa7bbbf39a53f3",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1133
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-skills.ts#skillError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1134
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-version-read.ts#entityError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1135
+      }
+    ],
+    "runtime-instance-update": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.clearAccountState:2b3c494ecf29701732b9c965e179335f",
+        "route": "runtime-instance-update",
+        "role": "effect",
+        "order": 7
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.command.finish:6abe1ab0c1daa80d7a228ec790aa7dc5",
+        "route": "runtime-instance-update",
+        "role": "effect",
+        "order": 9
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/agent-runtime-instance-store.ts#openRuntimeInstanceStore.detachInstanceCredential:d356ee8ef7ef0b8a7042ac442fa9fdee",
+        "route": "runtime-instance-update",
+        "role": "effect",
+        "order": 8
+      }
+    ]
+  }
+}

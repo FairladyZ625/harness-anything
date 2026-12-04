@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/use-case-projection-client.ts#readUseCaseProjection.value:16860bcbea9af46c9507b8965e7b5e4a",
+        "route": "projection.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 214
+      }
+    ]
+  }
+}

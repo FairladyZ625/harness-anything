@@ -2,11 +2,8 @@ import { localGitObjectRefStore } from "@harness-anything/storage";
 import { runProcessText } from "./process-port.ts";
 
 export const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-// Allow drift in the exact generated paths below during a reviewed delivery's baseline sync.
-const allowedRebaseEquivalentPaths = new Set([
-  "package-lock.json",
-  "packages/kernel/src/domain/action-source-facets/tools.json",
-]);
+// The legacy tooling shard also appears in review proofs frozen before the split.
+const toolingFacetPath = /^packages\/kernel\/src\/domain\/action-source-facets\/tools(?:--[a-z0-9_-]+)?\.json$/u;
 
 function regularFileOrAbsent(rootDir: string, tree: string, target: string): boolean {
   const entry = runProcessText("git", ["ls-tree", "-z", tree, "--", target], rootDir).trim();
@@ -28,7 +25,7 @@ function rebaseEquivalentTreesAllowed(rootDir: string, replayedTree: string, hea
     differingPaths.length > 0 &&
     differingPaths.every(
       (target) =>
-        allowedRebaseEquivalentPaths.has(target) &&
+        (target === "package-lock.json" || toolingFacetPath.test(target)) &&
         regularFileOrAbsent(rootDir, replayedTree, target) &&
         regularFileOrAbsent(rootDir, headTree, target),
     )

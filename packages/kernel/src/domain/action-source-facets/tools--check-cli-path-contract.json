@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-cli-path-contract.mjs#fixtureWorkspace:4d13e56f0b1d8a250541f87d37f00da8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 4
+      },
+      {
+        "candidateId": "action:tools:tools/check-cli-path-contract.mjs#fixtureWorkspace:70b4cd7f14606a5fa5e5b5d606fd9be9",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 5
+      }
+    ]
+  }
+}

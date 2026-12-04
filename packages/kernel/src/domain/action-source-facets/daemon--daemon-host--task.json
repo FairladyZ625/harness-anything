@@ -1,0 +1,116 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-dispatch-recovery.ts#runtimeDispatchIdentity.hash:d9a671bf9d5368da010bc2e24e5c23ba",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1213
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-return-dispatch.ts#cancelSubmittingWorker:7e5c4e3cbedb7ebe77094b9412b7f1fc",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/runtime-spawner.ts#makeRuntimeSpawner.cancel",
+        "order": 1243
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-return-dispatch.ts#dispatchContinuation.completed:48dbce6d60b54b29628f5a708899f3eb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/repo-cell-types.ts#RepoCellContinuationWrite",
+        "order": 1250
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-return-dispatch.ts#dispatchContinuation.spawned:983a02c53d7aa315476de449a27af309",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/runtime-spawner.ts#makeRuntimeSpawner.spawn",
+        "order": 1251
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-return-dispatch.ts#dispatchContinuation.spawned:9cb520aac8933b24bb1792bc5d51de24",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/repo-cell-types.ts#RepoCellContinuationWrite",
+        "order": 1252
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#reviewDispatchIds.hash:d9a671bf9d5368da010bc2e24e5c23ba",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1216
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#spawnCutReviewDispatch.prepareAndLaunch.spawned:4b54ec2a75952035e3a0282cfe320f28",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/runtime-spawner.ts#makeRuntimeSpawner.spawn",
+        "order": 1244
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree-candidates.ts#taskWorktreeRoot.top:bee44f4a5e17a386ebe1ff65e6d6d61f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/process-port.ts#makeGitReadinessSource.run",
+        "order": 1220
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree.ts#inWorktreeTurn:6b84f983f9625dadb787723f65b9401f",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1222
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree.ts#worktreeBaseUnavailableError:e84935a1d04c392c1b3c942eed7fd7dc",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1221
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree.ts#writeTaskWorktreeExecutionBinding:29be47d1c7f7ca8fa45b89107a12c0c2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1224
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree.ts#writeTaskWorktreeExecutionBinding:6aef7ff6ced70bd28106d5c132cad17b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1223
+      }
+    ],
+    "decision-dispatch-review": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#dispatchDecisionReview.spawned:5ebd47e4ea03bc9beb63e82ad5fd4a5e",
+        "route": "decision-dispatch-review",
+        "role": "effect",
+        "order": 3
+      }
+    ],
+    "task-dispatch-review": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#dispatchTaskReview.spawned:27a0980a72cd98a53466f7bca2dc593b",
+        "route": "task-dispatch-review",
+        "role": "effect",
+        "order": 0
+      }
+    ],
+    "task-transition": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-action-catalog-runtime.ts#runTaskActionCatalogRuntime:3141039e8e0edac7120fa68967ce7466",
+        "route": "task-transition",
+        "role": "effect",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-worktree.ts#applyTaskWorktreeLifecycle.receipt:d132352a9aa80621aa573b0a6935dc15",
+        "route": "task-transition",
+        "role": "effect",
+        "order": 3
+      }
+    ]
+  }
+}

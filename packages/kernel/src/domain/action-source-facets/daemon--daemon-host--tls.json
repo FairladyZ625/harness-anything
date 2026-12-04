@@ -1,0 +1,27 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/tls-ca-certificate.ts#probeSystemCaTrust:5b8ab03cec73a50069106c7ddc399ecd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.dom.d.ts#ReadableStream.cancel",
+        "order": 702
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/tls-listener-admission.ts#mapListenerBindError:e3f0ee7c89a85d9f8c18848540044b0b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 704
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/tls-listener-admission.ts#validateCertificateNames:40dad9f059ec4690eb17ac5ae0b0cec9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 703
+      }
+    ]
+  }
+}

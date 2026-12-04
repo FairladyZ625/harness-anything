@@ -1,0 +1,433 @@
+{
+  "sources": {
+    "access-manage": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/access-admin-preload.ts#accessAdminPreloadApi.ask:75004a184ce307908d72c1093cd0e04c",
+        "route": "node-unregister",
+        "role": "client",
+        "port": "packages/gui/src/preload/access-admin-preload.ts#accessAdminPreloadApi.invoke",
+        "order": 1
+      }
+    ],
+    "daemon-connection-add": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.connections.register:056b19f60a08561c93d6c6dff402f8dd",
+        "route": "daemon-connection-add",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 1
+      }
+    ],
+    "daemon-connection-probe": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.connections.probe:c07140b530e3dc314ddf071ebe720fe6",
+        "route": "daemon-connection-probe",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 0
+      }
+    ],
+    "daemon-connection-remove": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.connections.unregister:cf9d9d6496a16532958ff0015765e9aa",
+        "route": "daemon-connection-remove",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 0
+      }
+    ],
+    "daemon-connection-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.connections.update:2478a7de537bcb21055babbd76d8e87c",
+        "route": "daemon-connection-update",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 0
+      }
+    ],
+    "daemon-fleet-center-promote-from-edge": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.promoteFromEdge:d368a3b1011a6fd7e666a7ad69091ea0",
+        "route": "daemon-fleet-center-promote-from-edge",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 0
+      }
+    ],
+    "daemon-fleet-center-start": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.setExternalAddress:835c55f8178b5f179d9fd4074a81d9c9",
+        "route": "daemon-fleet-center-start",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.startCenter:e2a57d5e0e74b436c6aa1efca2a35d6c",
+        "route": "daemon-fleet-center-start",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 0
+      }
+    ],
+    "daemon-fleet-center-switch": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.centerSwitch:12fb243f35ec25f0b2053ee3e806869e",
+        "route": "daemon-fleet-center-switch",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 0
+      }
+    ],
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.selectFile:80c1ec417871c99cb37d612a4cab9b70",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 904
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/edge-join-entry-preload.ts#edgeJoinEntryPreloadApi.openLogin:7319a255acc6ed9dc5ae45ebca5afd5d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/edge-join-entry-preload.ts#edgeJoinEntryPreloadApi.invoke",
+        "order": 905
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/edge-upgrade-preload.ts#edgeUpgradePreloadApi.relaunch:6abe8ddbf61584466a3bede79acaec35",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/edge-upgrade-preload.ts#edgeUpgradePreloadApi.invoke"
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/edge-upgrade-preload.ts#edgeUpgradePreloadApi.run:f5b7686f476f4ea476e1ad9e44f235ef",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/edge-upgrade-preload.ts#edgeUpgradePreloadApi.invoke"
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/edge-upgrade-preload.ts#edgeUpgradePreloadApi.status:b27585a71275ba7868201f6be53c7683",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/edge-upgrade-preload.ts#edgeUpgradePreloadApi.invoke"
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.artifacts.openExternal:0a79dc2cf2be46eee7b664b9b3eeee1c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 909
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.cancelLogin:4f8dff3a34645caecf78a196d7ccb995",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 915
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.externalUrl.open:d0a0697684a7c606a6f301cfb1a82bff",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 1323
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.firstRun.chooseRepository:ce288e5cdfe59cc3cab8891ffbf5bcd0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 908
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.firstRun.desktopSetup:1ecd9efc6518f6f12ad0441b04add23b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 907
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.firstRun.desktopStatus:acd8bb085f39c64be3c11797d061a9be",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 906
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.localDoc.extractWordText:71ba6af512744ca839cd646656b2766d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 910
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.localDoc.pptx:811aa3d6789642e2e6a88bcea79dab92",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 913
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.localDoc.read:d3b68877cc7e0ae076d0f10e5bc4a312",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 911
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.localDoc.write:26bbd45342342271b176e67edc25acdf",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 912
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.projects.openDirectory:7f4f3d32fa3083da6812e8c932ffbbfd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 916
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.repoAdmin.inspectWorkspace:cfb74042a81d228ed1edff499cdd583c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 914
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.subscribe.stop:bff20b8538da1f087e4caff4f575e285",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 1329
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.updates.check:ad6a16788a2850d95e6562bbfb02c54a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 919
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.updates.install:3295c7fd1bb12e24fcdd72ec97d98854",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 920
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.updates.status:b5752ed2c098316f1302962585a4464f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 921
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.windows.openProject:d0427c522164d21f5835567fbdc0593b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 917
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.windows.setActiveProject:e55e679eb6b23cb250875884c7c2042f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 918
+      }
+    ],
+    "daemon-repo-register": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.repoAdmin.register:2090a987130b51d419102e2d4e9f3de9",
+        "route": "daemon-repo-register",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 2
+      }
+    ],
+    "daemon-repo-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.repoAdmin.update:c77da61ffaa9b80c38344b73ee05592c",
+        "route": "daemon-repo-update",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 0
+      }
+    ],
+    "fleet-overview-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.externalAddress:fcf4373a32e6fdb607cb45caf5427634",
+        "route": "daemon.fleet.center.external-address.read",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.fleetStatus:ede8fe7e2dd329316ac6d34086a6871b",
+        "route": "daemon.fleet.center.read",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 0
+      }
+    ],
+    "rbac-bootstrap": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.setCertificate:95e53b98792b6fb5dfc5290b77b07fd4",
+        "route": "rbac-bootstrap",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 55
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/edge-join-entry-preload.ts#edgeJoinEntryPreloadApi.begin:5b77279af952c0a78aa0f93e6a2cd7d6",
+        "route": "edge-join",
+        "role": "client",
+        "port": "packages/gui/src/preload/edge-join-entry-preload.ts#edgeJoinEntryPreloadApi.invoke",
+        "order": 56
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.bootstrapAdmin:c0326faad225d9d7fe921e0fb960f455",
+        "route": "rbac-bootstrap",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 60
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.configure:4e982cde6f7a04cf1c6b5a3dd39c5f77",
+        "route": "rbac-bootstrap",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 59
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.login:5fe0d78f4981722bfb662a769a64bf6e",
+        "route": "rbac-bootstrap",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 57
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.logout:a833e93e41b45001abfc1ab9fabefe41",
+        "route": "rbac-bootstrap",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 58
+      }
+    ],
+    "repo-bootstrap": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.firstRun.bootstrap:122fb2512c3cea9897f3f3ed26ee3eba",
+        "route": "repo-bootstrap",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 6
+      }
+    ],
+    "repo-unbind": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.repoAdmin.unregister:368a10688716ba48af9b8b76e71a8c4d",
+        "route": "repo-unbind",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 0
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.edgeLocalState:c507c64f0bb8a8f76419e187bdd04672",
+        "route": "edge-local-state",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 245
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.listener:4b81329bb3208033d26269846dfd633d",
+        "route": "center-listener-read",
+        "role": "client",
+        "port": "packages/gui/src/preload/center-settings-preload.ts#centerSettingsPreloadApi.invoke",
+        "order": 160
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/edge-join-entry-preload.ts#edgeJoinEntryPreloadApi.poll:b09c8815718069f926c8c7e5f63addfe",
+        "route": "edge-join-poll",
+        "role": "client",
+        "port": "packages/gui/src/preload/edge-join-entry-preload.ts#edgeJoinEntryPreloadApi.invoke",
+        "order": 161
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/edge-join-entry-preload.ts#edgeJoinEntryPreloadApi.progress:162552574072ac55c249f76874126a89",
+        "route": "edge-join-progress",
+        "role": "client",
+        "port": "packages/gui/src/preload/edge-join-entry-preload.ts#edgeJoinEntryPreloadApi.invoke",
+        "order": 162
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.bindingStatus:d79a33d00c599cebc3700d4f4c38b76e",
+        "route": "oidc-status-read",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 166
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.bootstrapStatus:fdb06b926747b6d4cb5ab525c42a32bb",
+        "route": "oidc-status-read",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 168
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.openConsole:17a8779624f7a32a75e10e87b2e733c9",
+        "route": "oidc-status-read",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 167
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.auth.status:05c63b1c2b2d3bf9ffda917c26c15995",
+        "route": "oidc-status-read",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 165
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.connections.status:39e45501d15a27a2cfe3e47f471a060c",
+        "route": "daemon-status",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 164
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.subscribe:559d60a325770a2e927dd464f5facc20",
+        "route": "repository-read",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 228
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#invoke.reply:adb2476fab32a91dc3190457c81820b1",
+        "route": "repository-read",
+        "role": "client",
+        "port": "node_modules/electron/electron.d.ts#Electron.IpcRenderer.invoke",
+        "order": 163
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#invoke:f48df147155d630e8f94152d96e26091",
+        "route": "repository-read",
+        "role": "support",
+        "order": 155
+      }
+    ],
+    "task-submit": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/preload/electron-preload.ts#exposedHarnessApi.request:5d7bad4f2f80d8897aafe61227bc1f93",
+        "route": "task.submit",
+        "role": "client",
+        "port": "packages/gui/src/preload/electron-preload.ts#invoke",
+        "order": 0
+      }
+    ]
+  }
+}

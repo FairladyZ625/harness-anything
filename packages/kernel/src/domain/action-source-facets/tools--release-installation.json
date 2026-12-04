@@ -1,0 +1,156 @@
+{
+  "sources": {
+    "daemon-start": [
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#switchRelease:802d56378f3b9d8ac4131aa5165d88d3",
+        "route": "daemon-start",
+        "role": "client",
+        "port": "tools/release-installation.mjs#run",
+        "order": 2
+      }
+    ],
+    "daemon-stop": [
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#switchRelease.stopped:e4e00085e2ec8de4bf3fbe0360359cf1",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/release-installation.mjs#run",
+        "order": 8
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#atomicJson:efc8e67d9150479d7e33871709c6da17",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 212
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#install.build:d54909ab75ce2a6a6c9542216423f4d2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/release-installation.mjs#run",
+        "order": 205
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#install:3cd86bf06628b98e02babd0bd5ecfde5",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 206
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#install:642f358a39449deaba1e3855826cdf20",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 207
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#install:7d73d0d964e43c200b5a17aead6ce5b1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/release-installation.mjs#run",
+        "order": 208
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#install:a6de97808f48431be0c6f4c822dc2101",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/release-installation.mjs#run",
+        "order": 204
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#install:db19113d274fa57b59e3d0bd32d668de",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/release-installation.mjs#run",
+        "order": 203
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#parseCliReceipt:0f88a8049a2d0642437cfe92fc71d4bc",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 416
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#run.operation:ba5150b553dbb07f38621a2b9ba6859b",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.execFile.__promisify__",
+        "order": 213
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#run:87509e3668d3cfac1a0ae04861e3e62f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 214
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#run:bd31342c48b775b09f3cd2b0a023c788",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 215
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#run:bd31342c48b775b09f3cd2b0a023c788:2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 216
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#runReleaseCommand:8c82f2484a0f3e517df987dd8cf0a8d7",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 202
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#runReleaseCommand:ce08fc928ec44bed13574f133cd7b751",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 201
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#switchRelease:02d8f2da84481cc759c9ab29933b44c3",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 211
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#switchRelease:4598921bbe08e84b5d9bfaadc0c2a928",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 209
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#switchRelease:4ed41577795fe2e4df9b54629f0ab39c",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 210
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#switchRelease.existing:2d4937ed5be30ac3cf7793fc00391bfd",
+        "route": "daemon-status",
+        "role": "client",
+        "port": "tools/release-installation.mjs#run",
+        "order": 143
+      },
+      {
+        "candidateId": "action:tools:tools/release-installation.mjs#switchRelease:2d4937ed5be30ac3cf7793fc00391bfd",
+        "route": "daemon-status",
+        "role": "client",
+        "port": "tools/release-installation.mjs#run",
+        "order": 144
+      }
+    ]
+  }
+}

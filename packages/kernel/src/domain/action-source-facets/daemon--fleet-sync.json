@@ -1,0 +1,195 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/cloud-query-host.ts#dropCachedReader:614237c67892027534f54cdf78b99da8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10012
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/cloud-query-worker-pool.ts#createCloudQueryWorkerPool.dropSlot:ca40d0afdc94ea8467aebeec7252d5f2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 10014
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/cloud-query-worker-pool.ts#createCloudQueryWorkerPool.stopSlotWorker:2a9c342f66f76529081d3e1caa468f88",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 10015
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/cloud-query-worker.ts#dropCachedReader:614237c67892027534f54cdf78b99da8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10013
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/center-delivery-drain.ts#createFleetDeliveryDrain.admit.preparationFinished:87dec94c55a86cac746c606159f08b6e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/fleet-sync/fleet/center-delivery-drain.ts#createFleetDeliveryDrain.admit.settle",
+        "order": 545
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/center-delivery-drain.ts#createFleetDeliveryDrain.admit.released:87dec94c55a86cac746c606159f08b6e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/fleet-sync/fleet/center-delivery-drain.ts#createFleetDeliveryDrain.admit.settle",
+        "order": 547
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/center-delivery-drain.ts#createFleetDeliveryDrain.admit.sendingFinished:87dec94c55a86cac746c606159f08b6e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/fleet-sync/fleet/center-delivery-drain.ts#createFleetDeliveryDrain.admit.settle",
+        "order": 546
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/center-delivery-drain.ts#createFleetDeliveryDrain.admit.settle:38ea0d49ff6b8b57848aa49a4e3d46f1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 544
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/commit-file.ts#openReplicationCommitFile.write:753b899db069c5de2cffc538d47e2c12",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@streamparser/json/dist/mjs/jsonparser.d.ts#JSONParser.write",
+        "order": 199
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/commit-file.ts#openReplicationCommitFile:e8c6eb5fc6239a9ec08a5ca518e4187f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/durable-file.ts#openTemporaryFile.write",
+        "order": 197
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/commit-file.ts#openReplicationCommitFile:fb65c20c1f0aa570407d72f8bf8249b2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/durable-file.ts#openTemporaryFile.write",
+        "order": 198
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/edge-join-ssh-tunnel.ts#EdgeJoinSshTunnelManager:50896e25aa884f6513ed9d54a065f67f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 612
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/edge-join-ssh-tunnel.ts#tunnelError:b981b04940193f9d9da670c32e50ddc8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 614
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/edge-join-ssh-tunnel.ts#validateSshTarget:da21b0eb2861d3c8a7cc91ae40d61951",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 613
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/protocol.ts#parseReplicationFrameValue:dacc81d2954789bb2fd6a3b299ec467e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 642
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#createGenerationReaders.acquire.release:c53bc3c930e95cfbbe7061aeaa46b902",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1312
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#createGenerationReaders.discardStaging:836e38cd78b88b11aa6b56291467eda3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1309
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#createGenerationReaders.discardStaging:a1bed5dfbc90e5aaaddea3f297c4fbf1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1308
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#createGenerationReaders.discardStaging:dedcd2f8c0d5782c781fef3afee63531",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1307
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#createGenerationReaders.discardStaging:e3f3a40d70e795ed3b4c6b6449ec1e3a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1311
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#createGenerationReaders.discardStaging:e584e50c929c50ef6bb6708ad6e8f91c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1310
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#installReplicaGeneration.abort:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 1301
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#publishStagingGeneration:89e8a65f13e2c43541ce06fc7618359f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1303
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#removeStagingDirectory:254b8b0b318018013890bec03e5f8964",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1302
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-generation.ts#revokeReplicaView:b1766914ef8622cac71f519ff1227a78",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1300
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-install-worker.ts#runInstall.stagingKey:a6100030afb5c0106a3286bcd242fe16",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 1305
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/fleet-sync/fleet/replica-install-worker.ts#runInstall:c012b41837bc598d5e9fb83a17b1b5ed",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 1304
+      }
+    ]
+  }
+}

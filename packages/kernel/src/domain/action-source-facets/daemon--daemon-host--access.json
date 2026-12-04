@@ -1,0 +1,145 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-edge-join.ts#EdgeJoinAdminService.create.created:1874b66fb2ac777640afed2740f57f8e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/fleet/edge-join.ts#createEdgeJoinStore.create",
+        "order": 476
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-edge-join.ts#EdgeJoinAdminService.create.spkiSha256:5badcf2363f375cbd81d4c119a36cedb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 475
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService.createMemberEdgeJoin:5094280bfdd00a1212f1edf75e668d95",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-edge-join.ts#EdgeJoinAdminService.create",
+        "order": 477
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService.run:b6f4997f5d07e1f6fe3c63670727714a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-edge-join.ts#EdgeJoinAdminService.create",
+        "order": 478
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService:353b628f234ebb102aabab8cebfb40ac",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-state.ts#managedRbacReceiptJournal.append",
+        "order": 482
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService:353b628f234ebb102aabab8cebfb40ac:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-state.ts#managedRbacReceiptJournal.append",
+        "order": 485
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService:389749ae9242b29ece1b609b71c7aed8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 486
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService:8ceb5e600a47f413e55fa911bf58f230",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/fleet/node-retirement.ts#createNodeRetirement.remove",
+        "order": 484
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService:aec5f82138da7add3fc6f85e51afaa69",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-state.ts#managedPermissionRequestStore.write",
+        "order": 480
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService:aec5f82138da7add3fc6f85e51afaa69:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-state.ts#managedPermissionRequestStore.write",
+        "order": 481
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService:edb0b155b8bc3ae0af873da0fe694daf",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-state.ts#managedPermissionRequestStore.write",
+        "order": 479
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#AccessAdminService:f12d6770ecae26a2f6d53c5459b8884f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-state.ts#managedRbacReceiptJournal.append",
+        "order": 483
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#credentialReservation:e6c079075f0b00a3740bbd0d5a4f569a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 488
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-service.ts#groupVersion:f6f1d3ac8b9cabd19d5dcdd1d34ebb37",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 487
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-state.ts#managedPermissionRequestStore.write:1c11769624023ce37cddf34af2457b7d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 490
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-state.ts#managedRbacReceiptJournal.append:f0cc234a993310d5efe423802970bc17",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.appendFileSync",
+        "order": 489
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-state.ts#reserveCredentialFile.discard:fe2dd164e2953bc3a73ed350f9390bac",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 492
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-state.ts#reserveCredentialFile.keep:9d880ab68426de997aa899aa9571e8c0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 491
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-state.ts#restoreManagedRbacAccessJournal:3294b79036b561cc2ba016b32ac182d9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-state.ts#managedRbacReceiptJournal.append"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-utils.ts#coded:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 493
+      }
+    ]
+  }
+}

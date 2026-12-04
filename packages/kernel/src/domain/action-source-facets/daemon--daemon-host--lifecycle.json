@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/lifecycle-log.ts#defaultLifecycleFailureReporter:4218a5423ae52658fda84d402a224c89",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 1082
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/lifecycle-log.ts#openDaemonLifecycleLog.record:1c4c34cd96a6d19cde5d0501b29d1834",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.appendFileSync",
+        "order": 1083
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/lifecycle-log.ts#rotateLifecycleLog:744755c98df229b4db4b21ef502b4268",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1084
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/lifecycle-log.ts#rotateLifecycleLog:d29d00da7a9a82762d82e11c766837c7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1085
+      }
+    ]
+  }
+}

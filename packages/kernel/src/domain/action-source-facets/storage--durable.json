@@ -1,0 +1,79 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#openAuditRevisionScratch.abort:174298e6746a6151a6dc28eccbac5a1d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#openAuditRevisionScratch.seal:111a501a63975165f7a715b703218463",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/durable-file.ts#openAuditRevisionScratch.write"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#openAuditRevisionScratch.seal:5c2d4e0ca4b872fcf3200293b7f6f7e8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rm"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#openAuditRevisionScratch.seal:880388489dedcd7454a133ec49b4aa11",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#openTemporaryFile.close:fe2dd164e2953bc3a73ed350f9390bac",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 206
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#removeFileDurably.remove:fe2dd164e2953bc3a73ed350f9390bac",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 16
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#removeFileDurably:94abc94cda7165d2eec0d56330477bc5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/durable-file.ts#removeFileDurably.remove",
+        "order": 17
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#writeFileDurably.write:70d304d5de3953e23092eaee1c94d4dd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 12
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#writeFileDurablyFrom:386acfac256b11365f3a27a84cfcc8a9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/durable-file.ts#writeFileDurablyFrom.publish",
+        "order": 14
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#writeFileDurablyFrom:80d25e7706455ad7bd1dc54360a69e48",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 15
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#writeFileDurablyFrom:b2fa81b15c0bb3d3797d585274712cd4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/durable-file.ts#writeFileDurablyFrom.writer.write",
+        "order": 13
+      }
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/graph/RelationCanvas.tsx#RelationCanvas.clearFocus:8c2b5898d9eac2a25dcdb1a6723a8c3b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/react/index.d.ts#React.ActionDispatch",
+        "order": 968
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/graph/RelationCanvas.tsx#RelationCanvas.goBack:cd2dc764d1172c8db8f98b1513ed8e4d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/react/index.d.ts#React.ActionDispatch",
+        "order": 966
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/graph/RelationCanvas.tsx#RelationCanvas.goForward:66ccbdec2b80d9bcd6389d1cb4c8dc50",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/react/index.d.ts#React.ActionDispatch",
+        "order": 967
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/graph/RelationCanvas.tsx#RelationCanvas:14dbcc3d14a299e60a6613308188a733",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/react/index.d.ts#React.ActionDispatch",
+        "order": 965
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/graph/genealogy.ts#findGenealogyCycles.visit:168f55fc33ffb298aab977ecf494e2df",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 969
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/graph/useEgoCanvas.ts#useEgoCanvas.collapseNode:a11ef8526459d035f68028df24b7f73f",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 970
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/graph/useGraphDensity.ts#useGraphDensity.setDensityFilters.next:10803de0aae3aa8433168999dbde93d3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/react/index.d.ts#React.SetStateAction",
+        "order": 971
+      }
+    ]
+  }
+}

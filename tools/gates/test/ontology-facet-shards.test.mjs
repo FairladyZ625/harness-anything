@@ -1,7 +1,7 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -16,20 +16,19 @@ import {
 import { auditOntologyClosure } from "../ontology-closure-audit.mjs";
 import { scanOntologyText } from "../ontology-closure-scan.mjs";
 import { loadOntologyClosureSnapshot } from "../ontology-gate-lib.mjs";
+import { makeRepo, writeRepoFile } from "./helpers.mjs";
 
 const repo = path.resolve(import.meta.dirname, "../../..");
 const domainPath = "packages/kernel/src/domain";
 const domain = path.join(repo, domainPath);
 
-test("each facet family matches the workspace package list and refreshes deterministically", () => {
+test("each facet family covers every workspace package and refreshes deterministically", () => {
   const packages = [...readWorkspacePackages(repo).map(({ directory }) => path.basename(directory)), "tools"].sort();
   const files = ontologyFacetShardFiles(domain);
   for (const family of ["action-source-facets", "source-contract-facets"]) {
-    // dec_42EB7B8F636C12381A447E52A3/CH2: compare sorted filenames (ASCII '-' < '.' sorts gui-fde.json before gui.json).
-    assert.deepEqual(
-      files.filter((file) => file.startsWith(`${family}/`)),
-      packages.map((name) => `${family}/${name}.json`).sort(),
-    );
+    const shards = files.filter((file) => file.startsWith(`${family}/`));
+    const owners = new Set(shards.map((file) => path.basename(file, ".json").split("--", 1)[0]));
+    assert.deepEqual([...owners].sort(), packages);
   }
   for (const file of files) {
     const text = readFileSync(path.join(domain, file), "utf8").replaceAll("\r\n", "\n");
@@ -50,7 +49,7 @@ test("refresh sorts its shard and rejects a source from a different package", ()
   });
   assert.throws(
     () => formatOntologyFacetShard(file, JSON.stringify({ sources: { run: [source("run", "storage")] } })),
-    /belongs in storage, found in cli/u,
+    /belongs in storage--run, found in cli/u,
   );
 });
 
@@ -62,6 +61,7 @@ test("closure rejects tampering with a source or contract loaded from disk shard
   for (const name of [
     "action-declaration.ts",
     "action-source-facets.ts",
+    "action-source-facets.generated.ts",
     "action-source-facets",
     "ontology-facet-order.ts",
     "source-contract-facets.ts",
@@ -82,7 +82,9 @@ test("closure rejects tampering with a source or contract loaded from disk shard
     return auditOntologyClosure({ candidates, baseline: [], snapshot: loadOntologyClosureSnapshot(repoCopy) }).findings;
   };
 
-  const actionFile = path.join(target, "action-source-facets/gui.json"),
+  const actionFile = readdirSync(path.join(target, "action-source-facets"))
+      .map((name) => path.join(target, "action-source-facets", name))
+      .find((file) => (JSON.parse(readFileSync(file, "utf8")).sources?.["entity-delete"] ?? []).length > 0),
     actionShard = JSON.parse(readFileSync(actionFile, "utf8")),
     [action] = actionShard.sources["entity-delete"];
   assert.deepEqual(analyze(action.candidateId), []);
@@ -110,32 +112,59 @@ test("closure rejects tampering with a source or contract loaded from disk shard
   t.diagnostic(`${contractFindings[0].code} ${contractFindings[0].id}`);
 });
 
-test("refresh CLI --check detects key-order drift with self-heal hint and --write idempotently restores canonical bytes", (t) => {
-  const tempDomain = mkdtempSync(path.join(tmpdir(), "ontology-facet-cli-"));
-  t.after(() => rmSync(tempDomain, { recursive: true, force: true }));
-  for (const family of ["action-source-facets", "source-contract-facets"])
-    cpSync(path.join(domain, family), path.join(tempDomain, family), { recursive: true });
+test("refresh CLI reports stale bindings, misplaced bindings and key order drift, then repairs them", async (t) => {
+  const file = "tools/fixture.mjs",
+    source = 'import { writeFileSync } from "node:fs";\nwriteFileSync("first", "1");\nwriteFileSync("second", "2");\n',
+    [first, second] = scanOntologyText(file, source),
+    { rootDir } = makeRepo({ [file]: source }),
+    domain = path.join(rootDir, domainPath),
+    actionDirectory = "action-source-facets",
+    target = `${actionDirectory}/tools--fixture.json`,
+    wrong = `${actionDirectory}/tools--wrong.json`,
+    contract = "source-contract-facets/tools.json",
+    a = { candidateId: first.id, route: "first-route", role: "script", port: "tools/fixture.mjs#first", order: 3 },
+    b = { candidateId: second.id, route: "second-route" },
+    stale = { candidateId: "action:tools:tools/deleted-source.mjs#removed:deadbeef", route: "old" };
+  const write = (name, value) => writeRepoFile(rootDir, `${domainPath}/${name}`, JSON.stringify(value, null, 2) + "\n");
+  write(`${actionDirectory}/kernel.json`, {
+    actions: { alpha: { owner: "alpha" }, beta: { owner: "beta" } },
+    sources: {},
+  });
+  write(contract, {});
+  write(target, { sources: { beta: [b], alpha: [a] } });
+  const run = (...args) =>
+    spawnSync(
+      process.execPath,
+      [path.join(repo, "tools/refresh-ontology-facets.mjs"), "--domain", domain, "--root", rootDir, ...args],
+      {
+        encoding: "utf8",
+      },
+    );
 
-  const script = path.join(repo, "tools/refresh-ontology-facets.mjs"),
-    targetRelative = "action-source-facets/cli.json",
-    targetFile = path.join(tempDomain, targetRelative),
-    canonical = readFileSync(targetFile, "utf8").replaceAll("\r\n", "\n"),
-    parsed = JSON.parse(canonical),
-    reversedKeys = Object.fromEntries(Object.entries(parsed.sources).reverse());
-  writeFileSync(targetFile, `${JSON.stringify({ sources: reversedKeys }, null, 2)}\n`, "utf8");
+  assert.equal(run().status, 0);
+  const canonical = readFileSync(path.join(domain, target), "utf8");
+  assert.deepEqual(Object.keys(JSON.parse(canonical).sources), ["alpha", "beta"]);
+  write(wrong, { sources: { alpha: [a, stale] } });
+  write(target, { sources: { beta: [b] } });
 
-  assert.equal(checkOntologyFacetShards(tempDomain).ok, false);
-  const failed = spawnSync(process.execPath, [script, "--check", "--domain", tempDomain], { encoding: "utf8" });
-  assert.notEqual(failed.status, 0);
-  assert.match(failed.stderr, new RegExp(targetRelative.replaceAll("/", "\\/"), "u"));
+  const failed = run("--check");
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.ok(failed.stderr.includes(`${wrong}: stale binding ${stale.candidateId}`), failed.stderr);
+  assert.ok(failed.stderr.includes(`${wrong}: ${a.candidateId} belongs in ${target}`), failed.stderr);
   assert.ok(failed.stderr.includes(REFRESH_ONTOLOGY_FACETS_REMEDY), failed.stderr);
+  t.diagnostic(failed.stderr.trim());
 
-  const repaired = spawnSync(process.execPath, [script, "--write", "--domain", tempDomain], { encoding: "utf8" });
+  const repaired = run("--write");
   assert.equal(repaired.status, 0, repaired.stderr);
-  assert.equal(readFileSync(targetFile, "utf8"), canonical);
-  assert.deepEqual(writeOntologyFacetShards(tempDomain).updated, []);
+  assert.ok(repaired.stdout.includes(`Removed stale action binding ${stale.candidateId}`), repaired.stdout);
+  assert.equal(readFileSync(path.join(domain, target), "utf8"), canonical);
+  assert.throws(() => readFileSync(path.join(domain, wrong), "utf8"), { code: "ENOENT" });
+  assert.deepEqual((await writeOntologyFacetShards(domain, rootDir)).updated, []);
+  assert.equal((await checkOntologyFacetShards(domain, rootDir)).ok, true);
 
-  const passed = spawnSync(process.execPath, [script, "--check", "--domain", tempDomain], { encoding: "utf8" });
+  const passed = run("--check");
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /Ontology facet shards check passed/u);
+  t.diagnostic(repaired.stdout.trim());
+  t.diagnostic(passed.stdout.trim());
 });

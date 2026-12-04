@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "dossier-synthesize": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/dossier-actions.ts#runDossierAction:3f59762dc7d2b18ec71a86a7dac3a222",
+        "route": "dossier-synthesize",
+        "role": "effect",
+        "order": 0
+      }
+    ]
+  }
+}

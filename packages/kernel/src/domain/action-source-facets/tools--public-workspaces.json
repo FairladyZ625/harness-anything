@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/public-workspaces.mjs#publicWorkspaceNamesTopologically.visit:34da76f88e1dd672f44594fa3a071938",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 198
+      }
+    ]
+  }
+}

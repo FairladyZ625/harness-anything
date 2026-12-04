@@ -1,0 +1,246 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#rememberProjectionContent:812a7643ef330db31f72087d286a4e64",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#rememberProjectionContent:eb9f66cbae8b9186a77d31500c30c5c2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#sealSqliteDatabase:4c11b44014af6842919a410efba487f5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-basebackup-sqlite.ts#sealSqliteDatabase:c1c3f90dd6c43dfd62e9819e9ee7d85c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.append.receipt:29016f917b950da5be3360c222b286f8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 73
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.append.receipt:884eaf859130e506eb9eb431e53e6922",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/sqlite-task-event-store.ts#SqliteCanonicalEventStore.append",
+        "order": 1298
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.appendRejection:db55bbfb68e47830c2be1e28a7dc502a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 74
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.checkpointSource.eventIdentityAtRevision.event:1b8b94ada7c0571fd0d7c002a438a4a6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 60
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.head:0c5977f53622e945ce3a877cf87ffc7d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 59
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.pruneReplicationLog:32667ffd4c5bd049e36517c59ad80352",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 75
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.queryEvents:73bfb3f8aba2319eaa9741a8ddce8bb2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 69
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.read:4fcc760bab69bc9e0959504a1e6a95ad",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 65
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readBatch:df1c98573f6dee8b94d628365cadd2c2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 72
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readCommandOutcome:50ca722a09b23bfb78384174fb46df91",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 71
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readContentBlob:6fad0eadb5339ef64cd0bef8492a6f70",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 61
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readContentBlobRange:ea26d765c0dd06fe9f40dfe87933af31",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 62
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readContentBlobSize:807c2f9a84e8f4c1e55fbdb240d099c8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 63
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readDocumentRetirementRevision:a7fa7cda6400b334953bd2d3113b9e07",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 68
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readEntityDeclarations:f320c08a0bd3ae610b08a42014bd3b1a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 70
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readEvent:4d0af4004d30a9dc8cd96d12bb981dbc",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 64
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readEventAtRevision:2d416b5df879869e98df33cd5d2d11ca",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 66
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readEventById:49339d7c323b4feb8915edf21ae310bf",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 67
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-canonical-event-store.ts#makePgCanonicalEventStore.readEventWindow:e172051cc81cdfb1b2233bdbaaf2cb98",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgTaskQueryReader.executeCanonical",
+        "order": 71
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-event-store.ts#executePostgresAppend:d46dfe562b7c2878cfb10f47ef8d82e8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 76
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-event-window.ts#readPgEventWindow:2080a0dd225ea75f5d188f2d9c79b26e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/audit-window-revisions.ts#collectAuditWindowRevisions.append"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-task-event-store.ts#makePostgresTaskEventStore.execute:4075f3a0b2ae6629f31ce101cd97835c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-task-event-store.ts#makePostgresTaskEventStore.append",
+        "order": 77
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.acquire:a5748b3d2d4f971d09927423099ec412",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.execute",
+        "order": 82
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.current:2b7367cec9923618ad1eff94fbce8367",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.execute",
+        "order": 83
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.fenceFor:209c507c4c0a2016528bdde74c1de99d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.execute",
+        "order": 78
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.fenceFor:61bbc79bada2def1bc99a2cf7b42def1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.execute",
+        "order": 79
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.fenceForAsync:209c507c4c0a2016528bdde74c1de99d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.execute",
+        "order": 80
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.fenceForAsync:61bbc79bada2def1bc99a2cf7b42def1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.execute",
+        "order": 81
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.highWatermark:e1af013aa137aa5ad54c835e23e41c08",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.execute",
+        "order": 84
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.retireCurrent:a94827e8d8b3b88bb3a5abbfe6e835c4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-writer-epoch.ts#openPgWriterEpoch.execute",
+        "order": 85
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/postgres/transaction.ts#withPostgresCommitGuard:e051e62a920214db3a175fb7b370c2c0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+        "order": 1100
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-domain-judgment-single-definition.mjs#scanDispatchLifecycleObservationSites.add.fingerprint:3f4b06f4413994f9c8905df870d7189d",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 6
+      }
+    ]
+  }
+}

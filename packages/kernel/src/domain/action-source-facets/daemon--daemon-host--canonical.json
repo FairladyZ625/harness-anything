@@ -1,0 +1,42 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/canonical-commit-client.ts#canonicalCommitClient.call:1b92441103c9b7e64ddf113163fc2a16",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 1283
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/canonical-commit-client.ts#canonicalCommitClient.call:1b92441103c9b7e64ddf113163fc2a16:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 1284
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/canonical-commit-client.ts#canonicalCommitClient.call:a2c713db66c5dd7318f72562d4471cb6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 1285
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/canonical-commit-client.ts#canonicalCommitClient.call:ee3f32ad1740c8feaa180e52c1becbb3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 1286
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/canonical-event-wait.ts#makeCanonicalEventWait.read.finish:c79e002eaad464a177c515584cc57d43",
+        "route": "repository-read",
+        "role": "support",
+        "order": 223
+      }
+    ]
+  }
+}

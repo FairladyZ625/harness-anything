@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/flaky-rerun-ledger.mjs#jobLog:25cb2c8d77abcccf0d51968a2ba785dd",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 52
+      },
+      {
+        "candidateId": "action:tools:tools/flaky-rerun-ledger.mjs#main:3579b5f29e8fb03cbdbcde286a84b3eb",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 55
+      },
+      {
+        "candidateId": "action:tools:tools/flaky-rerun-ledger.mjs#main:35f85624d336a935f34e52f1fbab3986",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 56
+      },
+      {
+        "candidateId": "action:tools:tools/flaky-rerun-ledger.mjs#main:befac0331795170c5f8f23a9ab3109af",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 54
+      },
+      {
+        "candidateId": "action:tools:tools/flaky-rerun-ledger.mjs#main:f06b8a73454f0fba72b222bd7441312e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 53
+      }
+    ]
+  }
+}

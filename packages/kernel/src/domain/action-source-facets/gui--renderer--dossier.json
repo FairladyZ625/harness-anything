@@ -1,0 +1,36 @@
+{
+  "sources": {
+    "dossier-synthesize": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/dossier-client.ts#dossierClient.synthesize:a1a93161363d2bf5e9e0753594737e46",
+        "route": "dossier.synthesize",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/dossier-client.ts#dossierClient.context.result:e97fff15c7f409b1753a176e50d91e74",
+        "route": "dossier.context",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 242
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/dossier-client.ts#dossierClient.read.result:e4b99a2bb7b8db677c83e36412e2e6e0",
+        "route": "dossier.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 243
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/dossier-client.ts#dossierClient.status.result:3a66e1cb7236b83e5791b8d1b5aa48bc",
+        "route": "dossier.status",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 244
+      }
+    ]
+  }
+}

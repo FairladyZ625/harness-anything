@@ -1,0 +1,186 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/commit-worker-client.ts#bindPGliteCommitContext.open:63c545fc3ff1d4cc8068d3b4ca2459f0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 1293
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-epochs.ts#pgliteOwnerEpochs.client.execute.result:bebd7c2a7c00f698e005ba7e3af41fc8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-epoch-transaction.ts#pgEpochTransactions.execute",
+        "order": 51
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-epochs.ts#pgliteOwnerEpochs.client.execute:493436d6db69f2b79ab913d484083df6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-epoch-transaction.ts#pgEpochTransactions.execute",
+        "order": 52
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-epochs.ts#pgliteOwnerEpochs.client.execute:bebd7c2a7c00f698e005ba7e3af41fc8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-epoch-transaction.ts#pgEpochTransactions.execute",
+        "order": 50
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch.run:4ded1d566bd0e27824c30f26ae7c5dc2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch.run.execute",
+        "order": 53
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch:270975457dcef2052bf9e1be1e22c398",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch",
+        "order": 55
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch.run",
+        "order": 54
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner:41fc0e2640187233af3e76d4a7bcf474",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch",
+        "order": 56
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner.ts#acquireOwner.release:b6e9c3192426fa3406b5f93826649bfb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 58
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner.ts#acquireOwner:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 57
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/data-dir-mutex.ts#acquirePGliteDirectoryMutex:860b1a9484a19b96a6e14e0afed6ec76",
+        "route": "repository-read",
+        "role": "support",
+        "order": 61
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/owner-service.ts#pgliteOwnerService.call:22e8d35c134d76114ecf73b21864b525",
+        "route": "repository-read",
+        "role": "support",
+        "order": 62
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-epochs.ts#assertActive:ead3d5d2edee209bfe1657fdf00e6fac",
+        "route": "repository-read",
+        "role": "support",
+        "order": 66
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-epochs.ts#pgliteOwnerEpochs.canonical:c116c83027b139ffa8839f97b0d30da1",
+        "route": "repository-read",
+        "role": "support",
+        "order": 65
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-epochs.ts#pgliteOwnerEpochs.client.releaseFence:d49867fab0879d5321a6b63a36dc6ff1",
+        "route": "repository-read",
+        "role": "support",
+        "order": 64
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-epochs.ts#pgliteOwnerEpochs.gate:6f8bd65a70ca88e6e1ebd0c0e87fe837",
+        "route": "repository-read",
+        "role": "support",
+        "order": 63
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner.connect.session.onClose:e8c8b7f7f556123902716b3bf90d4774",
+        "route": "repository-read",
+        "role": "support",
+        "order": 67
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch:93d22ecbea88eb0ad09ac097fa2a73fe",
+        "route": "repository-read",
+        "role": "support",
+        "order": 68
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch:a3388f511b014674e4549d1c5b9cff7d",
+        "route": "repository-read",
+        "role": "support",
+        "order": 69
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch:b47e02b85ae27c35850d8e6bd447c58d",
+        "route": "repository-read",
+        "role": "support",
+        "order": 71
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner-worker.ts#startOwner.dispatch:bc68afba24f253ef6865a70471aacc5e",
+        "route": "repository-read",
+        "role": "support",
+        "order": 70
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner.ts#acquireOwner.release:669bb3d6eabf1847e99788b6c6a467da",
+        "route": "repository-read",
+        "role": "support",
+        "order": 76
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner.ts#acquireOwner:24892e138e0e0c4e37df44499f01e261",
+        "route": "repository-read",
+        "role": "support",
+        "order": 74
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner.ts#acquireOwner:669bb3d6eabf1847e99788b6c6a467da",
+        "route": "repository-read",
+        "role": "support",
+        "order": 75
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner.ts#acquirePGliteOwnerTarget:63c545fc3ff1d4cc8068d3b4ca2459f0",
+        "route": "repository-read",
+        "role": "support",
+        "order": 72
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/query-owner.ts#createPGliteTaskQueryReader.reader:63c545fc3ff1d4cc8068d3b4ca2459f0",
+        "route": "repository-read",
+        "role": "support",
+        "order": 73
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/read-session-pool.ts#pgliteGroupReadPool.pool.get.release:be368e58ad0454bdf1ccb9cc3c4c1e06",
+        "route": "repository-read",
+        "role": "support",
+        "order": 77
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pglite/transaction.ts#assertPGliteRuntime:98b005d9cfb2b1a2604c6f62539b8bf4",
+        "route": "repository-read",
+        "role": "support",
+        "order": 78
+      }
+    ]
+  }
+}

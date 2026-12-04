@@ -1,0 +1,33 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/request-log.ts#defaultFailureReporter:c192cb84bc4705bc32733a44d3c59519",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 1092
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/request-log.ts#openDaemonRequestLog.closeSink:fea011c0e0bed958aeec6ac4b9b38fd1",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1093
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/request-log.ts#openDaemonRequestLog.pruneAgedFiles:113cde8401684308e54e6f4fe3f2e09a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1094
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/request-log.ts#openDaemonRequestLog.writeRequestLogLine:0674730c99bfa0b01611b0aef38f270b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.FileHandle.write",
+        "order": 1095
+      }
+    ]
+  }
+}

@@ -1,0 +1,512 @@
+{
+  "sources": {
+    "ceo-approve": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.approveResidentCeoProposal:3fd2c020da476ea84dd5c0066cf3d594",
+        "route": "ceo-approve",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      }
+    ],
+    "ceo-chat": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.chatResidentCeo:0f1e602c0d9447527bb1c7748ef191a0",
+        "route": "ceo-chat",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      }
+    ],
+    "ceo-config": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.configureResidentCeo:55485421110997325bd7affb84a0058e",
+        "route": "ceo-config",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      }
+    ],
+    "ceo-reject": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.rejectResidentCeoProposal:106acb1a7ef7aeb19b90d1c1ee676274",
+        "route": "ceo-reject",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      }
+    ],
+    "ceo-start": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.startResidentCeo:fd8ad10a065fd548ee2c623bb08a3d76",
+        "route": "ceo-start",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      }
+    ],
+    "ceo-stop": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.stopResidentCeo:d6fd9502e4d625c4918f0ced130fcb99",
+        "route": "ceo-stop",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      }
+    ],
+    "daemon-control-request": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.requestDaemonControl:d2924f9178ca1cc5910c5eb9cfa0508a",
+        "route": "gui.control.request",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "decision-accept": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.acceptDecision:f8f25d3d5c5ca806739d173ff8e03725",
+        "route": "decision.accept",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 2
+      }
+    ],
+    "decision-defer": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.deferDecision:90bd5c8021178640677f5ab346db1529",
+        "route": "decision.defer",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "decision-dispatch-review": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.dispatchDecisionReview:5cdc355cf03208515fcaf143a8c14748",
+        "route": "decision.dispatchReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "decision-override-review": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.overrideDecisionReview:f354948bc970762e78ab2f82fec99c04",
+        "route": "decision.overrideReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "decision-propose": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.proposeDecision:ad6181c981046877124382868eda70a7",
+        "route": "decision.propose",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 6
+      }
+    ],
+    "decision-reject": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.rejectDecision:744cc47bb4602c39e6bbf26929170c6d",
+        "route": "decision.reject",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "decision-respond-review": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.respondDecisionReview:936edd002522bf5539e59c32c3b7d0c1",
+        "route": "decision.respondReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "entity-pin": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.pinTask:a21817ef154f2ac6cd28c572b4972be1",
+        "route": "task.pin",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "entity-unpin": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.unpinEntity:dc51fb66af0786c729c9aab624460ae1",
+        "route": "entity.unpin",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.unpinTask:cee883b44e27d368e948c5924dfac278",
+        "route": "task.unpin",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "relation-unrelate": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.retireRelation:ffafbf023000b8dde23f708157f44179",
+        "route": "relation.unrelate",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getAgenda:246866fa9df25e4f65719ac22c5b9abf",
+        "route": "agenda",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 184
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getCatalogPreset:6553d7c3a0a34afde353d7a7963658b1",
+        "route": "gui.catalog.preset.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 202
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getCatalogSnapshot:8e5da3112416284a4995a99a13e447ed",
+        "route": "gui.catalog.snapshot",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 201
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getDaemonControlReceipt:3eeda733394cc5754a1f37163bf992d2",
+        "route": "gui.control.receipt",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 176
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getDecisionSummaries:e33f81cc1a78e33761910e0c47a6174a",
+        "route": "decisions.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 196
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getDecisions:a7b5ad9f90fdcca1d1ffe85df3e0a456",
+        "route": "decisions.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 195
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getHomeOverview:4f2fcb3f1659c30f8ad68093eab30b97",
+        "route": "gui.home.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 174
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getRelationFacts:3674826425c9d2a34c8343219f26f58e",
+        "route": "triadic.relationGraph",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 194
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getRelationGraph:3674826425c9d2a34c8343219f26f58e",
+        "route": "triadic.relationGraph",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 193
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getResidentCeo:dae0ed4f2def70b54b0fa509d99cc37b",
+        "route": "ceo-status",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getResidentCeoHistory:d96b0ef0c40b88cd5992697f853aaf2a",
+        "route": "ceo-history",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getSettings:5e9de5f5760dd2a71da35460db58fdd1",
+        "route": "settings.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 185
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getSubmissionArtifacts.result:a3c19bee4b9c33cecde29960925f42f8",
+        "route": "task-artifact-read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 194
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getSystemStatus:a843c35aa0559e835561d848a23c94af",
+        "route": "gui.system.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 175
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getTaskAssignmentDirectory.result:bba41192969c268eaf18ed379391bf2d",
+        "route": "tasks.assignmentDirectory",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 178
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getTaskCompletion.result:26d0be25740639d8ca8e3f34439f8169",
+        "route": "tasks.completion.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 189
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getTaskDeliveryDiff:bdba9aea0cf78b29464d0d5003568959",
+        "route": "tasks.deliveryDiff.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 191
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getTaskDispatches:747d61c066188be6c982b15c007fe282",
+        "route": "task-dispatches",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 192
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getTaskDocument:df75f49dd1bc4465ecac747885b14ec7",
+        "route": "tasks.document.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 188
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getTaskDocuments:f0af461a9b961e7a9255cac105699f0e",
+        "route": "tasks.documents.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 190
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getTaskWip:89317bfc1b969b3128440962f243224e",
+        "route": "tasks.wip",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 180
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getTasks:9bb8ae6af7a8c236e3b69db66ce6b40d",
+        "route": "tasks.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 179
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getWorkBriefs.result:215b676a1c19f9745b4a74954f96f6cb",
+        "route": "works.briefs.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 183
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getWorkIndex.result:c96a392fb6cd9a7c377d4249793e11a3",
+        "route": "works.index",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 181
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getWorkTopology.result:4d3f1d293de0ab0a1e7c877da69b0f7f",
+        "route": "work.topology.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 182
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getWorkspaceScope.result:66cb79362991f8f43239b955a753e52e",
+        "route": "workspace.scope.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 187
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.getWorkspaceSummary:2b0c5c25786aeb70c040d41cf77bf8eb",
+        "route": "workspace.summary.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 186
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.listDecisionControls:f2b637c0c71748776afe3827e49a9127",
+        "route": "decision.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 197
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.listResidentCeoProposals:182152627f4ad7ffa0c5f2413c5ac20a",
+        "route": "ceo-proposals",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke"
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.rereadCatalog:0b7a597bab54caf43aadc7cc820c5244",
+        "route": "gui.catalog.reread",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 203
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.showDecision:b030192760ea13a642d8a9a39322a268",
+        "route": "decision.show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 198
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.showDocument:a84f17a5ac55b3871ab1a44361600f23",
+        "route": "doc.show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 199
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.showReceipt:cfb38abe3b279d84629dd9284ff3e737",
+        "route": "receipt.show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 200
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.tailObservability:2224a895f517c0daacc6c870d4d86a7d",
+        "route": "observe.tail",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 177
+      }
+    ],
+    "runtime-incident-dismiss": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.dismissRuntimeIncident:5b85b7cacb80a636421a02dab6837d0e",
+        "route": "agentRuntime.incidentDismiss",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "settings-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.updateSettings:dfa2a789c69122a6ba79b4f37e89dc5a",
+        "route": "settings.update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 3
+      }
+    ],
+    "task-archive": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.archiveTasks:f5b50c9725244f57cef3d166b2dc9823",
+        "route": "task.archive",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "task-assign": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.assignTask:69d87e009b84394adcb24ce1551cff91",
+        "route": "task.assign",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "task-attest": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.taskAttest:dec50fe7872893e19a8165167e79861c",
+        "route": "task.attest",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 2
+      }
+    ],
+    "task-complete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.completeTask:0f4e2de8b47d1649ac9d42f955d492d7",
+        "route": "task.complete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "task-create": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.createTask.result:69e621245018b563c82e5c74a10d6220",
+        "route": "repo.task.create",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 11
+      }
+    ],
+    "task-escalation-resolve": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.resolveTaskEscalation:443934736f98614b7123d293cbc23046",
+        "route": "task.escalationResolve",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "task-progress-append": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.appendTaskProgress:a5133b0edda6c79f843a08ef6c1eaaf0",
+        "route": "task.progress.append",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 2
+      }
+    ],
+    "task-review-consent": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.consentReview:6d52c08a1b8f242ad20628353e09c3cd",
+        "route": "task.consent",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "task-start": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.startTask:4f52487a7ce6aeb12f9c2e9796954562",
+        "route": "task.start",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 4
+      }
+    ],
+    "task-submit": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.submitTask:562941f2783facc8a8efaa42bb4a24ec",
+        "route": "task.submit",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 28
+      }
+    ],
+    "task-unassign": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/api-client.ts#harnessClient.unassignTask:6dcd762c034b071f58baae1b7c5e0a30",
+        "route": "task.unassign",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ]
+  }
+}

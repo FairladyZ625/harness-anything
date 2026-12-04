@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/generate-task-action-protocol.mjs#generateTaskActionProtocolProjection:5bd6318ec0c82fdbf87f5b6964ccb96d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 95
+      }
+    ]
+  }
+}

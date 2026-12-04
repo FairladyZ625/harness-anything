@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-supply-chain.mjs#sbomOutput:b1ce588e6149dfb994e07782807a1129",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/check-supply-chain.mjs#run",
+        "order": 32
+      }
+    ]
+  }
+}

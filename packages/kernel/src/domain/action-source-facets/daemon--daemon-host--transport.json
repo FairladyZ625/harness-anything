@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/transport/json-rpc-stream.ts#serveJsonRpcStream.writeFrameWithBackpressure.writable:2e84385adf7df9745c24a67087b85e92",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/stream.d.ts#stream.Stream.Writable.write",
+        "order": 705
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/transport/unix-socket.ts#createUnixSocketTransportServer.server:10562e07dbc9d625ac0ab9f60bf29552",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 706
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/transport/unix-socket.ts#createUnixSocketTransportServer.server:193d9bd7842f80387574383ef96708ee",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 707
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/transport/unix-socket.ts#createUnixSocketTransportServer.start:2a8ca80e2e29c550134a94345a77c0c9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 708
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/transport/unix-socket.ts#createUnixSocketTransportServer.stop:2a8ca80e2e29c550134a94345a77c0c9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 709
+      }
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/kb-read-audit.ts#rememberInMemory:bf950b990c9e226d550981a6b1602b3d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1304
+      }
+    ],
+    "kb-publish": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/kb-publish-action.ts#runHostKbPublishAction.runOnTarget:c15092f58cb4dcca105bf66f0865b6a1",
+        "route": "kb-publish",
+        "role": "effect",
+        "order": 0
+      }
+    ]
+  }
+}

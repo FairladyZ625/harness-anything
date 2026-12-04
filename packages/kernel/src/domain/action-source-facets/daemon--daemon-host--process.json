@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/process-port.ts#launchProcessText.child.settle.error:29b6df84293de08a4d2a6ad0285981d4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 723
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/process-port.ts#launchProcessText.child:87dec94c55a86cac746c606159f08b6e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/process-port.ts#launchProcessText.child.settle",
+        "order": 724
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/process-port.ts#launchProcessText.child:87dec94c55a86cac746c606159f08b6e:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/process-port.ts#launchProcessText.child.settle",
+        "order": 725
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/process-port.ts#startDetachedProcess.child:8caa9f79ede7a93fbbed2b9c653a491c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 721
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/process-port.ts#startDetachedProcessChecked:37469a6d5db4a3e67da401e750e3cca4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 722
+      }
+    ]
+  }
+}

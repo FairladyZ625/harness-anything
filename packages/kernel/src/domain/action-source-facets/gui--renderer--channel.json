@@ -1,0 +1,31 @@
+{
+  "sources": {
+    "peer-promote": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/channel-data.ts#promotePeerRequest:1e009a36628e32c1d52c532ade6ffd68",
+        "route": "peer.promote",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "peer-reply": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/channel-data.ts#replyPeerRequest:b9fdd83c79dce1472ad7aea45d9e7108",
+        "route": "peer.reply",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/channel-data.ts#readChannelList.receipt:268fb02b7d83bf7bfe48de3d03374831",
+        "route": "channel.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 212
+      }
+    ]
+  }
+}

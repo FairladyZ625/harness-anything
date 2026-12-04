@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/browser/browser-gui-transport.ts#browserTransportError:7363a317a9f16931ef96bc4d90acd386",
+        "route": "repository-read",
+        "role": "support",
+        "order": 154
+      }
+    ]
+  }
+}

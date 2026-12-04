@@ -1384,7 +1384,10 @@ partitionedTest("descriptor rows reject a source service whose allowed-decision 
 
 partitionedTest("authorization rejects a foreign route in a package action shard", async (t) => {
   const root = worktreeCopy(t);
-  const file = path.join(root, "packages/kernel/src/domain/action-source-facets/gui.json");
+  const file = path.join(
+    root,
+    "packages/kernel/src/domain/action-source-facets/gui--renderer--task.json",
+  );
   const shard = JSON.parse(readFileSync(file, "utf8"));
   const [source] = shard.sources["task-submit"];
   const baseline = inputs.constants.actionDeclarations.find(({ kind }) => kind === "task-submit");

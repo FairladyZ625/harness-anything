@@ -1,0 +1,48 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/skill-eval-production.ts#defaultPolicy.scope:51ddcd860ec1c298a8d86459ddd4d968",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 880
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/skill-eval-production.ts#openSkillEvalCatalogStore.appendCase:15b41fd33d8c8687d61aa8612457efa6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 879
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/skill-eval-production.ts#openSkillEvalCatalogStore.persist:5a158ca0b32ce3cbeca639375229fc8c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.writeFile",
+        "order": 876
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/skill-eval-production.ts#openSkillEvalCatalogStore.registerSkill:eee42e3fa99c3c06318a41b40f4d6a2b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 878
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/skill-eval-production.ts#openSkillEvalCatalogStore.updateCatalog.operation:1310bf458aa68b1ea081777a4124fc32",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/skill-eval-production.ts#openSkillEvalCatalogStore.updateCatalog.update",
+        "order": 877
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/skill-eval-production.ts#openSkillEvalProduction.service.run:ef67c1aa251e684237b509e8038bcca2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/skill-eval-runner.ts#SkillEvalRunner.run",
+        "order": 881
+      }
+    ]
+  }
+}

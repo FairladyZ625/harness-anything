@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/squad-run-client.ts#squadRunsClient.list.value:be6d4f544322ab3dd35727c17ece12f2",
+        "route": "squad.runs.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 207
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/squad-run-client.ts#squadRunsClient.read.value:004e96474558717a73e0a5f18b4529dc",
+        "route": "squad.run.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 208
+      }
+    ]
+  }
+}

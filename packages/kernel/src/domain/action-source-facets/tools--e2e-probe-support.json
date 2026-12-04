@@ -1,0 +1,89 @@
+{
+  "sources": {
+    "fact-record": [
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure.recordFailureFact:dae1bca4f89df16f61da6ef75d2e523c",
+        "route": "fact-record",
+        "role": "client",
+        "port": "tools/e2e-probe-support.mjs#runCliJson",
+        "order": 0
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#probeError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 49
+      },
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure:9f6e5981546fbbea2267b216a22fc74a",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 46
+      },
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure:d877a9c943b7af081dfa4cd24226269c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 47
+      },
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#signatureOf:23a536e6bed554efca0f2af454490f91",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 48
+      },
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#spawnProcess:023c177399c2dc5abe51665d38e73632",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 414
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure.existing:a6a90fa81b18189ce58a472e6bba57d0",
+        "route": "task-list",
+        "role": "client",
+        "port": "tools/e2e-probe-support.mjs#runCliJson",
+        "order": 131
+      },
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#warmDaemonProjection:21e34d0cca115f922bf5b688f64b9eb0",
+        "route": "task-list",
+        "role": "client",
+        "port": "tools/e2e-probe-support.mjs#warmDaemonProjection.invoke",
+        "order": 132
+      }
+    ],
+    "task-artifact-add": [
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure.attachScreenshot:e1d3e3df0214a26e171351b2ffcfffcf",
+        "route": "task-artifact-add",
+        "role": "client",
+        "port": "tools/e2e-probe-support.mjs#runCliJson",
+        "order": 2
+      },
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure:011f1e569579277b56d44a8d38062f12",
+        "route": "task-artifact-add",
+        "role": "client",
+        "port": "tools/e2e-probe-support.mjs#runCliJson",
+        "order": 3
+      }
+    ],
+    "task-create": [
+      {
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure:1bd54ef4fb7f00440beafd4b0df95861",
+        "route": "task-create",
+        "role": "client",
+        "port": "tools/e2e-probe-support.mjs#runCliJson",
+        "order": 6
+      }
+    ]
+  }
+}

@@ -1,0 +1,137 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.appendProgress:02d1595a5281a81f5779e64db60b4516",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 981
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.attestGate:98b5dac7850a9e6162500c7dc7d05451",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 987
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.completeTask:378f7cdc8f458b0228a263753a28f079",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 983
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.consentReview:8132713dfd17af2962e282b8685987fb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 984
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.consentReview:ebc81c93133762b7c330692cd2d611f1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 985
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.once.promise:1222388b5ce68d75069af7538ec77062",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 978
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.reread:e0a0373f40ecefce5eb18109e23d6cab",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 976
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.reread:e67fc150c0f52f0dc339a45afea08d35",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 977
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.reworkTask:2e3c8c5369ae35306483e4088372a7ad",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 980
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.setTaskPin:e9a4476514e337482ca4f7c4ebda7c64",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 986
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.startTask:63d8cdaf5d22a852bf88da336b1ab22f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 979
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.submitTask:576ff8247c82fb5001c28c7087d6a187",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.publish",
+        "order": 982
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-dispatch-client.ts#readAllTaskDispatches.pages:7316fee8c3c8671ed2dcce03b479df79",
+        "route": "repository-read",
+        "role": "support",
+        "order": 159
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-rework-client.ts#taskReworkClient.read.receipt:10dfa1d7bb73d4ca969533b32814d762",
+        "route": "task.show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 209
+      }
+    ],
+    "task-rework": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-rework-client.ts#taskReworkClient.rework:ad4f761fbea7d2582ee9bb8ab0b2758f",
+        "route": "task.rework",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "task-start": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.once.promise:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "task.start",
+        "role": "client",
+        "port": "packages/gui/src/renderer/task-actions.ts#useTaskActions.once.run",
+        "order": 5
+      }
+    ],
+    "task-submit": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.once.promise:3b403a1962c149fd9c57583b420b75eb",
+        "route": "task.submit",
+        "role": "support",
+        "order": 26
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/task-actions.ts#useTaskActions.once.promise:3b403a1962c149fd9c57583b420b75eb:2",
+        "route": "task.submit",
+        "role": "support",
+        "order": 27
+      }
+    ]
+  }
+}

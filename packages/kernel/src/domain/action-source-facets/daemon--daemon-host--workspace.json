@@ -1,0 +1,19 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/workspace-link-integrity.ts#workspaceLinkFailure:036ac940fa44a62a8b16495ee7b63429",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 445
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/workspace-text-port.ts#portError:987c5d7575327d5aaee0a3b88388c39c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 446
+      }
+    ]
+  }
+}

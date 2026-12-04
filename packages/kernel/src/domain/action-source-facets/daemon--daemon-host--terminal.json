@@ -1,0 +1,55 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-environment.ts#captureLoginShellEnvironment.output:d3b16c967caf5c6ffde61fb1957216c2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/process-text.ts#runProcessText",
+        "order": 886
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#detachSubscriber:4802f2e2ab5c310d920a4d8a703b2e34",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 889
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#openTerminalHost.control.operationId:3189a2bd37b074089868be3ad2415f4f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 888
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#openTerminalHost.input:69ec7e8ffb6b98ecde138b06b0ccd074",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/node-pty/typings/node-pty.d.ts#node-pty.IPty.write",
+        "order": 887
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#terminalHostError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 891
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-host.ts#terminalSessionId:43788833235138cd0775808d472a6caf",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 890
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/terminal-tmux.ts#terminalTmuxNamespace.digest:30c68830816beb4c06d66f82ed2c16b4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 892
+      }
+    ]
+  }
+}

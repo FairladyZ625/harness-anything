@@ -1,0 +1,506 @@
+{
+  "sources": {
+    "agent-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useAgentSquadWorkspace.deleteAgent.saved:4e832c1fae75cc01a92b8c090cf7fc1c",
+        "route": "agent.entity.delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 2
+      }
+    ],
+    "agent-install": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useAgentSquadWorkspace.saveAgent.saved:399418174a647f473f1a326270e2d6ee",
+        "route": "agent.entity.write",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 9
+      }
+    ],
+    "agent-retire": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useAgentSquadWorkspace.retireAgent.saved:5093c53badef83e30fde16f888455578",
+        "route": "agent.entity.retire",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 6
+      }
+    ],
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/BinaryDocumentPreview.tsx#PdfDocumentPreview.render:4af1e9f9f98bce798180cdceae071748",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.dom.d.ts#ParentNode.append",
+        "order": 924
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/BinaryDocumentPreview.tsx#PdfDocumentPreview:aa22cd5b5256cedc2b364a3f86b96819",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/pdfjs-dist/types/src/display/api.d.ts#RenderTask.cancel",
+        "order": 925
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/BinaryDocumentPreview.tsx#PptxDocumentPreview.render:b2314ab22b78e71e96c478f5b0d27aa6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.dom.d.ts#ParentNode.append",
+        "order": 923
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/GraphFilterPanel.tsx#GraphFilterPanel.toggleDecisionState:23e6b081d2ff78bcfc0b15210102486d",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 929
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/GraphFilterPanel.tsx#GraphFilterPanel.toggleKind:251b60aa4aa499cce5a624d1f54cd935",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 927
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/GraphFilterPanel.tsx#GraphFilterPanel.toggleTaskStatus:23e6b081d2ff78bcfc0b15210102486d",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 928
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/GraphFilterPanel.tsx#GraphFilterPanel.toggleType:d95cbcb82cb001aac9b48a9804cd1762",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 926
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/HtmlArtifactPreview.tsx#HtmlArtifactPreview:66a2a495fe833a6b9911a67e08735fb0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.dom.d.ts#ChildNode.remove",
+        "order": 930
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/ScheduleFormDialog.tsx#ScheduleForm:334165af728a8867c75a455a2cc59354",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 931
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/agent-ui/AgentTree.tsx#AgentTree.toggle:a11ef8526459d035f68028df24b7f73f",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 932
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/cadence/TaskRhythmTrack.tsx#TaskRhythmTrack.toggleExpanded:07c9a606fdc37ae0457464009d48013f",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 933
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/catalog/ComponentCatalog.tsx#ComponentCatalog:21151a469be89beeaef8610c6f5e95d6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/xlsx/types/index.d.ts#write",
+        "order": 934
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/decisionReview/DecisionJudgeTab.tsx#DecisionJudgeTab:2623207b8166b80175dabedfe2af95bd",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 935
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/decisionReview/DecisionRespondTab.tsx#DecisionRespondTab:4355f141d66df3e639f07c6d2acac8be",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/components/decisionReview/DecisionRespondTab.tsx#DecisionRespondTab.update",
+        "order": 937
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/decisionReview/DecisionRespondTab.tsx#DecisionRespondTab:723eee5e25bb1b8a7986721cc183303d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/components/decisionReview/DecisionRespondTab.tsx#DecisionRespondTab.update",
+        "order": 936
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/decisionReview/DecisionRespondTab.tsx#DecisionRespondTab:998ada3af2630cc2954b91c87543e97d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/components/decisionReview/DecisionRespondTab.tsx#DecisionRespondTab.update",
+        "order": 938
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/entityDoc/EntityDirectoryBrowser.tsx#DirectoryChildren:6f545e4c97f458b98464739317f01306",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 939
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/entityDoc/EntityManagedContent.tsx#ContentChildren:6f545e4c97f458b98464739317f01306",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 940
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/primitives/EntryBoundary.tsx#useEntryBoundary:2cac242a9f154cb5a59d3fa117359418",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/motion-dom/dist/index.d.ts#AnimationPlaybackControls.complete",
+        "order": 941
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/primitives/page-region-pane.tsx#RegionHandleCluster:f962c494cfb3bb5cb48cb11732089da0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/components/primitives/page-region-pane.tsx#drag.cancel",
+        "order": 943
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/primitives/page-region-pane.tsx#RegionPanel:f962c494cfb3bb5cb48cb11732089da0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/components/primitives/page-region-pane.tsx#drag.cancel",
+        "order": 942
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/SquadCard.tsx#SlotConfig:92630493b4f60d5bd78db739ff4fcea5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/components/runtime/SquadCard.tsx#SlotConfig.assign",
+        "order": 944
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/sessions/SquadRunList.tsx#SquadRunList.toggle:c207bca6efe2317fcb4d6af6eafec6bd",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 945
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/taskDetail/DocTree.tsx#DocTree.toggle:6f545e4c97f458b98464739317f01306",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 946
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/terminal/TerminalPane.tsx#TerminalPane:ff41ff6c5b52a11abc26a8c8505ef9e9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@xterm/xterm/typings/xterm.d.ts#@xterm/xterm.Terminal.write",
+        "order": 947
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/terminal/TerminalTaskTreePicker.tsx#TreeBody:075a19782f20b582558362072beb2551",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 948
+      }
+    ],
+    "decision-dispatch-review": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/decisionDetail/DecisionDetailView.tsx#DecisionDetailView:50166f176aa2e7a770c6d242d1a98703",
+        "route": "decision.dispatchReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.dispatch",
+        "order": 1
+      }
+    ],
+    "decision-respond-review": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/decisionReview/DecisionRespondTab.tsx#DecisionRespondTab:790d81aaf624cc8b028232493d5875ad",
+        "route": "decision.respondReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/decisionReview/DecisionRespondTab.tsx#DecisionRespondTab.submit",
+        "order": 1
+      }
+    ],
+    "doc-materialize": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/taskDetail/TaskMaterializationControl.tsx#TaskMaterializationControl.materialize.mutationFn.receipt:b23dc48a19d86d81cbc39d9486867938",
+        "route": "task.materialize",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "rbac-bootstrap": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/EdgeJoinWizard.tsx#EdgeJoinWizard:790d81aaf624cc8b028232493d5875ad",
+        "route": "edge-join",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/EdgeJoinWizard.tsx#EdgeJoinWizard.submit",
+        "order": 61
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/EdgeJoinWizard.tsx#EdgeJoinWizard:790d81aaf624cc8b028232493d5875ad:2",
+        "route": "edge-join",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/EdgeJoinWizard.tsx#EdgeJoinWizard.submit",
+        "order": 62
+      }
+    ],
+    "relation-unrelate": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/AwaitsAnswerPanel.tsx#AnswerForm:58d16e0be1b746128bb838b84e1a5fe9",
+        "route": "relation.unrelate",
+        "role": "client",
+        "port": "packages/gui/src/renderer/awaits-answer.ts#useAwaitsAnswer.submit",
+        "order": 2
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/observe/DaemonTailPane.tsx#useObserveTail:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "observe.tail",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/observe/DaemonTailPane.tsx#useObserveTail.run",
+        "order": 205
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/taskDetail/TaskMaterializationControl.tsx#TaskMaterializationControl.availability.queryFn.result:fd25bf1f62410d214372417624d9e015",
+        "route": "repository-read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "runtime-cancel": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useSessionsWorkspace.cancelSession:0bfb9cc0e197e87332d6cfe3c65a60bc",
+        "route": "agentRuntime.cancel",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.cancel",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useSessionsWorkspace.cancelSession:193423933da930c026afa9d1c101c83f",
+        "route": "agentRuntime.cancel",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/taskDetail/TaskExecutionPanel.tsx#TaskExecutionPanel:466de88c4f61574f96f924d53d98ab35",
+        "route": "agentRuntime.cancel",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.cancel",
+        "order": 3
+      }
+    ],
+    "runtime-handoff-claim": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/RuntimeHandoff.tsx#RuntimeHandoff:42187f5880eec23070a3cf263db9bebc",
+        "route": "runtime-handoff-claim",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/RuntimeHandoff.tsx#RuntimeHandoff.run",
+        "order": 0
+      }
+    ],
+    "runtime-handoff-export": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/RuntimeHandoff.tsx#RuntimeHandoff:95d50c74b537ca457d50493d1abfa6aa",
+        "route": "runtime-handoff-export",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/RuntimeHandoff.tsx#RuntimeHandoff.run",
+        "order": 0
+      }
+    ],
+    "runtime-handoff-revoke": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/RuntimeHandoff.tsx#RuntimeHandoff:5888eb1ed0c1709f77f510d01f8a3675",
+        "route": "runtime-handoff-revoke",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/RuntimeHandoff.tsx#RuntimeHandoff.run",
+        "order": 0
+      }
+    ],
+    "runtime-instance-create": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.createInstance.created:24ffc4b7ddd9a52ea22a895ee6562e47",
+        "route": "runtime-instance-create",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.createInstance.created:b31b2fcf291cb85c7ac9cc04b515b523",
+        "route": "runtime-instance-create",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.create",
+        "order": 1
+      }
+    ],
+    "runtime-instance-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.deleteInstance:afd2f5d2d5b36b6a82b2f935ab7ec82f",
+        "route": "runtime-instance-delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.delete",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.deleteInstance:f44f6febec2689c1058f501a651b6aff",
+        "route": "runtime-instance-delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 2
+      }
+    ],
+    "runtime-instance-login": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.authInstance:0332ac763947e47b067e5fdfd6497f1a",
+        "route": "runtime-instance-login",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.createInstance:98d146693f482b17103ee01b6e019e8a",
+        "route": "runtime-instance-login",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 0
+      }
+    ],
+    "runtime-instance-logout": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.authInstance:0ffe2df8fcc8d99b16fe77fba637c47a",
+        "route": "runtime-instance-logout",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 0
+      }
+    ],
+    "runtime-instance-show": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.createInstance.probed:ae6ec65cf6d970114437ecc2429d54df",
+        "route": "runtime-instance-show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.validateInstance:1d5d42183c050eacfc11e77509e74041",
+        "route": "runtime-instance-show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 2
+      }
+    ],
+    "runtime-instance-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.clearInstanceFreeze:768fff0f13b914025c627d3fe7afa4f4",
+        "route": "runtime-instance-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 5
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.clearInstanceFreeze:efefaba6e7188cffd1c5006d49abf285",
+        "route": "runtime-instance-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.update",
+        "order": 4
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.setInstanceEnabled:2e94d597422771a4df1a0918929d4d83",
+        "route": "runtime-instance-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 3
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.updateInstance:3b5bddd7f00af7c5240d6cef283cc722",
+        "route": "runtime-instance-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.update",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.updateInstance:86572e9cee361710052b92ea156b1f79",
+        "route": "runtime-instance-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 2
+      }
+    ],
+    "runtime-spawn": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/AwaitsAnswerPanel.tsx#AnswerForm:1289f8936c574ab69fba9022acf0a53b",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/views/agenda/useAgendaContinuation.ts#AgendaContinuation.run",
+        "order": 11
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/AwaitsAnswerPanel.tsx#AnswerForm:1289f8936c574ab69fba9022acf0a53b:2",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/views/agenda/useAgendaContinuation.ts#AgendaContinuation.run",
+        "order": 12
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#leaseAwareSpawn.first:9cf0d2ba7fe1d34d23b96f7c22829516",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.spawn",
+        "order": 3
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#leaseAwareSpawn:9cf0d2ba7fe1d34d23b96f7c22829516",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.spawn",
+        "order": 4
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useAgentSquadWorkspace.dispatch.settled:2d5bdeaaef3d4c29b88528e0e2f01119",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.spawn",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useProviderWorkspace.selfTest.result:adeccd911a2fdb0d8e458a71509fb6d8",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.spawn",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useSessionsWorkspace.resumeDispatch:20867c7cdaa40acf5f632d5e58f75b5f",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.spawn",
+        "order": 0
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/taskDetail/TaskExecutionPanel.tsx#TaskExecutionPanel:2782a54718daa070ed456809dfa6c5e5",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.spawn",
+        "order": 5
+      }
+    ],
+    "squad-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useAgentSquadWorkspace.deleteSquad.saved:e96282eb11dcc33d3b410d438b89a660",
+        "route": "squad.entity.delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 2
+      }
+    ],
+    "squad-install": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useAgentSquadWorkspace.saveSquad.saved:d9316692d5f77152ca7024063727363a",
+        "route": "squad.entity.write",
+        "role": "client",
+        "port": "packages/gui/src/renderer/components/runtime/useRuntimeWorkspace.ts#useRuntimeChannel.run",
+        "order": 2
+      }
+    ]
+  }
+}

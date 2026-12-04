@@ -1,0 +1,182 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-action-runtime.ts#dispatchClaimedSchedule:7b96c809171dcf0515a6d19233e9494c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-action-runtime.ts#dispatchClaimedSchedule.input.spawn",
+        "order": 1257
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-action-runtime.ts#packetContract.invalid:914517609d68bfa9d2ce5f4b20d47878",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1190
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-action-runtime.ts#settleScheduledRuntime.receipt:8e4e1b9e6fd99e7638e92e7c9796f069",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-action-runtime.ts#settleScheduledRuntime.run",
+        "order": 1246
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-action-runtime.ts#settleScheduledRuntime:779d3e75837bcb7e247b063079c97d14",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-action-runtime.ts#settleScheduledRuntime.run",
+        "order": 1245
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#finishLedgerBackup.deadline:7d8dcb1c41db312950562cd3055ceac1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",
+        "order": 1192
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#finishLedgerBackup.deadline:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 1191
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-backup-worker.ts#finishLedgerBackup:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 1193
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-builtin-executor.ts#<module>:74bbf4d4372d5c6828f6a19fabe5115f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.MessagePort.once",
+        "order": 1231
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-builtin-executor.ts#existingSnapshotIsVerified:06e7696e2f030ee6ddd23e6c99b1360d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1232
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-builtin-executor.ts#seedBuiltinSchedules.receipt:52787dd9c5b171232452da55438693f0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-builtin-executor.ts#seedBuiltinSchedules.input.cell.run",
+        "order": 1234
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-occurrence-workspace.ts#continuePublishedBranch:45750a0d7f3e8bd45964673145c5c487",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1194
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-occurrence-workspace.ts#gitOrNull.result:95d3e0d902f8e68a7e063970bcc3313a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/process-port.ts#makeGitReadinessSource.run",
+        "order": 1195
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#applyMissed:0303329a2ee9481f1be470f222d05cec",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1204
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#listSchedules.receipt:b628f8d4601960bb0bfe6a39c8054b0e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-scheduler.ts#ScheduleTarget.execute",
+        "order": 1202
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#listSchedules:094535da5e213a9a7c3ce50f23cd9d1a",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1203
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan.settlement:dfb510408a18ad51e9c3865cb18937e1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-scheduler.ts#ScheduleTarget.execute",
+        "order": 1240
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:0303329a2ee9481f1be470f222d05cec",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1201
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:0d19b0217b0da03feea1f288564f2b0d",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1199
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:4c743eee540f830ab07716fa5706de11",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1257
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:ed080b522a34a328fc946f6b121ed736",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1200
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:ffe70538a3553bc85fcabd7c14f44192",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-scheduler.ts#ScheduleTarget.execute",
+        "order": 1241
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.targetFor.execute:fedd751c9cee14e8e02fbafe0cb48ac1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/repo-cell-types.ts#RepoCell.run",
+        "order": 1256
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.tick:03f7df144e0da4b8d8de43d116dd75a0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-scheduler.ts#ScheduleTarget.execute",
+        "order": 1239
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#recordMissed.result:e4d623a723713d722646910528be9e15",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/schedule-scheduler.ts#ScheduleTarget.execute",
+        "order": 1242
+      }
+    ],
+    "schedule-create": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-action-runtime.ts#publishScheduleDraft.appended:45d7f1624d843b4db4ce2ba40a15919d",
+        "route": "schedule-create",
+        "role": "effect",
+        "order": 5
+      }
+    ],
+    "schedule-run-now": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-action-runtime.ts#makeScheduleActionRuntime.runInternal:961bd5b35dd236f65566e15d02590043",
+        "route": "schedule-run-now",
+        "role": "effect",
+        "order": 1
+      }
+    ]
+  }
+}

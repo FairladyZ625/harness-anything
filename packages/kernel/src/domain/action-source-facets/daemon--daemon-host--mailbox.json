@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/mailbox-wake-pump.ts#createMailboxWakePump.runSingleFlight:0436cb41b750f9fce1521c7d550acdf8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10019
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/mailbox-wake-pump.ts#createMailboxWakePump.runSingleFlight:d6415f1a4d03ccae36ee7c6e75ff5ebb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10020
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/mailbox-wake-pump.ts#createMailboxWakePump.startWatcher:c97e0eac2b74dafe2e008218358d98b3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10021
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/mailbox-wake-pump.ts#createMailboxWakePump.stopWatcher:c20f2fd70781fa0401f18efac234938e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 10022
+      }
+    ]
+  }
+}

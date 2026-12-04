@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/run-gui-tests.mjs#main.child:91619e5f97a431a86859a5bdf3329925",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 219
+      },
+      {
+        "candidateId": "action:tools:tools/run-gui-tests.mjs#main.child:bc2aff5cfb9ed7c753128b4b2fd7a832",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 218
+      }
+    ]
+  }
+}

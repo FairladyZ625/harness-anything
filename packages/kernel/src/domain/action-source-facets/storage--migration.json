@@ -1,0 +1,57 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/migration/projection.ts#withMigrationTempDir:70b4cd7f14606a5fa5e5b5d606fd9be9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 37
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/migration/sqlite-endpoint.ts#openSqliteMigrationEndpoint.change:4010a6147ab11072cf8ec32981cee083",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 40
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/migration/sqlite-endpoint.ts#openSqliteMigrationEndpoint.change:9edcf36db3ebfb57fbebb82deb222a18",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 38
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/migration/sqlite-endpoint.ts#openSqliteMigrationEndpoint.change:fed6c255cff0e5fb0d590825e072de36",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 39
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/migration/sqlite-endpoint.ts#openSqliteMigrationEndpoint.import:aa78a0238cb1e84b6de796363e2db4cd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 41
+      }
+    ],
+    "migrate-storage": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/migration/engine.ts#migrateStorage:50fb623cf034b70c38b3b21538f74b78",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 3
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/migration-values.ts#migrationImportError:15af05090a665ab40b0077b9c18473a1",
+        "route": "repository-read",
+        "role": "support",
+        "order": 39
+      }
+    ]
+  }
+}

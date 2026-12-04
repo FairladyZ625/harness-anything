@@ -1,0 +1,26 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/vertical-declaration-action.ts#candidate:1b1f18f2b8932b5456facde382e75b53",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1228
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/vertical-declaration-action.ts#requireCanonicalVerticalDeclaration:fa8e57422e33867b5ba4b6312233c017",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1227
+      }
+    ],
+    "vertical-kind-upsert": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/vertical-declaration-action.ts#runVerticalDeclarationAction.appended:5ca10d09f5449f58673022183be08681",
+        "route": "vertical-kind-upsert",
+        "role": "effect",
+        "order": 6
+      }
+    ]
+  }
+}

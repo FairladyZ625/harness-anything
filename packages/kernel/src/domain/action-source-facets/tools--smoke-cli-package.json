@@ -1,0 +1,199 @@
+{
+  "sources": {
+    "daemon-start": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke.daemonStart:ba5f07853a1498ec94abf7d34012efc6",
+        "route": "daemon-start",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 3
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:ba5f07853a1498ec94abf7d34012efc6",
+        "route": "daemon-start",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 4
+      }
+    ],
+    "daemon-stop": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:fd647a7e52789b1380f5315072c5fbf4",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 3
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:fd647a7e52789b1380f5315072c5fbf4:2",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 9
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:fd647a7e52789b1380f5315072c5fbf4:3",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 10
+      }
+    ],
+    "doc-submit": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke.artifactSync:e4d5b2c178c7e6e7682e739e8cbdf88f",
+        "route": "doc-sync-submit",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 5
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:b516506acb7178371cf2e5f4f77335c5",
+        "route": "doc-sync-submit",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 4
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke.domainHelp:5c87f37267a46551dfa58c9007230479",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 312
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke.help:2a9b875eb86a9936cc47971464611af0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 311
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:384889fb0c821e5482209f42ac571619",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 317
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:3d5b5f415176579c8b1e0253b9097465",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 313
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:5d4458ec7e12b8344782e0ce39379ce9",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 314
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:8867699e4b752cee3fa503e3bac93486",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 315
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:895c673ef9720a14d570dfa1b5fe06c6",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 316
+      }
+    ],
+    "rbac-bootstrap": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:128518fc4a213f16e5a1aba9324e221b",
+        "route": "rbac-bootstrap",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 54
+      }
+    ],
+    "repo-bootstrap": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke.failedStart:fc3526e4197d7f0858118a0331d01c9a",
+        "route": "repo-bootstrap",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 4
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke.initialized:7fc41de0ba49675a3ba186cd058abbdf",
+        "route": "repo-bootstrap",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 5
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke.refused:5d1242fffe9d0b1d232e601167a456a2",
+        "route": "task-list",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 151
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:44610f90adbb348a3fa41f865901555e",
+        "route": "task-show",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 149
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:5d1242fffe9d0b1d232e601167a456a2",
+        "route": "task-list",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 152
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:f1dfd027930b0841cd0db1fdfa6dbccb",
+        "route": "receipt-show",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 148
+      },
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:f8159b8398ca1c432b40275a844383e1",
+        "route": "daemon-status",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 150
+      }
+    ],
+    "task-create": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke.created:f2230a414de980888ba9732b0c32184d",
+        "route": "task-create",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 8
+      }
+    ],
+    "task-start": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:ff9e1c6246198362c8a4af86d3cc68d9",
+        "route": "task-start",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 2
+      }
+    ],
+    "task-submit": [
+      {
+        "candidateId": "action:tools:tools/smoke-cli-package.mjs#runCliPackageSmoke:f26d78b2b30cb3fcb6ebc5e9562a0ce2",
+        "route": "task-submit",
+        "role": "client",
+        "port": "tools/smoke-cli-package.mjs#run",
+        "order": 24
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/generate-daemon-status-vocabulary.mjs#generateDaemonStatusVocabularyProjection:6e65f8f2e59007ba809567a7c7ad1024",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 93
+      }
+    ]
+  }
+}

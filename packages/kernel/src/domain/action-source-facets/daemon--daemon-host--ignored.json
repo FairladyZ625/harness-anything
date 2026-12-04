@@ -1,0 +1,18 @@
+{
+  "sources": {
+    "task-submit": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/ignored-ledger-delivery.ts#assertNoIgnoredLedgerDelivery:952cd8a423ce45648e49eff738a75fd8",
+        "route": "task-submit",
+        "role": "support",
+        "order": 5
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/ignored-ledger-delivery.ts#assertNoIgnoredLedgerDelivery:c7cc0fb965292eb518e3c2a014550918",
+        "route": "task-submit",
+        "role": "support",
+        "order": 4
+      }
+    ]
+  }
+}

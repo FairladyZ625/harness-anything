@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/cadence-feed.ts#useCadenceFeed:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "observe.tail",
+        "role": "client",
+        "port": "packages/gui/src/renderer/cadence-feed.ts#useCadenceFeed.run",
+        "order": 204
+      }
+    ]
+  }
+}

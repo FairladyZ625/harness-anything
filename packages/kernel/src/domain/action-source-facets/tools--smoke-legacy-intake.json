@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/smoke-legacy-intake.mjs#<module>:db3a29937634901fdc999d5763eb2f72",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 318
+      }
+    ]
+  }
+}

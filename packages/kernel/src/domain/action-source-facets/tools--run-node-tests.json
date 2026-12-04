@@ -1,0 +1,87 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#<module>:347bc7ce27b88af3afb49d1fee25c9d6",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 231
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#<module>:69a5dfec65a237b8e50ee8911821fcec",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 230
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#<module>:c9e31cdae625efcc73763e86339df208",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 234
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#<module>:f62145f4644019967667b454ca12f864",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 228
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#child:8c6fedcfe3943a19e6b16e59a3803e14",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 229
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#exitCode.finish:06f54c0c203fabd2dc90eb686db88152",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 233
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#exitCode.finish:285e6c69e9323ba5f4edf2367ba8510b",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 232
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#installSignalForwarding.handler:94abc94cda7165d2eec0d56330477bc5",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/run-node-tests.mjs#installSignalForwarding.remove",
+        "order": 239
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#refreshActivity:3a6751d912d9060fac56baff75f6f43c",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 235
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#refreshActivity:e7c60099f7be746bc299234681d2c194",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 236
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#refreshActivity:fbd522624d5dc57f0ff818341eec13c5",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 237
+      },
+      {
+        "candidateId": "action:tools:tools/run-node-tests.mjs#terminateProcessTree.killer:8a2ad7571407b29fa873d9c53766817c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 238
+      }
+    ]
+  }
+}

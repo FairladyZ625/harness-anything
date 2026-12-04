@@ -1,0 +1,72 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/canonical-commit-worker.ts#startCanonicalCommitWorker.commit:1cf2eaa5d15689662580adee72761212",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 1290
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/canonical-commit-worker.ts#startCanonicalCommitWorker.commit:8376d48a59c92077ffc9e20ca99bd7f7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/writer-cell/canonical-commit-worker.ts#startCanonicalCommitWorker.adapter.open.append",
+        "order": 1299
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/canonical-commit-worker.ts#startCanonicalCommitWorker.fence:ee09b8cbcc5190768b36bb470a393b12",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 1289
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/canonical-commit-worker.ts#startCanonicalCommitWorker:333d5ffbab739a6bd72b4b7afbb0a37d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.MessagePort.on",
+        "order": 1314
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/cloud-writer-shard.ts#createCloudWriterShard.schedulePublication:dd39550f6719eb256cc29967c4b4e0c1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/writer-cell/cloud-writer-shard.ts#CloudWriterShardOptions.publish",
+        "order": 10000
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/cloud-writer-shard.ts#executeWrite:e0c4c755dc1ec6749302b2fdea78f93d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
+        "order": 10001
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/daemon-diagnostics-memory.ts#observeWorkerMemory.created:478e4bced8972591774acf8bbee3eab5",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 208
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/daemon-diagnostics-memory.ts#observeWorkerMemory.created:6700fd1224ad53e9cda194492eae4a47",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 209
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/daemon-diagnostics-memory.ts#observeWorkerMemory.refresh:6700fd1224ad53e9cda194492eae4a47",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 207
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/writer-cell/daemon-diagnostics-memory.ts#observeWorkerMemory.snapshot:cc8693ba72d7a21e8aaa3e0366b78dc6",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 210
+      }
+    ]
+  }
+}

@@ -1,0 +1,59 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/daemon-observe-model.ts#ObserveRowLog.dropOldest:b1bf62099811764f1dcf63dea72bbc98",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 953
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/daemon-observe-model.ts#ObserveRowLog.dropOldest:e8836c2ce4c2a6dd39b40d025a32c622",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 952
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/daemon-observe-model.ts#applyObserveTailPage:c637be68c656fdb2279c7ce4dbe1e176",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/daemon-observe-model.ts#ObserveRowLog.append",
+        "order": 949
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/daemon-observe-model.ts#filterObserveRowsLog:12545064b88f0e75ec4606dbb920ced5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/daemon-observe-model.ts#ObserveRowLog.append",
+        "order": 950
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/daemon-observe-model.ts#filterObserveRowsLog:73b6df3d21dce5404bbc182d77ab89f1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/daemon-observe-model.ts#ObserveRowLog.append",
+        "order": 951
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/daemon-observe-stats.ts#ObserveStatsState.pruneSparse:4ada0cdbe0016e6857959c1556204ce2",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 955
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/daemon-observe-stats.ts#ObserveStatsState.pruneSparse:be3fd62dc77b9c415159a151a08447ae",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 954
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/daemon-startup.ts#daemonBridgeError:7363a317a9f16931ef96bc4d90acd386",
+        "route": "repository-read",
+        "role": "support",
+        "order": 156
+      }
+    ]
+  }
+}

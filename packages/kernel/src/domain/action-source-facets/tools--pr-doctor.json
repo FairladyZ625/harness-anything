@@ -1,0 +1,27 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/pr-doctor.mjs#parseWorktrees.output:c90c349373507d5020658fe774818eaf",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/pr-doctor.mjs#run",
+        "order": 178
+      },
+      {
+        "candidateId": "action:tools:tools/pr-doctor.mjs#repoNameWithOwner.remote:d56e8a66290251c8f67a4dc51beb82c6",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/pr-doctor.mjs#run",
+        "order": 177
+      },
+      {
+        "candidateId": "action:tools:tools/pr-doctor.mjs#runJson.output:3b31966a87ae659c4ff2da97ee0a1569",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/pr-doctor.mjs#run",
+        "order": 176
+      }
+    ]
+  }
+}

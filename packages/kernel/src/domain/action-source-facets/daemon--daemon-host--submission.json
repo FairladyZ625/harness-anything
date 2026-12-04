@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "task-submit": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/submission-delivery.ts#refreshOrigin:b7aa8072f6624318e22cd65584fdbb97",
+        "route": "task-submit",
+        "role": "support",
+        "order": 3
+      }
+    ]
+  }
+}

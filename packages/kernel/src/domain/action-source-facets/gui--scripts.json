@@ -1,0 +1,84 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/dev-electron.mjs#<module>:bd31342c48b775b09f3cd2b0a023c788",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 895
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/dev-electron.mjs#<module>:e1d8cec8a45b1671e9b412873c7d17d9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 896
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/dev-electron.mjs#electron:4f63ff673d0060ca2e402d8c0051d560",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 897
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/dev-electron.mjs#vite:28144144b6316258c2d774e9877f26d1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 894
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/prepare-desktop-runtime.mjs#download:3607cda122a905f55c6c73ef62aab4c9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 903
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/prepare-desktop-runtime.mjs#invalidateGuiTypecheckCache:d09cd050e607dd4ff2db535cb41f71f3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 898
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/prepare-desktop-runtime.mjs#prepareDaemonNodeModules:4b6127eb45a623700a492851390b4b72",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 902
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/prepare-desktop-runtime.mjs#prepareDaemonNodeModules:64de4c0283d7e28d22f974cc944cccb4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 901
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/prepare-desktop-runtime.mjs#prepareNodeRuntime:17728c0f428dfbc6009feba0fb21a3c2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 900
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/prepare-desktop-runtime.mjs#prepareNodeRuntime:1e4a7220b9f89c42f31a94cd031f8ba9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 899
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/scripts/write-build-id.mjs#<module>:cb7dde155c5cf050a5a93e874afab44b",
+        "route": "npm:gui:build",
+        "role": "effect",
+        "order": 421
+      }
+    ]
+  }
+}
