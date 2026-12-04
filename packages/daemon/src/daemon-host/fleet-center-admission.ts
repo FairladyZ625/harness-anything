@@ -816,6 +816,11 @@ function buildEdgeConnectionConfig(
     port: request.port,
     caPath: request.caPath,
     ...(request.servername ? { servername: request.servername } : {}),
+    ...(request.endpoints
+      ? { endpoints: request.endpoints }
+      : previous?.endpoints
+        ? { endpoints: previous.endpoints }
+        : {}),
     ...(effectiveSpki ? { spkiSha256: effectiveSpki } : {}),
     ...(effectiveSpkiPinOnly && effectiveSpki ? { spkiPinOnly: true as const } : {}),
     ...(trustAnchors ? { trustAnchors } : {}),
