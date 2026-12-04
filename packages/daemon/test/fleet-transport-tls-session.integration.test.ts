@@ -36,6 +36,7 @@ import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generatio
 import { fleetMirrorCutFile, locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { FleetEndpointSelector } from "../src/daemon-host/fleet/fleet-endpoints.ts";
 import { runFleetEdgeRetry } from "../src/daemon-host/fleet-edge-write.ts";
+import { runFleetReplicaSync, waitForFleetReplicaSequence } from "../src/daemon-host/fleet/replica-sync.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
 import { lifecycleReadFor } from "./dispatch-lifecycle-read.fixtures.ts";
 type RoundTripOptions = FleetWriteClientOptions & { readonly viewRoot: string };
@@ -765,7 +766,7 @@ test(
   },
 );
 test(
-  "Fleet RPC rotates from a refused primary to a secondary TLS endpoint and writes once",
+  "Fleet RPC and replication rotate from a refused primary to a secondary TLS endpoint",
   { timeout: 60_000 },
   async (t) => {
     const fixture = await fleetFixture(t);
@@ -814,6 +815,43 @@ test(
     assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
     assert.equal(receipt.opId, opId);
     assert.equal(fixture.eventCount(), before + 1);
+    const replicaRoot = path.join(fixture.root, "failover-replica"),
+      replicaOptions = {
+        hostname: "127.0.0.1",
+        port: primaryPort,
+        endpoints,
+        endpointSelector: new FleetEndpointSelector(endpoints),
+        ca: fixture.cert,
+        servername: "localhost",
+        nodeId: fixture.subject.nodeId,
+        credential: "machine-secret",
+        readAccessToken: fixture.owners.readAccessToken(fixture.subject.nodeId),
+        repoId: fixture.subject.repoId,
+        viewRoot: replicaRoot,
+        diskQuotaBytes: replicaQuota,
+      },
+      centerMetadata = await readFleetRepositoryMetadataClient({
+        hostname: "127.0.0.1",
+        port: center.port,
+        ca: fixture.cert,
+        servername: "localhost",
+        nodeId: fixture.subject.nodeId,
+        credential: "machine-secret",
+        readAccessToken: fixture.owners.readAccessToken(fixture.subject.nodeId),
+        repoId: fixture.subject.repoId,
+      }),
+      controller = new AbortController(),
+      replicaSync = runFleetReplicaSync({ ...replicaOptions, signal: controller.signal });
+    try {
+      await waitForFleetReplicaSequence(replicaOptions, centerMetadata.replicationSequence, controller.signal);
+      const generation = readReplicaGeneration(
+        path.join(replicaRoot, "repos", fixture.subject.repoId, "views", fixture.subject.nodeId),
+      );
+      assert.equal(generation?.metadata.position.sequence, centerMetadata.replicationSequence);
+    } finally {
+      controller.abort();
+      await replicaSync;
+    }
   },
 );
 
