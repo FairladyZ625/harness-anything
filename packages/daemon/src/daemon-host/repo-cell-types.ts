@@ -351,6 +351,7 @@ export interface RepoCellStatus {
   readonly materialization: MaterializationHealth | null;
   readonly receiptFollowers?: ReturnType<CanonicalEventStore["followerStatus"]>;
   readonly attach?: RepoCellAttachProgress;
+  readonly nextAction?: string;
 }
 
 export interface RepoInFlightWork {

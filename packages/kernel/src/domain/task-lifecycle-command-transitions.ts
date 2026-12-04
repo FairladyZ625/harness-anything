@@ -389,12 +389,14 @@ export const returnToPlanned: Transition = {
       task = snapshot.task as TaskV2,
       openRound = snapshot.executions.some(
         (value) => isNativeExecution(value) && value.iteration === task.iteration && value.state === "active",
-      );
+      ),
+      clearedTask = openRound ? task : clearExecutionArrangement(task),
+      current = clearedTask === task ? snapshot : { ...snapshot, task: clearedTask };
     return transitionTask(
-      openRound ? { ...snapshot, task: { ...task, iteration: task.iteration + 1 } } : snapshot,
+      openRound ? { ...snapshot, task: { ...task, iteration: task.iteration + 1 } } : current,
       command,
       "planned",
-      openRound ? ["iteration"] : [],
+      openRound ? ["iteration"] : task.executionArrangement ? ["executionArrangement"] : [],
     );
   },
 };

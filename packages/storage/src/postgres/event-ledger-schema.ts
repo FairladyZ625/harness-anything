@@ -375,7 +375,9 @@ export function postgresEventLedgerSchemaStatements(
     fence bigint NOT NULL, history text NOT NULL, ack text, acked_at text,
     ${scopeColumns()}, PRIMARY KEY(tenant_id,project_id,repo_id,node_id)
   )`,
-    ...POSTGRES_EVENT_LEDGER_TABLES.flatMap((tableName) => postgresScopeRlsStatements(tableName, { capabilities })),
+    ...POSTGRES_EVENT_LEDGER_TABLES.flatMap((tableName) =>
+      postgresScopeRlsStatements(tableName, { ifNotExists: true, capabilities }),
+    ),
     // Expansion also covers pre-trigger outcomes. Unknown pruned positions require a WAL proof.
     `UPDATE ha_command_outcomes o SET replication_sequence=p.sequence FROM ha_replication_positions p
     WHERE o.tenant_id=p.tenant_id AND o.project_id=p.project_id AND o.repo_id=p.repo_id

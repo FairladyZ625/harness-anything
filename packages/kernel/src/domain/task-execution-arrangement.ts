@@ -107,7 +107,8 @@ export function executionArrangementAllows(
       arrangement.ready &&
       (arrangement.agentId
         ? arrangement.id === arrangementId && isSamePerson(arrangement.actor, actor)
-        : isSameExecution(arrangement.actor, actor) &&
+        : (arrangementId === undefined || arrangement.id === arrangementId) &&
+          isSameExecution(arrangement.actor, actor) &&
           (source === undefined || sameWriteSource(arrangement.source, source))))
   );
 }

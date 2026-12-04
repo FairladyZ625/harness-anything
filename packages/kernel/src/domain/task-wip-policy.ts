@@ -323,6 +323,16 @@ export const daemonTaskPolicySources = [
     'if (action.kind === "task-submit" && submitLeaseUnmet && contract)',
   ],
   [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/task-action-catalog-runtime.ts#runTaskActionCatalogRuntime:ed961b229ce9508423086057f74ec990",
+    "packages/daemon/src/daemon-host/task-action-catalog-runtime.ts#runTaskActionCatalogRuntime",
+    'if (lifecycle?.coordination === "reserve" && !preview && activeLease && activeLease.phase is held or reserving)',
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/task-action-catalog-runtime.ts#runTaskActionCatalogRuntime:3cef2b78996a794690dbb80c89950380",
+    "packages/daemon/src/daemon-host/task-action-catalog-runtime.ts#runTaskActionCatalogRuntime",
+    'if (action.kind === "task-start" && executionArrangementAllows(current.snapshot, binding.actor, action.arrangementId, binding.source))',
+  ],
+  [
     "policy:packages/application:packages/application/src/queries/task-action-explanation-read.ts#readTaskActionExplanation.personService.authorize.policyRef:e4a2c2e1cc3a90fa0deb08fc7cd49d9d",
     "packages/application/src/queries/task-action-explanation-read.ts#readTaskActionExplanation.personService.authorize.policyRef",
     'policyRef: "authorization-provider@1",',

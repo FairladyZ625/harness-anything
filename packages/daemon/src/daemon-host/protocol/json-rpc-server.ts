@@ -851,6 +851,8 @@ export function createJsonRpcProtocolServer(options: {
       // create plan is compiled.
       if (action.kind === "task-create" && typeof commandParams.planSource === "string")
         action = { ...action, planSource: commandParams.planSource };
+      if (action.kind === "task-start" && typeof commandParams.payload.arrangementId === "string")
+        action = { ...action, arrangementId: commandParams.payload.arrangementId };
     } catch (error) {
       return reply(commandMethod, protocolFailure(commandMethod, error));
     }

@@ -32,6 +32,58 @@ const cut = {
 const ledgerCut = { repoId: "repo", revision: cut.revision, headDigest: cut.headDigest } as const;
 const blob = { sha256: "c".repeat(64), size: 3, mediaType: "text/markdown" } as const;
 
+test("task-start RPC accepts an optional arrangement id while preserving its closed payload", () => {
+  const payload = { taskId: "task_abc", executionId: "exe_abc" };
+  assert.equal(parseDaemonRpcParams("repo.task.start", { repo: { repoId: "repo" }, payload }).ok, true);
+  assert.equal(
+    parseDaemonRpcParams("repo.task.start", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, arrangementId: "arrangement-abc" },
+    }).ok,
+    true,
+  );
+  assert.equal(
+    parseDaemonRpcParams("repo.task.start", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, arrangementId: 42 },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    parseDaemonRpcParams("repo.task.start", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, unexpected: true },
+    }).ok,
+    false,
+  );
+});
+
+test("runtime-spawn RPC accepts an optional arrangement id while preserving its closed payload", () => {
+  const payload = { taskId: "task_abc", agentId: "agent_abc", dispatchKey: "dispatch-abc" };
+  assert.equal(parseDaemonRpcParams("repo.agentRuntime.spawn", { repo: { repoId: "repo" }, payload }).ok, true);
+  assert.equal(
+    parseDaemonRpcParams("repo.agentRuntime.spawn", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, arrangementId: "arrangement-abc" },
+    }).ok,
+    true,
+  );
+  assert.equal(
+    parseDaemonRpcParams("repo.agentRuntime.spawn", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, arrangementId: 42 },
+    }).ok,
+    false,
+  );
+  assert.equal(
+    parseDaemonRpcParams("repo.agentRuntime.spawn", {
+      repo: { repoId: "repo" },
+      payload: { ...payload, unexpected: true },
+    }).ok,
+    false,
+  );
+});
+
 test("Fleet node retirement carries only the target and confirmation fields", () => {
   const frame = {
     schema: "fleet.node.unregister/v1",
@@ -597,7 +649,7 @@ const frames = [
     opId: "op-task-1",
     repoId: "repo",
     taskId: "task_abc",
-    action: { kind: "task-start", taskId: "task_abc", ttlMs: 86_400_000 },
+    action: { kind: "task-start", taskId: "task_abc", ttlMs: 86_400_000, arrangementId: "arrangement-abc" },
     docChanges: null,
     mirrorBaseCut: null,
   },

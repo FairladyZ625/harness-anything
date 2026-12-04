@@ -50,6 +50,23 @@ export {
   postgresEventLedgerSchemaStatements,
 } from "./event-ledger-schema.ts";
 export {
+  PG_SCHEMA_MIGRATION_REMEDIATION,
+  PostgresSchemaMigrationError,
+  applyPostgresEventLedgerSchemaOnline,
+  expectedPostgresSchemaShape,
+  grantPostgresRuntimeAccess,
+  inspectPostgresSchema,
+  migratePostgresSchema,
+  normalizePostgresRuntimeError,
+  redactPostgresUrl,
+  verifyPostgresRuntimeSchema,
+  type PostgresExpectedSchemaShape,
+  type PostgresSchemaInspection,
+  type PostgresSchemaMigrationMode,
+  type PostgresSchemaMigrationPlan,
+  type PostgresSchemaMigrationResult,
+} from "../pg/pg-schema-migration.ts";
+export {
   POSTGRES_INLINE_BLOB_STORE,
   PostgresInlineBlobStore,
   formatS3ContentBlobKey,

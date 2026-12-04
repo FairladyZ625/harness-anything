@@ -1,5 +1,5 @@
 // harness-test-tier: contract
-import { automaticReworkIsUnclaimed } from "../../src/domain/task-execution-arrangement.ts";
+import { automaticReworkIsUnclaimed, executionArrangementAllows } from "../../src/domain/task-execution-arrangement.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { implementer, lifecycleFixture } from "../store/task-lifecycle-fixture.ts";
@@ -187,6 +187,97 @@ test("low-risk takeover returns the cut and replays its arrangement atomically",
   assert.equal(result.snapshot.task?.iteration, 1);
   assert.equal(result.snapshot.task?.executionArrangement?.ready, false);
   assert.deepEqual(reduceTaskEvent(snapshot, result.event), result.snapshot);
+});
+
+test("returning an unstarted arranged round to planned clears the arrangement and rejects its old id", () => {
+  const snapshot = lifecycleFixture({
+      closeoutGates: { review: false, consent: false, factDisposition: false },
+    }).snapshot,
+    rework = {
+      ...normalizeTaskLifecycleCommand(
+        { workspaceId: "workspace-1", actor: implementer, source: "local", expectedRevision: snapshot.revision },
+        {
+          type: "ReworkTask",
+          taskId: "task-1",
+          executionId: "execution-1",
+          reason: "Arrange an agent-owned rework round",
+          takeover: true as const,
+          submissionDigest: submissionDigest(snapshot.executions[0]!.submission!),
+          agentId: "agent-worker",
+        },
+      ),
+      eventId: "planned-arrangement",
+      workspaceRevision: snapshot.revision + 1,
+      occurredAt: "2026-11-05T01:00:00.000Z",
+    },
+    arranged = applyTransition(snapshot, rework, proof).snapshot,
+    arrangementId = arranged.task!.executionArrangement!.id,
+    transition = {
+      ...normalizeTaskLifecycleCommand(
+        {
+          workspaceId: "workspace-1",
+          actor: implementer,
+          source: "local",
+          expectedRevision: arranged.revision,
+        },
+        {
+          type: "TransitionTask",
+          taskId: "task-1",
+          status: "planned",
+          reason: "Return the unstarted rework to the backlog",
+        },
+      ),
+      eventId: "return-planned",
+      workspaceRevision: arranged.revision + 1,
+      occurredAt: "2026-11-05T01:01:00.000Z",
+    },
+    returned = applyTransition(arranged, transition).snapshot;
+  assert.equal(returned.task?.status, "planned");
+  assert.equal(returned.task?.iteration, arranged.task?.iteration);
+  assert.equal(returned.task?.executionArrangement, undefined);
+  assert.equal(executionArrangementAllows(returned, implementer, arrangementId, "local"), false);
+
+  const attempt = (task: typeof returned, requestedArrangementId?: string) => ({
+    ...normalizeTaskLifecycleCommand(
+      {
+        workspaceId: "workspace-1",
+        actor: implementer,
+        source: "local",
+        expectedRevision: task.revision,
+      },
+      {
+        type: "StartExecution",
+        taskId: "task-1",
+        executionId: "execution-next",
+        ...(requestedArrangementId === undefined ? {} : { arrangementId: requestedArrangementId }),
+      },
+    ),
+    eventId: `start-${requestedArrangementId ?? "missing"}`,
+    workspaceRevision: task.revision + 1,
+    occurredAt: "2026-11-05T01:02:00.000Z",
+  });
+  const readyArrangement = {
+    ...arranged,
+    task: {
+      ...arranged.task!,
+      executionArrangement: { ...arranged.task!.executionArrangement!, ready: true },
+    },
+  };
+  assert.equal(executionArrangementAllows(readyArrangement, implementer, arrangementId, "local"), true);
+  for (const requestedArrangementId of [undefined, "wrong-arrangement"]) {
+    const issues = validateTransition(readyArrangement, attempt(readyArrangement, requestedArrangementId), {
+      actorBinding: implementer,
+    } as never);
+    assert.ok(
+      issues.some((issue) => issue.code === "invalid_proof" && issue.message.includes("execution arrangement")),
+      `expected ${requestedArrangementId ?? "missing arrangementId"} to be refused`,
+    );
+  }
+  const staleIdIssues = validateTransition(returned, attempt(returned, arrangementId), {
+    actorBinding: implementer,
+  } as never);
+  assert.ok(staleIdIssues.some((issue) => issue.code === "invalid_proof"));
+  assert.deepEqual(reduceTaskEvent(arranged, applyTransition(arranged, transition).event), returned);
 });
 
 test("approval ends a reservation without changing the approved review or completing the task", () => {

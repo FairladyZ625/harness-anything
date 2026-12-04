@@ -226,7 +226,12 @@ export const daemonActionRoutes = Object.freeze([
   },
   { ...taskCreate, method: "repo.task.create", actionKind: "task-create" },
   ...taskReworkRoutes,
-  actionRpc("task.start", "repo.task.start", "task-start", shape({ taskId: "string", executionId: "string" })),
+  actionRpc(
+    "task.start",
+    "repo.task.start",
+    "task-start",
+    shape({ taskId: "string", executionId: "string", arrangementId: "string?" }),
+  ),
   actionRpc(
     "task.progress.append",
     "repo.task.progress.append",
@@ -422,6 +427,7 @@ export const daemonActionRoutes = Object.freeze([
       providerSessionId: "string?",
       expectedAgentDeclarationDigest: "string?",
       expectedSkillSnapshotDigest: "string?",
+      arrangementId: "string?",
       // Fenced recovery of a stopped implementation dispatch: { dispatchId, executionId, expectedVersion? }.
       recovery: "json?",
       // Reviewer dispatches carry the canonical decision/task binding through the

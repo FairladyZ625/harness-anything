@@ -14,6 +14,7 @@ import {
   type TaskRiskTierAdviceV1,
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
+import { executionArrangementAllows } from "@harness-anything/kernel/internal/domain/task-execution-arrangement.ts";
 import { TaskLifecycleContractError } from "@harness-anything/kernel/internal/domain/task-lifecycle-event.ts";
 import { actionCriterionFailure, attributeCellCriterion } from "./repo-cell-errors.ts";
 import { relationDirectionRegistry } from "./artifact-entity-action.ts";
@@ -136,6 +137,29 @@ export async function runTaskActionCatalogRuntime(
               },
             ),
             contract,
+            action,
+          ),
+        );
+      if (
+        action.kind === "task-start" &&
+        !executionArrangementAllows(
+          current.snapshot,
+          binding.actor,
+          typeof action.arrangementId === "string" ? action.arrangementId : undefined,
+          binding.source,
+        )
+      )
+        return taskActionRejection(
+          cell,
+          action,
+          binding,
+          current.snapshot,
+          contract!,
+          [criterionEvaluation(evaluations, START_CRITERION)],
+          cell.failed(
+            cell.operationId(action, binding, cell.input.repoId, current.snapshot.revision),
+            cell.cellCodedError("invalid_proof", "This execution arrangement has not handed this round to the caller"),
+            contract!,
             action,
           ),
         );

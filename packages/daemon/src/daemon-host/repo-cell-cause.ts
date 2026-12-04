@@ -11,6 +11,11 @@ const infrastructureFailurePatterns = [
   /(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH)/u,
   /(?:network|transport|Keycloak).*(?:unavailable|unreachable|failed)/iu,
 ];
+const pgInfrastructureErrorCodes = new Set<string | null>([
+  "pg_schema_migration_required",
+  "pg_runtime_role_unsafe",
+  "pg_synchronous_commit_unsafe",
+]);
 
 /**
  * Ledger-shape judgments (layout, projection replay, revision bases) point the repair at the data;
@@ -20,7 +25,8 @@ export function causeClassOf(error: unknown): "data-shape" | "infrastructure" | 
   return error instanceof VcsCommandError ||
     ["writer_rejected", "publication_indeterminate", "repo_attach_revoked", "keycloak_admin_rejected"].includes(
       cellErrorCode(error),
-    )
+    ) ||
+    pgInfrastructureErrorCodes.has(cellErrorCode(error))
     ? "infrastructure"
     : error instanceof Error && infrastructureFailurePatterns.some((pattern) => pattern.test(error.message))
       ? "infrastructure"
