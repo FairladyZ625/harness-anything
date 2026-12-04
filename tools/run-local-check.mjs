@@ -9,9 +9,9 @@
  * feedback, so it may run a reduced default set without weakening merge safety.
  *
  * Design:
- *   - Machine-wide mutex lock (/tmp/harness-local-check.lock) so concurrent
- *     agents serialize instead of stacking load. Stale locks (dead pid) are
- *     reclaimed. `--no-wait` exits immediately instead of waiting.
+ *   - A per-worktree mutex prevents duplicate checks in one checkout. A
+ *     host-wide semaphore bounds load across worktrees. Stale locks (dead pid)
+ *     are reclaimed. `--no-wait` exits immediately instead of waiting.
  *   - Low QoS: on darwin, wrap each step in `taskpolicy -c utility`; otherwise
  *     fall back to `nice -n 10`; if neither is available, run bare.
  *   - Tiers: default "fast" (typecheck, lint,
@@ -28,7 +28,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,10 +36,10 @@ import { pathToFileURL } from "node:url";
 import { git } from "./gates/git.mjs";
 import { selectTests } from "./gates/test-selection.mjs";
 import { discoverTestTierManifest, parseTestTierMarker } from "./test-tier-manifest.mjs";
+import { acquireLocalCheckLocks, LocalCheckLockBusyError, parseConcurrency } from "./local-check-coordination.mjs";
+import { prewarmWorkspaceBuildCache, publishWorkspaceBuildCache } from "./worktree-build-cache.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
-const LOCK_DIR = "/tmp/harness-local-check.lock";
-const LOCK_PID_FILE = path.join(LOCK_DIR, "pid");
 
 // Step list. Each step is [label, npmScriptName]. The quick-gates/package-policy
 // portion is DERIVED from tools/gate-manifest.json (the same authority CI's
@@ -112,15 +112,28 @@ const FULL_EXTRA_STEPS = [
   ["test:gui:e2e", "test:gui:e2e"],
 ];
 
-export function parseLocalCheckArgs(args) {
-  const options = { full: false, wait: true, pollMs: 2000 };
-  for (const arg of args) {
+export function parseLocalCheckArgs(args, env = process.env) {
+  const options = {
+    full: false,
+    wait: true,
+    pollMs: 2000,
+    maxConcurrency: parseConcurrency(env.HARNESS_LOCAL_CHECK_CONCURRENCY ?? "5"),
+  };
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
     if (arg === "--full") {
       options.full = true;
       continue;
     }
     if (arg === "--no-wait") {
       options.wait = false;
+      continue;
+    }
+    if (arg === "--max-concurrency") {
+      const value = args[index + 1];
+      if (value === undefined) throw new Error("--max-concurrency requires an integer from 1 to 256");
+      options.maxConcurrency = parseConcurrency(value);
+      index += 1;
       continue;
     }
     if (arg === "--fast") {
@@ -264,86 +277,10 @@ export function selectQosPrefix({ platform, hasTaskpolicy, hasNice }) {
 }
 
 function binaryExists(name) {
-  // `command -v` is a POSIX shell builtin; invoke it as a single shell string so
-  // no args are passed alongside `shell: true` (avoids Node DEP0190). `name` is
-  // an internal literal, never user input.
-  const result = spawnSync(`command -v ${name}`, { shell: "/bin/sh", stdio: "ignore" });
-  return result.status === 0;
-}
-
-function processAlive(pid) {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // ESRCH: no such process. EPERM: exists but not ours (still alive).
-    return error.code === "EPERM";
-  }
-}
-
-/**
- * Acquire the machine-wide lock. Atomic mkdir; on contention, inspect the pid
- * and reclaim if stale. Honors `wait`/`pollMs`. Returns a release() function.
- */
-async function acquireLock({ wait, pollMs }) {
-  let announcedWait = false;
-  for (;;) {
-    try {
-      mkdirSync(LOCK_DIR);
-      writeFileSync(LOCK_PID_FILE, String(process.pid), "utf8");
-      return () => {
-        try {
-          rmSync(LOCK_DIR, { recursive: true, force: true });
-        } catch {
-          // best-effort release
-        }
-      };
-    } catch (error) {
-      if (error.code !== "EEXIST") {
-        throw error;
-      }
-    }
-
-    const holderPid = readLockPid();
-    if (holderPid !== null && !processAlive(holderPid)) {
-      // Stale lock: previous holder died. Reclaim atomically-ish.
-      try {
-        rmSync(LOCK_DIR, { recursive: true, force: true });
-      } catch {
-        // another racer may have cleaned it; loop and retry
-      }
-      continue;
-    }
-
-    if (!wait) {
-      const holder = holderPid === null ? "unknown pid" : `pid ${holderPid}`;
-      throw new LockBusyError(`another local check is running (${holder}); --no-wait set, exiting.`);
-    }
-
-    if (!announcedWait) {
-      const holder = holderPid === null ? "unknown pid" : `pid ${holderPid}`;
-      console.log(`Another local check is running (${holder}). Waiting for the machine-wide lock...`);
-      announcedWait = true;
-    }
-    await sleep(pollMs);
-  }
-}
-
-function readLockPid() {
-  try {
-    const raw = readFileSync(LOCK_PID_FILE, "utf8").trim();
-    const pid = Number.parseInt(raw, 10);
-    return Number.isInteger(pid) ? pid : null;
-  } catch {
-    return null;
-  }
-}
-
-class LockBusyError extends Error {}
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  // Resolve executable files directly so Windows does not need a POSIX shell.
+  const pathEntries = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const candidates = process.platform === "win32" ? [name, `${name}.exe`, `${name}.com`] : [name];
+  return pathEntries.some((directory) => candidates.some((candidate) => existsSync(path.join(directory, candidate))));
 }
 
 function runStep(label, stepArgv, qosPrefix) {
@@ -392,11 +329,16 @@ async function main(argv) {
 
   let release;
   try {
-    release = await acquireLock({ wait: options.wait, pollMs: options.pollMs });
+    release = await acquireLocalCheckLocks({
+      repoRoot,
+      maxConcurrency: options.maxConcurrency,
+      wait: options.wait,
+      pollMs: options.pollMs,
+    });
   } catch (error) {
-    if (error instanceof LockBusyError) {
+    if (error instanceof LocalCheckLockBusyError) {
       console.log(error.message);
-      process.exitCode = 0;
+      process.exitCode = 1;
       return;
     }
     throw error;
@@ -406,7 +348,7 @@ async function main(argv) {
   const qosLabel = qosPrefix.length ? qosPrefix.join(" ") : "none";
   console.log(
     `Local check (${tierLabel} tier): ${steps.length} steps, ` +
-      `QoS wrapper: ${qosLabel}, cores: ${cores}. ` +
+      `QoS wrapper: ${qosLabel}, cores: ${cores}, host concurrency: ${options.maxConcurrency}. ` +
       `Cloud CI enforces the required checks on pull requests.`,
   );
   if (!options.full && selection?.scope === "packages") {
@@ -420,6 +362,13 @@ async function main(argv) {
 
   const totalStart = Date.now();
   try {
+    const buildCache = prewarmWorkspaceBuildCache({ repoRoot });
+    if (buildCache.enabled) {
+      console.log(
+        `TypeScript build cache: restored ${buildCache.restored.length}/${buildCache.keys.size} workspaces` +
+          (buildCache.restored.length > 0 ? ` (${buildCache.restored.join(", ")})` : ""),
+      );
+    }
     for (const [label, scriptName] of steps) {
       const resolved = resolveLocalStepCommand(scriptName, options.full ? null : selection, testManifest);
       if (resolved.skip) {
@@ -436,6 +385,10 @@ async function main(argv) {
           process.exitCode = 1;
           return;
         }
+      }
+      if (scriptName === "typecheck" && buildCache.enabled) {
+        const published = publishWorkspaceBuildCache({ repoRoot, keys: buildCache.keys });
+        console.log(`TypeScript build cache: published ${published.published.length} workspace snapshots.`);
       }
     }
   } finally {
