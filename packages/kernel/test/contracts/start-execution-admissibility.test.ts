@@ -178,6 +178,11 @@ test("a blocked task can rejoin only its current active execution", () => {
   assert.equal(blocked.executions[0]?.state, "active", "the running round remains active");
   assert.equal(canStartExecution(blocked, "execution-1"), true, "the owner can rejoin the active round");
   assert.equal(canStartExecution(blocked, "execution-fresh"), false, "blocked work cannot start a new round");
+  assert.equal(
+    canStartExecution({ ...blocked, executions: [] }, "execution-fresh"),
+    false,
+    "blocked work without an active round cannot start a new execution",
+  );
 });
 
 test("a submitted execution preserves review integrity and blocks StartExecution", () => {
