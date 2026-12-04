@@ -308,7 +308,6 @@ export async function syncFleetEdgeMirror(
     },
     head = await runFleetEdgeRetry({
       timeoutMs: request.timeoutMs ?? 60_000,
-      signal,
       write: () =>
         readFleetRepositoryMetadataClient({
           ...(readAccessToken ? { readAccessToken } : {}),
