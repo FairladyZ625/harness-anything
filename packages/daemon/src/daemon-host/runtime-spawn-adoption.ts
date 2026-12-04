@@ -270,7 +270,7 @@ export async function adoptRuntimes(
                 `Runtime ${runtimeSessionId} has no readable dispatch.`,
               );
             }
-            const settled = await restoreRuntime(context, header, session!, view, options?.authorizationBinding);
+            const settled = await restoreRuntime(context, header, session, view, options?.authorizationBinding);
             restored = !settled;
             markSettledIfFinal(view, settled);
             return settled ? ("settled" as const) : ("ready" as const);
