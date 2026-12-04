@@ -271,6 +271,7 @@ export function lifecycleEvent(
     readonly taskId?: string;
     readonly executionId?: string;
     readonly role?: "implementer" | "reviewer";
+    readonly cwd?: string;
   },
 ): AgentRuntimeEventV1 {
   revision += 1;
@@ -301,6 +302,7 @@ export function lifecycleEvent(
             ...(options.taskId === undefined ? {} : { taskId: options.taskId }),
             ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
             ...(options.role === undefined ? {} : { role: options.role }),
+            ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
           }
         : {}),
       ...(type === "S" ? { launchGeneration: 1 } : {}),

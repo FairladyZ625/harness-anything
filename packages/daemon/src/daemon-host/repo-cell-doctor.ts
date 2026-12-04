@@ -1,6 +1,7 @@
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import { edgeConfigResidueDoctorCheck, edgeReplicaDoctor } from "./edge-replica-doctor.ts";
 import { resolveLedgerGitLayout } from "@harness-anything/storage";
+import path from "node:path";
 import {
   DISPATCH_LIFECYCLE_PAGE_LIMIT,
   currentExecutionCuts,
@@ -8,6 +9,7 @@ import {
   isNativeExecution,
   reviewsForExecution,
   taskWipOccupyingStatuses,
+  type DispatchLifecycleView,
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
 import type { DaemonBuildStatus } from "./build-identity.ts";
@@ -17,6 +19,13 @@ import { runProcessTextAsync } from "./process-port.ts";
 import { remoteDefaultBranch } from "./schedule-occurrence-workspace.ts";
 import { readTaskWipSnapshot } from "./repo-cell-task-query.ts";
 import { doctorLocalRootResidue } from "./repo-local-root-residue.ts";
+import {
+  activeReviewWorktreeBusyFromLifecycle,
+  canonicalWorktreeTurnKey,
+  pendingWorktreeTurnUnder,
+  scanManagedReviewDirectory,
+  taskClosed,
+} from "./task-worktree.ts";
 import { taskLineageExecutorCandidates } from "./dispatch-read.ts";
 import { workspaceLinkDoctorCheck } from "./workspace-link-integrity.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
@@ -60,6 +69,7 @@ export async function doctorHealth(
       orphanLeaseCheck(cell),
       wipPressureCheck(cell),
       doctorLocalRootResidue(cell.rootDir),
+      orphanReviewWorktreeCheck(cell),
       edgeConfigResidueDoctorCheck(cell.rootDir, cell.input.repoId, cell.input.runtimeDaemonRoute?.userRoot),
       await docDebtCheck(cell, binding),
       relationCyclesCheck(cell),
@@ -307,6 +317,91 @@ function orphanLeaseCheck(cell: RepoCellOperationalContext): DoctorCheck {
     count: items.length,
     next: items.length
       ? "A peer may rejoin with ha task start <task-id>; the reservation CAS fences the takeover."
+      : "Nothing to do.",
+  };
+}
+
+// Detached reviewer snapshots live under `.worktrees/.review/<taskId>/<commit>` only while a
+// review dispatch is running. Any inactive checkout or empty task bucket left behind is reported
+// read-only without mutating the repository.
+function orphanReviewWorktreeCheck(cell: RepoCellOperationalContext): DoctorCheck {
+  const id = "orphan-review-worktree",
+    scan = scanManagedReviewDirectory(cell.rootDir);
+  if (scan.entries.length === 0 && scan.emptyTaskDirectories.length === 0)
+    return {
+      id,
+      status: "ok",
+      summary: "No orphaned .worktrees/.review checkouts remain on disk.",
+      count: 0,
+      next: "Nothing to do.",
+    };
+  const activeViews: DispatchLifecycleView[] = [];
+  if (scan.entries.length > 0) {
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    try {
+      for (let page = 0; page < 20; page += 1) {
+        const lifecycle = cell.projection.readDispatchLifecycle({
+          by: "active",
+          limit: DISPATCH_LIFECYCLE_PAGE_LIMIT,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (lifecycle.status !== "ready")
+          return {
+            id,
+            status: "indeterminate",
+            summary: `Orphaned .worktrees/.review checkouts could not be judged at watermark ${String(lifecycle.watermark)} of source ${String(lifecycle.sourceRevision)}; the projection cut is pending.`,
+            count: 0,
+            next: "Run ha daemon projection rebuild, then rerun ha doctor.",
+          };
+        activeViews.push(...lifecycle.rows);
+        if (!lifecycle.nextCursor || seenCursors.has(lifecycle.nextCursor)) break;
+        seenCursors.add(lifecycle.nextCursor);
+        cursor = lifecycle.nextCursor;
+      }
+    } catch (error) {
+      return {
+        id,
+        status: "indeterminate",
+        summary: `Orphaned .worktrees/.review checkouts could not be judged: ${error instanceof Error ? error.message : String(error)}`,
+        count: 0,
+        next: "Run ha daemon projection rebuild, then rerun ha doctor.",
+      };
+    }
+  }
+  const busyByLifecycle = activeReviewWorktreeBusyFromLifecycle(activeViews, scan.entries),
+    items: string[] = [];
+  for (const entry of scan.entries) {
+    const key = canonicalWorktreeTurnKey(entry.targetPath);
+    if (busyByLifecycle.has(key) || pendingWorktreeTurnUnder(entry.targetPath)) continue;
+    const rel = path.relative(cell.rootDir, entry.targetPath).split(path.sep).join("/"),
+      task = cell.projection.read(entry.taskId).snapshot.task,
+      disposition = task?.packageDisposition,
+      tag = !task
+        ? "missing task"
+        : taskClosed(task)
+          ? disposition && disposition !== "active"
+            ? disposition
+            : task.status
+          : `idle ${task.status}`;
+    items.push(`${rel} (${tag})`);
+  }
+  for (const emptyDir of scan.emptyTaskDirectories) {
+    if (pendingWorktreeTurnUnder(emptyDir)) continue;
+    const rel = path.relative(cell.rootDir, emptyDir).split(path.sep).join("/");
+    items.push(`${rel}/ (empty)`);
+  }
+  const shown = items.slice(0, 8),
+    more = items.length > shown.length ? ` (+${String(items.length - shown.length)} more)` : "";
+  return {
+    id,
+    status: items.length ? "warn" : "ok",
+    summary: items.length
+      ? `Orphaned .worktrees/.review residue: ${shown.join(", ")}${more}`
+      : "No orphaned .worktrees/.review checkouts remain on disk.",
+    count: items.length,
+    next: items.length
+      ? "Restart the daemon (ha daemon stop && ha daemon start --service) to reconcile closed-task review worktrees, or remove orphaned checkouts with git worktree remove --force <path> && git worktree prune, then rerun ha doctor."
       : "Nothing to do.",
   };
 }

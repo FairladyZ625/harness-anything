@@ -53,6 +53,7 @@ test("doctor health reports the nine checks and degrades to indeterminate withou
         "orphan-lease",
         "wip-pressure",
         "local-root-residue",
+        "orphan-review-worktree",
         "edge-config-residue",
         "doc-debt",
         "relation-cycles",
@@ -71,6 +72,7 @@ test("doctor health reports the nine checks and degrades to indeterminate withou
       "executor-undeclared",
       "orphan-lease",
       "wip-pressure",
+      "orphan-review-worktree",
       "edge-config-residue",
       "relation-cycles",
       "exited-unsettled-runtime",
@@ -239,7 +241,7 @@ test("doctor host composes loaded/disk identities and remote edge never reports 
       const receipt = (await host.run("doctor-host", { kind: "doctor-health" }, auth)) as Record<string, unknown>;
       assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
       const checks = receipt.checks as { id: string; status: string; summary: string; next: string }[];
-      assert.equal(checks.length, process.platform === "win32" ? 15 : 14);
+      assert.equal(checks.length, process.platform === "win32" ? 16 : 15);
       assert.deepEqual(JSON.parse(String(receipt.evidence)).checks, checks);
       if (process.platform === "win32") {
         const defender = checks.find((check) => check.id === "windows-defender-exclusion");
@@ -529,4 +531,97 @@ test("doctor alerts on residual fleet-edge.json or fleet-center-ca.pem in the re
     await host.close();
     await removeTemporaryDirectory(parent);
   }
+});
+
+test("doctor reports orphaned and closed-task .worktrees/.review residue while ignoring active review dispatches", async (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-doctor-orphan-review-"));
+  t.after(() => removeTempRepository(rootDir));
+  initRepo(rootDir);
+  const head = execFileSync("git", ["-C", rootDir, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+    closedCwd = path.join(rootDir, ".worktrees", ".review", "task_closed", head),
+    missingCwd = path.join(rootDir, ".worktrees", ".review", "task_missing", head),
+    activeCwd = path.join(rootDir, ".worktrees", ".review", "task_active", head),
+    emptyBucket = path.join(rootDir, ".worktrees", ".review", "task_empty");
+  for (const cwd of [closedCwd, missingCwd, activeCwd]) {
+    mkdirSync(path.dirname(cwd), { recursive: true });
+    execFileSync("git", ["-C", rootDir, "worktree", "add", "--quiet", "--detach", cwd, head]);
+  }
+  mkdirSync(emptyBucket, { recursive: true });
+
+  const activeSession = "runtime_818181818181818181818181",
+    activeDispatch = "dispatch_818181818181818181818181",
+    events = [
+      lifecycleEvent("R", activeSession, {
+        dispatchId: activeDispatch,
+        instanceId: "reviewer",
+        source: "local",
+        taskId: "task_active",
+        role: "reviewer",
+        cwd: activeCwd,
+      }),
+      lifecycleEvent("S", activeSession, {
+        dispatchId: activeDispatch,
+        instanceId: "reviewer",
+        source: "local",
+      }),
+    ],
+    taskStatus = new Map<string, string>([
+      ["task_closed", "cancelled"],
+      ["task_active", "in_review"],
+    ]),
+    cell = {
+      rootDir,
+      mode: "local",
+      input: { repoId: "doctor-orphan-review" },
+      now: () => "2026-12-04T00:00:00.000Z",
+      projection: {
+        getEntity: () => undefined,
+        list: () => ({ rows: [] }),
+        read: (id: string) => ({
+          snapshot: {
+            task: taskStatus.has(id) ? { taskId: id, status: taskStatus.get(id), packageDisposition: "active" } : null,
+          },
+        }),
+        readTaskChildCounts: () => ({}),
+        currentLease: () => null,
+        readCut: () => ({ sourceRevision: 1 }),
+        readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
+        readRelationCycleAudit: () => ({
+          status: "ready",
+          scannedEdges: 0,
+          watermark: 1,
+          sourceRevision: 1,
+          issues: [],
+        }),
+      },
+      operationId: () => "doctor-orphan-review",
+      readResult: () => ({ outcome: "applied" }),
+    };
+
+  const inspect = async () => {
+    const receipt = await doctorHealth(cell as never, { kind: "doctor-health" }, binding);
+    return (
+      receipt as unknown as { checks: { id: string; status: string; count: number; summary: string; next: string }[] }
+    ).checks.find((row) => row.id === "orphan-review-worktree")!;
+  };
+
+  const duringActive = await inspect();
+  assert.equal(duringActive.status, "warn");
+  assert.equal(duringActive.count, 3);
+  assert.match(duringActive.summary, /\.worktrees\/\.review\/task_closed\/.* \(cancelled\)/u);
+  assert.match(duringActive.summary, /\.worktrees\/\.review\/task_missing\/.* \(missing task\)/u);
+  assert.match(duringActive.summary, /\.worktrees\/\.review\/task_empty\/ \(empty\)/u);
+  assert.doesNotMatch(duringActive.summary, /task_active/u, "active review dispatch must not be flagged as orphan");
+  assert.match(duringActive.next, /ha daemon start --service/u);
+
+  // Settle the active review dispatch; the uncleaned directory now surfaces as orphaned too.
+  events.push(
+    lifecycleEvent("X", activeSession, { dispatchId: activeDispatch, instanceId: "reviewer", source: "local" }),
+    lifecycleEvent("O", activeSession, { dispatchId: activeDispatch, instanceId: "reviewer", source: "local" }),
+  );
+  taskStatus.set("task_active", "done");
+  const afterSettle = await inspect();
+  assert.equal(afterSettle.status, "warn");
+  assert.equal(afterSettle.count, 4);
+  assert.match(afterSettle.summary, /task_active.* \(done\)/u);
 });
