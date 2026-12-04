@@ -199,7 +199,8 @@ test("daemon domain service actions and policies are closed under the shared ont
   // `deleteLocalAgent`) in `packages/application/src/commands/agent-scope-service.ts`.
   // Sinking `task-progress-append.ts` into `packages/application/src/commands` adds 1 registered `appendProgress.appended`.
   // dec_A7A88E2079CA1DE548234A6CC3 PR 3 deletes the 14 legacy JSON-Oracle squad execution engine files, removing 11 registered `squad-*.ts` domain actions.
-  assert.equal(actions.length, 155);
+  // PR #4966 adds one registered daemon action to the ontology closure.
+  assert.equal(actions.length, 156);
   // CH1 closes migration debt, while later registered policies may grow the live set.
   assert.ok(policies.length >= 126, "all 126 migrated policy sources remain represented");
   assert.deepEqual(
