@@ -171,6 +171,8 @@
       "packages/application/src/queries/task-index-query.ts#decodeCursor",
       "packages/application/src/task-lifecycle-service.ts#releaseReservation",
       "packages/authorization/src/keycloak/managed-rbac-service.ts##restartManaged",
+      "packages/authorization/src/keycloak/oidc-session-service.ts##fetchAuthority",
+      "packages/authorization/src/keycloak/oidc-session-service.ts##issuerWithFallback",
       "packages/cli/src/cli-render.ts#contractMigrationDryRunSummary",
       "packages/cli/src/cli-runtime-batch.ts#runRuntimeBatch",
       "packages/cli/src/cli-runtime-wait.ts#readDaemonSubscription",
@@ -513,8 +515,6 @@
     ],
     "catchSubstitutions": [
       "packages/application/src/task-lifecycle-service.ts#executeInternal",
-      "packages/authorization/src/keycloak/oidc-session-service.ts#fetchAuthority",
-      "packages/authorization/src/keycloak/oidc-session-service.ts#issuerWithFallback",
       "packages/cli/src/cli-runtime-auth.ts#runRuntimeAuthCommand",
       "packages/cli/src/cli-runtime-batch.ts#runRuntimeBatch",
       "packages/cli/src/cli/gui-launch.ts#runGuiLaunch",
