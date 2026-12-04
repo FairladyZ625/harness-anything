@@ -416,7 +416,7 @@ export async function runHostKbPublishAction(input: {
     const idempotencyKey = `kb-proposal:${sha256Text(stableStringify({ toRepo, docId: result.docId, sha256: result.sha256, toPersonId }))}`;
     const summary = `KB proposal: ${result.manifest.title} (${result.docId})`;
     const claim = `Review sanitized KB proposal ${result.docId}, revision ${result.revision}, sha256 ${result.sha256}. ${result.manifest.summary}`;
-    const requestedAction = `Review proposal in ${toRepo}: ${result.manifest.title}; domain ${result.manifest.domain}; tags ${result.manifest.tags.join(", ")}; revision ${result.revision}; sha256 ${result.sha256}.`;
+    const requestedAction = `Review proposal: ${result.manifest.title}; domain ${result.manifest.domain}; tags ${result.manifest.tags.join(", ")}; revision ${result.revision}; sha256 ${result.sha256}.`;
     try {
       const receipt = await runOnTarget({
         kind: "peer-ask",
