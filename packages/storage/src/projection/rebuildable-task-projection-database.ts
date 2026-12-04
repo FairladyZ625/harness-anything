@@ -647,6 +647,10 @@ function expandDecisionListColumns(
     const columns = new Set(queryRows<{ name: string }>(db, "PRAGMA table_info(decision)").map(({ name }) => name));
     if (!columns.has("decision_sort_key")) return false;
     assertLedgerIdentity(db, head);
+    markProjectionSqlProgress();
+    /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */
+    db.exec(DOCUMENT_HISTORY_TABLE_SQL);
+    createRelationGraphProjectionTables(db);
     if (!columns.has("list_options_json"))
       runSql(
         db,
@@ -1036,6 +1040,13 @@ const CORE_DEFERRED_INDEXES: readonly string[] = [
   "CREATE INDEX IF NOT EXISTS lease_cas_execution ON lease_cas(execution_id)",
 ];
 
+const DOCUMENT_HISTORY_TABLE_SQL = `
+    /* @gate-identity state-store/task.projection.document_history */ CREATE TABLE IF NOT EXISTS document_history (
+      path TEXT PRIMARY KEY,
+      workspace_revision INTEGER NOT NULL,
+      value_json TEXT NOT NULL
+    );`;
+
 function coreTablesSql(deferred: boolean): string {
   return `
     /* @gate-identity state-store/task.projection.archived_entity */ CREATE TABLE IF NOT EXISTS archived_entity (
@@ -1066,12 +1077,7 @@ function coreTablesSql(deferred: boolean): string {
       path TEXT PRIMARY KEY,
       workspace_revision INTEGER NOT NULL,
       value_json TEXT NOT NULL
-    );
-    /* @gate-identity state-store/task.projection.document_history */ CREATE TABLE IF NOT EXISTS document_history (
-      path TEXT PRIMARY KEY,
-      workspace_revision INTEGER NOT NULL,
-      value_json TEXT NOT NULL
-    );
+    );${DOCUMENT_HISTORY_TABLE_SQL}
     /* @gate-identity state-store/task.projection.preset_snapshot */ CREATE TABLE IF NOT EXISTS preset_snapshot (
       digest TEXT PRIMARY KEY,
       workspace_revision INTEGER NOT NULL,

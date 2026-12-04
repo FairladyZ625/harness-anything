@@ -52,3 +52,15 @@ test("task package owner preserves literal prefix semantics for repeated and tra
     db.close();
   }
 });
+
+test("task package owner resolves legacy slugless task_ paths to registered task_id while failing closed on unknown tasks or wrong slugs", () => {
+  const db = ledger([["task_legacy01", "tasks/task_legacy01-example-slug"]]);
+  try {
+    assert.equal(owner(db, "tasks/task_legacy01-example-slug/task_plan.md"), "task_legacy01");
+    assert.equal(owner(db, "tasks/task_legacy01/artifacts/report.md"), "task_legacy01");
+    assert.equal(owner(db, "tasks/task_legacy01-wrong-slug/artifacts/report.md"), null);
+    assert.equal(owner(db, "tasks/task_missing/artifacts/report.md"), null);
+  } finally {
+    db.close();
+  }
+});
