@@ -1,6 +1,22 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readlinkSync, renameSync } from "node:fs";
+import path from "node:path";
 import process from "node:process";
+import { consumeKnownError } from "@harness-anything/kernel";
+import {
+  activeReviewWorktreeBusyFromStreams,
+  canonicalWorktreeTurnKey,
+  matchesReviewWorktreeTarget,
+  pruneEmptyReviewAncestors,
+  resolveManagedReviewWorktreePath,
+  scanManagedReviewDirectory,
+} from "../packages/daemon/src/daemon-host/task-worktree.ts";
+import {
+  isLinkedWorktree,
+  removeMirrorEntry,
+  unlinkWorktreeLedger,
+} from "../packages/daemon/src/daemon-host/worktree-setup.ts";
 import {
   checkWorkspaceLinks,
   workspaceLinkFailure,
@@ -438,7 +454,113 @@ function deleteRemoteBranch(branch, root) {
   console.log(`Deleted remote branch ${REMOTE}/${branch}.`);
 }
 
+function activeProcessCwdsInReviewEntries(entries) {
+  const busy = new Set();
+  if (entries.length === 0) return busy;
+  const prepared = entries.map((entry) => ({
+    ...entry,
+    targetKey: canonicalWorktreeTurnKey(entry.targetPath),
+    bucketKey: canonicalWorktreeTurnKey(path.dirname(entry.targetPath)),
+  }));
+  if (process.platform === "linux" && existsSync("/proc")) {
+    for (const procEntry of readdirSync("/proc", { withFileTypes: true })) {
+      if (!/^[0-9]+$/u.test(procEntry.name)) continue;
+      const pid = Number(procEntry.name);
+      if (pid === process.pid) continue;
+      try {
+        const cwd = readlinkSync(path.join("/proc", procEntry.name, "cwd"));
+        for (const item of prepared) {
+          if (matchesReviewWorktreeTarget(cwd, item.bucketKey, item.targetKey)) busy.add(item.targetKey);
+        }
+      } catch (error) {
+        consumeKnownError(error);
+      }
+    }
+    return busy;
+  }
+  if (process.platform === "darwin") {
+    const probe = spawnSync("lsof", ["-a", "-d", "cwd", "-Fn"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5_000,
+    });
+    if (!probe.error && typeof probe.stdout === "string") {
+      let currentPid = 0;
+      for (const line of probe.stdout.split(/\r?\n/u)) {
+        if (line.startsWith("p")) currentPid = Number(line.slice(1));
+        else if (line.startsWith("n") && currentPid > 0 && currentPid !== process.pid) {
+          const cwd = line.slice(1);
+          for (const item of prepared) {
+            if (matchesReviewWorktreeTarget(cwd, item.bucketKey, item.targetKey)) busy.add(item.targetKey);
+          }
+        }
+      }
+    }
+  }
+  return busy;
+}
+
+function windowsDirectoryHandleBusy(targetPath) {
+  if (process.platform !== "win32") return false;
+  const probePath = `${targetPath}.reclaim-probe-${process.pid}`;
+  try {
+    renameSync(targetPath, probePath);
+    renameSync(probePath, targetPath);
+    return false;
+  } catch (error) {
+    consumeKnownError(error);
+    return true;
+  }
+}
+
+function cleanMergedTaskReviewWorktrees(branchName, root) {
+  if (!branchName || branchName === "." || branchName === ".." || /[\\/]/u.test(branchName)) return;
+  const scan = scanManagedReviewDirectory(root),
+    taskEntries = scan.entries.filter((entry) => entry.taskId === branchName),
+    taskDirectory = path.join(root, ".worktrees", ".review", branchName),
+    hasEmptyBucket = scan.emptyTaskDirectories.some((dir) => path.basename(dir) === branchName);
+  if (taskEntries.length === 0) {
+    if (hasEmptyBucket) pruneEmptyReviewAncestors(root, taskDirectory);
+    return;
+  }
+  const busyByStream = activeReviewWorktreeBusyFromStreams(root, taskEntries),
+    busyByCwd = activeProcessCwdsInReviewEntries(taskEntries);
+  let removedAny = false;
+  for (const entry of taskEntries) {
+    const targetKey = canonicalWorktreeTurnKey(entry.targetPath);
+    if (busyByStream.has(targetKey) || busyByCwd.has(targetKey) || windowsDirectoryHandleBusy(entry.targetPath)) {
+      console.log(`Skipped active review worktree ${entry.targetPath}.`);
+      continue;
+    }
+    try {
+      unlinkWorktreeLedger(root, entry.targetPath);
+    } catch (error) {
+      consumeKnownError(error);
+    }
+    if (isLinkedWorktree(entry.targetPath)) {
+      try {
+        output("git", ["-c", "core.longpaths=true", "worktree", "remove", "--force", entry.targetPath], { cwd: root });
+      } catch (error) {
+        consumeKnownError(error);
+      }
+    }
+    const remaining = resolveManagedReviewWorktreePath(root, entry.targetPath);
+    if (remaining !== null) removeMirrorEntry(remaining, true);
+    removedAny = true;
+    console.log(`Removed review worktree ${entry.targetPath}.`);
+  }
+  if (removedAny) {
+    try {
+      output("git", ["worktree", "prune", "--expire=now"], { cwd: root });
+    } catch (error) {
+      consumeKnownError(error);
+    }
+  }
+  pruneEmptyReviewAncestors(root, taskDirectory);
+}
+
 function removeLocalBranch(pr, prWorktree, root) {
+  cleanMergedTaskReviewWorktrees(pr.headRefName, root);
   if (prWorktree) {
     run("git", ["worktree", "remove", prWorktree.path], { cwd: root });
     console.log(`Removed worktree ${prWorktree.path}.`);

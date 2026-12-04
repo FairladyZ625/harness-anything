@@ -1,6 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -1378,4 +1378,96 @@ test("does not duplicate merge_commit_sha annotation when the current execution 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /is already merged; continuing with cleanup/u);
   assert.equal(existsSync(setup.annotateLogPath), false);
+});
+
+test("cleans inactive .worktrees/.review/<taskId> checkouts and prunes empty directories on task PR merge", (t) => {
+  const setup = fixture(t, {
+      branch: TASK_BRANCH,
+      haState: (head) => reviewChainWithDeliveryBlockerHaState({ commitSha: head }),
+    }),
+    baseSha = git(setup.main, "rev-parse", "HEAD"),
+    reviewA = path.join(setup.main, ".worktrees", ".review", TASK_BRANCH, setup.headRefOid),
+    reviewB = path.join(setup.main, ".worktrees", ".review", TASK_BRANCH, baseSha),
+    otherTaskReview = path.join(setup.main, ".worktrees", ".review", "task_99999999999999999999999999", baseSha);
+  for (const target of [reviewA, reviewB, otherTaskReview]) {
+    mkdirSync(path.dirname(target), { recursive: true });
+    git(setup.main, "worktree", "add", "--detach", target, target === reviewA ? setup.headRefOid : baseSha);
+  }
+
+  const result = run(process.execPath, [helper, "123"], { cwd: setup.main, env: setup.env });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(setup.prWorktree), false);
+  assert.equal(existsSync(reviewA), false);
+  assert.equal(existsSync(reviewB), false);
+  assert.equal(existsSync(path.join(setup.main, ".worktrees", ".review", TASK_BRANCH)), false);
+  assert.equal(existsSync(otherTaskReview), true, "another task's review checkout must not be touched");
+  const worktrees = git(setup.main, "worktree", "list", "--porcelain");
+  assert.equal(worktrees.includes(`.review/${TASK_BRANCH}`), false);
+});
+
+test("preserves active .worktrees/.review/<taskId>/<commit> checkouts during task PR merge cleanup", async (t) => {
+  const setup = fixture(t, {
+      branch: TASK_BRANCH,
+      haState: (head) => reviewChainWithDeliveryBlockerHaState({ commitSha: head }),
+    }),
+    baseSha = git(setup.main, "rev-parse", "HEAD"),
+    activeByProcessCwd = path.join(setup.main, ".worktrees", ".review", TASK_BRANCH, setup.headRefOid),
+    inactiveReview = path.join(setup.main, ".worktrees", ".review", TASK_BRANCH, baseSha);
+  for (const [target, sha] of [
+    [activeByProcessCwd, setup.headRefOid],
+    [inactiveReview, baseSha],
+  ]) {
+    mkdirSync(path.dirname(target), { recursive: true });
+    git(setup.main, "worktree", "add", "--detach", target, sha);
+  }
+
+  // Also register a live local dispatch stream record so both OS cwd and stream-pid guards are exercised.
+  const dispatchId = "dispatch_919191919191919191919191",
+    streamDir = path.join(setup.main, ".harness", "runtime", "dispatches");
+  mkdirSync(streamDir, { recursive: true });
+  writeFileSync(
+    path.join(streamDir, `${dispatchId}.jsonl`),
+    [
+      JSON.stringify({
+        schema: "runtime-dispatch-stream/v1",
+        kind: "dispatch",
+        dispatchId,
+        runtimeSessionId: "runtime_919191919191919191919191",
+        taskId: TASK_BRANCH,
+        executionId: "exe_cut",
+        instanceId: "reviewer",
+        startedAt: "2026-12-04T00:00:00.000Z",
+        eventStreamRef: `.harness/runtime/dispatches/${dispatchId}.jsonl`,
+        role: "reviewer",
+        cwd: activeByProcessCwd,
+      }),
+      JSON.stringify({
+        kind: "process_started",
+        pid: process.pid,
+        occurredAt: "2026-12-04T00:00:01.000Z",
+      }),
+    ].join("\n") + "\n",
+  );
+
+  const holder = spawn(process.execPath, ["-e", "process.stdout.write('READY\\n'); setInterval(() => {}, 60_000);"], {
+    cwd: activeByProcessCwd,
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      holder.once("error", reject);
+      holder.stdout.once("data", () => resolve());
+    });
+    const result = run(process.execPath, [helper, "123"], { cwd: setup.main, env: setup.env });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /Skipped active review worktree/u);
+    assert.equal(existsSync(inactiveReview), false, "inactive sibling review checkout is removed");
+    assert.equal(existsSync(activeByProcessCwd), true, "active review checkout must be preserved");
+    assert.equal(existsSync(path.join(activeByProcessCwd, "feature.txt")), true);
+  } finally {
+    holder.kill("SIGKILL");
+    await new Promise((resolve) => holder.once("close", resolve));
+  }
 });

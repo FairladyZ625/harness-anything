@@ -1,5 +1,5 @@
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
-import type { DispatchLifecycleReader } from "./runtime-dispatch-admission.ts";
+import { readActiveDispatchLifecycle, type DispatchLifecycleReader } from "./runtime-dispatch-admission.ts";
 import {
   existsSync,
   lstatSync,
@@ -15,6 +15,7 @@ import path from "node:path";
 import {
   consumeKnownError,
   resolveHarnessLayout,
+  type DispatchLifecycleView,
   type TaskProjection,
   type TaskV2,
   type TaskWorktreeBindingV1,
@@ -50,6 +51,7 @@ import {
 import {
   cleanupWorktreeSetup,
   isLinkedWorktree,
+  removeEmptyWorktreeDirectory,
   removeMirrorEntry,
   runWorktreeSetup,
   unlinkWorktreeLedger,
@@ -58,6 +60,8 @@ import {
   type WorktreeSetupResult,
   type WorktreeSetupSettings,
 } from "./worktree-setup.ts";
+import { readDispatchStreamHeaders, readDispatchStreamSummary } from "./dispatch-stream.ts";
+import { runtimePidIsAlive } from "../runtime-engine/runtime-process-liveness.ts";
 
 // dec_BBA713052997C3EF5F5D3DD952: a task's worktree binding follows from fields fixed at its creation; the node
 // that runs the task checks it out on first start or dispatch and reclaims it when the task closes. There is no
@@ -523,7 +527,7 @@ async function refreshDefaultBranch(rootDir: string): Promise<void> {
 const worktreeTurns = new Map<string, Promise<void>>();
 const reviewWorktreeGenerations = new Map<string, number>();
 
-function canonicalWorktreeTurnKey(cwd: string): string {
+export function canonicalWorktreeTurnKey(cwd: string): string {
   const resolved = path.resolve(cwd),
     pending: string[] = [];
   let current = resolved;
@@ -754,6 +758,144 @@ async function removeManagedReviewWorktreeDirectory(rootDir: string, target: str
   await reviewGit(rootDir, "worktree", "prune", "--expire=now");
 }
 
+export interface ManagedReviewWorktreeEntry {
+  readonly taskId: string;
+  readonly entryName: string;
+  readonly targetPath: string;
+}
+
+export interface ManagedReviewDirectoryScan {
+  readonly reviewRoot: string;
+  readonly emptyTaskDirectories: readonly string[];
+  readonly entries: readonly ManagedReviewWorktreeEntry[];
+}
+
+/** Enumerates detached review checkouts and empty task buckets under `<rootDir>/.worktrees/.review/`. */
+export function scanManagedReviewDirectory(rootDir: string): ManagedReviewDirectoryScan {
+  const reviewRoot = path.join(rootDir, ".worktrees", ".review"),
+    rootStat = lstatSync(reviewRoot, { throwIfNoEntry: false });
+  if (!rootStat || !rootStat.isDirectory() || rootStat.isSymbolicLink())
+    return { reviewRoot, emptyTaskDirectories: [], entries: [] };
+  const emptyTaskDirectories: string[] = [],
+    entries: ManagedReviewWorktreeEntry[] = [];
+  for (const taskEntry of readdirSync(reviewRoot, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  )) {
+    if (!taskEntry.isDirectory() || taskEntry.isSymbolicLink()) continue;
+    const taskDir = path.join(reviewRoot, taskEntry.name),
+      children = readdirSync(taskDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    if (children.length === 0) {
+      emptyTaskDirectories.push(taskDir);
+      continue;
+    }
+    for (const child of children) {
+      const resolved = resolveManagedReviewWorktreePath(rootDir, path.join(taskDir, child.name));
+      if (resolved !== null) entries.push({ taskId: taskEntry.name, entryName: child.name, targetPath: resolved });
+    }
+  }
+  return { reviewRoot, emptyTaskDirectories, entries };
+}
+
+export function pendingWorktreeTurnUnder(directory: string, ignoreTurnKey?: string): boolean {
+  const dirKey = canonicalWorktreeTurnKey(directory);
+  for (const activeKey of worktreeTurns.keys()) {
+    if (activeKey === ignoreTurnKey) continue;
+    if (activeKey === dirKey || activeKey.startsWith(`${dirKey}${path.sep}`)) return true;
+  }
+  return false;
+}
+
+function pruneEmptyReviewDirectory(directory: string, ignoreTurnKey?: string): boolean {
+  const stat = lstatSync(directory, { throwIfNoEntry: false });
+  if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) return false;
+  if (pendingWorktreeTurnUnder(directory, ignoreTurnKey)) return false;
+  if (readdirSync(directory).length > 0) return false;
+  try {
+    removeEmptyWorktreeDirectory(directory);
+    return true;
+  } catch (error) {
+    consumeKnownError(error);
+    return false;
+  }
+}
+
+export function pruneEmptyReviewAncestors(rootDir: string, taskDirectory?: string, ignoreTurnKey?: string): void {
+  if (taskDirectory) pruneEmptyReviewDirectory(taskDirectory, ignoreTurnKey);
+  pruneEmptyReviewDirectory(path.join(rootDir, ".worktrees", ".review"), ignoreTurnKey);
+}
+
+export function matchesReviewWorktreeTarget(candidateCwd: string, bucketKey: string, targetKey: string): boolean {
+  const cwdKey = canonicalWorktreeTurnKey(candidateCwd);
+  return cwdKey === targetKey || cwdKey.startsWith(`${targetKey}${path.sep}`) || cwdKey === bucketKey;
+}
+
+export function activeReviewWorktreeBusyFromLifecycle(
+  views: readonly DispatchLifecycleView[],
+  entries: readonly ManagedReviewWorktreeEntry[],
+): ReadonlySet<string> {
+  const busy = new Set<string>();
+  if (entries.length === 0 || views.length === 0) return busy;
+  const prepared = entries.map((entry) => ({
+    ...entry,
+    targetKey: canonicalWorktreeTurnKey(entry.targetPath),
+    bucketKey: canonicalWorktreeTurnKey(path.dirname(entry.targetPath)),
+  }));
+  for (const view of views) {
+    const settled = view.policy.groupSettled && !view.policy.ownsWorkspace;
+    if (settled) continue;
+    const workspaceRef = view.attempt.workspaceRef,
+      taskRef = view.attempt.task,
+      role = taskRef?.role ?? null,
+      boundTaskId = taskRef?.taskId ?? null;
+    for (const item of prepared) {
+      if (workspaceRef) {
+        if (matchesReviewWorktreeTarget(workspaceRef, item.bucketKey, item.targetKey)) busy.add(item.targetKey);
+      } else if (role === "reviewer" && boundTaskId === item.taskId) {
+        busy.add(item.targetKey);
+      }
+    }
+  }
+  return busy;
+}
+
+export function activeReviewWorktreeBusyFromStreams(
+  rootDir: string,
+  entries: readonly ManagedReviewWorktreeEntry[],
+  ignoreTurnKey?: string,
+): ReadonlySet<string> {
+  const busy = new Set<string>();
+  if (entries.length === 0) return busy;
+  const prepared = entries.map((entry) => ({
+    ...entry,
+    targetKey: canonicalWorktreeTurnKey(entry.targetPath),
+    bucketKey: canonicalWorktreeTurnKey(path.dirname(entry.targetPath)),
+  }));
+  for (const item of prepared) {
+    if (item.targetKey !== ignoreTurnKey && worktreeTurns.has(item.targetKey)) busy.add(item.targetKey);
+  }
+  for (const header of readDispatchStreamHeaders(rootDir, false)) {
+    const headerCwd = typeof header.cwd === "string" && header.cwd.length > 0 ? header.cwd : null,
+      reviewerTask =
+        header.role === "reviewer" || header.reviewTarget?.kind === "task"
+          ? (header.taskId ?? (header.reviewTarget?.kind === "task" ? header.reviewTarget.taskId : null))
+          : null,
+      matched = prepared.filter((item) =>
+        headerCwd !== null
+          ? matchesReviewWorktreeTarget(headerCwd, item.bucketKey, item.targetKey)
+          : reviewerTask !== null && item.taskId === reviewerTask,
+      );
+    if (matched.length === 0) continue;
+    const summary = readDispatchStreamSummary(rootDir, header.dispatchId),
+      proc = summary?.process ?? null,
+      pidRunning = proc !== null && !proc.exited && runtimePidIsAlive(proc.pid),
+      launching = summary === null || (summary.terminalOutcome === null && proc === null);
+    if (pidRunning || launching) {
+      for (const item of matched) busy.add(item.targetKey);
+    }
+  }
+  return busy;
+}
+
 /** Removes a detached reviewer snapshot after settlement; returns a diagnostic for the caller to record. */
 export async function reclaimReviewWorktree(
   rootDir: string,
@@ -769,6 +911,7 @@ export async function reclaimReviewWorktree(
     if (shouldReclaim && !shouldReclaim()) return null;
     try {
       await removeManagedReviewWorktreeDirectory(rootDir, target);
+      pruneEmptyReviewAncestors(rootDir, path.dirname(target), turnKey);
       return null;
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));
@@ -925,6 +1068,79 @@ export async function reconcileClosedTaskWorktrees(
       row = binding && (await reclaimClosedTaskWorktree(input.rootDir, taskId, binding));
     if (row) rows.push({ ...row, named: namedTaskIds.includes(taskId) });
   }
+  for (const row of await reconcileClosedReviewWorktrees(input, namedTaskIds)) rows.push(row);
+  return rows;
+}
+
+function retainedReviewWorktreeRow(
+  entry: ManagedReviewWorktreeEntry,
+  namedTaskIds: readonly string[],
+  reason: string,
+): ReconciledTaskWorktree {
+  return {
+    taskId: entry.taskId,
+    named: namedTaskIds.includes(entry.taskId),
+    worktree: { cwd: entry.targetPath, branch: entry.entryName, baseRef: entry.entryName },
+    result: { outcome: "retained", reason },
+    detail: `Review worktree retained at ${entry.targetPath} (${reason}).`,
+  };
+}
+
+async function reconcileClosedReviewWorktrees(
+  input: TaskWorktreeLifecycleInput,
+  namedTaskIds: readonly string[],
+): Promise<readonly ReconciledTaskWorktree[]> {
+  const scan = scanManagedReviewDirectory(input.rootDir);
+  for (const emptyDir of scan.emptyTaskDirectories) pruneEmptyReviewDirectory(emptyDir);
+  const candidates = scan.entries.filter((entry) => {
+    const task = input.readTask(entry.taskId);
+    return !task || taskClosed(task);
+  });
+  if (candidates.length === 0) {
+    pruneEmptyReviewAncestors(input.rootDir);
+    return [];
+  }
+  let lifecycleViews: readonly DispatchLifecycleView[] = [];
+  if (input.readDispatchLifecycle) {
+    try {
+      lifecycleViews = await readActiveDispatchLifecycle(input.readDispatchLifecycle, cellCodedError);
+    } catch (error) {
+      consumeKnownError(error);
+      return candidates.map((entry) =>
+        retainedReviewWorktreeRow(entry, namedTaskIds, "dispatch lifecycle projection pending"),
+      );
+    }
+  }
+  const busyByLifecycle = activeReviewWorktreeBusyFromLifecycle(lifecycleViews, candidates),
+    busyByStream = activeReviewWorktreeBusyFromStreams(input.rootDir, candidates),
+    rows: ReconciledTaskWorktree[] = [];
+  for (const entry of candidates) {
+    const targetKey = canonicalWorktreeTurnKey(entry.targetPath);
+    if (busyByLifecycle.has(targetKey) || busyByStream.has(targetKey)) {
+      rows.push(retainedReviewWorktreeRow(entry, namedTaskIds, "active review runtime"));
+      continue;
+    }
+    const failure = await reclaimReviewWorktree(input.rootDir, entry.targetPath, () => {
+      const refreshedBusy = activeReviewWorktreeBusyFromStreams(input.rootDir, [entry], targetKey);
+      return !refreshedBusy.has(targetKey);
+    });
+    if (failure !== null) {
+      rows.push(retainedReviewWorktreeRow(entry, namedTaskIds, `cleanup failed: ${failure.message}`));
+      continue;
+    }
+    if (lstatSync(entry.targetPath, { throwIfNoEntry: false }) !== undefined) {
+      rows.push(retainedReviewWorktreeRow(entry, namedTaskIds, "active review runtime"));
+      continue;
+    }
+    rows.push({
+      taskId: entry.taskId,
+      named: namedTaskIds.includes(entry.taskId),
+      worktree: { cwd: entry.targetPath, branch: entry.entryName, baseRef: entry.entryName },
+      result: { outcome: "removed", archiveTag: null, unmergedCommits: 0 },
+      detail: `Review worktree ${entry.targetPath} removed.`,
+    });
+  }
+  pruneEmptyReviewAncestors(input.rootDir);
   return rows;
 }
 
@@ -972,7 +1188,7 @@ export function worktreeDirectories(rootDir: string): readonly string[] {
   const directory = path.join(rootDir, ".worktrees");
   return existsSync(directory)
     ? readdirSync(directory, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
+        .filter((entry) => entry.isDirectory() && entry.name !== ".review")
         .map((entry) => entry.name)
     : [];
 }
