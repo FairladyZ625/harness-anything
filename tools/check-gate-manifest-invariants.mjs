@@ -215,11 +215,14 @@ const REPO_AUTHORITY_EXACT_FILES = new Set([
   "prettier.config.mjs",
 ]);
 
-function isRepoAuthorityToken(value) {
+function extractRepoAuthorityTarget(value) {
   const token = value.trim();
-  if (token === "" || /\s/u.test(token)) return false;
-  const base = token.split("#")[0].split(":")[0];
-  return REPO_AUTHORITY_EXACT_FILES.has(base) || REPO_AUTHORITY_PREFIXES.some((prefix) => base.startsWith(prefix));
+  if (token === "" || /\s/u.test(token)) return null;
+  const base = token.split("#")[0].split(":")[0].replace(/\/+$/u, "");
+  if (base === "") return null;
+  return REPO_AUTHORITY_EXACT_FILES.has(base) || REPO_AUTHORITY_PREFIXES.some((prefix) => base.startsWith(prefix))
+    ? base
+    : null;
 }
 
 function normalizeRepoPath(raw) {
@@ -271,8 +274,9 @@ function checkReferencedPaths(gate, root, trackedFiles, findings) {
   }
 
   for (const source of Array.isArray(gate.authoritySource) ? gate.authoritySource : []) {
-    if (typeof source !== "string" || !isRepoAuthorityToken(source)) continue;
-    const target = normalizeRepoPath(source);
+    if (typeof source !== "string") continue;
+    const target = extractRepoAuthorityTarget(source);
+    if (!target) continue;
     if (target.includes("*")) {
       if (!pathMatchesGlob(target, root, trackedFiles)) {
         findings.push(`${gate.id} authoritySource glob ${JSON.stringify(source)} matches no files`);
