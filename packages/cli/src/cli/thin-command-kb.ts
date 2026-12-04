@@ -239,6 +239,16 @@ export function renderKbPublish(receipt: Record<string, unknown>, payload: Recor
   const lines = [
     `kb-publish [${mode}]: ${docId} -> ${targetRepoId} (${changeKind}, as=${publishAs}, rev=${revision}, sha256=${sha256})`,
   ];
+  if (isRecord(payload.proposalReminder)) {
+    const reminder = payload.proposalReminder;
+    if (reminder.status === "triggered") {
+      lines.push(`proposal-reminder=triggered request=${String(reminder.requestId ?? "")} to=${String(reminder.toPersonId ?? "")}`);
+    } else if (reminder.status === "failed") {
+      lines.push(`proposal-reminder=failed code=${String(reminder.code ?? "peer_ask_failed")} to=${String(reminder.toPersonId ?? "")} reason=${String(reminder.reason ?? "")}`);
+    } else {
+      lines.push(`proposal-reminder=skipped reason=${String(reminder.reason ?? "unknown")}`);
+    }
+  }
   if (Array.isArray(payload.redactions) && payload.redactions.length > 0) {
     const summary = payload.redactions
       .filter(isRecord)

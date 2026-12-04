@@ -56,6 +56,7 @@ test("ha kb publish to a remote-proxy repo reads and writes through the proxy, h
 
   const requests: { repoId: string; method: string; action: Record<string, unknown> }[] = [];
   const stored: Record<string, unknown>[] = [];
+  let rejectPeerAsk = false;
   const remoteProxy = {
     route: (repoId: string) => repoId === "upstream",
     request: async (repoId: string, method: string, params: Record<string, unknown>) => {
@@ -63,6 +64,14 @@ test("ha kb publish to a remote-proxy repo reads and writes through the proxy, h
       requests.push({ repoId, method, action });
       assert.deepEqual(params.repo, { repoId: "upstream" });
       if (action.kind === "kb-read") return { outcome: "op_rejected", ok: false, code: "entity_not_found" };
+      if (action.kind === "peer-ask") {
+        if (rejectPeerAsk) throw Object.assign(new Error("recipient unavailable"), { code: "entity_not_found" });
+        return {
+          outcome: "applied",
+          revision: 8,
+          evidence: JSON.stringify({ request: { requestId: "peer_proposal_01" } }),
+        };
+      }
       stored.push(action);
       return {
         outcome: "applied",
@@ -141,6 +150,7 @@ test("ha kb publish to a remote-proxy repo reads and writes through the proxy, h
       kind: "kb-publish",
       sourceRef: notePath,
       toRepo: "upstream",
+      publishAs: "proposal",
       confirm: true,
       extraPrivateMarkers: ["AcmeSecretCorp"],
     });
@@ -153,6 +163,7 @@ test("ha kb publish to a remote-proxy repo reads and writes through the proxy, h
       kind: "kb-publish",
       sourceRef: notePath,
       toRepo: "upstream",
+      publishAs: "proposal",
       confirm: true,
       extraPrivateMarkers: ["AcmeSecretCorp"],
     });
@@ -162,12 +173,45 @@ test("ha kb publish to a remote-proxy repo reads and writes through the proxy, h
       [
         ["upstream", "repo.task.read", "kb-read"],
         ["upstream", "repo.task.run", "kb-put"],
+        ["upstream", "repo.task.run", "peer-ask"],
       ],
     );
+    const peerAsk = requests.find((request) => request.action.kind === "peer-ask")!.action;
+    assert.equal(peerAsk.toPersonId, "writer");
+    assert.equal(peerAsk.anchorRef, "kb/doc_proxy_note");
+    assert.equal(peerAsk.requestKind, "ops-request");
+    assert.equal(typeof peerAsk.idempotencyKey, "string");
+    assert.equal(JSON.stringify(peerAsk).includes(notePath), false);
+    assert.equal(JSON.stringify(peerAsk).includes("Shared body text."), false);
+    const publishedEvidence = JSON.parse(String(published.evidence));
+    assert.deepEqual(publishedEvidence.proposalReminder, {
+      status: "triggered",
+      requestId: "peer_proposal_01",
+      toPersonId: "writer",
+    });
     assert.equal(stored[0]!.scope, "shared");
     assert.equal(String(stored[0]!.content).includes("AcmeSecretCorp"), false);
     assert.match(readFileSync(notePath, "utf8"), /published_to/u);
     assert.match(readFileSync(notePath, "utf8"), /upstream/u);
+
+    rejectPeerAsk = true;
+    const failedReminder = await publish({
+      kind: "kb-publish",
+      sourceRef: notePath,
+      toRepo: "upstream",
+      docId: "doc_proxy_failed_reminder",
+      publishAs: "proposal",
+      confirm: true,
+    });
+    assert.equal(failedReminder.outcome, "applied");
+    const failedEvidence = JSON.parse(String(failedReminder.evidence));
+    assert.deepEqual(failedEvidence.proposalReminder, {
+      status: "failed",
+      code: "entity_not_found",
+      reason: "recipient unavailable",
+      toPersonId: "writer",
+    });
+    assert.ok(stored.some((action) => action.kind === "kb-put" && action.docId === "doc_proxy_failed_reminder"));
   } finally {
     removeTempRepository(parent);
   }
