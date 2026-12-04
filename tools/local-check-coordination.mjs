@@ -98,6 +98,7 @@ function acquireOne(lockPath, token, { pid, isAlive }) {
       const movedOwner = readOwner(stalePath);
       if (movedOwner?.token === owner.token && !isAlive(movedOwner.pid)) {
         rmSync(stalePath, { recursive: true, force: true });
+        return acquireOne(lockPath, token, { pid, isAlive });
       } else {
         try {
           renameSync(stalePath, lockPath);
@@ -116,6 +117,7 @@ function acquireOne(lockPath, token, { pid, isAlive }) {
       renameSync(lockPath, stalePath);
       if (readOwner(stalePath) === null && staleLock(stalePath)) {
         rmSync(stalePath, { recursive: true, force: true });
+        return acquireOne(lockPath, token, { pid, isAlive });
       } else {
         try {
           renameSync(stalePath, lockPath);

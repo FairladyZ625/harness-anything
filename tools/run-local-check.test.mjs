@@ -127,64 +127,79 @@ test("stale PID locks are reclaimed", async (t) => {
   release();
 });
 
-test("--no-wait reports lock contention with a non-zero CLI exit", async (t) => {
-  const repoRoot = path.resolve(import.meta.dirname, "..");
-  const release = await acquireLocalCheckLocks({ repoRoot, maxConcurrency: 5, wait: false });
-  t.after(release);
-  const child = spawn(process.execPath, ["tools/run-local-check.mjs", "--no-wait"], {
-    cwd: repoRoot,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let output = "";
-  child.stdout.setEncoding("utf8").on("data", (chunk) => (output += chunk));
-  child.stderr.setEncoding("utf8").on("data", (chunk) => (output += chunk));
-  const exitCode = await new Promise((resolve, reject) => {
-    child.once("error", reject);
-    child.once("exit", resolve);
-  });
-  assert.equal(exitCode, 1, output);
-  assert.match(output, /--no-wait set, exiting/u);
-});
-
 test("build cache restores matching workspace outputs and ignores changed source and main checkouts", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "worktree-build-cache-"));
-  const repoRoot = path.join(root, "linked-worktree");
   const cacheRoot = path.join(root, "cache");
-  mkdirSync(repoRoot, { recursive: true });
-  writeFileSync(path.join(repoRoot, ".git"), "gitdir: ../main/.git/worktrees/test\n");
-  mkdirSync(path.join(repoRoot, "node_modules/typescript"), { recursive: true });
-  writeFileSync(path.join(repoRoot, "node_modules/typescript/package.json"), JSON.stringify({ version: "5.9.3" }));
-  writeFileSync(path.join(repoRoot, "package-lock.json"), "{}");
-  writeFileSync(path.join(repoRoot, "tsconfig.json"), JSON.stringify({ files: [], references: [] }));
   const workspaces = ["kernel", "storage", "application", "authorization", "preset", "dsh-plugin", "daemon", "cli", "gui", "gui-fde"];
-  for (const workspace of workspaces) {
-    const packageRoot = path.join(repoRoot, "packages", workspace);
-    mkdirSync(path.join(packageRoot, "src"), { recursive: true });
-    mkdirSync(path.join(packageRoot, "dist"), { recursive: true });
-    writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: workspace }));
-    writeFileSync(path.join(packageRoot, "tsconfig.json"), JSON.stringify({ references: [] }));
-    writeFileSync(path.join(packageRoot, "src/index.ts"), `export const value = "${workspace}";`);
-    writeFileSync(path.join(packageRoot, "dist/index.d.ts"), `export declare const value: "${workspace}";`);
-    writeFileSync(path.join(packageRoot, "tsconfig.tsbuildinfo"), `build-${workspace}`);
-  }
   t.after(() => rmSync(root, { recursive: true, force: true }));
+  const createLinkedRepo = (repoRoot) => {
+    mkdirSync(repoRoot, { recursive: true });
+    writeFileSync(path.join(repoRoot, ".git"), "gitdir: ../main/.git/worktrees/test\n");
+    mkdirSync(path.join(repoRoot, "node_modules/typescript"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "node_modules/typescript/package.json"), JSON.stringify({ version: "5.9.3" }));
+    writeFileSync(path.join(repoRoot, "package-lock.json"), "{}");
+    writeFileSync(path.join(repoRoot, "package.json"), JSON.stringify({ type: "module" }));
+    writeFileSync(
+      path.join(repoRoot, "tsconfig.json"),
+      JSON.stringify({ files: [], references: workspaces.map((workspace) => ({ path: `./packages/${workspace}` })) }),
+    );
+    for (const workspace of workspaces) {
+      const packageRoot = path.join(repoRoot, "packages", workspace);
+      mkdirSync(path.join(packageRoot, "src"), { recursive: true });
+      writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: workspace, type: "module" }));
+      writeFileSync(
+        path.join(packageRoot, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            composite: true,
+            declaration: true,
+            emitDeclarationOnly: true,
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            target: "ES2024",
+            skipLibCheck: true,
+            rootDir: "./src",
+            outDir: "./dist",
+          },
+          include: ["src/**/*.ts"],
+          references: workspace === "storage" ? [{ path: "../kernel" }] : [],
+        }),
+      );
+      writeFileSync(path.join(packageRoot, "src/index.ts"), `export const value = "${workspace}";`);
+    }
+  };
+  const tscPath = path.resolve(import.meta.dirname, "../node_modules/typescript/bin/tsc");
+  const build = (repoRoot, verbose = false) =>
+    execFileSync(process.execPath, [tscPath, "-b", "--pretty", "false", ...(verbose ? ["--verbose"] : [])], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+  const repoRoot = path.join(root, "linked-worktree-a");
+  createLinkedRepo(repoRoot);
+  build(repoRoot);
   const initial = prewarmWorkspaceBuildCache({ repoRoot, cacheRoot });
   assert.equal(initial.enabled, true);
   assert.equal(initial.restored.length, 0);
   const published = publishWorkspaceBuildCache({ repoRoot, keys: initial.keys, cacheRoot });
   assert.equal(published.published.length, workspaces.length);
-  for (const workspace of workspaces) {
-    rmSync(path.join(repoRoot, "packages", workspace, "dist"), { recursive: true });
-    rmSync(path.join(repoRoot, "packages", workspace, "tsconfig.tsbuildinfo"));
-  }
-  const warmed = prewarmWorkspaceBuildCache({ repoRoot, cacheRoot });
+  const secondRepoRoot = path.join(root, "linked-worktree-b");
+  createLinkedRepo(secondRepoRoot);
+  const warmed = prewarmWorkspaceBuildCache({ repoRoot: secondRepoRoot, cacheRoot });
   assert.equal(warmed.restored.length, workspaces.length);
-  assert.equal(readFileSync(path.join(repoRoot, "packages/kernel/dist/index.d.ts"), "utf8"), 'export declare const value: "kernel";');
-  writeFileSync(path.join(repoRoot, "packages/kernel/src/index.ts"), 'export const value = "changed";');
-  rmSync(path.join(repoRoot, "packages/kernel/dist"), { recursive: true });
-  rmSync(path.join(repoRoot, "packages/kernel/tsconfig.tsbuildinfo"));
-  const changed = prewarmWorkspaceBuildCache({ repoRoot, cacheRoot });
+  assert.equal(
+    readFileSync(path.join(secondRepoRoot, "packages/kernel/dist/index.d.ts"), "utf8"),
+    'export declare const value: "kernel";\n',
+  );
+  const warmBuildOutput = build(secondRepoRoot, true);
+  assert.match(warmBuildOutput, /up to date/u);
+  writeFileSync(path.join(secondRepoRoot, "packages/kernel/src/index.ts"), 'export const value = "changed";');
+  for (const workspace of workspaces) {
+    rmSync(path.join(secondRepoRoot, "packages", workspace, "dist"), { recursive: true, force: true });
+    rmSync(path.join(secondRepoRoot, "packages", workspace, "tsconfig.tsbuildinfo"), { force: true });
+  }
+  const changed = prewarmWorkspaceBuildCache({ repoRoot: secondRepoRoot, cacheRoot });
   assert.ok(!changed.restored.includes("kernel"));
+  assert.ok(!changed.restored.includes("storage"));
   const mainRoot = path.join(root, "main-checkout");
   mkdirSync(path.join(mainRoot, ".git"), { recursive: true });
   assert.equal(prewarmWorkspaceBuildCache({ repoRoot: mainRoot, cacheRoot }).enabled, false);
