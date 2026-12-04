@@ -23,7 +23,7 @@ import process from "node:process";
 import { parseArgs } from "node:util";
 import { makeTaskProjectionReader } from "@harness-anything/storage/projection";
 import { allowlistJsonPolicies } from "../gates/allowlist-path-existence.mjs";
-import { readTestQuarantine } from "../test-quarantine.mjs";
+import { DEFAULT_MAX_QUARANTINE_DAYS } from "../test-quarantine.mjs";
 import { SanitizeError, rejectPrivateLeakage, sanitizeText } from "./lib/sanitize.mjs";
 import {
   RETRO_AUDIT_REPORT_SCHEMA,
@@ -38,7 +38,6 @@ const EXIT_GATE_FAILURE = 1;
 const EXIT_INVALID_INPUT = 2;
 
 const DEFAULT_WINDOW_DAYS = 60;
-const DEFAULT_MAX_QUARANTINE_DAYS = 14;
 const DEFAULT_MAX_TASKS_SCAN = 500;
 const DEFAULT_MAX_DECISIONS_SCAN = 500;
 const DEFAULT_MAX_FACTS_SCAN = 500;
@@ -353,7 +352,13 @@ export function auditTestQuarantineEntries(entries, taskStatuses, options = {}) 
     if (!entry || typeof entry !== "object") continue;
     const parsedDate = Date.parse(`${entry.quarantinedAt}T00:00:00.000Z`);
     const ageDays = Number.isFinite(parsedDate) ? Math.floor((nowMs - parsedDate) / 86_400_000) : maxAgeDays + 1;
-    if (ageDays > maxAgeDays) {
+    const parsedExpiresOn =
+      typeof entry.expiresOn === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(entry.expiresOn)
+        ? Date.parse(`${entry.expiresOn}T00:00:00.000Z`)
+        : Number.NaN;
+    const expiredByExplicitDate =
+      Number.isFinite(parsedExpiresOn) && Math.floor((nowMs - parsedExpiresOn) / 86_400_000) > 0;
+    if (ageDays > maxAgeDays || expiredByExplicitDate) {
       expired.push({
         test: String(entry.test),
         ownerTask: String(entry.ownerTask),
@@ -814,10 +819,12 @@ export function runAudit(options = {}) {
     if (Array.isArray(snap.hotFiles)) hotFilesOverride = snap.hotFiles;
     if (Array.isArray(snap.allowlists)) fixtureAllowlists = snap.allowlists;
   } else {
-    quarantineEntries = options.quarantinePath
-      ? (JSON.parse(readFileSync(path.resolve(options.quarantinePath), "utf8")).tests ?? [])
-      : existsSync(path.join(repoRoot, "tools", "test-quarantine.json"))
-        ? readTestQuarantine(repoRoot)
+    const quarantineFilePath = options.quarantinePath
+      ? path.resolve(options.quarantinePath)
+      : path.join(repoRoot, "tools", "test-quarantine.json");
+    quarantineEntries =
+      options.quarantinePath || existsSync(quarantineFilePath)
+        ? (JSON.parse(readFileSync(quarantineFilePath, "utf8")).tests ?? [])
         : [];
 
     const canonicalRoot = resolveCanonicalGitRoot(repoRoot);
