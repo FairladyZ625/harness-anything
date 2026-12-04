@@ -1035,6 +1035,7 @@ export function createDaemonHostRepositoryApi(
             auth,
             binding: (rootDir) => context.binding(rootDir, auth),
             host: context.host,
+            remoteProxy: context.remoteProxy,
             now: context.now,
             codedError: context.hostCodedError,
           });

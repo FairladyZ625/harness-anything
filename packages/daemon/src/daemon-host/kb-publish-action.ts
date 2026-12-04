@@ -27,6 +27,8 @@ import { writeFileDurably } from "@harness-anything/storage";
 import type { DaemonHost } from "./daemon-host-types.ts";
 import { evaluateFleetAction } from "./host-action-authorization.ts";
 import { createLocalKbStorePort, isPathInsideRoot, updateLocalKbBundleView } from "./local-kb-store.ts";
+import type { RemoteProxyManager } from "./remote-proxy.ts";
+import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 
@@ -203,6 +205,7 @@ export async function runHostKbPublishAction(input: {
   readonly auth: DaemonAuthenticationContext;
   readonly binding: (rootDir: string) => Promise<RepoCellBinding>;
   readonly host: Pick<DaemonHost, "run">;
+  readonly remoteProxy?: Pick<RemoteProxyManager, "route" | "request">;
   readonly now: () => string;
   readonly codedError: (code: string, message: string) => Error;
 }): Promise<WriteReceiptDraft> {
@@ -260,19 +263,28 @@ export async function runHostKbPublishAction(input: {
     codedError: input.codedError,
   });
 
+  // A remote-proxy target has no local cell, so host.run would reject it; forward the same
+  // closed actions to the owning daemon over the proxy, which authenticates with its own connection.
+  const runOnTarget = async (action: RepoTaskAction): Promise<Record<string, unknown>> => {
+    if (input.remoteProxy?.route(toRepo)) {
+      const method = action.kind === "kb-read" ? "repo.task.read" : "repo.task.run";
+      return (await input.remoteProxy.request(toRepo, method, {
+        repo: { repoId: toRepo },
+        payload: { action: action as unknown as JsonObject },
+      })) as Record<string, unknown>;
+    }
+    return (await input.host.run(toRepo, action, input.auth)) as unknown as Record<string, unknown>;
+  };
+
   const center = {
     repoId: toRepo,
     readExisting: async (docId: string): Promise<KbPublishExistingSharedDocument | null> => {
-      const receipt = (await input.host.run(
-        toRepo,
-        {
-          kind: "kb-read",
-          docId,
-          scope: "shared",
-          full: true,
-        },
-        input.auth,
-      )) as unknown as Record<string, unknown>;
+      const receipt = await runOnTarget({
+        kind: "kb-read",
+        docId,
+        scope: "shared",
+        full: true,
+      } as RepoTaskAction);
       if (receipt.outcome === "op_rejected" || receipt.ok === false) {
         if (receipt.code === "entity_not_found") return null;
         throw input.codedError(
@@ -314,28 +326,24 @@ export async function runHostKbPublishAction(input: {
       readonly idempotencyKey: string;
     }) => {
       // Bell-LaPadula invariant: ONLY sanitized public fields cross to center-shared.
-      const receipt = (await input.host.run(
-        toRepo,
-        {
-          kind: "kb-put",
-          scope: "shared",
-          docId: writeInput.docId,
-          title: writeInput.manifest.title,
-          domain: writeInput.manifest.domain,
-          summary: writeInput.manifest.summary,
-          aliases: [...writeInput.manifest.aliases],
-          tags: [...writeInput.manifest.tags],
-          status: writeInput.manifest.status,
-          ...(writeInput.manifest.supersededBy === undefined ? {} : { supersededBy: writeInput.manifest.supersededBy }),
-          ...(writeInput.manifest.validFrom === undefined ? {} : { validFrom: writeInput.manifest.validFrom }),
-          ...(writeInput.manifest.validTo === undefined ? {} : { validTo: writeInput.manifest.validTo }),
-          relations: [...writeInput.manifest.relations],
-          content: writeInput.sanitizedMarkdown,
-          ...(writeInput.expectedVersion === undefined ? {} : { expectedVersion: writeInput.expectedVersion }),
-          idempotencyKey: writeInput.idempotencyKey,
-        },
-        input.auth,
-      )) as unknown as Record<string, unknown>;
+      const receipt = await runOnTarget({
+        kind: "kb-put",
+        scope: "shared",
+        docId: writeInput.docId,
+        title: writeInput.manifest.title,
+        domain: writeInput.manifest.domain,
+        summary: writeInput.manifest.summary,
+        aliases: [...writeInput.manifest.aliases],
+        tags: [...writeInput.manifest.tags],
+        status: writeInput.manifest.status,
+        ...(writeInput.manifest.supersededBy === undefined ? {} : { supersededBy: writeInput.manifest.supersededBy }),
+        ...(writeInput.manifest.validFrom === undefined ? {} : { validFrom: writeInput.manifest.validFrom }),
+        ...(writeInput.manifest.validTo === undefined ? {} : { validTo: writeInput.manifest.validTo }),
+        relations: [...writeInput.manifest.relations],
+        content: writeInput.sanitizedMarkdown,
+        ...(writeInput.expectedVersion === undefined ? {} : { expectedVersion: writeInput.expectedVersion }),
+        idempotencyKey: writeInput.idempotencyKey,
+      } as RepoTaskAction);
       if (receipt.outcome === "op_rejected" || receipt.ok === false) {
         throw input.codedError(
           String(receipt.code ?? "kb_publish_failed"),
