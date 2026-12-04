@@ -1087,6 +1087,18 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
         }
         if (repoint) {
           const { workspaceRoot: _workspaceRoot, repoint: _repoint, ...repointPayload } = request;
+          const repointAccessToken = persistedConfig
+            ? createFleetReplicaAccessTokenReader({
+                config: {
+                  ...persistedConfig,
+                  ...(request.endpoints ? { endpoints: request.endpoints } : {}),
+                  ...(request.loginUrls ? { loginUrls: request.loginUrls } : {}),
+                },
+                configDir: fleetEdgeConfigDir(context.input.userRoot, request.repoId),
+                readUserAccessToken: async (rejectedAccessToken) =>
+                  resolveBoundAccessToken(await context.oidc.bind(auth, edgeRoot, undefined, rejectedAccessToken)),
+              })
+            : undefined;
           const repointReceipt = await repointFleetEdgeMirror(
             {
               userRoot: context.input.userRoot,
@@ -1095,6 +1107,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             },
             context.withReplicaSyncFence,
             context.repointStreamHooks(request.repoId),
+            repointAccessToken,
           );
           residentCeoRuntime.restoreResidentCeos({
             repoId: request.repoId,
