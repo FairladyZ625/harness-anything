@@ -380,7 +380,7 @@ test("dispatch and session creation commit together and an invalid start publish
   }
 });
 
-test("escalation resolve on an already-unblocked active task keeps task active and repo cell writable", async (t) => {
+test("a blocked task can rejoin its active execution and resolve the owner ruling", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-escalation-already-active-")),
     repoId = "escalation-already-active",
     taskId = "task-escalation-active",
@@ -496,22 +496,32 @@ test("escalation resolve on an already-unblocked active task keeps task active a
         ? true
         : null;
     }, watchDirectoryArrival(root));
-    // Reproduce the 2026-11-25 10:04 production sequence: operator manually unblocks (blocked -> active)
-    // and reconnects lease via task-start before answering the awaiting escalation.
-    assert.equal(
-      (await cell.run({ kind: "task-transition", taskId, status: "active", reason: "Manual unblock" }, ceo)).outcome,
-      "applied",
-    );
-    assert.equal((await cell.run({ kind: "task-start", taskId }, ceo)).outcome, "applied");
+    // The awaiting-ruling state leaves the current execution active while the task is blocked.
+    // The owner must be able to rejoin that exact execution without manually changing task status.
+    const blocked = JSON.parse(String((await cell.run({ kind: "task-show", taskId }, ceo)).evidence)),
+      activeExecution = blocked.executions.find((execution: { state: string }) => execution.state === "active");
+    assert.ok(activeExecution, "awaiting_ruling retains the current active execution");
+    const rejoined = await cell.run({ kind: "task-start", taskId, executionId: activeExecution.executionId }, ceo);
+    assert.equal(rejoined.outcome, "applied", JSON.stringify(rejoined));
+    const implicitRejoin = await cell.run({ kind: "task-start", taskId }, ceo);
+    assert.equal(implicitRejoin.outcome, "no_changes", JSON.stringify(implicitRejoin));
 
     const resolved = await cell.run(
       { kind: "task-escalation-resolve", taskId, dispatchId, answer: "Proceed as planned." },
       ceo,
     );
     assert.equal(resolved.outcome, "applied", JSON.stringify(resolved));
+    const readSet = await cell.run({ kind: "task-read-set", taskId }, ceo),
+      context = JSON.parse(String(readSet.evidence));
+    assert.equal(readSet.outcome, "applied", JSON.stringify(readSet));
+    assert.equal(context.escalations[0]?.answer, "Proceed as planned.");
+    assert.ok(
+      context.escalations[0]?.resolutionPath.endsWith(`/artifacts/rulings/${dispatchId}.resolution.md`),
+      JSON.stringify(context.escalations[0]),
+    );
     const after = JSON.parse(String((await cell.run({ kind: "task-show", taskId }, ceo)).evidence));
-    assert.equal(after.task.status, "active", "resolving an old escalation must not revert an already-active task");
-    assert.ok(after.lease, "active lease must remain intact");
+    assert.equal(after.task.status, "active", "rejoining the round already unblocks the task");
+    assert.ok(after.lease, "the owner lease remains available for the task command");
     const followUp = await cell.run(
       { kind: "task-create", taskId: "task-post-resolve-health", title: "Cell stays writable", presetId: "docs-task" },
       ceo,

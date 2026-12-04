@@ -22,6 +22,7 @@ import {
   declaredRelationTriples,
   executionExecutorDeclarationCandidates,
   getExecutableEntityAction,
+  leaseIsEffective,
   lifecycleDocumentPaths,
   parseDocWriteIntent,
   type AgentRuntimeEventV1,
@@ -76,7 +77,12 @@ export async function executeAction(
   );
 }
 
-function runRepoArtifactAdd(cell: RepoCellOperationalContext, action: RepoTaskAction, binding: RepoCellBinding) {
+function runRepoArtifactAdd(
+  cell: RepoCellOperationalContext,
+  action: RepoTaskAction,
+  binding: RepoCellBinding,
+  unleasedTaskCommandId?: string,
+) {
   return runArtifactAdd({
     action,
     binding,
@@ -86,6 +92,7 @@ function runRepoArtifactAdd(cell: RepoCellOperationalContext, action: RepoTaskAc
     projection: cell.projection,
     now: cell.now,
     killpoint: cell.input.killpoint,
+    ...(unleasedTaskCommandId === undefined ? {} : { unleasedTaskCommandId }),
   });
 }
 
@@ -740,15 +747,20 @@ async function resolveTaskEscalation(
       null,
       2,
     );
-    artifact = await runRepoArtifactAdd(
+    // The authorized owner answers the stopped dispatch through this task command, without
+    // taking an implementation lease just to publish the resolution document.
+    artifact = runRepoArtifactAdd(
       cell,
       {
         kind: "task-artifact-add",
         taskId,
         content: updated,
-        destination: `rulings/${runtimeRulingResolutionPath(dispatchId).slice("artifacts/rulings/".length)}`,
+        destination: runtimeRulingResolutionPath(dispatchId),
       },
       binding,
+      task.snapshot.task?.status === "blocked" && !leaseIsEffective(cell.projection.currentLease(taskId, cell.now()))
+        ? taskId
+        : undefined,
     );
     if (artifact.outcome !== "applied") return artifact;
   }
