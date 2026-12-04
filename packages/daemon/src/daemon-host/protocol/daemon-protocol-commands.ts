@@ -1621,6 +1621,8 @@ export const fleetProtocolMethods = Object.freeze([
         quotaBytes: "number",
         workspaceRoot: "string",
         servername: "string?",
+        endpoints: "json?",
+        loginUrls: "json?",
         spkiSha256: "string?",
         timeoutMs: "number",
         repoint: "boolean?",
