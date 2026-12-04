@@ -15,6 +15,7 @@ import {
 } from "@harness-anything/kernel";
 import { projectedRepositorySettings } from "./repo-cell-settings-state.ts";
 import { agentRolePrompt } from "./agent-role-prompts.ts";
+import { runtimeExecutionRoleForLaunch } from "./runtime-execution-scope.ts";
 import {
   agentRuntimeModelMatches,
   agentRuntimeTargetForKind,
@@ -85,6 +86,65 @@ export function decisionReviewTarget(value: unknown): {
   };
 }
 
+export type ResolvedRuntimeDispatchRole = {
+  readonly dispatchRole: string | undefined;
+  readonly promptRole: AgentRole;
+  readonly taskExecutionRole: "reviewer" | "coordinator" | "implementation";
+  readonly roleMismatchNotice: string | undefined;
+};
+
+/**
+ * Resolves the effective dispatch role once from the current launch request so prompt
+ * assembly, execution scope, and settlement read from a single role source.
+ */
+export function resolveRuntimeDispatchRole(input: {
+  readonly agentRole?: AgentRole | null;
+  readonly requestedRole: string | undefined;
+  readonly taskId: string | null;
+  readonly readOnlyAttach: boolean;
+  readonly trustedSchedule: boolean;
+  readonly reviewerBinding: boolean;
+  readonly decisionReviewTarget: boolean;
+  readonly readOnlyCeiling: boolean;
+}): ResolvedRuntimeDispatchRole {
+  const tasklessExecutionRole =
+    !input.taskId && !input.trustedSchedule && !input.reviewerBinding && !input.decisionReviewTarget
+      ? runtimeExecutionRoleForLaunch({
+          taskId: null,
+          role: input.requestedRole === "reviewer" ? "reviewer" : "session",
+          readOnlyCeiling: input.readOnlyCeiling,
+        })
+      : null;
+  const isCoordinatorDefault =
+    !input.reviewerBinding && input.agentRole === "commander" && input.requestedRole === undefined;
+  let dispatchRole = input.requestedRole;
+  if (tasklessExecutionRole === "read-only") {
+    dispatchRole = "read-only";
+  } else if (input.taskId !== null && !input.readOnlyAttach && isCoordinatorDefault) {
+    dispatchRole = "coordinator";
+  }
+  const isCoordinatorDispatch =
+    dispatchRole === "coordinator" ||
+    (input.taskId === null && !input.decisionReviewTarget && dispatchRole !== "read-only" && isCoordinatorDefault);
+  let promptRole: AgentRole = "worker";
+  if (input.reviewerBinding || dispatchRole === "reviewer") {
+    promptRole = "reviewer";
+  } else if (isCoordinatorDispatch) {
+    promptRole = "commander";
+  }
+  const taskExecutionRole: "reviewer" | "coordinator" | "implementation" =
+    promptRole === "reviewer" ? "reviewer" : promptRole === "commander" ? "coordinator" : "implementation";
+  const declaredRole = input.agentRole ?? null;
+  const dispatchRoleLabel = dispatchRole ?? (promptRole === "commander" ? "coordinator" : promptRole);
+  let roleMismatchNotice: string | undefined;
+  if (declaredRole !== null && declaredRole !== promptRole) {
+    roleMismatchNotice =
+      `Agent declaration role "${declaredRole}" differs from dispatch role "${dispatchRoleLabel}"; ` +
+      `using "${dispatchRoleLabel}" discipline.`;
+  }
+  return { dispatchRole, promptRole, taskExecutionRole, roleMismatchNotice };
+}
+
 export function assembleAgentPrompt(
   agent: RuntimeAgent,
   mission: string,
@@ -92,11 +152,12 @@ export function assembleAgentPrompt(
   skills: readonly ResolvedAgentSkill[] = [],
   privateReads: string | null = null,
   outputShape?: string | null,
+  dispatchRole: AgentRole | undefined = agent.role,
 ): string {
   return [
     `# Agent Identity: ${agent.name} (${agent.id})`,
     agent.instructions.trim(),
-    agentRolePrompt(agent.role, agent.hostAccess, outputShape),
+    agentRolePrompt(dispatchRole, agent.hostAccess, outputShape),
     ...(agent.prompts ?? []).map((prompt) => prompt.trim()).filter(Boolean),
     ...(preset?.trim() ? [preset.trim()] : []),
     ...(skills.length

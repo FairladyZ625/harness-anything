@@ -498,8 +498,11 @@ export async function dispatchDecisionReview(
   if (authorizationDecision.outcome !== "allowed")
     throw cell.cellCodedError("authorization_denied", authorizationDecision.nextActions.join(" "));
   const spawned = await cell.runtimeSpawner.spawn(payload, { ...binding, authorizationDecision }, null, false, {
-    trustedDecisionReview: true,
-  });
+      trustedDecisionReview: true,
+    }),
+    spawnWarnings = Array.isArray(spawned.warnings)
+      ? spawned.warnings.filter((warning): warning is string => typeof warning === "string")
+      : [];
   // The spawner resolved the concrete instance; read it from the dispatch event this spawn just
   // applied so the receipt names the agent and instance that will run the review.
   const dispatched = cell.projection.readRuntimeDispatchByDispatchKey(key)?.event,
@@ -508,6 +511,7 @@ export async function dispatchDecisionReview(
     outcome: "applied",
     opId: dispatchOpId,
     revision,
+    ...(spawnWarnings.length > 0 ? { warnings: spawnWarnings } : {}),
     summary: `Dispatched Decision ${decisionId} review ${ids.dispatchId} for ${digest}.`,
     dispatches: [
       {
@@ -970,6 +974,7 @@ export async function spawnCutReviewDispatch(
   | {
       readonly outcome: Extract<OperationalStatus.ReviewDispatchStepOutcome, "dispatched" | "already_dispatched">;
       readonly ids: ReturnType<typeof reviewDispatchIds>;
+      readonly warnings: readonly string[];
     }
   | { readonly outcome: "failed"; readonly error: string }
 > {
@@ -1000,6 +1005,7 @@ export async function spawnCutReviewDispatch(
           runtimeSessionId: existing.payload.runtimeSessionId,
           dispatchOpId: existing.opId,
         },
+        warnings: [],
       };
     const attempt = reviewDispatchAttempt(cell, key);
     if (attempt.existing !== null)
@@ -1010,6 +1016,7 @@ export async function spawnCutReviewDispatch(
           runtimeSessionId: attempt.existing.payload.runtimeSessionId,
           dispatchOpId: attempt.existing.opId,
         },
+        warnings: [],
       };
     key = attempt.key;
     ids = attempt.ids;
@@ -1187,14 +1194,27 @@ export async function spawnCutReviewDispatch(
           `${receipt.code === "authorization_denied" ? "authorization_denied: " : ""}${receipt.rejectionExplanation ?? "Review dispatch failed."}`,
         );
     },
+    spawnWarnings: string[] = [],
+    collectSpawnWarnings = (spawned: { readonly warnings?: unknown }): void => {
+      if (!Array.isArray(spawned.warnings)) return;
+      for (const warning of spawned.warnings) {
+        if (typeof warning === "string" && !spawnWarnings.includes(warning)) spawnWarnings.push(warning);
+      }
+    },
     prepareAndLaunch = async (attemptPayload: typeof payload): Promise<void> => {
       const worktree = await prepareReviewWorktree(cell, attemptPayload, submission.commitSha),
         causalGitHistory = await cell.runtimeSpawner.prepareCausalGitHistory?.(attemptPayload);
       await enqueuePublication(attemptPayload, async (authorizationDecision) => {
         if (worktree === null) requireTaskPackageMaterialization(cell, input.taskId);
-        return cell.runtimeSpawner.spawn(attemptPayload, { ...input.binding, authorizationDecision }, worktree, false, {
-          causalGitHistory,
-        });
+        const spawned = await cell.runtimeSpawner.spawn(
+          attemptPayload,
+          { ...input.binding, authorizationDecision },
+          worktree,
+          false,
+          { causalGitHistory },
+        );
+        collectSpawnWarnings(spawned);
+        return spawned;
       });
     };
   try {
@@ -1226,13 +1246,14 @@ export async function spawnCutReviewDispatch(
       return {
         outcome: alreadyDispatched ? "already_dispatched" : "dispatched",
         ids: alreadyDispatched ? ids : fallbackIds,
+        warnings: spawnWarnings,
       };
     } else {
       consumeKnownError(error);
       return { outcome: "failed", error: error instanceof Error ? error.message : String(error) };
     }
   }
-  return { outcome: alreadyDispatched ? "already_dispatched" : "dispatched", ids };
+  return { outcome: alreadyDispatched ? "already_dispatched" : "dispatched", ids, warnings: spawnWarnings };
 }
 
 function readReviewAttemptDispatch(cell: RepoCellOperationalContext, key: string) {
@@ -1470,12 +1491,15 @@ export async function dispatchInReviewCutReview(
               `Ask the CEO to recover with ha task dispatch-review ${taskId}. ` +
               "Workers cannot dispatch reviewers; give the CEO this submit receipt.",
           ]
-        : dispatch.outcome === "already_dispatched"
-          ? [
-              `Task ${taskId} already holds review dispatch ${dispatch.ids.dispatchId} ` +
-                `(runtime session ${dispatch.ids.runtimeSessionId}); no new reviewer was dispatched.`,
-            ]
-          : [],
+        : [
+            ...(dispatch.outcome === "already_dispatched"
+              ? [
+                  `Task ${taskId} already holds review dispatch ${dispatch.ids.dispatchId} ` +
+                    `(runtime session ${dispatch.ids.runtimeSessionId}); no new reviewer was dispatched.`,
+                ]
+              : []),
+            ...dispatch.warnings,
+          ],
   };
 }
 
@@ -1902,6 +1926,11 @@ export async function dispatchTaskReview(
           const instanceId = "instanceId" in selection ? String(selection.instanceId) : "unknown",
             basis = "basis" in selection && typeof selection.basis === "string" ? ` (${selection.basis})` : "";
           warnings.push(`runtime instance: ${instanceId}${basis} — ${reason}`);
+        }
+      }
+      if (Array.isArray(spawned.warnings)) {
+        for (const warning of spawned.warnings) {
+          if (typeof warning === "string" && !warnings.includes(warning)) warnings.push(warning);
         }
       }
       const dispatched = cell.projection.readRuntimeDispatchByDispatchKey(key)?.event;

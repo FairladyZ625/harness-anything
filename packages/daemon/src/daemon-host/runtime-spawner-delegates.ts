@@ -64,6 +64,7 @@ export function decorateSpawnReceipt(input: {
   readonly runtimeInstances: readonly RuntimeInstanceSummary[];
   readonly selectionStrategy: Parameters<typeof agentRuntimeAmbiguityWarning>[0]["selectionStrategy"];
   readonly githubCredentialNotice: string | undefined;
+  readonly roleMismatchNotice?: string;
   readonly readOnlyDispatch: boolean;
   readonly authorizationDecision: AuthorizationDecision | null;
 }): JsonObject {
@@ -76,7 +77,7 @@ export function decorateSpawnReceipt(input: {
         selectionStrategy,
       })
     : null;
-  const notices = [ambiguity?.message, input.githubCredentialNotice].filter(
+  const notices = [ambiguity?.message, input.roleMismatchNotice, input.githubCredentialNotice].filter(
     (notice): notice is string => typeof notice === "string",
   );
   const existingWarnings = Array.isArray(receipt.warnings)
@@ -103,4 +104,28 @@ export function runtimeExecutionTarget(
   if (!isCloudRuntimeExecutionTarget(target))
     throw runtimeSpawnError("invalid_runtime_launch", "Cloud sandbox host identifier is invalid.");
   return target;
+}
+
+/** Exposes read-only lookup queries over the spawner's active runtime handle table. */
+export function activeRuntimeSurface(activeRuntimeHandles: ReadonlyMap<string, ActiveRuntime>) {
+  return {
+    activeRuntimeSessionIds: (): readonly string[] => [...activeRuntimeHandles.keys()],
+    activeRuntimeCount: (): number => activeRuntimeHandles.size,
+    isRuntimeActive: (runtimeSessionId: string): boolean => activeRuntimeHandles.has(runtimeSessionId),
+    activeDispatchId: (runtimeSessionId: string): string | null =>
+      activeRuntimeHandles.get(runtimeSessionId)?.dispatchId ?? null,
+    activeRuntimeForSelector: (
+      selector: { readonly dispatchId: string } | { readonly runtimeSessionId: string },
+    ): { readonly runtimeSessionId: string; readonly dispatchId: string } | null => {
+      if ("runtimeSessionId" in selector) {
+        const active = activeRuntimeHandles.get(selector.runtimeSessionId);
+        return active ? { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId } : null;
+      }
+      for (const active of activeRuntimeHandles.values()) {
+        if (active.dispatchId === selector.dispatchId)
+          return { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId };
+      }
+      return null;
+    },
+  };
 }
