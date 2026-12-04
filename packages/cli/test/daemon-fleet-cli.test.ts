@@ -446,7 +446,28 @@ test(
       ]);
       assert.equal(servernameProbe.status, 1, JSON.stringify(servernameProbe));
       assert.equal(servernameProbe.receipt.code, "pin_mismatch", JSON.stringify(servernameProbe));
-      writeFleetEdgeConfig(fixture.edgeUser, "fleet-demo", originalEdgeConfig);
+      const reservation = createNetServer();
+      await new Promise<void>((resolve) => reservation.listen(0, "127.0.0.1", resolve));
+      const refusedPort = (reservation.address() as { readonly port: number }).port;
+      await new Promise<void>((resolve, reject) => reservation.close((error) => (error ? reject(error) : resolve())));
+      const fallbackEndpoints = [{ host: "127.0.0.1", port, servername: "localhost", priority: 1 }];
+      writeFleetEdgeConfig(fixture.edgeUser, "fleet-demo", { ...originalEdgeConfig, endpoints: fallbackEndpoints });
+      const recoveredRepoint = maybeRun(fixture, "edge", [
+        "daemon",
+        "fleet",
+        "edge",
+        "repoint",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(refusedPort),
+        "--ca",
+        fixture.ca,
+        "--spki-sha256",
+        spkiSha256,
+      ]);
+      assert.equal(recoveredRepoint.status, 0, JSON.stringify(recoveredRepoint));
+      assert.deepEqual(readFleetEdgeConfig(fixture.edgeUser, "fleet-demo")?.endpoints, fallbackEndpoints);
       assert.equal(
         existsSync(
           path.join(fixture.edgeUser, "fleet", localDaemonTargetKey(fixture.edgeUser, "default"), "center.json"),

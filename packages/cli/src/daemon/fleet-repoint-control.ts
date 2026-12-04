@@ -58,6 +58,8 @@ export async function fleetRepointControl(
       workspaceRoot: target.canonicalRoot,
       timeoutMs: Number(timeout),
       ...(servername ? { servername } : {}),
+      ...(edge.endpoints ? { endpoints: edge.endpoints.map((endpoint) => ({ ...endpoint })) } : {}),
+      ...(edge.loginUrls ? { loginUrls: [...edge.loginUrls] } : {}),
       repoint: true,
       ...(allowBasebackup ? { allowBasebackup: true } : {}),
     } as JsonObject;
