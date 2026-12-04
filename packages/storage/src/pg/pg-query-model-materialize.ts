@@ -594,11 +594,8 @@ async function pgIncidentMaterializationRelations(client: PoolClient, scope: PgP
   }>(
     `SELECT relation_id,source_ref,target_ref,relation_type,relation_state FROM ha_relations
      WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-       AND (source_ref COLLATE "C"=$4 OR (source_ref COLLATE "C">=$5 AND source_ref COLLATE "C"<$6))
-     UNION
-     SELECT relation_id,source_ref,target_ref,relation_type,relation_state FROM ha_relations
-     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-       AND (target_ref COLLATE "C"=$4 OR (target_ref COLLATE "C">=$5 AND target_ref COLLATE "C"<$6))`,
+       AND ((source_ref COLLATE "C"=$4 OR (source_ref COLLATE "C">=$5 AND source_ref COLLATE "C"<$6))
+         OR (target_ref COLLATE "C"=$4 OR (target_ref COLLATE "C">=$5 AND target_ref COLLATE "C"<$6)))`,
     [scope.tenantId, scope.projectId, scope.policyEpoch, ref, `${ref}/`, `${ref}0`],
   );
   return result.rows.map((row) => ({
