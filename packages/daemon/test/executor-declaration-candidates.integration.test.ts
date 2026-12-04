@@ -324,8 +324,7 @@ test("declare-executor traces the authoring dispatch across executions and never
         .read()
         .events.some(
           (event) =>
-            event.type === "execution_executor_declared" &&
-            event.payload.execution.executionId === recoveryExecutionId,
+            event.type === "execution_executor_declared" && event.payload.execution.executionId === recoveryExecutionId,
         ),
       false,
       "submit must not auto-declare an executor from another execution's dispatch",
