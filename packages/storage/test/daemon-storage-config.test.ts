@@ -128,6 +128,24 @@ test("malformed external PG scope is rejected before any connection or local fal
     };
     writeFileSync(path.join(root, "daemon-storage.json"), JSON.stringify({ repo: validS3 }));
     assert.deepEqual(readDaemonStorageConfig(root), { repo: validS3 });
+    const cjszBlobStore = {
+      backend: "postgres" as const,
+      ...valid,
+      blobStore: {
+        backend: "s3" as const,
+        bucket: "ha-blobs",
+        region: "us-east-1",
+        endpoint: "http://127.0.0.1:9000",
+        prefix: "canonical",
+        forcePathStyle: true,
+        credentialsFromEnv: {
+          accessKeyIdEnv: "HA_S3_ACCESS_KEY_ID",
+          secretAccessKeyEnv: "HA_S3_SECRET_ACCESS_KEY",
+        },
+      },
+    };
+    writeFileSync(path.join(root, "daemon-storage.json"), JSON.stringify({ repo: cjszBlobStore }));
+    assert.deepEqual(readDaemonStorageConfig(root), { repo: cjszBlobStore });
   } finally {
     removeTempRepository(root);
   }
