@@ -124,7 +124,6 @@ import { openDaemonWriterEpochs } from "./daemon-host-writer-epoch.ts";
 import { requireAuthorizedFleetAction, requireAuthorizedHostAction } from "./host-action-authorization.ts";
 import { openFleetEdgeRuntime, type FleetEdgeRuntimeRequest } from "./fleet-edge-runtime.ts";
 import {
-  applyFleetMirrorCut,
   FleetMirrorError,
   mirrorPathsFingerprint,
   pullBlockedMirrorError,
@@ -151,6 +150,7 @@ import { credentialPort } from "./agent-runtime-credential-port.ts";
 import { runtimeInstanceCredentialService } from "./runtime-instance-credentials.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { openRuntimeRecoveryWatch, runReplicaConfirmedRound } from "./runtime-recovery-watch.ts";
+import { applyFleetMirrorCutInWorker } from "./fleet-mirror-materialization-worker.ts";
 import { openDecisionProviderService } from "./decision-provider.ts";
 import { openDecisionPointExecutorFactory } from "./decision-point-executor.ts";
 import { createNodeRetirement } from "./fleet/node-retirement.ts";
@@ -1523,7 +1523,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         onConfirmed: async (changedPaths, signal, meta) => {
           refreshEdgeReplicaStatus();
           await runReplicaConfirmedRound({
-            materialize: () => {
+            materialize: async () => {
               const latched = runtimeRecoveryWatch.confirmFailure(config.repoId);
               if (latched !== null && changedPaths !== undefined && changedPaths.length === 0) {
                 const previousFingerprint = runtimeRecoveryWatch.confirmDirtyFingerprint(config.repoId);
@@ -1539,7 +1539,10 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
                       ? latched.dirtyPaths
                       : undefined
                     : changedPaths,
-                materialized = applyFleetMirrorCut(viewRoot, config.repoId, rootDir, "replica-confirmed", {
+                materialized = await applyFleetMirrorCutInWorker({
+                  viewRoot,
+                  repoId: config.repoId,
+                  workspaceRoot: rootDir,
                   changedPaths: effectivePaths,
                 });
               if (materialized.degradedSymbolicLinks?.length)

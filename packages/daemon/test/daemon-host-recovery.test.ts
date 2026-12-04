@@ -222,6 +222,10 @@ test("startup attachments are bounded and a warming request takes the next slot"
   try {
     const firstRequest = host.run("queue-a", { kind: "task-list" }, auth);
     await Promise.all([waitForStart("queue-a"), waitForStart("queue-b")]);
+    for (const repoId of ["queue-c", "queue-d"]) {
+      const receipt = await host.admin({ kind: "unbind", repoId }, auth);
+      assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    }
     const demandedRequest = host.run("queue-e", { kind: "task-list" }, auth);
     releaseByRepo.get("queue-a")!();
     await waitForStart("queue-e");
@@ -229,12 +233,9 @@ test("startup attachments are bounded and a warming request takes the next slot"
     assert.equal(maxActive, 2);
     releaseByRepo.get("queue-b")!();
     releaseByRepo.get("queue-e")!();
-    await Promise.all([waitForStart("queue-c"), waitForStart("queue-d")]);
-    releaseByRepo.get("queue-c")!();
-    releaseByRepo.get("queue-d")!();
     await Promise.all([firstRequest, demandedRequest, host.attachmentsSettled()]);
     assert.equal(maxActive, 2);
-    assert.deepEqual(started, ["queue-a", "queue-b", "queue-e", "queue-c", "queue-d"]);
+    assert.deepEqual(started, ["queue-a", "queue-b", "queue-e"]);
   } finally {
     for (const release of releaseByRepo.values()) release();
     await host.close();

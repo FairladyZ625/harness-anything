@@ -86,7 +86,8 @@ export async function attachInitial(context: DaemonHostRegistryContext): Promise
     for (;;) {
       const repo = pending.shift();
       if (!repo) return;
-      if (context.closing || context.input.shutdownRequested?.() || !context.warming.has(repo.repoId)) return;
+      if (context.closing || context.input.shutdownRequested?.()) return;
+      if (!context.warming.has(repo.repoId)) continue;
       if (context.pruneMissingRoot(repo)) {
         pruned += 1;
         continue;
