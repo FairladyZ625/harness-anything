@@ -215,9 +215,7 @@ test("startup attachments are bounded and a warming request takes the next slot"
     return openRepoCell(cellInput);
   };
   const waitForStart = (repoId: string): Promise<void> =>
-    started.includes(repoId)
-      ? Promise.resolve()
-      : new Promise((resolve) => startWaiters.set(repoId, resolve));
+    started.includes(repoId) ? Promise.resolve() : new Promise((resolve) => startWaiters.set(repoId, resolve));
   const host = await openSignedInHost({ daemonId: "attach-queue", userRoot, openCell });
   try {
     const firstRequest = host.run("queue-a", { kind: "task-list" }, auth);

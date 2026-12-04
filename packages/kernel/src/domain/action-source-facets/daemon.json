@@ -1923,6 +1923,27 @@
         "order": 536
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#<module>:592a89b41bdf4c42f9ffb9e59a9a8896",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.MessagePort.on",
+        "order": 10034
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#runFleetMirrorMaterializationWorker.finish:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 10032
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#runFleetMirrorMaterializationWorker:5b39401c613be5b9a6f197d8a5bae312",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 10033
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-task-delivery.ts#assertFleetDeliveryHolder:83939cc02d3e00e6913b104a9afc0d99",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -6424,27 +6445,6 @@
         "route": "daemon:bin",
         "role": "support",
         "order": 210
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#runFleetMirrorMaterializationWorker.finish:f4f67a0092ae65b768463d9ff4bc7057",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
-        "order": 10032
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#runFleetMirrorMaterializationWorker:5b39401c613be5b9a6f197d8a5bae312",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
-        "order": 10033
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#<module>:debf03fbd6cf28774c6907199ede4495",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.MessagePort.on",
-        "order": 10034
       }
     ],
     "daemon-node-auto-claim": [

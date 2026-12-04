@@ -189,13 +189,26 @@ export async function fleetNodeClaimFixture(
     });
     if (action.kind === "task-create" && result.outcome === "applied") {
       await waitForFleetPublication(host, "lease-repo", String(result.receipt?.opId), localAuthFixture());
-      await realizeTaskPlanFixture(
+      const planPath = await realizeTaskPlanFixture(
         repo,
         String((result.receipt as Record<string, unknown>).packagePath),
         (planPath) => host.run("lease-repo", { kind: "doc-submit", paths: [planPath] }, localAuthFixture()),
         typeof action.title === "string" ? action.title : undefined,
-        typeof planAppendix === "string" ? planAppendix : "",
       );
+      if (typeof planAppendix === "string" && planAppendix.trim() !== "") {
+        const authoredPath = path.join(repo, planPath),
+          detail = planAppendix.trim(),
+          authoredPlan = readFileSync(authoredPath, "utf8").replace(/^(## [^\r\n]+\r?\n\r?\n)/gmu, `$1${detail}\n\n`);
+        writeFileSync(authoredPath, authoredPlan);
+        const planReceipt = await host.run(
+          "lease-repo",
+          { kind: "doc-submit", paths: [planPath.replace(/^harness\//u, "")] },
+          localAuthFixture(),
+        );
+        if (planReceipt.outcome !== "applied")
+          throw new Error(`task plan fixture update failed: ${JSON.stringify(planReceipt)}`);
+        await waitForFleetPublication(host, "lease-repo", String(planReceipt.opId), localAuthFixture());
+      }
     }
     return result;
   };

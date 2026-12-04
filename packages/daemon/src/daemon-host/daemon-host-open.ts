@@ -629,11 +629,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     fleetCenter: FleetTlsCenter | null = null,
     fleetCenterRestoreFailed = false,
     initialAttachments: Promise<void> | null = null,
-    initialAttachPriority: string | null = null,
-    prioritizeInitialAttachment: (repoId: string) => void = () => {},
     initialAttachmentsSettled = false,
     replicaSyncStartQueued = false,
     closing = false;
+  const initialAttachPriority: string | null = null,
+    prioritizeInitialAttachment: (repoId: string) => void = () => {};
   const standbyCandidateAnnouncer = createStandbyCandidateAnnouncer({
     userRoot: input.userRoot,
     daemonId: input.daemonId,
