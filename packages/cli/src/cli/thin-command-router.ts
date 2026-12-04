@@ -19,8 +19,8 @@ import { agentRunRecovery, parseRuntime } from "./thin-command-runtime.ts";
 import { parseSchedule } from "./thin-command-schedule.ts";
 import { parseEntityAssignment, parseRoutedSpecial } from "./thin-command-router-special.ts";
 import { parseVerticalKindRouted } from "./thin-command-vertical-kind.ts";
+import { parseHumanAttention } from "./thin-command-human-attention.ts";
 import type { ProtocolCommand, ThinCliInputDirectory, ThinParseResult } from "./thin-command-types.ts";
-
 type RoutedParser = (
   route: ProtocolCommand,
   args: readonly string[],
@@ -55,7 +55,6 @@ function validateEdgeJoinBootstrap(f: SuccessfulFlags, json: boolean): ThinParse
   return undefined;
 }
 
-// Routes whose argv shape needs a dedicated parser, keyed by command id.
 const dedicatedRouteParsers = new Map<string, RoutedParser>([
   [
     "edge-join",
@@ -68,6 +67,7 @@ const dedicatedRouteParsers = new Map<string, RoutedParser>([
   ],
   ["work-list", parseWorkRead],
   ["work-show", parseWorkRead],
+  ["human-attention", parseHumanAttention],
   ["agent-retire", parseAgentRetire],
   ["provider-create", parseProviderRoute],
   ["provider-delete", parseProviderRoute],

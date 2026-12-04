@@ -58,6 +58,7 @@ export { readTaskReadSet, type TaskReadSetProjection } from "../task-read-set-se
 export { readTaskReviewAttribution } from "../task-review-attribution.ts";
 
 export { readAgendaAwaitsPage, readPersonalAgendaAwaitsFromAsyncProjection } from "./agenda-awaits-read.ts";
+export { readHumanAttention, type HumanAttentionSummary } from "./human-attention-read.ts";
 export {
   activeCutReviewDispatches,
   cutReviewTargetKey,

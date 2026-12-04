@@ -66,6 +66,7 @@ import {
 import { dispatchLifecyclePendingError } from "./runtime-dispatch-admission.ts";
 import { commitRuntimeSessionAction } from "./runtime-session-action-runtime.ts";
 import { readCanonicalRuntimeResult } from "./runtime-result-read.ts";
+import { readHumanAttentionAction } from "./human-attention-read.ts";
 
 export async function executeAction(
   cell: RepoCellOperationalContext,
@@ -216,6 +217,7 @@ export function executeRepoAction(
   if (action.kind === "work-list" || action.kind === "work-show") return readWork(cell, action, binding);
   if (action.kind === "relation-list") return cell.listRelations(action, binding);
   if (action.kind === "event-list") return cell.listEvents(action, binding);
+  if (action.kind === "human-attention") return readHumanAttentionAction(cell, action, binding);
   if (action.kind === "event-show") return cell.showEvent(action, binding);
   if (action.kind === "ledger-audit-export") return cell.auditExportPage(action, binding);
   if (action.kind === "task-delivery-certificate") return cell.taskDeliveryCertificate(action, binding);
