@@ -33,7 +33,6 @@ import { stopTaskRuntimeSession } from "./task-return-dispatch.ts";
 import { staleCutReviewDispatches } from "./review-dispatch-state.ts";
 import { presetSnapshotReader, taskOutputShape, taskWorktreeBinding } from "./task-worktree.ts";
 import { taskWorktreeCandidateInventory, taskWorktreeRoot } from "./task-worktree-candidates.ts";
-import { isReviewerDispatch, readTaskLineageDispatches } from "./dispatch-read.ts";
 import { readExecutionKbReadRefs } from "./kb-read-audit.ts";
 import { assertOldDataCopyReceipt, oldDataCopyReceiptPath } from "./submit-old-data-copy.ts";
 import { publishSubmittedCut } from "./submitted-cut-publication.ts";
@@ -301,19 +300,17 @@ async function autoDeclareSubmittedExecutor(
   // The submit may arrive from an edge immediately after the dispatch event was accepted by the
   // center. Read the execution's raw dispatch events directly so attribution does not depend on a
   // runtime-session row having completed projection yet; reviewer dispatches remain excluded by
-  // the same canonical role predicate used by declaration candidates.
+  // the same canonical role predicate used by declaration candidates. Only dispatches bound to
+  // this execution are candidates: a dispatch from an earlier (possibly cancelled) execution of the
+  // same task does not prove who authored this one, so the executor stays unset for an operator's
+  // explicit declaration (Issue #4922).
   const exact = readSubmittedImplementationDispatches(cell, taskId, executionId),
-    projectedExact = cell.projection
-      .readRuntimeDispatchesByTaskExecution(taskId, executionId)
-      .filter(({ event }) => event.payload.role !== "reviewer" && event.payload.reviewTarget === undefined)
-      .map(({ event }) => event.payload),
     rows = exact.length
       ? exact
-      : projectedExact.length
-        ? projectedExact
-        : readTaskLineageDispatches({ projection: cell.projection, taskId }).filter(
-            (dispatch) => !isReviewerDispatch(cell.projection, dispatch.dispatchId),
-          );
+      : cell.projection
+          .readRuntimeDispatchesByTaskExecution(taskId, executionId)
+          .filter(({ event }) => event.payload.role !== "reviewer" && event.payload.reviewTarget === undefined)
+          .map(({ event }) => event.payload);
   const candidates = new Map(
     rows.map((dispatch) => [dispatch.runtimeSessionId, { executorId: `runtime-session:${dispatch.runtimeSessionId}` }]),
   );
