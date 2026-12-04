@@ -105,3 +105,27 @@ export function runtimeExecutionTarget(
     throw runtimeSpawnError("invalid_runtime_launch", "Cloud sandbox host identifier is invalid.");
   return target;
 }
+
+/** Exposes read-only lookup queries over the spawner's active runtime handle table. */
+export function activeRuntimeSurface(activeRuntimeHandles: ReadonlyMap<string, ActiveRuntime>) {
+  return {
+    activeRuntimeSessionIds: (): readonly string[] => [...activeRuntimeHandles.keys()],
+    activeRuntimeCount: (): number => activeRuntimeHandles.size,
+    isRuntimeActive: (runtimeSessionId: string): boolean => activeRuntimeHandles.has(runtimeSessionId),
+    activeDispatchId: (runtimeSessionId: string): string | null =>
+      activeRuntimeHandles.get(runtimeSessionId)?.dispatchId ?? null,
+    activeRuntimeForSelector: (
+      selector: { readonly dispatchId: string } | { readonly runtimeSessionId: string },
+    ): { readonly runtimeSessionId: string; readonly dispatchId: string } | null => {
+      if ("runtimeSessionId" in selector) {
+        const active = activeRuntimeHandles.get(selector.runtimeSessionId);
+        return active ? { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId } : null;
+      }
+      for (const active of activeRuntimeHandles.values()) {
+        if (active.dispatchId === selector.dispatchId)
+          return { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId };
+      }
+      return null;
+    },
+  };
+}

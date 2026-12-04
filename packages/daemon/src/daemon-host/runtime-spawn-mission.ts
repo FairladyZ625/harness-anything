@@ -89,6 +89,7 @@ export function decisionReviewTarget(value: unknown): {
 export type ResolvedRuntimeDispatchRole = {
   readonly dispatchRole: string | undefined;
   readonly promptRole: AgentRole;
+  readonly taskExecutionRole: "reviewer" | "coordinator" | "implementation";
   readonly roleMismatchNotice: string | undefined;
 };
 
@@ -131,6 +132,8 @@ export function resolveRuntimeDispatchRole(input: {
   } else if (isCoordinatorDispatch) {
     promptRole = "commander";
   }
+  const taskExecutionRole: "reviewer" | "coordinator" | "implementation" =
+    promptRole === "reviewer" ? "reviewer" : promptRole === "commander" ? "coordinator" : "implementation";
   const declaredRole = input.agentRole ?? null;
   const dispatchRoleLabel = dispatchRole ?? (promptRole === "commander" ? "coordinator" : promptRole);
   let roleMismatchNotice: string | undefined;
@@ -139,7 +142,7 @@ export function resolveRuntimeDispatchRole(input: {
       `Agent declaration role "${declaredRole}" differs from dispatch role "${dispatchRoleLabel}"; ` +
       `using "${dispatchRoleLabel}" discipline.`;
   }
-  return { dispatchRole, promptRole, roleMismatchNotice };
+  return { dispatchRole, promptRole, taskExecutionRole, roleMismatchNotice };
 }
 
 export function assembleAgentPrompt(

@@ -161,9 +161,45 @@ async function createTask(
   };
 }
 
+async function settleAutoDispatchedReviews(
+  cell: Awaited<ReturnType<typeof openRepoCell>>,
+  owner: ReturnType<typeof withPolicyGroup>,
+  turns: readonly FakeTurnHandle[],
+): Promise<void> {
+  for (const turn of turns) {
+    let runtimeSessionId: string | undefined;
+    const lifeDeadline = Date.now() + 5000;
+    while (Date.now() < lifeDeadline) {
+      const read = await cell.readDispatchLifecycle({ by: "dispatch", dispatchIds: [turn.dispatchId] });
+      if (read.status === "ready" && read.rows[0]?.attempt.runtimeSessionId) {
+        runtimeSessionId = read.rows[0].attempt.runtimeSessionId;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(runtimeSessionId, `expected runtimeSessionId for auto-dispatched turn ${turn.dispatchId}`);
+    const cancelled = await cell.cancelRuntime({ runtimeSessionId }, owner);
+    assert.equal(cancelled.outcome, "applied", JSON.stringify(cancelled));
+    turn.finish(0);
+    await cell.awaitRuntimeOutcome(runtimeSessionId);
+    const settleDeadline = Date.now() + 5000;
+    let groupSettled = false;
+    while (Date.now() < settleDeadline) {
+      const read = await cell.readDispatchLifecycle({ by: "dispatch", dispatchIds: [turn.dispatchId] });
+      if (read.status === "ready" && read.rows[0]?.policy.groupSettled === true) {
+        groupSettled = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(groupSettled, true, `auto-dispatched turn ${turn.dispatchId} did not settle`);
+  }
+  await cell.settlePendingMaterialization("settle cancelled auto-dispatched review turn");
+}
+
 test(
   "dispatch role controls prompt discipline and receipt warnings when agent declaration role differs",
-  { timeout: 30_000 },
+  { timeout: 60_000 },
   async () => {
     const root = mkdtempSync(path.join(tmpdir(), "ha-dispatch-role-source-"));
     const repoId = workspaceId("dispatch-role-source");
@@ -275,10 +311,11 @@ test(
         "# Closeout\n\n## Summary\n\nReady.\n\n## What Changed\n\n- Fixture.\n\n## Verification\n\n- None.\n\n## Residual Risk\n\n- None.\n\n## Same Mechanism Elsewhere\n\nN/A.\n\n## 摘要\n\n就绪。\n\n## 验证\n\n夹具。\n",
         "utf8",
       );
+      const turnsBeforeRevSubmit = fake.turns.length;
       const submitted = await cell.run({ kind: "task-submit", taskId: taskRev, executionId: "exe-rev-1" }, owner);
       assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
-      // Finish any auto-dispatched review turn if present before testing explicit dispatches.
-      for (const turn of fake.turns) turn.finish(null);
+      await waitForFixturePublication(cell, submitted.opId, owner);
+      await settleAutoDispatchedReviews(cell, owner, fake.turns.slice(turnsBeforeRevSubmit));
 
       const revReceipt = await cell.spawnRuntime(
         {
@@ -329,35 +366,7 @@ test(
       assert.equal(submittedCmd.outcome, "applied", JSON.stringify(submittedCmd));
       await waitForFixturePublication(cell, submittedCmd.opId, owner);
       assert.ok(fake.turns.length > autoTurnsBeforeSubmit, "submit should auto-dispatch the default reviewer");
-      for (const turn of fake.turns.slice(autoTurnsBeforeSubmit)) {
-        let runtimeSessionId: string | undefined;
-        const lifeDeadline = Date.now() + 5000;
-        while (Date.now() < lifeDeadline) {
-          const read = await cell.readDispatchLifecycle({ by: "dispatch", dispatchIds: [turn.dispatchId] });
-          if (read.status === "ready" && read.rows[0]?.attempt.runtimeSessionId) {
-            runtimeSessionId = read.rows[0].attempt.runtimeSessionId;
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-        assert.ok(runtimeSessionId, `expected runtimeSessionId for auto-dispatched turn ${turn.dispatchId}`);
-        const cancelled = await cell.cancelRuntime({ runtimeSessionId }, owner);
-        assert.equal(cancelled.outcome, "applied", JSON.stringify(cancelled));
-        turn.finish(0);
-        await cell.awaitRuntimeOutcome(runtimeSessionId);
-        const settleDeadline = Date.now() + 5000;
-        let groupSettled = false;
-        while (Date.now() < settleDeadline) {
-          const read = await cell.readDispatchLifecycle({ by: "dispatch", dispatchIds: [turn.dispatchId] });
-          if (read.status === "ready" && read.rows[0]?.policy.groupSettled === true) {
-            groupSettled = true;
-            break;
-          }
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-        assert.equal(groupSettled, true, `auto-dispatched turn ${turn.dispatchId} did not settle`);
-      }
-      await cell.settlePendingMaterialization("settle cancelled auto-dispatched review turn");
+      await settleAutoDispatchedReviews(cell, owner, fake.turns.slice(autoTurnsBeforeSubmit));
       const dispatchedReview = await cell.run(
         { kind: "task-dispatch-review", taskIds: [taskCmdRev], agentId: "declared-worker" },
         owner,

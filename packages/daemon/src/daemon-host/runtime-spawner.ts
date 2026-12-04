@@ -1543,20 +1543,8 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                 dispatchId: newDispatchId,
                 taskId,
                 executionId: taskBinding!.executionId,
-                role:
-                  dispatchRole === "reviewer"
-                    ? "reviewer"
-                    : dispatchRole === "coordinator"
-                      ? "coordinator"
-                      : "implementation",
-                surfaces: taskExecutionSurfaces(
-                  taskSnapshot?.task ?? null,
-                  dispatchRole === "reviewer"
-                    ? "reviewer"
-                    : dispatchRole === "coordinator"
-                      ? "coordinator"
-                      : "implementation",
-                ),
+                role: resolvedRole.taskExecutionRole,
+                surfaces: taskExecutionSurfaces(taskSnapshot?.task ?? null, resolvedRole.taskExecutionRole),
               },
             }
           : {}),
