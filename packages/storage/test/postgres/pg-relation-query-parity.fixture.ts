@@ -54,4 +54,17 @@ function relationContract(queries: RelationQueries) {
 }
 export function assertRelationQueryParity(pg: PgTaskQueryMethods, sqlite: TaskProjectionQueries): void {
   assert.deepEqual(relationContract(pg), relationContract(sqlite));
+  const refs = [
+    "task/task-parity",
+    "decision/dec_PG_PARITY",
+    "fact/F-11111111",
+    "task/missing",
+    "external:opaque",
+    "task/task-parity",
+  ];
+  assert.deepEqual(
+    pg.readEntityVersionWitnessBatch(refs),
+    refs.map((ref) => pg.readEntityVersionWitness(ref)),
+  );
+  assert.deepEqual(pg.readEntityVersionWitnessBatch([]), []);
 }

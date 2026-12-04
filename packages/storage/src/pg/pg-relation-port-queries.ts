@@ -18,6 +18,7 @@ export type PgRelationPortQueries = AsyncQueries<
   | "readTaskRelationsByTargets"
   | "readTaskRelationsBySources"
   | "readEntityVersionWitness"
+  | "readEntityVersionWitnessBatch"
   | "readRelationEdge"
   | "readRelationQuery"
   | "readRelationCycleAudit"
@@ -52,6 +53,12 @@ export function pgRelationPortQueries(options: PgTaskProjectionSourceOptions): P
       }),
     readEntityVersionWitness: (ref) =>
       read(async (client) => (await readEntityVersionWitnesses(client, scope, readers, [ref])).get(ref)!),
+    readEntityVersionWitnessBatch: (refs) =>
+      read(async (client) => {
+        checkedRefs(refs, "entity witness batch");
+        const witnesses = await readEntityVersionWitnesses(client, scope, readers, refs);
+        return refs.map((ref) => witnesses.get(ref)!);
+      }),
     readRelationEdge: (id) =>
       read(
         async (client) =>

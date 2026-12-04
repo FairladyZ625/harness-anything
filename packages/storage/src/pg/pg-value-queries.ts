@@ -40,6 +40,7 @@ export type PgValueQueries = AsyncQueries<
   | "readLatestLeaseInterval"
   | "readDocumentMetadata"
   | "readDocument"
+  | "readDocumentBatch"
   | "readDocumentHistory"
   | "readDocuments"
   | "readArtifactTimelinePage"
@@ -250,6 +251,23 @@ export function pgValueQueries(options: PgTaskProjectionSourceOptions): PgValueQ
         ...(await readCutInTransaction(client, scope, readers, repoId)),
         document: await getPgProjectionValue<DocumentState>(client, scope, "document", path),
       })),
+    readDocumentBatch: (paths) =>
+      read(async (client) => {
+        const cut = await readCutInTransaction(client, scope, readers, repoId),
+          unique = [...new Set(paths)],
+          found = new Map<string, DocumentState>();
+        if (unique.length > 0) {
+          // Same predicate as getPgProjectionValue(model 'document', owner ''); documents are never buffered.
+          const rows = await client.query<{ entity_id: string; value: string }>(
+            `SELECT entity_id, value FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+             AND model='document' AND owner_id='' AND entity_id = ANY($5::text[])
+             AND (cardinality($4::text[])=0 OR readers && $4::text[])`,
+            [scope.tenantId, scope.projectId, scope.policyEpoch, readers, unique],
+          );
+          for (const row of rows.rows) found.set(row.entity_id, JSON.parse(row.value) as DocumentState);
+        }
+        return paths.map((path) => ({ ...cut, document: found.get(path) ?? null }));
+      }),
     readDocumentHistory: (path) =>
       read(async (client) => ({
         ...(await readCutInTransaction(client, scope, readers, repoId)),

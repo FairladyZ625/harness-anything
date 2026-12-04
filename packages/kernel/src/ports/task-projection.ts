@@ -241,9 +241,13 @@ export interface TaskProjection {
   readonly readOperation: (opId: string) => { readonly event: CanonicalEventV1; readonly watermark: number } | null;
   readonly readRelationEdge: (relationId: string) => VersionedRelationProjectionRow | null;
   readonly readEntityVersionWitness: (entityRef: string) => EntityVersionWitness;
+  /** Optional batch of `readEntityVersionWitness`: one result per input ref, same order, one read cut. */
+  readonly readEntityVersionWitnessBatch?: (entityRefs: readonly string[]) => readonly EntityVersionWitness[];
   readonly readDecisionDocumentState?: (decisionId: string) => DecisionDocumentState | null;
   readonly readTaskOperation: (opId: string) => { readonly event: TaskEventV1; readonly watermark: number } | null;
   readonly readDocument: (path: string) => DocumentProjectionRead;
+  /** Optional batch of `readDocument`: one result per input path, same order, one read cut. */
+  readonly readDocumentBatch?: (paths: readonly string[]) => readonly DocumentProjectionRead[];
   /** Historical object-store read used by `ha doc show`; active projection reads stay worktree-scoped. */
   readonly readDocumentHistory?: (path: string) => DocumentProjectionRead;
   readonly readDocumentMetadata: (path: string) => Omit<DocumentProjectionRead, "document"> & {
