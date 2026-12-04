@@ -133,6 +133,12 @@ export function filterTestFilesByNames(files, names) {
   return files.filter((file) => selected.has(file));
 }
 
+export function excludeTestFilesByNames(files, excludedNames) {
+  if (excludedNames.length === 0) return [...files];
+  const excluded = new Set(excludedNames);
+  return files.filter((file) => !excluded.has(file));
+}
+
 export function validateManifest(testFiles, manifest) {
   const actual = new Set(testFiles);
   const seen = new Map();

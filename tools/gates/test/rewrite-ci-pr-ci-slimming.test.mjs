@@ -198,6 +198,69 @@ test("the required quick-gates context depends on the pool and every durable aut
   }
 });
 
+test("durable authorization mutation tests are selected only for gate changes or full-check events", () => {
+  const jobs = parse(workflowText).jobs;
+  const install = jobs.install;
+  const pathFilter = install.steps.find((step) => step.id === "gate-meta").with.filters;
+  const patterns = pathFilter
+    .split("\n")
+    .map((line) => /^\s+- '([^']+)'$/u.exec(line)?.[1])
+    .filter(Boolean);
+  assert.deepEqual(patterns, [
+    "tools/gates/authorization-*",
+    "tools/gates/ontology-*",
+    "tools/gates/test/authorization-*",
+    "tools/gates/test/ontology-durable-action-authorization*",
+    "tools/gate-manifest.json",
+    "tools/run-manifest-gates.mjs",
+    "tools/run-node-tests.mjs",
+    "tools/node-test-runner-lib.mjs",
+    ".github/workflows/rewrite-ci.yml",
+  ]);
+  const matches = (file) =>
+    patterns.some((pattern) => {
+      const expression = pattern
+        .replace(/[.+?^${}()|[\]\\]/gu, "\\$&")
+        .replace(/\*\*/gu, ".*")
+        .replace(/\*/gu, "[^/]*");
+      return new RegExp(`^${expression}$`, "u").test(file);
+    });
+  assert.equal(matches("packages/daemon/src/task-actions.ts"), false, "business code stays off the gate-meta path");
+  for (const file of [
+    "tools/gates/authorization-durable-action.mjs",
+    "tools/gates/ontology-flow-graph.mjs",
+    "tools/gates/test/authorization-source-proof.test.mjs",
+    "tools/gates/test/ontology-durable-action-authorization.test.mjs",
+    "tools/gate-manifest.json",
+  ])
+    assert.equal(matches(file), true, `${file} must force the mutation suite`);
+
+  const fastContract = jobs["fast-contract"];
+  const mutationFile = "tools/gates/test/ontology-durable-action-authorization.test.mjs";
+  assert.equal(
+    fastContract.env.HARNESS_TEST_PARTITION_SHARED_FILES,
+    `\${{ needs.install.outputs.authorizationGateMeta == 'true' && '${mutationFile}' || '' }}`,
+  );
+  assert.equal(
+    fastContract.env.HARNESS_TEST_EXCLUDED_FILES,
+    `\${{ needs.install.outputs.authorizationGateMeta != 'true' && '${mutationFile}' || '' }}`,
+  );
+  assert.equal(fastContract.needs, "install");
+  assert.match(fastContract.if, /github\.event_name == 'pull_request'/u);
+  assert.match(fastContract.if, /github\.event_name == 'merge_group'/u);
+  assert.match(fastContract.if, /github\.event_name == 'push'/u);
+  for (const fullCheckEvent of ["schedule", "workflow_dispatch"])
+    assert.equal(fastContract.if.includes(`== '${fullCheckEvent}'`), false);
+  for (const laneEvent of ["pull_request", "merge_group", "push"])
+    assert.match(jobs["full-check"].if, new RegExp(`github\\.event_name != '${laneEvent}'`, "u"));
+
+  const shard = jobs["authorization-shard"],
+    summary = jobs["authorization-summary"];
+  assert.equal(shard.if.includes("authorizationGateMeta"), false);
+  assert.equal(summary.if.includes("authorizationGateMeta"), false);
+  assert.deepEqual(summary.needs, ["install", "quick-gates", "authorization-shard"]);
+});
+
 test("crlf-checkout runs one partition on PR and merge_group, four on main pushes", () => {
   assert.ok(workflowText.includes("fromJSON('[1]')"), "PR and merge_group expand a single partition");
   assert.ok(workflowText.includes("fromJSON('[1, 2, 3, 4]')"), "main pushes keep four partitions");

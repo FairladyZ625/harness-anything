@@ -27,6 +27,7 @@ function boundedWait(ms) {
 import {
   collectSlowTests,
   coverageReporterArgs,
+  excludeTestFilesByNames,
   ensureFreshBuild,
   filterTestFilesByNames,
   filterTestFilesByPrefixes,
@@ -100,6 +101,13 @@ test("parseRunnerArgs accepts integration shards only for the integration tier",
 test("parseRunnerArgs rejects unknown tiers and options", () => {
   assert.throws(() => parseRunnerArgs(["--tier", "unit"], testTierNames), /unknown test tier/u);
   assert.throws(() => parseRunnerArgs(["--bogus"], testTierNames), /unknown run-node-tests option/u);
+});
+
+test("runner can exclude only the explicitly named test files", () => {
+  const files = ["business.test.mjs", "tools/gates/test/ontology-durable-action-authorization.test.mjs"];
+  assert.deepEqual(excludeTestFilesByNames(files, [files[1]]), [files[0]]);
+  assert.deepEqual(excludeTestFilesByNames(files, []), files);
+  assert.deepEqual(excludeTestFilesByNames(files, ["unrelated.test.mjs"]), files);
 });
 
 test("parseRunnerArgs accepts safe repository-relative test prefixes", () => {
@@ -192,14 +200,23 @@ test("measured file partitions balance durations and preserve the exact discover
   );
 });
 
-test("CI file partitions cover every fast and contract file and only share the durable mutation suite", () => {
+test("CI file partitions cover every fast and contract file and share the durable mutation suite only when selected", () => {
   const workflow = parse(readFileSync(path.join(repoRoot, ".github/workflows/rewrite-ci.yml"), "utf8"));
   const job = workflow.jobs["fast-contract"];
   assert.equal(job.env.HARNESS_TEST_PARTITION_STRATEGY, "measured");
   assert.equal(job.env.HARNESS_TEST_CONCURRENCY, 4);
-  const shared = job.env.HARNESS_TEST_PARTITION_SHARED_FILES.split(",");
-  assert.deepEqual(shared, ["tools/gates/test/ontology-durable-action-authorization.test.mjs"]);
-  const tiers = discoverTestTierManifest(repoRoot);
+  const sharedFile = "tools/gates/test/ontology-durable-action-authorization.test.mjs";
+  assert.equal(
+    job.env.HARNESS_TEST_PARTITION_SHARED_FILES,
+    `\${{ needs.install.outputs.authorizationGateMeta == 'true' && '${sharedFile}' || '' }}`,
+  );
+  assert.equal(
+    job.env.HARNESS_TEST_EXCLUDED_FILES,
+    `\${{ needs.install.outputs.authorizationGateMeta != 'true' && '${sharedFile}' || '' }}`,
+  );
+  const allFiles = discoverTestTierManifest(repoRoot);
+  const shared = [sharedFile];
+  const tiers = allFiles;
   assert.deepEqual(Object.values(tiers).flat().sort(), discoverTestFiles(repoRoot).sort());
   const weights = JSON.parse(readFileSync(path.join(repoRoot, "tools/fast-contract-test-weights.json"), "utf8"));
   const indices = job.strategy.matrix.partition;

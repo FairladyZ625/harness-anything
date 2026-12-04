@@ -55,6 +55,7 @@ jobs:
       packagePolicy: ${{ steps.policy.outputs.packagePolicy }}
       costBudgetReads: ${{ steps.policy.outputs.costBudgetReads }}
       authorizationDate: ${{ steps.authorization-date.outputs.date }}
+      authorizationGateMeta: ${{ steps.gate-meta.outputs.authorizationGateMeta }}
     steps:
       - id: authorization-date
         run: echo "date=$(date -u +%F)" >> "$GITHUB_OUTPUT"
@@ -120,6 +121,22 @@ jobs:
               - 'package*.json'
               - 'packages/**/package.json'
               - 'tsconfig*.json'
+      - uses: dorny/paths-filter@v4
+        id: gate-meta
+        with:
+          token: ""
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          filters: |
+            authorizationGateMeta:
+              - 'tools/gates/authorization-*'
+              - 'tools/gates/ontology-*'
+              - 'tools/gates/test/authorization-*'
+              - 'tools/gates/test/ontology-durable-action-authorization*'
+              - 'tools/gate-manifest.json'
+              - 'tools/run-manifest-gates.mjs'
+              - 'tools/run-node-tests.mjs'
+              - 'tools/node-test-runner-lib.mjs'
+              - '.github/workflows/rewrite-ci.yml'
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -315,7 +332,8 @@ jobs:
     env:
       HARNESS_TEST_PARTITION: ${{ matrix.partition }}/6
       HARNESS_TEST_PARTITION_STRATEGY: measured
-      HARNESS_TEST_PARTITION_SHARED_FILES: tools/gates/test/ontology-durable-action-authorization.test.mjs
+      HARNESS_TEST_PARTITION_SHARED_FILES: ${{ needs.install.outputs.authorizationGateMeta == 'true' && 'tools/gates/test/ontology-durable-action-authorization.test.mjs' || '' }}
+      HARNESS_TEST_EXCLUDED_FILES: ${{ needs.install.outputs.authorizationGateMeta != 'true' && 'tools/gates/test/ontology-durable-action-authorization.test.mjs' || '' }}
       HARNESS_TEST_CONCURRENCY: 4
     steps:
       - name: Fail fast when the shared install did not succeed

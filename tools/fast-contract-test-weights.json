@@ -713,7 +713,6 @@
   "tools/gates/test/ontology-daemon-domain-source.test.mjs": 334003,
   "tools/gates/test/ontology-daemon-source-authority.test.mjs": 320397,
   "tools/gates/test/ontology-durable-action-authorization-incremental.test.mjs": 383825,
-  "tools/gates/test/ontology-durable-action-authorization.test.mjs": 442372,
   "tools/gates/test/ontology-event-read-truth.test.mjs": 630,
   "tools/gates/test/ontology-explain-executable-actions.test.mjs": 707,
   "tools/gates/test/ontology-facet-shards.test.mjs": 1339,
