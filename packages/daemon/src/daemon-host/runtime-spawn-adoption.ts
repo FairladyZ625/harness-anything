@@ -233,9 +233,9 @@ export async function adoptRuntimes(
                 "Dispatch is missing from its lifecycle.",
               );
             if (!view.attempt.fence.verified || view.attempt.fence.owner !== owner) return "foreign" as const;
-            const session = context.input.remote
+            const session = (context.input.remote
               ? await context.input.remote.readRuntimeSession(runtimeSessionId)
-              : context.requiredRuntimeProjection(context.input).readRuntimeSession(runtimeSessionId);
+              : context.requiredRuntimeProjection(context.input).readRuntimeSession(runtimeSessionId)) ?? undefined;
             if (context.closed?.()) return "ready" as const;
             const header = readDispatchStreamHeader(context.input.rootDir, dispatchId!);
             if (!session && header) return "foreign" as const;
@@ -376,7 +376,7 @@ async function settleMissingDispatchStream(
   await context.publishRuntimeEvent(
     "runtime_session_outcome_observed",
     {
-      runtimeSessionId: session.runtimeSessionId,
+      runtimeSessionId,
       outcome: "unknown",
       exitCode: null,
       resultRef: `artifact:runtime-result/sha256/${resultSha256}`,

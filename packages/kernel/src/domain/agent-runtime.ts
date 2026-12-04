@@ -523,7 +523,7 @@ interface RuntimePayloads extends InboxEventPayloads {
     readonly controlReceipt?: RuntimeControlReceipt;
   };
   readonly runtime_session_cancelled: { readonly runtimeSessionId: string };
-  readonly runtime_session_exited: { readonly runtimeSessionId: string };
+  readonly runtime_session_exited: { readonly runtimeSessionId: string; readonly dispatchId?: string };
   readonly runtime_session_outcome_observed: {
     readonly runtimeSessionId: string;
     readonly outcome: "succeeded" | "failed" | "unknown" | "cancelled" | "stopped";
@@ -692,45 +692,47 @@ function validateAgentRuntimePayloadFields(
     : payloadFields[type];
   const optionalFields = isInboxEventType(type)
     ? (inboxOptionalPayloadFields[type] ?? [])
-    : type === "runtime_session_outcome_observed"
-      ? ["reasonCode", "dispatchId", "endedAt", "runtimeMetrics", "cacheWriteTokens", "attempt", "orphanRecovery"]
-      : type === "runtime_session_started"
-        ? ["taskBinding"]
-        : type === "runtime_session_provider_bound"
-          ? ["controlReceipt"]
-          : type === "runtime_session_liveness_changed"
-            ? ["processGroupPid", "providerUnreachable", "controlRequest", "controlReceipt", "stopUnconfirmed"]
-            : type === "runtime_cancel_requested"
-              ? ["reason"]
-              : type === "runtime_steer_requested"
-                ? ["expected", "mode"]
-                : type === "runtime_dispatch_requested"
-                  ? [
-                      "startedAt",
-                      "resumedFromDispatchId",
-                      "handoffEnabled",
-                      "handoffCheckpointId",
-                      "acceptedCommit",
-                      "resumeProviderSessionId",
-                      "taskId",
-                      "executionId",
-                      "attemptGroupId",
-                      "attemptIndex",
-                      "executionTarget",
-                      "agentId",
-                      "agentName",
-                      "agentDeclarationDigest",
-                      "skillSnapshotDigest",
-                      "squadId",
-                      "squadRun",
-                      "cwd",
-                      "role",
-                      "launchedPermissionMode",
-                      "requestedPermissionMode",
-                      "permissionModeSource",
-                      "reviewTarget",
-                    ]
-                  : [];
+    : type === "runtime_session_exited"
+      ? ["dispatchId"]
+      : type === "runtime_session_outcome_observed"
+        ? ["reasonCode", "dispatchId", "endedAt", "runtimeMetrics", "cacheWriteTokens", "attempt", "orphanRecovery"]
+        : type === "runtime_session_started"
+          ? ["taskBinding"]
+          : type === "runtime_session_provider_bound"
+            ? ["controlReceipt"]
+            : type === "runtime_session_liveness_changed"
+              ? ["processGroupPid", "providerUnreachable", "controlRequest", "controlReceipt", "stopUnconfirmed"]
+              : type === "runtime_cancel_requested"
+                ? ["reason"]
+                : type === "runtime_steer_requested"
+                  ? ["expected", "mode"]
+                  : type === "runtime_dispatch_requested"
+                    ? [
+                        "startedAt",
+                        "resumedFromDispatchId",
+                        "handoffEnabled",
+                        "handoffCheckpointId",
+                        "acceptedCommit",
+                        "resumeProviderSessionId",
+                        "taskId",
+                        "executionId",
+                        "attemptGroupId",
+                        "attemptIndex",
+                        "executionTarget",
+                        "agentId",
+                        "agentName",
+                        "agentDeclarationDigest",
+                        "skillSnapshotDigest",
+                        "squadId",
+                        "squadRun",
+                        "cwd",
+                        "role",
+                        "launchedPermissionMode",
+                        "requestedPermissionMode",
+                        "permissionModeSource",
+                        "reviewTarget",
+                      ]
+                    : [];
   if (
     !isRecord(value) ||
     !hasRequiredFields(value, requiredFields) ||
