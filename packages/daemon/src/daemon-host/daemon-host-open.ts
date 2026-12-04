@@ -629,6 +629,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     fleetCenter: FleetTlsCenter | null = null,
     fleetCenterRestoreFailed = false,
     initialAttachments: Promise<void> | null = null,
+    initialAttachPriority: string | null = null,
+    prioritizeInitialAttachment: (repoId: string) => void = () => {},
     initialAttachmentsSettled = false,
     replicaSyncStartQueued = false,
     closing = false;
@@ -749,6 +751,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     now,
     warmingSettlements,
     startInitialAttachments,
+    initialAttachPriority,
+    prioritizeInitialAttachment,
     get initialAttachments() {
       return initialAttachments;
     },
