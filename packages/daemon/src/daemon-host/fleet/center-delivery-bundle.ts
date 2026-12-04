@@ -6,7 +6,8 @@ import {
   isNativeExecution,
   type RepositorySettingsV1,
 } from "@harness-anything/kernel";
-import { unbundleGitBundleToRef } from "@harness-anything/storage";
+import { resolveMergedDeliveryCommit } from "@harness-anything/application/internal/queries/task-completion-read.ts";
+import { localGitObjectRefStore, unbundleGitBundleToRef } from "@harness-anything/storage";
 import { runtimeErrorCode, runtimeErrorMessage } from "../../runtime-engine/runtime-spawn-errors.ts";
 import { assertFleetDeliveryHolder, type FleetDeliveryTask } from "../fleet-task-delivery.ts";
 import { fetchWorkerDelivery } from "../runtime-worker-push.ts";
@@ -158,16 +159,6 @@ async function applyCompleteDeliveryBundle(input: {
       : undefined;
   if (!mergeSha)
     throw rejectFault(`Task ${input.taskId} execution ${execution!.executionId} has no merge_commit_sha annotation.`);
-  const rebaseEquivalent =
-    execution!.schema === "execution/v1"
-      ? execution!.annotations
-          ?.filter((entry) => entry.kind === "correction")
-          .map((entry) => {
-            const match = /^rebase-equivalent:([0-9a-f]{40})->([0-9a-f]{40}):base=([0-9a-f]{40})$/u.exec(entry.note);
-            return match === null ? undefined : { frozen: match[1]!, head: match[2]!, base: match[3]! };
-          })
-          .findLast((value) => value !== undefined)
-      : undefined;
   const submissionCommitSha = execution!.submission!.commitSha;
   if (!submissionCommitSha)
     throw rejectFault(`Task ${input.taskId} execution ${execution!.executionId} has no submitted commitSha.`);
@@ -188,19 +179,15 @@ async function applyCompleteDeliveryBundle(input: {
       requireMergeCommit: true,
       targetBaseRef: targetRef,
       extraVerify: () => {
-        const effectiveDeliverySha =
-          rebaseEquivalent !== undefined &&
-          execution!.submission!.productionDelta?.baseSha !== undefined &&
-          rebaseEquivalent.frozen === submissionCommitSha &&
-          rebaseEquivalentDelivery(
-            input.rootDir,
-            execution!.submission!.productionDelta.baseSha,
-            submissionCommitSha!,
-            rebaseEquivalent.base,
-            rebaseEquivalent.head,
-          )
-            ? rebaseEquivalent.head
-            : submissionCommitSha!;
+        const effectiveDeliverySha = resolveMergedDeliveryCommit(
+          execution,
+          input.rootDir,
+          submissionCommitSha,
+          mergeSha,
+          { isAncestor: localGitObjectRefStore.isAncestor, rebaseEquivalentDelivery },
+        );
+        if (effectiveDeliverySha === null)
+          throw new Error(`Merge commit ${mergeSha} has no reviewed delivery head or valid rebase-equivalent proof.`);
         const containment = deliveryContainment(input.rootDir, baselineRef, effectiveDeliverySha, mergeSha!);
         if (containment !== "contained")
           throw new Error(

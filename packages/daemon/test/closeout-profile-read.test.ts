@@ -1,7 +1,7 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -457,8 +457,25 @@ test("delivery merge evidence proves the annotated commit contains the frozen de
   assert.equal(read(cherryPickSha).merged, true, "a cherry-pick with the delivered tree entries is accepted");
 });
 
-for (const largePatch of [false, true]) {
-  test(`equivalent ${largePatch ? "large" : "small"} rebases bind completion when main changed the same file`, (t) => {
+for (const scenario of [
+  { name: "small", largePatch: false, generatedLockChange: false, codeTamper: false, expected: true },
+  { name: "large", largePatch: true, generatedLockChange: false, codeTamper: false, expected: true },
+  {
+    name: "whitelisted lockfile drift",
+    largePatch: false,
+    generatedLockChange: true,
+    codeTamper: false,
+    expected: true,
+  },
+  {
+    name: "code tamper alongside lockfile drift",
+    largePatch: false,
+    generatedLockChange: true,
+    codeTamper: true,
+    expected: false,
+  },
+]) {
+  test(`equivalent ${scenario.name} rebases bind completion when main changed the same file`, (t) => {
     const root = mkdtempSync(path.join(tmpdir(), "ha-rebase-equivalent-completion-"));
     t.after(() => removeTempRepository(root));
     git(root, "init", "-q", "-b", "main");
@@ -474,7 +491,7 @@ for (const largePatch of [false, true]) {
     const reviewedLines = Array.from({ length: 30 }, (_, index) => `line ${index}\n`);
     reviewedLines[2] = "reviewed change\n";
     writeFileSync(shared, reviewedLines.join(""));
-    if (largePatch) {
+    if (scenario.largePatch) {
       writeFileSync(
         path.join(root, "large.txt"),
         Array.from({ length: 15000 }, (_, i) => `row ${String(i).padStart(7, "0")}: ${"x".repeat(80)}\n`).join(""),
@@ -483,7 +500,7 @@ for (const largePatch of [false, true]) {
     }
     git(root, "commit", "-qam", "reviewed delivery");
     const frozen = git(root, "rev-parse", "HEAD");
-    if (largePatch) {
+    if (scenario.largePatch) {
       const patch = execFileSync("git", ["-C", root, "diff", "--binary", baseline, frozen], {
         maxBuffer: 256 * 1024 * 1024,
       });
@@ -499,11 +516,25 @@ for (const largePatch of [false, true]) {
     git(root, "rebase", "main");
     const rebasedHead = git(root, "rev-parse", "HEAD"),
       rebasedBase = git(root, "merge-base", "main", rebasedHead);
+    let annotatedHead = rebasedHead;
 
+    if (scenario.generatedLockChange || scenario.codeTamper) {
+      if (scenario.generatedLockChange) writeFileSync(path.join(root, "package-lock.json"), '{"lockfileVersion":3}\n');
+      if (scenario.codeTamper) {
+        const sourcePath = path.join(root, "packages", "daemon", "src", "hidden-change.ts");
+        mkdirSync(path.dirname(sourcePath), { recursive: true });
+        writeFileSync(sourcePath, "export const hiddenChange = true;\n");
+      }
+      git(root, "add", "-A");
+      git(root, "commit", "--amend", "--no-edit", "-q");
+      const tamperedHead = git(root, "rev-parse", "HEAD");
+      assert.notEqual(tamperedHead, rebasedHead);
+      annotatedHead = tamperedHead;
+    }
     git(root, "switch", "-q", "main");
     git(root, "merge", "--no-ff", "-qm", "merge delivery", "delivery");
-    const merge = git(root, "rev-parse", "HEAD");
-    git(root, "update-ref", "refs/heads/release", merge);
+    const mergeHead = git(root, "rev-parse", "HEAD");
+    git(root, "update-ref", "refs/heads/release", mergeHead);
     const delivery = {
         ...INITIAL_SETTINGS_V1.delivery,
         targetRef: "refs/heads/release",
@@ -512,18 +543,93 @@ for (const largePatch of [false, true]) {
         getEntity: () => ({ value: { delivery } }),
         readPresetSnapshot: () => ({ status: "ready", snapshot: { profile: { outputShape: "repository-diff" } } }),
       } as unknown as TaskProjectionQueries,
-      snapshot = codeDelivery(strictSubmitted, frozen, merge, baseline, {
+      snapshot = codeDelivery(strictSubmitted, frozen, mergeHead, baseline, {
         frozen,
-        head: rebasedHead,
+        head: annotatedHead,
         base: rebasedBase,
       }),
       result = readCompletionDeliveryStatus(projection, snapshot, root);
 
     assert.notEqual(frozen, rebasedHead);
     assert.notEqual(rebasedBase, baseline);
-    assert.equal(result.merged, true);
+    assert.equal(result.merged, scenario.expected);
+    if (scenario.codeTamper) {
+      assert.equal(result.deliveryIssue, "delivery-not-contained");
+      const staleProof = codeDelivery(strictSubmitted, frozen, mergeHead, baseline, {
+        frozen,
+        head: rebasedHead,
+        base: rebasedBase,
+      });
+      assert.equal(readCompletionDeliveryStatus(projection, staleProof, root).merged, false);
+    }
   });
 }
+
+test("equivalent rebases use the frozen delivery baseline when productionDelta.baseSha is missing or malformed", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-rebase-equivalent-missing-production-base-"));
+  t.after(() => removeTempRepository(root));
+  git(root, "init", "-q", "-b", "main");
+  git(root, "config", "user.name", "Test");
+  git(root, "config", "user.email", "test@example.com");
+  writeFileSync(path.join(root, "feature.txt"), "base\n");
+  git(root, "add", "feature.txt");
+  git(root, "commit", "-qm", "base");
+  const baseline = git(root, "rev-parse", "HEAD");
+  git(root, "switch", "-qc", "delivery");
+  writeFileSync(path.join(root, "feature.txt"), "reviewed\n");
+  git(root, "commit", "-qam", "reviewed delivery");
+  const frozen = git(root, "rev-parse", "HEAD");
+  git(root, "switch", "-q", "main");
+  writeFileSync(path.join(root, "main.txt"), "base update\n");
+  git(root, "add", "main.txt");
+  git(root, "commit", "-qm", "advance main");
+  git(root, "switch", "-q", "delivery");
+  git(root, "rebase", "main");
+  const rebasedHead = git(root, "rev-parse", "HEAD"),
+    rebasedBase = git(root, "merge-base", "main", rebasedHead);
+  git(root, "switch", "-q", "main");
+  git(root, "merge", "--no-ff", "-qm", "merge delivery", "delivery");
+  const merge = git(root, "rev-parse", "HEAD"),
+    delivery = { ...INITIAL_SETTINGS_V1.delivery, targetRef: "refs/heads/main" } as typeof INITIAL_SETTINGS_V1.delivery,
+    projection = {
+      getEntity: () => ({ value: { delivery } }),
+      readPresetSnapshot: () => ({ status: "ready", snapshot: { profile: { outputShape: "repository-diff" } } }),
+    } as unknown as TaskProjectionQueries,
+    submittedWithoutProductionBase = codeDelivery(strictSubmitted, frozen, merge, baseline, {
+      frozen,
+      head: rebasedHead,
+      base: rebasedBase,
+    }),
+    snapshotWithoutProductionDelta = {
+      ...submittedWithoutProductionBase,
+      executions: submittedWithoutProductionBase.executions.map((execution) => ({
+        ...execution,
+        submission: execution.submission
+          ? (({ productionDelta: _productionDelta, ...submission }) => submission)(execution.submission)
+          : null,
+      })),
+    } as TaskLifecycleSnapshot;
+  const snapshotWithMalformedProductionBase = {
+    ...submittedWithoutProductionBase,
+    executions: submittedWithoutProductionBase.executions.map((execution) => ({
+      ...execution,
+      submission: execution.submission
+        ? {
+            ...execution.submission,
+            productionDelta: { baseSha: "invalid", added: 1, deleted: 0, changed: [], unclassified: [] },
+          }
+        : null,
+    })),
+  } as TaskLifecycleSnapshot;
+
+  assert.equal(readCompletionDeliveryStatus(projection, snapshotWithoutProductionDelta, root).merged, true);
+  assert.equal(readCompletionDeliveryStatus(projection, snapshotWithMalformedProductionBase, root).merged, true);
+  const legacyCut = {
+    ...snapshotWithoutProductionDelta,
+    executions: snapshotWithoutProductionDelta.executions.map(({ deliveryBaseline: _baseline, ...rest }) => rest),
+  };
+  assert.equal(readCompletionDeliveryStatus(projection, legacyCut, root).merged, true);
+});
 
 test("an explicit local delivery ref verifies a local-only repository baseline", (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-delivery-local-only-"));

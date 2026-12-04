@@ -2,6 +2,38 @@ import { localGitObjectRefStore } from "@harness-anything/storage";
 import { runProcessText } from "./process-port.ts";
 
 export const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+// Allow drift in the exact generated paths below during a reviewed delivery's baseline sync.
+const allowedRebaseEquivalentPaths = new Set([
+  "package-lock.json",
+  "packages/kernel/src/domain/action-source-facets/tools.json",
+]);
+
+function regularFileOrAbsent(rootDir: string, tree: string, target: string): boolean {
+  const entry = runProcessText("git", ["ls-tree", "-z", tree, "--", target], rootDir).trim();
+  if (entry.length === 0) return true;
+  const metadata = entry.split("\0", 1)[0]?.split("\t", 1)[0]?.split(" ");
+  return metadata?.[1] === "blob" && metadata[0] === "100644";
+}
+
+function rebaseEquivalentTreesAllowed(rootDir: string, replayedTree: string, headTree: string): boolean {
+  if (replayedTree === headTree) return true;
+  const differingPaths = runProcessText(
+    "git",
+    ["diff", "--ignore-submodules=none", "--no-renames", "--name-only", "-z", replayedTree, headTree, "--"],
+    rootDir,
+  )
+    .split("\0")
+    .filter((target) => target.length > 0);
+  return (
+    differingPaths.length > 0 &&
+    differingPaths.every(
+      (target) =>
+        allowedRebaseEquivalentPaths.has(target) &&
+        regularFileOrAbsent(rootDir, replayedTree, target) &&
+        regularFileOrAbsent(rootDir, headTree, target),
+    )
+  );
+}
 
 export type DeliveryContainment = "contained" | "missing" | "unavailable";
 
@@ -35,7 +67,7 @@ export function verifiedDeliveryMergeOnTarget(
   );
 }
 
-/** Prove that the frozen patch, replayed in Git's object database, produces the annotated head tree. */
+/** Prove that the frozen patch replay matches the annotated head except at explicit generated paths. */
 export function rebaseEquivalentDelivery(
   rootDir: string,
   frozenBase: string,
@@ -45,11 +77,9 @@ export function rebaseEquivalentDelivery(
   facts: DeliveryCommitFacts = liveCommitFacts,
 ): boolean {
   if (
-    !/^[0-9a-f]{40}$/u.test(frozenBase) ||
     !/^[0-9a-f]{40}$/u.test(frozenCommit) ||
     !/^[0-9a-f]{40}$/u.test(rebasedBase) ||
     !/^[0-9a-f]{40}$/u.test(rebasedHead) ||
-    !facts.hasCommit(rootDir, frozenBase) ||
     !facts.hasCommit(rootDir, frozenCommit) ||
     !facts.hasCommit(rootDir, rebasedBase) ||
     !facts.hasCommit(rootDir, rebasedHead) ||
@@ -57,13 +87,18 @@ export function rebaseEquivalentDelivery(
   )
     return false;
   try {
+    // The proved target base is immutable. Comparing against it keeps older cuts reproducible
+    // even if the target moves again between preflight and completion.
+    const comparisonBase =
+      frozenBase || runProcessText("git", ["merge-base", "--all", frozenCommit, rebasedBase], rootDir).trim();
+    if (!/^[0-9a-f]{40}$/u.test(comparisonBase) || !facts.hasCommit(rootDir, comparisonBase)) return false;
     const replayedTree = runProcessText(
         "git",
-        ["merge-tree", "--write-tree", "--merge-base", frozenBase, rebasedBase, frozenCommit],
+        ["merge-tree", "--write-tree", "--merge-base", comparisonBase, rebasedBase, frozenCommit],
         rootDir,
       ).trim(),
       headTree = runProcessText("git", ["rev-parse", `${rebasedHead}^{tree}`], rootDir).trim();
-    return replayedTree === headTree;
+    return rebaseEquivalentTreesAllowed(rootDir, replayedTree, headTree);
   } catch {
     return false;
   }
