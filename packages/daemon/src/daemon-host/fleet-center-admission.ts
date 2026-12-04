@@ -23,6 +23,7 @@ import {
   waitForFleetReplicaSequence,
 } from "./fleet/replica-sync.ts";
 import { readReplicaHealth } from "../fleet-sync/fleet/replica-health.ts";
+import { runFleetEdgeRetry } from "./fleet-edge-write.ts";
 import { applyFleetMirrorCut, revokeFleetMirrorTree, withFleetMirrorLock } from "./fleet-edge-mirror.ts";
 import { reclaimEdgeTaskWorktrees } from "./fleet-edge-worktree-reclaim.ts";
 import type { ReplicationPosition, WriterEpochLease } from "@harness-anything/storage";
@@ -305,22 +306,27 @@ export async function syncFleetEdgeMirror(
         { code },
       );
     },
-    head = await readFleetRepositoryMetadataClient({
-      ...(readAccessToken ? { readAccessToken } : {}),
-      hostname: request.host,
-      port: request.port,
-      endpoints,
-      endpointSelector,
-      ca: material(request.caPath, "--ca"),
-      ...(request.servername ? { servername: request.servername } : {}),
-      ...(request.spkiSha256 ? { spkiSha256: request.spkiSha256 } : {}),
-      ...(request.spkiPinOnly ? { spkiPinOnly: true } : {}),
-      nodeId: request.nodeId,
-      credential: request.credential,
-      repoId: request.repoId,
-      actionKind: "repository-read",
-      includeGitMetadata: true,
-      ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
+    head = await runFleetEdgeRetry({
+      timeoutMs: request.timeoutMs ?? 60_000,
+      signal,
+      write: () =>
+        readFleetRepositoryMetadataClient({
+          ...(readAccessToken ? { readAccessToken } : {}),
+          hostname: request.host,
+          port: request.port,
+          endpoints,
+          endpointSelector,
+          ca: material(request.caPath, "--ca"),
+          ...(request.servername ? { servername: request.servername } : {}),
+          ...(request.spkiSha256 ? { spkiSha256: request.spkiSha256 } : {}),
+          ...(request.spkiPinOnly ? { spkiPinOnly: true } : {}),
+          nodeId: request.nodeId,
+          credential: request.credential,
+          repoId: request.repoId,
+          actionKind: "repository-read",
+          includeGitMetadata: true,
+          ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
+        }),
     }).catch((error: unknown) =>
       error instanceof FleetRemoteError ? advise(error.code, error.message) : Promise.reject(error),
     );
@@ -533,23 +539,30 @@ export async function repointFleetEdgeMirrorFenced(
     signal: deadline,
     timeoutMs,
   };
-  const head = await readFleetRepositoryMetadataClient({ ...metadataOptions, readAccessToken }).catch(
-    (error: unknown) => {
-      if (!(error instanceof FleetRemoteError) || error.code !== "authentication_required") throw error;
-      return readFleetRepositoryMetadataClient({
-        ...metadataOptions,
-        readRepointToken: async (authority) => {
-          if (!authority) throw error;
-          return requestFleetReplicaToken({
-            ...authority,
-            nodeId: request.nodeId,
-            credential: request.credential,
-            ca: authority.certificate ?? systemCaCertificates(),
-          });
-        },
-      });
-    },
-  );
+  const head = await runFleetEdgeRetry({
+    timeoutMs,
+    signal: deadline,
+    write: () => readFleetRepositoryMetadataClient({ ...metadataOptions, readAccessToken }),
+  }).catch((error: unknown) => {
+    if (!(error instanceof FleetRemoteError) || error.code !== "authentication_required") throw error;
+    return runFleetEdgeRetry({
+      timeoutMs,
+      signal: deadline,
+      write: () =>
+        readFleetRepositoryMetadataClient({
+          ...metadataOptions,
+          readRepointToken: async (authority) => {
+            if (!authority) throw error;
+            return requestFleetReplicaToken({
+              ...authority,
+              nodeId: request.nodeId,
+              credential: request.credential,
+              ca: authority.certificate ?? systemCaCertificates(),
+            });
+          },
+        }),
+    });
+  });
   if (!head.actionAllowed)
     throw new FleetEdgeConfigError("authorization_denied", "The new center denied repository-read for this node.");
   const lineage = head.lineage;
@@ -609,32 +622,37 @@ export async function repointFleetEdgeMirrorFenced(
       "replication_resume_unavailable",
       "The new center cannot resume this replica sequence (lag exceeds the center replication_log window); silent basebackup is refused. Re-run `ha daemon fleet edge repoint --allow-basebackup` to explicitly rebuild the edge replica.",
     );
-  const loginAuthority = await readFleetLoginAuthorityClient({
-    hostname: request.host,
-    port: request.port,
-    endpoints: request.endpoints ?? previous?.endpoints,
-    endpointSelector: new FleetEndpointSelector(
-      fleetConfigEndpoints({
-        host: request.host,
-        port: request.port,
-        ...(request.servername ? { servername: request.servername } : {}),
-        endpoints: request.endpoints ?? previous?.endpoints,
-      }),
-    ),
-    ca: material(request.caPath, "--ca"),
-    ...(request.servername ? { servername: request.servername } : {}),
-    ...(request.endpoints
-      ? { endpoints: request.endpoints }
-      : previous?.endpoints
-        ? { endpoints: previous.endpoints }
-        : {}),
-    spkiSha256: request.spkiSha256,
-    ...(request.spkiPinOnly ? { spkiPinOnly: true } : {}),
-    nodeId: request.nodeId,
-    credential: request.credential,
-    sessionCapabilities: [FLEET_SESSION_CAPABILITY.extendedLoginAuthority],
-    signal: deadline,
+  const loginAuthority = await runFleetEdgeRetry({
     timeoutMs,
+    signal: deadline,
+    write: () =>
+      readFleetLoginAuthorityClient({
+        hostname: request.host,
+        port: request.port,
+        endpoints: request.endpoints ?? previous?.endpoints,
+        endpointSelector: new FleetEndpointSelector(
+          fleetConfigEndpoints({
+            host: request.host,
+            port: request.port,
+            ...(request.servername ? { servername: request.servername } : {}),
+            endpoints: request.endpoints ?? previous?.endpoints,
+          }),
+        ),
+        ca: material(request.caPath, "--ca"),
+        ...(request.servername ? { servername: request.servername } : {}),
+        ...(request.endpoints
+          ? { endpoints: request.endpoints }
+          : previous?.endpoints
+            ? { endpoints: previous.endpoints }
+            : {}),
+        spkiSha256: request.spkiSha256,
+        ...(request.spkiPinOnly ? { spkiPinOnly: true } : {}),
+        nodeId: request.nodeId,
+        credential: request.credential,
+        sessionCapabilities: [FLEET_SESSION_CAPABILITY.extendedLoginAuthority],
+        signal: deadline,
+        timeoutMs,
+      }),
   });
   const current = readReplicaGeneration(viewDir);
   if (
