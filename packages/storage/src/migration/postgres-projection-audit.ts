@@ -193,21 +193,27 @@ export async function auditPgProjectionRows(
           if (page.rows.length < MIGRATION_EVENT_BATCH_SIZE) break;
         }
       }
+      const readBlobs = async (sha256s: readonly string[]): Promise<ReadonlyMap<string, Uint8Array>> => {
+        const blobs = new Map<string, Uint8Array>();
+        if (sha256s.length === 0) return blobs;
+        const result = await client.query<{
+          sha256: string;
+          size: string;
+          body: Buffer | null;
+          storage_backend: string | null;
+        }>(
+          "SELECT sha256, size, body, storage_backend FROM public.ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256 = ANY($3::text[])",
+          [input.scope.tenantId, input.scope.projectId, [...sha256s]],
+        );
+        for (const row of result.rows)
+          blobs.set(row.sha256, await resolvePgContentBlobRow(row, input.scope, input.blobStore));
+        return blobs;
+      };
       await rebuildPgProjectionStream(client, input.scope, {
         batches: replayBatches(),
         sourceRevision: input.cutRevision,
-        readContentBlob: async (sha256) => {
-          const result = await client.query<{
-            size: string;
-            body: Buffer | null;
-            storage_backend: string | null;
-          }>(
-            "SELECT size, body, storage_backend FROM public.ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
-            [input.scope.tenantId, input.scope.projectId, sha256],
-          );
-          const row = result.rows[0];
-          return row ? resolvePgContentBlobRow({ ...row, sha256 }, input.scope, input.blobStore) : null;
-        },
+        readContentBlob: async (sha256) => (await readBlobs([sha256])).get(sha256) ?? null,
+        readContentBlobs: readBlobs,
         blobStore: input.blobStore,
         skipDefaultEventSummaries: true,
       });

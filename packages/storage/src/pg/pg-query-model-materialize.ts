@@ -36,9 +36,8 @@ import {
   isFactEvent,
   isDecisionEvent,
   isMigrationImportEvent,
-  type DocumentState,
 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
-import { docByteLength } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
+
 import {
   reduceArtifactEntityState,
   type ArtifactEntityState,
@@ -58,15 +57,13 @@ import {
   canonicalDocumentClaims,
   canonicalDocumentRetirements,
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
-import {
-  RAW_ARTIFACT_POLICY_ID,
-  OPAQUE_TEXTUAL_POLICY_ID,
-} from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
-import { ENTITY_CONTENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/entity-owned-content.ts";
+
 import { normalizeHistoricalPresetSnapshot } from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
 import { reduceSquadRunProjection } from "../projection/rebuildable-task-projection-squad-runs.ts";
 import { putPgProjectionValue, deletePgProjectionValue, getPgProjectionValue } from "./pg-projection-values.ts";
 import { getActivePgProjectionValueBuffer } from "./pg-projection-value-buffer.ts";
+import { getActivePgDocumentPointerBuffer, pgDocumentOps } from "./pg-document-pointer-buffer.ts";
+import { getActivePgTaskSnapshotBuffer } from "./pg-task-snapshot-buffer.ts";
 import type { PgProjectionEventInput, PgProjectionScope } from "./pg-task-event-materialize.ts";
 import type { TaskLifecycleSnapshot } from "@harness-anything/kernel";
 import {
@@ -378,9 +375,8 @@ export async function materializePgQueryModels(
     }
   }
 
+  const docs = pgDocumentOps(client, scope, revision, input.readContentBlob);
   for (const claim of canonicalDocumentClaims(event)) {
-    const bytes = await input.readContentBlob?.(claim.sha256);
-    if (!bytes) throw new Error(`projection document blob ${claim.sha256} is unavailable`);
     const carried = isDocEvent(event)
       ? event.payload.changes
       : "carriedDocumentClaims" in event.payload
@@ -388,25 +384,14 @@ export async function materializePgQueryModels(
         : [];
     const policyId =
       (claim as { readonly policyId?: string }).policyId ?? carried.find(({ path }) => path === claim.path)?.policyId;
-    const opaque = policyId === RAW_ARTIFACT_POLICY_ID || policyId === ENTITY_CONTENT_POLICY_ID;
-    const document = {
-      path: claim.path,
-      blobSha256: claim.sha256,
-      size: docByteLength(claim.size),
-      mediaType: claim.mediaType,
-      policyId,
-      workspaceRevision: revision,
-      body: opaque
-        ? ""
-        : new TextDecoder("utf-8", { fatal: true, ignoreBOM: policyId === OPAQUE_TEXTUAL_POLICY_ID }).decode(bytes),
-    };
+    const document = await docs.fromClaim(claim, policyId);
     // Lifecycle settlement moves descriptors between active/history atomically. A
     // document edit cannot restore its owner; terminal edits settle below instead.
     if (!isDocEvent(event) && (!tracker || tracker.hasDocumentHistoryPath(claim.path))) {
-      await drop("document-history", claim.path);
+      await docs.drop("document-history", claim.path);
       tracker?.deleteDocumentHistoryPath(claim.path);
     }
-    await put("document", claim.path, document as DocumentState);
+    await docs.put("document", claim.path, document);
     const artifact = artifactTimelineEntry(scope, claim.path, document, event.occurredAt);
     if (artifact !== null) {
       if (input.artifacts) input.artifacts.set(claim.path, artifact);
@@ -416,22 +401,22 @@ export async function materializePgQueryModels(
   for (const retirement of canonicalDocumentRetirements(event)) {
     const historicalClaim = documentClaimForPath(event, retirement.path),
       historical = historicalClaim
-        ? await readDocumentClaim(historicalClaim)
-        : await get<DocumentState>("document", retirement.path);
+        ? await docs.fromExactClaim(historicalClaim)
+        : await docs.get("document", retirement.path);
     const owner = materializationOwnerForPath(retirement.path),
       state = owner ? await pgMaterializationEntityState(client, scope, owner) : null;
     if (state && !isDocEvent(event) && (await pgMaterializationHeld(client, scope, state))) {
-      if (historical) await put("document", retirement.path, historical);
+      if (historical) await docs.put("document", retirement.path, historical);
       continue;
     }
     if (historical && state && !isDocEvent(event)) {
-      await put("document-history", retirement.path, historical);
+      await docs.put("document-history", retirement.path, historical);
       tracker?.addDocumentHistoryPath(retirement.path);
     } else if (!tracker || tracker.hasDocumentHistoryPath(retirement.path)) {
-      await drop("document-history", retirement.path);
+      await docs.drop("document-history", retirement.path);
       tracker?.deleteDocumentHistoryPath(retirement.path);
     }
-    await drop("document", retirement.path);
+    await docs.drop("document", retirement.path);
     const artifact = artifactRetirementEntry(retirement.path);
     if (artifact !== null) {
       if (input.artifacts) input.artifacts.set(retirement.path, artifact);
@@ -441,19 +426,19 @@ export async function materializePgQueryModels(
   if (isFactEvent(event) && event.type !== "fact_archived") {
     const supersededDocument = event.payload.supersededFactsDocumentClaim;
     if (supersededDocument && !event.payload.supersededFactsDocumentRetirement) {
-      const historical = await readDocumentClaim(supersededDocument),
+      const historical = await docs.fromExactClaim(supersededDocument),
         owner = materializationOwnerForPath(supersededDocument.path),
         state = owner ? await pgMaterializationEntityState(client, scope, owner) : null;
       if (state && (await pgMaterializationHeld(client, scope, state))) {
         if (!tracker || tracker.hasDocumentHistoryPath(supersededDocument.path)) {
-          await drop("document-history", supersededDocument.path);
+          await docs.drop("document-history", supersededDocument.path);
           tracker?.deleteDocumentHistoryPath(supersededDocument.path);
         }
-        await put("document", supersededDocument.path, historical);
+        await docs.put("document", supersededDocument.path, historical);
       } else {
-        await put("document-history", supersededDocument.path, historical);
+        await docs.put("document-history", supersededDocument.path, historical);
         tracker?.addDocumentHistoryPath(supersededDocument.path);
-        await drop("document", supersededDocument.path);
+        await docs.drop("document", supersededDocument.path);
         const artifact = artifactRetirementEntry(supersededDocument.path);
         if (artifact !== null) {
           if (input.artifacts) input.artifacts.set(supersededDocument.path, artifact);
@@ -548,32 +533,6 @@ export async function materializePgQueryModels(
         );
     }
   }
-
-  async function readDocumentClaim(claim: {
-    readonly path: string;
-    readonly sha256: string;
-    readonly size: number;
-    readonly mediaType: string;
-    readonly policyId?: string;
-  }): Promise<DocumentState> {
-    const bytes = await input.readContentBlob?.(claim.sha256);
-    if (!bytes || bytes.byteLength !== claim.size)
-      throw new Error(`projection document blob ${claim.sha256} is unavailable`);
-    const opaque = claim.policyId === RAW_ARTIFACT_POLICY_ID || claim.policyId === ENTITY_CONTENT_POLICY_ID;
-    return {
-      path: claim.path as DocumentState["path"],
-      blobSha256: claim.sha256,
-      size: claim.size,
-      mediaType: claim.mediaType,
-      policyId: claim.policyId ?? "document",
-      workspaceRevision: revision,
-      body: opaque
-        ? ""
-        : new TextDecoder("utf-8", { fatal: true, ignoreBOM: claim.policyId === OPAQUE_TEXTUAL_POLICY_ID }).decode(
-            bytes,
-          ),
-    } as DocumentState;
-  }
 }
 
 function materializationOwnerForPath(path: string): string | null {
@@ -597,6 +556,11 @@ async function pgMaterializationEntityState(
     return result.rows[0] ? { ref, kind, state: result.rows[0].state } : null;
   }
   if (kind === "task") {
+    const taskBuffer = getActivePgTaskSnapshotBuffer(client, scope);
+    if (taskBuffer) {
+      const buffered = await taskBuffer.materializationState(client, id!);
+      return buffered ? { ref, kind, state: buffered.state as string } : null;
+    }
     const result = await client.query<{ state: string }>(
       "SELECT CASE WHEN snapshot #>>'{task,packageDisposition}'='archived' THEN 'archived' ELSE snapshot #>>'{task,status}' END AS state FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND task_id=$4",
       parameters,
@@ -702,7 +666,10 @@ async function settlePgTerminalMaterialization(
           .map(({ path }) => path.split("/").slice(0, 2).join("/")),
       ),
     ];
-    if (packages.length) {
+    const taskBuffer = getActivePgTaskSnapshotBuffer(client, scope);
+    if (packages.length && taskBuffer) {
+      for (const taskId of await taskBuffer.terminalTaskIdsInPackages(client, packages)) changed.add(`task/${taskId}`);
+    } else if (packages.length) {
       const rows = await client.query<{ task_id: string }>(
         `SELECT task_id FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
          AND package_path=ANY($4::text[]) AND
@@ -786,6 +753,8 @@ async function settlePgMaterializationCandidates(
   knownStates?: ReadonlyMap<string, MaterializationEntityState>,
   tracker?: PgRebuildMaterializationTracker,
 ) {
+  const taskBuffer = getActivePgTaskSnapshotBuffer(client, scope),
+    documents = getActivePgDocumentPointerBuffer(client, scope);
   for (const ref of candidates) {
     const state = knownStates?.get(ref) ?? (await pgMaterializationEntityState(client, scope, ref));
     if (!state) continue;
@@ -810,16 +779,29 @@ async function settlePgMaterializationCandidates(
     if (active && !needsDocumentRevisionRefresh && tracker && !tracker.hasAnyDocumentHistory()) continue;
     let prefix = state.kind === "decision" ? `decisions/decision-${ref.slice(9)}/` : `facts/${ref.slice(5)}.md`;
     if (state.kind === "task") {
-      const row = (
-        await client.query<{ package_path: string }>(
-          "SELECT package_path FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND task_id=$4",
-          [scope.tenantId, scope.projectId, scope.policyEpoch, ref.slice(5)],
-        )
-      ).rows[0];
-      if (!row?.package_path) continue;
-      prefix = `${row.package_path}/`;
+      const packagePath = taskBuffer
+        ? await taskBuffer.packagePath(client, ref.slice(5))
+        : (
+            await client.query<{ package_path: string }>(
+              "SELECT package_path FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND task_id=$4",
+              [scope.tenantId, scope.projectId, scope.policyEpoch, ref.slice(5)],
+            )
+          ).rows[0]?.package_path;
+      if (!packagePath) continue;
+      prefix = `${packagePath}/`;
     }
     const subtree = state.kind !== "fact";
+    if (documents) {
+      if (needsDocumentRevisionRefresh) await documents.refreshRevision(client, prefix, subtree, revision);
+      if (active && tracker && !tracker.matchesDocumentHistoryPrefix(prefix, subtree)) continue;
+      for (const { path, pointer } of await documents.list(client, model, prefix, subtree)) {
+        await documents.put(client, scope, active ? "document" : "document-history", path, revision, pointer);
+        await documents.erase(model, path);
+        if (active) tracker?.deleteDocumentHistoryPath(path);
+        else tracker?.addDocumentHistoryPath(path);
+      }
+      continue;
+    }
     if (needsDocumentRevisionRefresh) {
       if (subtree)
         await client.query(
@@ -873,19 +855,28 @@ export async function initializePgTerminalMaterialization(
   blobStore?: ContentBlobStore,
 ): Promise<void> {
   if (!(await getPgProjectionValue(client, scope, "materialization-index", "v2"))) {
-    const rows = await client.query<{ ref: string }>(
-      `SELECT 'fact/'||fact_id AS ref FROM ha_facts WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-      UNION ALL SELECT 'decision/'||decision_id FROM ha_decisions WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-      UNION ALL SELECT 'task/'||task_id FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3`,
-      [scope.tenantId, scope.projectId, scope.policyEpoch],
-    );
-    const refs = rows.rows.map(({ ref }) => ref),
+    const taskBuffer = getActivePgTaskSnapshotBuffer(client, scope),
+      rows = await client.query<{ ref: string }>(
+        `SELECT 'fact/'||fact_id AS ref FROM ha_facts WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+      UNION ALL SELECT 'decision/'||decision_id FROM ha_decisions WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3${
+        taskBuffer
+          ? ""
+          : `
+      UNION ALL SELECT 'task/'||task_id FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3`
+      }`,
+        [scope.tenantId, scope.projectId, scope.policyEpoch],
+      );
+    const refs = [
+        ...rows.rows.map(({ ref }) => ref),
+        ...(taskBuffer ? (await taskBuffer.listTaskIds(client)).map((taskId) => `task/${taskId}`) : []),
+      ],
       { candidates, states } = await refreshPgMaterializationHolds(client, scope, refs, revision, tracker);
     await settlePgMaterializationCandidates(client, scope, candidates, revision, true, states, tracker);
     await putPgProjectionValue(client, scope, "materialization-index", "v2", "", revision, { version: 2 });
   }
   if (await getPgProjectionValue(client, scope, "materialization-index", "history-v1")) return;
-  const missing = await client.query<{ fact_id: string; workspace_revision: string; readers: string[] }>(
+  const documents = getActivePgDocumentPointerBuffer(client, scope);
+  let missing = await client.query<{ fact_id: string; workspace_revision: string; readers: string[] }>(
     `SELECT f.fact_id,f.workspace_revision,f.readers FROM ha_facts AS f
       WHERE f.tenant_id=$1 AND f.project_id=$2 AND f.policy_epoch=$3 AND f.value->>'archived'='true'
       AND NOT EXISTS (SELECT 1 FROM ha_projection_values AS d WHERE d.tenant_id=f.tenant_id
@@ -893,6 +884,21 @@ export async function initializePgTerminalMaterialization(
         AND d.model IN ('document','document-history') AND d.entity_id='facts/'||f.fact_id||'.md')`,
     [scope.tenantId, scope.projectId, scope.policyEpoch],
   );
+  if (documents) {
+    const unresolved: (typeof missing.rows)[number][] = [];
+    for (const row of missing.rows) {
+      const path = `facts/${row.fact_id}.md`;
+      if (
+        !(await documents.get(client, "document", path, undefined)) &&
+        !(await documents.get(client, "document-history", path, undefined))
+      )
+        unresolved.push(row);
+    }
+    // Safety boundary: legacy archived-Fact recovery restores document rows with full bodies in
+    // SQL, so buffered documents are written first when a recovery is actually needed.
+    if (unresolved.length > 0) await documents.flush(client);
+    missing = { ...missing, rows: unresolved };
+  }
   const pending = new Map<
     string,
     { factId: string; readers: string[]; events: PersistedCanonicalEventV1[]; resolved: boolean }

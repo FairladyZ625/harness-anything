@@ -309,7 +309,7 @@ function buildRichParityScenario() {
   };
 }
 
-async function seedScopeLedger(
+export async function seedScopeLedger(
   client: PoolClient,
   scope: {
     readonly tenantId: string;
@@ -366,7 +366,7 @@ async function seedScopeLedger(
   }
 }
 
-async function snapshotAuditTables(
+export async function snapshotAuditTables(
   client: PoolClient,
   scope: { readonly tenantId: string; readonly projectId: string; readonly policyEpoch: number },
 ) {
