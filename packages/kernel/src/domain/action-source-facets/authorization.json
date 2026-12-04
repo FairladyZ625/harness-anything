@@ -716,7 +716,7 @@
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#OidcSessionService:5113abcf5d9c16538f9a1c6053e4ab51",
         "route": "daemon-local-state",
         "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
         "order": 10001
       },
       {
@@ -746,13 +746,6 @@
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
         "order": 358
-      },
-      {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#OidcSessionService:d894a0d2575589162f0bfcc7b338cced",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/timers.d.ts#timers.global.setInterval",
-        "order": 10002
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-store-lock.ts#releaseOwnedLock:6774ecf12fb5678f02fba9610035ed93",
