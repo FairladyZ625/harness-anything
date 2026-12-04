@@ -3,7 +3,13 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { changedFiles, repoRoot } from "./git.mjs";
 import { classifyPath, normalizeRepoPath } from "./module-policy.mjs";
-import { parseTestTierMarker } from "../test-tier-manifest.mjs";
+import { buildImportGraph } from "../affected-tests.mjs";
+import {
+  discoverGuiVitestFiles,
+  discoverTestFiles,
+  parseTestTierMarker,
+  readTestTierHeader,
+} from "../test-tier-manifest.mjs";
 
 const ALL_TIERS = Object.freeze(["fast", "contract", "integration"]);
 const DEFAULT_REPO_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -289,8 +295,189 @@ function directoryPrefixForFile(filePath) {
   return dir === "." ? "" : `${dir}/`;
 }
 
+let cachedDefaultImportContext = null;
+
+function buildWorkspaceImportContext(rootDir, extraKnownTargets = []) {
+  const testFiles = discoverTestFiles(rootDir);
+  const vitestFiles = discoverGuiVitestFiles(rootDir);
+  const vitestSet = new Set(vitestFiles);
+  const nodeTestFiles = testFiles.filter((file) => !vitestSet.has(file));
+  const knownTargets = extraKnownTargets.filter((file) => !existsSync(path.join(rootDir, file)));
+  const importGraph = buildImportGraph(rootDir, {
+    extraFiles: [...nodeTestFiles, ...vitestFiles].filter((file) => existsSync(path.join(rootDir, file))),
+    knownTargets,
+    resolvableTargets: knownTargets,
+  });
+  return { importGraph, nodeTestFiles, vitestFiles };
+}
+
+function resolveWorkspaceImportContext(rootDir, extraKnownTargets = [], options = {}) {
+  if (options.importGraph !== undefined) {
+    const discoveredTests = options.testFiles ?? discoverTestFiles(rootDir);
+    const vitestFiles = options.vitestFiles ?? discoverGuiVitestFiles(rootDir);
+    const vitestSet = new Set(vitestFiles);
+    return {
+      importGraph: options.importGraph,
+      nodeTestFiles: discoveredTests.filter((file) => !vitestSet.has(file)),
+      vitestFiles,
+    };
+  }
+  if (rootDir === DEFAULT_REPO_ROOT) {
+    const canReuseCache =
+      cachedDefaultImportContext !== null &&
+      extraKnownTargets.every(
+        (file) => cachedDefaultImportContext.importGraph.nodes.has(file) || existsSync(path.join(rootDir, file)),
+      );
+    if (canReuseCache) return cachedDefaultImportContext;
+    const context = buildWorkspaceImportContext(rootDir, extraKnownTargets);
+    if (extraKnownTargets.every((file) => existsSync(path.join(rootDir, file)))) {
+      cachedDefaultImportContext = context;
+    }
+    return context;
+  }
+  return buildWorkspaceImportContext(rootDir, extraKnownTargets);
+}
+
+function findUnresolvedCrossPackageImports(unresolved = []) {
+  const hits = [];
+  for (const { importer, specifier } of unresolved) {
+    if (importer.startsWith("tools/fixtures/")) continue;
+    if (specifier.startsWith(WORKSPACE_PACKAGE_SCOPE)) {
+      hits.push(`${importer} -> ${specifier}`);
+      continue;
+    }
+    if (specifier.startsWith("./") || specifier.startsWith("../")) {
+      const importerPkg = packageIdForPath(importer);
+      const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(importer), specifier));
+      const targetPkg = packageIdForPath(resolved);
+      if ((importerPkg !== null && targetPkg !== importerPkg) || (importerPkg === null && targetPkg !== null)) {
+        hits.push(`${importer} -> ${specifier}`);
+      }
+    }
+  }
+  return hits;
+}
+
+function resolveCrossPackageClosure({
+  rootDir,
+  seedClosurePackages,
+  directTestPackages,
+  extraTestPrefixes,
+  changedNonTestPaths,
+  packageGraph,
+  knownPackages,
+  options,
+}) {
+  const affectedPkgSet = new Set(seedClosurePackages);
+  const context = resolveWorkspaceImportContext(rootDir, changedNonTestPaths, options);
+  const { importGraph, nodeTestFiles, vitestFiles } = context;
+  const unresolvedCross = findUnresolvedCrossPackageImports(importGraph.unresolved);
+  if (unresolvedCross.length > 0) {
+    return {
+      fullScope: true,
+      reason: `unresolved cross-package import edges: ${unresolvedCross.slice(0, 5).join(", ")}`,
+    };
+  }
+  const nodeTestSet = new Set(nodeTestFiles);
+  const vitestSet = new Set(vitestFiles);
+  const testSet = new Set([...nodeTestFiles, ...vitestFiles]);
+
+  const visitedNodes = new Set();
+  const queue = [];
+  const enqueueNode = (node) => {
+    if (!visitedNodes.has(node)) {
+      visitedNodes.add(node);
+      queue.push(node);
+    }
+  };
+  const seedPackageProductionNodes = (pkgId) => {
+    const pkgTestPrefix = `packages/${pkgId}/test/`;
+    for (const node of importGraph.nodes) {
+      if (packageIdForPath(node) === pkgId && !node.startsWith(pkgTestPrefix) && !testSet.has(node)) {
+        enqueueNode(node);
+      }
+    }
+  };
+
+  for (const pkgId of affectedPkgSet) seedPackageProductionNodes(pkgId);
+  for (const filePath of changedNonTestPaths) {
+    const pkgId = packageIdForPath(filePath);
+    if (pkgId !== null && affectedPkgSet.has(pkgId) && !testSet.has(filePath)) {
+      enqueueNode(filePath);
+    }
+  }
+
+  for (let index = 0; index < queue.length; index += 1) {
+    const node = queue[index];
+    for (const importer of importGraph.reverse.get(node) ?? []) {
+      enqueueNode(importer);
+      const srcMatch = /^packages\/([^/]+)\/src\//u.exec(importer);
+      const importerPkg = srcMatch?.[1] ?? null;
+      if (importerPkg !== null && knownPackages.has(importerPkg) && !affectedPkgSet.has(importerPkg)) {
+        const expanded = computeAffectedPackages([importerPkg], packageGraph);
+        if (expanded.fullScope) {
+          return { fullScope: true, reason: expanded.reason };
+        }
+        for (const addedPkg of expanded.packages) {
+          if (!affectedPkgSet.has(addedPkg)) {
+            affectedPkgSet.add(addedPkg);
+            seedPackageProductionNodes(addedPkg);
+          }
+        }
+      }
+    }
+  }
+
+  const affectedPackages = [...new Set([...affectedPkgSet, ...directTestPackages])].sort();
+  const testPrefixes = [
+    ...new Set([...affectedPackages.map((pkg) => `packages/${pkg}/`), ...extraTestPrefixes]),
+  ].sort();
+  const isCoveredByPrefix = (file) => testPrefixes.some((prefix) => file.startsWith(prefix));
+
+  const extraTestFiles = [];
+  const extraVitestFiles = [];
+  for (const node of visitedNodes) {
+    if (!testSet.has(node) || isCoveredByPrefix(node)) continue;
+    if (vitestSet.has(node)) extraVitestFiles.push(node);
+    else if (nodeTestSet.has(node)) extraTestFiles.push(node);
+  }
+  extraTestFiles.sort();
+  extraVitestFiles.sort();
+
+  const extraTestFilesByTier = { fast: [], contract: [], integration: [] };
+  for (const file of extraTestFiles) {
+    let tier = null;
+    if (options.readTestTier !== undefined) {
+      tier = options.readTestTier(file) ?? null;
+    }
+    if (tier === null) {
+      const absolutePath = path.join(rootDir, file);
+      if (existsSync(absolutePath)) {
+        tier = readTestTierHeader(readFileSync(absolutePath, "utf8")) ?? null;
+      }
+    }
+    if (tier === null) {
+      tier = tierForTest(file, undefined);
+    }
+    if (tier === null || !ALL_TIERS.includes(tier)) {
+      return { fullScope: true, reason: `cross-package test file lacks valid tier: ${file}` };
+    }
+    extraTestFilesByTier[tier].push(file);
+  }
+
+  return {
+    fullScope: false,
+    affectedPackages,
+    testPrefixes,
+    extraTestFiles,
+    extraTestFilesByTier,
+    extraVitestFiles,
+  };
+}
+
 export function selectTests(changedPaths, options = {}) {
-  const packageGraph = options.packageGraph ?? buildPackageDependencyGraph(options.rootDir ?? DEFAULT_REPO_ROOT);
+  const rootDir = options.rootDir ?? DEFAULT_REPO_ROOT;
+  const packageGraph = options.packageGraph ?? buildPackageDependencyGraph(rootDir);
   const knownPackages = new Set(packageGraph.packages);
   const required = new Set();
   const paths = [];
@@ -299,6 +486,7 @@ export function selectTests(changedPaths, options = {}) {
   const seedPackages = new Set();
   const directTestPackages = new Set();
   const extraTestPrefixes = new Set();
+  const changedNonTestPaths = [];
   const fallbackReasons = [];
   let fullScope = false;
   let governanceMechanismChanged = false;
@@ -359,6 +547,7 @@ export function selectTests(changedPaths, options = {}) {
       tiers.push(...ALL_TIERS);
       if (pkg !== null && knownPackages.has(pkg)) {
         seedPackages.add(pkg);
+        changedNonTestPaths.push(filePath);
       } else {
         markFullScope(`unmapped production path outside known workspace packages: ${filePath}`);
       }
@@ -366,6 +555,7 @@ export function selectTests(changedPaths, options = {}) {
       tiers.push(...ALL_TIERS);
       if (knownPackages.has(pkg)) {
         seedPackages.add(pkg);
+        changedNonTestPaths.push(filePath);
       } else {
         markFullScope(`unmapped package file in unknown package: ${filePath}`);
       }
@@ -388,14 +578,42 @@ export function selectTests(changedPaths, options = {}) {
   if (closure.fullScope) markFullScope(closure.reason);
 
   const directPackages = [...new Set([...seedPackages, ...directTestPackages])].sort();
-  const affectedPackages = fullScope
+  let affectedPackages = fullScope
     ? [...packageGraph.packages]
     : [...new Set([...closure.packages, ...directTestPackages])].sort();
+  let testPrefixes = [];
+  let extraTestFiles = [];
+  let extraTestFilesByTier = { fast: [], contract: [], integration: [] };
+  let extraVitestFiles = [];
+
+  if (!fullScope && required.size > 0) {
+    if (seedPackages.size > 0) {
+      const crossClosure = resolveCrossPackageClosure({
+        rootDir,
+        seedClosurePackages: closure.packages,
+        directTestPackages,
+        extraTestPrefixes,
+        changedNonTestPaths,
+        packageGraph,
+        knownPackages,
+        options,
+      });
+      if (crossClosure.fullScope) {
+        markFullScope(crossClosure.reason);
+        affectedPackages = [...packageGraph.packages];
+      } else {
+        affectedPackages = crossClosure.affectedPackages;
+        testPrefixes = crossClosure.testPrefixes;
+        extraTestFiles = crossClosure.extraTestFiles;
+        extraTestFilesByTier = crossClosure.extraTestFilesByTier;
+        extraVitestFiles = crossClosure.extraVitestFiles;
+      }
+    } else {
+      testPrefixes = [...new Set([...affectedPackages.map((pkg) => `packages/${pkg}/`), ...extraTestPrefixes])].sort();
+    }
+  }
+
   const scope = required.size === 0 ? "none" : fullScope ? "full" : "packages";
-  const testPrefixes =
-    scope === "packages"
-      ? [...new Set([...affectedPackages.map((pkg) => `packages/${pkg}/`), ...extraTestPrefixes])].sort()
-      : [];
 
   return {
     ok: errors.length === 0,
@@ -405,6 +623,9 @@ export function selectTests(changedPaths, options = {}) {
     directPackages,
     affectedPackages,
     testPrefixes,
+    extraTestFiles,
+    extraTestFilesByTier,
+    extraVitestFiles,
     fallbackReasons,
     paths,
     proof,

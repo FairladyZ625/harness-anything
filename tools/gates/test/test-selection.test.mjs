@@ -126,11 +126,30 @@ test("G25 computes exact leaf, middle, and root closures without losing dependen
     assert.deepEqual(result.fallbackReasons, [], changedPath);
   }
 
+  const cliDirect = selectTests(["packages/cli/src/index.ts"]);
+  assert.deepEqual(cliDirect.affectedPackages, ["cli"]);
+  assert.ok(cliDirect.extraTestFiles.includes("packages/daemon/test/agenda.integration.test.ts"));
+  assert.ok(cliDirect.extraTestFiles.includes("packages/daemon/test/fleet-transport.contract.test.ts"));
+  assert.ok(cliDirect.extraTestFiles.includes("packages/daemon/test/remote-proxy.integration.test.ts"));
+  assert.ok(cliDirect.extraTestFilesByTier.integration.includes("packages/daemon/test/agenda.integration.test.ts"));
+  assert.ok(cliDirect.extraTestFilesByTier.contract.includes("packages/daemon/test/fleet-transport.contract.test.ts"));
+  assert.ok(cliDirect.extraVitestFiles.includes("packages/gui/test/terminal-split-grid.vitest.ts"));
+
   const storageResult = selectTests(["packages/storage/src/store/task-store.ts"]);
   assert.equal(storageResult.scope, "packages");
   assert.equal(storageResult.fullScope, false);
   assert.deepEqual(storageResult.directPackages, ["storage"]);
   assert.deepEqual(storageResult.affectedPackages, ["cli", "daemon", "gui", "gui-fde", "storage"]);
+  assert.ok(storageResult.extraTestFiles.includes("packages/kernel/test/contracts/schedule-event.test.ts"));
+  assert.ok(
+    storageResult.extraTestFiles.includes(
+      "packages/application/test/execution-lifecycle-integrity.integration.test.ts",
+    ),
+  );
+  assert.ok(storageResult.extraTestFiles.includes("packages/preset/test/office-collab-gates.integration.test.ts"));
+  assert.ok(
+    storageResult.extraTestFilesByTier.contract.includes("packages/kernel/test/contracts/schedule-event.test.ts"),
+  );
 
   const appResult = selectTests(["packages/application/src/commands/index.ts"]);
   assert.equal(appResult.scope, "packages");
@@ -248,4 +267,109 @@ test("G25 parses JSONC tsconfigs and discovers new workspace packages dynamicall
   assert.equal(brokenSelection.scope, "full");
   assert.equal(brokenSelection.fullScope, true);
   assert.deepEqual(brokenSelection.affectedPackages, ["core", "leaf", "mid"]);
+});
+
+test("G25 includes undeclared cross-package test imports, relative source imports, transitive fixtures, and deleted targets", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "g25-cross-imports-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const write = (relPath, body) => {
+    const abs = path.join(root, relPath);
+    mkdirSync(path.dirname(abs), { recursive: true });
+    writeFileSync(abs, body);
+  };
+
+  write(
+    "tsconfig.json",
+    JSON.stringify({
+      files: [],
+      references: [{ path: "./packages/core" }, { path: "./packages/mid" }, { path: "./packages/leaf" }],
+    }),
+  );
+  write("packages/core/package.json", JSON.stringify({ name: "@harness-anything/core" }));
+  write("packages/core/tsconfig.json", JSON.stringify({ compilerOptions: {} }));
+  write("packages/core/src/index.ts", "export const coreValue = 1;\n");
+
+  write(
+    "packages/mid/package.json",
+    JSON.stringify({ name: "@harness-anything/mid", dependencies: { "@harness-anything/core": "0.1.0" } }),
+  );
+  write("packages/mid/tsconfig.json", JSON.stringify({ compilerOptions: {} }));
+  write("packages/mid/src/index.ts", "export const midValue = 2;\n");
+
+  write(
+    "packages/leaf/package.json",
+    JSON.stringify({
+      name: "@harness-anything/leaf",
+      exports: { ".": "./src/index.ts", "./internal/helper": "./src/helper.ts" },
+      dependencies: { "@harness-anything/mid": "0.1.0" },
+    }),
+  );
+  write("packages/leaf/tsconfig.json", JSON.stringify({ compilerOptions: {} }));
+  write("packages/leaf/src/index.ts", "export const leafValue = 3;\n");
+  write("packages/leaf/src/helper.ts", "export type LeafHelperType = { ok: boolean };\nexport const leafHelper = 4;\n");
+
+  // Cross-package @harness-anything/leaf import from mid test without manifest dependency
+  write(
+    "packages/mid/test/uses-leaf.test.ts",
+    '// harness-test-tier: fast\nimport { leafValue } from "@harness-anything/leaf";\nexport { leafValue };\n',
+  );
+  // Shared fixture importing leaf subpath via import type, consumed by core contract test
+  write(
+    "packages/mid/test/shared.fixture.ts",
+    'import type { LeafHelperType } from "@harness-anything/leaf/internal/helper";\nexport type { LeafHelperType };\n',
+  );
+  write(
+    "packages/core/test/via-fixture.contract.test.ts",
+    '// harness-test-tier: contract\nimport type { LeafHelperType } from "../../mid/test/shared.fixture.ts";\nexport type { LeafHelperType };\n',
+  );
+  // Relative cross-package production source import from core integration test
+  write(
+    "packages/core/test/uses-mid-rel.integration.test.ts",
+    '// harness-test-tier: integration\nimport { midValue } from "../../mid/src/index.ts";\nexport { midValue };\n',
+  );
+
+  const leafChanged = selectTests(["packages/leaf/src/helper.ts"], { rootDir: root });
+  assert.equal(leafChanged.scope, "packages");
+  assert.deepEqual(leafChanged.affectedPackages, ["leaf"]);
+  assert.deepEqual(leafChanged.extraTestFiles, [
+    "packages/core/test/via-fixture.contract.test.ts",
+    "packages/mid/test/uses-leaf.test.ts",
+  ]);
+  assert.deepEqual(leafChanged.extraTestFilesByTier, {
+    fast: ["packages/mid/test/uses-leaf.test.ts"],
+    contract: ["packages/core/test/via-fixture.contract.test.ts"],
+    integration: [],
+  });
+
+  const midChanged = selectTests(["packages/mid/src/index.ts"], { rootDir: root });
+  assert.deepEqual(midChanged.affectedPackages, ["leaf", "mid"]);
+  assert.deepEqual(midChanged.extraTestFiles, [
+    "packages/core/test/uses-mid-rel.integration.test.ts",
+    "packages/core/test/via-fixture.contract.test.ts",
+  ]);
+
+  // Undeclared src -> src import expands affectedPackages closure too.
+  write(
+    "packages/core/src/undeclared.ts",
+    'import { leafValue } from "../../leaf/src/index.ts";\nexport { leafValue };\n',
+  );
+  const undeclaredSrc = selectTests(["packages/leaf/src/index.ts"], { rootDir: root });
+  assert.deepEqual(undeclaredSrc.affectedPackages, ["core", "leaf", "mid"]);
+
+  // Deleted production target still captures its cross-package test importer.
+  rmSync(path.join(root, "packages/leaf/src/helper.ts"));
+  rmSync(path.join(root, "packages/core/src/undeclared.ts"));
+  const deletedTarget = selectTests(["packages/leaf/src/helper.ts"], { rootDir: root });
+  assert.deepEqual(deletedTarget.affectedPackages, ["leaf"]);
+  assert.ok(deletedTarget.extraTestFiles.includes("packages/core/test/via-fixture.contract.test.ts"));
+
+  // Unresolved cross-package import fails closed to full scope.
+  write(
+    "packages/mid/test/broken-cross.test.ts",
+    '// harness-test-tier: fast\nimport "@harness-anything/ghost/missing";\n',
+  );
+  const unresolvedCross = selectTests(["packages/leaf/src/index.ts"], { rootDir: root });
+  assert.equal(unresolvedCross.scope, "full");
+  assert.equal(unresolvedCross.fullScope, true);
+  assert.ok(unresolvedCross.fallbackReasons.some((reason) => reason.includes("unresolved cross-package import edges")));
 });

@@ -185,7 +185,8 @@ const NODE_TEST_SCRIPT_TIERS = new Map([
 export function resolveLocalStepCommand(scriptName, selection, testManifest = null) {
   const tier = NODE_TEST_SCRIPT_TIERS.get(scriptName);
   if (tier === undefined) {
-    return { skip: false, argv: ["npm", "run", scriptName] };
+    const argv = ["npm", "run", scriptName];
+    return { skip: false, argv, commands: [argv] };
   }
   const totalPackages = selection?.packageGraph?.packages?.length ?? Number.POSITIVE_INFINITY;
   const isPackageScoped =
@@ -199,29 +200,52 @@ export function resolveLocalStepCommand(scriptName, selection, testManifest = nu
       testManifest === null
         ? selection.testPrefixes
         : selection.testPrefixes.filter((prefix) => (testManifest[tier] ?? []).some((file) => file.startsWith(prefix)));
-    if (prefixes.length === 0) {
-      return {
-        skip: true,
-        reason: `no ${tier} tests in affected packages (${selection.affectedPackages.join(", ") || "none"})`,
-      };
-    }
-    return {
-      skip: false,
-      argv: [
+    const extraFiles =
+      testManifest === null
+        ? (selection.extraTestFilesByTier?.[tier] ?? [])
+        : (selection.extraTestFiles ?? []).filter(
+            (file) => (testManifest[tier] ?? []).includes(file) && !prefixes.some((prefix) => file.startsWith(prefix)),
+          );
+    const commands = [];
+    if (prefixes.length > 0) {
+      commands.push([
         process.execPath,
         "tools/run-node-tests.mjs",
         "--tier",
         tier,
         ...prefixes.flatMap((prefix) => ["--prefix", prefix]),
-      ],
+      ]);
+    }
+    if (extraFiles.length > 0) {
+      commands.push([
+        process.execPath,
+        "tools/run-node-tests.mjs",
+        "--tier",
+        tier,
+        ...extraFiles.flatMap((file) => ["--file", file]),
+      ]);
+    }
+    if (commands.length === 0) {
+      return {
+        skip: true,
+        reason: `no ${tier} tests in affected packages (${selection.affectedPackages.join(", ") || "none"})`,
+        commands: [],
+      };
+    }
+    return {
+      skip: false,
+      argv: commands[0],
+      commands,
     };
   }
+  const argv =
+    scriptName === "test:integration"
+      ? [process.execPath, "tools/run-node-tests.mjs", "--tier", "integration"]
+      : ["npm", "run", scriptName];
   return {
     skip: false,
-    argv:
-      scriptName === "test:integration"
-        ? [process.execPath, "tools/run-node-tests.mjs", "--tier", "integration"]
-        : ["npm", "run", scriptName],
+    argv,
+    commands: [argv],
   };
 }
 
@@ -386,9 +410,11 @@ async function main(argv) {
       `Cloud CI enforces the required checks on pull requests.`,
   );
   if (!options.full && selection?.scope === "packages") {
+    const extraCount = selection.extraTestFiles?.length ?? 0;
     console.log(
       `G25 package scope (${selection.affectedPackages.length}/${selection.packageGraph.packages.length}): ` +
-        `${selection.affectedPackages.join(", ") || "none"}.`,
+        `${selection.affectedPackages.join(", ") || "none"}` +
+        (extraCount > 0 ? ` (+${extraCount} cross-package/tool test files).` : "."),
     );
   }
 
@@ -400,11 +426,16 @@ async function main(argv) {
         console.log(`\n↷ ${label} skipped (${resolved.reason})`);
         continue;
       }
-      const outcome = runStep(label, resolved.argv, qosPrefix);
-      if (!outcome.ok) {
-        console.error(`\nLocal check stopped at: ${label}. Fix it and re-run.`);
-        process.exitCode = 1;
-        return;
+      const commands = resolved.commands ?? [resolved.argv];
+      for (const [index, cmdArgv] of commands.entries()) {
+        const stepLabel =
+          commands.length > 1 ? `${label} (${index === 0 ? "packages" : "cross-package imports"})` : label;
+        const outcome = runStep(stepLabel, cmdArgv, qosPrefix);
+        if (!outcome.ok) {
+          console.error(`\nLocal check stopped at: ${stepLabel}. Fix it and re-run.`);
+          process.exitCode = 1;
+          return;
+        }
       }
     }
   } finally {
