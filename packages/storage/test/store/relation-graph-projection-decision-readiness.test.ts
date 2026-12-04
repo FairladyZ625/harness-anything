@@ -68,6 +68,49 @@ test("SQLite retries a rolled-back v38 Decision expansion and preserves the revi
   });
 });
 
+test("SQLite upgrades a pre-terminal-materialization v38 cache lacking materialization_hold and document_history in place", () => {
+  withTempStore((rootDir) => {
+    const fixture = projectionFixture(rootDir),
+      id = "dec_PRE_TM_V38";
+    try {
+      applyDecision(fixture, proposal(1, id));
+      const before = fixture.projection.readDecision(id),
+        decision = before.decision;
+      assert.ok(decision?.body?.body);
+      fixture.projection.close();
+
+      const legacy = new DatabaseSync(fixture.projection.path);
+      try {
+        legacy.exec(`DROP TABLE materialization_hold;
+          DROP TABLE document_history;
+          DELETE FROM projection_maintenance WHERE key IN ('terminal-materialization-v2', 'terminal-materialization-history-v1');
+          ALTER TABLE decision DROP COLUMN list_options_json;
+          ALTER TABLE decision DROP COLUMN review_summary_json;
+          UPDATE projection_meta SET schema_version=38;`);
+      } finally {
+        legacy.close();
+      }
+
+      // Fixture has blobs and head but no readable event history to rebuild from, so this proves in-place upgrade.
+      const reopened = fixture.reopen();
+      try {
+        assert.deepEqual(reopened.readDecision(id), before);
+        const summary = reopened.listDecisions({}, "summary").decisions[0],
+          review = reopened.listDecisions({}, "review").decisions[0];
+        assert.ok(review);
+        assert.deepEqual(summary?.chosen, decision.chosen);
+        assert.deepEqual(summary?.rejected, decision.rejected);
+        for (const requirement of ["all", "medium_and_high", "high", "off"] as const)
+          assert.deepEqual(decisionReviewState(review, requirement), decisionReviewState(decision, requirement));
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      fixture.projection.close();
+    }
+  });
+});
+
 test("Decision readiness is commit-bound and ignores uncommitted worktree guesses", () => {
   withTempStore((rootDir) => {
     git(rootDir, "init");
