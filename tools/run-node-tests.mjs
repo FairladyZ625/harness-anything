@@ -17,6 +17,7 @@ import { integrationWeightOverruns, selectIntegrationShardFiles } from "./integr
 import {
   collectSlowTests,
   coverageReporterArgs,
+  excludeTestFilesByNames,
   ensureFreshBuild,
   filterTestFilesByNames,
   filterTestFilesByPrefixes,
@@ -105,6 +106,11 @@ const beforePrefixes = selection.files.length;
 selection.files = filterTestFilesByPrefixes(selection.files, options.prefixes);
 const beforeFiles = selection.files.length;
 selection.files = filterTestFilesByNames(selection.files, options.files);
+const excludedFiles = (process.env.HARNESS_TEST_EXCLUDED_FILES ?? "")
+  .split(",")
+  .map((file) => file.trim())
+  .filter(Boolean);
+selection.files = excludeTestFilesByNames(selection.files, excludedFiles);
 
 try {
   const runnerPartition =
