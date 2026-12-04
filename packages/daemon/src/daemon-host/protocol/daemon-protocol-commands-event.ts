@@ -9,6 +9,25 @@ const isoTimestamp = "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9]{2}:[0-9
   eventListLimit = daemonProtocolFleetPolicy.defaultValue.protocol.listLimitPattern;
 
 export const eventProtocolCommands = Object.freeze([
+  defineEdgeReplicaQueryOnlyReadCommand({
+    id: "human-attention",
+    repositoryRead: true,
+    phase: "Ledger-Read",
+    path: ["attention", "people"],
+    summary:
+      "Summarize each human principal's current awaits, PeerRequest and Inbox backlog, response waits, and intervention intervals as JSON.",
+    method: "repo.task.read",
+    inputs: [
+      cliInput("--person", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "personId" }),
+      cliInput(
+        "--window-days",
+        "repeated",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", regex: "^[1-9][0-9]{0,3}$", projection: "number" },
+      ),
+    ],
+  }),
   defineRepoReadCommand({
     id: "event-subscribe",
     repositoryRead: true,

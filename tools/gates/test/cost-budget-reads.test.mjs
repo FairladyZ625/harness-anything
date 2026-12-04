@@ -32,6 +32,7 @@ test("G38 production read inventory has registered measurements for every protoc
     section = JSON.parse(readFileSync(path.join(rootDir, "tools/gates/cost-budget.json"), "utf8")).readCostScaling,
     { READ_PROBES } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs");
   validateReadCoverage(section, await readInventory(rootDir), READ_PROBES);
+  assert.deepEqual(READ_PROBES["cli-human-attention"].reads, ["command:human-attention"]);
 });
 
 test("G38 dossier and submission-artifact reads use the same bounded cut as accepted history grows", async () => {
@@ -45,6 +46,20 @@ test("G38 dossier and submission-artifact reads use the same bounded cut as acce
       for (const [metric, margin] of Object.entries(READ_MARGINS))
         assert.ok(large[id][phase][metric] <= small[id][phase][metric] + margin, `${id}/${phase}/${metric}`);
   }
+});
+
+test("G38 human attention SQLite reads stay bounded as unrelated history grows", async () => {
+  const { measureReadScale } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs"),
+    probeIds = ["cli-human-attention"],
+    small = await measureReadScale("sqlite", "task-history", 20, { probeIds }),
+    large = await measureReadScale("sqlite", "task-history", 200, { probeIds });
+  assert.equal(large[probeIds[0]].resultSize, small[probeIds[0]].resultSize);
+  for (const phase of ["firstCall", "counts"])
+    for (const [metric, margin] of Object.entries(READ_MARGINS))
+      assert.ok(
+        large[probeIds[0]][phase][metric] <= small[probeIds[0]][phase][metric] + margin,
+        `${probeIds[0]}/${phase}/${metric}: ${small[probeIds[0]][phase][metric]} -> ${large[probeIds[0]][phase][metric]}`,
+      );
 });
 
 function fixture() {

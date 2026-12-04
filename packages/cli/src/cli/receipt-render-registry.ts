@@ -11,6 +11,7 @@ import {
   renderVerticalSimulateReceipt,
 } from "./receipt-render-preset.ts";
 import { renderTaskShow } from "./receipt-render-task-show.ts";
+import { renderHumanAttentionReceipt } from "./receipt-render-human-attention.ts";
 import { isRecord, nonEmptyText } from "./receipt-render-values.ts";
 import { contractMigrationDryRunSummary, renderDispatchRow, renderRuntimeBatchRow } from "../cli-render.ts";
 import {
@@ -89,6 +90,10 @@ const commandRenderers = new Map<string, ReceiptRenderer>([
   ["agent-list", renderAgentListReceipt],
   ["squad-status", renderSquadStatusReceipt],
   ["event-list", renderEventListReceipt],
+  [
+    "human-attention",
+    (receipt) => renderHumanAttentionReceipt(receipt, parseEvidence(receipt), renderSuccessfulReceipt),
+  ],
   ["agent-history", renderAgentHistoryReceipt],
   ["agent-diff", renderAgentDiffReceipt],
   ["agent-version-read", renderAgentVersionReceipt],

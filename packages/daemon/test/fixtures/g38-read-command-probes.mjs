@@ -12,6 +12,7 @@ const agentVersion = ({ projection }) => ({
   revision: projection.getEntity("agent", "g38-agent").workspaceRevision,
 });
 const selectors = {
+  "human-attention": { windowDays: [7, 30] },
   "task-list": { limit: 1 },
   "task-show": { taskId: READ_TASK_ID },
   "task-read-set": { taskId: READ_TASK_ID },

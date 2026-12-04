@@ -308,6 +308,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "event-subscribe": "read_only",
   "event-list": "read_only",
   "event-show": "read_only",
+  "human-attention": "read_only",
   "ledger-reconcile": "read_only",
   "ledger-audit-export": "read_only",
   "preset-list": "read_only",

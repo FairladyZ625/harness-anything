@@ -807,6 +807,9 @@
         "command:kb-trace": {
           "measurements": ["cli-kb-trace"]
         },
+        "command:human-attention": {
+          "measurements": ["cli-human-attention"]
+        },
         "command:kb-import": {
           "measurements": ["kb-import"]
         },
