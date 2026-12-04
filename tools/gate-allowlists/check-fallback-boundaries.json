@@ -513,6 +513,8 @@
     ],
     "catchSubstitutions": [
       "packages/application/src/task-lifecycle-service.ts#executeInternal",
+      "packages/authorization/src/keycloak/oidc-session-service.ts#fetchAuthority",
+      "packages/authorization/src/keycloak/oidc-session-service.ts#issuerWithFallback",
       "packages/cli/src/cli-runtime-auth.ts#runRuntimeAuthCommand",
       "packages/cli/src/cli-runtime-batch.ts#runRuntimeBatch",
       "packages/cli/src/cli/gui-launch.ts#runGuiLaunch",
