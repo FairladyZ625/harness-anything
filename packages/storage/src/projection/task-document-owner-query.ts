@@ -6,7 +6,7 @@ const LEGACY_TASK_ID_SQL = "SELECT task_id FROM task_package WHERE task_id = ?";
 
 /** Extract a legacy slugless `tasks/task_<id>/...` task id when no slug suffix is present. */
 export function legacySluglessTaskId(documentPath: string): string | null {
-  return /^tasks\/(task_[^/-]+)(?:\/|$)/u.exec(documentPath)?.[1] ?? null;
+  return documentPath.match(/^tasks\/(task_[^/-]+)(?:\/|$)/u)?.[1] ?? null;
 }
 
 /**
