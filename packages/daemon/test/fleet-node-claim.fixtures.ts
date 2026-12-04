@@ -196,7 +196,7 @@ export async function fleetNodeClaimFixture(
         typeof action.title === "string" ? action.title : undefined,
       );
       if (typeof planAppendix === "string" && planAppendix.trim() !== "") {
-        const authoredPath = path.join(repo, planPath),
+        const authoredPath = path.join(repo, "harness", planPath.replace(/^harness\//u, "")),
           detail = planAppendix.trim(),
           authoredPlan = readFileSync(authoredPath, "utf8").replace(/^(## [^\r\n]+\r?\n\r?\n)/gmu, `$1${detail}\n\n`);
         writeFileSync(authoredPath, authoredPlan);
