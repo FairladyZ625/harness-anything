@@ -86,6 +86,7 @@ function fixture(t: TestContext, options: FixtureOptions = {}) {
             url.origin === "http://edge-token.example.test" && options.tokenIssuer ? options.tokenIssuer : issuer,
           claims = {
             iss: accessIssuer,
+            exp: Math.ceil((Date.now() + 3_600_000) / 1_000),
             realm_access: { roles: ["access-admin"] },
             serial: ++serial,
           };

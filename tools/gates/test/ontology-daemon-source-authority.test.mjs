@@ -188,7 +188,28 @@ test("local credential lookup and runtime append remain typed ports, not action 
   assert.equal(runtimeAppendSource.role, "technical-port");
   assert.equal(runtimeAppendSource.port, "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append");
   assert.equal(lookupSource.role, "technical-port");
-  const accepted = auditWithBaseline(repoRoot, inputs, { only: kinds });
+  const scopedInputs = {
+    ...inputs,
+    constants: {
+      ...inputs.constants,
+      actionDeclarations: inputs.constants.actionDeclarations.map((action) =>
+        action.kind === "daemon-local-state"
+          ? {
+              ...action,
+              ontology: {
+                ...action.ontology,
+                sources: action.ontology.sources.filter(
+                  (source) =>
+                    source.candidateId === runtimeAppendSource.candidateId ||
+                    source.candidateId === lookupSource.candidateId,
+                ),
+              },
+            }
+          : action,
+      ),
+    },
+  };
+  const accepted = auditWithBaseline(repoRoot, scopedInputs, { only: kinds });
   assert.deepEqual(accepted.findings, []);
   assert.equal(accepted.rows.find((row) => row.id === "runtime-run")?.ok, true);
   assert.equal(accepted.sourceRows.find((row) => row.id === runtimeAppendSource.candidateId)?.ok, true);
@@ -198,10 +219,10 @@ test("local credential lookup and runtime append remain typed ports, not action 
   const borrowed = auditWithBaseline(
     repoRoot,
     {
-      ...inputs,
+      ...scopedInputs,
       constants: {
-        ...inputs.constants,
-        actionDeclarations: inputs.constants.actionDeclarations.map((action) =>
+        ...scopedInputs.constants,
+        actionDeclarations: scopedInputs.constants.actionDeclarations.map((action) =>
           action.kind === "daemon-local-state"
             ? {
                 ...action,

@@ -64,7 +64,7 @@ export interface FleetEdgeChange {
   readonly mediaType?: string;
 }
 export interface FleetPeerOptions {
-  readonly readAccessToken?: () => Promise<string | undefined>;
+  readonly readAccessToken?: (rejectedAccessToken?: string) => Promise<string | undefined>;
   readonly sessionCapabilities?: readonly string[];
   readonly executionCredential?: string;
   readonly runtimeInstances?: readonly FleetRuntimeInstanceSummary[] | (() => readonly FleetRuntimeInstanceSummary[]);
@@ -527,7 +527,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         ? {
             refreshAccessToken: async () => {
               if (!jwtAccessTokenNeedsRefresh(activeAccessToken)) return undefined;
-              const next = await options.readAccessToken?.();
+              const next = await options.readAccessToken?.(activeAccessToken);
               if (!next || next === activeAccessToken) return undefined;
               activeAccessToken = next;
               return next;
@@ -1058,13 +1058,13 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
       if (frame.schema === "fleet.error/v1") throw new FleetRemoteError(frame, versionWarning);
       return frame;
     },
-    send = async (frame: FleetFrameV1, signal?: AbortSignal) => {
+    send = async (frame: FleetFrameV1, signal?: AbortSignal, rejectedAccessToken?: string) => {
       const token =
         frame.schema === "fleet.session.hello/v1" ||
         frame.schema === "fleet.device.login/v1" ||
         frame.schema === "fleet.device.sessions.revoke/v1"
           ? undefined
-          : await options.readAccessToken?.();
+          : await options.readAccessToken?.(rejectedAccessToken);
       for await (const encoded of encodeFleetFrames(
         { ...frame, ...(token ? { accessToken: token } : {}) },
         "request",
@@ -1077,6 +1077,7 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
       )) {
         if (!socket.write(`${JSON.stringify(encoded)}\n`)) await waitForSocketDrain(socket, signal ?? options.signal);
       }
+      return token;
     },
     request = async (frame: FleetFrameV1, responseTimeoutMs?: number | null) => {
       const timeout = responseTimeoutMs === undefined ? (options.timeoutMs ?? 5_000) : responseTimeoutMs,
@@ -1088,9 +1089,21 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
             : setTimeout(() => controller.abort(new Error("Fleet response timeout")), timeout);
       try {
         const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
-        await send(frame, signal);
-        const remaining = timeout === null ? null : Math.max(1, timeout - (Date.now() - startedAt));
-        return await next(remaining, signal);
+        const token = await send(frame, signal),
+          remaining = () => (timeout === null ? null : Math.max(1, timeout - (Date.now() - startedAt)));
+        try {
+          return await next(remaining(), signal);
+        } catch (error) {
+          if (
+            !(error instanceof FleetRemoteError) ||
+            (error.code !== "human_confirmation_required" && error.code !== "authentication_required") ||
+            token === undefined
+          )
+            throw error;
+          const refreshed = await send(frame, signal, token);
+          if (!refreshed || refreshed === token) throw error;
+          return await next(remaining(), signal);
+        }
       } finally {
         if (timer) clearTimeout(timer);
       }

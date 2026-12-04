@@ -810,7 +810,7 @@ test("builtin root routes edge browser complete and device poll to external OIDC
           return Response.json({ error: "authorization_pending" }, { status: 400 });
         }
         return Response.json({
-          access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, realm_access: { roles: [] } })).toString("base64url")}.x`,
+          access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, exp: Math.ceil((Date.now() + 3_600_000) / 1_000), realm_access: { roles: [] } })).toString("base64url")}.x`,
           refresh_token: "edge-refresh",
           expires_in: 3600,
           refresh_expires_in: 7200,

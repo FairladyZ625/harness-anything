@@ -80,6 +80,8 @@ function isAbortCancellationError(error: unknown): boolean {
   return isNamedAbort || hasAbortedCode;
 }
 
+const rejectedAccessTokenAuthCodes = new Set(["authentication_required", "human_confirmation_required"]);
+
 const backgroundHumanAuthCodes = new Set([
   "authentication_required",
   "human_confirmation_required",
@@ -96,7 +98,7 @@ function isBackgroundHumanSessionAuthCode(code: string | null | undefined): bool
  * The rejection latch is keyed to the exact access token string, so re-login or refresh resumes immediately.
  */
 export function createBackgroundAutoDispatchSessionGuard(input: {
-  readonly readPersonalAccessToken: (rootDir: string) => Promise<string | undefined>;
+  readonly readPersonalAccessToken: (rootDir: string, rejectedAccessToken?: string) => Promise<string | undefined>;
   readonly errorCode: (error: unknown) => string | null | undefined;
 }) {
   const rejectedTokensByRepo = new Map<string, string | undefined>();
@@ -123,9 +125,31 @@ export function createBackgroundAutoDispatchSessionGuard(input: {
       } catch (error) {
         const code = input.errorCode(error);
         if (isBackgroundHumanSessionAuthCode(code)) {
-          if (code === "human_confirmation_required" || code === "authentication_required")
+          if (!rejectedAccessTokenAuthCodes.has(code ?? "")) return [];
+          let refreshedToken: string | undefined;
+          try {
+            refreshedToken = await input.readPersonalAccessToken(repo.rootDir, accessToken);
+          } catch (refreshError) {
+            const refreshCode = input.errorCode(refreshError);
+            if (!isBackgroundHumanSessionAuthCode(refreshCode)) throw refreshError;
+            this.observeFailure(repo.repoId, refreshError);
+            throw refreshError;
+          }
+          if (!refreshedToken || refreshedToken === accessToken) {
             rejectedTokensByRepo.set(repo.repoId, accessToken);
-          return [];
+            return [];
+          }
+          lastTokensByRepo.set(repo.repoId, refreshedToken);
+          try {
+            const refreshed = await read();
+            rejectedTokensByRepo.set(repo.repoId, undefined);
+            return refreshed;
+          } catch (retryError) {
+            const retryCode = input.errorCode(retryError);
+            if (!isBackgroundHumanSessionAuthCode(retryCode)) throw retryError;
+            this.observeFailure(repo.repoId, retryError);
+            throw retryError;
+          }
         }
         throw error;
       }

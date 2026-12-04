@@ -21,7 +21,7 @@ type ReplicaAccessConfig = Pick<
   | "credential"
 > & { readonly spkiPinOnly?: boolean };
 
-export type FleetReplicaAccessTokenReader = (() => Promise<string | undefined>) & {
+export type FleetReplicaAccessTokenReader = ((rejectedAccessToken?: string) => Promise<string | undefined>) & {
   readonly onCenterError: (error: unknown) => void;
 };
 
@@ -29,29 +29,41 @@ export type FleetReplicaAccessTokenReader = (() => Promise<string | undefined>) 
 export function createFleetReplicaAccessTokenReader(input: {
   readonly config: ReplicaAccessConfig;
   readonly configDir: string;
-  readonly readUserAccessToken: () => Promise<string | undefined>;
+  readonly readUserAccessToken: (rejectedAccessToken?: string) => Promise<string | undefined>;
   readonly preferMachineToken?: boolean;
 }): FleetReplicaAccessTokenReader {
   let replicaLoginAuthority: OidcLoginAuthority | null | undefined,
     lastUserToken: string | null = null,
     rejectedUserToken: string | null = null;
-  const callable = (async (): Promise<string | undefined> => {
+  const callable = (async (rejectedAccessToken?: string): Promise<string | undefined> => {
+    const rejectedToken = rejectedAccessToken ?? rejectedUserToken ?? undefined;
     if (!input.preferMachineToken) {
       let userToken: string | undefined;
       try {
-        userToken = await input.readUserAccessToken();
+        userToken = await input.readUserAccessToken(rejectedToken);
       } catch (error) {
         const code =
           typeof error === "object" && error !== null && "code" in error
             ? (error as { readonly code?: unknown }).code
             : undefined;
-        if (code !== "authentication_required" && code !== "human_confirmation_required") throw error;
+        if (
+          rejectedToken !== undefined ||
+          (code !== "authentication_required" && code !== "human_confirmation_required")
+        )
+          throw error;
         consumeKnownError(error);
       }
       if (userToken && userToken !== rejectedUserToken) {
         lastUserToken = userToken;
         return userToken;
       }
+      if (rejectedToken !== undefined)
+        throw Object.assign(
+          new Error("The center rejected the personal access token and renewal produced no new token."),
+          {
+            code: "human_confirmation_required",
+          },
+        );
     }
     lastUserToken = null;
     if (replicaLoginAuthority === undefined) {
@@ -99,6 +111,7 @@ export function createFleetReplicaAccessTokenReader(input: {
       code === "ENETUNREACH"
     )
       return;
+    if (code !== "human_confirmation_required" && code !== "authentication_required") return;
     if (lastUserToken !== null && input.config.loginUrl) {
       rejectedUserToken = lastUserToken;
     } else if (lastUserToken === null) {

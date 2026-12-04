@@ -111,6 +111,7 @@ test("device session failures preserve the admitted replica while repository rev
 test("fresh device approval revokes its prior consent before returning login authority", async (t) => {
   const fixture = await fleetFixture(t),
     center = await fixture.center();
+  let accessToken = `device-token-${fixture.subject.nodeId}`;
   const connect = (nodeId: string) => ({
     port: center.port,
     ca: fixture.cert,
@@ -118,9 +119,9 @@ test("fresh device approval revokes its prior consent before returning login aut
     nodeId,
     credential: "machine-secret",
   });
-  const a = await openPeer({
+  let a = await openPeer({
     ...connect(fixture.subject.nodeId),
-    readAccessToken: fixture.owners.readAccessToken(fixture.subject.nodeId),
+    readAccessToken: async () => accessToken,
   });
   const b = await openPeer({
     ...connect(fixture.peerSubject.nodeId),
@@ -135,11 +136,13 @@ test("fresh device approval revokes its prior consent before returning login aut
   assert.equal(authority.clientId, `harness-node-${fixture.subject.nodeId}`);
   await assert.rejects(read(a), { code: "human_confirmation_required" });
   assert.equal((await read(b)).schema, "fleet.repo.metadata.result/v1");
-  fixture.owners.keycloak.interactiveSession(
-    "person-owner",
-    fixture.subject.nodeId,
-    fixture.owners.url,
-    `device-token-${fixture.subject.nodeId}`,
-  );
+  accessToken = `fresh-device-token-${fixture.subject.nodeId}`;
+  fixture.owners.keycloak.interactiveSession("person-owner", fixture.subject.nodeId, fixture.owners.url, accessToken);
+  a.close();
+  a = await openPeer({
+    ...connect(fixture.subject.nodeId),
+    readAccessToken: async () => accessToken,
+  });
+  t.after(a.close);
   assert.equal((await read(a)).schema, "fleet.repo.metadata.result/v1");
 });

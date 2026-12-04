@@ -90,6 +90,35 @@ test(
 
     const [woken, opId] = await Promise.all([read({ afterRevision: tail, limit: 1, waitMs: 10_000 }), append(6)]);
     assert.equal(woken.events[0]?.opId, opId);
+
+    const sentTokens: (string | undefined)[] = [],
+      rotated = await readFleetOperationalClient({
+        ...peer,
+        method: "repo.events.read",
+        payload: { afterRevision: 0, limit: 1 },
+        readAccessToken: async (rejectedAccessToken) => {
+          sentTokens.push(rejectedAccessToken);
+          return rejectedAccessToken ? "reader-token" : "center-rejected-token";
+        },
+      });
+    assert.deepEqual(sentTokens, [undefined, "center-rejected-token"]);
+    assert.equal((rotated.events as readonly unknown[]).length, 1);
+
+    let unchangedTokenReads = 0;
+    await assert.rejects(
+      readFleetOperationalClient({
+        ...peer,
+        method: "repo.events.read",
+        payload: { afterRevision: 0, limit: 1 },
+        readAccessToken: async () => {
+          unchangedTokenReads += 1;
+          return "center-rejected-token";
+        },
+      }),
+      (error: unknown) => error instanceof FleetRemoteError && error.code === "human_confirmation_required",
+    );
+    assert.equal(unchangedTokenReads, 2, "an unchanged rejected access token must not trigger another request");
+
     await assert.rejects(
       request({ afterRevision: 0, limit: 1 }),
       (error: unknown) => error instanceof FleetRemoteError && error.code === "authentication_required",

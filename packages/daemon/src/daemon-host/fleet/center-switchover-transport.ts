@@ -1454,8 +1454,10 @@ export async function announceRestoredStandbyCandidate(
     readAccessToken: createFleetReplicaAccessTokenReader({
       config: edgeConfig,
       configDir: fleetEdgeConfigDir(userRoot, repoId),
-      readUserAccessToken: async () =>
-        resolveBoundAccessToken(await oidc.bind({ transportKind: "unix-socket" }, canonicalRoot)),
+      readUserAccessToken: async (rejectedAccessToken) =>
+        resolveBoundAccessToken(
+          await oidc.bind({ transportKind: "unix-socket" }, canonicalRoot, undefined, rejectedAccessToken),
+        ),
     }),
   });
   return outcome.registered;

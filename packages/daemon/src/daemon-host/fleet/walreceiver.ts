@@ -514,12 +514,8 @@ export async function runWalReceiver(input: {
       { readonly refreshed: true; readonly token: string } | { readonly refreshed: false }
     > => {
       if (!supportsTokenRefresh || !input.refreshAccessToken) return { refreshed: false };
-      try {
-        const token = await input.refreshAccessToken();
-        return token ? { refreshed: true, token } : { refreshed: false };
-      } catch {
-        return { refreshed: false };
-      }
+      const token = await input.refreshAccessToken();
+      return token ? { refreshed: true, token } : { refreshed: false };
     };
     const ack = async (position: ReplicationPosition) => {
       try {

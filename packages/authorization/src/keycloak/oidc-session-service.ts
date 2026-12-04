@@ -94,6 +94,7 @@ interface CenterToken {
 /** A use this close to the access token's end renews it, so the token a request carries outlives the request. */
 const renewalMarginMs = 30_000;
 const nodeRenewalMarginMs = 300_000;
+const backgroundRenewalPollMs = 10_000;
 /** 144 bits (>= 128 bits) of CSPRNG entropy encoded as printable URL-safe base64url. */
 const temporaryPasswordBytes = 18;
 /** Align center/OIDC HTTP bounds with KeycloakPolicyAdapter.#fetch so a hung peer releases the write slot. */
@@ -122,17 +123,25 @@ export class OidcSessionService {
   readonly #deviceRequests = new Map<string, DeviceLoginRequest>();
   readonly #pendingAuthoritySyncTargets = new Set<string>();
   #writes: Promise<unknown> = Promise.resolve();
+  readonly #sessionStores = new Map<string, OidcSessionStorePort>();
+  readonly #sessionStoreKeys = new WeakMap<OidcSessionStorePort, string>();
+  readonly #backgroundRenewals = new Set<Promise<void>>();
+  #backgroundRenewalFailure: { readonly error: unknown } | undefined;
+  #renewalTimer: ReturnType<typeof setInterval> | undefined;
+  readonly #renewalPollMs: number;
+  #closed = false;
 
   constructor(
     userRoot: string,
     host: KeycloakSessionHost,
     ports: Partial<OidcSessionPorts> = {},
-    options: { readonly requestTimeoutMs?: number } = {},
+    options: { readonly requestTimeoutMs?: number; readonly renewalPollIntervalMs?: number } = {},
   ) {
     this.#host = host;
     this.#rbacRoot = path.join(userRoot, "rbac");
     this.#centers = host.centers;
     this.#requestTimeoutMs = options.requestTimeoutMs ?? defaultOidcRequestTimeoutMs;
+    this.#renewalPollMs = options.renewalPollIntervalMs ?? backgroundRenewalPollMs;
     this.#ports = {
       fetch,
       now: Date.now,
@@ -140,6 +149,16 @@ export class OidcSessionService {
       sessionStore: (issuer, realm) => managedRbacSessionStore(userRoot, issuer, realm),
       ...ports,
     };
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true;
+    if (this.#renewalTimer !== undefined) clearInterval(this.#renewalTimer);
+    this.#renewalTimer = undefined;
+    this.#sessionStores.clear();
+    await Promise.all(this.#backgroundRenewals);
+    this.#sessionStores.clear();
+    if (this.#backgroundRenewalFailure) throw this.#backgroundRenewalFailure.error;
   }
 
   async begin(redirectUri: string, loginTarget?: string): Promise<Record<string, unknown>> {
@@ -545,6 +564,7 @@ export class OidcSessionService {
       await withSessionStoreLock(sessionStore, async () => {
         session = this.#session(sessionStore);
         sessionStore.delete();
+        this.#removeSessionStore(sessionStore);
       });
       if (session) {
         const authority = session.authority?.clientId ? (session.authority as OidcLoginAuthority) : targetAuthority,
@@ -679,6 +699,11 @@ export class OidcSessionService {
     if (replicaRead && (rejected || expired || sessionExpired)) return { ...cleanAuth, replicaReadDenied: true };
     if (generation !== this.#sessionGeneration || expired || sessionExpired) return cleanAuth;
     if (unavailable) {
+      if (rejectedAccessToken !== undefined)
+        throw Object.assign(
+          coded("human_confirmation_required", "The center-rejected access token could not be renewed. Sign in again."),
+          { cause: unavailable },
+        );
       if (replicaRead && session)
         return {
           ...cleanAuth,
@@ -686,7 +711,14 @@ export class OidcSessionService {
         };
       return { ...cleanAuth, sessionUnavailable: unavailable };
     }
-    if (!session) return cleanAuth;
+    if (!session) {
+      if (rejectedAccessToken !== undefined)
+        throw coded(
+          "human_confirmation_required",
+          "The center-rejected access token could not be renewed. Sign in again.",
+        );
+      return cleanAuth;
+    }
     const authority = session.authority ?? (await this.#loginAuthority(session.loginTarget));
     return {
       ...cleanAuth,
@@ -1223,7 +1255,9 @@ export class OidcSessionService {
   }
 
   #sessionStore(issuer: string, realm: string): OidcSessionStorePort {
-    return this.#ports.sessionStore(issuer, realm);
+    const store = this.#ports.sessionStore(issuer, realm);
+    this.#sessionStoreKeys.set(store, `${issuer}\u0000${realm}`);
+    return store;
   }
 
   async #fetchAuthority(
@@ -1271,8 +1305,15 @@ export class OidcSessionService {
 
   /** A use near or past the access token's end, or matching a center-rejected token, renews the session first. */
   #use(sessionStore: OidcSessionStorePort, rejectedAccessToken?: string): Promise<SessionUse> {
+    if (this.#backgroundRenewalFailure) return Promise.reject(this.#backgroundRenewalFailure.error);
     const session = this.#session(sessionStore);
-    if (!session || !this.#needsRenewal(session, rejectedAccessToken)) return Promise.resolve({ session });
+    if (!session) return Promise.resolve({ session });
+    this.#sessionStores.set(
+      this.#sessionStoreKeys.get(sessionStore) ?? `${session.issuer}\u0000${session.authority?.realm ?? ""}`,
+      sessionStore,
+    );
+    this.#scheduleBackgroundRenewal();
+    if (!this.#needsRenewal(session, rejectedAccessToken)) return Promise.resolve({ session });
     const inFlight = this.#renewal;
     if (inFlight && inFlight.issuer === session.issuer && inFlight.refreshToken === session.refreshToken)
       return inFlight.promise;
@@ -1299,6 +1340,41 @@ export class OidcSessionService {
 
   #needsRenewal(session: StoredSession, rejectedAccessToken?: string): boolean {
     return this.#lapsing(session) || (rejectedAccessToken !== undefined && session.accessToken === rejectedAccessToken);
+  }
+
+  #scheduleBackgroundRenewal(): void {
+    if (this.#closed || this.#renewalTimer !== undefined) return;
+    this.#renewalTimer = setInterval(() => {
+      const renewal = Promise.all(
+        [...this.#sessionStores.values()].map((store) => {
+          if (this.#closed || this.#backgroundRenewalFailure) return Promise.resolve();
+          const session = this.#session(store);
+          if (!session) {
+            this.#removeSessionStore(store);
+            return Promise.resolve();
+          }
+          if (!this.#lapsing(session)) return Promise.resolve();
+          return this.#use(store).then(
+            () => undefined,
+            (error: unknown) => {
+              this.#backgroundRenewalFailure = { error };
+            },
+          );
+        }),
+      ).then(() => undefined);
+      this.#backgroundRenewals.add(renewal);
+      void renewal.finally(() => this.#backgroundRenewals.delete(renewal));
+    }, this.#renewalPollMs);
+    this.#renewalTimer.unref?.();
+  }
+
+  #removeSessionStore(sessionStore: OidcSessionStorePort): void {
+    const key = this.#sessionStoreKeys.get(sessionStore);
+    if (key !== undefined) this.#sessionStores.delete(key);
+    if (this.#sessionStores.size === 0 && this.#renewalTimer !== undefined) {
+      clearInterval(this.#renewalTimer);
+      this.#renewalTimer = undefined;
+    }
   }
 
   #lapsing(session: StoredSession): boolean {
@@ -1382,6 +1458,7 @@ export class OidcSessionService {
           return allowAdoptedRetry ? this.#renew(latest, sessionStore, false) : { session: latest };
         }
         sessionStore.delete();
+        this.#removeSessionStore(sessionStore);
         return { session: undefined, rejected: true };
       }
       return {
@@ -1411,6 +1488,7 @@ export class OidcSessionService {
       )
         return { session: latest };
       sessionStore.delete();
+      this.#removeSessionStore(sessionStore);
       return { session: undefined };
     }
     const renewed = this.#issued(tokens, session, authority, session.issuer);
@@ -1426,7 +1504,17 @@ export class OidcSessionService {
   ): StoredSession {
     const accessToken = requiredString(tokens.access_token, "access_token"),
       now = this.#ports.now(),
-      accessTokenLifespanMs = requiredNumber(tokens.expires_in, "expires_in") * 1_000;
+      accessTokenLifespanMs = requiredNumber(tokens.expires_in, "expires_in") * 1_000,
+      exp = decodeJwtPayload(accessToken).exp;
+    if (
+      exp !== undefined &&
+      (typeof exp !== "number" || !Number.isFinite(exp) || exp <= 0 || !Number.isFinite(exp * 1_000))
+    )
+      throw coded("oidc_access_token_exp_invalid", "The access token has no valid exp claim.");
+    const expiresAt =
+      exp === undefined
+        ? now + accessTokenLifespanMs - this.#clockSkewMarginMs(accessTokenLifespanMs)
+        : Math.min(now + accessTokenLifespanMs, exp * 1_000 - this.#clockSkewMarginMs(exp * 1_000 - now));
     return {
       schema: "harness-oidc-session/v3",
       issuer,
@@ -1434,7 +1522,7 @@ export class OidcSessionService {
       refreshToken: requiredString(tokens.refresh_token, "refresh_token"),
       subject: identity.subject,
       personId: identity.personId,
-      expiresAt: now + accessTokenLifespanMs,
+      expiresAt,
       accessTokenLifespanMs,
       sessionExpiresAt:
         typeof tokens.scope === "string" && tokens.scope.split(" ").includes("offline_access")
@@ -1452,12 +1540,21 @@ export class OidcSessionService {
     };
   }
 
+  #clockSkewMarginMs(lifespanMs: number): number {
+    return Math.max(1_000, Math.min(renewalMarginMs, Math.floor(lifespanMs / 10)));
+  }
+
   #session(sessionStore: OidcSessionStorePort): StoredSession | undefined {
     const value = sessionStore.read();
     return value === undefined ? undefined : (JSON.parse(value) as StoredSession);
   }
   #writeSession(session: StoredSession, sessionStore: OidcSessionStorePort): void {
     sessionStore.write(`${JSON.stringify(session)}\n`);
+    this.#sessionStores.set(
+      this.#sessionStoreKeys.get(sessionStore) ?? `${session.issuer}\u0000${session.authority?.realm ?? ""}`,
+      sessionStore,
+    );
+    this.#scheduleBackgroundRenewal();
   }
 }
 

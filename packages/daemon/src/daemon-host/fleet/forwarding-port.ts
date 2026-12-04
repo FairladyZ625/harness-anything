@@ -84,12 +84,13 @@ export async function forward(input: {
         ? AbortSignal.any([input.signal, input.auth.connectionSignal])
         : (input.signal ?? input.auth.connectionSignal),
     runtimeAuth = signal ? { ...input.auth, connectionSignal: signal } : input.auth;
-  const readAccessToken = async () => resolveBoundAccessToken(await bindPersonSession(input, workspaceRoot));
+  const readAccessToken = async (rejectedAccessToken?: string) =>
+    resolveBoundAccessToken(await bindPersonSession(input, workspaceRoot, rejectedAccessToken));
   signal?.throwIfAborted();
   if (input.intent.kind === "node-unregister") {
     const bound = await bindPersonSession(input, workspaceRoot);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    const { writePeer } = runtimeForwardingContext(config, () => resolveBoundAccessToken(bound));
+    const { writePeer } = runtimeForwardingContext(config, readAccessToken);
     return raceLifetime(
       unregisterFleetNodeClient(
         { ...writePeer, signal },
@@ -104,7 +105,7 @@ export async function forward(input: {
   if (input.intent.kind === "operational-read") {
     const bound = await bindPersonSession(input, workspaceRoot);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    const { runtimeReadPeer } = runtimeForwardingContext(config, () => resolveBoundAccessToken(bound));
+    const { runtimeReadPeer } = runtimeForwardingContext(config, readAccessToken);
     return raceLifetime(
       readFleetOperationalClient({
         ...runtimeReadPeer,
@@ -298,7 +299,7 @@ function invalidRuntimeLocation(): never {
 
 export function runtimeForwardingContext(
   request: Omit<FleetEdgeRuntimeRequest["payload"], "method" | "action">,
-  readAccessToken: () => Promise<string | undefined>,
+  readAccessToken: (rejectedAccessToken?: string) => Promise<string | undefined>,
 ) {
   const centerWriteWaitMs = request.waitTimeoutMs ?? 30_000,
     peer: FleetPeerOptions = {
@@ -338,9 +339,11 @@ function registeredRemoteEdge(userRoot: string | undefined, repoId: string) {
 async function bindPersonSession(
   input: { readonly auth: DaemonAuthenticationContext; readonly oidc: IdentitySessionPort },
   workspaceRoot: string,
+  rejectedAccessToken?: string,
 ) {
-  if (input.auth.oidcPrincipal || input.auth.sessionUnavailable) return input.auth;
-  return input.oidc.bind(input.auth, workspaceRoot);
+  if ((input.auth.oidcPrincipal || input.auth.sessionUnavailable) && rejectedAccessToken === undefined)
+    return input.auth;
+  return input.oidc.bind(input.auth, workspaceRoot, undefined, rejectedAccessToken);
 }
 
 /** Physical readiness observation uses exactly the metadata and Git validator used by runtime spawn. */

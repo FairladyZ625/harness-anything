@@ -964,8 +964,10 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
                 const candidateTokenReader = createFleetReplicaAccessTokenReader({
                   config: edgeConfig,
                   configDir: fleetEdgeConfigDir(context.input.userRoot, authorityRepo.repoId),
-                  readUserAccessToken: async () =>
-                    resolveBoundAccessToken(await context.oidc.bind(auth, authorityRepo.canonicalRoot)),
+                  readUserAccessToken: async (rejectedAccessToken) =>
+                    resolveBoundAccessToken(
+                      await context.oidc.bind(auth, authorityRepo.canonicalRoot, undefined, rejectedAccessToken),
+                    ),
                 });
                 const discoveredLogin = context.oidc.discovery(edgeConfig.nodeId);
                 await announceSwitchoverCandidateToCenter({
@@ -1067,7 +1069,8 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             ? createFleetReplicaAccessTokenReader({
                 config: persistedConfig,
                 configDir: fleetEdgeConfigDir(context.input.userRoot, request.repoId),
-                readUserAccessToken: async () => resolveBoundAccessToken(await context.oidc.bind(auth, edgeRoot)),
+                readUserAccessToken: async (rejectedAccessToken) =>
+                  resolveBoundAccessToken(await context.oidc.bind(auth, edgeRoot, undefined, rejectedAccessToken)),
               })
             : undefined;
           return prefetchFleetEdgeMirror(
@@ -1122,8 +1125,10 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
               ...(matchingConfig?.loginCertificate ? { loginCertificate: matchingConfig.loginCertificate } : {}),
             },
             configDir: fleetEdgeConfigDir(context.input.userRoot, syncRequest.repoId),
-            readUserAccessToken: async () =>
-              resolveBoundAccessToken(await context.oidc.bind(auth, syncRequest.workspaceRoot)),
+            readUserAccessToken: async (rejectedAccessToken) =>
+              resolveBoundAccessToken(
+                await context.oidc.bind(auth, syncRequest.workspaceRoot, undefined, rejectedAccessToken),
+              ),
           });
         const receipt = await syncFleetEdgeMirror(
           { userRoot: context.input.userRoot, payload: effectiveSyncPayload },

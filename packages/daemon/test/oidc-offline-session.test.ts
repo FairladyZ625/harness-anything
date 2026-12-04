@@ -40,7 +40,7 @@ function offlineFixture(refreshExpiresIn: number, t: TestContext) {
     const serial = ++state.serial;
     state.latestRefreshToken = `refresh-${serial}`;
     return Response.json({
-      access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, serial })).toString("base64url")}.x`,
+      access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, serial, exp: Math.ceil((state.now + 60_000) / 1_000) })).toString("base64url")}.x`,
       refresh_token: state.latestRefreshToken,
       expires_in: 60,
       refresh_expires_in: refreshExpiresIn,
