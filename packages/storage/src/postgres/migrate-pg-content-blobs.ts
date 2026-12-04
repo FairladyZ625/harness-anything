@@ -1,7 +1,6 @@
 import type { Pool } from "pg";
 import { sha256Bytes } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import type { PostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
-import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import type { ContentBlobStore } from "./content-blob-store.ts";
 import { withPostgresTransaction } from "./transaction.ts";
 
@@ -145,7 +144,6 @@ export async function migratePgContentBlobsToS3(
           }
           if (!options.dryRun) verified += 1;
         } catch (error) {
-          consumeKnownError(error);
           failed.push({ sha256: row.sha256, message: error instanceof Error ? error.message : String(error) });
         }
       }
