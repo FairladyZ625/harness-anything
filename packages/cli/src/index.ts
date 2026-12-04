@@ -61,7 +61,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     (command === "restore" && !argv.includes("--drill") && !argv.includes("--help")) ||
     command === "events" ||
     (command === "migrate" &&
-      ["ledger", "completion", "agent-declaration", "settings", "writer-epoch"].includes(
+      ["ledger", "completion", "agent-declaration", "settings", "writer-epoch", "pg"].includes(
         argv[firstCliCommandIndex(argv) + 1] ?? "",
       ))
   ) {

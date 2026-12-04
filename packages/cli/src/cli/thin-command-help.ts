@@ -7,6 +7,7 @@ import {
   agentDeclarationMigrationCommand,
   completionMigrationCommand,
   generationMigrationCommand,
+  pgSchemaMigrationCommand,
   writerEpochMigrationCommand,
 } from "@harness-anything/daemon/internal/offline-storage-command";
 import { renderCliGuidance } from "./guidance-plane.ts";
@@ -31,6 +32,7 @@ export const clientLocalCommands = [
   completionMigrationCommand,
   agentDeclarationMigrationCommand,
   writerEpochMigrationCommand,
+  pgSchemaMigrationCommand,
   {
     id: "edge-upgrade",
     path: ["edge", "upgrade"],

@@ -22,6 +22,7 @@ import { maintainPgRelationCycleAuditPage } from "./pg-relation-cycle-audit.ts";
 import { backfillPgRelationReaderIndexPage } from "./pg-relation-queries.ts";
 import { withPostgresTransaction, withPostgresCommitGuard, createPostgresPool } from "../postgres/transaction.ts";
 import { dialectRuntimeRoleUnsafeQuery, ensurePoolDialectCapabilities } from "../postgres/dialect.ts";
+import { normalizePostgresRuntimeError, verifyPostgresRuntimeSchema } from "./pg-schema-migration.ts";
 import { pgEpochTransactions, type PgEpochRequest } from "../postgres/pg-epoch-transaction.ts";
 import { pgReplicationHead, pgReplicationPage } from "../postgres/pg-replication.ts";
 import type { ReplicationPosition } from "../store/replication-log.ts";
@@ -208,6 +209,7 @@ function startWorker(
           throw Object.assign(new Error("PostgreSQL runtime requires a non-owner role without BYPASSRLS"), {
             code: "pg_runtime_role_unsafe",
           });
+        await verifyPostgresRuntimeSchema(client, capabilities);
       }
     } finally {
       await client.release();
@@ -559,7 +561,7 @@ function startWorker(
         consumeKnownError(error);
         return;
       }
-      let failure = error;
+      let failure = normalizePostgresRuntimeError(error);
       if (request.op === "begin" && sessionCompletion) {
         try {
           await finishSession("ROLLBACK");
@@ -689,7 +691,7 @@ function startWorker(
         consumeKnownError(error);
         return;
       }
-      let failure = error;
+      let failure = normalizePostgresRuntimeError(error);
       try {
         await closeResources();
       } catch (closeError) {
@@ -712,7 +714,19 @@ function serializeError(value: unknown): {
 } {
   if (!(value instanceof Error)) return { name: "Error", message: String(value), fields: {} };
   const fields: Record<string, unknown> = {};
-  for (const key of ["code", "detail", "hint", "constraint", "severity", "schema", "table", "column", "position"])
+  for (const key of [
+    "code",
+    "detail",
+    "hint",
+    "constraint",
+    "severity",
+    "schema",
+    "table",
+    "column",
+    "position",
+    "nextAction",
+    "data",
+  ])
     if (key in value) fields[key] = Reflect.get(value, key);
   return { name: value.name, message: value.message, fields };
 }
