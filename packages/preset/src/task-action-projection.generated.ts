@@ -57,6 +57,7 @@ export const taskActionDescriptorProjection = {
             required: false,
             cli: { name: "--execution-id", kind: "single", error: "invalid_field" },
           },
+          { field: "arrangementId", type: "string", required: false },
           {
             field: "ttlMs",
             type: "number",

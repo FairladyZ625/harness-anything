@@ -1037,6 +1037,21 @@ test(
     git(edgeRoot, "remote", "set-url", "--push", "origin", path.join(fixture.root, "wrong-push.git"));
     await assert.rejects(claimUnknownHandoff(), { code: "edge_push_url_mismatch" });
     git(edgeRoot, "config", "--unset-all", "remote.origin.pushurl");
+    await assert.rejects(
+      edgeHost.spawnRuntime(
+        repoId,
+        {
+          agentId: "edge-worker",
+          taskId,
+          arrangementId: "mismatched-arrangement",
+          dispatchKey: "remote-edge-mismatched-arrangement",
+          prompt: "A mismatched arrangement must not claim this round.",
+        },
+        localAuth,
+      ),
+      { code: "invalid_proof" },
+      "the center must reject an arrangement id forwarded by the remote edge when it does not own the round",
+    );
     const receipt = await edgeHost.fleet.edgeRuntime(
       {
         host: "127.0.0.1",

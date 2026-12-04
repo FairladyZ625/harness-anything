@@ -438,6 +438,7 @@ export interface RemoteRuntimePersistence {
     onClaimed?: (release: () => Promise<void>) => void,
     /** Settlement reads the existing replica; only a new mission requires the center's serving cut. */
     purpose?: "settlement",
+    arrangementId?: string,
   ) => Promise<{
     readonly executionId: string;
     readonly reviewerSubmission?: Parameters<typeof import("@harness-anything/kernel").submissionDigest>[0];
