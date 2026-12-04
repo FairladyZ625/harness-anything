@@ -117,10 +117,10 @@ test("runtime cancel of a sessionless dispatch still refuses a foreign actor", a
 test("daemon recovery settles an exited sessionless dispatch and clears the doctor warning", async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-recover-sessionless-"));
   t.after(() => removeTempRepository(rootDir));
-  execFileSync("git.exe", ["init", "--quiet"], { cwd: rootDir });
-  execFileSync("git.exe", ["config", "user.name", "Sessionless Runtime Test"], { cwd: rootDir });
-  execFileSync("git.exe", ["config", "user.email", "sessionless@example.invalid"], { cwd: rootDir });
-  execFileSync("git.exe", ["commit", "--allow-empty", "--quiet", "-m", "fixture base"], { cwd: rootDir });
+  execFileSync("git", ["init", "--quiet"], { cwd: rootDir });
+  execFileSync("git", ["config", "user.name", "Sessionless Runtime Test"], { cwd: rootDir });
+  execFileSync("git", ["config", "user.email", "sessionless@example.invalid"], { cwd: rootDir });
+  execFileSync("git", ["commit", "--allow-empty", "--quiet", "-m", "fixture base"], { cwd: rootDir });
   const ids = { dispatchId, instanceId: "instance-1", source: "local" as const },
     published: Array<{ type: string; payload: Record<string, unknown> }> = [],
     events: AgentRuntimeEventV1[] = [
