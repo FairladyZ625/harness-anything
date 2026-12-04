@@ -1,6 +1,7 @@
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { randomUUID } from "node:crypto";
 import { exponentialBackoffMs, runDaemonRetry } from "./daemon-retry.ts";
+import { isFleetTransportError } from "./fleet/fleet-endpoints.ts";
 import { timeDispatchStage } from "./dispatch-stage-clock.ts";
 export { raceLifetime } from "./daemon-retry.ts";
 import { waitForFleetReplicaRevision, waitForFleetReplicaSequence } from "./fleet/replica-sync.ts";
@@ -44,6 +45,7 @@ export function fleetEdgeBackoffMs(attempt: number): number {
 }
 
 function retryableEdgeError(error: unknown): boolean {
+  if (isFleetTransportError(error)) return true;
   if (error instanceof FleetRemoteErrorClass) return error.retryable;
   const code =
     typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : null;

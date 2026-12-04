@@ -56,6 +56,9 @@ import {
   resolveFleetEdgeRepoIdForRoot,
 } from "./client/fleet-edge-config.ts";
 import { reportFleetDeviceLogin, readFleetLoginAuthorityClient } from "./fleet/peer.ts";
+import { FleetEndpointSelector } from "./fleet/fleet-endpoints.ts";
+import { runFleetEdgeRetry } from "./fleet-edge-write.ts";
+import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { oidcCenterSelections } from "./oidc-center-selection.ts";
 import { errorMessageWithCause } from "./error-cause.ts";
 import {
@@ -73,7 +76,28 @@ export function createIdentitySession(userRoot: string, ports: Partial<OidcSessi
       centers: oidcCenterSelections(userRoot),
       readFleetEdgeConfig: (target: string) => readFleetEdgeConfigForRoot(userRoot, target),
       reportFleetDeviceLogin,
-      readFleetLoginAuthorityClient,
+      readFleetLoginAuthorityClient: (target) => {
+        const endpoints = target.endpoints
+          ? [
+              {
+                host: target.hostname ?? "127.0.0.1",
+                port: target.port,
+                ...(target.servername ? { servername: target.servername } : {}),
+                priority: 0,
+              },
+              ...target.endpoints,
+            ]
+          : undefined;
+        const endpointSelector = endpoints ? new FleetEndpointSelector(endpoints) : undefined;
+        return runFleetEdgeRetry({
+          timeoutMs: daemonProtocolFleetPolicy.defaultValue.fleet.helloTimeoutMs,
+          write: () =>
+            readFleetLoginAuthorityClient({
+              ...target,
+              ...(endpoints ? { endpoints, endpointSelector } : {}),
+            }),
+        });
+      },
       errorMessageWithCause,
       fetchWithTlsCa,
       probeSystemCaTrust,

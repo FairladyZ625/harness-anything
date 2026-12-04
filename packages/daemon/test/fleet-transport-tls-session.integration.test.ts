@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { connect, createServer } from "node:tls";
 import { createServer as createNetServer, type Socket } from "node:net";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { reviewDispatchDiagnostic } from "@harness-anything/application/internal/queries/review-dispatch-failure-read.ts";
@@ -18,6 +19,7 @@ import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import {
   readFleetRepositoryMetadataClient,
   runFleetWriteClient,
+  runFleetTaskCommandClient,
   openPeer,
   readFleetOperationalClient,
   type FleetWriteClientOptions,
@@ -32,6 +34,8 @@ import {
 import { fleetFixture, rawPeer, replicaQuota, splitWrite, waitForReceiptCommit } from "./fleet-tls-session.fixture.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { fleetMirrorCutFile, locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
+import { FleetEndpointSelector } from "../src/daemon-host/fleet/fleet-endpoints.ts";
+import { runFleetEdgeRetry } from "../src/daemon-host/fleet-edge-write.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
 import { lifecycleReadFor } from "./dispatch-lifecycle-read.fixtures.ts";
 type RoundTripOptions = FleetWriteClientOptions & { readonly viewRoot: string };
@@ -760,6 +764,59 @@ test(
     }
   },
 );
+test(
+  "Fleet RPC rotates from a refused primary to a secondary TLS endpoint and writes once",
+  { timeout: 60_000 },
+  async (t) => {
+    const fixture = await fleetFixture(t);
+    t.after(() => fixture.close());
+    const center = await fixture.center(),
+      reservation = createNetServer();
+    await new Promise<void>((resolve) => reservation.listen(0, "127.0.0.1", resolve));
+    const primaryPort = (reservation.address() as { readonly port: number }).port;
+    await new Promise<void>((resolve, reject) => reservation.close((error) => (error ? reject(error) : resolve())));
+    const endpoints = [
+      { host: "127.0.0.1", port: primaryPort, priority: 0 },
+      { host: "127.0.0.1", port: center.port, servername: "localhost", priority: 1 },
+    ];
+    const opId = randomUUID(),
+      before = fixture.eventCount(),
+      command = () =>
+        runFleetEdgeRetry({
+          timeoutMs: 20_000,
+          write: () =>
+            runFleetTaskCommandClient({
+              endpoints,
+              endpointSelector: selector,
+              port: primaryPort,
+              ca: fixture.cert,
+              servername: "localhost",
+              nodeId: fixture.subject.nodeId,
+              credential: "machine-secret",
+              readAccessToken: fixture.owners.readAccessToken(fixture.subject.nodeId),
+              repoId: fixture.subject.repoId,
+              taskId: null,
+              opId,
+              action: {
+                kind: "fact-record",
+                statement: "A refused primary endpoint selected the TLS fallback.",
+                evidenceSource: "test:fleet-endpoint-failover",
+                confidence: "high",
+                memoryClass: "semantic",
+                memoryTags: [],
+              } as never,
+              waitMs: 5_000,
+              timeoutMs: 10_000,
+            }),
+        });
+    const selector = new FleetEndpointSelector(endpoints),
+      receipt = await command();
+    assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    assert.equal(receipt.opId, opId);
+    assert.equal(fixture.eventCount(), before + 1);
+  },
+);
+
 test("Fleet connection timeout remains distinct from response timeout", async () => {
   const sockets: Socket[] = [],
     server = createNetServer((socket) => sockets.push(socket));

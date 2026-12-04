@@ -3,6 +3,7 @@ import { readAgentEntityDeclarationSource } from "./agent-entities.ts";
 import { fleetMirrorTaskPaths } from "./fleet-edge-mirror.ts";
 import { readEdgeRuntimeRepository } from "./fleet-edge-runtime-read.ts";
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
+import { FleetEndpointSelector, fleetConfigEndpoints } from "./fleet/fleet-endpoints.ts";
 import { explainEdgeTaskConsentScopeMismatch } from "./repo-cell-task-consent-errors.ts";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
 // Edge-side product write path: routes one `ha task ...` write command through
@@ -89,6 +90,13 @@ export interface FleetEdgeTaskRequest {
     readonly port: number;
     readonly caPath: string;
     readonly servername?: string;
+    readonly endpoints?: readonly {
+      readonly host: string;
+      readonly port: number;
+      readonly servername?: string;
+      readonly priority: number;
+    }[];
+    readonly loginUrls?: readonly string[];
     readonly spkiSha256?: string;
     readonly spkiPinOnly?: true;
     readonly nodeId: string;
@@ -379,10 +387,14 @@ export async function runFleetEdgeTask(
       ? payload.waitTimeoutMs
       : daemonProtocolFleetPolicy.defaultValue.fleet.taskWaitTimeoutMs;
   let opId = randomUUID();
+  const endpoints = fleetConfigEndpoints(payload),
+    endpointSelector = new FleetEndpointSelector(endpoints);
   const peer = {
     readAccessToken,
     hostname: payload.host,
     port: payload.port,
+    endpoints,
+    endpointSelector,
     ca: readFileSync(payload.caPath, "utf8"),
     servername: payload.servername,
     ...(payload.spkiSha256 ? { spkiSha256: payload.spkiSha256 } : {}),
@@ -554,7 +566,7 @@ export async function runFleetEdgeTask(
             timeoutMs: remaining + daemonProtocolFleetPolicy.defaultValue.fleet.receiptResponseOverheadMs,
             docChanges: bundle === null ? undefined : bundle.docChanges,
             mirrorBaseCut: bundle === null ? undefined : bundle.mirrorBaseCut,
-          } as Parameters<typeof runFleetTaskCommandClient>[0];
+          } as unknown as Parameters<typeof runFleetTaskCommandClient>[0];
           return action.kind === "doc-show" && action.offset === undefined
             ? runFleetDocShowRange({
                 peer: commandPeer,

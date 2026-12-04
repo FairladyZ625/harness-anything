@@ -498,6 +498,7 @@ test("beginDevice retries transient pre-response ECONNRESET and fails fast on TL
     deviceAttempts = 0,
     reportAttempts = 0,
     userinfoAttempts = 0;
+  const requestedUrls: string[] = [];
 
   const tlsResetError = () =>
     Object.assign(new Error("Client network socket disconnected before secure TLS connection was established"), {
@@ -514,6 +515,7 @@ test("beginDevice retries transient pre-response ECONNRESET and fails fast on TL
       host: "10.0.0.1",
       port: 443,
       caPath: path.join(root, "ca.pem"),
+      loginUrls: ["https://identity.example.test", "https://identity-fallback.example.test"],
       nodeId: "edge-1",
       credential: "node-secret",
     }),
@@ -538,6 +540,7 @@ test("beginDevice retries transient pre-response ECONNRESET and fails fast on TL
     now: () => now,
     fetch: async (input) => {
       const url = String(input);
+      requestedUrls.push(url);
       if (url.endsWith("/.well-known/openid-configuration")) {
         discoveryAttempts += 1;
         if (discoveryAttempts === 1) throw new TypeError("fetch failed", { cause: tlsResetError() });
@@ -577,6 +580,7 @@ test("beginDevice retries transient pre-response ECONNRESET and fails fast on TL
   assert.equal(begun.userCode, "EASY-TIER");
   assert.equal(authorityAttempts, 3, "readFleetLoginAuthorityClient retried transient TLS ECONNRESET");
   assert.equal(discoveryAttempts, 2, "OIDC discovery retried transient ECONNRESET");
+  assert.ok(requestedUrls.some((url) => url.startsWith("https://identity-fallback.example.test/")));
   assert.equal(deviceAttempts, 2, "device authorization retried transient ECONNRESET");
   assert.equal(reportAttempts, 2, "reportFleetDeviceLogin retried transient TLS ECONNRESET");
 

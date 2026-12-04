@@ -12,6 +12,7 @@ import path from "node:path";
 import { readFileSync } from "node:fs";
 import type { FleetRuntimeInstanceSummary } from "./command-protocol.ts";
 import type { FleetPeerOptions } from "./peer.ts";
+import { FleetEndpointSelector, fleetConfigEndpoints } from "./fleet-endpoints.ts";
 import { unregisterFleetNodeClient } from "./peer.ts";
 import { text } from "../access-admin-utils.ts";
 import type { JsonObject } from "../protocol/json-rpc-types.ts";
@@ -23,7 +24,12 @@ import { executionCredentialRejected } from "../runtime-execution-credential.ts"
 import type { RepoTaskAction } from "../repo-cell-types.ts";
 import type { FleetEdgeRuntimeRequest } from "../fleet-edge-runtime.ts";
 import { FleetEdgeTaskError, runFleetEdgeTask } from "../fleet-edge-task.ts";
-import { readFleetOperationalClient, readFleetRepositoryMetadataClient, raceLifetime } from "../fleet-edge-write.ts";
+import {
+  readFleetOperationalClient,
+  readFleetRepositoryMetadataClient,
+  raceLifetime,
+  runFleetEdgeRetry,
+} from "../fleet-edge-write.ts";
 import { forwardingIntentIssue, type ForwardingIntent } from "./forwarding-intent.ts";
 import { resolveDecisionReviewAction } from "../repo-cell-action-parse.ts";
 
@@ -105,13 +111,19 @@ export async function forward(input: {
   if (input.intent.kind === "operational-read") {
     const bound = await bindPersonSession(input, workspaceRoot);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    const { runtimeReadPeer } = runtimeForwardingContext(config, readAccessToken);
+    const { runtimeReadPeer } = runtimeForwardingContext(config, readAccessToken),
+      method = input.intent.method;
     return raceLifetime(
-      readFleetOperationalClient({
-        ...runtimeReadPeer,
-        method: input.intent.method,
-        payload: input.intent.inputs,
-        connectionSignal: signal,
+      runFleetEdgeRetry({
+        timeoutMs: config.waitTimeoutMs ?? 5_000,
+        ...(signal ? { signal } : {}),
+        write: () =>
+          readFleetOperationalClient({
+            ...runtimeReadPeer,
+            method,
+            payload: input.intent.inputs,
+            connectionSignal: signal,
+          }),
       }),
       signal,
     );
@@ -144,7 +156,7 @@ export async function forward(input: {
     return raceLifetime(
       input.runRuntime(
         {
-          ...config,
+          ...(config as unknown as JsonObject),
           method: "repo.schedule.run",
           action: { ...runtimeAction, kind: action.kind } as JsonObject,
         },
@@ -186,7 +198,7 @@ export async function forward(input: {
       forwardedRuntimeAuthContext.run(forwardedAuth, () =>
         input.runRuntime(
           {
-            ...config,
+            ...(config as unknown as JsonObject),
             method: "repo.decision.dispatchReview",
             action: { ...runtimeAction, kind: action.kind } as JsonObject,
           },
@@ -241,7 +253,7 @@ export async function forward(input: {
   ) {
     const edgeCancellation = await input.runRuntime(
       {
-        ...config,
+        ...(config as unknown as JsonObject),
         method: "repo.agentRuntime.cancel",
         action: {
           runtimeSessionId: input.auth.executionPrincipal.runtimeSessionId,
@@ -302,6 +314,7 @@ export function runtimeForwardingContext(
   readAccessToken: (rejectedAccessToken?: string) => Promise<string | undefined>,
 ) {
   const centerWriteWaitMs = request.waitTimeoutMs ?? 30_000,
+    endpoints = fleetConfigEndpoints(request),
     peer: FleetPeerOptions = {
       hostname: request.host,
       port: request.port,
@@ -313,6 +326,8 @@ export function runtimeForwardingContext(
       credential: request.credential,
       repoId: request.repoId,
       readAccessToken,
+      endpoints,
+      endpointSelector: new FleetEndpointSelector(endpoints),
     };
   return {
     request,
@@ -364,10 +379,15 @@ async function observeForwardedReviewReadiness(input: {
   let candidates;
   try {
     candidates = parseNodeAutoDispatchSnapshot(
-      await readFleetOperationalClient({
-        ...input.peer,
-        method: "repo.tasks.autoDispatchCandidates",
-        payload: {},
+      await runFleetEdgeRetry({
+        timeoutMs: input.config.waitTimeoutMs ?? 5_000,
+        ...(input.peer.signal ? { signal: input.peer.signal } : {}),
+        write: () =>
+          readFleetOperationalClient({
+            ...input.peer,
+            method: "repo.tasks.autoDispatchCandidates",
+            payload: {},
+          }),
       }),
     ).candidates.filter(
       (row) => row.kind === "review" && row.requiredNodeId === input.config.nodeId && taskIds.has(row.taskId),

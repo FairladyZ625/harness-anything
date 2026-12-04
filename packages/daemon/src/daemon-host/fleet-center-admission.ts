@@ -252,6 +252,8 @@ export interface FleetEdgeSyncRequest {
     readonly port: number;
     readonly caPath: string;
     readonly servername?: string;
+    readonly endpoints?: FleetEdgeConfig["endpoints"];
+    readonly loginUrls?: FleetEdgeConfig["loginUrls"];
     readonly spkiSha256?: string;
     readonly spkiPinOnly?: boolean;
     readonly trustAnchors?: FleetEdgeTrustAnchors;
@@ -414,6 +416,8 @@ export interface FleetEdgeRepointRequest {
     | "port"
     | "caPath"
     | "servername"
+    | "endpoints"
+    | "loginUrls"
     | "spkiSha256"
     | "spkiPinOnly"
     | "trustAnchors"
@@ -596,6 +600,11 @@ export async function repointFleetEdgeMirrorFenced(
     port: request.port,
     ca: material(request.caPath, "--ca"),
     ...(request.servername ? { servername: request.servername } : {}),
+    ...(request.endpoints
+      ? { endpoints: request.endpoints }
+      : previous?.endpoints
+        ? { endpoints: previous.endpoints }
+        : {}),
     spkiSha256: request.spkiSha256,
     ...(request.spkiPinOnly ? { spkiPinOnly: true } : {}),
     nodeId: request.nodeId,
@@ -772,6 +781,11 @@ function buildEdgeConnectionConfig(
     nodeId: request.nodeId,
     credential: request.credential,
     ...(loginUrl ? { loginUrl } : {}),
+    ...(request.loginUrls
+      ? { loginUrls: request.loginUrls }
+      : previous?.loginUrls
+        ? { loginUrls: previous.loginUrls }
+        : {}),
     ...(loginRealm ? { loginRealm } : {}),
     ...(loginServername ? { loginServername } : {}),
     ...(loginBrowserUrl ? { loginBrowserUrl } : {}),

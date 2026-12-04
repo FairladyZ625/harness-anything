@@ -4,6 +4,8 @@ import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/dom
 import { uploadFleetChange, uploadFleetFile } from "./upload-client.ts";
 import { encodeFleetFrames, FleetTransferAssembler } from "./command-transfer.ts";
 import { tlsPeerIdentityOptions } from "../tls-ca-certificate.ts";
+import type { FleetEdgeEndpoint } from "../client/fleet-edge-config.ts";
+import { FleetEndpointSelector, isFleetTransportError } from "./fleet-endpoints.ts";
 import { checkServerIdentity, connect, type TLSSocket } from "node:tls";
 import { createHash, hash, X509Certificate } from "node:crypto";
 import { isIP } from "node:net";
@@ -64,6 +66,8 @@ export interface FleetEdgeChange {
   readonly mediaType?: string;
 }
 export interface FleetPeerOptions {
+  readonly endpoints?: readonly FleetEdgeEndpoint[];
+  readonly endpointSelector?: FleetEndpointSelector;
   readonly readAccessToken?: (rejectedAccessToken?: string) => Promise<string | undefined>;
   readonly sessionCapabilities?: readonly string[];
   readonly executionCredential?: string;
@@ -113,6 +117,12 @@ export class FleetRemoteError extends Error {
     this.retryable = frame.retryable;
     this.resumeOffset = frame.resumeOffset;
     this.centerMoved = frame.centerMoved;
+  }
+}
+class FleetConnectionTimeoutError extends Error {
+  readonly code = "ETIMEDOUT";
+  constructor() {
+    super("Fleet connection timeout");
   }
 }
 
@@ -238,6 +248,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     failureReport: Promise<void> | undefined;
   socket.on("error", (error) => {
     closed ??= error;
+    if (isFleetTransportError(error)) options.endpointSelector?.reportFailure(error);
   });
   socket.once("close", () => {
     closed ??= new Error("replication connection closed");
@@ -442,6 +453,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         if (closed) throw closed;
         const flushed = socket.write(serializeReplicationWireFrame(frame));
         if (frame.type === "replica.ack") {
+          options.endpointSelector?.reportSuccess();
           const changedPaths = pendingChangedPaths;
           pendingChangedPaths = new Set();
           await options.onApplied?.(frame.applied, changedPaths ? [...changedPaths] : undefined);
@@ -1089,20 +1101,29 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
             : setTimeout(() => controller.abort(new Error("Fleet response timeout")), timeout);
       try {
         const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
-        const token = await send(frame, signal),
+        const token = await send(frame, signal).catch((error: unknown) => {
+            if (isFleetTransportError(error)) options.endpointSelector?.reportFailure(error);
+            throw error;
+          }),
           remaining = () => (timeout === null ? null : Math.max(1, timeout - (Date.now() - startedAt)));
         try {
-          return await next(remaining(), signal);
+          const response = await next(remaining(), signal);
+          options.endpointSelector?.reportSuccess();
+          return response;
         } catch (error) {
           if (
             !(error instanceof FleetRemoteError) ||
             (error.code !== "human_confirmation_required" && error.code !== "authentication_required") ||
             token === undefined
-          )
+          ) {
+            if (isFleetTransportError(error)) options.endpointSelector?.reportFailure(error);
             throw error;
+          }
           const refreshed = await send(frame, signal, token);
           if (!refreshed || refreshed === token) throw error;
-          return await next(remaining(), signal);
+          const response = await next(remaining(), signal);
+          options.endpointSelector?.reportSuccess();
+          return response;
         }
       } finally {
         if (timer) clearTimeout(timer);
@@ -1398,6 +1419,7 @@ function peerSocket(options: Omit<FleetPeerOptions, "repoId">): Promise<TLSSocke
     return Promise.reject(
       new FleetPinError("pin_mismatch", "SPKI-pin-only transport requires a valid lowercase SHA-256 spkiSha256 pin."),
     );
+  const endpoint = options.endpointSelector?.current();
   return new Promise((resolve, reject) => {
     let settled = false;
     const timeoutMs = options.timeoutMs ?? daemonProtocolFleetPolicy.defaultValue.fleet.helloTimeoutMs,
@@ -1405,20 +1427,24 @@ function peerSocket(options: Omit<FleetPeerOptions, "repoId">): Promise<TLSSocke
       expectedServername = options.servername ?? "localhost";
     const socket = connect(
       {
-        host: options.hostname ?? "127.0.0.1",
-        port: options.port,
+        host: endpoint?.host ?? options.hostname ?? "127.0.0.1",
+        port: endpoint?.port ?? options.port,
         ...(spkiPinOnly ? {} : { ca: options.ca }),
-        ...tlsPeerIdentityOptions(expectedServername),
+        ...tlsPeerIdentityOptions(endpoint?.servername ?? expectedServername),
         rejectUnauthorized: !spkiPinOnly,
       },
       () => {
         const pinned = spkiPinOnly
-          ? Promise.resolve().then(() => verifyPinnedPeerIdentity(socket, expectedServername, options.spkiSha256!))
+          ? Promise.resolve().then(() =>
+              verifyPinnedPeerIdentity(socket, endpoint?.servername ?? expectedServername, options.spkiSha256!),
+            )
           : options.spkiSha256
             ? probeFleetEdgeCenterAddress({
-                hostname: options.hostname ?? "127.0.0.1",
-                port: options.port,
-                ...(options.servername ? { servername: options.servername } : {}),
+                hostname: endpoint?.host ?? options.hostname ?? "127.0.0.1",
+                port: endpoint?.port ?? options.port,
+                ...((endpoint?.servername ?? options.servername)
+                  ? { servername: endpoint?.servername ?? options.servername }
+                  : {}),
                 spkiSha256: options.spkiSha256,
                 socket,
               })
@@ -1434,6 +1460,7 @@ function peerSocket(options: Omit<FleetPeerOptions, "repoId">): Promise<TLSSocke
       },
     );
     const onError = (error: Error) => {
+      if (isFleetTransportError(error)) options.endpointSelector?.reportFailure(error);
       finish(() => {
         socket.destroy();
         reject(error);
@@ -1450,7 +1477,7 @@ function peerSocket(options: Omit<FleetPeerOptions, "repoId">): Promise<TLSSocke
     const timer = Number.isFinite(timeoutMs)
       ? setTimeout(
           () => {
-            const error = new Error("Fleet connection timeout");
+            const error = new FleetConnectionTimeoutError();
             finish(() => {
               socket.destroy();
               reject(error);

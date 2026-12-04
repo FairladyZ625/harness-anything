@@ -15,16 +15,25 @@ import {
 // storage graph (pglite, pg, projections) into that process for one synchronous write.
 import { removeFileDurably, writeFileDurably } from "../../../../storage/src/durable-file.ts";
 export type { FleetEdgeTrustAnchors };
+export interface FleetEdgeEndpoint {
+  readonly host: string;
+  readonly port: number;
+  readonly servername?: string;
+  readonly priority: number;
+}
 export interface FleetEdgeConfig {
   readonly repoId: string;
   readonly host: string;
   readonly port: number;
   readonly caPath: string;
   readonly servername?: string;
+  /** Additional TLS listeners for transport failover. The legacy host/port pair remains primary. */
+  readonly endpoints?: readonly FleetEdgeEndpoint[];
   readonly spkiSha256?: string;
   readonly spkiPinOnly?: true;
   readonly trustAnchors?: FleetEdgeTrustAnchors;
   readonly loginUrl?: string;
+  readonly loginUrls?: readonly string[];
   readonly loginRealm?: string;
   readonly loginServername?: string;
   readonly loginBrowserUrl?: string;
@@ -133,6 +142,40 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     fail("spkiSha256 must be a lowercase SHA-256 digest when present");
   if (row.spkiPinOnly !== undefined && row.spkiPinOnly !== true) fail("spkiPinOnly must be true when present");
   if (row.spkiPinOnly === true && !text("spkiSha256")) fail("spkiPinOnly requires spkiSha256");
+  let endpoints: FleetEdgeEndpoint[] | undefined;
+  if (row.endpoints !== undefined) {
+    if (!Array.isArray(row.endpoints) || row.endpoints.length === 0)
+      fail("endpoints must be a non-empty array when present");
+    const rawEndpoints = row.endpoints as unknown[];
+    endpoints = rawEndpoints.map((raw: unknown, index: number) => {
+      if (raw === null || typeof raw !== "object" || Array.isArray(raw)) fail(`endpoints[${index}] must be an object`);
+      const endpoint = raw as Record<string, unknown>,
+        host = endpoint.host,
+        port = Number(endpoint.port),
+        priority = Number(endpoint.priority);
+      if (typeof host !== "string" || host.length === 0) fail(`endpoints[${index}].host must be a non-empty string`);
+      if (!Number.isSafeInteger(port) || port < 0 || port > 65535)
+        fail(`endpoints[${index}].port must be an integer from 0 to 65535`);
+      if (!Number.isSafeInteger(priority)) fail(`endpoints[${index}].priority must be an integer`);
+      if (
+        endpoint.servername !== undefined &&
+        (typeof endpoint.servername !== "string" || endpoint.servername.length === 0)
+      )
+        fail(`endpoints[${index}].servername must be a non-empty string when present`);
+      return {
+        host: host as string,
+        port,
+        priority,
+        ...(endpoint.servername === undefined ? {} : { servername: endpoint.servername as string }),
+      };
+    });
+  }
+  let loginUrls: string[] | undefined;
+  if (row.loginUrls !== undefined) {
+    if (!Array.isArray(row.loginUrls) || row.loginUrls.some((url) => typeof url !== "string" || url.length === 0))
+      fail("loginUrls must be a non-empty string array when present");
+    loginUrls = [...new Set(row.loginUrls as string[])];
+  }
   const port = Number(row.port),
     quotaBytes = Number(row.quotaBytes);
   if (!Number.isSafeInteger(port) || port < 0 || port > 65535) fail("port must be an integer from 0 to 65535");
@@ -169,10 +212,12 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     port,
     caPath: text("caPath")!,
     ...(text("servername") ? { servername: text("servername") } : {}),
+    ...(endpoints ? { endpoints } : {}),
     ...(text("spkiSha256") ? { spkiSha256: text("spkiSha256") } : {}),
     ...(row.spkiPinOnly === true ? { spkiPinOnly: true } : {}),
     ...(trustAnchors ? { trustAnchors } : {}),
     ...(text("loginUrl") ? { loginUrl: text("loginUrl") } : {}),
+    ...(loginUrls ? { loginUrls } : {}),
     ...(text("loginRealm") ? { loginRealm: text("loginRealm") } : {}),
     ...(text("loginServername") ? { loginServername: text("loginServername") } : {}),
     ...(text("loginBrowserUrl") ? { loginBrowserUrl: text("loginBrowserUrl") } : {}),

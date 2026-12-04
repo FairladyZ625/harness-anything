@@ -4,6 +4,9 @@ import { consumeKnownError, type OidcLoginAuthority } from "@harness-anything/ke
 import { fetchWithTlsCa } from "../tls-ca-certificate.ts";
 import { systemCaCertificates } from "../tls-ca-certificate.ts";
 import { readFleetLoginAuthorityClient } from "./peer.ts";
+import { FleetEndpointSelector, fleetConfigEndpoints, isFleetTransportError } from "./fleet-endpoints.ts";
+import { runFleetEdgeRetry } from "../fleet-edge-write.ts";
+import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import type { FleetEdgeConfig } from "../client/fleet-edge-config.ts";
 
 type ReplicaAccessConfig = Pick<
@@ -13,12 +16,14 @@ type ReplicaAccessConfig = Pick<
   | "caPath"
   | "servername"
   | "loginUrl"
+  | "loginUrls"
   | "loginRealm"
   | "loginServername"
   | "loginCertificate"
   | "spkiSha256"
   | "nodeId"
   | "credential"
+  | "endpoints"
 > & { readonly spkiPinOnly?: boolean };
 
 export type FleetReplicaAccessTokenReader = ((rejectedAccessToken?: string) => Promise<string | undefined>) & {
@@ -67,34 +72,66 @@ export function createFleetReplicaAccessTokenReader(input: {
     }
     lastUserToken = null;
     if (replicaLoginAuthority === undefined) {
-      const centerAuthority =
-        input.config.loginUrl && (!input.config.loginRealm || input.config.spkiSha256)
-          ? await readFleetLoginAuthorityClient({
-              hostname: input.config.host,
-              port: input.config.port,
-              ca: readFileSync(
-                path.isAbsolute(input.config.caPath)
-                  ? input.config.caPath
-                  : path.resolve(input.configDir, input.config.caPath),
-              ),
-              ...(input.config.servername ? { servername: input.config.servername } : {}),
-              ...(input.config.spkiSha256 ? { spkiSha256: input.config.spkiSha256 } : {}),
-              ...(input.config.spkiPinOnly ? { spkiPinOnly: true } : {}),
-              nodeId: input.config.nodeId,
-              credential: input.config.credential,
-            })
-          : null;
-      replicaLoginAuthority = resolveFleetReplicaAuthority(input.config, centerAuthority);
+      const endpoints = fleetConfigEndpoints(input.config),
+        endpointSelector = new FleetEndpointSelector(endpoints),
+        centerAuthority =
+          (input.config.loginUrl || input.config.loginUrls?.length) &&
+          (!input.config.loginRealm || input.config.spkiSha256)
+            ? await runFleetEdgeRetry({
+                timeoutMs: daemonProtocolFleetPolicy.defaultValue.fleet.helloTimeoutMs,
+                write: () =>
+                  readFleetLoginAuthorityClient({
+                    hostname: input.config.host,
+                    port: input.config.port,
+                    ca: readFileSync(
+                      path.isAbsolute(input.config.caPath)
+                        ? input.config.caPath
+                        : path.resolve(input.configDir, input.config.caPath),
+                    ),
+                    ...(input.config.servername ? { servername: input.config.servername } : {}),
+                    ...(input.config.spkiSha256 ? { spkiSha256: input.config.spkiSha256 } : {}),
+                    ...(input.config.spkiPinOnly ? { spkiPinOnly: true } : {}),
+                    nodeId: input.config.nodeId,
+                    credential: input.config.credential,
+                    endpointSelector,
+                  }),
+              })
+            : null;
+      replicaLoginAuthority = resolveFleetReplicaAuthority(
+        { ...input.config, loginUrl: input.config.loginUrl ?? input.config.loginUrls?.[0] },
+        centerAuthority,
+      );
     }
     const loginAuthority = replicaLoginAuthority;
     if (!loginAuthority) return undefined;
-    return requestFleetReplicaToken({
-      ...loginAuthority,
-      nodeId: input.config.nodeId,
-      credential: input.config.credential,
-      ca: loginAuthority.certificate ?? input.config.loginCertificate ?? systemCaCertificates(),
-      ...(input.config.loginServername ? { servername: input.config.loginServername } : {}),
-    });
+    const loginUrls = [
+      ...new Set([...(input.config.loginUrl ? [input.config.loginUrl] : []), ...(input.config.loginUrls ?? [])]),
+    ];
+    let tokenError: unknown;
+    for (const loginUrl of loginUrls) {
+      try {
+        return await requestFleetReplicaToken({
+          ...loginAuthority,
+          url: loginUrl,
+          nodeId: input.config.nodeId,
+          credential: input.config.credential,
+          ca: loginAuthority.certificate ?? input.config.loginCertificate ?? systemCaCertificates(),
+          ...(input.config.loginServername ? { servername: input.config.loginServername } : {}),
+        });
+      } catch (error) {
+        tokenError = error;
+        const code =
+          typeof error === "object" && error !== null && "cause" in error
+            ? (error as { cause?: unknown }).cause
+            : error;
+        const transportCode =
+          typeof code === "object" && code !== null && "code" in code ? (code as { code?: unknown }).code : null;
+        if (!isFleetTransportError({ code: transportCode })) throw error;
+        consumeKnownError(error);
+      }
+    }
+    if (tokenError !== undefined) throw tokenError;
+    return undefined;
   }) as (() => Promise<string | undefined>) & {
     onCenterError: (error: unknown) => void;
   };

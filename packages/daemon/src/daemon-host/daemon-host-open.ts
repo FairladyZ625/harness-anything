@@ -2,6 +2,7 @@ import { configuredDaemonAttachTimeoutMs } from "./attach-timeout.ts";
 import type { DaemonHostOpenInput } from "./daemon-host-types.ts";
 import { readHostFleetRuntimeInstances } from "./fleet/node-session-status.ts";
 import { createFleetMemberDeviceLink } from "./fleet/peer.ts";
+import { FleetEndpointSelector, fleetConfigEndpoints } from "./fleet/fleet-endpoints.ts";
 import { forward, resolveRuntimeLocation, type RuntimeForwardingRequest } from "./fleet/forwarding-port.ts";
 import {
   forwardingIntentForAction,
@@ -1487,6 +1488,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       const refreshEdgeReplicaStatus = (): void => refreshRepoReplicaStatus(repo.repoId);
       const task = runFleetReplicaSync({
         readAccessToken,
+        endpointSelector: new FleetEndpointSelector(fleetConfigEndpoints(config)),
         hostname: config.host,
         port: config.port,
         ca: readFileSync(caPath),

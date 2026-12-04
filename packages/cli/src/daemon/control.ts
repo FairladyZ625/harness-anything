@@ -447,6 +447,8 @@ async function fleetControl(
       quotaBytes: Number(edgeInputs.quotaBytes),
       workspaceRoot: edgeTarget.canonicalRoot,
       ...(edgeInputs.servername ? { servername: edgeInputs.servername } : {}),
+      ...(edgeInputs.endpoints ? { endpoints: edgeInputs.endpoints.map((endpoint) => ({ ...endpoint })) } : {}),
+      ...(edgeInputs.loginUrls ? { loginUrls: [...edgeInputs.loginUrls] } : {}),
       timeoutMs: flag("--timeout-ms") ? Number(flag("--timeout-ms")) : 60_000,
     } as JsonObject;
   }

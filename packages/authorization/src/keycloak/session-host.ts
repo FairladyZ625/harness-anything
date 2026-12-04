@@ -9,6 +9,13 @@ export interface KeycloakEdgeLogin {
   readonly nodeId: string;
   readonly credential: string;
   readonly loginUrl?: string;
+  readonly endpoints?: readonly {
+    readonly host: string;
+    readonly port: number;
+    readonly servername?: string;
+    readonly priority: number;
+  }[];
+  readonly loginUrls?: readonly string[];
   readonly loginServername?: string;
   readonly loginBrowserUrl?: string;
   readonly loginCertificate?: string;
@@ -21,6 +28,7 @@ interface FleetTarget {
   readonly spkiSha256?: string;
   readonly nodeId: string;
   readonly credential: string;
+  readonly endpoints?: KeycloakEdgeLogin["endpoints"];
 }
 interface Selection {
   readonly issuer: string;

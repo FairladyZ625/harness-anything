@@ -1180,7 +1180,7 @@ export class OidcSessionService {
     return JSON.parse(readFileSync(file, "utf8")) as RbacConfig;
   }
 
-  async #loginAuthority(target?: string): Promise<OidcLoginAuthority> {
+  async #loginAuthority(target?: string): Promise<OidcLoginAuthority & { readonly fallbackUrls?: readonly string[] }> {
     if (target && this.#ports.loginAuthority) return this.#ports.loginAuthority(target);
     const edge = target ? this.#host.readFleetEdgeConfig(target) : null;
     if (edge) {
@@ -1193,6 +1193,7 @@ export class OidcSessionService {
         spkiSha256: edge.spkiSha256,
         nodeId: edge.nodeId,
         credential: edge.credential,
+        endpoints: edge.endpoints,
       });
       return {
         ...authority,
@@ -1200,6 +1201,9 @@ export class OidcSessionService {
         ...(edge.loginServername ? { servername: edge.loginServername } : {}),
         ...(edge.loginBrowserUrl ? { browserUrl: edge.loginBrowserUrl } : {}),
         ...(edge.loginCertificate ? { certificate: edge.loginCertificate } : {}),
+        ...(edge.loginUrls
+          ? { fallbackUrls: [...new Set([...(edge.loginUrl ? [edge.loginUrl] : []), ...edge.loginUrls])] }
+          : {}),
         clientSecret: edge.credential,
       };
     }
@@ -1234,7 +1238,7 @@ export class OidcSessionService {
       selected = mustRefreshAuthority ? undefined : this.#centers.read(target);
     if (selected) return { ...selected, sessionStore: this.#sessionStore(selected.issuer, selected.authority.realm) };
     const authority = authorityOverride ?? (await this.#loginAuthority(target)),
-      issuer = await this.#issuer(authority);
+      issuer = await this.#issuerWithFallback(authority, target);
     this.#centers.write(target, { authority, issuer });
     this.#pendingAuthoritySyncTargets.delete(targetKey);
     return { authority, issuer, sessionStore: this.#sessionStore(issuer, authority.realm) };
@@ -1254,6 +1258,42 @@ export class OidcSessionService {
     return requiredString(((await response.json()) as Record<string, unknown>).issuer, "issuer");
   }
 
+  async #issuerWithFallback(
+    authority: OidcLoginAuthority & { readonly fallbackUrls?: readonly string[] },
+    target?: string,
+  ): Promise<string> {
+    const edge = target ? this.#host.readFleetEdgeConfig(target) : null,
+      urls = edge?.loginUrls
+        ? [...new Set([...(edge.loginUrl ? [edge.loginUrl] : []), ...edge.loginUrls])]
+        : (authority.fallbackUrls ?? (edge?.loginUrl ? [edge.loginUrl] : [authority.url]));
+    for (const url of urls) {
+      const parsed = URL.parse(url);
+      if (parsed?.protocol !== "https:" && URL.parse(authority.url)?.protocol === "https:")
+        throw coded("oidc_authority_invalid", "An HTTPS OIDC authority cannot fall back to a non-HTTPS URL.");
+    }
+    let lastTransportError: unknown;
+    for (const url of urls) {
+      const candidate = url === authority.url ? authority : { ...authority, url };
+      try {
+        const issuer = await this.#issuer(candidate);
+        return issuer;
+      } catch (error) {
+        const cause = error instanceof Error && "cause" in error ? (error as Error & { cause?: unknown }).cause : error,
+          code =
+            typeof cause === "object" && cause !== null && "code" in cause ? (cause as { code?: unknown }).code : null;
+        if (
+          typeof code !== "string" ||
+          !["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(code)
+        )
+          throw error;
+        consumeKnownError(error);
+        lastTransportError = error;
+      }
+    }
+    if (lastTransportError !== undefined) throw lastTransportError;
+    throw coded("oidc_discovery_unavailable", "No OIDC login authority URL is configured.");
+  }
+
   #sessionStore(issuer: string, realm: string): OidcSessionStorePort {
     const store = this.#ports.sessionStore(issuer, realm);
     this.#sessionStoreKeys.set(store, `${issuer}\u0000${realm}`);
@@ -1261,7 +1301,9 @@ export class OidcSessionService {
   }
 
   async #fetchAuthority(
-    authority: Pick<OidcLoginAuthority, "url" | "realm" | "certificate" | "servername">,
+    authority: Pick<OidcLoginAuthority, "url" | "realm" | "certificate" | "servername"> & {
+      readonly fallbackUrls?: readonly string[];
+    },
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> {
@@ -1270,8 +1312,32 @@ export class OidcSessionService {
       timer = setTimeout(() => controller.abort(), this.#requestTimeoutMs),
       signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
     timer.unref?.();
+    const source = input instanceof Request ? input.url : String(input),
+      urls = authority.fallbackUrls ?? [authority.url];
+    let lastTransportError: unknown;
     try {
-      return await this.#fetchWithCa(ca, input, { ...init, signal }, authority.servername);
+      for (const url of urls) {
+        const target = source.startsWith(authority.url) ? `${url}${source.slice(authority.url.length)}` : source;
+        try {
+          return await this.#fetchWithCa(ca, target, { ...init, signal }, authority.servername);
+        } catch (error) {
+          const cause =
+              error instanceof Error && "cause" in error ? (error as Error & { cause?: unknown }).cause : error,
+            code =
+              typeof cause === "object" && cause !== null && "code" in cause
+                ? (cause as { code?: unknown }).code
+                : null;
+          if (
+            typeof code !== "string" ||
+            !["ECONNRESET", "ETIMEDOUT", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(code)
+          )
+            throw error;
+          consumeKnownError(error);
+          lastTransportError = error;
+        }
+      }
+      if (lastTransportError !== undefined) throw lastTransportError;
+      throw coded("oidc_discovery_unavailable", "No OIDC login authority URL is configured.");
     } finally {
       clearTimeout(timer);
     }

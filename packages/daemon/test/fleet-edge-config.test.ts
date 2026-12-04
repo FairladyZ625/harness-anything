@@ -21,6 +21,7 @@ import {
   writeFleetEdgePendingRepoint,
 } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { resolveFleetReplicaAuthority } from "../src/daemon-host/fleet/replica-token.ts";
+import { FleetEndpointSelector, fleetConfigEndpoints } from "../src/daemon-host/fleet/fleet-endpoints.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const valid = {
@@ -57,6 +58,24 @@ test("a fleet-edge config lives under userRoot by repoId and carries the machine
     assert.equal(hasAnyFleetEdgeConfig(userRoot), true);
     const { schema: _schema, ...expected } = valid;
     assert.deepEqual(config, expected);
+    writeFileSync(
+      configFile,
+      JSON.stringify({
+        ...valid,
+        endpoints: [
+          { host: "public.example", port: 443, servername: "center.example", priority: 2 },
+          { host: "mesh", port: 7545, priority: 1 },
+        ],
+        loginUrls: ["https://login.mesh", "https://login.public"],
+      }),
+    );
+    const multi = readFleetEdgeConfig(userRoot, repoId)!;
+    assert.deepEqual(multi.endpoints, [
+      { host: "public.example", port: 443, servername: "center.example", priority: 2 },
+      { host: "mesh", port: 7545, priority: 1 },
+    ]);
+    assert.equal(multi.caPath, valid.caPath);
+    assert.deepEqual(multi.loginUrls, ["https://login.mesh", "https://login.public"]);
     for (const [detail, patch] of [
       ["wrong schema", { schema: "fleet-edge/v0" }],
       ["missing host", { host: "" }],
@@ -66,6 +85,9 @@ test("a fleet-edge config lives under userRoot by repoId and carries the machine
       ["bad wait", { waitTimeoutMs: -1 }],
       ["retired assignment", { assignmentId: "old" }],
       ["retired roster", { rosterPath: "/old.json" }],
+      ["invalid endpoint port", { endpoints: [{ host: "backup", port: 70000, priority: 1 }] }],
+      ["invalid endpoint priority", { endpoints: [{ host: "backup", port: 7443, priority: 1.5 }] }],
+      ["empty endpoints", { endpoints: [] }],
     ] as const) {
       writeFileSync(configFile, JSON.stringify({ ...valid, ...patch }));
       assert.throws(() => readFleetEdgeConfig(userRoot, repoId), /fleet_edge_config_invalid|is invalid/u, detail);
@@ -81,6 +103,33 @@ test("a fleet-edge config lives under userRoot by repoId and carries the machine
   } finally {
     removeTempRepository(userRoot);
   }
+});
+
+test("fleet endpoint selection preserves legacy primary, priority, transport rotation, and recovery hysteresis", () => {
+  const config = {
+    host: "mesh",
+    port: 7545,
+    servername: "center.internal",
+    endpoints: [
+      { host: "public", port: 443, servername: "center.example", priority: 2 },
+      { host: "relay", port: 8443, priority: 1 },
+    ],
+  };
+  const endpoints = fleetConfigEndpoints(config);
+  assert.deepEqual(
+    endpoints.map(({ host }) => host),
+    ["mesh", "relay", "public"],
+  );
+  const selector = new FleetEndpointSelector(endpoints);
+  selector.reportFailure(Object.assign(new Error("denied"), { code: "authorization_denied" }));
+  assert.equal(selector.current().host, "mesh", "domain failures do not rotate endpoints");
+  selector.reportFailure(Object.assign(new Error("refused"), { code: "ECONNREFUSED" }));
+  assert.equal(selector.current().host, "relay");
+  assert.equal(selector.current().host, "relay", "the failed primary remains in cooldown after fallback selection");
+  selector.reportSuccess();
+  selector.reportSuccess();
+  selector.reportSuccess();
+  assert.equal(selector.current().host, "mesh", "the preferred endpoint is retried after repeated fallback success");
 });
 
 test("resolveFleetEdgeRepoIdForRoot and readFleetEdgeConfigForRoot map registered workspace roots by repoId", () => {

@@ -78,6 +78,13 @@ export function resolveFleetEdgeSyncInputs(
     readonly port: number;
     readonly caPath: string;
     readonly servername?: string;
+    readonly endpoints?: readonly {
+      readonly host: string;
+      readonly port: number;
+      readonly servername?: string;
+      readonly priority: number;
+    }[];
+    readonly loginUrls?: readonly string[];
     readonly spkiSha256?: string;
     readonly nodeId: string;
     readonly credential: string;
@@ -95,6 +102,15 @@ export function resolveFleetEdgeSyncInputs(
       readonly quotaBytes: string | number;
       readonly credential: string;
       readonly servername: string | undefined;
+      readonly endpoints:
+        | readonly {
+            readonly host: string;
+            readonly port: number;
+            readonly servername?: string;
+            readonly priority: number;
+          }[]
+        | undefined;
+      readonly loginUrls: readonly string[] | undefined;
       readonly trustAnchors: CliFleetEdgeTrustAnchors | undefined;
     }
   | { readonly ok: false; readonly code: string; readonly nextAction: string } {
@@ -137,6 +153,8 @@ export function resolveFleetEdgeSyncInputs(
     quotaBytes,
     credential,
     servername: flag("--servername") ?? edgeConfig?.servername,
+    endpoints: edgeConfig?.endpoints,
+    loginUrls: edgeConfig?.loginUrls,
     trustAnchors: trustAnchorParse.trustAnchors,
   };
 }
