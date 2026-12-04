@@ -177,6 +177,20 @@ test("declare-executor traces the authoring dispatch across executions and never
       ),
       "applied",
     );
+    // Positive control: the execution's own implementation dispatch is attributed at submit.
+    const authored = makeTaskProjection({
+      rootDir,
+      eventStore: makeTaskEventReader({ repoId, rootDir }),
+    });
+    try {
+      assert.deepEqual(
+        authored.read(taskId).snapshot.executions.find((execution) => execution.executionId === authoringExecutionId)
+          ?.actor.executor,
+        { kind: "agent", id: `runtime-session:${author.runtimeSessionId}` },
+      );
+    } finally {
+      authored.close();
+    }
 
     // The cut's reviewer dispatch binds to the authoring execution; it must never carry attribution.
     const cutReviewer = await cell.spawnRuntime(
@@ -245,6 +259,12 @@ test("declare-executor traces the authoring dispatch across executions and never
       "applied",
     );
     grantTestPolicyGroups(["person-cut-reviewer"], "maintainer");
+    // Issue #4922 history: the earlier execution's only implementation runtime is cancelled.
+    assert.equal(
+      String((await cell.cancelRuntime({ runtimeSessionId: author.runtimeSessionId }, spawnOperator)).detail),
+      "cancelled",
+    );
+    await cell.awaitRuntimeOutcome(author.runtimeSessionId);
 
     // Recovery round: a bare owner execution with executor=null whose only dispatch is a reviewer.
     const recoveryExecutionId = "exec-recovery";
@@ -289,14 +309,27 @@ test("declare-executor traces the authoring dispatch across executions and never
       eventStore: makeTaskEventReader({ repoId, rootDir }),
     });
     try {
-      assert.deepEqual(
+      // Issue #4922: the recovery execution has no implementation dispatch of its own, so submit must
+      // not borrow the earlier execution's runtime; the executor stays unset for an explicit declaration.
+      assert.equal(
         recovered.read(taskId).snapshot.executions.find((execution) => execution.executionId === recoveryExecutionId)
           ?.actor.executor,
-        { kind: "agent", id: `runtime-session:${author.runtimeSessionId}` },
+        null,
       );
     } finally {
       recovered.close();
     }
+    assert.equal(
+      makeTaskEventReader({ repoId, rootDir })
+        .read()
+        .events.some(
+          (event) =>
+            event.type === "execution_executor_declared" &&
+            event.payload.execution.executionId === recoveryExecutionId,
+        ),
+      false,
+      "submit must not auto-declare an executor from another execution's dispatch",
+    );
 
     const recoveryReviewer = await cell.spawnRuntime(
       {
@@ -319,19 +352,40 @@ test("declare-executor traces the authoring dispatch across executions and never
         event.payload.executionId === recoveryExecutionId,
     );
 
-    const events = makeTaskEventReader({ repoId, rootDir }).read().events,
-      declaration = events.find(
-        (event) =>
-          event.type === "execution_executor_declared" && event.payload.execution.executionId === recoveryExecutionId,
-      );
+    // The operator's explicit declaration may still replay the earlier authoring dispatch, never a reviewer.
+    const declared = (await cell.run(
+      {
+        kind: "task-declare-executor",
+        taskId,
+        executionId: recoveryExecutionId,
+        reason: "Restore the author omitted by the bare recovery round.",
+      },
+      owner,
+    )) as Record<string, unknown>;
+    assert.equal(declared.outcome, "applied", JSON.stringify(declared));
+    const declaration = makeTaskEventReader({ repoId, rootDir }).readEvent(String(declared.opId));
     assert.equal(declaration?.type, "execution_executor_declared");
     if (declaration?.type === "execution_executor_declared") {
+      assert.equal(declaration.payload.execution.executionId, recoveryExecutionId);
       assert.deepEqual(declaration.payload.execution.actor.executor, {
         kind: "agent",
         id: `runtime-session:${author.runtimeSessionId}`,
       });
       assert.equal(declaration.payload.dispatchTaskId, taskId);
-      assert.match(declaration.payload.reason, /Automatically attributed/u);
+    }
+    const declaredProjection = makeTaskProjection({
+      rootDir,
+      eventStore: makeTaskEventReader({ repoId, rootDir }),
+    });
+    try {
+      assert.deepEqual(
+        declaredProjection
+          .read(taskId)
+          .snapshot.executions.find((execution) => execution.executionId === recoveryExecutionId)?.actor.executor,
+        { kind: "agent", id: `runtime-session:${author.runtimeSessionId}` },
+      );
+    } finally {
+      declaredProjection.close();
     }
   } finally {
     await cell?.close();

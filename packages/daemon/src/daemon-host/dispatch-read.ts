@@ -458,9 +458,8 @@ export function readTaskLineageDispatches(input: {
   readonly projection: TaskProjectionQueries;
   readonly taskId: string;
   /**
-   * Walk parent tasks too. Defaults to false so submit's automatic attribution only replays a
-   * dispatch that provably belongs to this execution; a parent's author cannot be assumed to be
-   * the child's author when the child may have been authored outside the ledger.
+   * Walk parent tasks too. Submit's automatic attribution never reads this lineage: it only
+   * replays a dispatch bound to the submitted execution (Issue #4922).
    */
   readonly includeAncestors?: boolean;
 }): readonly TaskDispatchRow[] {
