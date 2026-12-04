@@ -699,7 +699,15 @@ async function settlePgTerminalMaterialization(
   }
   if (isFactEvent(event) && event.payload.supersedes) changed.add(event.payload.supersedes.factRef);
   if (tracker && !tracker.hasRelationData()) {
-    await settlePgMaterializationCandidates(client, scope, [...changed], event.workspaceRevision, true, undefined, tracker);
+    await settlePgMaterializationCandidates(
+      client,
+      scope,
+      [...changed],
+      event.workspaceRevision,
+      true,
+      undefined,
+      tracker,
+    );
     return;
   }
   const { candidates, states } = await refreshPgMaterializationHolds(
