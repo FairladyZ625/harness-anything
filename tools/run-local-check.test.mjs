@@ -6,10 +6,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import {
+  buildLocalCheckPlan,
   buildSteps,
   localChangedPaths,
   parseLocalCheckArgs,
   excludedMergedGateIds,
+  resolveLocalStepCommand,
   selectQosPrefix,
 } from "./run-local-check.mjs";
 
@@ -139,4 +141,120 @@ test("test helpers and data fixtures select all tiers without requiring test mar
   for (const file of ["packages/cli/test/helpers.ts", "packages/kernel/test/fixtures/input.json"]) {
     assert.ok(buildSteps(false, [file], () => "{}").some(([, s]) => s === "test:integration"));
   }
+});
+
+test("resolveLocalStepCommand scopes node test runners to affected package prefixes and skips empty tiers", () => {
+  const manifest = {
+    fast: ["packages/cli/test/a.test.ts", "packages/daemon/test/b.test.ts", "packages/storage/test/c.test.ts"],
+    contract: ["packages/cli/test/a.contract.test.ts", "packages/gui-fde/test/g.contract.test.ts"],
+    integration: [
+      "packages/cli/test/a.integration.test.ts",
+      "packages/daemon/test/b.integration.test.ts",
+      "packages/storage/test/c.integration.test.ts",
+    ],
+  };
+
+  const cliPlan = buildLocalCheckPlan(false, ["packages/cli/src/index.ts"]);
+  assert.deepEqual(resolveLocalStepCommand("test:fast", cliPlan.selection, manifest), {
+    skip: false,
+    argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "fast", "--prefix", "packages/cli/"],
+    commands: [[process.execPath, "tools/run-node-tests.mjs", "--tier", "fast", "--prefix", "packages/cli/"]],
+  });
+  assert.deepEqual(resolveLocalStepCommand("test:integration", cliPlan.selection, manifest), {
+    skip: false,
+    argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "integration", "--prefix", "packages/cli/"],
+    commands: [[process.execPath, "tools/run-node-tests.mjs", "--tier", "integration", "--prefix", "packages/cli/"]],
+  });
+
+  const guiFdePlan = buildLocalCheckPlan(false, ["packages/gui-fde/src/index.ts"]);
+  assert.equal(resolveLocalStepCommand("test:fast", guiFdePlan.selection, manifest).skip, true);
+  assert.deepEqual(resolveLocalStepCommand("test:contract", guiFdePlan.selection, manifest), {
+    skip: false,
+    argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "contract", "--prefix", "packages/gui-fde/"],
+    commands: [[process.execPath, "tools/run-node-tests.mjs", "--tier", "contract", "--prefix", "packages/gui-fde/"]],
+  });
+  assert.equal(resolveLocalStepCommand("test:integration", guiFdePlan.selection, manifest).skip, true);
+
+  const storagePlan = buildLocalCheckPlan(false, ["packages/storage/src/store/task-store.ts"]);
+  const storageExpectedArgv = [
+    process.execPath,
+    "tools/run-node-tests.mjs",
+    "--tier",
+    "integration",
+    "--prefix",
+    "packages/cli/",
+    "--prefix",
+    "packages/daemon/",
+    "--prefix",
+    "packages/storage/",
+  ];
+  assert.deepEqual(resolveLocalStepCommand("test:integration", storagePlan.selection, manifest), {
+    skip: false,
+    argv: storageExpectedArgv,
+    commands: [storageExpectedArgv],
+  });
+
+  for (const fullTrigger of ["packages/kernel/src/domain/task.ts", "tsconfig.json", "package-lock.json"]) {
+    const plan = buildLocalCheckPlan(false, [fullTrigger]);
+    assert.deepEqual(resolveLocalStepCommand("test:fast", plan.selection, manifest), {
+      skip: false,
+      argv: ["npm", "run", "test:fast"],
+      commands: [["npm", "run", "test:fast"]],
+    });
+    assert.deepEqual(resolveLocalStepCommand("test:integration", plan.selection, manifest), {
+      skip: false,
+      argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "integration"],
+      commands: [[process.execPath, "tools/run-node-tests.mjs", "--tier", "integration"]],
+    });
+  }
+
+  // Cross-package test imports outside testPrefixes are run via --file commands alongside --prefix.
+  const crossManifest = {
+    fast: ["packages/cli/test/a.test.ts"],
+    contract: [
+      "packages/cli/test/a.contract.test.ts",
+      "packages/kernel/test/contracts/schedule-event.test.ts",
+      "tools/gates/test/clean-build.test.mjs",
+    ],
+    integration: [
+      "packages/cli/test/a.integration.test.ts",
+      "packages/daemon/test/agenda.integration.test.ts",
+      "packages/application/test/execution-lifecycle-integrity.integration.test.ts",
+      "packages/preset/test/office-collab-gates.integration.test.ts",
+    ],
+  };
+  const cliCrossInt = resolveLocalStepCommand("test:integration", cliPlan.selection, crossManifest);
+  assert.equal(cliCrossInt.skip, false);
+  assert.equal(cliCrossInt.commands.length, 2);
+  assert.deepEqual(cliCrossInt.commands[0], [
+    process.execPath,
+    "tools/run-node-tests.mjs",
+    "--tier",
+    "integration",
+    "--prefix",
+    "packages/cli/",
+  ]);
+  assert.ok(cliCrossInt.commands[1].includes("packages/daemon/test/agenda.integration.test.ts"));
+
+  const storageCrossContract = resolveLocalStepCommand("test:contract", storagePlan.selection, crossManifest);
+  assert.equal(storageCrossContract.commands.length, 2);
+  assert.ok(storageCrossContract.commands[1].includes("packages/kernel/test/contracts/schedule-event.test.ts"));
+
+  const storageCrossInt = resolveLocalStepCommand("test:integration", storagePlan.selection, crossManifest);
+  assert.equal(storageCrossInt.commands.length, 2);
+  assert.ok(
+    storageCrossInt.commands[1].includes("packages/application/test/execution-lifecycle-integrity.integration.test.ts"),
+  );
+  assert.ok(storageCrossInt.commands[1].includes("packages/preset/test/office-collab-gates.integration.test.ts"));
+
+  const guiFdeCrossContract = resolveLocalStepCommand("test:contract", guiFdePlan.selection, crossManifest);
+  assert.equal(guiFdeCrossContract.commands.length, 1);
+  assert.deepEqual(guiFdeCrossContract.commands[0], [
+    process.execPath,
+    "tools/run-node-tests.mjs",
+    "--tier",
+    "contract",
+    "--file",
+    "tools/gates/test/clean-build.test.mjs",
+  ]);
 });
