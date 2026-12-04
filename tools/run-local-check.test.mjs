@@ -175,10 +175,36 @@ test("build cache restores matching workspace outputs and ignores changed source
             outDir: "./dist",
           },
           include: ["src/**/*.ts"],
-          references: workspace === "storage" ? [{ path: "../kernel" }] : [],
+          references:
+            workspace === "storage"
+              ? [{ path: "../kernel" }]
+              : ["gui", "gui-fde"].includes(workspace)
+                ? [{ path: "./tsconfig.renderer.json" }]
+                : [],
         }),
       );
       writeFileSync(path.join(packageRoot, "src/index.ts"), `export const value = "${workspace}";`);
+      if (["gui", "gui-fde"].includes(workspace)) {
+        writeFileSync(
+          path.join(packageRoot, "tsconfig.renderer.json"),
+          JSON.stringify({
+            compilerOptions: {
+              composite: true,
+              declaration: true,
+              emitDeclarationOnly: true,
+              module: "ESNext",
+              moduleResolution: "Bundler",
+              target: "ES2024",
+              skipLibCheck: true,
+              rootDir: "./src/renderer",
+              outDir: "./dist/renderer-types",
+            },
+            include: ["src/renderer/**/*.ts"],
+          }),
+        );
+        mkdirSync(path.join(packageRoot, "src/renderer"), { recursive: true });
+        writeFileSync(path.join(packageRoot, "src/renderer/index.ts"), `export const renderer = "${workspace}";`);
+      }
     }
   };
   const tscPath = path.resolve(import.meta.dirname, "../node_modules/typescript/bin/tsc");

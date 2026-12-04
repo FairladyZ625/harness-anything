@@ -140,9 +140,13 @@ function workspaceKeys(repoRoot) {
     const config = JSON.parse(readFileSync(configPath, "utf8"));
     for (const reference of config.references ?? []) {
       const target = path.resolve(packageRoot, reference.path);
-      const referencedWorkspace = path.basename(target);
-      if (workspaceReferences.includes(referencedWorkspace)) hash.update(keyFor(referencedWorkspace));
-      hash.update(readFileSync(path.join(target, "tsconfig.json")));
+      const targetIsDirectory = lstatSync(target).isDirectory();
+      const referencedConfigPath = targetIsDirectory ? path.join(target, "tsconfig.json") : target;
+      const referencedWorkspace = targetIsDirectory ? path.basename(target) : undefined;
+      if (referencedWorkspace && workspaceReferences.includes(referencedWorkspace)) {
+        hash.update(keyFor(referencedWorkspace));
+      }
+      hash.update(readFileSync(referencedConfigPath));
     }
     const key = hash.digest("hex");
     memo.set(workspace, key);
