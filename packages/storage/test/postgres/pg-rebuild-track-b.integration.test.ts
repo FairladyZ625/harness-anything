@@ -21,6 +21,7 @@ import type { TaskBootstrapEventV1 } from "@harness-anything/kernel/internal/dom
 import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
 import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { lifecycleFixture } from "../../../kernel/test/store/task-lifecycle-fixture.ts";
+import { eventAt } from "../store/task-event-store.fixtures.ts";
 import { materializePgProjectionEvent, rebuildPgProjectionStream } from "../../src/pg/pg-task-event-materialize.ts";
 import type { PgDocumentPointerBuffer } from "../../src/pg/pg-document-pointer-buffer.ts";
 import type { PgTaskSnapshotBuffer } from "../../src/pg/pg-task-snapshot-buffer.ts";
@@ -443,6 +444,62 @@ test("Track B: buffered rebuild matches live materialization row for row with on
       overflowScope,
     );
     assert.deepEqual(overflow, live, "repeated mid-rebuild flushes must match live materialization bit-for-bit");
+  } finally {
+    await fixture.pool.end();
+    await fixture.close();
+  }
+});
+
+test("Track B: replay without relations skips relation-neighborhood reads and clears dirty marks", async () => {
+  const fixture = await pgRuntimeFixture(),
+    events = Array.from({ length: 32 }, (_, index) => eventAt(index + 1)),
+    blobs = new Map<string, Uint8Array>(),
+    scope = { tenantId: "trackb-no-relations", projectId: "p", policyEpoch: 0, readers: [] as readonly string[] };
+  try {
+    await withPostgresTransaction(
+      fixture.adminPool,
+      async (client) => {
+        await seedScopeLedger(client, scope, "track-b-no-relations", events, blobs);
+        const raw = client.query.bind(client);
+        let replaying = true,
+          incidentRelationReads = 0,
+          setBasedFreshnessReads = 0;
+        client.query = ((sql: unknown, ...rest: unknown[]) => {
+          if (replaying && typeof sql === "string") {
+            if (sql.includes("SELECT relation_id,source_ref,target_ref,relation_type FROM ha_relations"))
+              incidentRelationReads++;
+            if (sql.includes("SELECT DISTINCT ON (relation_id)")) setBasedFreshnessReads++;
+          }
+          return (raw as (...args: unknown[]) => unknown)(sql, ...rest);
+        }) as PoolClient["query"];
+        try {
+          async function* batches() {
+            yield { events };
+          }
+          await rebuildPgProjectionStream(client, scope, {
+            batches: batches(),
+            sourceRevision: events.at(-1)!.workspaceRevision,
+            readContentBlob: () => null,
+          });
+        } finally {
+          replaying = false;
+          client.query = raw as PoolClient["query"];
+        }
+        const snapshots = await client.query<{ readonly count: string }>(
+            "SELECT count(*)::text AS count FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3",
+            [scope.tenantId, scope.projectId, scope.policyEpoch],
+          ),
+          dirty = await client.query<{ readonly count: string }>(
+            "SELECT count(*)::text AS count FROM ha_relation_freshness_dirty WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3",
+            [scope.tenantId, scope.projectId, scope.policyEpoch],
+          );
+        assert.equal(incidentRelationReads, 0);
+        assert.equal(setBasedFreshnessReads, 0);
+        assert.equal(snapshots.rows[0]?.count, String(events.length));
+        assert.equal(dirty.rows[0]?.count, "0");
+      },
+      scope,
+    );
   } finally {
     await fixture.pool.end();
     await fixture.close();

@@ -238,20 +238,20 @@ async function materializeProjectionEvent(
     taskId = event.taskId;
     snapshot = await reduceAndStoreTaskSnapshot(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables);
+      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
     }
   } else if (isFactEvent(event)) {
     await storeFact(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables);
+      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
     }
   } else if (isDecisionEvent(event)) {
     await storeDecision(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables);
+      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
     }
   } else if (isRelationEvent(event)) {
-    await storeRelation(client, scope, event, tables);
+    await storeRelation(client, scope, event, tables, input.rebuildMaterialization);
   } else if (isTaskBootstrapEvent(event)) {
     taskId = event.taskId;
     snapshot = await storeTaskBootstrap(client, scope, event, tables);
@@ -259,7 +259,7 @@ async function materializeProjectionEvent(
     taskId = event.taskId;
     snapshot = await storePresetSnapshotUpgrade(client, scope, event, tables, input.readContentBlob);
   } else if (isMigrationImportEvent(event)) {
-    ({ taskId, snapshot } = await storeMigrationImport(client, scope, event, tables));
+    ({ taskId, snapshot } = await storeMigrationImport(client, scope, event, tables, input.rebuildMaterialization));
   } else if (isEntityPinEvent(event) && event.actor.principal.personId) {
     await storeEntityPin(client, scope, event, tables);
   } else if (isEntityEvent(event)) {
@@ -269,7 +269,7 @@ async function materializeProjectionEvent(
   await projectPgInbox(client, scope, event);
   await projectPgPeerRequest(client, scope, event);
   await projectPgKbDocument(client, scope, event, input.readContentBlob);
-  await storeEmbeddedRelations(client, scope, event, tables);
+  await storeEmbeddedRelations(client, scope, event, tables, input.rebuildMaterialization);
   if (!options.terminalMembershipReady)
     await initializePgTerminalMaterialization(client, scope, revision, input.rebuildMaterialization, input.blobStore);
   await materializePgQueryModels(client, scope, { ...input, event }, snapshot);
@@ -477,7 +477,16 @@ export async function rebuildPgProjectionStream(
     detachPgDocumentPointerBuffer(client);
   }
   input.onBuffersFlushed?.({ documents, taskSnapshots });
-  await refreshPgDirtyRelationFreshness(client, scope);
+  if (rebuildMaterialization.hasRelationData()) {
+    await refreshPgDirtyRelationFreshness(client, scope);
+  } else {
+    const currentXact = capabilities.supportsXid8 ? "pg_current_xact_id()" : "txid_current()";
+    await client.query(
+      `DELETE FROM ha_relation_freshness_dirty
+       WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND xact = ${currentXact}`,
+      scopeValues,
+    );
+  }
   // Refresh each surviving decision's search postings and review summary once at the final cut
   // instead of rewriting ha_decision_positions on every intermediate historical edit.
   await rebuildPgDecisionSearchAll(client, scope, { assumeEmpty: true, blobStore: input.blobStore });
@@ -757,6 +766,7 @@ async function storeRelation(
   scope: PgProjectionScope,
   originalEvent: RelationEventV1 | Extract<PersistedCanonicalEventV1, { readonly schema: "migration-import-event/v1" }>,
   tables: Set<string>,
+  tracker?: PgRebuildMaterializationTracker,
 ): Promise<void> {
   const event = await relationEventWithTargetWitness(client, scope, originalEvent),
     relationId =
@@ -850,6 +860,7 @@ async function storeRelation(
       freshnessColumns.currentTargetVersion === null ? null : JSON.stringify(freshnessColumns.currentTargetVersion),
     ],
   );
+  tracker?.markRelationDataPresent();
   const {
     sourcePath: _sourcePath,
     recordIndex: _recordIndex,
@@ -1072,6 +1083,7 @@ async function storeMigrationImport(
   scope: PgProjectionScope,
   event: Extract<PersistedCanonicalEventV1, { readonly schema: "migration-import-event/v1" }>,
   tables: Set<string>,
+  tracker?: PgRebuildMaterializationTracker,
 ): Promise<{ readonly taskId: string | null; readonly snapshot: TaskLifecycleSnapshot | null }> {
   const capabilities = getClientDialectCapabilities(client),
     entity = event.payload.entity;
@@ -1271,7 +1283,7 @@ async function storeMigrationImport(
     return { taskId: value.taskId, snapshot };
   }
   if (entity.kind === "relation") {
-    await storeRelation(client, scope, event, tables);
+    await storeRelation(client, scope, event, tables, tracker);
     return { taskId: null, snapshot: null };
   }
   return { taskId: null, snapshot: null };
@@ -1468,6 +1480,7 @@ async function storeEmbeddedRelations(
   scope: PgProjectionScope,
   event: PersistedCanonicalEventV1,
   tables: Set<string>,
+  tracker?: PgRebuildMaterializationTracker,
 ): Promise<void> {
   const executionSourceVersions: { readonly relationId: string; readonly workspaceRevision: number }[] = [];
   for (const record of derivedRelationRecordsForReplay(event)) {
@@ -1494,7 +1507,7 @@ async function storeEmbeddedRelations(
         ...relation,
         targetObservedVersion: await relationTargetVersion(client, scope, record.target),
       });
-      await storeRelation(client, scope, derived, tables);
+      await storeRelation(client, scope, derived, tables, tracker);
     }
     if (record.source.startsWith("execution/"))
       executionSourceVersions.push({ relationId, workspaceRevision: event.workspaceRevision });

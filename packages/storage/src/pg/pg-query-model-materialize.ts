@@ -99,6 +99,15 @@ export class PgRebuildMaterializationTracker {
   private readonly documentHistoryByPrefix2 = new Map<string, number>();
   private readonly heldRelationOwners = new Map<string, Set<string>>();
   private readonly heldOwnerCounts = new Map<string, number>();
+  private relationDataPresent = false;
+
+  markRelationDataPresent(): void {
+    this.relationDataPresent = true;
+  }
+
+  hasRelationData(): boolean {
+    return this.relationDataPresent;
+  }
 
   addDocumentHistoryPath(path: string): void {
     if (this.documentHistoryPaths.has(path)) return;
@@ -689,6 +698,10 @@ async function settlePgTerminalMaterialization(
     return;
   }
   if (isFactEvent(event) && event.payload.supersedes) changed.add(event.payload.supersedes.factRef);
+  if (tracker && !tracker.hasRelationData()) {
+    await settlePgMaterializationCandidates(client, scope, [...changed], event.workspaceRevision, true, undefined, tracker);
+    return;
+  }
   const { candidates, states } = await refreshPgMaterializationHolds(
     client,
     scope,
