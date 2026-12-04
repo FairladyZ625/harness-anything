@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, globSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { deriveProtectedSurfaceRules } from "./check-pr-governance.mjs";
@@ -28,13 +28,14 @@ export function checkGateManifestInvariants(root = DEFAULT_ROOT) {
   if (manifest.schema !== "harness-anything/gate-manifest/v2") {
     findings.push(`manifest schema must be harness-anything/gate-manifest/v2, got ${JSON.stringify(manifest.schema)}`);
   }
+  const trackedFiles = existsSync(path.join(root, ".git")) ? new Set(readTrackedFiles(root)) : null;
   checkProtectedSurfaceCoverage(manifest, root, findings);
   for (const { surfaceName, workflow } of workflows) {
     checkWorkflowInventory(manifest, workflow, surfaceName, findings);
     checkWorkflowCommands(manifest, workflow, gates, surfaceName, findings);
   }
   for (const gate of gates) {
-    checkClassificationFields(gate, findings);
+    checkClassificationFields(gate, root, trackedFiles, findings);
     for (const { surfaceName, workflow } of workflows) checkWorkflowMapping(gate, workflow, surfaceName, findings);
   }
 
@@ -206,7 +207,102 @@ function jobRunsNonPrGate(job, gate) {
   return gate.executionSurfaces?.packageJson?.check === true && job.runCommands.includes("npm run check");
 }
 
-function checkClassificationFields(gate, findings) {
+const REPO_AUTHORITY_PREFIXES = ["packages/", "tools/", ".github/", "scripts/", "docs-release/"];
+const REPO_AUTHORITY_EXACT_FILES = new Set([
+  "package.json",
+  "tsconfig.json",
+  "eslint.config.mjs",
+  "prettier.config.mjs",
+]);
+
+function isRepoAuthorityToken(value) {
+  const token = value.trim();
+  if (token === "" || /\s/u.test(token)) return false;
+  const base = token.split("#")[0].split(":")[0];
+  return REPO_AUTHORITY_EXACT_FILES.has(base) || REPO_AUTHORITY_PREFIXES.some((prefix) => base.startsWith(prefix));
+}
+
+function normalizeRepoPath(raw) {
+  return raw.trim().split("#")[0].split(":")[0].replace(/\/+$/u, "");
+}
+
+function pathMatchesGlob(pattern, root, trackedFiles) {
+  const matches = globSync(pattern, { cwd: root }).map((entry) => entry.replaceAll("\\", "/"));
+  if (trackedFiles !== null) return matches.some((entry) => trackedFiles.has(entry));
+  return matches.length > 0;
+}
+
+function pathExistsInRepo(target, root, trackedFiles, { allowDirectory }) {
+  const normalized = normalizeRepoPath(target);
+  if (normalized === "") return false;
+  if (trackedFiles !== null) {
+    if (trackedFiles.has(normalized) && existsSync(path.join(root, normalized))) return true;
+    if (allowDirectory) return [...trackedFiles].some((file) => file.startsWith(`${normalized}/`));
+    return false;
+  }
+  const fullPath = path.join(root, normalized);
+  if (!existsSync(fullPath)) return false;
+  return allowDirectory ? true : statSync(fullPath).isFile();
+}
+
+function checkReferencedPaths(gate, root, trackedFiles, findings) {
+  const positiveControl = gate.positiveControl;
+  if (positiveControl?.status === "covered" && Array.isArray(positiveControl.evidence)) {
+    let hasExistingEvidencePath = false;
+    for (const entry of positiveControl.evidence) {
+      if (typeof entry !== "string") continue;
+      const trimmed = entry.trim();
+      if (trimmed === "" || /\s/u.test(trimmed)) continue;
+      const target = normalizeRepoPath(trimmed);
+      if (target.includes("*")) {
+        if (pathMatchesGlob(target, root, trackedFiles)) hasExistingEvidencePath = true;
+        else findings.push(`${gate.id} positiveControl.evidence glob ${JSON.stringify(entry)} matches no files`);
+      } else if (pathExistsInRepo(target, root, trackedFiles, { allowDirectory: false })) {
+        hasExistingEvidencePath = true;
+      } else {
+        findings.push(`${gate.id} positiveControl.evidence path ${JSON.stringify(entry)} does not exist`);
+      }
+    }
+    if (!hasExistingEvidencePath) {
+      findings.push(
+        `${gate.id} has positiveControl.status "covered" but positiveControl.evidence names no existing test or fixture path`,
+      );
+    }
+  }
+
+  for (const source of Array.isArray(gate.authoritySource) ? gate.authoritySource : []) {
+    if (typeof source !== "string" || !isRepoAuthorityToken(source)) continue;
+    const target = normalizeRepoPath(source);
+    if (target.includes("*")) {
+      if (!pathMatchesGlob(target, root, trackedFiles)) {
+        findings.push(`${gate.id} authoritySource glob ${JSON.stringify(source)} matches no files`);
+      }
+    } else if (!pathExistsInRepo(target, root, trackedFiles, { allowDirectory: true })) {
+      findings.push(`${gate.id} authoritySource path ${JSON.stringify(source)} does not exist`);
+    }
+  }
+
+  if (gate.retirement !== undefined) {
+    const retirement = gate.retirement;
+    if (
+      !retirement ||
+      typeof retirement !== "object" ||
+      !Array.isArray(retirement.replacesOrReplacedBy) ||
+      retirement.replacesOrReplacedBy.length === 0 ||
+      retirement.replacesOrReplacedBy.some((item) => typeof item !== "string" || item.trim() === "") ||
+      typeof retirement.unlockCondition !== "string" ||
+      retirement.unlockCondition.trim() === "" ||
+      typeof retirement.replayTest !== "string" ||
+      retirement.replayTest.trim() === ""
+    ) {
+      findings.push(
+        `${gate.id} retirement must declare replacesOrReplacedBy (non-empty string[]), unlockCondition, and replayTest`,
+      );
+    }
+  }
+}
+
+function checkClassificationFields(gate, root, trackedFiles, findings) {
   if (typeof gate.deterministic !== "boolean") {
     findings.push(`${gate.id} must declare deterministic as a boolean`);
   }
@@ -248,6 +344,7 @@ function checkClassificationFields(gate, findings) {
   ) {
     findings.push(`${gate.id} must declare non-empty positiveControl.evidence`);
   }
+  checkReferencedPaths(gate, root, trackedFiles, findings);
 }
 
 function checkSurfaceClassMapping(gate, classes, findings) {

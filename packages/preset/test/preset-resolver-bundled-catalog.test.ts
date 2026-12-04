@@ -1,19 +1,46 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { sha256Text, transitionDocumentContract } from "@harness-anything/kernel";
 import { makeTaskEventStore } from "@harness-anything/storage";
-import { compileTaskBootstrap, readBundledAgentDeclaration } from "../src/index.ts";
+import { compileTaskBootstrap, installPresetPackage, readBundledAgentDeclaration } from "../src/index.ts";
 import { createRuntime, presetDocumentBody } from "../src/preset-resolver.ts";
 import { loadCanonicalAssets } from "../src/preset-assets.ts";
 import { effectiveCatalog } from "../src/preset-catalog.ts";
 import { defaultAssets, defaultBundled, key } from "../src/preset-resolver-common.ts";
 
-import { git } from "./preset-resolver.fixtures.ts";
+import { git, writePackage } from "./preset-resolver.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+
+const RETIRED_PRESET_IDS = ["long-running-task", "reference-task"] as const;
+
+async function assertRetiredPresetsUnavailable(
+  resolver: ReturnType<typeof createRuntime>["resolver"],
+  verticalId = "software/coding",
+): Promise<void> {
+  const listed = await resolver.list({ verticalId });
+  for (const presetId of RETIRED_PRESET_IDS) {
+    assert.equal(
+      listed.some((entry) => entry.id === presetId),
+      false,
+      `${presetId} must stay absent from preset list`,
+    );
+    const resolved = await resolver.resolve({
+      verticalId,
+      profileId: "baseline",
+      locale: "en-US",
+      purpose: "task-create",
+      presetId,
+    });
+    assert.equal(resolved.ok, false, `${presetId} must fail resolution`);
+    if (!resolved.ok) {
+      assert.equal(resolved.error.code, "preset_not_found", `${presetId} error code`);
+    }
+  }
+}
 test("every bundled catalog body exists and contains its required anchors", () => {
   const source = loadCanonicalAssets(defaultAssets).catalog;
   for (const document of source.catalog.documents)
@@ -347,6 +374,7 @@ test("all thirteen bundled packages resolve through one valid catalog", async ()
     }
     assert.equal(existsSync(new URL("../assets/software-coding/presets/reference-task/", import.meta.url)), false);
     assert.equal(existsSync(new URL("../assets/software-coding/presets/long-running-task/", import.meta.url)), false);
+    await assertRetiredPresetsUnavailable(resolver);
     const noEntrypoint = await resolver.resolve({
       presetId: "create-work",
       verticalId: "software/coding",
@@ -365,6 +393,44 @@ test("all thirteen bundled packages resolve through one valid catalog", async ()
     });
     assert.equal(auditEntrypoint.ok, false);
     if (!auditEntrypoint.ok) assert.equal(auditEntrypoint.error.code, "entrypoint_not_found");
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
+test("positive control: reintroducing retired presets into bundled or user catalog layers fails the contract", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-preset-retired-control-"));
+  try {
+    const cleanUserRoot = path.join(root, "clean-user"),
+      cleanRuntime = createRuntime({ userRoot: cleanUserRoot });
+    await assertRetiredPresetsUnavailable(cleanRuntime.resolver);
+    const controlOk = await cleanRuntime.resolver.resolve({
+      verticalId: "software/coding",
+      profileId: "baseline",
+      locale: "en-US",
+      purpose: "task-create",
+      presetId: "standard-task",
+    });
+    assert.equal(controlOk.ok, true, "active bundled preset must remain resolvable");
+
+    const bundledCopy = path.join(root, "bundled-copy");
+    cpSync(defaultBundled, bundledCopy, { recursive: true });
+    writePackage(bundledCopy, "long-running-task");
+    const bundledRegression = createRuntime({ bundledRoot: bundledCopy, userRoot: cleanUserRoot });
+    await assert.rejects(
+      () => assertRetiredPresetsUnavailable(bundledRegression.resolver),
+      /long-running-task must stay absent/u,
+    );
+
+    const userStage = path.join(root, "user-stage"),
+      userRegressionRoot = path.join(root, "user-regression");
+    writePackage(userStage, "reference-task");
+    installPresetPackage({ source: path.join(userStage, "reference-task"), userRoot: userRegressionRoot });
+    const userRegression = createRuntime({ userRoot: userRegressionRoot });
+    await assert.rejects(
+      () => assertRetiredPresetsUnavailable(userRegression.resolver),
+      /reference-task must stay absent/u,
+    );
   } finally {
     removeTempRepository(root);
   }

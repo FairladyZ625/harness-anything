@@ -1161,7 +1161,7 @@
       "deterministic": true,
       "positiveControl": {
         "status": "covered",
-        "evidence": ["tools/test-tier-manifest.test.mjs", "tools/managed-runtime-tier-boundary.test.mjs"]
+        "evidence": ["tools/run-node-tests.test.mjs", "tools/managed-runtime-tier-boundary.test.mjs"]
       }
     },
     {
@@ -1227,7 +1227,10 @@
       "deterministic": true,
       "positiveControl": {
         "status": "covered",
-        "evidence": ["tools/test-tier-manifest.mjs and fast-tier test assertions under packages/**/test/**"]
+        "evidence": [
+          "tools/run-node-tests.test.mjs",
+          "tools/test-tier-manifest.mjs and fast-tier test assertions under packages/**/test/**"
+        ]
       }
     },
     {
@@ -1305,7 +1308,10 @@
       "deterministic": true,
       "positiveControl": {
         "status": "covered",
-        "evidence": ["tools/test-tier-manifest.mjs and contract-tier test assertions under packages/**/test/**"]
+        "evidence": [
+          "tools/run-node-tests.test.mjs",
+          "tools/test-tier-manifest.mjs and contract-tier test assertions under packages/**/test/**"
+        ]
       }
     },
     {
@@ -1624,7 +1630,7 @@
         "task_01KWGEEG8DB00Z6A5BDXR22702 PRE-03",
         "task_01KWY818D8X6V2WC00D9SMN6C0 PRE03-R1",
         "decision/dec_mra5ylto",
-        "packages/gui/e2e/electron-smoke.e2e.mjs",
+        "packages/gui/e2e/catalog.e2e.mjs",
         "tools/run-gui-e2e-tests.mjs",
         "package.json:scripts.test:gui:e2e",
         "decision/dec_mrat10bn"
@@ -3933,7 +3939,7 @@
       "deterministic": true,
       "positiveControl": {
         "status": "covered",
-        "evidence": ["tools/implementation-contract-evidence.test.mjs"]
+        "evidence": ["tools/gates/test/check-implementation-contracts.test.mjs"]
       }
     },
     {
@@ -4437,6 +4443,7 @@
       "positiveControl": {
         "status": "covered",
         "evidence": [
+          "tools/soak/daemon-soak.test.mjs",
           "tools/soak/daemon-soak.test.mjs rejects a 244-open reconnect storm while accepting the bounded 6-open control",
           "Induced unlimited 40ms reconnect control produced 231 opens and failed the isolated Ubuntu soak; restored bounded reconnect produced 5 opens and passed."
         ]
@@ -4504,6 +4511,7 @@
       "positiveControl": {
         "status": "covered",
         "evidence": [
+          "tools/gates/test/cli-command-timing.test.mjs",
           "tools/gates/test/cli-command-timing.test.mjs rejects a raised limit and a measurement over the committed limit, and accepts a lowered one",
           "The task artifact timing-gate-report.md records the rebase-head baseline pass and a temporary raised-limit control that failed the shrink-only comparison"
         ]
@@ -4560,6 +4568,7 @@
       "positiveControl": {
         "status": "covered",
         "evidence": [
+          "tools/gates/test/windows-first-run.test.mjs",
           "Under an induced global core.autocrlf=true the clone-fidelity check fails with the #1588 signature; the gate is green with the setting unset."
         ]
       }

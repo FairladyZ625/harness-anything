@@ -225,6 +225,90 @@ test("rejects protected surfaces that match no tracked files", () => {
   }
 });
 
+test("rejects covered positiveControl evidence or repo authoritySource paths that do not exist", () => {
+  const root = makeFixtureRoot();
+  try {
+    writeFixture(root, {
+      deterministic: true,
+      surfaceClasses: ["local", "pr", "main-full"],
+      pullRequestJobs: ["boundaries"],
+      positiveControlEvidence: ["tools/nonexistent.test.mjs"],
+      authoritySource: ["packages/gui/e2e/nonexistent.e2e.mjs"],
+      createEvidenceFile: false,
+    });
+
+    const result = runChecker(root);
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /example-gate positiveControl\.evidence path "tools\/nonexistent\.test\.mjs" does not exist/u,
+    );
+    assert.match(
+      result.stderr,
+      /example-gate has positiveControl\.status "covered" but positiveControl\.evidence names no existing test or fixture path/u,
+    );
+    assert.match(
+      result.stderr,
+      /example-gate authoritySource path "packages\/gui\/e2e\/nonexistent\.e2e\.mjs" does not exist/u,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects covered positiveControl evidence that contains only prose with no tracked path", () => {
+  const root = makeFixtureRoot();
+  try {
+    writeFixture(root, {
+      deterministic: true,
+      surfaceClasses: ["local", "pr", "main-full"],
+      pullRequestJobs: ["boundaries"],
+      positiveControlEvidence: ["Prose description without a concrete test file path."],
+      createEvidenceFile: false,
+    });
+
+    const result = runChecker(root);
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /example-gate has positiveControl\.status "covered" but positiveControl\.evidence names no existing test or fixture path/u,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("validates optional retirement triple when declared on a gate", () => {
+  const root = makeFixtureRoot();
+  try {
+    writeFixture(root, {
+      deterministic: true,
+      surfaceClasses: ["local", "pr", "main-full"],
+      pullRequestJobs: ["boundaries"],
+      retirement: { replacesOrReplacedBy: [], unlockCondition: "", replayTest: "tools/example-gate.test.mjs" },
+    });
+
+    const invalid = runChecker(root);
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /example-gate retirement must declare replacesOrReplacedBy/u);
+
+    writeFixture(root, {
+      deterministic: true,
+      surfaceClasses: ["local", "pr", "main-full"],
+      pullRequestJobs: ["boundaries"],
+      retirement: {
+        replacesOrReplacedBy: ["w03-preset-retirement"],
+        unlockCondition: "Retired after resolver contract coverage.",
+        replayTest: "tools/example-gate.test.mjs",
+      },
+    });
+    const valid = runChecker(root);
+    assert.equal(valid.status, 0, valid.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 function makeFixtureRoot() {
   const root = mkdtempSync(path.join(tmpdir(), "ha-gate-invariants-"));
   mkdirSync(path.join(root, "tools"), { recursive: true });
@@ -248,6 +332,10 @@ function writeFixture(
     fullCheckRun = "npm run check",
     protectedSurfaces = [],
     trackedFiles = [],
+    positiveControlEvidence = ["tools/example-gate.test.mjs"],
+    authoritySource = undefined,
+    retirement = undefined,
+    createEvidenceFile = true,
   },
 ) {
   const manifest = {
@@ -291,8 +379,10 @@ function writeFixture(
           : {}),
         positiveControl: {
           status: "covered",
-          evidence: ["tools/example-gate.test.mjs"],
+          evidence: positiveControlEvidence,
         },
+        ...(authoritySource ? { authoritySource } : {}),
+        ...(retirement ? { retirement } : {}),
         executionSurfaces: {
           classes: surfaceClasses,
           packageJson: packageJsonSurface,
@@ -324,6 +414,11 @@ function writeFixture(
   writeFileSync(path.join(root, "tools/gate-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   writeFileSync(path.join(root, ".github/workflows/rewrite-ci.yml"), workflow, "utf8");
   writeFileSync(path.join(root, ".github/workflows/pr-body.yml"), "name: pr-body\non: pull_request\njobs:\n", "utf8");
+  if (createEvidenceFile) {
+    const evidenceFile = path.join(root, "tools/example-gate.test.mjs");
+    mkdirSync(path.dirname(evidenceFile), { recursive: true });
+    writeFileSync(evidenceFile, "// fixture test\n", "utf8");
+  }
   if (protectedSurfaces.length > 0) {
     for (const file of trackedFiles) {
       const absolute = path.join(root, file);
