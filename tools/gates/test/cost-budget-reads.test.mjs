@@ -32,6 +32,7 @@ test("G38 production read inventory has registered measurements for every protoc
     section = JSON.parse(readFileSync(path.join(rootDir, "tools/gates/cost-budget.json"), "utf8")).readCostScaling,
     { READ_PROBES } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs");
   validateReadCoverage(section, await readInventory(rootDir), READ_PROBES);
+  assert.deepEqual(READ_PROBES["cli-human-attention"].reads, ["command:human-attention"]);
 });
 
 test("G38 dossier and submission-artifact reads use the same bounded cut as accepted history grows", async () => {
