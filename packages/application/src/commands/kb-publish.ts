@@ -99,6 +99,10 @@ export interface KbPublishResult {
   readonly redactions: readonly KbPublishRedactionEntry[];
   readonly strippedFrontmatterKeys: readonly string[];
   readonly publishedPointer: KbPublishedPointerV1 | null;
+  readonly proposalReminder?:
+    | { readonly status: "triggered"; readonly requestId: string; readonly toPersonId: string }
+    | { readonly status: "skipped"; readonly reason: "dry_run" | "unchanged" | "not_proposal" }
+    | { readonly status: "failed"; readonly code: string; readonly reason: string; readonly toPersonId: string };
 }
 
 function pointerMatchesRemote(

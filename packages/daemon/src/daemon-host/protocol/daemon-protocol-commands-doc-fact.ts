@@ -857,6 +857,7 @@ export const docFactProtocolCommands = Object.freeze([
     method: "repo.task.run",
     inputs: [
       cliInput("--to-repo", "single", true, { code: "missing_field" }, { pathKind: "non-path", field: "toRepo" }),
+      cliInput("--to", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "toPersonId" }),
       cliInput(
         "--as",
         "single",

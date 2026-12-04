@@ -225,6 +225,33 @@ export function kbCommandRenderers(
   ];
 }
 
+function renderKbProposalReminder(value: unknown): string | null {
+  if (!isRecord(value)) return null;
+  if (value.status === "triggered") {
+    return `proposal-reminder=triggered request=${String(value.requestId ?? "")} to=${String(value.toPersonId ?? "")}`;
+  }
+  if (value.status === "failed") {
+    return `proposal-reminder=failed code=${String(value.code ?? "peer_ask_failed")} to=${String(value.toPersonId ?? "")} reason=${String(value.reason ?? "")}`;
+  }
+  return `proposal-reminder=skipped reason=${String(value.reason ?? "unknown")}`;
+}
+
+function renderKbPublishRedactions(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length === 0) return [];
+  const summary = value
+    .filter(isRecord)
+    .map((entry) => `${String(entry.kind)}=${String(entry.count)}`)
+    .join(", ");
+  return summary ? [`redactions: ${summary}`] : [];
+}
+
+function renderKbPublishDiff(value: unknown): string | null {
+  if (!isRecord(value)) return null;
+  return value.unchanged === true
+    ? "diff: unchanged (matches published sha256)"
+    : `diff: +${String(value.addedLines ?? 0)} / -${String(value.removedLines ?? 0)}`;
+}
+
 export function renderKbPublish(receipt: Record<string, unknown>, payload: Record<string, unknown> | null): string {
   if (!payload || payload.schema !== "kb-publish/v1") {
     return String(receipt.summary ?? "kb-publish: applied");
@@ -239,24 +266,15 @@ export function renderKbPublish(receipt: Record<string, unknown>, payload: Recor
   const lines = [
     `kb-publish [${mode}]: ${docId} -> ${targetRepoId} (${changeKind}, as=${publishAs}, rev=${revision}, sha256=${sha256})`,
   ];
-  if (Array.isArray(payload.redactions) && payload.redactions.length > 0) {
-    const summary = payload.redactions
-      .filter(isRecord)
-      .map((entry) => `${String(entry.kind)}=${String(entry.count)}`)
-      .join(", ");
-    if (summary) lines.push(`redactions: ${summary}`);
-  }
+  const reminder = renderKbProposalReminder(payload.proposalReminder);
+  if (reminder) lines.push(reminder);
+  lines.push(...renderKbPublishRedactions(payload.redactions));
   if (Array.isArray(payload.strippedFrontmatterKeys) && payload.strippedFrontmatterKeys.length > 0) {
     lines.push(`stripped-frontmatter: ${payload.strippedFrontmatterKeys.map(String).join(", ")}`);
   }
   const diff = isRecord(payload.diff) ? payload.diff : null;
-  if (diff) {
-    if (diff.unchanged === true) {
-      lines.push("diff: unchanged (matches published sha256)");
-    } else {
-      lines.push(`diff: +${String(diff.addedLines ?? 0)} / -${String(diff.removedLines ?? 0)}`);
-    }
-  }
+  const diffSummary = renderKbPublishDiff(diff);
+  if (diffSummary) lines.push(diffSummary);
   if (mode === "dry-run") {
     if (diff && typeof diff.unified === "string" && diff.unified.length > 0) {
       lines.push("", "--- diff ---", diff.unified);

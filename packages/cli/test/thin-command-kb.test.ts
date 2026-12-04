@@ -328,7 +328,19 @@ test("Thin CLI parses and renders ha kb search and ha kb trace commands", () => 
 
 test("Thin CLI parses ha kb publish flags, conflicts, path resolution, and renders dry-run/publish receipts", () => {
   const publishDocId = parseThinCommand(
-    ["kb", "publish", "doc_local_draft", "--to-repo", "canonical", "--as", "proposal", "--dry-run", "--json"],
+    [
+      "kb",
+      "publish",
+      "doc_local_draft",
+      "--to-repo",
+      "canonical",
+      "--to",
+      "person_review",
+      "--as",
+      "proposal",
+      "--dry-run",
+      "--json",
+    ],
     ROOT,
   );
   assert.equal(publishDocId.ok, true);
@@ -339,6 +351,7 @@ test("Thin CLI parses ha kb publish flags, conflicts, path resolution, and rende
       kind: "kb-publish",
       sourceRef: "doc_local_draft",
       toRepo: "canonical",
+      toPersonId: "person_review",
       publishAs: "proposal",
       dryRun: true,
     });
@@ -414,10 +427,12 @@ test("Thin CLI parses ha kb publish flags, conflicts, path resolution, and rende
         unified: "--- /dev/null\n+++ sanitized/next.md\n@@ -0,0 +1,3 @@\n+# Spec",
       },
       sanitizedMarkdown: '---\ntitle: "Spec"\n---\n\n# Spec\n',
+      proposalReminder: { status: "skipped", reason: "dry_run" },
     }),
   });
   assert.equal(dryRunRendered.stream, "stdout");
   assert.ok(dryRunRendered.text.includes("kb-publish [dry-run]: doc_design_01 -> canonical"));
+  assert.ok(dryRunRendered.text.includes("proposal-reminder=skipped reason=dry_run"));
   assert.ok(dryRunRendered.text.includes("redactions: local-path=2"));
   assert.ok(dryRunRendered.text.includes("stripped-frontmatter: local_path"));
   assert.ok(dryRunRendered.text.includes("--- diff ---"));

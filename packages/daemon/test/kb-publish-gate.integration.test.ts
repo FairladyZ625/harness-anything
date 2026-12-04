@@ -376,6 +376,16 @@ test("ha kb publish gate: positive sanitization, fail-closed leakage block, 0 Ce
 
     // --- Multi-Center independent publish: publish the SAME local file to center-beta as proposal ---
     const betaBefore = await readCanonicalEvents("center-beta", repoBetaDir);
+    const betaDryProposal = await host.run(
+      "center-alpha",
+      { kind: "kb-publish", sourceRef: localNotePath, toRepo: "center-beta", publishAs: "proposal", dryRun: true },
+      auth("writer"),
+    );
+    const betaDryPayload = parseEvidence<{
+      readonly proposalReminder: { readonly status: string; readonly reason: string };
+    }>(betaDryProposal);
+    assert.deepEqual(betaDryPayload.proposalReminder, { status: "skipped", reason: "dry_run" });
+    assert.equal((await readCanonicalEvents("center-beta", repoBetaDir)).head, betaBefore.head);
     const betaPublish = await host.run(
       "center-alpha",
       { kind: "kb-publish", sourceRef: localNotePath, toRepo: "center-beta", publishAs: "proposal", confirm: true },
@@ -387,11 +397,27 @@ test("ha kb publish gate: positive sanitization, fail-closed leakage block, 0 Ce
       readonly publishAs: string;
       readonly revision: number;
       readonly sha256: string;
+      readonly proposalReminder: { readonly status: string; readonly requestId?: string; readonly toPersonId?: string };
     }>(betaPublish);
     assert.equal(betaPayload.targetRepoId, "center-beta");
     assert.equal(betaPayload.publishAs, "proposal");
     assert.equal(betaPayload.revision, 1);
-    assert.equal((await readCanonicalEvents("center-beta", repoBetaDir)).head, betaBefore.head + 1);
+    assert.equal(betaPayload.proposalReminder.status, "triggered");
+    assert.equal(betaPayload.proposalReminder.toPersonId, "writer");
+    assert.equal(typeof betaPayload.proposalReminder.requestId, "string");
+    assert.equal((await readCanonicalEvents("center-beta", repoBetaDir)).head, betaBefore.head + 3);
+    const betaRepeat = await host.run(
+      "center-alpha",
+      { kind: "kb-publish", sourceRef: localNotePath, toRepo: "center-beta", publishAs: "proposal", confirm: true },
+      auth("writer"),
+    );
+    assert.equal(betaRepeat.outcome, "no_changes");
+    assert.deepEqual(
+      parseEvidence<{ readonly proposalReminder: { readonly status: string; readonly reason: string } }>(betaRepeat)
+        .proposalReminder,
+      { status: "skipped", reason: "unchanged" },
+    );
+    assert.equal((await readCanonicalEvents("center-beta", repoBetaDir)).head, betaBefore.head + 3);
 
     // Local source now tracks BOTH independent Center pointers!
     const pointersMulti = parsePublishedToPointers(readFileSync(localNotePath, "utf8"));
