@@ -47,6 +47,88 @@ test("CH1 keeps clean-build and Windows-only smoke off pull_request", () => {
   assert.deepEqual(pullRequestJobs, { "platform-smoke": ["quick-gates"], "clean-build": [] });
 });
 
+test("linux-arm64-smoke selects only CLI package and smoke dependency changes", () => {
+  const job = workflow.get("linux-arm64-smoke"),
+    jobs = parse(workflowText).jobs,
+    filterStep = jobs.install.steps.find((step) => step.id === "linux-arm64-smoke"),
+    patterns = filterStep ? (parse(filterStep.with.filters).linuxArm64Smoke ?? []) : [];
+  assert.ok(job && filterStep);
+  assert.match(workflowText, /linuxArm64Smoke: \$\{\{ steps\.linux-arm64-smoke\.outputs\.linuxArm64Smoke \}\}/u);
+  const matches = (file) => patterns.some((pattern) => path.posix.matchesGlob(file, pattern));
+  for (const file of [
+    "packages/cli/src/index.ts",
+    "packages/daemon/src/index.ts",
+    "packages/kernel/src/index.ts",
+    "packages/preset/src/index.ts",
+    "packages/application/src/index.ts",
+    "packages/authorization/src/index.ts",
+    "packages/storage/src/index.ts",
+    "package.json",
+    "package-lock.json",
+    "tsconfig.json",
+    "tools/gates/linux-arm64-smoke.mjs",
+    "tools/gates/linux-arm64-smoke.test.mjs",
+    "tools/gates/module-policy.mjs",
+    "tools/smoke-cli-package.mjs",
+    "tools/check-package-tarball-exports.mjs",
+    "tools/package-exports-lifecycle.mjs",
+    "tools/fixtures/smoke-identity.mjs",
+    "tools/run-manifest-gates.mjs",
+    "tools/run-node-tests.mjs",
+    "tools/node-test-runner-lib.mjs",
+    "tools/test-tier-manifest.mjs",
+    "tools/gate-manifest.json",
+    ".github/workflows/rewrite-ci.yml",
+  ])
+    assert.equal(matches(file), true, `${file} must select the linux-arm64 smoke`);
+  for (const file of [
+    "packages/gui/src/renderer/App.tsx",
+    "packages/gui-fde/src/index.ts",
+    "packages/dsh-plugin/src/index.ts",
+    "tools/check-gate-surface.mjs",
+  ])
+    assert.equal(matches(file), false, `${file} alone must not select the linux-arm64 smoke`);
+  assert.match(job.ifExpressions[0], /always\(\).*needs\.install\.result == 'success'/u);
+  assert.match(job.ifExpressions[0], /github\.event_name == 'pull_request'/u);
+  assert.match(job.ifExpressions[0], /github\.event_name == 'schedule'/u);
+  assert.match(job.ifExpressions[0], /github\.event_name == 'workflow_dispatch'/u);
+  assert.match(job.ifExpressions[0], /needs\.install\.outputs\.linuxArm64Smoke != 'false'/u);
+  assert.equal(job.ifExpressions[0].includes("github.event_name == 'push'"), false);
+  assert.equal(manifest.surfaces.branchProtection.requiredContexts.includes("linux-arm64-smoke"), false);
+});
+
+test("push retains only post-merge Windows and clean-build jobs while schedule owns repeat lanes", () => {
+  const jobs = parse(workflowText).jobs;
+  for (const jobId of [
+    "quick-gates",
+    "authorization-shard",
+    "authorization-summary",
+    "fast-contract",
+    "integration-shard",
+    "gui-build",
+    "pglite-node26",
+    "package-policy",
+    "cost-budget-reads",
+    "cost-budget-reads-sqlite",
+    "cost-budget-read-summary",
+    "linux-arm64-smoke",
+    "crlf-checkout",
+  ]) {
+    const condition = workflow.get(jobId)?.ifExpressions.join(" ") ?? "";
+    assert.equal(condition.includes("github.event_name == 'push'"), false, `${jobId} must not repeat on push`);
+    assert.match(condition, /github\.event_name == 'schedule'/u, `${jobId} must retain scheduled coverage`);
+    assert.match(condition, /github\.event_name == 'workflow_dispatch'/u, `${jobId} must retain manual coverage`);
+  }
+  for (const jobId of ["install", "windows-first-run-windows", "platform-smoke-windows", "clean-build"]) {
+    const condition = workflow.get(jobId)?.ifExpressions.join(" ") ?? "";
+    assert.match(condition, /github\.event_name == 'push'/u, `${jobId} must retain main push coverage`);
+    assert.match(condition, /github\.ref == 'refs\/heads\/main'/u, `${jobId} must be limited to main`);
+    assert.match(condition, /github\.event_name == 'schedule'/u, `${jobId} must retain schedule coverage`);
+  }
+  assert.match(jobs.install.if, /github\.event_name == 'workflow_dispatch'/u);
+  assert.match(jobs.install.if, /github\.event_name == 'schedule'/u);
+});
+
 test("CH2 keeps package policy green when its expensive step is not selected", () => {
   const install = workflow.get("install");
   const packagePolicy = workflow.get("package-policy");
@@ -68,7 +150,7 @@ test("CH2 keeps package policy green when its expensive step is not selected", (
   );
 });
 
-test("Node 26 storage jobs skip only a proven unrelated PR and keep main and nightly coverage", () => {
+test("Node 26 storage jobs skip only a proven unrelated PR and keep nightly and manual coverage", () => {
   const jobs = parse(workflowText).jobs;
   const { costBudgetReads: patterns } = parse(jobs.install.steps.find((step) => step.id === "policy").with.filters);
   const selected = (file) => patterns.some((pattern) => path.posix.matchesGlob(file, pattern));
@@ -102,14 +184,10 @@ test("Node 26 storage jobs skip only a proven unrelated PR and keep main and nig
   }
   for (const jobId of ["pglite-node26", "cost-budget-reads", "cost-budget-reads-sqlite"]) {
     const job = jobs[jobId];
-    const push =
-      jobId === "pglite-node26"
-        ? "github.event_name == 'push'"
-        : "(github.event_name == 'push' && github.ref == 'refs/heads/main')";
     assert.equal(job.needs, "install", jobId);
     assert.equal(
       job.if,
-      `always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || ${push} || github.event_name == 'schedule')`,
+      "always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
       jobId,
     );
   }
@@ -178,7 +256,9 @@ test("the required quick-gates context depends on the pool and every durable aut
   assert.notEqual(jobs["quick-gates"].name, summary.name);
   assert.match(summary.if, /^always\(\)/u);
   for (const job of [shard, summary]) {
-    for (const event of ["pull_request", "merge_group", "push"]) assert.ok(job.if.includes(`== '${event}'`));
+    for (const event of ["pull_request", "merge_group", "schedule", "workflow_dispatch"])
+      assert.ok(job.if.includes(`== '${event}'`));
+    assert.equal(job.if.includes("github.event_name == 'push'"), false);
   }
   const producer = shard.steps.find((step) => step.env?.AUTHORIZATION_CI_MODE === "shard");
   const collector = summary.steps.find((step) => step.run?.includes("--workflow-job authorization-summary "));
@@ -189,7 +269,7 @@ test("the required quick-gates context depends on the pool and every durable aut
   );
   assert.equal(producer.env.AUTHORIZATION_CI_DATE, collector.env.AUTHORIZATION_CI_DATE);
   assert.equal(producer.env.AUTHORIZATION_BASE, collector.env.AUTHORIZATION_BASE);
-  for (const eventName of ["pull_request", "merge_group", "push"]) {
+  for (const eventName of ["pull_request", "merge_group", "schedule", "workflow_dispatch"]) {
     const gates = (job) => selectManifestGateIds(manifest, { workflowJob: job, eventName });
     const gateId = "ontology-durable-action-authorization";
     assert.ok(!gates("quick-gates").includes(gateId));
@@ -248,11 +328,12 @@ test("durable authorization mutation tests are selected only for gate changes or
   assert.equal(fastContract.needs, "install");
   assert.match(fastContract.if, /github\.event_name == 'pull_request'/u);
   assert.match(fastContract.if, /github\.event_name == 'merge_group'/u);
-  assert.match(fastContract.if, /github\.event_name == 'push'/u);
-  for (const fullCheckEvent of ["schedule", "workflow_dispatch"])
-    assert.equal(fastContract.if.includes(`== '${fullCheckEvent}'`), false);
-  for (const laneEvent of ["pull_request", "merge_group", "push"])
+  assert.match(fastContract.if, /github\.event_name == 'schedule'/u);
+  assert.match(fastContract.if, /github\.event_name == 'workflow_dispatch'/u);
+  assert.equal(fastContract.if.includes("github.event_name == 'push'"), false);
+  for (const laneEvent of ["pull_request", "merge_group"])
     assert.match(jobs["full-check"].if, new RegExp(`github\\.event_name != '${laneEvent}'`, "u"));
+  assert.match(jobs["full-check"].if, /github\.event_name != 'push'/u);
 
   const shard = jobs["authorization-shard"],
     summary = jobs["authorization-summary"];
@@ -261,9 +342,9 @@ test("durable authorization mutation tests are selected only for gate changes or
   assert.deepEqual(summary.needs, ["install", "quick-gates", "authorization-shard"]);
 });
 
-test("crlf-checkout runs one partition on PR and merge_group, four on main pushes", () => {
+test("crlf-checkout runs one partition on PR and four on scheduled/manual coverage", () => {
   assert.ok(workflowText.includes("fromJSON('[1]')"), "PR and merge_group expand a single partition");
-  assert.ok(workflowText.includes("fromJSON('[1, 2, 3, 4]')"), "main pushes keep four partitions");
+  assert.ok(workflowText.includes("fromJSON('[1, 2, 3, 4]')"), "schedule and workflow_dispatch keep four partitions");
   const crlfNameLine = workflowText.split("\n").find((line) => line.trimStart().startsWith("name: ${{"));
   assert.ok(crlfNameLine, "crlf-checkout keeps an explicit job name");
   // GitHub expressions treat '' as falsy, so `condition && '' || format(...)` returns the suffix.
@@ -277,7 +358,7 @@ test("crlf-checkout runs one partition on PR and merge_group, four on main pushe
   assert.match(
     crlfNameLine,
     /&&\s*'crlf-checkout'\s*\|\|\s*format\('crlf-checkout \(\{0\}\)', matrix\.partition\)/u,
-    "pull_request and merge_group render exactly crlf-checkout; pushes keep the partition suffix",
+    "pull_request and merge_group render exactly crlf-checkout; scheduled/manual jobs keep partition suffixes",
   );
   assert.equal(manifest.surfaces.branchProtection.requiredContexts.includes("crlf-checkout"), true);
   assert.equal(
@@ -443,7 +524,7 @@ test("CH1 merges the G38 read matrix into two PGlite sets and one SQLite set", (
   assert.equal(sqlite.isPullRequestJob, true);
 });
 
-test("integration-shard records duration logs and uploads them on main push or workflow_dispatch", () => {
+test("integration-shard records duration logs and uploads them on schedule or workflow_dispatch", () => {
   const shardStart = workflowText.indexOf("  integration-shard:");
   const shardEnd = workflowText.indexOf("\n  pglite-node26:", shardStart);
   const shardBlock = workflowText.slice(shardStart, shardEnd);
@@ -454,6 +535,6 @@ test("integration-shard records duration logs and uploads them on main push or w
   assert.match(shardBlock, /name: integration-durations-shard-\$\{\{ matrix\.shard \}\}/u);
   assert.match(
     shardBlock,
-    /if: always\(\) && \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' \|\| github\.event_name == 'workflow_dispatch'\) && needs\.install\.outputs\.code != 'false'/u,
+    /if: always\(\) && \(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\)/u,
   );
 });

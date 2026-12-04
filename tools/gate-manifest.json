@@ -5543,7 +5543,7 @@
       "command": "node tools/gates/cost-budget.mjs",
       "category": "local-consistency",
       "tier": "pr-advisory",
-      "tierReason": "The legacy G38 checks run in quick-gates. Both Node 26 read backends run on storage-related PRs, main pushes and the nightly schedule, with their verdicts verified by cost-budget-read-summary.",
+      "tierReason": "The legacy G38 checks run in quick-gates. Both Node 26 read backends run on storage-related PRs and the nightly/manual schedule, with their verdicts verified by cost-budget-read-summary.",
       "localPathGlobs": [
         "packages/kernel/**",
         "packages/daemon/**",
@@ -5860,7 +5860,7 @@
       "command": "node tools/gates/linux-arm64-smoke.mjs --require-linux-arm64",
       "category": "smoke",
       "tier": "pr-advisory",
-      "tierReason": "G6 / HA-06 native linux-arm64 build, native addon (node-pty/node:sqlite), CLI/daemon tarball verification + isolated install, external OIDC, and center daemon + Fleet edge smoke runs on ubuntu-24.04-arm within a single 180s budget for pull requests and pushes; promotion to a branch-protection required context remains a separate CEO/owner ruleset decision.",
+      "tierReason": "G6 / HA-06 native linux-arm64 build, native addon (node-pty/node:sqlite), CLI/daemon tarball verification + isolated install, external OIDC, and center daemon + Fleet edge smoke runs on ubuntu-24.04-arm within a single 180s budget for matching pull requests and schedule/manual coverage; promotion to a branch-protection required context remains a separate CEO/owner ruleset decision.",
       "authoritySource": [
         "decision/dec_DBEC28020550D3F11A21C15FB4#CH2",
         "task_e63a0b595cc9db6de1e472bc9c",

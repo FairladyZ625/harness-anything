@@ -46,7 +46,7 @@ jobs:
   # or is cancelled before it sets an output, every lane still runs but fails fast with a single
   # diagnostic instead of attempting a doomed node-modules artifact download.
   install:
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       code: ${{ steps.code.outputs.code }}
@@ -54,6 +54,7 @@ jobs:
       gui: ${{ steps.surfaces.outputs.gui }}
       packagePolicy: ${{ steps.policy.outputs.packagePolicy }}
       costBudgetReads: ${{ steps.policy.outputs.costBudgetReads }}
+      linuxArm64Smoke: ${{ steps.linux-arm64-smoke.outputs.linuxArm64Smoke }}
       authorizationDate: ${{ steps.authorization-date.outputs.date }}
       authorizationGateMeta: ${{ steps.gate-meta.outputs.authorizationGateMeta }}
     steps:
@@ -67,7 +68,7 @@ jobs:
         id: code
         with:
           token: ""
-          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
           predicate-quantifier: every
           filters: |
             code:
@@ -79,7 +80,7 @@ jobs:
         id: surfaces
         with:
           token: ""
-          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
           filters: |
             skills:
               - 'skills/**'
@@ -96,7 +97,7 @@ jobs:
         id: policy
         with:
           token: ""
-          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
           filters: |
             packagePolicy:
               - 'package.json'
@@ -125,7 +126,7 @@ jobs:
         id: gate-meta
         with:
           token: ""
-          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
           filters: |
             authorizationGateMeta:
               - 'tools/gates/authorization-*'
@@ -136,6 +137,35 @@ jobs:
               - 'tools/run-manifest-gates.mjs'
               - 'tools/run-node-tests.mjs'
               - 'tools/node-test-runner-lib.mjs'
+              - '.github/workflows/rewrite-ci.yml'
+      - uses: dorny/paths-filter@v4
+        id: linux-arm64-smoke
+        with:
+          token: ""
+          base: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
+          filters: |
+            linuxArm64Smoke:
+              - 'packages/cli/**'
+              - 'packages/daemon/**'
+              - 'packages/kernel/**'
+              - 'packages/preset/**'
+              - 'packages/application/**'
+              - 'packages/authorization/**'
+              - 'packages/storage/**'
+              - 'package.json'
+              - 'package-lock.json'
+              - 'tsconfig*.json'
+              - 'tools/gates/linux-arm64-smoke*'
+              - 'tools/gates/module-policy.mjs'
+              - 'tools/smoke-cli-package.mjs'
+              - 'tools/check-package-tarball-exports.mjs'
+              - 'tools/package-exports-lifecycle.mjs'
+              - 'tools/fixtures/smoke-identity*'
+              - 'tools/run-manifest-gates.mjs'
+              - 'tools/run-node-tests.mjs'
+              - 'tools/node-test-runner-lib.mjs'
+              - 'tools/test-tier-manifest.mjs'
+              - 'tools/gate-manifest.json'
               - '.github/workflows/rewrite-ci.yml'
       - uses: actions/setup-node@v4
         with:
@@ -150,10 +180,9 @@ jobs:
           path: ${{ runner.temp }}/node-modules.tar
           retention-days: 1
 
-  # Push to main runs the same tiered lanes as pull_request (see below); the serial
-  # aggregate survives only on the nightly schedule and manual dispatch, where a
-  # single-process `npm run check` still covers shard-boundary effects the lanes
-  # cannot see (and runs the Node 26 arm and scheduled quarantine).
+  # Main pushes keep only the Windows and clean-build post-merge checks below. The
+  # complete tiered matrix runs on pull_request/merge_group, then schedule and manual
+  # dispatch provide non-PR lane coverage alongside the serial aggregate check.
   full-check:
     if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.event_name != 'push'
     runs-on: ubuntu-latest
@@ -196,7 +225,7 @@ jobs:
   quick-gates:
     name: quick-gate-checks
     needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -244,7 +273,7 @@ jobs:
   authorization-shard:
     name: authorization-shard (${{ matrix.shard }})
     needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -287,7 +316,7 @@ jobs:
   authorization-summary:
     name: quick-gates
     needs: [install, quick-gates, authorization-shard]
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - name: Fail fast when the shared install did not succeed
@@ -323,7 +352,7 @@ jobs:
   fast-contract:
     name: fast-contract (${{ matrix.partition }})
     needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -355,28 +384,27 @@ jobs:
         if: needs.install.result == 'success'
       - run: git diff --check
       # skills/** has content contracts in this tier (tools/skill-contracts.test.mjs and peers).
-      - if: needs.install.outputs.code != 'false' || needs.install.outputs.skills == 'true'
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false' || needs.install.outputs.skills == 'true'
         run: node tools/run-manifest-gates.mjs --workflow-job fast-contract
 
   crlf-checkout:
     # Four of the reported Windows defects (#1525, #1526, #1538, #1588) are line-ending defects,
     # not platform defects: they reproduce anywhere git is told to convert. Catching them costs a
     # Linux runner and one config line, so they should never again be found by a person on Windows.
-    # This job keeps its own nightly/manual install because the shared install job is only consumed
-    # by PR/merge-group/push lanes. The dependency still orders PR/merge-group/push artifact
-    # consumption; always() lets the nightly/manual lane run after the PR-only install is skipped.
+    # The shared install artifact now covers nightly/manual runs too. Each of the four CRLF
+    # partitions executes the full non-PR set under core.autocrlf=true.
     #
     # dec_127E3F9C47D2842DA7AB86E0F4/CH2 + CEO 2026-11-09 ruling: on a pull request this lane only
     # selects check-poll-spin-boundary (lint/test-fast/test-contract are nonPullRequestJobs), so the
     # four partitions ran the same ~17s gate four times (#4483, run 42582000398). PR and merge_group
-    # now expand one partition; main pushes keep all four so the fast/contract partitions still run
-    # under core.autocrlf=true. The required context follows the PR name, `crlf-checkout`.
+    # now expand one partition; schedule and manual dispatch keep all four so the fast/contract
+    # partitions still run under core.autocrlf=true. The required context follows the PR name.
     # GitHub expressions treat '' as falsy, so `condition && '' || format(...)` falls through to
     # the suffix on every event. The PR branch must be a non-empty literal; run 42808598997
     # proved the old shape produced `crlf-checkout (1)` instead of the required `crlf-checkout`.
     name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'crlf-checkout' || format('crlf-checkout ({0})', matrix.partition) }}
     needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -403,15 +431,13 @@ jobs:
           cache: npm
       - uses: ./.github/actions/electron-runtime-cache
       - uses: actions/download-artifact@v4
-        if: needs.install.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
+        if: needs.install.result == 'success'
         with:
           name: node-modules-${{ hashFiles('package-lock.json') }}
           path: ${{ runner.temp }}
-      - run: npm ci
-        if: github.event_name != 'pull_request' && github.event_name != 'merge_group' && github.event_name != 'push'
       - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
-        if: needs.install.result == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
-      - if: needs.install.outputs.code != 'false'
+        if: needs.install.result == 'success'
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false'
         run: node tools/run-manifest-gates.mjs --workflow-job crlf-checkout
 
   windows-first-run-windows:
@@ -432,7 +458,7 @@ jobs:
 
   integration-shard:
     needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     name: integration-shard (${{ matrix.shard }})
     runs-on: ubuntu-latest
     strategy:
@@ -456,25 +482,25 @@ jobs:
       - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
         if: needs.install.result == 'success'
       - name: Cache managed PostgreSQL binaries
-        if: needs.install.result == 'success' && needs.install.outputs.code != 'false'
+        if: needs.install.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false')
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/harness-managed-postgres
           key: managed-postgres-${{ runner.os }}-${{ runner.arch }}-pg18.3.0-2cf5eecc764e
       - name: Cache managed Keycloak runtime
-        if: needs.install.result == 'success' && needs.install.outputs.code != 'false'
+        if: needs.install.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false')
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/harness-managed-keycloak
           key: managed-keycloak-${{ runner.os }}-${{ runner.arch }}-kc26.7.3-java21.0.12.1+1-2a107ab124b3
-      - if: needs.install.outputs.code != 'false'
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false'
         env:
           HARNESS_INTEGRATION_DURATION_LOG: ${{ runner.temp }}/integration-durations-shard-${{ matrix.shard }}.log
           HARNESS_TEST_CONCURRENCY: 3
           HARNESS_MANAGED_POSTGRES_CACHE_DIR: ${{ runner.temp }}/harness-managed-postgres
           HARNESS_MANAGED_KEYCLOAK_CACHE_DIR: ${{ runner.temp }}/harness-managed-keycloak
         run: node tools/run-manifest-gates.mjs --workflow-job integration-shard --shard ${{ matrix.shard }}
-      - if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && needs.install.outputs.code != 'false'
+      - if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@v4
         with:
           name: integration-durations-shard-${{ matrix.shard }}
@@ -487,7 +513,7 @@ jobs:
   # Install separately because native dependencies in the shared artifact target Node 24.
   pglite-node26:
     needs: install
-    if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'push' || github.event_name == 'schedule')
+    if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -514,7 +540,7 @@ jobs:
   # Installs separately because the shared install artifact is built on linux-x64.
   linux-arm64-smoke:
     needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'push') && needs.install.outputs.code != 'false'
+    if: always() && needs.install.result == 'success' && ((github.event_name == 'pull_request' && needs.install.outputs.linuxArm64Smoke != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 7
     steps:
@@ -623,7 +649,7 @@ jobs:
 
   package-policy:
     needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push' || github.event_name == 'schedule')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - name: Fail fast when the shared install did not succeed
@@ -634,21 +660,18 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/electron-runtime-cache
-        if: github.event_name == 'schedule'
       - uses: actions/download-artifact@v4
-        if: needs.install.result == 'success' && github.event_name != 'schedule'
+        if: needs.install.result == 'success'
         with:
           name: node-modules-${{ hashFiles('package-lock.json') }}
           path: ${{ runner.temp }}
-      - run: npm ci
-        if: github.event_name == 'schedule'
       - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
-        if: needs.install.result == 'success' && github.event_name != 'schedule'
+        if: needs.install.result == 'success'
       - if: github.event_name != 'pull_request' || needs.install.outputs.packagePolicy != 'false'
         run: node tools/run-manifest-gates.mjs --workflow-job package-policy
   gui-build:
     needs: install
-    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'push')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       # Skip the GUI build/test when a change touches no GUI or shared-root files (install's gui output).
@@ -656,28 +679,28 @@ jobs:
         if: needs.install.result != 'success'
         run: echo "::error::Upstream install job ended with result=${{ needs.install.result }}; skipping artifact download" && exit 1
       - uses: actions/checkout@v4
-        if: needs.install.outputs.gui != 'false'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.gui != 'false'
         with:
           fetch-depth: 0
       - uses: actions/setup-node@v4
-        if: needs.install.outputs.gui != 'false'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.gui != 'false'
         with:
           node-version: 24
       - uses: ./.github/actions/electron-runtime-cache
-        if: needs.install.outputs.gui != 'false'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.gui != 'false'
       - uses: actions/download-artifact@v4
-        if: needs.install.result == 'success' && needs.install.outputs.gui != 'false'
+        if: needs.install.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.gui != 'false')
         with:
           name: node-modules-${{ hashFiles('package-lock.json') }}
           path: ${{ runner.temp }}
-      - if: needs.install.result == 'success' && needs.install.outputs.gui != 'false'
+      - if: needs.install.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.gui != 'false')
         run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
-      - if: needs.install.outputs.gui != 'false'
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.gui != 'false'
         run: sudo apt-get update && sudo apt-get install -y xvfb
-      - if: needs.install.outputs.gui != 'false'
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.gui != 'false'
         run: node tools/run-manifest-gates.mjs --workflow-job gui-build
       - uses: actions/upload-artifact@v4
-        if: failure() && needs.install.outputs.gui != 'false'
+        if: failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.gui != 'false')
         with:
           name: gui-build-e2e-diagnostics
           path: .harness/gui-e2e/**
@@ -754,7 +777,7 @@ jobs:
   # The same G38 entrypoint splits backend/collection setup and rejoins the complete matrix.
   cost-budget-reads:
     needs: install
-    if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule')
+    if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     name: cost-budget-reads (pglite, set ${{ matrix.set }})
     runs-on: ubuntu-latest
     strategy:
@@ -794,7 +817,7 @@ jobs:
           if-no-files-found: error
   cost-budget-reads-sqlite:
     needs: install
-    if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule')
+    if: always() && ((github.event_name == 'pull_request' && needs.install.outputs.costBudgetReads != 'false') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     name: cost-budget-reads-sqlite
     runs-on: ubuntu-latest
     steps:
@@ -826,7 +849,7 @@ jobs:
 
   cost-budget-read-summary:
     needs: [install, cost-budget-reads, cost-budget-reads-sqlite]
-    if: always() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule')
+    if: always() && (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     env:
       G38_SKIP_READS: ${{ github.event_name == 'pull_request' && needs.install.result == 'success' && needs.install.outputs.costBudgetReads == 'false' }}
@@ -854,16 +877,14 @@ jobs:
           node-version: 24
           cache: npm
       - uses: ./.github/actions/electron-runtime-cache
-        if: env.G38_SKIP_READS != 'true' && github.event_name == 'schedule'
+        if: env.G38_SKIP_READS != 'true'
       - uses: actions/download-artifact@v4
-        if: env.G38_SKIP_READS != 'true' && needs.install.result == 'success' && github.event_name != 'schedule'
+        if: env.G38_SKIP_READS != 'true' && needs.install.result == 'success'
         with:
           name: node-modules-${{ hashFiles('package-lock.json') }}
           path: ${{ runner.temp }}
-      - run: npm ci
-        if: env.G38_SKIP_READS != 'true' && github.event_name == 'schedule'
       - run: tar -xf "$RUNNER_TEMP/node-modules.tar" && touch packages/daemon/dist/build-id.txt
-        if: env.G38_SKIP_READS != 'true' && needs.install.result == 'success' && github.event_name != 'schedule'
+        if: env.G38_SKIP_READS != 'true' && needs.install.result == 'success'
       - uses: actions/download-artifact@v4
         if: env.G38_SKIP_READS != 'true'
         with:

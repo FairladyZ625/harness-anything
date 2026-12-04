@@ -766,10 +766,20 @@ test("rewrite-ci and gate-manifest wire linux-arm64-smoke on ubuntu-24.04-arm wi
   assert.ok(job, "rewrite-ci.yml must define linux-arm64-smoke");
   assert.equal(job.isPullRequestJob, true);
   assert.equal(job.isNonPullRequestJob, true);
+  assert.match(job.ifExpressions[0], /always\(\).*needs\.install\.result == 'success'/u);
+  assert.match(job.ifExpressions[0], /github\.event_name == 'pull_request'/u);
+  assert.match(job.ifExpressions[0], /github\.event_name == 'schedule'/u);
+  assert.match(job.ifExpressions[0], /github\.event_name == 'workflow_dispatch'/u);
+  assert.match(job.ifExpressions[0], /needs\.install\.outputs\.linuxArm64Smoke != 'false'/u);
   assert.deepEqual(job.nodeVersions, [24]);
   const rawJob = workflowYaml.jobs["linux-arm64-smoke"];
   assert.equal(rawJob["runs-on"], "ubuntu-24.04-arm");
-
+  const filter = workflowYaml.jobs.install.steps.find((step) => step.id === "linux-arm64-smoke");
+  assert.ok(filter, "install must expose the dedicated linux-arm64-smoke path filter");
+  assert.match(
+    workflowYaml.jobs.install.outputs.linuxArm64Smoke,
+    /steps\.linux-arm64-smoke\.outputs\.linuxArm64Smoke/u,
+  );
   const installIndex = rawJob.steps.findIndex((step) => step.run === "npm ci");
   const gateIndex = rawJob.steps.findIndex(
     (step) => step.run === "node tools/run-manifest-gates.mjs --workflow-job linux-arm64-smoke",

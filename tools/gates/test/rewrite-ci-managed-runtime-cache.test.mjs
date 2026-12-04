@@ -123,7 +123,8 @@ test("all rewrite-ci jobs that download managed PostgreSQL or Keycloak configure
       jobId: "integration-shard",
       testCommand: "node tools/run-manifest-gates.mjs --workflow-job integration-shard",
       requiresKeycloak: true,
-      expectedIf: "needs.install.result == 'success' && needs.install.outputs.code != 'false'",
+      expectedIf:
+        "needs.install.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false')",
     },
     {
       jobId: "pglite-node26",
@@ -147,7 +148,8 @@ test("negative controls reject job-level runner.temp env, missing cache steps, s
     jobId: "integration-shard",
     testCommand: "node tools/run-manifest-gates.mjs --workflow-job integration-shard",
     requiresKeycloak: true,
-    expectedIf: "needs.install.result == 'success' && needs.install.outputs.code != 'false'",
+    expectedIf:
+      "needs.install.result == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.install.outputs.code != 'false')",
   };
   const validJob = {
     steps: [

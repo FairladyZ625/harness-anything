@@ -12,10 +12,13 @@ const workflow = parseGateWorkflow(
 );
 const manifest = JSON.parse(readFileSync(new URL("../../gate-manifest.json", import.meta.url), "utf8"));
 
-test("PGlite database assertions run on Node 26 for PRs and pushes without changing Node 24 shards", () => {
+test("PGlite database assertions run on Node 26 for PRs and scheduled/manual coverage without changing Node 24 shards", () => {
   const lane = workflow.get("pglite-node26");
   assert.ok(lane?.isPullRequestJob);
   assert.ok(lane.isNonPullRequestJob);
+  assert.match(lane.ifExpressions[0], /github\.event_name == 'schedule'/u);
+  assert.match(lane.ifExpressions[0], /github\.event_name == 'workflow_dispatch'/u);
+  assert.equal(lane.ifExpressions[0].includes("github.event_name == 'push'"), false);
   assert.deepEqual(lane.nodeVersions, [26]);
   assert.ok(lane.blockingRunCommands.includes("node tools/run-manifest-gates.mjs --workflow-job pglite-node26"));
   assert.ok(lane.runCommands.includes("npm ci"), "Node 26 builds its own native dependencies");
