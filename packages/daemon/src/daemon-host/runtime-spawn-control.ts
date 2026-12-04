@@ -554,6 +554,7 @@ export async function cancelRuntime(
         resultRef: `artifact:runtime-result/sha256/${resultSha256}`,
         result: { sha256: resultSha256, size: Buffer.byteLength(resultBody), mediaType: "text/plain; charset=utf-8" },
         reasonCode: "runtime_process_missing",
+        dispatchId: attempt.attempt.dispatchId,
       },
       `${opId}-outcome`,
       terminalBinding,

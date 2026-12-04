@@ -458,6 +458,7 @@ test("runtime cancel settles a missing-process stream only after its canonical g
               mediaType: "text/plain; charset=utf-8",
             },
             reasonCode: "runtime_process_missing",
+            dispatchId,
           },
         ],
       ],

@@ -11,8 +11,9 @@ export function readRuntimeDispatchOwner(
   runtimeSessionId: string,
 ): RuntimeDispatchOwner | null {
   const session = projection.readRuntimeSession(runtimeSessionId);
-  if (!session) return null;
-  const dispatch = projection.readRuntimeDispatch(runtimeSessionId, session.definitionSnapshotRef);
+  // A dispatch that exited before runtime_session_started has no session row; its
+  // runtime_dispatch_requested event still names the owner, so fall back to it.
+  const dispatch = projection.readRuntimeDispatch(runtimeSessionId, session?.definitionSnapshotRef);
   if (!dispatch) return null;
   return {
     actor: dispatch.actor,
