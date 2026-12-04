@@ -35,7 +35,8 @@ export function activeRuntimeQueries(activeRuntimeHandles: Map<string, ActiveRun
     activeRuntimeSessionIds: (): readonly string[] => [...activeRuntimeHandles.keys()],
     activeRuntimeCount: (): number => activeRuntimeHandles.size,
     isRuntimeActive: (runtimeSessionId: string) => activeRuntimeHandles.has(runtimeSessionId),
-    runtimeHandleActivity: (runtimeSessionId: string) => runtimeHandleActivity(activeRuntimeHandles.get(runtimeSessionId)),
+    runtimeHandleActivity: (runtimeSessionId: string) =>
+      runtimeHandleActivity(activeRuntimeHandles.get(runtimeSessionId)),
     activeDispatchId: (runtimeSessionId: string): string | null =>
       activeRuntimeHandles.get(runtimeSessionId)?.dispatchId ?? null,
     activeRuntimeForSelector: (

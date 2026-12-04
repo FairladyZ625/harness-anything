@@ -20,7 +20,6 @@ import type { RuntimeHandoffCheckpoint } from "./runtime-handoff-store.ts";
 import { readDispatchLifecycle, readyDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import path from "node:path";
 import type { CanonicalEventStore } from "@harness-anything/kernel";
 import {
   clampPermissionMode,
@@ -59,11 +58,7 @@ import {
 } from "../runtime-engine/runtime-permissions.ts";
 import { dispatchCallbackRelay, removeRuntimeCallbackRelay } from "./runtime-callback-relay.ts";
 import { cancelRuntime, closeRuntimes, enforceRuntimeSpendCap, steerRuntime } from "./runtime-spawn-control.ts";
-import {
-  createActiveRuntime,
-  attachActiveRuntime,
-  runtimeHandleActivity as readRuntimeHandleActivity,
-} from "./runtime-spawn-active.ts";
+import { createActiveRuntime, attachActiveRuntime } from "./runtime-spawn-active.ts";
 import {
   adoptRuntimes,
   reclaimFailedLaunchTempDirectory,
@@ -190,8 +185,10 @@ import {
 } from "./task-thread-spawner-bridge.ts";
 import { runtimeSpawnReceipt } from "../runtime-engine/runtime-spawn-receipt.ts";
 import {
-  activeRuntimeQueries, pendingSteerReceiptFlusher,
-  runtimeSpawnerCloser, scheduleRuntimeLiveness,
+  activeRuntimeQueries,
+  pendingSteerReceiptFlusher,
+  runtimeSpawnerCloser,
+  scheduleRuntimeLiveness,
 } from "./runtime-spawner-active-queries.ts";
 import { scheduledRuntimePayload } from "./runtime-spawner-scheduled-payload.ts";
 export const resultMediaType = "text/plain; charset=utf-8" as const;
