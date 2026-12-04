@@ -40,12 +40,18 @@ function git(cwd, ...args) {
 function makeFakeGh(root) {
   const bin = path.join(root, "bin"),
     gh = path.join(bin, "gh"),
-    script = `import { readFileSync, writeFileSync } from "node:fs";
+    script = `import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import path from "node:path";
 const args = process.argv.slice(2);
 const statePath = process.env.PR_STATE_PATH;
 const store = JSON.parse(readFileSync(statePath, "utf8"));
 const dataFor = (number) => store.prs ? store.prs[String(number)] : store;
 const save = () => writeFileSync(statePath, JSON.stringify(store));
+if (process.env.EVENT_LOG_PATH && (args[0] === "pr" && args[1] !== "view")) {
+  appendFileSync(process.env.EVENT_LOG_PATH, JSON.stringify(["gh", ...args]) + "\\n");
+}
 if (args[0] === "pr" && args[1] === "view") {
   const data = dataFor(args[2]);
   // GitHub answers UNKNOWN while it computes mergeability; later reads settle.
@@ -59,15 +65,53 @@ if (args[0] === "pr" && args[1] === "view") {
   }
   process.stdout.write(JSON.stringify(data));
 } else if (args[0] === "pr" && args[1] === "checks") {
-  const data = dataFor(args[2]);
+  dataFor(args[2]);
   if (!args.includes("--required")) process.exit(3);
   process.stdout.write("required-checks pass\\n");
+} else if (args[0] === "pr" && args[1] === "edit") {
+  const data = dataFor(args[2]);
+  if (data.failEdit || process.env.GH_FAIL_EDIT_PR === String(data.number)) {
+    process.stderr.write("simulated gh pr edit failure\\n");
+    process.exit(1);
+  }
+  const baseIdx = args.indexOf("--base");
+  if (baseIdx === -1 || !args[baseIdx + 1]) process.exit(5);
+  data.baseRefName = args[baseIdx + 1];
+  if (Array.isArray(data.postEditMergeableSequence)) {
+    data.mergeableSequence = [...data.postEditMergeableSequence];
+  }
+  save();
+  process.stdout.write(\`Edited PR #\${data.number} base to \${data.baseRefName}\\n\`);
 } else if (args[0] === "pr" && args[1] === "merge") {
   const data = dataFor(args[2]);
   const expected = ["--auto", "--merge", "--match-head-commit", data.headRefOid];
   if (!expected.every((token) => args.includes(token))) process.exit(4);
-  data.state = Array.isArray(data.stateSequence) && data.stateSequence.length > 0 ? "OPEN" : "MERGED";
-  data.mergeCommit = data.mergeCommit ?? { oid: "b".repeat(40) };
+  const willMerge = !(Array.isArray(data.stateSequence) && data.stateSequence.length > 0);
+  data.state = willMerge ? "MERGED" : "OPEN";
+  if (willMerge && data.mergeIntoRemote) {
+    const tmp = mkdtempSync(path.join(tmpdir(), "fake-gh-merge-"));
+    try {
+      const gitEnv = { ...process.env, HARNESS_TASK_BOUND: "" };
+      const runGit = (cwd, gitArgs) => {
+        const res = spawnSync(process.env.REAL_GIT || "git", gitArgs, { cwd, env: gitEnv, encoding: "utf8" });
+        if (res.status !== 0) throw new Error(res.stderr || res.stdout);
+        return res.stdout.trim();
+      };
+      runGit(tmp, ["clone", "--branch", data.baseRefName, data.mergeIntoRemote, "repo"]);
+      const repo = path.join(tmp, "repo");
+      runGit(repo, ["config", "user.name", "Fake GitHub"]);
+      runGit(repo, ["config", "user.email", "fake-gh@example.test"]);
+      runGit(repo, ["fetch", "origin", data.headRefName]);
+      runGit(repo, ["merge", "--no-ff", "-m", \`Merge PR #\${data.number}\`, data.headRefOid]);
+      const oid = runGit(repo, ["rev-parse", "HEAD"]);
+      runGit(repo, ["push", "origin", data.baseRefName]);
+      data.mergeCommit = { oid };
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  } else {
+    data.mergeCommit = data.mergeCommit ?? { oid: "b".repeat(40) };
+  }
   save();
   process.stdout.write("queued by fake gh\\n");
 } else {
@@ -122,6 +166,12 @@ if (state.fail) {
   process.exit(1);
 }
 
+const receipt = state.receipts ? state.receipts[args[2]] : state.receipt;
+if (!receipt) {
+  process.stderr.write(\`Error: task \${args[2]} not found in fake ha state\\n\`);
+  process.exit(1);
+}
+
 process.stdout.write(
   JSON.stringify({
     schema: "command-receipt/v2",
@@ -129,7 +179,7 @@ process.stdout.write(
     command: "task-show",
     outcome: "applied",
     opId: \`read:\${args[2]}\`,
-    evidence: JSON.stringify(state.receipt),
+    evidence: JSON.stringify(receipt),
   }),
 );
 `;
@@ -173,12 +223,16 @@ if (packageName === process.env.BUILD_FAIL_PACKAGE) {
 
 // A git shim that refuses `pull`: the helper must synchronize through the remote-tracking ref
 // instead of the repository-wide .git/FETCH_HEAD that a concurrent fetch rewrites (#4048).
-function makeFakeGit(bin) {
-  const script = `import { spawnSync } from "node:child_process";
+function makeFakeGit(bin, { rejectPull = false } = {}) {
+  const script = `import { appendFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 const args = process.argv.slice(2);
-if (args[0] === "pull") {
+if (${rejectPull ? "true" : "false"} && args[0] === "pull") {
   process.stderr.write("git pull must not be used: .git/FETCH_HEAD is shared\\n");
   process.exit(9);
+}
+if (process.env.EVENT_LOG_PATH && args[0] === "push" && args.includes("--delete")) {
+  appendFileSync(process.env.EVENT_LOG_PATH, JSON.stringify(["git", ...args]) + "\\n");
 }
 const result = spawnSync(process.env.REAL_GIT, args, { stdio: "inherit" });
 process.exit(result.status ?? 1);
@@ -213,6 +267,7 @@ function fixture(
     branch = "codex/pr-123",
     haState = { fail: true },
     rejectPull = false,
+    logGit = false,
     duplicateBlocks = false,
     nearbyContextChange = false,
     workspaceLinks = false,
@@ -320,7 +375,7 @@ function fixture(
   const fakeBin = makeFakeGh(root);
   makeFakeHa(fakeBin);
   makeFakeNpm(fakeBin);
-  if (rejectPull) makeFakeGit(fakeBin);
+  if (rejectPull || logGit) makeFakeGit(fakeBin, { rejectPull });
   const env = {
     ...process.env,
     PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`,
@@ -329,6 +384,7 @@ function fixture(
     HA_SHOW_LOG_PATH: path.join(root, "show.log"),
     BUILD_LOG_PATH: buildLogPath,
     HA_ANNOTATE_LOG_PATH: path.join(root, "annotate.log"),
+    ...(logGit ? { EVENT_LOG_PATH: path.join(root, "event.log") } : {}),
     REAL_GIT: resolveRealGit(),
     HARNESS_TASK_BOUND: "",
     HARNESS_ACTOR: "",
@@ -346,6 +402,7 @@ function fixture(
     upstreamHead,
     buildLogPath,
     annotateLogPath: path.join(root, "annotate.log"),
+    eventLogPath: path.join(root, "event.log"),
   };
 }
 
@@ -690,6 +747,7 @@ function consentMissingHaState() {
 // the merge gate only reads that `completionBlocker` (never the arrays below). The digests use the
 // kernel helpers so the fixture matches the facts production consumes.
 function reviewChainWithDeliveryBlockerHaState({
+  taskId = TASK_BRANCH,
   consented = true,
   closeoutOverrides,
   commitSha = `5a1f${"0".repeat(36)}`,
@@ -736,7 +794,7 @@ function reviewChainWithDeliveryBlockerHaState({
     execution = {
       schema: "execution/v1",
       executionId: "exe_cut",
-      taskId: TASK_BRANCH,
+      taskId,
       nodeId: "implementation",
       iteration: 0,
       state: "submitted",
@@ -749,7 +807,7 @@ function reviewChainWithDeliveryBlockerHaState({
     review = {
       schema: "review/v1",
       reviewId: "rev_approved",
-      taskId: TASK_BRANCH,
+      taskId,
       executionId: "exe_cut",
       verdict: "approved",
       actor: { principal: { personId: "person_reviewer" }, executor: { id: "agent_reviewer" } },
@@ -765,7 +823,7 @@ function reviewChainWithDeliveryBlockerHaState({
     consent = {
       schema: "review-consent/v1",
       consentId: "consent_owner",
-      taskId: TASK_BRANCH,
+      taskId,
       executionId: "exe_cut",
       reviewId: "rev_approved",
       reviewDigest: reviewDigest(review),
@@ -780,7 +838,7 @@ function reviewChainWithDeliveryBlockerHaState({
     receipt: {
       revision: 7,
       task: {
-        taskId: TASK_BRANCH,
+        taskId,
         status: "in_review",
         currentNode: "review",
         iteration: 0,
@@ -1470,4 +1528,264 @@ test("preserves active .worktrees/.review/<taskId>/<commit> checkouts during tas
     holder.kill("SIGKILL");
     await new Promise((resolve) => holder.once("close", resolve));
   }
+});
+
+const STACK_TASK_A = "task_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+const STACK_TASK_B = "task_bbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+function stackedFixture(t, { rebaseChildOntoParentFollowup = false } = {}) {
+  const setup = fixture(t, { branch: STACK_TASK_A, logGit: true });
+  const parentHead = setup.headRefOid;
+
+  git(setup.seed, "checkout", "-b", STACK_TASK_B, parentHead);
+  writeFileSync(path.join(setup.seed, "stacked-child.txt"), "child feature\n");
+  git(setup.seed, "add", "stacked-child.txt");
+  git(setup.seed, "commit", "-m", "stacked child feature");
+  const childFrozenHead = git(setup.seed, "rev-parse", "HEAD");
+  git(setup.seed, "push", "-u", "origin", STACK_TASK_B);
+  // Fetch the frozen child commit into main before a subsequent rebase force-pushes over it,
+  // matching a real worker worktree whose submitted commit remains in the repo object store.
+  git(setup.main, "fetch", "origin", STACK_TASK_B);
+
+  let parentMergeHead = parentHead;
+  let childHead = childFrozenHead;
+  if (rebaseChildOntoParentFollowup) {
+    git(setup.seed, "checkout", STACK_TASK_A);
+    writeFileSync(path.join(setup.seed, "parent-followup.txt"), "parent followup\n");
+    git(setup.seed, "add", "parent-followup.txt");
+    git(setup.seed, "commit", "-m", "parent followup");
+    parentMergeHead = git(setup.seed, "rev-parse", "HEAD");
+    git(setup.seed, "push", "origin", STACK_TASK_A);
+
+    git(setup.seed, "checkout", STACK_TASK_B);
+    git(setup.seed, "rebase", STACK_TASK_A);
+    childHead = git(setup.seed, "rev-parse", "HEAD");
+    git(setup.seed, "push", "--force", "origin", STACK_TASK_B);
+
+    git(setup.prWorktree, "fetch", "origin", STACK_TASK_A);
+    git(setup.prWorktree, "reset", "--hard", `origin/${STACK_TASK_A}`);
+  }
+
+  git(setup.main, "fetch", "origin", STACK_TASK_B);
+  git(setup.main, "branch", STACK_TASK_B, `origin/${STACK_TASK_B}`);
+  const childWorktree = path.join(path.dirname(setup.prWorktree), "pr-worktree-child");
+  git(setup.main, "worktree", "add", childWorktree, STACK_TASK_B);
+
+  const parentPr = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  writeFileSync(
+    setup.statePath,
+    JSON.stringify({
+      prs: {
+        123: {
+          ...parentPr,
+          headRefOid: parentMergeHead,
+          mergeIntoRemote: setup.remote,
+        },
+        124: {
+          number: 124,
+          state: "OPEN",
+          isDraft: false,
+          baseRefName: STACK_TASK_A,
+          headRefName: STACK_TASK_B,
+          headRefOid: childHead,
+          isCrossRepository: false,
+          mergeable: "MERGEABLE",
+          url: "https://example.test/pull/124",
+          mergeIntoRemote: setup.remote,
+        },
+      },
+    }),
+  );
+
+  writeFileSync(
+    setup.env.HA_STATE_PATH,
+    JSON.stringify({
+      receipts: {
+        [STACK_TASK_A]: reviewChainWithDeliveryBlockerHaState({
+          taskId: STACK_TASK_A,
+          commitSha: parentMergeHead,
+          productionBaseSha: setup.baseSha,
+        }).receipt,
+        [STACK_TASK_B]: reviewChainWithDeliveryBlockerHaState({
+          taskId: STACK_TASK_B,
+          commitSha: childFrozenHead,
+          productionBaseSha: parentHead,
+        }).receipt,
+      },
+    }),
+  );
+
+  return {
+    ...setup,
+    childWorktree,
+    parentMergeHead,
+    childFrozenHead,
+    childHead,
+  };
+}
+
+test("merges a 2-layer stacked PR pair in order, retargeting child before deleting parent branch", (t) => {
+  const setup = stackedFixture(t);
+
+  const result = run(process.execPath, [helper, "123", "124"], { cwd: setup.main, env: setup.env });
+
+  assert.equal(result.status, 0, result.stderr);
+  const events = readFileSync(setup.eventLogPath, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const idxMergeA = events.findIndex(
+    (args) => args[0] === "gh" && args[1] === "pr" && args[2] === "merge" && args[3] === "123",
+  );
+  const idxEditB = events.findIndex(
+    (args) => args[0] === "gh" && args[1] === "pr" && args[2] === "edit" && args[3] === "124" && args.includes("main"),
+  );
+  const idxDelA = events.findIndex(
+    (args) => args[0] === "git" && args[1] === "push" && args.includes("--delete") && args.includes(STACK_TASK_A),
+  );
+  const idxChecksB = events.findIndex(
+    (args) => args[0] === "gh" && args[1] === "pr" && args[2] === "checks" && args[3] === "124",
+  );
+  const idxMergeB = events.findIndex(
+    (args) => args[0] === "gh" && args[1] === "pr" && args[2] === "merge" && args[3] === "124",
+  );
+  const idxDelB = events.findIndex(
+    (args) => args[0] === "git" && args[1] === "push" && args.includes("--delete") && args.includes(STACK_TASK_B),
+  );
+  assert.ok(idxMergeA >= 0, "PR #123 must merge");
+  assert.ok(idxEditB > idxMergeA, "child PR #124 must be retargeted after PR #123 merges");
+  assert.ok(idxDelA > idxEditB, "parent remote branch must be deleted only after child PR retargets to main");
+  assert.ok(idxChecksB > idxDelA, "child PR #124 must run checks/gate after parent cleanup");
+  assert.ok(idxMergeB > idxChecksB, "child PR #124 must merge after checks");
+  assert.ok(idxDelB > idxMergeB, "child remote branch must be deleted after merge");
+
+  const finalState = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  assert.equal(finalState.prs[123].state, "MERGED");
+  assert.equal(finalState.prs[124].state, "MERGED");
+  assert.equal(finalState.prs[124].baseRefName, "main");
+  assert.equal(existsSync(setup.prWorktree), false);
+  assert.equal(existsSync(setup.childWorktree), false);
+  assert.equal(git(setup.main, "ls-remote", "--heads", "origin", `refs/heads/${STACK_TASK_A}`), "");
+  assert.equal(git(setup.main, "ls-remote", "--heads", "origin", `refs/heads/${STACK_TASK_B}`), "");
+  assert.equal(git(setup.main, "rev-parse", "HEAD"), finalState.prs[124].mergeCommit.oid);
+
+  const annotations = readFileSync(setup.annotateLogPath, "utf8").trim().split("\n");
+  assert.equal(annotations.length, 2);
+  assert.ok(
+    annotations.some((line) => line.includes(STACK_TASK_A) && line.includes(finalState.prs[123].mergeCommit.oid)),
+  );
+  assert.ok(
+    annotations.some((line) => line.includes(STACK_TASK_B) && line.includes(finalState.prs[124].mergeCommit.oid)),
+  );
+});
+
+test("merges stacked PRs passed in reverse order and proves rebase-equivalent child cut", (t) => {
+  const setup = stackedFixture(t, { rebaseChildOntoParentFollowup: true });
+
+  const result = run(process.execPath, [helper, "124", "123"], { cwd: setup.main, env: setup.env });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, new RegExp(`Task ${STACK_TASK_B} accepted a rebase-equivalent delivery patch`, "u"));
+  const finalState = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  assert.equal(finalState.prs[123].state, "MERGED");
+  assert.equal(finalState.prs[124].state, "MERGED");
+  const annotations = readFileSync(setup.annotateLogPath, "utf8").trim().split("\n");
+  assert.ok(
+    annotations.some((line) =>
+      line.includes(`rebase-equivalent:${setup.childFrozenHead}->${setup.childHead}:base=${setup.parentMergeHead}`),
+    ),
+  );
+  assert.ok(
+    annotations.some((line) => line.includes(STACK_TASK_B) && line.includes(finalState.prs[124].mergeCommit.oid)),
+  );
+});
+
+test("refuses a PR targeting an unknown non-main branch during preflight", (t) => {
+  const setup = stackedFixture(t);
+  const initialHead = git(setup.main, "rev-parse", "HEAD");
+
+  const result = run(process.execPath, [helper, "124"], {
+    cwd: setup.main,
+    env: setup.env,
+    allowFailure: true,
+  });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, new RegExp(`PR #124 targets ${STACK_TASK_A}`, "u"));
+  assert.equal(existsSync(setup.eventLogPath), false, "preflight refusal must not invoke gh checks/edit/merge");
+  assert.equal(git(setup.main, "rev-parse", "HEAD"), initialHead);
+});
+
+test("refuses a stacked PR batch with a cyclic dependency during preflight", (t) => {
+  const setup = stackedFixture(t);
+  const state = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  state.prs[123].baseRefName = STACK_TASK_B;
+  writeFileSync(setup.statePath, JSON.stringify(state));
+
+  const result = run(process.execPath, [helper, "123", "124"], {
+    cwd: setup.main,
+    env: setup.env,
+    allowFailure: true,
+  });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /cycl/iu);
+  assert.equal(existsSync(setup.eventLogPath), false, "cycle refusal must fail before gh checks/edit/merge");
+  assert.equal(JSON.parse(readFileSync(setup.statePath, "utf8")).prs[123].state, "OPEN");
+  assert.equal(JSON.parse(readFileSync(setup.statePath, "utf8")).prs[124].state, "OPEN");
+});
+
+test("preserves parent remote branch and stops child merge when gh pr edit --base main fails", (t) => {
+  const setup = stackedFixture(t);
+  setup.env.GH_FAIL_EDIT_PR = "124";
+
+  const result = run(process.execPath, [helper, "123", "124"], {
+    cwd: setup.main,
+    env: setup.env,
+    allowFailure: true,
+  });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /retarget stacked PR #124/u);
+  assert.match(result.stderr, /delete remote branch origin\/task_a{26}/u);
+  assert.notEqual(
+    git(setup.main, "ls-remote", "--heads", "origin", `refs/heads/${STACK_TASK_A}`),
+    "",
+    "parent remote branch must stay alive when child retargeting fails",
+  );
+  const finalState = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  assert.equal(finalState.prs[123].state, "MERGED");
+  assert.equal(finalState.prs[124].state, "OPEN");
+  assert.equal(finalState.prs[124].baseRefName, STACK_TASK_A);
+});
+
+test("preserves parent remote branch and skips child retarget when parent leaves the merge queue", (t) => {
+  const setup = stackedFixture(t);
+  const state = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  state.prs[123].stateSequence = ["OPEN", "CLOSED"];
+  writeFileSync(setup.statePath, JSON.stringify(state));
+
+  const result = run(process.execPath, [helper, "123", "124"], {
+    cwd: setup.main,
+    env: { ...setup.env, PR_MERGE_WAIT_MS: "1", PR_MERGE_MAX_POLLS: "1" },
+    allowFailure: true,
+  });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /PR #123 was not merged/u);
+  const events = readFileSync(setup.eventLogPath, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(
+    events.some((args) => args[0] === "gh" && args[1] === "pr" && args[2] === "edit"),
+    false,
+    "child PR must not be retargeted if parent did not merge",
+  );
+  assert.equal(
+    events.some((args) => args[0] === "gh" && args[1] === "pr" && args[2] === "merge" && args[3] === "124"),
+    false,
+    "child PR must not be enqueued if parent did not merge",
+  );
+  assert.notEqual(git(setup.main, "ls-remote", "--heads", "origin", `refs/heads/${STACK_TASK_A}`), "");
 });

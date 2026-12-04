@@ -1770,7 +1770,7 @@
         "order": 184
       },
       {
-        "candidateId": "action:tools:tools/pr-merge.mjs#equivalentRebasedCut:896f34ca42ca9db756618b04666c7331",
+        "candidateId": "action:tools:tools/pr-merge.mjs#equivalentRebasedCut:890e837e5fe8999422cc135779a5c103",
         "route": "package-assets-build",
         "role": "technical-port",
         "port": "tools/pr-merge.mjs#run",
@@ -1830,6 +1830,13 @@
         "route": "package-assets-build",
         "role": "technical-port",
         "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 196
+      },
+      {
+        "candidateId": "action:tools:tools/pr-merge.mjs#retargetStackedChildren:eb68732c7482037ceb51098bc6cd2225",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/pr-merge.mjs#run",
         "order": 196
       },
       {

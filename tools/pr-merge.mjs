@@ -111,28 +111,19 @@ function requireCleanWorktree(worktree, label) {
   }
 }
 
-function preflight(selector) {
-  const invocationRoot = output("git", ["rev-parse", "--show-toplevel"], { cwd: process.cwd() });
-  const worktrees = parseWorktrees(invocationRoot);
-  const mainWorktree = worktrees.find((entry) => entry.branch === MAIN_BRANCH);
-  if (!mainWorktree) {
-    throw new Error(`No worktree has ${MAIN_BRANCH} checked out; create or restore the local main worktree first.`);
-  }
-  if (invocationRoot !== mainWorktree.path) {
-    throw new Error(`Run this helper from the main worktree: ${mainWorktree.path}`);
-  }
-
-  let pr = readPr(selector, mainWorktree.path);
-  // GitHub reports UNKNOWN while it computes mergeability after a push or check result.
+function readSettledPr(selector, root) {
+  let pr = readPr(selector, root);
+  // GitHub reports UNKNOWN while it computes mergeability after a push, check result, or base edit.
   for (let attempt = 0; pr.state === "OPEN" && pr.mergeable === "UNKNOWN" && attempt < 12; attempt += 1) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5_000);
-    pr = readPr(selector, mainWorktree.path);
+    pr = readPr(selector, root);
   }
+  return pr;
+}
+
+function preflightSinglePr(pr, worktrees) {
   if (!Number.isInteger(pr.number) || !pr.headRefName || !pr.headRefOid) {
     throw new Error("GitHub returned incomplete PR identity data.");
-  }
-  if (pr.baseRefName !== MAIN_BRANCH) {
-    throw new Error(`PR #${pr.number} targets ${pr.baseRefName}, not ${MAIN_BRANCH}.`);
   }
   if (pr.headRefName === MAIN_BRANCH) {
     throw new Error(`Refusing to clean protected branch ${MAIN_BRANCH}.`);
@@ -154,10 +145,86 @@ function preflight(selector) {
   }
 
   const prWorktree = worktrees.find((entry) => entry.branch === pr.headRefName);
-  requireCleanWorktree(mainWorktree, "main");
   if (prWorktree) requireCleanWorktree(prWorktree, `PR branch ${pr.headRefName}`);
+  return prWorktree;
+}
 
-  return { mainWorktree, pr, prWorktree };
+function resolveStackedLayers(entries) {
+  const byHeadRef = new Map();
+  for (const entry of entries) {
+    if (byHeadRef.has(entry.pr.headRefName)) {
+      throw new Error(
+        `Multiple PRs share head branch ${entry.pr.headRefName}; cannot resolve stacked base unambiguously.`,
+      );
+    }
+    byHeadRef.set(entry.pr.headRefName, entry);
+  }
+
+  const childrenByParent = new Map();
+  const roots = [];
+  for (const entry of entries) {
+    const { pr } = entry;
+    if (pr.baseRefName === MAIN_BRANCH) {
+      roots.push(entry);
+      continue;
+    }
+    const parent = byHeadRef.get(pr.baseRefName);
+    if (!parent) {
+      throw new Error(`PR #${pr.number} targets ${pr.baseRefName}, not ${MAIN_BRANCH} or an included PR branch.`);
+    }
+    if (parent.pr.number === pr.number) {
+      throw new Error(`PR #${pr.number} targets its own head branch ${pr.baseRefName}.`);
+    }
+    const children = childrenByParent.get(parent.pr.number) ?? [];
+    children.push(entry);
+    childrenByParent.set(parent.pr.number, children);
+  }
+
+  const layers = [];
+  const visited = new Set();
+  let current = roots;
+  while (current.length > 0) {
+    layers.push(current);
+    const next = [];
+    for (const entry of current) {
+      visited.add(entry.pr.number);
+      for (const child of childrenByParent.get(entry.pr.number) ?? []) next.push(child);
+    }
+    current = next;
+  }
+
+  if (visited.size !== entries.length) {
+    const cyclic = entries.filter((entry) => !visited.has(entry.pr.number));
+    throw new Error(
+      `Cyclic stacked PR dependency detected involving PR #${cyclic.map((entry) => entry.pr.number).join(", #")}.`,
+    );
+  }
+
+  return { layers, childrenByParent };
+}
+
+function preflightBatch(selectors) {
+  const invocationRoot = output("git", ["rev-parse", "--show-toplevel"], { cwd: process.cwd() });
+  const worktrees = parseWorktrees(invocationRoot);
+  const mainWorktree = worktrees.find((entry) => entry.branch === MAIN_BRANCH);
+  if (!mainWorktree) {
+    throw new Error(`No worktree has ${MAIN_BRANCH} checked out; create or restore the local main worktree first.`);
+  }
+  if (invocationRoot !== mainWorktree.path) {
+    throw new Error(`Run this helper from the main worktree: ${mainWorktree.path}`);
+  }
+  requireCleanWorktree(mainWorktree, "main");
+
+  const entries = selectors.map((selector) => {
+    const pr = readSettledPr(selector, mainWorktree.path);
+    const prWorktree = preflightSinglePr(pr, worktrees);
+    return { selector, mainWorktree, pr, prWorktree };
+  });
+  const numbers = new Set(entries.map(({ pr }) => pr.number));
+  if (numbers.size !== entries.length) throw new Error("Provide each PR only once.");
+
+  const { layers, childrenByParent } = resolveStackedLayers(entries);
+  return { mainWorktree, layers, childrenByParent };
 }
 
 // The task-show receipt carries the kernel's lifecycle snapshot and its one completion judgment:
@@ -245,9 +312,13 @@ function replayEquivalentPatch(root, frozenBase, frozenCommit, rebasedBase, reba
 // the reviewed change. Replaying the frozen patch must produce the complete new head tree;
 // context changes may alter patch-id without altering the reviewed change. Content differences
 // still take the existing re-freeze path.
-function equivalentRebasedCut(cut, pr, root) {
+function equivalentRebasedCut(cut, pr, root, baseRef = pr.baseRefName) {
   const frozen = cut?.submission?.commitSha,
-    base = cut?.submission?.productionDelta?.baseSha;
+    base = cut?.submission?.productionDelta?.baseSha,
+    resolvedBase = (typeof baseRef === "string" && baseRef.length > 0 ? baseRef : MAIN_BRANCH).replace(
+      /^refs\/heads\//u,
+      "",
+    );
   if (
     typeof frozen !== "string" ||
     typeof base !== "string" ||
@@ -257,6 +328,7 @@ function equivalentRebasedCut(cut, pr, root) {
   )
     return null;
   try {
+    const remoteBaseRef = `refs/remotes/${REMOTE}/${resolvedBase}`;
     run(
       "git",
       [
@@ -264,18 +336,19 @@ function equivalentRebasedCut(cut, pr, root) {
         "--no-tags",
         "--no-write-fetch-head",
         REMOTE,
-        `+refs/heads/${MAIN_BRANCH}:refs/remotes/${REMOTE}/${MAIN_BRANCH}`,
+        `+refs/heads/${resolvedBase}:${remoteBaseRef}`,
         `+refs/heads/${pr.headRefName}:refs/remotes/${REMOTE}/${pr.headRefName}`,
       ],
       { cwd: root },
     );
-    const rebasedBase = output("git", ["merge-base", `refs/remotes/${REMOTE}/${MAIN_BRANCH}`, pr.headRefOid], {
+    const rebasedBase = output("git", ["merge-base", remoteBaseRef, pr.headRefOid], {
       cwd: root,
     });
     if (!replayEquivalentPatch(root, base, frozen, rebasedBase, pr.headRefOid)) return null;
     return { frozen, head: pr.headRefOid, base: rebasedBase };
-  } catch {
+  } catch (error) {
     // Missing objects or an unavailable remote cannot prove equivalence; keep the merge fail closed.
+    consumeKnownError(error);
     return null;
   }
 }
@@ -692,11 +765,38 @@ function rebuildRuntimePackages(root) {
   }
 }
 
+function retargetStackedChildren(children, root) {
+  const failed = [];
+  for (const childEntry of children) {
+    if (childEntry.pr.state !== "OPEN" || childEntry.pr.baseRefName === MAIN_BRANCH) continue;
+    try {
+      run("gh", ["pr", "edit", String(childEntry.pr.number), "--base", MAIN_BRANCH], { cwd: root });
+      const refreshed = readSettledPr(String(childEntry.pr.number), root);
+      if (refreshed.baseRefName !== MAIN_BRANCH) {
+        throw new Error(
+          `PR #${childEntry.pr.number} baseRefName remained ${refreshed.baseRefName} after gh pr edit --base ${MAIN_BRANCH}.`,
+        );
+      }
+      childEntry.pr = refreshed;
+      console.log(
+        `Retargeted stacked PR #${childEntry.pr.number} (${childEntry.pr.headRefName}) base branch to ${MAIN_BRANCH}.`,
+      );
+    } catch (error) {
+      failed.push({
+        childEntry,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return failed;
+}
+
 // Once GitHub reports MERGED the merge cannot be undone, so the only honest outcomes are "every
 // post-merge step completed" or a report naming each unfinished step and the command that finishes
 // it. A failure in one step must not silently skip the independent steps after it; only the rebuild
-// genuinely depends on a synchronized main.
-function finalizeMergedPr(pr, merged, prWorktree, root, preMergeEvidence) {
+// genuinely depends on a synchronized main, and remote branch deletion depends on retargeting
+// stacked child PRs to main first so GitHub does not auto-close them.
+function finalizeMergedPr(pr, merged, prWorktree, root, preMergeEvidence, children = []) {
   const unfinished = [],
     attempt = (step, remedy, action) => {
       try {
@@ -710,9 +810,26 @@ function finalizeMergedPr(pr, merged, prWorktree, root, preMergeEvidence) {
     `node tools/pr-merge.mjs ${pr.number} (skips the merge for a merged PR and retries every unfinished step)`,
     () => recordMergeCommitAnnotation(pr, merged, root, preMergeEvidence),
   );
-  attempt(`delete remote branch ${REMOTE}/${pr.headRefName}`, `git push ${REMOTE} --delete ${pr.headRefName}`, () =>
-    deleteRemoteBranch(pr.headRefName, root),
-  );
+  const failedChildren = retargetStackedChildren(children, root);
+  for (const { childEntry, error } of failedChildren) {
+    unfinished.push({
+      step: `retarget stacked PR #${childEntry.pr.number} (${childEntry.pr.headRefName}) to ${MAIN_BRANCH}`,
+      remedy: `gh pr edit ${childEntry.pr.number} --base ${MAIN_BRANCH} && node tools/pr-merge.mjs ${pr.number} ${childEntry.pr.number}`,
+      detail: error,
+    });
+  }
+  if (failedChildren.length === 0) {
+    attempt(`delete remote branch ${REMOTE}/${pr.headRefName}`, `git push ${REMOTE} --delete ${pr.headRefName}`, () =>
+      deleteRemoteBranch(pr.headRefName, root),
+    );
+  } else {
+    const failedList = failedChildren.map(({ childEntry }) => childEntry.pr.number);
+    unfinished.push({
+      step: `delete remote branch ${REMOTE}/${pr.headRefName}`,
+      remedy: `gh pr edit ${failedList.join(" ")} --base ${MAIN_BRANCH} && git push ${REMOTE} --delete ${pr.headRefName}`,
+      detail: `skipped because retargeting stacked child PR(s) #${failedList.join(", #")} to ${MAIN_BRANCH} failed`,
+    });
+  }
   attempt(
     `remove the local worktree and branch for ${pr.headRefName}`,
     prWorktree
@@ -740,7 +857,7 @@ function finalizeMergedPr(pr, merged, prWorktree, root, preMergeEvidence) {
       remedy: `npm run build -w ${RUNTIME_BUILD_PACKAGES.join(" -w ")} after local ${MAIN_BRANCH} synchronizes`,
       detail: `skipped because local ${MAIN_BRANCH} did not synchronize`,
     });
-  return unfinished;
+  return { unfinished, failedChildren };
 }
 
 function reportUnfinished(pr, unfinished, phase = "merged") {
@@ -763,60 +880,171 @@ function main(argv) {
   if (argv.length === 0 || argv.some((selector) => selector.startsWith("-")))
     throw new Error("Provide one or more PR numbers or URLs. Run with --help for usage.");
 
-  const entries = argv.map((selector) => ({ selector, ...preflight(selector) })),
-    numbers = new Set(entries.map(({ pr }) => pr.number));
-  if (numbers.size !== entries.length) throw new Error("Provide each PR only once.");
-  const openEntries = entries.filter(({ pr }) => pr.state === "OPEN"),
-    evidenceByNumber = new Map();
-  for (const { pr, mainWorktree } of openEntries)
-    evidenceByNumber.set(pr.number, requireCompletionGate(pr, mainWorktree.path));
-  for (const { pr, mainWorktree } of openEntries) enqueueOpenPr(pr, mainWorktree.path);
+  const { layers, childrenByParent } = preflightBatch(argv),
+    unfinishedEntries = [],
+    blockedByParent = new Map();
 
-  const unfinishedEntries = [];
-  for (const { pr, prWorktree, mainWorktree } of entries) {
-    console.log(`Finalizing PR #${pr.number} (${pr.headRefName} -> ${MAIN_BRANCH}).`);
-    let merged = pr;
-    if (pr.state === "OPEN") {
-      try {
-        merged = waitForMergedPr(pr, mainWorktree.path);
-      } catch (error) {
-        // Queue entries fail independently. Continue with the remaining entries so one rejected
-        // or timed-out PR cannot abandon bookkeeping for PRs that did merge successfully.
+  const markDescendantsBlocked = (parentNumber, reason) => {
+    const queue = [...(childrenByParent.get(parentNumber) ?? [])];
+    while (queue.length > 0) {
+      const child = queue.shift();
+      if (!blockedByParent.has(child.pr.number)) blockedByParent.set(child.pr.number, reason);
+      queue.push(...(childrenByParent.get(child.pr.number) ?? []));
+    }
+  };
+
+  for (let layerIndex = 0; layerIndex < layers.length; layerIndex += 1) {
+    const layer = layers[layerIndex],
+      activeEntries = [];
+    for (const entry of layer) {
+      const blockedReason = blockedByParent.get(entry.pr.number);
+      if (blockedReason !== undefined) {
         unfinishedEntries.push({
-          pr,
+          pr: entry.pr,
           phase: "queue",
           unfinished: [
             {
-              step: "wait for the merge queue to merge this PR",
-              remedy: `node tools/pr-merge.mjs ${pr.number}`,
-              detail: error instanceof Error ? error.message : String(error),
+              step: "cascade retarget and merge stacked PR",
+              remedy: `node tools/pr-merge.mjs ${entry.pr.number}`,
+              detail: blockedReason,
             },
           ],
         });
         continue;
       }
-    } else console.log(`PR #${pr.number} is already merged; continuing with cleanup.`);
-    try {
-      const unfinished = finalizeMergedPr(
-        pr,
-        merged,
-        prWorktree,
-        mainWorktree.path,
-        evidenceByNumber.get(pr.number) ?? null,
-      );
-      if (unfinished.length > 0) unfinishedEntries.push({ pr, phase: "merged", unfinished });
-    } catch (error) {
-      unfinishedEntries.push({
-        pr,
-        phase: "merged",
-        unfinished: [
-          {
-            step: "post-merge bookkeeping",
-            remedy: `node tools/pr-merge.mjs ${pr.number}`,
-            detail: error instanceof Error ? error.message : String(error),
-          },
-        ],
-      });
+      if (entry.pr.state === "OPEN" && entry.pr.mergeable !== "MERGEABLE") {
+        const detail = `PR #${entry.pr.number} is not mergeable against ${entry.pr.baseRefName} (mergeable=${entry.pr.mergeable}).`;
+        unfinishedEntries.push({
+          pr: entry.pr,
+          phase: "queue",
+          unfinished: [
+            {
+              step: `verify PR #${entry.pr.number} is mergeable against ${entry.pr.baseRefName}`,
+              remedy: `resolve conflicts on ${entry.pr.headRefName} and rerun node tools/pr-merge.mjs ${entry.pr.number}`,
+              detail,
+            },
+          ],
+        });
+        markDescendantsBlocked(entry.pr.number, `parent PR #${entry.pr.number} is not mergeable`);
+        continue;
+      }
+      activeEntries.push(entry);
+    }
+
+    const openEntries = activeEntries.filter(({ pr }) => pr.state === "OPEN"),
+      evidenceByNumber = new Map(),
+      enqueuedEntries = [];
+    if (layerIndex === 0) {
+      for (const { pr, mainWorktree } of openEntries)
+        evidenceByNumber.set(pr.number, requireCompletionGate(pr, mainWorktree.path));
+      for (const entry of openEntries) {
+        enqueueOpenPr(entry.pr, entry.mainWorktree.path);
+        enqueuedEntries.push(entry);
+      }
+    } else {
+      const gatedEntries = [];
+      for (const entry of openEntries) {
+        try {
+          evidenceByNumber.set(entry.pr.number, requireCompletionGate(entry.pr, entry.mainWorktree.path));
+          gatedEntries.push(entry);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          unfinishedEntries.push({
+            pr: entry.pr,
+            phase: "queue",
+            unfinished: [
+              {
+                step: "pass completion gate",
+                remedy: `node tools/pr-merge.mjs ${entry.pr.number}`,
+                detail,
+              },
+            ],
+          });
+          markDescendantsBlocked(entry.pr.number, `parent PR #${entry.pr.number} failed completion gate`);
+        }
+      }
+      for (const entry of gatedEntries) {
+        try {
+          enqueueOpenPr(entry.pr, entry.mainWorktree.path);
+          enqueuedEntries.push(entry);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          unfinishedEntries.push({
+            pr: entry.pr,
+            phase: "queue",
+            unfinished: [
+              {
+                step: "enqueue PR into GitHub merge queue",
+                remedy: `node tools/pr-merge.mjs ${entry.pr.number}`,
+                detail,
+              },
+            ],
+          });
+          markDescendantsBlocked(entry.pr.number, `parent PR #${entry.pr.number} failed to enqueue`);
+        }
+      }
+    }
+
+    const activeNumbers = new Set([
+      ...activeEntries.filter(({ pr }) => pr.state === "MERGED").map(({ pr }) => pr.number),
+      ...enqueuedEntries.map(({ pr }) => pr.number),
+    ]);
+    for (const { pr, prWorktree, mainWorktree } of activeEntries) {
+      if (!activeNumbers.has(pr.number)) continue;
+      console.log(`Finalizing PR #${pr.number} (${pr.headRefName} -> ${pr.baseRefName}).`);
+      let merged = pr;
+      if (pr.state === "OPEN") {
+        try {
+          merged = waitForMergedPr(pr, mainWorktree.path);
+        } catch (error) {
+          // Queue entries fail independently. Continue with the remaining entries so one rejected
+          // or timed-out PR cannot abandon bookkeeping for PRs that did merge successfully.
+          const detail = error instanceof Error ? error.message : String(error);
+          unfinishedEntries.push({
+            pr,
+            phase: "queue",
+            unfinished: [
+              {
+                step: "wait for the merge queue to merge this PR",
+                remedy: `node tools/pr-merge.mjs ${pr.number}`,
+                detail,
+              },
+            ],
+          });
+          markDescendantsBlocked(pr.number, `parent PR #${pr.number} did not merge (${detail})`);
+          continue;
+        }
+      } else console.log(`PR #${pr.number} is already merged; continuing with cleanup.`);
+      const children = childrenByParent.get(pr.number) ?? [];
+      try {
+        const { unfinished, failedChildren } = finalizeMergedPr(
+          pr,
+          merged,
+          prWorktree,
+          mainWorktree.path,
+          evidenceByNumber.get(pr.number) ?? null,
+          children,
+        );
+        for (const { childEntry, error } of failedChildren) {
+          const reason = `retargeting stacked PR #${childEntry.pr.number} to ${MAIN_BRANCH} failed: ${error}`;
+          blockedByParent.set(childEntry.pr.number, reason);
+          markDescendantsBlocked(childEntry.pr.number, reason);
+        }
+        if (unfinished.length > 0) unfinishedEntries.push({ pr, phase: "merged", unfinished });
+      } catch (error) {
+        markDescendantsBlocked(pr.number, `post-merge bookkeeping for parent PR #${pr.number} failed`);
+        unfinishedEntries.push({
+          pr,
+          phase: "merged",
+          unfinished: [
+            {
+              step: "post-merge bookkeeping",
+              remedy: `node tools/pr-merge.mjs ${pr.number}`,
+              detail: error instanceof Error ? error.message : String(error),
+            },
+          ],
+        });
+      }
     }
   }
   for (const { pr, phase, unfinished } of unfinishedEntries) reportUnfinished(pr, unfinished, phase);
