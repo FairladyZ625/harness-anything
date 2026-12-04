@@ -105,6 +105,30 @@ function digestValue(value: unknown): `sha256:${string}` {
   return acc.digest() as `sha256:${string}`;
 }
 
+const DOCUMENT_BATCH_ROWS = 64;
+const DOCUMENT_BATCH_BYTES = 8 * 1024 * 1024;
+const WITNESS_BATCH_REFS = 500;
+
+/** Row- and byte-bounded chunks; a single document above the byte budget is read alone. Unbatched readers get single-row chunks. */
+function* documentChunks<Document extends { readonly size?: number }>(
+  documents: readonly Document[],
+  batched: boolean,
+): Generator<readonly Document[]> {
+  let chunk: Document[] = [],
+    bytes = 0;
+  for (const document of documents) {
+    const size = Number.isFinite(document.size) ? document.size! : 0;
+    if (chunk.length > 0 && (!batched || chunk.length >= DOCUMENT_BATCH_ROWS || bytes + size > DOCUMENT_BATCH_BYTES)) {
+      yield chunk;
+      chunk = [];
+      bytes = 0;
+    }
+    chunk.push(document);
+    bytes += size;
+  }
+  if (chunk.length > 0) yield chunk;
+}
+
 /**
  * Compute a deterministic, bounded-memory cryptographic witness over all logical projection reads:
  * aggregates, documents, entity details & freshness, facts, decisions, relations, and tasks.
@@ -136,15 +160,26 @@ export async function readMigrationProjection(projection: object): Promise<Migra
     sections[method] = digestValue(value);
   }
   sections.facts = digestValue(await read("searchFacts", {}));
-  const replicaBasis = (await read("readReplicaBasis", null)) as { documents: { path: string }[] };
+  const replicaBasis = (await read("readReplicaBasis", null)) as { documents: { path: string; size?: number }[] };
   sections.replicaBasis = digestValue(replicaBasis);
 
   const documentsAcc = createTextDigestAccumulator("sha256");
   documentsAcc.feed("[");
-  for (let index = 0; index < replicaBasis.documents.length; index++) {
-    if (index > 0) documentsAcc.feed(",");
-    const document = await read("readDocument", replicaBasis.documents[index]!.path);
-    feedCanonicalJson(documentsAcc.feed, document);
+  let documentIndex = 0;
+  for (const chunk of documentChunks(replicaBasis.documents, api.readDocumentBatch !== undefined)) {
+    const results =
+      api.readDocumentBatch === undefined
+        ? [await read("readDocument", chunk[0]!.path)]
+        : ((await read(
+            "readDocumentBatch",
+            chunk.map(({ path }) => path),
+          )) as unknown[]);
+    if (results.length !== chunk.length)
+      throw new StorageMigrationError("storage_migration_mismatch", "document batch read returned a different count");
+    for (const document of results) {
+      if (documentIndex++ > 0) documentsAcc.feed(",");
+      feedCanonicalJson(documentsAcc.feed, document);
+    }
   }
   documentsAcc.feed("]");
   sections.documents = documentsAcc.digest() as `sha256:${string}`;
@@ -164,16 +199,25 @@ export async function readMigrationProjection(projection: object): Promise<Migra
   }
   const sortedRefs = [...refs].sort(),
     detailsAcc = createTextDigestAccumulator("sha256");
+  let witnesses: unknown[] | null = null;
   detailsAcc.feed("[");
   for (let index = 0; index < sortedRefs.length; index++) {
     if (index > 0) detailsAcc.feed(",");
+    if (index % WITNESS_BATCH_REFS === 0)
+      witnesses =
+        api.readEntityVersionWitnessBatch === undefined
+          ? null
+          : ((await read(
+              "readEntityVersionWitnessBatch",
+              sortedRefs.slice(index, index + WITNESS_BATCH_REFS),
+            )) as unknown[]);
     const ref = sortedRefs[index]!,
       slash = ref.indexOf("/"),
       kind = ref.slice(0, slash),
       id = ref.slice(slash + 1);
     feedCanonicalJson(detailsAcc.feed, {
       ref,
-      version: await read("readEntityVersionWitness", ref),
+      version: witnesses ? witnesses[index % WITNESS_BATCH_REFS] : await read("readEntityVersionWitness", ref),
       ...(kind === "fact" ? { fact: await read("readFact", id) } : {}),
       ...(kind === "decision"
         ? { decision: await read("readDecision", id), document: await read("readDecisionDocumentState", id) }

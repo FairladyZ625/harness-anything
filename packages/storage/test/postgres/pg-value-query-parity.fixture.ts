@@ -133,4 +133,11 @@ function valueContract(queries: ValueQueries) {
 }
 export function assertValueQueryParity(pg: PgTaskQueryMethods, sqlite: TaskProjectionQueries): void {
   assert.deepEqual(valueContract(pg), valueContract(sqlite));
+  const paths = [...pg.readReplicaBasis(null).documents.map(({ path }) => path), "missing", "missing"];
+  assert.ok(paths.length > 2);
+  assert.deepEqual(
+    pg.readDocumentBatch(paths),
+    paths.map((path) => pg.readDocument(path)),
+  );
+  assert.deepEqual(pg.readDocumentBatch([]), []);
 }
