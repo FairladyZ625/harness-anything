@@ -1,11 +1,12 @@
 import { consumeKnownError, readDaemonRegistry } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { makeRecoveryProbe } from "./recovery-state.ts";
 import { observeDaemonOperation } from "./daemon-operation.ts";
 import { latchReprobeThrottleMs } from "./repo-cell.ts";
 import type { DaemonHostRegistryContext } from "./daemon-host-context.ts";
 import type { RegisteredRepoInput } from "./daemon-host-context.ts";
 
-const initialAttachConcurrency = 2;
+const initialAttachConcurrency = daemonRuntimePolicy.defaultValue.daemon.initialAttachConcurrency;
 
 // Host-level latch self-heal, mirroring RepoCell's attemptRecovery cadence: a repo parked in
 // `unavailable` is re-opened (openRegistered) when a command touches it, throttled to one probe
@@ -92,23 +93,20 @@ export async function attachInitial(context: DaemonHostRegistryContext): Promise
         pruned += 1;
         continue;
       }
-      try {
-        await context.openRegistered(repo, {
+      await context
+        .openRegistered(repo, {
           attachIndex: context.repos.indexOf(repo) + 1,
           attachTotal: context.repos.length,
-        });
-      } catch (error) {
-        consumeKnownError(error);
-        context.latchUnavailable(
-          repo.repoId,
-          context.unavailableStatus(repo.repoId, repo.canonicalRoot, repo.mode, error),
+        })
+        .catch((error: unknown) =>
+          context.latchUnavailable(
+            repo.repoId,
+            context.unavailableStatus(repo.repoId, repo.canonicalRoot, repo.mode, error),
+          ),
         );
-      }
     }
   };
-  await Promise.all(
-    Array.from({ length: Math.min(initialAttachConcurrency, pending.length) }, () => attachNext()),
-  );
+  await Promise.all(Array.from({ length: Math.min(initialAttachConcurrency, pending.length) }, () => attachNext()));
   context.input.recordLifecycle?.({
     event: "attachments_settled",
     attachTotal: context.repos.length,

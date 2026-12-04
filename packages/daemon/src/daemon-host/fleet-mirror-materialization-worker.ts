@@ -1,5 +1,7 @@
 import path from "node:path";
 import { isMainThread, parentPort, Worker, type WorkerOptions } from "node:worker_threads";
+import { consumeKnownError } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { applyFleetMirrorCut, type FleetMirrorApplyResult } from "./fleet-edge-mirror.ts";
 
 export interface FleetMirrorMaterializationInput {
@@ -20,7 +22,7 @@ type WorkerResponse =
       readonly dirtyPaths?: readonly string[];
     };
 
-const materializationWorkerConcurrency = 2;
+const materializationWorkerConcurrency = daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationConcurrency;
 let activeMaterializationWorkers = 0;
 const waitingMaterializations: (() => void)[] = [];
 
@@ -67,7 +69,7 @@ function runFleetMirrorMaterializationWorker(
     const finish = (error?: Error, result?: FleetMirrorApplyResult) => {
       if (settled) return;
       settled = true;
-      void worker.terminate();
+      void worker.terminate().catch(consumeKnownError);
       if (error) reject(error);
       else resolve(result!);
     };
@@ -99,6 +101,7 @@ if (!isMainThread) {
       });
       parentPort?.postMessage({ kind: "result", result } satisfies WorkerResponse);
     } catch (error) {
+      consumeKnownError(error);
       const value = error instanceof Error ? error : new Error(String(error));
       parentPort?.postMessage({
         kind: "error",

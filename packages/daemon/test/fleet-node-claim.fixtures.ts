@@ -172,6 +172,7 @@ export async function fleetNodeClaimFixture(
     taskId: string | null = typeof action.taskId === "string" ? action.taskId : null,
     accessToken?: string,
   ) => {
+    const { planAppendix, ...protocolAction } = action;
     const result = await runFleetTaskCommandClient({
       port: center.port,
       ca: cert,
@@ -182,7 +183,7 @@ export async function fleetNodeClaimFixture(
       opId: randomUUID(),
       repoId: "lease-repo",
       taskId,
-      action: action as never,
+      action: protocolAction as never,
       waitMs,
       ...(accessToken ? { accessToken } : {}),
     });
@@ -193,6 +194,7 @@ export async function fleetNodeClaimFixture(
         String((result.receipt as Record<string, unknown>).packagePath),
         (planPath) => host.run("lease-repo", { kind: "doc-submit", paths: [planPath] }, localAuthFixture()),
         typeof action.title === "string" ? action.title : undefined,
+        typeof planAppendix === "string" ? planAppendix : "",
       );
     }
     return result;
