@@ -308,6 +308,11 @@ export function nodeMaterializationPolicyForMode(
 // Source identities and values for daemon policy declarations registered by EntityKindContract.
 export const daemonTaskPolicySources = [
   [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-action-dispatch.ts#resolveTaskEscalation:6d0b4fe4bf1dbb38f9c29e90eafaae0f",
+    "packages/daemon/src/daemon-host/repo-cell-action-dispatch.ts#resolveTaskEscalation",
+    'task.snapshot.task?.status === "blocked" && !leaseIsEffective(cell.projection.currentLease(taskId, cell.now()))',
+  ],
+  [
     "policy:packages/daemon:packages/daemon/src/daemon-host/task-action-catalog-runtime.ts#runTaskActionCatalogRuntime:b69d13b514af328daf564ac55d1c6015",
     "packages/daemon/src/daemon-host/task-action-catalog-runtime.ts#runTaskActionCatalogRuntime",
     'if (contract && typeof action.executionId === "string" && action.executionId !== activeLease.executionId)',
