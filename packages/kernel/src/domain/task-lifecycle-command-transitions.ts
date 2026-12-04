@@ -106,8 +106,8 @@ export const create: Transition = {
 };
 /**
  * The state-side admissibility of StartExecution: a new execution, the
- * unleased active execution of the current round (including a blocked round
- * waiting on an owner ruling), or a review node stranded
+ * unleased active execution of the current round (including blocked implementation),
+ * or a review node stranded
  * without the submitted execution needed to proceed, or a submitted task whose
  * contract migration opened a round with no execution. An `orphaned` lease — the
  * time-aware projection's view of a held lease past its TTL — no longer gates
@@ -128,7 +128,8 @@ export function canStartExecution(snapshot: TaskLifecycleSnapshot, executionId: 
       task?.status === "submitted" &&
       !snapshot.executions.some((value) => isNativeExecution(value) && value.iteration === task.iteration),
     startablePhase =
-      (["planned", "active", "blocked"].includes(task?.status ?? "") && task?.currentNode === "implementation") ||
+      (task?.currentNode === "implementation" &&
+        (["planned", "active"].includes(task.status) || (task.status === "blocked" && round !== undefined))) ||
       (["planned", "active", "in_review"].includes(task?.status ?? "") && recoverableReview) ||
       (unexecutedSubmission && ["implementation", "review"].includes(task?.currentNode ?? ""));
   return (

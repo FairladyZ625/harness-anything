@@ -485,6 +485,7 @@ export function publishDocIntent(
     {
       ...input,
       ...(typeof input.action.taskId === "string" ? { taskId: input.action.taskId } : {}),
+      ...(input.unleasedTaskCommandId === undefined ? {} : { taskDocumentChannel: "task-command" }),
     },
     intent,
     claims,

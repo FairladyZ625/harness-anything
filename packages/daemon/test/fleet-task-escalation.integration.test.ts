@@ -265,14 +265,18 @@ test(
       options: ["Keep the boundary", "Ask the owner to change it"],
       path: `tasks/task-fleet-fleet/artifacts/rulings/${String(spawned.dispatchId)}.md`,
     });
-    // A failed resolution document write must leave the task awaiting its owner.
+    assert.equal(
+      tasks.rows.find((row) => row.taskId === fixture.subject.taskId)?.snapshot.executions[0]?.state,
+      "active",
+    );
+    // The owner's ordinary artifact writes still require the task lease on this channel.
     const refused = await fixture.host.run(
       fixture.subject.repoId,
       {
-        kind: "task-escalation-resolve",
+        kind: "task-artifact-add",
         taskId: fixture.subject.taskId,
-        dispatchId: String(spawned.dispatchId),
-        answer: "Keep the boundary.",
+        destination: `rulings/${String(spawned.dispatchId)}.resolution.md`,
+        content: "An ordinary artifact cannot answer the ruling.",
       },
       fixture.auth,
     );
@@ -296,7 +300,6 @@ test(
     );
     assert.equal(materialization.outcome, "applied", JSON.stringify(materialization));
 
-    // The worker RPC mutates its connection auth; the CEO uses a fresh local session.
     const resolved = await fixture.host.run(
       fixture.subject.repoId,
       {
@@ -305,7 +308,7 @@ test(
         dispatchId: String(spawned.dispatchId),
         answer: "Keep the boundary.",
       },
-      localAuthFixture(),
+      fixture.auth,
     );
     assert.equal(resolved.outcome, "applied", JSON.stringify(resolved));
     const served = await fixture.host.read(
@@ -314,6 +317,7 @@ test(
       { taskId: fixture.subject.taskId },
       fixture.auth,
     );
+    assert.equal(served.snapshot.task?.status, "planned", "answering restores the blocked task for redispatch");
     assert.ok(
       served.escalationContext?.includes("Keep the boundary."),
       JSON.stringify({ context: served.escalationContext }),

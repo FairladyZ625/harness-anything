@@ -84,6 +84,7 @@ export type Input = {
   readonly killpoint?: (point: EventPublicationKillpoint) => void;
   readonly authoredCandidateInventory?: AuthoredCandidateInventoryV1;
   readonly runtimeArchive?: RuntimeArchiveWriteScope;
+  readonly unleasedTaskCommandId?: string;
   /**
    * The caller typed workspace-relative paths at the CLI boundary. Only then may a receipt print
    * the workspace spelling; daemon-internal callers keep the ledger's canonical authored keys.
