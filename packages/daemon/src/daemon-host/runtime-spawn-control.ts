@@ -535,7 +535,7 @@ export async function cancelRuntime(
     if (!stopAlreadyProven) {
       await context.publishRuntimeEvent(
         "runtime_session_exited",
-        { runtimeSessionId },
+        { runtimeSessionId, dispatchId: attempt.attempt.dispatchId },
         `${opId}-exited`,
         terminalBinding,
       );

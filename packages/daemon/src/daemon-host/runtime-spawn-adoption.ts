@@ -2,6 +2,7 @@ import { openCloudRuntime } from "./runtime-cloud-target.ts";
 import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_RUNTIME_STALL_TIMEOUT_MS,
+  dispatchOwner,
   dispatchOwnerForNode,
   sameWriteSource,
   type DispatchLifecycleView,
@@ -236,8 +237,8 @@ export async function adoptRuntimes(
               ? await context.input.remote.readRuntimeSession(runtimeSessionId)
               : context.requiredRuntimeProjection(context.input).readRuntimeSession(runtimeSessionId);
             if (context.closed?.()) return "ready" as const;
-            if (!session) return "foreign" as const;
             const header = readDispatchStreamHeader(context.input.rootDir, dispatchId!);
+            if (!session && header) return "foreign" as const;
             if (!header) {
               const canProbeRecordedPid = !view.attempt.executionTarget;
               if (view.attempt.stopProof === "proven_stopped" || canProbeRecordedPid) {
@@ -254,8 +255,9 @@ export async function adoptRuntimes(
                 const stopProven =
                   view.attempt.stopProof === "proven_stopped" ||
                   (recordedPid !== null && probeProcessGroup(recordedPid) === "proven_stopped");
-                if (stopProven && dispatch?.actor) {
-                  await settleMissingDispatchStream(context, session, dispatchId!, {
+                const dispatchSource = dispatch && dispatchOwner(dispatch.source);
+                if (stopProven && dispatch?.actor && dispatchSource?.verified && dispatchSource.owner === owner) {
+                  await settleMissingDispatchStream(context, runtimeSessionId, dispatchId!, {
                     actor: dispatch.actor,
                     source: dispatch.source,
                   });
@@ -268,7 +270,7 @@ export async function adoptRuntimes(
                 `Runtime ${runtimeSessionId} has no readable dispatch.`,
               );
             }
-            const settled = await restoreRuntime(context, header, session, view, options?.authorizationBinding);
+            const settled = await restoreRuntime(context, header, session!, view, options?.authorizationBinding);
             restored = !settled;
             markSettledIfFinal(view, settled);
             return settled ? ("settled" as const) : ("ready" as const);
@@ -358,7 +360,7 @@ export async function assertRuntimeRecoveryReady(
 
 async function settleMissingDispatchStream(
   context: RuntimeSpawnerContext,
-  session: RuntimeSessionSelection,
+  runtimeSessionId: string,
   dispatchId: string,
   binding: RuntimeBinding,
 ): Promise<void> {
@@ -367,7 +369,7 @@ async function settleMissingDispatchStream(
     opId = `runtime-recovery-${dispatchId}`;
   await context.publishRuntimeEvent(
     "runtime_session_exited",
-    { runtimeSessionId: session.runtimeSessionId },
+    { runtimeSessionId, dispatchId },
     `${opId}-exited`,
     binding,
   );

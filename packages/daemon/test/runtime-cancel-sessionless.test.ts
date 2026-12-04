@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { AgentRuntimeEventV1 } from "@harness-anything/kernel";
+import { doctorHealth } from "../src/daemon-host/repo-cell-doctor.ts";
 import { cancelRuntime } from "../src/daemon-host/runtime-spawn-control.ts";
+import { adoptRuntimes } from "../src/daemon-host/runtime-spawn-adoption.ts";
 import { readRuntimeDispatchOwner } from "../src/daemon-host/runtime-dispatch-owner-evidence.ts";
 import { runtimeSpawnError } from "../src/runtime-engine/runtime-spawn-errors.ts";
 import { dispatchLifecycleReadOf, lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
@@ -69,6 +71,8 @@ test("runtime cancel settles an exited dispatch that never started a session, ca
   assert.equal(receipt.detail, "cancelled");
   const outcome = f.published.find(({ type }) => type === "runtime_session_outcome_observed");
   assert.equal(outcome?.payload.dispatchId, dispatchId);
+  const exited = f.published.find(({ type }) => type === "runtime_session_exited");
+  assert.equal(exited?.payload.dispatchId, dispatchId);
   const lifecycle = await f.readDispatchLifecycle({ by: "session", runtimeSessionId });
   assert.equal(lifecycle.status, "ready");
   if (lifecycle.status === "ready")
@@ -81,4 +85,82 @@ test("runtime cancel of a sessionless dispatch still refuses a foreign actor", a
     code: "execution_scope_mismatch",
   });
   assert.deepEqual(f.published, []);
+});
+
+test("daemon recovery settles an exited sessionless dispatch and clears the doctor warning", async (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-recover-sessionless-"));
+  t.after(() => removeTempRepository(rootDir));
+  const ids = { dispatchId, instanceId: "instance-1", source: "local" as const },
+    events: AgentRuntimeEventV1[] = [
+      lifecycleEvent("R", runtimeSessionId, ids),
+      lifecycleEvent("X", runtimeSessionId, ids),
+    ],
+    projection = {
+      readRuntimeSession: () => null,
+      readRuntimeSessions: () => [],
+      readRuntimeDispatch: () => ({
+        actor: owner.actor,
+        source: "local",
+        payload: { dispatchId, instanceId: ids.instanceId },
+      }),
+      readRuntimeSessionEventsByType: () => [],
+      readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
+    },
+    context = {
+      input: { rootDir, repoId: "recover-sessionless", now: () => "2026-12-04T00:00:00.000Z" },
+      requiredRuntimeProjection: () => projection,
+      processes: new Map(),
+      exiting: new Set<string>(),
+      dispatchState: { deactivate: () => undefined, activate: () => undefined },
+      publishRuntimeEvent: async (type: string, payload: Record<string, unknown>) => {
+        const eventType = type === "runtime_session_exited" ? "X" : "O";
+        events.push({
+          ...lifecycleEvent(eventType, runtimeSessionId, ids),
+          payload: { ...payload },
+        } as unknown as AgentRuntimeEventV1);
+        return {};
+      },
+      runtimeSpawnError,
+    },
+    cell = {
+      rootDir,
+      mode: "local",
+      input: { repoId: "recover-sessionless" },
+      now: () => "2026-12-04T00:00:00.000Z",
+      projection: {
+        getEntity: () => undefined,
+        list: () => ({ rows: [] }),
+        readTaskChildCounts: () => ({}),
+        currentLease: () => null,
+        readCut: () => ({ sourceRevision: 1 }),
+        readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
+        readRelationCycleAudit: () => ({
+          status: "ready",
+          scannedEdges: 0,
+          watermark: 1,
+          sourceRevision: 1,
+          issues: [],
+        }),
+      },
+      operationId: () => "recover-sessionless",
+      readResult: () => ({ outcome: "applied" }),
+    };
+  const doctorCheck = async () => {
+    const receipt = await doctorHealth(cell as never, { kind: "doctor-health" }, owner);
+    return (receipt as unknown as { checks: { id: string; status: string; count: number }[] }).checks.find(
+      ({ id }) => id === "exited-unsettled-runtime",
+    )!;
+  };
+  const before = await doctorCheck();
+  assert.equal(before.status, "warn");
+  assert.equal(before.count, 1);
+
+  const results = await adoptRuntimes(context as never);
+
+  assert.equal(results[0]?.outcome, "settled");
+  const exited = events.find((event) => event.type === "runtime_session_exited");
+  assert.equal(exited?.payload.dispatchId, dispatchId);
+  const after = await doctorCheck();
+  assert.equal(after.status, "ok");
+  assert.equal(after.count, 0);
 });
