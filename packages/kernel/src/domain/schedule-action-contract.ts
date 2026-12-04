@@ -977,6 +977,11 @@ export const daemonSchedulePolicySources = [
     "const HUMAN_BLOCK_RETRY_MS = 60_000;",
   ],
   [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:b0b574674e9ec0b8a2731c555984e56c",
+    "packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan",
+    "if (",
+  ],
+  [
     "policy:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:c98e256689147f57b9e68ca939ab43be",
     "packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan",
     "if (",

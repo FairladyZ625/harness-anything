@@ -98,18 +98,6 @@
       "errors": "defaults read com.openai.codex requirements_toml_base64 exits non-zero when the managed key is absent",
       "reason": "An unmanaged macOS host has no managed-preferences key, which is the normal no-policy state rather than a policy verdict. The catch only skips that optional preference read; /etc/codex requirements files are read separately, an unreadable existing file throws runtime_web_search_policy_unreadable, and an absent policy never substitutes an allowed tier. If a key is present, the decoded requirements text is parsed by the same policy gate and a conflicting mode is refused."
     },
-    "packages/daemon/src/daemon-host/daemon-host-open.ts#agentRuntimeEligible": {
-      "task": "task_64758d5dea9014af7e27ed00ce",
-      "decision": null,
-      "errors": "agent declaration read failure before scheduled dispatch",
-      "reason": "A declaration read failure does not prove the node lacks a compatible runtime. Keep the schedule eligible so dispatch surfaces the declaration error through its existing result path; only a successfully read declaration with no compatible enabled runtime makes this node yield."
-    },
-    "packages/daemon/src/daemon-host/schedule-scheduler.ts#agentRuntimeEligible": {
-      "task": "task_64758d5dea9014af7e27ed00ce",
-      "decision": null,
-      "errors": "runtime eligibility callback failure",
-      "reason": "A callback failure does not establish local runtime ineligibility. Preserve the existing claim path and let dispatch report its own error; the scheduler yields only on an explicit false result from the compatibility check."
-    },
     "packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls": {
       "task": "feat-snapshot-resume-v1",
       "decision": null,
@@ -511,7 +499,9 @@
       "tools/gates/sample-canonical-events.mjs#sampleCanonicalEventShapes",
       "tools/gates/windows-first-run.mjs#harness",
       "packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls",
-      "packages/daemon/src/daemon-host/fleet/walreceiver.ts#findResumableSnapshot"
+      "packages/daemon/src/daemon-host/fleet/walreceiver.ts#findResumableSnapshot",
+      "packages/daemon/src/daemon-host/daemon-host-open.ts#agentRuntimeEligible",
+      "packages/daemon/src/daemon-host/schedule-scheduler.ts#agentRuntimeEligible"
     ],
     "fullHistoryScans": [
       {
