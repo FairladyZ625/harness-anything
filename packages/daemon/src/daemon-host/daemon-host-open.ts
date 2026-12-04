@@ -141,6 +141,8 @@ import { latchReprobeThrottleMs, type RepoCell, type RepoCellStatus } from "./re
 import { openRepoCell } from "./repo-cell-open.ts";
 import { type RepoModeAdmission } from "./repo-mode.ts";
 
+import { readAgentDeclaration } from "./agent-declaration-resolution.ts";
+import { agentRuntimeSelectionIssue } from "./agent-entities.ts";
 import { makeScheduleScheduler } from "./schedule-scheduler.ts";
 import type { DaemonAuthenticationContext, KeycloakCenterAuthority } from "./transport/auth-context.ts";
 import type { DaemonHostApiContext, DaemonHostRegistryContext } from "./daemon-host-context.ts";
@@ -569,6 +571,24 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   const scheduleScheduler = makeScheduleScheduler({
     cells,
     now,
+    // A node without an enabled, kind-compatible runtime instance would burn the occurrence with
+    // agent_runtime_unavailable; it yields so a capable node claims it. An unreadable declaration
+    // is not a missing runtime, so it stays eligible and surfaces its own error at dispatch.
+    agentRuntimeEligible: (repoId, rootDir, agentId) => {
+      let declaration;
+      try {
+        declaration = readAgentDeclaration({
+          rootDir,
+          agentId,
+          userRoot: input.userRoot,
+          repoId,
+        });
+      } catch (error) {
+        consumeKnownError(error);
+        return true;
+      }
+      return agentRuntimeSelectionIssue(declaration, runtimePorts.runtimeInstances()) === null;
+    },
     localBinding: async (repoId, rootDir, action) => {
       const system = localSystemBinding(rootDir);
       if (action.kind === "schedule-list") return system;

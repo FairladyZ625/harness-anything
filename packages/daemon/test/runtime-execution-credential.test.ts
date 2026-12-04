@@ -19,6 +19,7 @@ import {
   requireExecutionRequestScope,
   requireExecutionActionScope,
   runtimeExecutionRoleForLaunch,
+  scheduledRunIsReadOnlyScoped,
   taskExecutionSurfaces,
 } from "../src/daemon-host/runtime-execution-scope.ts";
 import {
@@ -1058,6 +1059,8 @@ test("the read-only dispatch admits only its allowlisted ledger queries and no w
     "runtime-status",
     "schedule-list",
     "schedule-runs",
+    "fleet-overview-read",
+    "schedule-reckon",
   ])
     assert.doesNotThrow(() => requireExecutionActionScope(p, { kind }));
   // Methods with their own server branch (agenda, the runtime overview) resolve through the
@@ -1069,6 +1072,7 @@ test("the read-only dispatch admits only its allowlisted ledger queries and no w
     { kind: "doc-show", path: "tasks/x/y.md" },
     { kind: "event-list" },
     { kind: "task-create", title: "x" },
+    { kind: "task-complete", taskId: "task-any" },
     { kind: "task-progress-append", taskId: "task-any" },
     { kind: "runtime-steer", runtimeSessionId: "runtime-any" },
     { kind: "settings-update" },
@@ -1112,6 +1116,21 @@ test("the read-only dispatch admits only its allowlisted ledger queries and no w
       }),
     { code: "execution_credential_rejected", message: /allowlisted ledger queries/u },
   );
+});
+
+test("a scheduled detect run launched read-only is issued the read-only role; other schedules keep session", () => {
+  const issue = (mode: "detect" | "remediate", permission: string | undefined) =>
+    runtimeExecutionRoleForLaunch({
+      taskId: null,
+      role: "session",
+      readOnlyCeiling: scheduledRunIsReadOnlyScoped({ mode }, permission) && permission === "read-only",
+    });
+  assert.equal(scheduledRunIsReadOnlyScoped({ mode: "detect" }, "read-only"), true);
+  assert.equal(scheduledRunIsReadOnlyScoped({ mode: "detect" }, "bypass"), false);
+  assert.equal(scheduledRunIsReadOnlyScoped({ mode: "detect" }, undefined), false);
+  assert.equal(scheduledRunIsReadOnlyScoped({ mode: "remediate" }, "read-only"), false);
+  assert.equal(issue("detect", "read-only"), "read-only");
+  assert.equal(issue("remediate", "read-only"), "session");
 });
 
 test("the read-only identity rejects every declared repository write action", () => {

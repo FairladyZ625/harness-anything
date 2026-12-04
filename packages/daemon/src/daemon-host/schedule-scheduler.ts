@@ -68,6 +68,12 @@ export function makeScheduleScheduler(input: {
     rootDir: string,
     action: JsonObject,
   ) => Promise<Readonly<Record<string, unknown>>>;
+  /**
+   * Whether this node can launch the agent: an enabled, kind-compatible local runtime instance
+   * exists. A node that cannot must yield the claim so a capable node can take the occurrence.
+   * Unset or throwing means eligible, which keeps the pre-existing claim behaviour.
+   */
+  readonly agentRuntimeEligible?: (repoId: string, rootDir: string, agentId: string) => boolean;
   readonly now?: () => string;
   readonly setTimer?: (callback: () => void, delayMs: number) => TimerHandle;
   readonly clearTimer?: (timer: TimerHandle) => void;
@@ -77,7 +83,8 @@ export function makeScheduleScheduler(input: {
     clearTimer = input.clearTimer ?? clearTimeout,
     attempted = new Set<string>(),
     humanBlocked = new Map<string, number>(),
-    sessionBlocked = new Map<string, number>();
+    sessionBlocked = new Map<string, number>(),
+    runtimeIneligibleLogged = new Set<string>();
   // Consecutive unanswered Schedule reads per remote-edge repository; cleared by the first answer.
   let unreachable: ReadonlyMap<string, number> = new Map();
   let started = false,
@@ -355,6 +362,12 @@ export function makeScheduleScheduler(input: {
           pending = true;
           continue;
         }
+        if (
+          schedule.spec.target.kind === "agent" &&
+          !agentRuntimeEligible(repoId, cell.status().rootDir, schedule.scheduleId, schedule.spec.target.agentId)
+        )
+          continue;
+        runtimeIneligibleLogged.delete(`${repoId}:${schedule.scheduleId}`);
         const evaluated = evaluateSchedule(target, schedule, observedAt, admissionWindowMs);
         if (evaluated.due) {
           const key = occurrenceKey(evaluated.due);
@@ -380,6 +393,26 @@ export function makeScheduleScheduler(input: {
       ...[...sessionBlocked.values()].map((at) => Math.max(0, at - Date.parse(observedAt))),
     );
     return { due, missed, pending, retryAfterMs };
+  }
+
+  // Yielding is neither a claim nor a settlement: the occurrence stays open for a capable node.
+  function agentRuntimeEligible(repoId: string, rootDir: string, scheduleId: string, agentId: string): boolean {
+    if (!input.agentRuntimeEligible) return true;
+    let eligible = true;
+    try {
+      eligible = input.agentRuntimeEligible(repoId, rootDir, agentId);
+    } catch (error) {
+      consumeKnownError(error);
+    }
+    const key = `${repoId}:${scheduleId}`;
+    if (!eligible && !runtimeIneligibleLogged.has(key)) {
+      runtimeIneligibleLogged.add(key);
+      console.warn(
+        `[schedule-scheduler] ${key} not claimed: no enabled compatible runtime instance for agent ` +
+          `${agentId} on this node.`,
+      );
+    }
+    return eligible;
   }
 
   function targetFor(repoId: string, cell: RepoCell): ScheduleTarget | null {

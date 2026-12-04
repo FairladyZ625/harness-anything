@@ -981,4 +981,14 @@ export const daemonSchedulePolicySources = [
     "packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan",
     "if (",
   ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:c98e256689147f57b9e68ca939ab43be",
+    "packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan",
+    "if (",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.agentRuntimeEligible.eligible:54634f5c5a84aac60e972924396d6c82",
+    "packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.agentRuntimeEligible.eligible",
+    "let eligible = true;",
+  ],
 ] as const;

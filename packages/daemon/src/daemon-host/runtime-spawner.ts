@@ -126,7 +126,7 @@ import { runtimeDispatchRequestedPayload } from "../runtime-engine/runtime-spawn
 import { daemonCliBinDirectory, prepareBoundRuntimeLaunch } from "./runtime-spawn-context.ts";
 import type { RuntimeEventOf, RuntimeEventType, RuntimeSpawnerContext } from "./runtime-spawn-context.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
-import { taskExecutionSurfaces } from "./runtime-execution-scope.ts";
+import { scheduledRunIsReadOnlyScoped, taskExecutionSurfaces } from "./runtime-execution-scope.ts";
 import {
   assertReviewerTarget,
   parseTaskReviewTarget,
@@ -1117,7 +1117,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
     const executionTarget = runtimeSpawnerDelegates.runtimeExecutionTarget(input.cloudRuntime, definition.instanceId);
     const cloudTarget = executionTarget.kind === "cloud" ? executionTarget : undefined;
     const executionAttempt = fallbackAttempt?.attemptIndex ?? 0;
-    const dispatchRole = resolvedRole.dispatchRole;
+    const dispatchRole =
+      trustedSchedule && scheduledRunIsReadOnlyScoped(trustedSchedule, launchedPermissionMode)
+        ? "read-only"
+        : resolvedRole.dispatchRole;
     if (dispatchRole === "read-only" && !daemonRoute)
       throw runtimeSpawnError(
         "runtime_preconditions_unavailable",

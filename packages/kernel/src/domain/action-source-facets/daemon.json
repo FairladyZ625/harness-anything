@@ -5286,6 +5286,12 @@
         "order": 1199
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:4c743eee540f830ab07716fa5706de11",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1257
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/schedule-scheduler.ts#makeScheduleScheduler.evaluationPlan:ed080b522a34a328fc946f6b121ed736",
         "route": "daemon:bin",
         "role": "support",

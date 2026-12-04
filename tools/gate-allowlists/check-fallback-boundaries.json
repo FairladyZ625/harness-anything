@@ -499,7 +499,9 @@
       "tools/gates/sample-canonical-events.mjs#sampleCanonicalEventShapes",
       "tools/gates/windows-first-run.mjs#harness",
       "packages/daemon/src/daemon-host/fleet/center-listener.ts#listenFleetTls",
-      "packages/daemon/src/daemon-host/fleet/walreceiver.ts#findResumableSnapshot"
+      "packages/daemon/src/daemon-host/fleet/walreceiver.ts#findResumableSnapshot",
+      "packages/daemon/src/daemon-host/daemon-host-open.ts#agentRuntimeEligible",
+      "packages/daemon/src/daemon-host/schedule-scheduler.ts#agentRuntimeEligible"
     ],
     "fullHistoryScans": [
       {
