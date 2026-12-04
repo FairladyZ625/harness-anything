@@ -162,6 +162,24 @@ test("a held lease blocks StartExecution regardless of the execution id", () => 
   assert.equal(canStartExecution(held, "execution-fresh"), false);
 });
 
+test("a blocked task can rejoin only its current active execution", () => {
+  const running = started(),
+    blocked = apply(
+      { ...running, lease: null },
+      command(3, {
+        type: "TransitionTask",
+        taskId: "task-1",
+        status: "blocked",
+        reason: "Awaiting owner ruling",
+      }) as TaskLifecycleCommand,
+      {} as never,
+    );
+  assert.equal(blocked.task?.status, "blocked");
+  assert.equal(blocked.executions[0]?.state, "active", "the running round remains active");
+  assert.equal(canStartExecution(blocked, "execution-1"), true, "the owner can rejoin the active round");
+  assert.equal(canStartExecution(blocked, "execution-fresh"), false, "blocked work cannot start a new round");
+});
+
 test("a submitted execution preserves review integrity and blocks StartExecution", () => {
   const review = submitted();
   // The cut sits in `submitted` awaiting the owner's triage; the review node is closed to
