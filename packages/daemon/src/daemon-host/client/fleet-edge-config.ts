@@ -156,7 +156,8 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
       if (typeof host !== "string" || host.length === 0) fail(`endpoints[${index}].host must be a non-empty string`);
       if (!Number.isSafeInteger(port) || port < 0 || port > 65535)
         fail(`endpoints[${index}].port must be an integer from 0 to 65535`);
-      if (!Number.isSafeInteger(priority)) fail(`endpoints[${index}].priority must be an integer`);
+      if (!Number.isSafeInteger(priority) || priority < 0)
+        fail(`endpoints[${index}].priority must be a non-negative integer`);
       if (
         endpoint.servername !== undefined &&
         (typeof endpoint.servername !== "string" || endpoint.servername.length === 0)

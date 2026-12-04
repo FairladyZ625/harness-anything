@@ -87,6 +87,7 @@ test("a fleet-edge config lives under userRoot by repoId and carries the machine
       ["retired roster", { rosterPath: "/old.json" }],
       ["invalid endpoint port", { endpoints: [{ host: "backup", port: 70000, priority: 1 }] }],
       ["invalid endpoint priority", { endpoints: [{ host: "backup", port: 7443, priority: 1.5 }] }],
+      ["negative endpoint priority", { endpoints: [{ host: "backup", port: 7443, priority: -1 }] }],
       ["empty endpoints", { endpoints: [] }],
     ] as const) {
       writeFileSync(configFile, JSON.stringify({ ...valid, ...patch }));
