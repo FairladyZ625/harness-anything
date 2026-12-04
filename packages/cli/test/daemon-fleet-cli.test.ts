@@ -7,6 +7,7 @@ import { signInProcessPolicyTestUser } from "../../daemon/test/keycloak-process-
 import assert from "node:assert/strict";
 import { createHash, X509Certificate } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createServer as createNetServer } from "node:net";
 import {
   existsSync,
   mkdirSync,
