@@ -15,6 +15,7 @@ import {
 import { FLEET_SESSION_CAPABILITY } from "./fleet/command-protocol.ts";
 import { prefetchReplicaBlobs } from "./fleet/blob-fetch.ts";
 import { FleetRemoteError, readFleetLoginAuthorityClient, readFleetRepositoryMetadataClient } from "./fleet/peer.ts";
+import { FleetEndpointSelector, fleetConfigEndpoints } from "./fleet/fleet-endpoints.ts";
 import {
   failFleetReplicaSync,
   FleetReplicaStreamDownError,
@@ -277,6 +278,8 @@ export async function syncFleetEdgeMirror(
   // the head. There is no second pull path; a stopped or failing stream fails the sync.
   // The center derives the required token client from the authenticated node identity.
   const request: FleetEdgeSyncRequest["payload"] = { ...input.payload },
+    endpoints = fleetConfigEndpoints(request),
+    endpointSelector = new FleetEndpointSelector(endpoints),
     effectiveUserRoot = input.userRoot ?? daemonUserRoot(),
     fenceToken = configFence?.begin(request.repoId) ?? 0,
     initialConfigSnapshot = JSON.stringify(readFleetEdgeConfig(effectiveUserRoot, request.repoId)),
@@ -306,6 +309,8 @@ export async function syncFleetEdgeMirror(
       ...(readAccessToken ? { readAccessToken } : {}),
       hostname: request.host,
       port: request.port,
+      endpoints,
+      endpointSelector,
       ca: material(request.caPath, "--ca"),
       ...(request.servername ? { servername: request.servername } : {}),
       ...(request.spkiSha256 ? { spkiSha256: request.spkiSha256 } : {}),
@@ -506,6 +511,15 @@ export async function repointFleetEdgeMirrorFenced(
   const metadataOptions = {
     hostname: request.host,
     port: request.port,
+    endpoints: request.endpoints ?? previous.endpoints,
+    endpointSelector: new FleetEndpointSelector(
+      fleetConfigEndpoints({
+        host: request.host,
+        port: request.port,
+        ...(request.servername ? { servername: request.servername } : {}),
+        endpoints: request.endpoints ?? previous.endpoints,
+      }),
+    ),
     ca: material(request.caPath, "--ca"),
     ...(request.servername ? { servername: request.servername } : {}),
     spkiSha256: request.spkiSha256,
@@ -598,6 +612,15 @@ export async function repointFleetEdgeMirrorFenced(
   const loginAuthority = await readFleetLoginAuthorityClient({
     hostname: request.host,
     port: request.port,
+    endpoints: request.endpoints ?? previous?.endpoints,
+    endpointSelector: new FleetEndpointSelector(
+      fleetConfigEndpoints({
+        host: request.host,
+        port: request.port,
+        ...(request.servername ? { servername: request.servername } : {}),
+        endpoints: request.endpoints ?? previous?.endpoints,
+      }),
+    ),
     ca: material(request.caPath, "--ca"),
     ...(request.servername ? { servername: request.servername } : {}),
     ...(request.endpoints
