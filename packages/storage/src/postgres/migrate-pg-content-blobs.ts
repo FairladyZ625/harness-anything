@@ -100,6 +100,27 @@ async function verifyObject(options: MigratePgContentBlobsOptions, row: InlineBl
   }
 }
 
+async function migrateRow(
+  options: MigratePgContentBlobsOptions,
+  row: InlineBlobRow,
+): Promise<MigratePgContentBlobsResult["failed"][number] | undefined> {
+  try {
+    if (!options.verifyOnly) {
+      await options.blobStore.put(
+        { tenantId: options.scope.tenantId, projectId: options.scope.projectId, sha256: row.sha256 },
+        row.body,
+        { signal: options.signal },
+      );
+    }
+    await verifyObject(options, row);
+    if (!options.verifyOnly && !(await switchToS3(options, row))) {
+      throw new Error(`PostgreSQL blob ${row.sha256} changed before its S3 pointer could be switched`);
+    }
+  } catch (error) {
+    return { sha256: row.sha256, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export async function migratePgContentBlobsToS3(
   options: MigratePgContentBlobsOptions,
 ): Promise<MigratePgContentBlobsResult> {
@@ -125,27 +146,15 @@ export async function migratePgContentBlobsToS3(
         options.signal?.throwIfAborted();
         const index = nextIndex++;
         if (index >= rows.length) return;
-        const row = rows[index]!;
         scanned += 1;
-        try {
-          if (!options.dryRun && !options.verifyOnly) {
-            await options.blobStore.put(
-              { tenantId: options.scope.tenantId, projectId: options.scope.projectId, sha256: row.sha256 },
-              row.body,
-              { signal: options.signal },
-            );
-          }
-          if (!options.dryRun) await verifyObject(options, row);
-          if (!options.dryRun && !options.verifyOnly) {
-            if (!(await switchToS3(options, row))) {
-              throw new Error(`PostgreSQL blob ${row.sha256} changed before its S3 pointer could be switched`);
-            }
-            switched += 1;
-          }
-          if (!options.dryRun) verified += 1;
-        } catch (error) {
-          failed.push({ sha256: row.sha256, message: error instanceof Error ? error.message : String(error) });
+        if (options.dryRun) continue;
+        const failure = await migrateRow(options, rows[index]!);
+        if (failure) {
+          failed.push(failure);
+          continue;
         }
+        verified += 1;
+        if (!options.verifyOnly) switched += 1;
       }
     });
     await Promise.all(workers);
