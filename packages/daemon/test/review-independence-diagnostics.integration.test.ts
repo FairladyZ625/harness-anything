@@ -1222,7 +1222,10 @@ test("a high-risk cut refuses same-principal self-review escapes and admits an i
       assert.equal((await cell!.run({ kind: "task-start", taskId, executionId }, sponsor)).outcome, "applied");
       await commitDelivery(cell!, rootDir);
       writeCloseout(rootDir, packagePath);
-      assert.equal(submissionOutcome(await cell!.run({ kind: "task-submit", taskId, executionId }, sponsor)), "applied");
+      assert.equal(
+        submissionOutcome(await cell!.run({ kind: "task-submit", taskId, executionId }, sponsor)),
+        "applied",
+      );
       const reportDir = path.join(rootDir, "harness", String(packagePath), "artifacts", "reports");
       mkdirSync(reportDir, { recursive: true });
       for (const id of ["self-marked", "self-anchored", "independent"])
