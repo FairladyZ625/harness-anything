@@ -6,10 +6,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import {
+  buildLocalCheckPlan,
   buildSteps,
   localChangedPaths,
   parseLocalCheckArgs,
   excludedMergedGateIds,
+  resolveLocalStepCommand,
   selectQosPrefix,
 } from "./run-local-check.mjs";
 
@@ -138,5 +140,64 @@ test("deleted tests select integration and malformed markers cannot silently omi
 test("test helpers and data fixtures select all tiers without requiring test markers", () => {
   for (const file of ["packages/cli/test/helpers.ts", "packages/kernel/test/fixtures/input.json"]) {
     assert.ok(buildSteps(false, [file], () => "{}").some(([, s]) => s === "test:integration"));
+  }
+});
+
+test("resolveLocalStepCommand scopes node test runners to affected package prefixes and skips empty tiers", () => {
+  const manifest = {
+    fast: ["packages/cli/test/a.test.ts", "packages/daemon/test/b.test.ts", "packages/storage/test/c.test.ts"],
+    contract: ["packages/cli/test/a.contract.test.ts", "packages/gui-fde/test/g.contract.test.ts"],
+    integration: [
+      "packages/cli/test/a.integration.test.ts",
+      "packages/daemon/test/b.integration.test.ts",
+      "packages/storage/test/c.integration.test.ts",
+    ],
+  };
+
+  const cliPlan = buildLocalCheckPlan(false, ["packages/cli/src/index.ts"]);
+  assert.deepEqual(resolveLocalStepCommand("test:fast", cliPlan.selection, manifest), {
+    skip: false,
+    argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "fast", "--prefix", "packages/cli/"],
+  });
+  assert.deepEqual(resolveLocalStepCommand("test:integration", cliPlan.selection, manifest), {
+    skip: false,
+    argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "integration", "--prefix", "packages/cli/"],
+  });
+
+  const guiFdePlan = buildLocalCheckPlan(false, ["packages/gui-fde/src/index.ts"]);
+  assert.equal(resolveLocalStepCommand("test:fast", guiFdePlan.selection, manifest).skip, true);
+  assert.deepEqual(resolveLocalStepCommand("test:contract", guiFdePlan.selection, manifest), {
+    skip: false,
+    argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "contract", "--prefix", "packages/gui-fde/"],
+  });
+  assert.equal(resolveLocalStepCommand("test:integration", guiFdePlan.selection, manifest).skip, true);
+
+  const storagePlan = buildLocalCheckPlan(false, ["packages/storage/src/store/task-store.ts"]);
+  assert.deepEqual(resolveLocalStepCommand("test:integration", storagePlan.selection, manifest), {
+    skip: false,
+    argv: [
+      process.execPath,
+      "tools/run-node-tests.mjs",
+      "--tier",
+      "integration",
+      "--prefix",
+      "packages/cli/",
+      "--prefix",
+      "packages/daemon/",
+      "--prefix",
+      "packages/storage/",
+    ],
+  });
+
+  for (const fullTrigger of ["packages/kernel/src/domain/task.ts", "tsconfig.json", "package-lock.json"]) {
+    const plan = buildLocalCheckPlan(false, [fullTrigger]);
+    assert.deepEqual(resolveLocalStepCommand("test:fast", plan.selection, manifest), {
+      skip: false,
+      argv: ["npm", "run", "test:fast"],
+    });
+    assert.deepEqual(resolveLocalStepCommand("test:integration", plan.selection, manifest), {
+      skip: false,
+      argv: [process.execPath, "tools/run-node-tests.mjs", "--tier", "integration"],
+    });
   }
 });

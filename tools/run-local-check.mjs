@@ -35,7 +35,7 @@ import { pathToFileURL } from "node:url";
 
 import { git } from "./gates/git.mjs";
 import { selectTests } from "./gates/test-selection.mjs";
-import { parseTestTierMarker } from "./test-tier-manifest.mjs";
+import { discoverTestTierManifest, parseTestTierMarker } from "./test-tier-manifest.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
 const LOCK_DIR = "/tmp/harness-local-check.lock";
@@ -144,7 +144,7 @@ export function localChangedPaths(root = repoRoot) {
   ];
 }
 
-export function buildSteps(
+export function buildLocalCheckPlan(
   full,
   changedPaths = [],
   readSource = (file) => {
@@ -152,7 +152,7 @@ export function buildSteps(
     return existsSync(absolute) ? readFileSync(absolute, "utf8") : null;
   },
 ) {
-  if (full) return [...FAST_STEPS, ...FULL_EXTRA_STEPS];
+  if (full) return { steps: [...FAST_STEPS, ...FULL_EXTRA_STEPS], selection: null };
   const selection = selectTests(changedPaths, {
     readTestTier(file) {
       if (!/\.(?:test|spec)\.(?:mjs|js|ts|tsx)$/u.test(file)) return null;
@@ -161,12 +161,68 @@ export function buildSteps(
     },
   });
   if (!selection.ok) throw new Error(selection.errors.join("\n"));
-  return [
-    ...FAST_STEPS,
-    ...FULL_EXTRA_STEPS.filter(
-      ([, script]) => script === "test:integration" && selection.required.includes("integration"),
-    ),
-  ];
+  return {
+    selection,
+    steps: [
+      ...FAST_STEPS,
+      ...FULL_EXTRA_STEPS.filter(
+        ([, script]) => script === "test:integration" && selection.required.includes("integration"),
+      ),
+    ],
+  };
+}
+
+export function buildSteps(full, changedPaths = [], readSource) {
+  return buildLocalCheckPlan(full, changedPaths, readSource).steps;
+}
+
+const NODE_TEST_SCRIPT_TIERS = new Map([
+  ["test:fast", "fast"],
+  ["test:contract", "contract"],
+  ["test:integration", "integration"],
+]);
+
+export function resolveLocalStepCommand(scriptName, selection, testManifest = null) {
+  const tier = NODE_TEST_SCRIPT_TIERS.get(scriptName);
+  if (tier === undefined) {
+    return { skip: false, argv: ["npm", "run", scriptName] };
+  }
+  const totalPackages = selection?.packageGraph?.packages?.length ?? Number.POSITIVE_INFINITY;
+  const isPackageScoped =
+    selection !== null &&
+    selection !== undefined &&
+    selection.scope === "packages" &&
+    selection.testPrefixes.length > 0 &&
+    selection.affectedPackages.length < totalPackages;
+  if (isPackageScoped) {
+    const prefixes =
+      testManifest === null
+        ? selection.testPrefixes
+        : selection.testPrefixes.filter((prefix) => (testManifest[tier] ?? []).some((file) => file.startsWith(prefix)));
+    if (prefixes.length === 0) {
+      return {
+        skip: true,
+        reason: `no ${tier} tests in affected packages (${selection.affectedPackages.join(", ") || "none"})`,
+      };
+    }
+    return {
+      skip: false,
+      argv: [
+        process.execPath,
+        "tools/run-node-tests.mjs",
+        "--tier",
+        tier,
+        ...prefixes.flatMap((prefix) => ["--prefix", prefix]),
+      ],
+    };
+  }
+  return {
+    skip: false,
+    argv:
+      scriptName === "test:integration"
+        ? [process.execPath, "tools/run-node-tests.mjs", "--tier", "integration"]
+        : ["npm", "run", scriptName],
+  };
 }
 
 /**
@@ -266,13 +322,8 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function runStep(label, scriptName, qosPrefix) {
-  const argv = [
-    ...qosPrefix,
-    ...(scriptName === "test:integration"
-      ? [process.execPath, "tools/run-node-tests.mjs", "--tier", "integration"]
-      : ["npm", "run", scriptName]),
-  ];
+function runStep(label, stepArgv, qosPrefix) {
+  const argv = [...qosPrefix, ...stepArgv];
   const [command, ...rest] = argv;
   console.log(`\n▶ ${label}  (${argv.join(" ")})`);
   const started = Date.now();
@@ -310,7 +361,8 @@ async function main(argv) {
     hasNice: binaryExists("nice"),
   });
 
-  const steps = buildSteps(options.full, localChangedPaths());
+  const { steps, selection } = buildLocalCheckPlan(options.full, localChangedPaths());
+  const testManifest = !options.full && selection?.scope === "packages" ? discoverTestTierManifest(repoRoot) : null;
   const integrationSelected = steps.some(([, script]) => script === "test:integration");
   const tierLabel = options.full ? "full" : integrationSelected ? "fast + integration" : "fast";
 
@@ -333,11 +385,22 @@ async function main(argv) {
       `QoS wrapper: ${qosLabel}, cores: ${cores}. ` +
       `Cloud CI enforces the required checks on pull requests.`,
   );
+  if (!options.full && selection?.scope === "packages") {
+    console.log(
+      `G25 package scope (${selection.affectedPackages.length}/${selection.packageGraph.packages.length}): ` +
+        `${selection.affectedPackages.join(", ") || "none"}.`,
+    );
+  }
 
   const totalStart = Date.now();
   try {
     for (const [label, scriptName] of steps) {
-      const outcome = runStep(label, scriptName, qosPrefix);
+      const resolved = resolveLocalStepCommand(scriptName, options.full ? null : selection, testManifest);
+      if (resolved.skip) {
+        console.log(`\n↷ ${label} skipped (${resolved.reason})`);
+        continue;
+      }
+      const outcome = runStep(label, resolved.argv, qosPrefix);
       if (!outcome.ok) {
         console.error(`\nLocal check stopped at: ${label}. Fix it and re-run.`);
         process.exitCode = 1;
