@@ -399,19 +399,15 @@ export async function runHostKbPublishAction(input: {
     },
   );
 
-  let proposalReminder:
-    | { readonly status: "triggered"; readonly requestId: string; readonly toPersonId: string }
-    | { readonly status: "skipped"; readonly reason: "dry_run" | "unchanged" | "not_proposal" }
-    | { readonly status: "failed"; readonly code: string; readonly reason: string; readonly toPersonId: string }
-    | undefined;
+  const proposalReminder = await (async () => {
+    if (result.publishAs !== "proposal") {
+      return { status: "skipped", reason: "not_proposal" } as const;
+    } else if (result.mode === "dry-run") {
+      return { status: "skipped", reason: "dry_run" } as const;
+    } else if (result.changeKind === "unchanged") {
+      return { status: "skipped", reason: "unchanged" } as const;
+    }
 
-  if (result.publishAs !== "proposal") {
-    proposalReminder = { status: "skipped", reason: "not_proposal" };
-  } else if (result.mode === "dry-run") {
-    proposalReminder = { status: "skipped", reason: "dry_run" };
-  } else if (result.changeKind === "unchanged") {
-    proposalReminder = { status: "skipped", reason: "unchanged" };
-  } else {
     const toPersonId = optionalString(input.action.toPersonId) ?? binding.actor.principal.personId;
     const idempotencyKey = `kb-proposal:${sha256Text(stableStringify({ toRepo, docId: result.docId, sha256: result.sha256, toPersonId }))}`;
     const summary = `KB proposal: ${result.manifest.title} (${result.docId})`;
@@ -429,32 +425,35 @@ export async function runHostKbPublishAction(input: {
         idempotencyKey,
       } as RepoTaskAction);
       if (receipt.outcome === "op_rejected" || receipt.ok === false) {
-        proposalReminder = {
+        return {
           status: "failed",
           code: String(receipt.code ?? "peer_ask_failed"),
           reason: String(receipt.nextAction ?? receipt.summary ?? "Target repository rejected the proposal reminder."),
           toPersonId,
-        };
-      } else {
-        const evidence = parseJsonEvidence(receipt);
-        const request = evidence && typeof evidence.request === "object" && evidence.request !== null
+        } as const;
+      }
+      const evidence = parseJsonEvidence(receipt);
+      const request =
+        evidence && typeof evidence.request === "object" && evidence.request !== null
           ? (evidence.request as Record<string, unknown>)
           : null;
-        proposalReminder = {
-          status: "triggered",
-          requestId: typeof request?.requestId === "string" ? request.requestId : `peer_${sha256Text(`${toRepo}:${binding.actor.principal.personId}:${idempotencyKey}`).slice(0, 24)}`,
-          toPersonId,
-        };
-      }
+      return {
+        status: "triggered",
+        requestId:
+          typeof request?.requestId === "string"
+            ? request.requestId
+            : `peer_${sha256Text(`${toRepo}:${binding.actor.principal.personId}:${idempotencyKey}`).slice(0, 24)}`,
+        toPersonId,
+      } as const;
     } catch (error) {
-      proposalReminder = {
+      return {
         status: "failed",
         code: typeof error === "object" && error !== null && "code" in error ? String(error.code) : "peer_ask_failed",
         reason: error instanceof Error ? error.message : String(error),
         toPersonId,
-      };
+      } as const;
     }
-  }
+  })();
 
   const opId = `op_${sha256Text(
     stableStringify({

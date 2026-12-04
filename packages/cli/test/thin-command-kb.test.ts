@@ -328,7 +328,19 @@ test("Thin CLI parses and renders ha kb search and ha kb trace commands", () => 
 
 test("Thin CLI parses ha kb publish flags, conflicts, path resolution, and renders dry-run/publish receipts", () => {
   const publishDocId = parseThinCommand(
-    ["kb", "publish", "doc_local_draft", "--to-repo", "canonical", "--to", "person_review", "--as", "proposal", "--dry-run", "--json"],
+    [
+      "kb",
+      "publish",
+      "doc_local_draft",
+      "--to-repo",
+      "canonical",
+      "--to",
+      "person_review",
+      "--as",
+      "proposal",
+      "--dry-run",
+      "--json",
+    ],
     ROOT,
   );
   assert.equal(publishDocId.ok, true);

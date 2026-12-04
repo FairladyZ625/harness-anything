@@ -181,9 +181,11 @@ test("ha kb publish to a remote-proxy repo reads and writes through the proxy, h
     assert.equal(peerAsk.anchorRef, "kb/doc_proxy_note");
     assert.equal(peerAsk.requestKind, "ops-request");
     assert.equal(typeof peerAsk.idempotencyKey, "string");
-    assert.equal(JSON.stringify(peerAsk).includes(notePath), false);
-    assert.equal(JSON.stringify(peerAsk).includes("Shared body text."), false);
     const publishedEvidence = JSON.parse(String(published.evidence));
+    const peerAskText = JSON.stringify(peerAsk);
+    assert.equal(peerAskText.includes(notePath), false);
+    assert.equal(peerAskText.includes("AcmeSecretCorp"), false);
+    assert.equal(String(peerAsk.claim).includes(publishedEvidence.manifest.summary), true);
     assert.deepEqual(publishedEvidence.proposalReminder, {
       status: "triggered",
       requestId: "peer_proposal_01",

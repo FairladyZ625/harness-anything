@@ -242,9 +242,13 @@ export function renderKbPublish(receipt: Record<string, unknown>, payload: Recor
   if (isRecord(payload.proposalReminder)) {
     const reminder = payload.proposalReminder;
     if (reminder.status === "triggered") {
-      lines.push(`proposal-reminder=triggered request=${String(reminder.requestId ?? "")} to=${String(reminder.toPersonId ?? "")}`);
+      lines.push(
+        `proposal-reminder=triggered request=${String(reminder.requestId ?? "")} to=${String(reminder.toPersonId ?? "")}`,
+      );
     } else if (reminder.status === "failed") {
-      lines.push(`proposal-reminder=failed code=${String(reminder.code ?? "peer_ask_failed")} to=${String(reminder.toPersonId ?? "")} reason=${String(reminder.reason ?? "")}`);
+      lines.push(
+        `proposal-reminder=failed code=${String(reminder.code ?? "peer_ask_failed")} to=${String(reminder.toPersonId ?? "")} reason=${String(reminder.reason ?? "")}`,
+      );
     } else {
       lines.push(`proposal-reminder=skipped reason=${String(reminder.reason ?? "unknown")}`);
     }

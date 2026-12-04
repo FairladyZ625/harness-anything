@@ -381,7 +381,9 @@ test("ha kb publish gate: positive sanitization, fail-closed leakage block, 0 Ce
       { kind: "kb-publish", sourceRef: localNotePath, toRepo: "center-beta", publishAs: "proposal", dryRun: true },
       auth("writer"),
     );
-    const betaDryPayload = parseEvidence<{ readonly proposalReminder: { readonly status: string; readonly reason: string } }>(betaDryProposal);
+    const betaDryPayload = parseEvidence<{
+      readonly proposalReminder: { readonly status: string; readonly reason: string };
+    }>(betaDryProposal);
     assert.deepEqual(betaDryPayload.proposalReminder, { status: "skipped", reason: "dry_run" });
     assert.equal((await readCanonicalEvents("center-beta", repoBetaDir)).head, betaBefore.head);
     const betaPublish = await host.run(
@@ -411,7 +413,8 @@ test("ha kb publish gate: positive sanitization, fail-closed leakage block, 0 Ce
     );
     assert.equal(betaRepeat.outcome, "no_changes");
     assert.deepEqual(
-      parseEvidence<{ readonly proposalReminder: { readonly status: string; readonly reason: string } }>(betaRepeat).proposalReminder,
+      parseEvidence<{ readonly proposalReminder: { readonly status: string; readonly reason: string } }>(betaRepeat)
+        .proposalReminder,
       { status: "skipped", reason: "unchanged" },
     );
     assert.equal((await readCanonicalEvents("center-beta", repoBetaDir)).head, betaBefore.head + 3);
