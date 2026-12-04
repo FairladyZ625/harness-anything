@@ -1,6 +1,8 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,27 +10,239 @@ import { execFileSync } from "node:child_process";
 import {
   buildLocalCheckPlan,
   buildSteps,
+  binaryExists,
   localChangedPaths,
   parseLocalCheckArgs,
   excludedMergedGateIds,
   resolveLocalStepCommand,
   selectQosPrefix,
 } from "./run-local-check.mjs";
+import { acquireLocalCheckLocks, LocalCheckLockBusyError, parseConcurrency } from "./local-check-coordination.mjs";
+import { prewarmWorkspaceBuildCache, publishWorkspaceBuildCache } from "./worktree-build-cache.mjs";
 
 test("parseLocalCheckArgs defaults to the waiting fast tier", () => {
-  assert.deepEqual(parseLocalCheckArgs([]), { full: false, wait: true, pollMs: 2000 });
+  assert.deepEqual(parseLocalCheckArgs([]), { full: false, wait: true, pollMs: 2000, maxConcurrency: 5 });
 });
 
 test("parseLocalCheckArgs recognizes --full, --fast and --no-wait", () => {
   assert.equal(parseLocalCheckArgs(["--full"]).full, true);
   assert.equal(parseLocalCheckArgs(["--fast"]).full, false);
   assert.equal(parseLocalCheckArgs(["--no-wait"]).wait, false);
+  assert.equal(parseLocalCheckArgs(["--max-concurrency", "3"]).maxConcurrency, 3);
+  assert.equal(parseLocalCheckArgs([], { HARNESS_LOCAL_CHECK_CONCURRENCY: "4" }).maxConcurrency, 4);
   // last tier flag wins
   assert.equal(parseLocalCheckArgs(["--full", "--fast"]).full, false);
 });
 
 test("parseLocalCheckArgs rejects unknown options", () => {
   assert.throws(() => parseLocalCheckArgs(["--bogus"]), /unknown run-local-check option/u);
+  assert.throws(() => parseLocalCheckArgs(["--max-concurrency"]), /requires an integer/u);
+  assert.throws(() => parseLocalCheckArgs(["--max-concurrency", "0"]), /integer from 1 to 256/u);
+  assert.throws(() => parseConcurrency("1.5"), /integer from 1 to 256/u);
+});
+
+test("worktree locks isolate repositories, cap host concurrency, wait, and reject reentry", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "local-check-locks-"));
+  const lockRoot = path.join(root, "locks");
+  const worktrees = ["a", "b", "c"].map((name) => {
+    const directory = path.join(root, name);
+    mkdirSync(directory);
+    return directory;
+  });
+  const children = [];
+  t.after(() => {
+    for (const child of children) child.kill();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const source = `
+    import { acquireLocalCheckLocks } from ${JSON.stringify(new URL("./local-check-coordination.mjs", import.meta.url).href)};
+    process.stdout.write("STARTED\\n");
+    const release = await acquireLocalCheckLocks({
+      repoRoot: process.env.WORKTREE,
+      lockRoot: process.env.LOCK_ROOT,
+      maxConcurrency: 2,
+      wait: process.env.WAIT === "1",
+      pollMs: 10,
+    });
+    process.stdout.write("READY\\n");
+    await new Promise((resolve) => process.stdin.once("data", resolve));
+    release();
+  `;
+  const launch = (worktree, wait = false) => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", source], {
+      env: { ...process.env, WORKTREE: worktree, LOCK_ROOT: lockRoot, WAIT: wait ? "1" : "0" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    children.push(child);
+    return child;
+  };
+  const waitForMarker = (child, marker) =>
+    new Promise((resolve, reject) => {
+      let output = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk) => {
+        output += chunk;
+        if (output.includes(marker)) resolve();
+      });
+      child.once("exit", (code) => reject(new Error(`lock worker exited ${code}: ${output}`)));
+      child.stderr.on("data", (chunk) => reject(new Error(String(chunk))));
+    });
+  const first = launch(worktrees[0]);
+  const second = launch(worktrees[1]);
+  await Promise.all([waitForMarker(first, "READY"), waitForMarker(second, "READY")]);
+  await assert.rejects(
+    acquireLocalCheckLocks({ repoRoot: worktrees[0], lockRoot, maxConcurrency: 2, wait: false }),
+    LocalCheckLockBusyError,
+  );
+  await assert.rejects(
+    acquireLocalCheckLocks({ repoRoot: worktrees[2], lockRoot, maxConcurrency: 2, wait: false }),
+    LocalCheckLockBusyError,
+  );
+  const waiter = launch(worktrees[2], true);
+  await waitForMarker(waiter, "STARTED");
+  first.stdin.write("release\n");
+  await waitForMarker(waiter, "READY");
+  second.stdin.write("release\n");
+  waiter.stdin.write("release\n");
+  first.stdin.end();
+  second.stdin.end();
+  waiter.stdin.end();
+  await Promise.all(
+    [first, second, waiter].map(
+      (child) =>
+        new Promise((resolve, reject) => {
+          child.once("exit", (code) => (code === 0 ? resolve() : reject(new Error(`worker exited ${code}`))));
+        }),
+    ),
+  );
+});
+
+test("stale PID locks are reclaimed", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "local-check-stale-"));
+  const worktree = path.join(root, "repo");
+  const lockRoot = path.join(root, "locks");
+  mkdirSync(worktree);
+  const lockPath = path.join(lockRoot, "worktrees", `${createHash("sha256").update(worktree).digest("hex")}.lock`);
+  mkdirSync(lockPath, { recursive: true });
+  writeFileSync(path.join(lockPath, "owner.json"), JSON.stringify({ pid: 2147483647, token: "dead-process" }));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const release = await acquireLocalCheckLocks({ repoRoot: worktree, lockRoot, maxConcurrency: 1, wait: false });
+  release();
+});
+
+test("build cache restores matching workspace outputs and ignores changed source and main checkouts", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "worktree-build-cache-"));
+  const cacheRoot = path.join(root, "cache");
+  const workspaces = [
+    "kernel",
+    "storage",
+    "application",
+    "authorization",
+    "preset",
+    "dsh-plugin",
+    "daemon",
+    "cli",
+    "gui",
+    "gui-fde",
+  ];
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const createLinkedRepo = (repoRoot) => {
+    mkdirSync(repoRoot, { recursive: true });
+    writeFileSync(path.join(repoRoot, ".git"), "gitdir: ../main/.git/worktrees/test\n");
+    mkdirSync(path.join(repoRoot, "node_modules/typescript"), { recursive: true });
+    writeFileSync(path.join(repoRoot, "node_modules/typescript/package.json"), JSON.stringify({ version: "5.9.3" }));
+    writeFileSync(path.join(repoRoot, "package-lock.json"), "{}");
+    writeFileSync(path.join(repoRoot, "package.json"), JSON.stringify({ type: "module" }));
+    writeFileSync(
+      path.join(repoRoot, "tsconfig.json"),
+      JSON.stringify({ files: [], references: workspaces.map((workspace) => ({ path: `./packages/${workspace}` })) }),
+    );
+    for (const workspace of workspaces) {
+      const packageRoot = path.join(repoRoot, "packages", workspace);
+      mkdirSync(path.join(packageRoot, "src"), { recursive: true });
+      writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ name: workspace, type: "module" }));
+      writeFileSync(
+        path.join(packageRoot, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: {
+            composite: true,
+            declaration: true,
+            emitDeclarationOnly: true,
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            target: "ES2024",
+            skipLibCheck: true,
+            rootDir: "./src",
+            outDir: "./dist",
+          },
+          include: ["src/**/*.ts"],
+          references:
+            workspace === "storage"
+              ? [{ path: "../kernel" }]
+              : ["gui", "gui-fde"].includes(workspace)
+                ? [{ path: "./tsconfig.renderer.json" }]
+                : [],
+        }),
+      );
+      writeFileSync(path.join(packageRoot, "src/index.ts"), `export const value = "${workspace}";`);
+      if (["gui", "gui-fde"].includes(workspace)) {
+        writeFileSync(
+          path.join(packageRoot, "tsconfig.renderer.json"),
+          JSON.stringify({
+            compilerOptions: {
+              composite: true,
+              declaration: true,
+              emitDeclarationOnly: true,
+              module: "ESNext",
+              moduleResolution: "Bundler",
+              target: "ES2024",
+              skipLibCheck: true,
+              rootDir: "./src/renderer",
+              outDir: "./dist/renderer-types",
+            },
+            include: ["src/renderer/**/*.ts"],
+          }),
+        );
+        mkdirSync(path.join(packageRoot, "src/renderer"), { recursive: true });
+        writeFileSync(path.join(packageRoot, "src/renderer/index.ts"), `export const renderer = "${workspace}";`);
+      }
+    }
+  };
+  const tscPath = path.resolve(import.meta.dirname, "../node_modules/typescript/bin/tsc");
+  const build = (repoRoot, verbose = false) =>
+    execFileSync(process.execPath, [tscPath, "-b", "--pretty", "false", ...(verbose ? ["--verbose"] : [])], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+  const repoRoot = path.join(root, "linked-worktree-a");
+  createLinkedRepo(repoRoot);
+  build(repoRoot);
+  const initial = prewarmWorkspaceBuildCache({ repoRoot, cacheRoot });
+  assert.equal(initial.enabled, true);
+  assert.equal(initial.restored.length, 0);
+  const published = publishWorkspaceBuildCache({ repoRoot, keys: initial.keys, cacheRoot });
+  assert.equal(published.published.length, workspaces.length);
+  const secondRepoRoot = path.join(root, "linked-worktree-b");
+  createLinkedRepo(secondRepoRoot);
+  const warmed = prewarmWorkspaceBuildCache({ repoRoot: secondRepoRoot, cacheRoot });
+  assert.equal(warmed.restored.length, workspaces.length);
+  assert.equal(
+    readFileSync(path.join(secondRepoRoot, "packages/kernel/dist/index.d.ts"), "utf8"),
+    'export declare const value = "kernel";\n',
+  );
+  const warmBuildOutput = build(secondRepoRoot, true);
+  assert.match(warmBuildOutput, /up to date/u);
+  writeFileSync(path.join(secondRepoRoot, "packages/kernel/src/index.ts"), 'export const value = "changed";');
+  for (const workspace of workspaces) {
+    rmSync(path.join(secondRepoRoot, "packages", workspace, "dist"), { recursive: true, force: true });
+    rmSync(path.join(secondRepoRoot, "packages", workspace, "tsconfig.tsbuildinfo"), { force: true });
+  }
+  const changed = prewarmWorkspaceBuildCache({ repoRoot: secondRepoRoot, cacheRoot });
+  assert.ok(!changed.restored.includes("kernel"));
+  assert.ok(!changed.restored.includes("storage"));
+  const mainRoot = path.join(root, "main-checkout");
+  mkdirSync(path.join(mainRoot, ".git"), { recursive: true });
+  assert.equal(prewarmWorkspaceBuildCache({ repoRoot: mainRoot, cacheRoot }).enabled, false);
+  assert.deepEqual(publishWorkspaceBuildCache({ repoRoot: mainRoot, keys: warmed.keys, cacheRoot }), { published: [] });
 });
 
 test("buildSteps keeps unchanged work fast and forces all extra lanes with full", () => {
@@ -88,6 +302,17 @@ test("selectQosPrefix falls back to nice off darwin or without taskpolicy", () =
 
 test("selectQosPrefix runs bare when no QoS tool is available", () => {
   assert.deepEqual(selectQosPrefix({ platform: "linux", hasTaskpolicy: false, hasNice: false }), []);
+});
+
+test("binaryExists resolves Windows executable suffixes without invoking a shell", (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "local-check-binaries-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(path.join(directory, "taskpolicy.exe"), "");
+  const searchPath = directory;
+
+  assert.equal(binaryExists("taskpolicy", "win32", searchPath), true);
+  assert.equal(binaryExists("taskpolicy", "linux", searchPath), false);
+  assert.equal(binaryExists("missing", "win32", searchPath), false);
 });
 
 for (const file of [

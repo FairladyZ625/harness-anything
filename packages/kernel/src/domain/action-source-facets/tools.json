@@ -1283,6 +1283,61 @@
         "order": 104
       },
       {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireLocalCheckLocks.worktreeId:3ecf283f1cac0f6cd9ab4fa1ddceb0c7",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1000
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:579adfd9645997b81270ebfa3d430d69",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1002
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:bec84b0585caebf5d967d1fc7d1a2bdc",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1001
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:c54a3d319fa4084e3b274c61f3b6be7e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1003
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:c54a3d319fa4084e3b274c61f3b6be7e:2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1004
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:c54a3d319fa4084e3b274c61f3b6be7e:3",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1005
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:c54a3d319fa4084e3b274c61f3b6be7e:4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1006
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#release:579adfd9645997b81270ebfa3d430d69",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1007
+      },
+      {
         "candidateId": "action:tools:tools/logs/cli-usage-audit.mjs#main:5d7b0e37a19e2866f0aa4bcebbafc634",
         "route": "package-assets-build",
         "role": "technical-port",
@@ -2107,27 +2162,6 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
         "order": 218
-      },
-      {
-        "candidateId": "action:tools:tools/run-local-check.mjs#acquireLock:8d07d7746aed3a43d027ea3c0c3e6fec",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
-        "order": 221
-      },
-      {
-        "candidateId": "action:tools:tools/run-local-check.mjs#acquireLock:8d07d7746aed3a43d027ea3c0c3e6fec:2",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
-        "order": 222
-      },
-      {
-        "candidateId": "action:tools:tools/run-local-check.mjs#acquireLock:fe14a435fb2c90f8f9339b66a22b9399",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
-        "order": 220
       },
       {
         "candidateId": "action:tools:tools/run-manifest-gates.mjs#runCommandAsync:35c6060f88bc3ffb33b62210e7afea15",
@@ -3466,6 +3500,76 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
         "order": 409
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#prewarmWorkspaceBuildCache:13abfcf41ba12408d92d2c72d34ca559",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1009
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#prewarmWorkspaceBuildCache:dd674c4937a62ceee277c0454e2bb6a7",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1008
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#publishWorkspaceBuildCache:83a7f15b50ec030f03542eef4c247f2c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1010
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#publishWorkspaceBuildCache:851ad1db5f4ecca97808863fae1fb5de",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1011
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#workspaceKeys.keyFor.digest:0d67897462d393ccfeae10b0e6923255",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1015
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#workspaceKeys.keyFor:61b334d71c12c02d9c07fc3eb10fd1bb",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1018
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#workspaceKeys.keyFor:a9b5e19bcc0357942021b63d7701dbcf",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1014
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#workspaceKeys.keyFor:b6915f470ffab13cfe4d83aba1dfb222",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1016
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#workspaceKeys.keyFor:c484dd9769959fa5f2048d62f279f255",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1017
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#workspaceKeys.keyFor:f2ae98e0ec93a44ae2b70e70fa8335a4",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1013
+      },
+      {
+        "candidateId": "action:tools:tools/worktree-build-cache.mjs#workspaceKeys.keyFor:fdd1e94bf95ac83a1fc2b6a8f731a4e8",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1012
       }
     ],
     "preset-install": [
