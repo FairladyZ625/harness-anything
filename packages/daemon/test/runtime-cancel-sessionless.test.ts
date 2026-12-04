@@ -14,6 +14,7 @@ import { readRuntimeDispatchOwner } from "../src/daemon-host/runtime-dispatch-ow
 import { appendRuntimeWorkerRecord, openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { runtimeSpawnError } from "../src/runtime-engine/runtime-spawn-errors.ts";
 import { dispatchLifecycleReadOf, lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
+import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const owner = { actor: { principal: { personId: "operator" }, executor: null }, source: "local" as const };
@@ -29,6 +30,30 @@ function sessionlessFixture(t: test.TestContext) {
     published: Array<{ type: string; payload: Record<string, unknown> }> = [],
     readDispatchLifecycle = dispatchLifecycleReadOf(() => events),
     dispatch = { actor: owner.actor, source: "local", payload: { dispatchId, instanceId: "instance-1" } };
+  openDispatchStream(rootDir, {
+    dispatchId,
+    runtimeSessionId,
+    taskId: null,
+    executionId: null,
+    instanceId: ids.instanceId,
+    startedAt: "2026-12-04T00:00:00.000Z",
+    dispatchOpId: dispatchId,
+    kindId: "codex",
+    permissionMode: null,
+    binding: owner,
+    cwd: rootDir,
+    prompt: "sessionless dispatch already exited",
+    model: "test",
+    reasoningEffort: null,
+  });
+  appendRuntimeWorkerRecord(rootDir, dispatchId, { kind: "process_started", pid: 2_147_483_647 });
+  appendRuntimeWorkerRecord(rootDir, dispatchId, {
+    kind: "process_exit",
+    occurredAt: "2026-12-04T00:00:01.000Z",
+    exitCode: 0,
+    signal: null,
+  });
+  recordStoppedFixtureContainment({ rootDir, dispatchId }, 2_147_483_647);
   const projection = {
     readRuntimeSession: () => null,
     readDispatchLifecycle,
@@ -46,7 +71,7 @@ function sessionlessFixture(t: test.TestContext) {
     processes: new Map(),
     exiting: new Set<string>(),
     ownsModelSlot: () => false,
-    publishExit: async () => assert.fail("a sessionless dispatch has no stream to adopt"),
+    publishExit: async () => assert.fail("an exited stream must settle through its terminal record"),
     publishRuntimeEvent: async (type: string, payload: Record<string, unknown>) => {
       published.push({ type, payload });
       if (type === "runtime_session_exited") events.push(lifecycleEvent("X", runtimeSessionId, ids));
