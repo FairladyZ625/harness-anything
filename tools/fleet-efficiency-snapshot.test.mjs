@@ -1,7 +1,14 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  DEFAULT_TIMEOUT_MS,
+  PROBE_MAX_BUFFER_BYTES,
+  isDirectRun,
+  probeInvocation,
   KNOWN_HOLDS_V1_SCHEMA,
   MAX_OUTPUT_BYTES,
   SNAPSHOT_SCHEMA,
@@ -152,6 +159,75 @@ test("known holds schema requires key, reason, owner, and ISO expiry", () => {
     now: NOW,
   });
   assert.ok(snapshot.breaches.some((item) => item.key === "known-holds-invalid"));
+});
+
+test("work umbrella tasks never trigger task-stall; standard tasks still do", () => {
+  const snapshot = buildSnapshot({
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          { taskId: "umbrella", taskClass: "work", updatedAt: "2026-12-01T00:00:00.000Z" },
+          { taskId: "std", taskClass: "standard", updatedAt: "2026-12-03T10:00:00.000Z" },
+        ],
+      },
+    },
+    now: NOW,
+  });
+  assert.deepEqual(
+    snapshot.breaches.map((item) => item.key),
+    ["task-stall:std"],
+  );
+  assert.equal(snapshot.tasks.active, 1);
+});
+
+test("daemon.fleet-overview/v1 nodes count ready and lagging", () => {
+  const node = (text, replica) => ({ online: { kind: "value", text }, replica });
+  const fleet = (nodes) => ({ status: "ok", value: { schema: "daemon.fleet-overview/v1", nodes } });
+  const healthy = buildSnapshot({
+    probes: { ...healthyProbes(), fleet: fleet([node("running", { lagRevisions: 0, lagMs: 10, connected: true })]) },
+    now: NOW,
+  });
+  assert.equal(healthy.fleet.ready, 1);
+  assert.equal(healthy.fleet.lagging, 0);
+  const lagMs = buildSnapshot({
+    probes: { ...healthyProbes(), fleet: fleet([node("connected", { lagMs: 300_000, connected: true })]) },
+    now: NOW,
+  });
+  assert.ok(lagMs.breaches.some((item) => item.key === "fleet-node-lag"));
+  const disconnected = buildSnapshot({
+    probes: { ...healthyProbes(), fleet: fleet([node("running", { lagMs: 0, connected: false })]) },
+    now: NOW,
+  });
+  assert.equal(disconnected.fleet.lagging, 1);
+});
+
+test("probe defaults allow slow gh/colab-pool and large payloads", () => {
+  assert.ok(DEFAULT_TIMEOUT_MS >= 15_000);
+  assert.ok(PROBE_MAX_BUFFER_BYTES >= 4 * 1024 * 1024);
+});
+
+test("windows probes run through cmd.exe with an argument list", () => {
+  const win = probeInvocation("ha", ["task", "list"], { platform: "win32", env: { ComSpec: "C:\\Windows\\cmd.exe" } });
+  assert.equal(win.file, "C:\\Windows\\cmd.exe");
+  assert.deepEqual(win.args, ["/d", "/s", "/c", "ha", "task", "list"]);
+  assert.deepEqual(probeInvocation("ha", ["x"], { platform: "linux" }), { file: "ha", args: ["x"] });
+});
+
+test("isDirectRun matches platform paths via file URL", () => {
+  const script = fileURLToPath(new URL("./fleet-efficiency-snapshot.mjs", import.meta.url));
+  const href = pathToFileURL(script).href;
+  assert.equal(isDirectRun(href, script), true);
+  assert.equal(isDirectRun(href, undefined), false);
+  assert.equal(isDirectRun(href, path.join(path.dirname(script), "other.mjs")), false);
+});
+
+test("CLI launched as a child process runs its entry point", () => {
+  const script = fileURLToPath(new URL("./fleet-efficiency-snapshot.mjs", import.meta.url));
+  const usage = spawnSync(process.execPath, [script], { encoding: "utf8", windowsHide: true });
+  assert.equal(usage.status, 2);
+  assert.match(usage.stderr, /Usage:/u);
 });
 
 test("offline probes degrade explicitly and never throw", () => {

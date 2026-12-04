@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
 
 export const SNAPSHOT_SCHEMA = "fleet-efficiency-snapshot/v1";
 export const HOLDS_SCHEMA = "fleet-efficiency-holds/v1";
@@ -38,7 +39,8 @@ export const KNOWN_HOLDS_V1_SCHEMA = Object.freeze({
   },
 });
 
-const DEFAULT_TIMEOUT_MS = 2_000;
+export const DEFAULT_TIMEOUT_MS = 15_000;
+export const PROBE_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
 const DEFAULT_WINDOW_HOURS = 24;
 const THRESHOLDS = Object.freeze({
   taskStallHours: 8,
@@ -99,14 +101,31 @@ function readJson(filePath) {
   }
 }
 
+/**
+ * On Windows, npm-installed CLIs (ha, gh, colab-pool) are .cmd shims that
+ * spawnSync cannot start directly. Commands and args here are fixed internal
+ * read-only probes, so routing through cmd.exe with an argument list is safe.
+ */
+export function probeInvocation(command, args, { platform = process.platform, env = process.env } = {}) {
+  if (platform !== "win32") return { file: command, args };
+  return { file: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", command, ...args] };
+}
+
+/** True when moduleUrl is the script node was launched with; works for Windows paths. */
+export function isDirectRun(moduleUrl, argv1 = process.argv[1]) {
+  if (!argv1) return false;
+  return moduleUrl === pathToFileURL(path.resolve(argv1)).href;
+}
+
 function runJsonProbe(command, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}) {
   try {
-    const result = spawnSync(command, args, {
+    const invocation = probeInvocation(command, args, { env });
+    const result = spawnSync(invocation.file, invocation.args, {
       cwd,
       env,
       encoding: "utf8",
       timeout: timeoutMs,
-      maxBuffer: 256 * 1024,
+      maxBuffer: PROBE_MAX_BUFFER_BYTES,
       windowsHide: true,
     });
     if (result.error) return unavailable(result.error.code ?? "probe_failed");
@@ -223,9 +242,14 @@ function evaluateHolds(holds, nowMs) {
   return { active, expiredHolds, invalidHolds, registryUnavailable };
 }
 
+// Work umbrella tasks are long-lived by design; they are not stalls.
+function isWorkingTask(task) {
+  return task?.taskClass !== "work";
+}
+
 function taskSignals(tasks, nowMs) {
   const rows = Array.isArray(tasks) ? tasks : Array.isArray(tasks?.rows) ? tasks.rows : [];
-  return rows.flatMap((task) => {
+  return rows.filter(isWorkingTask).flatMap((task) => {
     const age = ageHours(task.updatedAt ?? task.createdAt, nowMs);
     if (age === null || age < THRESHOLDS.taskStallHours) return [];
     const key = task.reviewPending || task.currentNode === "review" ? "review-stall" : "task-stall";
@@ -342,16 +366,22 @@ function colabSignals(colab, nowMs) {
   };
 }
 
+const READY_ONLINE_TEXT = new Set(["running", "connected", "online"]);
+
 function fleetSignals(fleet) {
   if (!fleet || typeof fleet !== "object") return {};
   const nodes = Array.isArray(fleet.nodes) ? fleet.nodes : [];
-  const lagging = nodes.filter(
-    (node) => finiteNumber(node.lagSeconds) !== null && node.lagSeconds >= THRESHOLDS.fleetLagSeconds,
-  ).length;
+  const lagging = nodes.filter((node) => {
+    if (finiteNumber(node.lagSeconds) !== null && node.lagSeconds >= THRESHOLDS.fleetLagSeconds) return true;
+    const replica = node.replica;
+    if (!replica || typeof replica !== "object") return false;
+    const lagMs = finiteNumber(replica.lagMs);
+    return replica.connected === false || (lagMs !== null && lagMs >= THRESHOLDS.fleetLagSeconds * 1000);
+  }).length;
   return {
     available: true,
     nodes: nodes.length,
-    ready: nodes.filter((node) => node.status === "ready").length,
+    ready: nodes.filter((node) => node.status === "ready" || READY_ONLINE_TEXT.has(node.online?.text)).length,
     lagging,
   };
 }
@@ -444,9 +474,11 @@ export function buildSnapshot({ probes = {}, holds = [], now = new Date() } = {}
       taskProbe.status === "ok"
         ? {
             active: Array.isArray(rawTasks)
-              ? rawTasks.filter((task) => task.currentNode !== "review").length
-              : (rawTasks?.rows?.length ?? 0),
-            inReview: Array.isArray(rawTasks) ? rawTasks.filter((task) => task.currentNode === "review").length : 0,
+              ? rawTasks.filter((task) => isWorkingTask(task) && task.currentNode !== "review").length
+              : (rawTasks?.rows?.filter(isWorkingTask).length ?? 0),
+            inReview: Array.isArray(rawTasks)
+              ? rawTasks.filter((task) => isWorkingTask(task) && task.currentNode === "review").length
+              : 0,
           }
         : taskProbe,
     pullRequests: prProbe.status === "ok" ? evaluated.pr : prProbe,
@@ -468,7 +500,7 @@ export function collectSnapshot({ cwd = process.cwd(), now = new Date(), timeout
   return buildSnapshot({ probes, holds: holds ?? loadDefaultHolds(cwd), now });
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isDirectRun(import.meta.url)) {
   const json = process.argv.includes("--json");
   if (!json) {
     console.error("Usage: node tools/fleet-efficiency-snapshot.mjs --json");
