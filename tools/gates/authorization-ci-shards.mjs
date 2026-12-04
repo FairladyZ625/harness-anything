@@ -8,27 +8,66 @@ export const AUTHORIZATION_CI_SHARD_COUNT = 2;
 const schema = "authorization-proof-shard/v1";
 const fileName = (index) => `authorization-shard-${index}.json`;
 
-export function authorizationCiRun(rootDir, changedFiles, env = process.env) {
+function parseShardCount(raw, source) {
+  if (raw === undefined) return AUTHORIZATION_CI_SHARD_COUNT;
+  if (!/^\d+$/u.test(String(raw))) throw new Error(`${source} must be a positive integer`);
+  const count = Number(raw);
+  if (!Number.isSafeInteger(count) || count < 1 || count > 64)
+    throw new Error(`${source} must be a positive integer no greater than 64`);
+  return count;
+}
+
+function parsePartition(value) {
+  const match = /^(\d+)\/(\d+)$/u.exec(String(value ?? ""));
+  if (!match) throw new Error("--partition requires <index>/<count>");
+  const index = Number(match[1]);
+  const count = Number(match[2]);
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || count < 1 || index < 0 || index >= count)
+    throw new Error("--partition requires an index from 0 to count - 1");
+  return { index, count };
+}
+
+export function authorizationCiRun(rootDir, changedFiles, env = process.env, cli = {}) {
   const { AUTHORIZATION_CI_MODE: mode, AUTHORIZATION_CI_DIR: dir, AUTHORIZATION_CI_DATE: today } = env;
-  if (mode === undefined) return null;
-  if (mode === "blocked") throw new Error("a required quick-gate job failed, was cancelled, or did not run");
+  const cliMode = cli.partition ? "shard" : cli.collectShards ? "collect" : undefined;
+  const effectiveMode = cliMode ?? mode;
+  if (effectiveMode === undefined) return null;
+  if (effectiveMode === "blocked") throw new Error("a required quick-gate job failed, was cancelled, or did not run");
+  const effectiveDir = cli.collectShards ?? cli.dir ?? dir ?? (cli.partition ? rootDir : undefined);
+  const effectiveToday = cli.today ?? today ?? new Date().toISOString().slice(0, 10);
   if (
-    (mode !== "shard" && mode !== "collect") ||
-    !dir ||
-    !/^\d{4}-\d{2}-\d{2}$/u.test(today) ||
-    Number.isNaN(Date.parse(today)) ||
-    today !== new Date(today).toISOString().slice(0, 10)
+    (effectiveMode !== "shard" && effectiveMode !== "collect") ||
+    !effectiveDir ||
+    !/^\d{4}-\d{2}-\d{2}$/u.test(effectiveToday) ||
+    Number.isNaN(Date.parse(effectiveToday)) ||
+    effectiveToday !== new Date(effectiveToday).toISOString().slice(0, 10)
   )
     throw new Error("authorization CI requires a proof directory and the workflow's UTC audit date");
   const revision = git(rootDir, ["rev-parse", "HEAD"]).trim();
-  if (revision !== env.GITHUB_SHA) throw new Error("authorization CI checkout does not match GITHUB_SHA");
-  const count = AUTHORIZATION_CI_SHARD_COUNT;
-  const stamp = { revision, today, scope: hash("sha256", JSON.stringify(changedFiles ?? null)), count };
-  if (mode === "collect") return { mode, dir, stamp };
-  const index = Number(env.AUTHORIZATION_CI_SHARD);
-  if (String(index) !== env.AUTHORIZATION_CI_SHARD || !Number.isInteger(index) || index < 0 || index >= count)
+  if (env.GITHUB_SHA !== undefined && revision !== env.GITHUB_SHA)
+    throw new Error("authorization CI checkout does not match GITHUB_SHA");
+  const requestedPartition = cli.partition ? parsePartition(cli.partition) : null;
+  const count =
+    requestedPartition?.count ?? parseShardCount(env.AUTHORIZATION_CI_SHARD_COUNT, "AUTHORIZATION_CI_SHARD_COUNT");
+  const stamp = {
+    revision,
+    today: effectiveToday,
+    scope: hash("sha256", JSON.stringify(changedFiles ?? null)),
+    count,
+  };
+  if (effectiveMode === "collect") return { mode: effectiveMode, dir: effectiveDir, stamp };
+  const partition = requestedPartition ?? {
+    index: Number(env.AUTHORIZATION_CI_SHARD),
+    count,
+  };
+  if (
+    !Number.isInteger(partition.index) ||
+    String(partition.index) !== (requestedPartition ? String(partition.index) : env.AUTHORIZATION_CI_SHARD) ||
+    partition.index < 0 ||
+    partition.index >= count
+  )
     throw new Error(`authorization CI requires a shard index within 0..${count - 1}`);
-  return { mode, dir, stamp, partition: { index, count } };
+  return { mode: effectiveMode, dir: effectiveDir, stamp, partition };
 }
 
 export function serializeAuthorizationShard({ stamp, partition: { index } }, proof) {

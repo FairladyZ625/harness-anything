@@ -1017,6 +1017,28 @@ export function collectAuthorizationAudit(rootDir, inputs, run, options = {}) {
   return finishAuthorizationAudit(rootDir, inputs, readAuthorizationShards(run, inventory));
 }
 
+function parseAuthorizationArgs(argv) {
+  const common = [];
+  let partition;
+  let collectShards;
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (flag === "--partition") {
+      if (partition !== undefined) throw new Error("--partition may be provided only once");
+      partition = argv[++index];
+      if (!partition || partition.startsWith("--")) throw new Error("--partition requires <index>/<count>");
+    } else if (flag === "--collect-shards") {
+      if (collectShards !== undefined) throw new Error("--collect-shards may be provided only once");
+      const value = argv[++index];
+      if (!value || value.startsWith("--")) throw new Error("--collect-shards requires a directory");
+      collectShards = path.resolve(value);
+    } else common.push(flag);
+  }
+  if (partition !== undefined && collectShards !== undefined)
+    throw new Error("--partition and --collect-shards are mutually exclusive");
+  return { common, partition, collectShards };
+}
+
 function receiptAuthorizationContract(rootDir) {
   const sourceFile = parseTypeScript(rootDir, receiptPath);
   let member = null;
@@ -1057,13 +1079,14 @@ export async function main(argv = process.argv.slice(2)) {
       changedIndex < 0 ? undefined : JSON.parse(fromStdin ? fs.readFileSync(0, "utf8") : argv[changedIndex + 1]);
     if (changedIndex >= 0 && (!Array.isArray(changedFiles) || changedFiles.some((file) => typeof file !== "string")))
       throw new Error("--changed-files requires a JSON array of paths");
-    const { rootDir, mode } = parseCommonArgs(
+    const authorizationArgs = parseAuthorizationArgs(
       changedIndex < 0
         ? argv
         : argv.filter((_, index) => index !== changedIndex && (fromStdin || index !== changedIndex + 1)),
     );
+    const { rootDir, mode } = parseCommonArgs(authorizationArgs.common);
     const started = Date.now();
-    const run = authorizationCiRun(rootDir, changedFiles);
+    const run = authorizationCiRun(rootDir, changedFiles, process.env, authorizationArgs);
     const inputs = await loadAuthorizationInputs(rootDir);
     if (run?.mode === "shard") {
       const proof = await auditAuthorizationPart(rootDir, inputs, changedFiles, {
