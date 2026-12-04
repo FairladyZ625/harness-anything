@@ -43,6 +43,11 @@ export {
 export type { PostgresScopeClaims } from "./transaction.ts";
 export { createPostgresPool, withPostgresTransaction } from "./transaction.ts";
 export {
+  migratePgContentBlobsToS3,
+  type MigratePgContentBlobsOptions,
+  type MigratePgContentBlobsResult,
+} from "./migrate-pg-content-blobs.ts";
+export {
   POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS,
   POSTGRES_EVENT_LEDGER_TABLES,
   ensurePostgresEventLedgerSchema,
