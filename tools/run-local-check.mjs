@@ -276,10 +276,10 @@ export function selectQosPrefix({ platform, hasTaskpolicy, hasNice }) {
   return [];
 }
 
-function binaryExists(name) {
+export function binaryExists(name, platform = process.platform, searchPath = process.env.PATH ?? "") {
   // Resolve executable files directly so Windows does not need a POSIX shell.
-  const pathEntries = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  const candidates = process.platform === "win32" ? [name, `${name}.exe`, `${name}.com`] : [name];
+  const pathEntries = searchPath.split(path.delimiter).filter(Boolean);
+  const candidates = platform === "win32" ? [name, `${name}.exe`, `${name}.com`] : [name];
   return pathEntries.some((directory) => candidates.some((candidate) => existsSync(path.join(directory, candidate))));
 }
 

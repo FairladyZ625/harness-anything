@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import {
   buildLocalCheckPlan,
   buildSteps,
+  binaryExists,
   localChangedPaths,
   parseLocalCheckArgs,
   excludedMergedGateIds,
@@ -275,6 +276,17 @@ test("selectQosPrefix falls back to nice off darwin or without taskpolicy", () =
 
 test("selectQosPrefix runs bare when no QoS tool is available", () => {
   assert.deepEqual(selectQosPrefix({ platform: "linux", hasTaskpolicy: false, hasNice: false }), []);
+});
+
+test("binaryExists resolves Windows executable suffixes without invoking a shell", (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "local-check-binaries-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(path.join(directory, "taskpolicy.exe"), "");
+  const searchPath = directory;
+
+  assert.equal(binaryExists("taskpolicy", "win32", searchPath), true);
+  assert.equal(binaryExists("taskpolicy", "linux", searchPath), false);
+  assert.equal(binaryExists("missing", "win32", searchPath), false);
 });
 
 for (const file of [
