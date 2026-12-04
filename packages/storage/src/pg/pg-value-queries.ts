@@ -1,6 +1,7 @@
 import { readPgEntityOrigins, readPgPersonalPins } from "./pg-collaborator-projection.ts";
 import { prefixUpperBound } from "../projection/document-read-range.ts";
 import { documentPathAncestors } from "../projection/document-path-ancestors.ts";
+import { legacySluglessTaskId } from "../projection/task-document-owner-query.ts";
 import { entityValueFilterEntries } from "../projection/entity-value-filter.ts";
 import { checkedPageLimit } from "./pg-query-page.ts";
 import { readPgTaskSessions, readPgSessionPage } from "./pg-runtime-session-queries.ts";
@@ -298,7 +299,16 @@ export function pgValueQueries(options: PgTaskProjectionSourceOptions): PgValueQ
          AND package_path=ANY($5::text[]) ORDER BY length(package_path) DESC LIMIT 1`,
           [scope.tenantId, scope.projectId, scope.policyEpoch, readers, documentPathAncestors(path)],
         );
-        return result.rows[0]?.task_id ?? null;
+        if (result.rows[0]?.task_id) return result.rows[0].task_id;
+        const legacyId = legacySluglessTaskId(path);
+        if (legacyId === null) return null;
+        const legacy = await client.query<{ task_id: string }>(
+          `SELECT task_id FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+         AND (cardinality($4::text[])=0 OR readers && $4::text[])
+         AND task_id=$5 LIMIT 1`,
+          [scope.tenantId, scope.projectId, scope.policyEpoch, readers, legacyId],
+        );
+        return legacy.rows[0]?.task_id ?? null;
       }),
   };
 }
