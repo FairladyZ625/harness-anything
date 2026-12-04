@@ -1045,6 +1045,132 @@ test("refuses a rebased task PR when whitespace changes reviewed content", (t) =
   assert.equal(existsSync(setup.annotateLogPath), false);
 });
 
+test("merges a rebase with an exact whitelisted generated lockfile difference", (t) => {
+  const setup = fixture(t, { branch: TASK_BRANCH }),
+    reviewedCommit = setup.headRefOid;
+  git(setup.prWorktree, "fetch", "origin");
+  git(setup.prWorktree, "rebase", "origin/main");
+  writeFileSync(path.join(setup.prWorktree, "package-lock.json"), '{"lockfileVersion":3}\n');
+  git(setup.prWorktree, "add", "package-lock.json");
+  git(setup.prWorktree, "commit", "--amend", "--no-edit");
+  const rebasedHead = git(setup.prWorktree, "rev-parse", "HEAD");
+  git(setup.prWorktree, "push", "--force", "origin", TASK_BRANCH);
+  const prState = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  writeFileSync(setup.statePath, JSON.stringify({ ...prState, headRefOid: rebasedHead }));
+  writeFileSync(
+    setup.env.HA_STATE_PATH,
+    JSON.stringify(
+      reviewChainWithDeliveryBlockerHaState({
+        commitSha: reviewedCommit,
+        productionBaseSha: setup.baseSha,
+      }),
+    ),
+  );
+
+  const result = run(process.execPath, [helper, "123"], { cwd: setup.main, env: setup.env });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /accepted a rebase-equivalent delivery patch/u);
+  const annotation = readFileSync(setup.annotateLogPath, "utf8").trim().split("\n")[0];
+  assert.match(
+    annotation,
+    new RegExp(`rebase-equivalent:${reviewedCommit}->${rebasedHead}:base=${setup.upstreamHead}`, "u"),
+  );
+});
+
+test("proves a merge-main synchronization against the PR target base", (t) => {
+  const setup = fixture(t, { branch: TASK_BRANCH }),
+    reviewedCommit = setup.headRefOid;
+  writeFileSync(path.join(setup.seed, "upstream.txt"), "main advanced\n");
+  git(setup.seed, "add", "upstream.txt");
+  git(setup.seed, "commit", "-m", "advance main");
+  git(setup.seed, "push", "origin", "main");
+  git(setup.prWorktree, "fetch", "origin");
+  git(setup.prWorktree, "merge", "--no-ff", "-m", "merge main into delivery", "origin/main");
+  const mergedHead = git(setup.prWorktree, "rev-parse", "HEAD");
+  git(setup.prWorktree, "push", "--force", "origin", TASK_BRANCH);
+  const prState = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  writeFileSync(setup.statePath, JSON.stringify({ ...prState, headRefOid: mergedHead }));
+  writeFileSync(
+    setup.env.HA_STATE_PATH,
+    JSON.stringify(
+      reviewChainWithDeliveryBlockerHaState({
+        commitSha: reviewedCommit,
+        productionBaseSha: setup.baseSha,
+      }),
+    ),
+  );
+
+  const result = run(process.execPath, [helper, "123"], { cwd: setup.main, env: setup.env });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /accepted a rebase-equivalent delivery patch/u);
+  const annotations = readFileSync(setup.annotateLogPath, "utf8").trim().split("\n");
+  assert.match(annotations[0], new RegExp(`rebase-equivalent:${reviewedCommit}->${mergedHead}:base=`, "u"));
+});
+
+test("refuses a rebased task PR with a code edit even when a whitelisted lockfile also differs", (t) => {
+  const setup = fixture(t, { branch: TASK_BRANCH }),
+    reviewedCommit = setup.headRefOid;
+  git(setup.prWorktree, "fetch", "origin");
+  git(setup.prWorktree, "rebase", "origin/main");
+  writeFileSync(path.join(setup.prWorktree, "package-lock.json"), '{"lockfileVersion":3}\n');
+  const hiddenTestPath = path.join(setup.prWorktree, "tools", "hidden-change.test.mjs");
+  mkdirSync(path.dirname(hiddenTestPath), { recursive: true });
+  writeFileSync(hiddenTestPath, "test('hidden change', () => {});\n");
+  git(setup.prWorktree, "add", "package-lock.json", "tools/hidden-change.test.mjs");
+  git(setup.prWorktree, "commit", "--amend", "--no-edit");
+  const rebasedHead = git(setup.prWorktree, "rev-parse", "HEAD");
+  git(setup.prWorktree, "push", "--force", "origin", TASK_BRANCH);
+  const prState = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  writeFileSync(setup.statePath, JSON.stringify({ ...prState, headRefOid: rebasedHead }));
+  writeFileSync(
+    setup.env.HA_STATE_PATH,
+    JSON.stringify(
+      reviewChainWithDeliveryBlockerHaState({
+        commitSha: reviewedCommit,
+        productionBaseSha: setup.baseSha,
+      }),
+    ),
+  );
+  const originalMain = git(setup.main, "rev-parse", "HEAD"),
+    result = run(process.execPath, [helper, "123"], {
+      cwd: setup.main,
+      env: setup.env,
+      allowFailure: true,
+    });
+
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /Refusing to merge/u);
+  assert.equal(JSON.parse(readFileSync(setup.statePath, "utf8")).state, "OPEN");
+  assert.equal(git(setup.main, "rev-parse", "HEAD"), originalMain);
+  assert.equal(existsSync(setup.annotateLogPath), false);
+});
+
+test("derives the frozen comparison base for a legacy cut without baseline metadata", (t) => {
+  const setup = fixture(t, { branch: TASK_BRANCH }),
+    reviewedCommit = setup.headRefOid;
+  git(setup.prWorktree, "fetch", "origin");
+  git(setup.prWorktree, "rebase", "origin/main");
+  const rebasedHead = git(setup.prWorktree, "rev-parse", "HEAD");
+  git(setup.prWorktree, "push", "--force", "origin", TASK_BRANCH);
+  const prState = JSON.parse(readFileSync(setup.statePath, "utf8"));
+  writeFileSync(setup.statePath, JSON.stringify({ ...prState, headRefOid: rebasedHead }));
+  writeFileSync(
+    setup.env.HA_STATE_PATH,
+    JSON.stringify(
+      reviewChainWithDeliveryBlockerHaState({
+        commitSha: reviewedCommit,
+      }),
+    ),
+  );
+
+  const result = run(process.execPath, [helper, "123"], { cwd: setup.main, env: setup.env });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /accepted a rebase-equivalent delivery patch/u);
+});
+
 test("refuses a rebased task PR when a duplicate code block changed instead", (t) => {
   const setup = fixture(t, { branch: TASK_BRANCH, duplicateBlocks: true }),
     reviewedCommit = setup.headRefOid;

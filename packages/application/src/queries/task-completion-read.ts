@@ -11,6 +11,7 @@ import {
   resolveHarnessLayout,
   reviewsForExecution,
   type CloseoutSnapshot,
+  type ExecutionV1,
   type ActorIdentity,
   type CompletionDeliveryStatus,
   taskCompletionAction,
@@ -170,6 +171,38 @@ export function readCompletionContext(
     : { ...common, closeout: "ready", closeoutPath: closeout.path };
 }
 
+export function frozenDeliveryComparisonBase(
+  execution: Pick<ExecutionV1, "submission" | "deliveryBaseline">,
+): string | undefined {
+  const productionBase = execution.submission?.productionDelta?.baseSha;
+  if (typeof productionBase === "string" && /^[0-9a-f]{40}$/u.test(productionBase)) return productionBase;
+  return execution.deliveryBaseline?.kind === "commit" ? execution.deliveryBaseline.commitSha : undefined;
+}
+
+/** A replacement head needs a proof tied to both sides of the actual merge. */
+export function resolveMergedDeliveryCommit(
+  execution: ExecutionV1,
+  rootDir: string,
+  frozen: string,
+  mergeSha: string,
+  git: Pick<TaskGitProbe, "isAncestor" | "rebaseEquivalentDelivery">,
+): string | null {
+  const proof = execution.annotations
+    ?.filter((entry) => entry.kind === "correction")
+    .map((entry) => /^rebase-equivalent:([0-9a-f]{40})->([0-9a-f]{40}):base=([0-9a-f]{40})$/u.exec(entry.note))
+    .findLast((match) => match?.[1] === frozen);
+  if (!proof) return frozen;
+  const head = proof[2]!,
+    base = proof[3]!,
+    mergedHead = `${mergeSha}^2`;
+  return git.isAncestor(rootDir, base, `${mergeSha}^1`) &&
+    git.isAncestor(rootDir, head, mergedHead) &&
+    git.isAncestor(rootDir, mergedHead, head) &&
+    git.rebaseEquivalentDelivery(rootDir, frozenDeliveryComparisonBase(execution) ?? "", frozen, base, head)
+    ? head
+    : null;
+}
+
 export function readCompletionDeliveryStatus(
   projection: TaskProjectionQueries,
   snapshot: CloseoutSnapshot,
@@ -206,35 +239,11 @@ export function readCompletionDeliveryStatus(
             ?.note.slice(17)
         : undefined,
     submissionCommitSha = execution?.submission?.commitSha ?? undefined,
-    rebaseEquivalent =
-      execution?.schema === "execution/v1"
-        ? execution.annotations
-            ?.filter((entry) => entry.kind === "correction")
-            .map((entry) => {
-              const match = /^rebase-equivalent:([0-9a-f]{40})->([0-9a-f]{40}):base=([0-9a-f]{40})$/u.exec(entry.note);
-              return match === null ? undefined : { frozen: match[1], head: match[2], base: match[3] };
-            })
-            .findLast((value) => value !== undefined)
-        : undefined,
-    equivalentRebaseAccepted =
-      rebaseEquivalent !== undefined &&
-      rootDir !== undefined &&
-      git !== undefined &&
-      submissionCommitSha !== undefined &&
-      execution?.submission?.productionDelta?.baseSha !== undefined &&
-      rebaseEquivalent.frozen === submissionCommitSha &&
-      git.rebaseEquivalentDelivery(
-        rootDir,
-        execution.submission.productionDelta.baseSha,
-        submissionCommitSha,
-        rebaseEquivalent.base,
-        rebaseEquivalent.head,
-      ),
-    deliveryCommitSha = equivalentRebaseAccepted ? rebaseEquivalent.head : submissionCommitSha,
     baseline = execution?.deliveryBaseline,
     baselineRef = baseline === undefined ? null : baseline.kind === "empty-tree" ? EMPTY_TREE_SHA : baseline.commitSha,
     targetRef = deliveryTargetRef(delivery);
-  let merged: boolean | null = null,
+  let deliveryCommitSha = submissionCommitSha,
+    merged: boolean | null = null,
     deliveryIssue: "merge-not-on-target" | "delivery-not-contained" | "delivery-evidence-unavailable" | undefined;
   if (
     required &&
@@ -247,14 +256,24 @@ export function readCompletionDeliveryStatus(
     if (!git.isAncestor(rootDir, mergeSha, targetRef)) {
       merged = false;
       deliveryIssue = "merge-not-on-target";
-    } else if (deliveryCommitSha === undefined || !git.hasCommit(rootDir, deliveryCommitSha)) {
-      deliveryIssue = "delivery-evidence-unavailable";
     } else {
-      const containment = git.deliveryContainment(rootDir, baselineRef, deliveryCommitSha, mergeSha);
-      if (containment === "unavailable") deliveryIssue = "delivery-evidence-unavailable";
-      else {
-        merged = containment === "contained";
-        if (!merged) deliveryIssue = "delivery-not-contained";
+      const verified =
+        execution && submissionCommitSha
+          ? resolveMergedDeliveryCommit(execution, rootDir, submissionCommitSha, mergeSha, git)
+          : undefined;
+      if (verified === null) {
+        merged = false;
+        deliveryIssue = "delivery-not-contained";
+      } else if (verified === undefined || !git.hasCommit(rootDir, verified)) {
+        deliveryIssue = "delivery-evidence-unavailable";
+      } else {
+        deliveryCommitSha = verified;
+        const containment = git.deliveryContainment(rootDir, baselineRef, verified, mergeSha);
+        if (containment === "unavailable") deliveryIssue = "delivery-evidence-unavailable";
+        else {
+          merged = containment === "contained";
+          if (!merged) deliveryIssue = "delivery-not-contained";
+        }
       }
     }
   }

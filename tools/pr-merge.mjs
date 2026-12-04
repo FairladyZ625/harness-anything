@@ -20,6 +20,8 @@ import {
   checkWorkspaceLinks,
   workspaceLinkFailure,
 } from "../packages/daemon/src/daemon-host/workspace-link-integrity.ts";
+import { rebaseEquivalentDelivery } from "../packages/daemon/src/daemon-host/task-delivery-containment.ts";
+import { frozenDeliveryComparisonBase } from "../packages/application/src/queries/task-completion-read.ts";
 
 const MAIN_BRANCH = "main";
 const REMOTE = "origin";
@@ -290,42 +292,15 @@ function judgedCut(evidence) {
   );
 }
 
-// Replay the exact frozen patch in Git's object database and compare the complete head tree.
-// merge-tree avoids lossy patch transport and does not mutate the worktree or index.
-function replayEquivalentPatch(root, frozenBase, frozenCommit, rebasedBase, rebasedHead) {
-  try {
-    const replayedTree = output(
-        "git",
-        ["merge-tree", "--write-tree", "--merge-base", frozenBase, rebasedBase, frozenCommit],
-        { cwd: root },
-      ),
-      headTree = output("git", ["rev-parse", `${rebasedHead}^{tree}`], { cwd: root });
-    return replayedTree === headTree;
-  } catch {
-    return false;
-  }
-}
-
 // `gh pr merge --merge` makes the PR head the merge commit's second parent, so completion's
 // deliveryContainment() proves the submitted delivery from that ancestry only when the head *is*
-// the frozen delivery commit. A rebase changes the commit identity without necessarily changing
-// the reviewed change. Replaying the frozen patch must produce the complete new head tree;
-// context changes may alter patch-id without altering the reviewed change. Content differences
-// still take the existing re-freeze path.
-function equivalentRebasedCut(cut, pr, root, baseRef = pr.baseRefName) {
+// the frozen delivery commit. A moved head must independently reproduce the reviewed tree
+// against the PR target, with the same path rules that completion will apply.
+function equivalentRebasedCut(cut, pr, root) {
   const frozen = cut?.submission?.commitSha,
-    base = cut?.submission?.productionDelta?.baseSha,
-    resolvedBase = (typeof baseRef === "string" && baseRef.length > 0 ? baseRef : MAIN_BRANCH).replace(
-      /^refs\/heads\//u,
-      "",
-    );
-  if (
-    typeof frozen !== "string" ||
-    typeof base !== "string" ||
-    frozen === pr.headRefOid ||
-    !/^[0-9a-f]{40}$/u.test(frozen) ||
-    !/^[0-9a-f]{40}$/u.test(base)
-  )
+    base = frozenDeliveryComparisonBase(cut),
+    resolvedBase = pr.baseRefName?.replace(/^refs\/heads\//u, "");
+  if (typeof frozen !== "string" || frozen === pr.headRefOid || !/^[0-9a-f]{40}$/u.test(frozen) || !resolvedBase)
     return null;
   try {
     const remoteBaseRef = `refs/remotes/${REMOTE}/${resolvedBase}`;
@@ -341,10 +316,10 @@ function equivalentRebasedCut(cut, pr, root, baseRef = pr.baseRefName) {
       ],
       { cwd: root },
     );
-    const rebasedBase = output("git", ["merge-base", remoteBaseRef, pr.headRefOid], {
+    const rebasedBase = output("git", ["merge-base", "--all", remoteBaseRef, pr.headRefOid], {
       cwd: root,
     });
-    if (!replayEquivalentPatch(root, base, frozen, rebasedBase, pr.headRefOid)) return null;
+    if (!rebaseEquivalentDelivery(root, base ?? "", frozen, rebasedBase, pr.headRefOid)) return null;
     return { frozen, head: pr.headRefOid, base: rebasedBase };
   } catch (error) {
     // Missing objects or an unavailable remote cannot prove equivalence; keep the merge fail closed.
