@@ -160,7 +160,19 @@ const readOnlyLedgerQueries = new Set([
   "schedule-list",
   "schedule-runs",
   "fleet-overview-read",
+  "schedule-reckon",
 ]);
+
+/**
+ * A scheduled detect run launched read-only is scoped like any taskless read-only session.
+ * Remediate runs and non-read-only launches keep the session credential their claim fence needs.
+ */
+export function scheduledRunIsReadOnlyScoped(
+  schedule: { readonly mode: "detect" | "remediate" },
+  launchedPermissionMode: string | undefined,
+): boolean {
+  return schedule.mode === "detect" && launchedPermissionMode === "read-only";
+}
 
 /** A taskless session's requested read-only ceiling becomes an issued server-side role. */
 export function runtimeExecutionRoleForLaunch(input: {

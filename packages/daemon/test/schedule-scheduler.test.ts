@@ -580,6 +580,42 @@ test("a remote-center claims only builtin occurrences while every remote-edge cl
   scheduler.close();
 });
 
+test("a node without a compatible runtime yields an agent occurrence instead of failing it", async () => {
+  const warnings: string[] = [],
+    originalWarn = console.warn;
+  console.warn = (message?: unknown) => warnings.push(String(message));
+  try {
+    for (const eligible of [false, true]) {
+      const clock = fakeClock("2026-08-27T10:00:00.000Z"),
+        repo = fixtureRepo(`runtime-${eligible}`, "local", [schedule("agent-schedule"), builtinSchedule()]),
+        asked: string[] = [],
+        scheduler = makeScheduleScheduler({
+          cells: new Map([[repo.repoId, repo.cell]]),
+          localBinding,
+          agentRuntimeEligible: (_repoId, _rootDir, agentId) => {
+            asked.push(agentId);
+            return eligible;
+          },
+          now: clock.now,
+          setTimer: clock.setTimer,
+          clearTimer: clock.clearTimer,
+        });
+      await scheduler.start();
+      clock.value = "2026-08-27T10:30:00.000Z";
+      for (const timer of clock.liveTimers()) timer.callback();
+      await scheduler.refresh();
+      assert.deepEqual(asked.slice(0, 1), ["codex"]);
+      // The builtin occurrence is never gated; the agent one fires only on a capable node.
+      assert.deepEqual(repo.fired, eligible ? ["agent-schedule", "builtin-ledger-backup"] : ["builtin-ledger-backup"]);
+      assert.deepEqual(repo.missed, [], "a yielded occurrence is not settled as missed");
+      scheduler.close();
+    }
+    assert.equal(warnings.filter((line) => line.includes("not claimed")).length, 1, "one skip line per outage");
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 test("a remote-center that wakes past the admission window records its builtin occurrence as missed", async () => {
   // A center handing over between daemon builds is down across 10:30 and back at 10:35: the
   // default one-minute window has closed, so the occurrence is recorded, never caught up.
