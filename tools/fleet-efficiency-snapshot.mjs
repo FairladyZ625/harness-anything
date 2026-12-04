@@ -111,12 +111,6 @@ export function probeInvocation(command, args, { platform = process.platform, en
   return { file: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", command, ...args] };
 }
 
-/** True when moduleUrl is the script node was launched with; works for Windows paths. */
-export function isDirectRun(moduleUrl, argv1 = process.argv[1]) {
-  if (!argv1) return false;
-  return moduleUrl === pathToFileURL(path.resolve(argv1)).href;
-}
-
 function runJsonProbe(command, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}) {
   try {
     const invocation = probeInvocation(command, args, { env });
@@ -500,7 +494,7 @@ export function collectSnapshot({ cwd = process.cwd(), now = new Date(), timeout
   return buildSnapshot({ probes, holds: holds ?? loadDefaultHolds(cwd), now });
 }
 
-if (isDirectRun(import.meta.url)) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const json = process.argv.includes("--json");
   if (!json) {
     console.error("Usage: node tools/fleet-efficiency-snapshot.mjs --json");

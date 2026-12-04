@@ -2,12 +2,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
-import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   DEFAULT_TIMEOUT_MS,
   PROBE_MAX_BUFFER_BYTES,
-  isDirectRun,
   probeInvocation,
   KNOWN_HOLDS_V1_SCHEMA,
   MAX_OUTPUT_BYTES,
@@ -213,14 +211,6 @@ test("windows probes run through cmd.exe with an argument list", () => {
   assert.equal(win.file, "C:\\Windows\\cmd.exe");
   assert.deepEqual(win.args, ["/d", "/s", "/c", "ha", "task", "list"]);
   assert.deepEqual(probeInvocation("ha", ["x"], { platform: "linux" }), { file: "ha", args: ["x"] });
-});
-
-test("isDirectRun matches platform paths via file URL", () => {
-  const script = fileURLToPath(new URL("./fleet-efficiency-snapshot.mjs", import.meta.url));
-  const href = pathToFileURL(script).href;
-  assert.equal(isDirectRun(href, script), true);
-  assert.equal(isDirectRun(href, undefined), false);
-  assert.equal(isDirectRun(href, path.join(path.dirname(script), "other.mjs")), false);
 });
 
 test("CLI launched as a child process runs its entry point", () => {
