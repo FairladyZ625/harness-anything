@@ -13,7 +13,10 @@ import {
   type MigrationImportEventV1,
 } from "@harness-anything/kernel/internal/domain/migration-import-event.ts";
 import type { PresetSnapshotUpgradeEventV1 } from "@harness-anything/kernel/internal/domain/preset-snapshot-upgrade-event.ts";
-import { compileRelationCreatedEvent, compileRelationRetiredEvent } from "@harness-anything/kernel/internal/domain/relation-event.ts";
+import {
+  compileRelationCreatedEvent,
+  compileRelationRetiredEvent,
+} from "@harness-anything/kernel/internal/domain/relation-event.ts";
 import type { TaskBootstrapEventV1 } from "@harness-anything/kernel/internal/domain/task-bootstrap-event.ts";
 import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
 import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
@@ -49,10 +52,16 @@ function trackBScenario() {
     blobs.set(sha256, bytes);
     return { sha256, size: bytes.byteLength };
   };
-  const push = (bundle: { readonly event: PersistedCanonicalEventV1; readonly blobs?: readonly { readonly sha256: string; readonly body: string | Uint8Array }[] }) => {
+  const push = (bundle: {
+    readonly event: PersistedCanonicalEventV1;
+    readonly blobs?: readonly { readonly sha256: string; readonly body: string | Uint8Array }[];
+  }) => {
     events.push(bundle.event);
     for (const entry of bundle.blobs ?? [])
-      blobs.set(entry.sha256, typeof entry.body === "string" ? Buffer.from(entry.body, "utf8") : Buffer.from(entry.body));
+      blobs.set(
+        entry.sha256,
+        typeof entry.body === "string" ? Buffer.from(entry.body, "utf8") : Buffer.from(entry.body),
+      );
   };
 
   // 1. Task lifecycle (create -> start -> renew -> submit -> review -> consent -> complete) with many doc rewrites.
@@ -95,18 +104,40 @@ function trackBScenario() {
 
   // 2. Pin / unpin / pin.
   for (const pinned of [true, false, true])
-    push(compileEntityPinEvent({ entityRef: "task/task_trackb_main", pinned, ...stamp("pin"), actor: owner, source: "local" }));
+    push(
+      compileEntityPinEvent({
+        entityRef: "task/task_trackb_main",
+        pinned,
+        ...stamp("pin"),
+        actor: owner,
+        source: "local",
+      }),
+    );
 
   // 3. Fact held by a task, archived (stays active), then hold retired (moves to history), many rewrites of a doc.
   const holder = lifecycleFixture({ taskId: "task_trackb_holder", executionId: "exec_trackb_holder" }).events[0]!;
   push({ event: restamp(holder, "holder") });
   const factBase = factDraft(rev + 1),
     factRec = compileFactWrite({
-      event: { ...factBase, ...stamp("fact"), factId: "F-0000B001", payload: { ...factBase.payload, statement: "Track B fact" } },
+      event: {
+        ...factBase,
+        ...stamp("fact"),
+        factId: "F-0000B001",
+        payload: { ...factBase.payload, statement: "Track B fact" },
+      },
     });
   push(factRec);
-  const { strength: _s, ...holdRecord } = relationDraft({ source: "task/task_trackb_holder", target: "fact/F-0000B001", type: "evidences" }),
-    holdCreated = compileRelationCreatedEvent({ ...stamp("rel"), actor, source: "local", record: { ...holdRecord, targetObservedVersion: null } });
+  const { strength: _s, ...holdRecord } = relationDraft({
+      source: "task/task_trackb_holder",
+      target: "fact/F-0000B001",
+      type: "evidences",
+    }),
+    holdCreated = compileRelationCreatedEvent({
+      ...stamp("rel"),
+      actor,
+      source: "local",
+      record: { ...holdRecord, targetObservedVersion: null },
+    });
   push({ event: holdCreated });
   push(
     compileFactArchiveWrite({
@@ -121,7 +152,13 @@ function trackBScenario() {
     }),
   );
   push({
-    event: compileRelationRetiredEvent({ ...stamp("retire"), actor, source: "local", relationId: holdRecord.relation_id, reason: "release hold" }),
+    event: compileRelationRetiredEvent({
+      ...stamp("retire"),
+      actor,
+      source: "local",
+      relationId: holdRecord.relation_id,
+      reason: "release hold",
+    }),
   });
 
   // 4. Bootstrap + preset_snapshot_upgraded.
@@ -135,7 +172,9 @@ function trackBScenario() {
   const snapV1 = snapshotBlob({ id: "baseline", completionGateIds: [] }),
     snapV2 = snapshotBlob({ id: "baseline", completionGateIds: ["ci"] }),
     contract = (digest: string) => {
-      const content = blob(`${stableStringify({ schema: "task-contract/v1", taskId: "task_trackb_boot", presetSnapshotDigest: digest })}\n`);
+      const content = blob(
+        `${stableStringify({ schema: "task-contract/v1", taskId: "task_trackb_boot", presetSnapshotDigest: digest })}\n`,
+      );
       return {
         path: "tasks/task_trackb_boot-boot/task-contract.json",
         ...content,
@@ -313,7 +352,8 @@ test("Track B: buffered rebuild matches live materialization row for row with on
 
     // Buffered rebuild with statement counters.
     let buffered!: Awaited<ReturnType<typeof snapshotAuditTables>>;
-    const counters = { taskWrites: 0, taskReads: 0, singleBlobReads: 0, blobBatches: [] as number[] };
+    const counters = { taskWrites: 0, taskReads: [] as string[], singleBlobReads: 0, blobBatches: [] as number[] };
+    let replaying = true;
     let flushed!: { documents: PgDocumentPointerBuffer; taskSnapshots: PgTaskSnapshotBuffer };
     await withPostgresTransaction(
       fixture.adminPool,
@@ -323,8 +363,8 @@ test("Track B: buffered rebuild matches live materialization row for row with on
         client.query = ((sql: unknown, ...rest: unknown[]) => {
           if (typeof sql === "string") {
             if (/INSERT INTO ha_task_snapshots|UPDATE ha_task_snapshots/u.test(sql)) counters.taskWrites++;
-            if (/SELECT[\s\S]*FROM ha_task_snapshots/u.test(sql) && !sql.includes("ORDER BY task_id")) counters.taskReads++;
-
+            if (replaying && /SELECT[\s\S]*FROM ha_task_snapshots/u.test(sql) && !sql.includes("ORDER BY task_id"))
+              counters.taskReads.push(`${sql.replace(/\s+/gu, " ").trim()}\n${new Error().stack}`);
           }
           return (raw as (...args: unknown[]) => unknown)(sql, ...rest);
         }) as PoolClient["query"];
@@ -345,6 +385,7 @@ test("Track B: buffered rebuild matches live materialization row for row with on
             },
             onBuffersFlushed: (buffers) => {
               flushed = buffers;
+              replaying = false;
             },
           });
         } finally {
@@ -360,12 +401,19 @@ test("Track B: buffered rebuild matches live materialization row for row with on
       documentRows = live.tables.ha_projection_values!.filter((row) =>
         ["document", "document-history"].includes((row as { model: string }).model),
       ).length;
-    assert.equal(counters.taskReads, 0, "replay reads task snapshots from the buffer, never from PostgreSQL");
+    assert.deepEqual(
+      counters.taskReads,
+      [],
+      `replay reads task snapshots from the buffer, never from PostgreSQL: ${JSON.stringify(counters.taskReads)}`,
+    );
     assert.equal(flushed.taskSnapshots.rowsWritten, taskRows, "each final task row is written exactly once");
     assert.equal(counters.taskWrites, Math.ceil(taskRows / 100), "task rows are flushed in 100-row INSERT batches");
     const stats = flushed.documents.statistics;
     assert.equal(stats.rowsWritten, documentRows, "each surviving document row is written exactly once");
-    assert.ok(stats.largestBatchRows > 1 && stats.largestBatchRows <= 100, `batched document INSERT (${stats.largestBatchRows})`);
+    assert.ok(
+      stats.largestBatchRows > 1 && stats.largestBatchRows <= 100,
+      `batched document INSERT (${stats.largestBatchRows})`,
+    );
     assert.ok(counters.blobBatches.length > 0 && counters.blobBatches.length === stats.blobBatchReads);
     assert.ok(Math.max(...counters.blobBatches) > 1, "document bodies are fetched in batches");
     assert.ok(

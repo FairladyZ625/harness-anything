@@ -318,7 +318,11 @@ export class PgTaskSnapshotBuffer {
       if (row.packagePath === null || !wanted.has(row.packagePath)) continue;
       const task = snapshotTask(row),
         status = taskText(task, "status");
-      if (status === "done" || status === "cancelled" || (taskText(task, "packageDisposition") ?? "active") === "archived")
+      if (
+        status === "done" ||
+        status === "cancelled" ||
+        (taskText(task, "packageDisposition") ?? "active") === "archived"
+      )
         ids.push(row.taskId);
     }
     return ids;

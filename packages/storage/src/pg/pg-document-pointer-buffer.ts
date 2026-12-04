@@ -1,5 +1,8 @@
 import type { PoolClient } from "pg";
-import { OPAQUE_TEXTUAL_POLICY_ID, RAW_ARTIFACT_POLICY_ID } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
+import {
+  OPAQUE_TEXTUAL_POLICY_ID,
+  RAW_ARTIFACT_POLICY_ID,
+} from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
 import { ENTITY_CONTENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/entity-owned-content.ts";
 import { docByteLength, type DocumentState } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { dialectUpsertValuesSql, getClientDialectCapabilities } from "../postgres/dialect.ts";
@@ -414,7 +417,10 @@ export class PgDocumentPointerBuffer {
       bytes = 0;
     };
     for (const item of this.pendingVerification) {
-      if (batch.length > 0 && (batch.length >= PG_DOCUMENT_FLUSH_MAX_ROWS || bytes + item[1].size > PG_DOCUMENT_FLUSH_MAX_BYTES))
+      if (
+        batch.length > 0 &&
+        (batch.length >= PG_DOCUMENT_FLUSH_MAX_ROWS || bytes + item[1].size > PG_DOCUMENT_FLUSH_MAX_BYTES)
+      )
         await verify();
       batch.push(item);
       bytes += item[1].size;
@@ -469,7 +475,12 @@ export class PgDocumentPointerBuffer {
   }
 
   /** Make PostgreSQL rows of a range buffer-owned so later moves and refreshes see them. */
-  private async loadStored(client: PoolClient, model: PgDocumentModel, prefix: string, subtree: boolean): Promise<void> {
+  private async loadStored(
+    client: PoolClient,
+    model: PgDocumentModel,
+    prefix: string,
+    subtree: boolean,
+  ): Promise<void> {
     for (const row of await this.readStored(client, model, prefix, subtree)) {
       const key = entryKey(model, row.path);
       if (this.entries.has(key)) continue;
@@ -485,13 +496,23 @@ export class PgDocumentPointerBuffer {
     subtree: boolean,
   ): Promise<readonly Omit<PutEntry, "kind" | "model">[]> {
     const stored = subtree
-      ? await client.query<{ entity_id: string; readers: string[]; workspace_revision: string; document_metadata: string }>(
+      ? await client.query<{
+          entity_id: string;
+          readers: string[];
+          workspace_revision: string;
+          document_metadata: string;
+        }>(
           `SELECT entity_id, readers, workspace_revision::text, document_metadata FROM ha_projection_values
            WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4 AND owner_id=''
              AND entity_id COLLATE "C">=$5 AND entity_id COLLATE "C"<$6`,
           [this.tenantId, this.projectId, this.policyEpoch, model, prefix, `${prefix.slice(0, -1)}0`],
         )
-      : await client.query<{ entity_id: string; readers: string[]; workspace_revision: string; document_metadata: string }>(
+      : await client.query<{
+          entity_id: string;
+          readers: string[];
+          workspace_revision: string;
+          document_metadata: string;
+        }>(
           `SELECT entity_id, readers, workspace_revision::text, document_metadata FROM ha_projection_values
            WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4 AND owner_id='' AND entity_id=$5`,
           [this.tenantId, this.projectId, this.policyEpoch, model, prefix],
@@ -516,7 +537,7 @@ export class PgDocumentPointerBuffer {
           policyId: metadata.policyId,
           workspaceRevision: metadata.workspaceRevision,
           requireExactSize: false,
-            verified: true,
+          verified: true,
         },
       };
     });
