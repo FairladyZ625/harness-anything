@@ -233,15 +233,23 @@ export async function adoptRuntimes(
                 "Dispatch is missing from its lifecycle.",
               );
             if (!view.attempt.fence.verified || view.attempt.fence.owner !== owner) return "foreign" as const;
-            const session = (context.input.remote
-              ? await context.input.remote.readRuntimeSession(runtimeSessionId)
-              : context.requiredRuntimeProjection(context.input).readRuntimeSession(runtimeSessionId)) ?? undefined;
+            const session =
+              (context.input.remote
+                ? await context.input.remote.readRuntimeSession(runtimeSessionId)
+                : context.requiredRuntimeProjection(context.input).readRuntimeSession(runtimeSessionId)) ?? undefined;
             if (context.closed?.()) return "ready" as const;
             const header = readDispatchStreamHeader(context.input.rootDir, dispatchId!);
-            if (!session && header) return "foreign" as const;
+            if (!session && header) {
+              const dispatch = context.input.remote
+                  ? await context.input.remote.readRuntimeDispatch(runtimeSessionId)
+                  : readLocalDispatchForRecovery(context, runtimeSessionId),
+                dispatchSource = dispatch && dispatchOwner(dispatch.source);
+              if (!dispatch?.actor || !dispatchSource?.verified || dispatchSource.owner !== owner)
+                return "foreign" as const;
+            }
             if (!header) {
               const canProbeRecordedPid = !view.attempt.executionTarget;
-              if (view.attempt.stopProof === "proven_stopped" || canProbeRecordedPid) {
+              if (isViewStopProven(view.attempt.stopProof) || canProbeRecordedPid) {
                 const dispatch = context.input.remote
                   ? await context.input.remote.readRuntimeDispatch(runtimeSessionId)
                   : readLocalDispatchForRecovery(context, runtimeSessionId);
@@ -253,7 +261,7 @@ export async function adoptRuntimes(
                     ? dispatch.processGroupPid
                     : null;
                 const stopProven =
-                  view.attempt.stopProof === "proven_stopped" ||
+                  isViewStopProven(view.attempt.stopProof) ||
                   (recordedPid !== null && probeProcessGroup(recordedPid) === "proven_stopped");
                 const dispatchSource = dispatch && dispatchOwner(dispatch.source);
                 if (stopProven && dispatch?.actor && dispatchSource?.verified && dispatchSource.owner === owner) {

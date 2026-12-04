@@ -963,7 +963,7 @@ async function publishTerminalOutcome(
   if (!stopAlreadyProven)
     await context.publishRuntimeEvent(
       "runtime_session_exited",
-      { runtimeSessionId },
+      { runtimeSessionId, dispatchId },
       opId ? `${opId}-exited` : randomUUID(),
       terminalBinding,
     );

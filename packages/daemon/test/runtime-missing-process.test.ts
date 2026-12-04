@@ -441,7 +441,7 @@ test("runtime cancel settles a missing-process stream only after its canonical g
     assert.deepEqual(
       published.map(({ type, payload }) => [type, payload]),
       [
-        ["runtime_session_exited", { runtimeSessionId }],
+        ["runtime_session_exited", { runtimeSessionId, dispatchId }],
         ["runtime_session_cancelled", { runtimeSessionId }],
         [
           "runtime_session_outcome_observed",

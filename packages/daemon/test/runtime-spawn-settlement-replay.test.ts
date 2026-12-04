@@ -165,7 +165,7 @@ for (const outcome of ["stopped", "failed"] as const) {
           startedAt: "2026-10-16T23:02:30.617Z",
           stream,
         }),
-        published: string[] = [],
+        published: Array<{ readonly type: string; readonly payload: Record<string, unknown> }> = [],
         context = {
           exiting: new Set<string>(),
           processes: new Map([[runtime.runtimeSessionId, runtime]]),
@@ -181,8 +181,8 @@ for (const outcome of ["stopped", "failed"] as const) {
           resultMediaType: "text/markdown",
           runtimeResultText: () => "",
           markProtocolError: () => undefined,
-          publishRuntimeEvent: async (type: string) => {
-            published.push(type);
+          publishRuntimeEvent: async (type: string, payload: Record<string, unknown>) => {
+            published.push({ type, payload });
             return {};
           },
           settleFallback: async () => {
@@ -190,7 +190,11 @@ for (const outcome of ["stopped", "failed"] as const) {
           },
         } as unknown as RuntimeSpawnerContext;
       await publishExit(context, runtime, 0);
-      assert.deepEqual(published, ["runtime_session_exited", "runtime_session_outcome_observed"]);
+      assert.deepEqual(
+        published.map(({ type }) => type),
+        ["runtime_session_exited", "runtime_session_outcome_observed"],
+      );
+      assert.equal(published[0]?.payload.dispatchId, replayDispatchId);
       assert.equal(terminals.length, 1, `settlement entry must fire once: ${JSON.stringify(terminals)}`);
       assert.equal(terminals[0]?.schedule?.scheduleId, "replay-schedule");
       assert.equal(terminals[0]?.schedule?.claimFence, "claim_replay");
