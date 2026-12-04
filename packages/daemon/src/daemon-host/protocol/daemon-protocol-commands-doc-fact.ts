@@ -877,6 +877,13 @@ export const docFactProtocolCommands = Object.freeze([
       cliInput("--domain", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
       cliInput("--tag", "repeated", false, { code: "invalid_field" }, { pathKind: "non-path", field: "tags" }),
       cliInput(
+        "--private-marker",
+        "repeated",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", field: "extraPrivateMarkers" },
+      ),
+      cliInput(
         "--expected-version",
         "single",
         false,

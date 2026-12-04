@@ -357,6 +357,24 @@ test("Thin CLI parses ha kb publish flags, conflicts, path resolution, and rende
     assert.equal(publishRelPath.command.action.docId, "doc_design_01");
   }
 
+  const markers = parseThinCommand(
+    [
+      "kb",
+      "publish",
+      "doc_local_draft",
+      "--to-repo",
+      "canonical",
+      "--private-marker",
+      "AcmeCorp",
+      "--private-marker",
+      "ProjectX",
+      "--dry-run",
+    ],
+    ROOT,
+  );
+  assert.equal(markers.ok, true);
+  if (markers.ok) assert.deepEqual(markers.command.action.extraPrivateMarkers, ["AcmeCorp", "ProjectX"]);
+
   // Conflicting --dry-run and --yes rejected cleanly
   const conflict = parseThinCommand(
     ["kb", "publish", "doc_local_draft", "--to-repo", "canonical", "--dry-run", "--yes"],
