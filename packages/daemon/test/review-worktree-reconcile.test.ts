@@ -6,26 +6,18 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import type { DispatchLifecycleRead, TaskV2 } from "@harness-anything/kernel";
-import { appendRuntimeWorkerRecord, openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import {
   checkoutTaskWorktree,
+  inWorktreeTurn,
   reclaimReviewWorktree,
   reconcileClosedTaskWorktrees,
 } from "../src/daemon-host/task-worktree.ts";
 import { noWorktreeSetup } from "../src/daemon-host/worktree-setup.ts";
 import { dispatchLifecycleReadOf, lifecycleEvent } from "./dispatch-lifecycle-read.fixtures.ts";
-import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const repositoryDiff = () => ({ profile: { outputShape: "repository-diff" } }),
-  bindingOf = (id: string) => ({ branch: id, path: `.worktrees/${id}` }),
-  streamBinding = withPolicyGroup(
-    {
-      actor: { principal: { personId: "person-owner" }, executor: { kind: "agent" as const, id: "codex" } },
-      source: "local" as const,
-    },
-    "contributor",
-  );
+  bindingOf = (id: string) => ({ branch: id, path: `.worktrees/${id}` });
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -188,10 +180,10 @@ test("reconcileClosedTaskWorktrees reclaims done, cancelled, orphan, and empty .
   assert.equal(worktrees.includes(openId), true);
 });
 
-test("reconcileClosedTaskWorktrees protects active review dispatches across canonical lifecycle, pending projection, and local live streams", async (t) => {
+test("reconcileClosedTaskWorktrees protects active review dispatches across canonical lifecycle, pending projection, and concurrent turns", async (t) => {
   const fixture = repositoryFixture(t),
     lifecycleTaskId = "task_active_lifecycle_review",
-    streamTaskId = "task_active_stream_review";
+    turnTaskId = "task_active_turn_review";
 
   const lifecycleReview = (await checkoutTaskWorktree(
       fixture.root,
@@ -202,10 +194,10 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
       undefined,
       { pinnedCommit: fixture.commitA },
     ))!,
-    streamReview = (await checkoutTaskWorktree(
+    turnReview = (await checkoutTaskWorktree(
       fixture.root,
-      streamTaskId,
-      bindingOf(streamTaskId),
+      turnTaskId,
+      bindingOf(turnTaskId),
       noWorktreeSetup(),
       undefined,
       undefined,
@@ -214,7 +206,7 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
 
   const tasks = new Map<string, TaskV2>([
     [lifecycleTaskId, makeTask(lifecycleTaskId, "cancelled")],
-    [streamTaskId, makeTask(streamTaskId, "done")],
+    [turnTaskId, makeTask(turnTaskId, "done")],
   ]);
 
   // 1. Fail-closed when dispatch lifecycle projection is pending.
@@ -228,13 +220,11 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
   assert.equal(pendingRows.length, 2);
   assert.ok(pendingRows.every((row) => row.result.outcome === "retained"));
   assert.equal(existsSync(lifecycleReview.cwd), true);
-  assert.equal(existsSync(streamReview.cwd), true);
+  assert.equal(existsSync(turnReview.cwd), true);
 
-  // 2. Canonical active DispatchLifecycleView + local live stream with alive PID protect their respective checkouts.
+  // 2. Canonical active DispatchLifecycleView + in-process worktree turn protect their respective checkouts.
   const lifecycleSession = "runtime_717171717171717171717171",
     lifecycleDispatch = "dispatch_717171717171717171717171",
-    streamDispatch = "dispatch_727272727272727272727272",
-    streamSession = "runtime_727272727272727272727272",
     events = [
       lifecycleEvent("R", lifecycleSession, {
         dispatchId: lifecycleDispatch,
@@ -251,41 +241,35 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
       }),
     ];
 
-  openDispatchStream(fixture.root, {
-    dispatchId: streamDispatch,
-    runtimeSessionId: streamSession,
-    taskId: streamTaskId,
-    executionId: "exe_stream",
-    instanceId: "reviewer-instance",
-    startedAt: "2026-12-04T00:00:00.000Z",
-    binding: streamBinding,
-    role: "reviewer",
-    cwd: streamReview.cwd,
-  });
-  appendRuntimeWorkerRecord(fixture.root, streamDispatch, {
-    kind: "process_started",
-    pid: process.pid,
-    occurredAt: "2026-12-04T00:00:01.000Z",
-  });
+  let releaseTurn!: () => void;
+  const turnGate = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    }),
+    heldTurn = inWorktreeTurn(turnReview.cwd, () => turnGate);
 
-  const guardedRows = await reconcileClosedTaskWorktrees(
-    {
-      rootDir: fixture.root,
-      readTask: (id) => tasks.get(id) ?? null,
-      readPresetSnapshot: repositoryDiff,
-      readWorktree: noWorktreeSetup,
-      readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
-    },
-    [lifecycleTaskId],
-  );
-  assert.deepEqual(guardedRows.map((row) => [row.taskId, row.named, row.result.outcome]).sort(), [
-    [lifecycleTaskId, true, "retained"],
-    [streamTaskId, false, "retained"],
-  ]);
-  assert.equal(existsSync(lifecycleReview.cwd), true);
-  assert.equal(existsSync(streamReview.cwd), true);
+  try {
+    const guardedRows = await reconcileClosedTaskWorktrees(
+      {
+        rootDir: fixture.root,
+        readTask: (id) => tasks.get(id) ?? null,
+        readPresetSnapshot: repositoryDiff,
+        readWorktree: noWorktreeSetup,
+        readDispatchLifecycle: dispatchLifecycleReadOf(() => events),
+      },
+      [lifecycleTaskId],
+    );
+    assert.deepEqual(guardedRows.map((row) => [row.taskId, row.named, row.result.outcome]).sort(), [
+      [lifecycleTaskId, true, "retained"],
+      [turnTaskId, false, "retained"],
+    ]);
+    assert.equal(existsSync(lifecycleReview.cwd), true);
+    assert.equal(existsSync(turnReview.cwd), true);
+  } finally {
+    releaseTurn();
+    await heldTurn;
+  }
 
-  // 3. Once both dispatches settle, reconciliation removes both checkouts and prunes .worktrees/.review.
+  // 3. Once both the canonical dispatch and in-process turn settle, reconciliation removes both checkouts.
   events.push(
     lifecycleEvent("X", lifecycleSession, {
       dispatchId: lifecycleDispatch,
@@ -298,12 +282,6 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
       source: "local",
     }),
   );
-  appendRuntimeWorkerRecord(fixture.root, streamDispatch, {
-    kind: "process_exit",
-    exitCode: 0,
-    signal: null,
-    occurredAt: "2026-12-04T00:00:02.000Z",
-  });
 
   const settledRows = await reconcileClosedTaskWorktrees({
     rootDir: fixture.root,
@@ -314,9 +292,9 @@ test("reconcileClosedTaskWorktrees protects active review dispatches across cano
   });
   assert.deepEqual(settledRows.map((row) => [row.taskId, row.result.outcome]).sort(), [
     [lifecycleTaskId, "removed"],
-    [streamTaskId, "removed"],
+    [turnTaskId, "removed"],
   ]);
   assert.equal(existsSync(lifecycleReview.cwd), false);
-  assert.equal(existsSync(streamReview.cwd), false);
+  assert.equal(existsSync(turnReview.cwd), false);
   assert.equal(existsSync(path.join(fixture.root, ".worktrees", ".review")), false);
 });

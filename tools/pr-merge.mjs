@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readlinkSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, readlinkSync, renameSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
-import { consumeKnownError } from "@harness-anything/kernel";
+import { consumeKnownError, resolveHarnessLayout } from "@harness-anything/kernel";
 import {
-  activeReviewWorktreeBusyFromStreams,
   canonicalWorktreeTurnKey,
   matchesReviewWorktreeTarget,
   pruneEmptyReviewAncestors,
@@ -513,6 +512,58 @@ function windowsDirectoryHandleBusy(targetPath) {
   }
 }
 
+function processPidRunning(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return Boolean(error && typeof error === "object" && "code" in error && error.code === "EPERM");
+  }
+}
+
+function activeLocalStreamEntries(root, entries) {
+  const busy = new Set();
+  if (entries.length === 0) return busy;
+  const dispatchesDir = path.join(resolveHarnessLayout(root).localRoot, "runtime", "dispatches");
+  if (!existsSync(dispatchesDir)) return busy;
+  const prepared = entries.map((entry) => ({
+    ...entry,
+    targetKey: canonicalWorktreeTurnKey(entry.targetPath),
+    bucketKey: canonicalWorktreeTurnKey(path.dirname(entry.targetPath)),
+  }));
+  for (const fileEntry of readdirSync(dispatchesDir, { withFileTypes: true })) {
+    if (!fileEntry.isFile() || !/^dispatch_[a-f0-9]{24}\.jsonl$/u.test(fileEntry.name)) continue;
+    try {
+      const lines = readFileSync(path.join(dispatchesDir, fileEntry.name), "utf8").split(/\r?\n/u).filter(Boolean);
+      if (lines.length === 0) continue;
+      const header = JSON.parse(lines[0]),
+        headerCwd = typeof header?.cwd === "string" && header.cwd.length > 0 ? header.cwd : null,
+        matched = prepared.filter((item) =>
+          headerCwd !== null
+            ? matchesReviewWorktreeTarget(headerCwd, item.bucketKey, item.targetKey)
+            : header?.role === "reviewer" && header?.taskId === item.taskId,
+        );
+      if (matched.length === 0) continue;
+      let pid = null,
+        exited = false,
+        settled = false;
+      for (const raw of lines.slice(1)) {
+        const record = JSON.parse(raw);
+        if (record?.kind === "process_started" && Number.isInteger(record.pid)) pid = record.pid;
+        if (record?.kind === "process_exit") exited = true;
+        if (record?.kind === "terminal_outcome") settled = true;
+      }
+      if ((pid !== null && !exited && processPidRunning(pid)) || (pid === null && !exited && !settled)) {
+        for (const item of matched) busy.add(item.targetKey);
+      }
+    } catch (error) {
+      consumeKnownError(error);
+    }
+  }
+  return busy;
+}
+
 function cleanMergedTaskReviewWorktrees(branchName, root) {
   if (!branchName || branchName === "." || branchName === ".." || /[\\/]/u.test(branchName)) return;
   const scan = scanManagedReviewDirectory(root),
@@ -523,7 +574,7 @@ function cleanMergedTaskReviewWorktrees(branchName, root) {
     if (hasEmptyBucket) pruneEmptyReviewAncestors(root, taskDirectory);
     return;
   }
-  const busyByStream = activeReviewWorktreeBusyFromStreams(root, taskEntries),
+  const busyByStream = activeLocalStreamEntries(root, taskEntries),
     busyByCwd = activeProcessCwdsInReviewEntries(taskEntries);
   let removedAny = false;
   for (const entry of taskEntries) {

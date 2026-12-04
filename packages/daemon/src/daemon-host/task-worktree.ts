@@ -1,5 +1,5 @@
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
-import { readActiveDispatchLifecycle, type DispatchLifecycleReader } from "./runtime-dispatch-admission.ts";
+import type { DispatchLifecycleReader } from "./runtime-dispatch-admission.ts";
 import {
   existsSync,
   lstatSync,
@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import {
+  DISPATCH_LIFECYCLE_PAGE_LIMIT,
   consumeKnownError,
   resolveHarnessLayout,
   type DispatchLifecycleView,
@@ -60,8 +61,6 @@ import {
   type WorktreeSetupResult,
   type WorktreeSetupSettings,
 } from "./worktree-setup.ts";
-import { readDispatchStreamHeaders, readDispatchStreamSummary } from "./dispatch-stream.ts";
-import { runtimePidIsAlive } from "../runtime-engine/runtime-process-liveness.ts";
 
 // dec_BBA713052997C3EF5F5D3DD952: a task's worktree binding follows from fields fixed at its creation; the node
 // that runs the task checks it out on first start or dispatch and reclaims it when the task closes. There is no
@@ -810,13 +809,8 @@ function pruneEmptyReviewDirectory(directory: string, ignoreTurnKey?: string): b
   if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) return false;
   if (pendingWorktreeTurnUnder(directory, ignoreTurnKey)) return false;
   if (readdirSync(directory).length > 0) return false;
-  try {
-    removeEmptyWorktreeDirectory(directory);
-    return true;
-  } catch (error) {
-    consumeKnownError(error);
-    return false;
-  }
+  removeEmptyWorktreeDirectory(directory);
+  return true;
 }
 
 export function pruneEmptyReviewAncestors(rootDir: string, taskDirectory?: string, ignoreTurnKey?: string): void {
@@ -853,44 +847,6 @@ export function activeReviewWorktreeBusyFromLifecycle(
       } else if (role === "reviewer" && boundTaskId === item.taskId) {
         busy.add(item.targetKey);
       }
-    }
-  }
-  return busy;
-}
-
-export function activeReviewWorktreeBusyFromStreams(
-  rootDir: string,
-  entries: readonly ManagedReviewWorktreeEntry[],
-  ignoreTurnKey?: string,
-): ReadonlySet<string> {
-  const busy = new Set<string>();
-  if (entries.length === 0) return busy;
-  const prepared = entries.map((entry) => ({
-    ...entry,
-    targetKey: canonicalWorktreeTurnKey(entry.targetPath),
-    bucketKey: canonicalWorktreeTurnKey(path.dirname(entry.targetPath)),
-  }));
-  for (const item of prepared) {
-    if (item.targetKey !== ignoreTurnKey && worktreeTurns.has(item.targetKey)) busy.add(item.targetKey);
-  }
-  for (const header of readDispatchStreamHeaders(rootDir, false)) {
-    const headerCwd = typeof header.cwd === "string" && header.cwd.length > 0 ? header.cwd : null,
-      reviewerTask =
-        header.role === "reviewer" || header.reviewTarget?.kind === "task"
-          ? (header.taskId ?? (header.reviewTarget?.kind === "task" ? header.reviewTarget.taskId : null))
-          : null,
-      matched = prepared.filter((item) =>
-        headerCwd !== null
-          ? matchesReviewWorktreeTarget(headerCwd, item.bucketKey, item.targetKey)
-          : reviewerTask !== null && item.taskId === reviewerTask,
-      );
-    if (matched.length === 0) continue;
-    const summary = readDispatchStreamSummary(rootDir, header.dispatchId),
-      proc = summary?.process ?? null,
-      pidRunning = proc !== null && !proc.exited && runtimePidIsAlive(proc.pid),
-      launching = summary === null || (summary.terminalOutcome === null && proc === null);
-    if (pidRunning || launching) {
-      for (const item of matched) busy.add(item.targetKey);
     }
   }
   return busy;
@@ -1086,6 +1042,26 @@ function retainedReviewWorktreeRow(
   };
 }
 
+async function collectActiveDispatchViews(
+  read: DispatchLifecycleReader,
+): Promise<{ readonly ready: true; readonly views: readonly DispatchLifecycleView[] } | { readonly ready: false }> {
+  const views: DispatchLifecycleView[] = [],
+    seen = new Set<string>();
+  let cursor: string | undefined;
+  while (true) {
+    const page = await read({
+      by: "active",
+      limit: DISPATCH_LIFECYCLE_PAGE_LIMIT,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (page.status !== "ready") return { ready: false };
+    views.push(...page.rows);
+    if (!page.nextCursor || seen.has(page.nextCursor)) return { ready: true, views };
+    seen.add(page.nextCursor);
+    cursor = page.nextCursor;
+  }
+}
+
 async function reconcileClosedReviewWorktrees(
   input: TaskWorktreeLifecycleInput,
   namedTaskIds: readonly string[],
@@ -1102,28 +1078,27 @@ async function reconcileClosedReviewWorktrees(
   }
   let lifecycleViews: readonly DispatchLifecycleView[] = [];
   if (input.readDispatchLifecycle) {
-    try {
-      lifecycleViews = await readActiveDispatchLifecycle(input.readDispatchLifecycle, cellCodedError);
-    } catch (error) {
-      consumeKnownError(error);
+    const observed = await collectActiveDispatchViews(input.readDispatchLifecycle);
+    if (!observed.ready) {
       return candidates.map((entry) =>
         retainedReviewWorktreeRow(entry, namedTaskIds, "dispatch lifecycle projection pending"),
       );
     }
+    lifecycleViews = observed.views;
   }
   const busyByLifecycle = activeReviewWorktreeBusyFromLifecycle(lifecycleViews, candidates),
-    busyByStream = activeReviewWorktreeBusyFromStreams(input.rootDir, candidates),
     rows: ReconciledTaskWorktree[] = [];
   for (const entry of candidates) {
     const targetKey = canonicalWorktreeTurnKey(entry.targetPath);
-    if (busyByLifecycle.has(targetKey) || busyByStream.has(targetKey)) {
+    if (busyByLifecycle.has(targetKey) || pendingWorktreeTurnUnder(entry.targetPath)) {
       rows.push(retainedReviewWorktreeRow(entry, namedTaskIds, "active review runtime"));
       continue;
     }
-    const failure = await reclaimReviewWorktree(input.rootDir, entry.targetPath, () => {
-      const refreshedBusy = activeReviewWorktreeBusyFromStreams(input.rootDir, [entry], targetKey);
-      return !refreshedBusy.has(targetKey);
-    });
+    const failure = await reclaimReviewWorktree(
+      input.rootDir,
+      entry.targetPath,
+      () => !pendingWorktreeTurnUnder(entry.targetPath, targetKey),
+    );
     if (failure !== null) {
       rows.push(retainedReviewWorktreeRow(entry, namedTaskIds, `cleanup failed: ${failure.message}`));
       continue;

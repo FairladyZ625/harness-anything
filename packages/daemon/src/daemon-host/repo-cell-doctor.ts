@@ -4,7 +4,6 @@ import { resolveLedgerGitLayout } from "@harness-anything/storage";
 import path from "node:path";
 import {
   DISPATCH_LIFECYCLE_PAGE_LIMIT,
-  consumeKnownError,
   currentExecutionCuts,
   isDispatchAttemptExitedUnsettled,
   isNativeExecution,
@@ -14,17 +13,14 @@ import {
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
 import type { DaemonBuildStatus } from "./build-identity.ts";
-import { cellCodedError } from "./repo-cell-errors.ts";
 import { scanDocCandidates } from "./doc-sync-candidate-scanner.ts";
 import { readDispatchStreamHeaders, readDispatchStreamSummary } from "./dispatch-stream.ts";
 import { runProcessTextAsync } from "./process-port.ts";
-import { readActiveDispatchLifecycleSync } from "./runtime-dispatch-admission.ts";
 import { remoteDefaultBranch } from "./schedule-occurrence-workspace.ts";
 import { readTaskWipSnapshot } from "./repo-cell-task-query.ts";
 import { doctorLocalRootResidue } from "./repo-local-root-residue.ts";
 import {
   activeReviewWorktreeBusyFromLifecycle,
-  activeReviewWorktreeBusyFromStreams,
   canonicalWorktreeTurnKey,
   pendingWorktreeTurnUnder,
   scanManagedReviewDirectory,
@@ -339,15 +335,31 @@ function orphanReviewWorktreeCheck(cell: RepoCellOperationalContext): DoctorChec
       count: 0,
       next: "Nothing to do.",
     };
-  let activeViews: readonly DispatchLifecycleView[] = [];
+  const activeViews: DispatchLifecycleView[] = [];
   if (scan.entries.length > 0) {
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
     try {
-      activeViews = readActiveDispatchLifecycleSync(
-        (query) => cell.projection.readDispatchLifecycle(query),
-        cellCodedError,
-      );
+      for (let page = 0; page < 20; page += 1) {
+        const lifecycle = cell.projection.readDispatchLifecycle({
+          by: "active",
+          limit: DISPATCH_LIFECYCLE_PAGE_LIMIT,
+          ...(cursor ? { cursor } : {}),
+        });
+        if (lifecycle.status !== "ready")
+          return {
+            id,
+            status: "indeterminate",
+            summary: `Orphaned .worktrees/.review checkouts could not be judged at watermark ${String(lifecycle.watermark)} of source ${String(lifecycle.sourceRevision)}; the projection cut is pending.`,
+            count: 0,
+            next: "Run ha daemon projection rebuild, then rerun ha doctor.",
+          };
+        activeViews.push(...lifecycle.rows);
+        if (!lifecycle.nextCursor || seenCursors.has(lifecycle.nextCursor)) break;
+        seenCursors.add(lifecycle.nextCursor);
+        cursor = lifecycle.nextCursor;
+      }
     } catch (error) {
-      consumeKnownError(error);
       return {
         id,
         status: "indeterminate",
@@ -358,11 +370,10 @@ function orphanReviewWorktreeCheck(cell: RepoCellOperationalContext): DoctorChec
     }
   }
   const busyByLifecycle = activeReviewWorktreeBusyFromLifecycle(activeViews, scan.entries),
-    busyByStream = activeReviewWorktreeBusyFromStreams(cell.rootDir, scan.entries),
     items: string[] = [];
   for (const entry of scan.entries) {
     const key = canonicalWorktreeTurnKey(entry.targetPath);
-    if (busyByLifecycle.has(key) || busyByStream.has(key)) continue;
+    if (busyByLifecycle.has(key) || pendingWorktreeTurnUnder(entry.targetPath)) continue;
     const rel = path.relative(cell.rootDir, entry.targetPath).split(path.sep).join("/"),
       task = cell.projection.read(entry.taskId).snapshot.task,
       disposition = task?.packageDisposition,
