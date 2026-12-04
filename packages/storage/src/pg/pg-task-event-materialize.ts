@@ -8,7 +8,7 @@ import { projectPgDecisionReads, rebuildPgDecisionSearchAll } from "./pg-decisio
 import { readEntityVersionWitnesses } from "./pg-relation-queries.ts";
 import {
   pgOwnDirtyRelationRefsCte,
-  recomputeAllPgRelationFreshness,
+  refreshPgDirtyRelationFreshness,
   refreshPgRelationFreshnessForRefs,
 } from "./pg-relation-freshness.ts";
 import {
@@ -370,7 +370,8 @@ export async function rebuildPgProjectionStream(
   scope: PgProjectionScope,
   input: PgProjectionRebuildStreamInput,
 ): Promise<PgProjectionMaterializationReceipt> {
-  const scopeValues = [scope.tenantId, scope.projectId, scope.policyEpoch];
+  const capabilities = getClientDialectCapabilities(client),
+    scopeValues = [scope.tenantId, scope.projectId, scope.policyEpoch];
   for (const table of PG_REBUILDABLE_PROJECTION_TABLES)
     await client.query(
       `DELETE FROM ${table} WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3`,
@@ -476,14 +477,7 @@ export async function rebuildPgProjectionStream(
     detachPgDocumentPointerBuffer(client);
   }
   input.onBuffersFlushed?.({ documents, taskSnapshots });
-  const capabilities = getClientDialectCapabilities(client),
-    currentXact = capabilities.supportsXid8 ? "pg_current_xact_id()" : "txid_current()";
-  await client.query(
-    `DELETE FROM ha_relation_freshness_dirty
-     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND xact = ${currentXact}`,
-    scopeValues,
-  );
-  await recomputeAllPgRelationFreshness(client, scope);
+  await refreshPgDirtyRelationFreshness(client, scope);
   // Refresh each surviving decision's search postings and review summary once at the final cut
   // instead of rewriting ha_decision_positions on every intermediate historical edit.
   await rebuildPgDecisionSearchAll(client, scope, { assumeEmpty: true, blobStore: input.blobStore });
