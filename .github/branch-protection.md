@@ -38,8 +38,8 @@ Platform coverage is required through `crlf-checkout` and the Ubuntu positive
 controls inside `quick-gates`. On a pull request the `crlf-checkout` lane runs
 one job: its only pull-request gate is `check-poll-spin-boundary`, so the four
 partitions #4483 introduced ran the same ~17s gate four times (run
-42582000398). Main pushes keep the four matrix partitions because there the
-lane also runs `lint`, `test-fast`, and `test-contract` under
+42582000398). The nightly schedule and manual dispatch keep the four matrix
+partitions because the lane also runs `lint`, `test-fast`, and `test-contract` under
 `core.autocrlf=true`. `dec_127E3F9C47D2842DA7AB86E0F4/CH4` covers the required
 context rename from `crlf-checkout (1..4)` to `crlf-checkout`; the CEO updates
 the hosted ruleset. The Windows platform smoke and Windows first-run arm run on
@@ -55,8 +55,8 @@ and the daily schedule, where both Windows arms remain visible without adding
 their matrices to the PR merge path.
 
 The full aggregate `npm run check` matrix runs on the scheduled nightly and
-manual workflow dispatch. Main pushes run the tiered lanes plus the dedicated
-clean-build and Windows smoke checks. The aggregate remains the release-grade
+manual workflow dispatch. Main pushes run the dedicated clean-build and Windows
+smoke checks. The aggregate remains the release-grade
 gate and covers typecheck, all node tests, boundaries, package policy,
 schema/API/service gates, supply-chain, Legacy Intake smoke, and CLI package
 smoke. Node 26 compatibility runs in the aggregate and the nightly

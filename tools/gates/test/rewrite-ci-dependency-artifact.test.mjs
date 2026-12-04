@@ -26,12 +26,12 @@ test("nightly and manual runs do not queue push or pull request runs", () => {
   );
 });
 
-test("the shared install job is scoped to PR, merge-group, and push artifact consumers", () => {
+test("the shared install job covers PR, merge-group, schedule, and manual artifact consumers", () => {
   const section = workflow.split(/^  (?=[A-Za-z0-9_-]+:\s*$)/mu).find((candidate) => candidate.startsWith("install:"));
   assert.ok(section);
   assert.match(
     section,
-    /^    if: github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group' \|\| github\.event_name == 'push'/mu,
+    /^    if: github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \|\| github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'/mu,
   );
 });
 
@@ -155,7 +155,7 @@ test("cost-budget-read-summary keeps the G38 github-script first and guards node
   );
 });
 
-test("crlf checkout orders PR artifact consumption and retains its nightly lane", () => {
+test("crlf checkout consumes the shared artifact for PR and scheduled/manual coverage", () => {
   const section = workflow
     .split(/^  (?=[A-Za-z0-9_-]+:\s*$)/mu)
     .find((candidate) => candidate.startsWith("crlf-checkout:"));
@@ -163,14 +163,8 @@ test("crlf checkout orders PR artifact consumption and retains its nightly lane"
   assert.match(section, /^    needs: install/mu);
   assert.match(
     section,
-    /^    if: always\(\) && \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group' \|\| github\.event_name == 'push'\)$/mu,
+    /^    if: always\(\) && \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group' \|\| github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\)$/mu,
   );
-  assert.match(
-    section,
-    /- run: npm ci\n\s+if: github\.event_name != 'pull_request' && github\.event_name != 'merge_group' && github\.event_name != 'push'/u,
-  );
-  assert.match(
-    section,
-    /- uses: actions\/download-artifact@v4\n\s+if: needs\.install\.result == 'success' && \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group' \|\| github\.event_name == 'push'\)/u,
-  );
+  assert.doesNotMatch(section, /^\s+- run: npm ci$/mu, "all events use the shared install artifact");
+  assert.match(section, /- uses: actions\/download-artifact@v4\n\s+if: needs\.install\.result == 'success'/u);
 });
