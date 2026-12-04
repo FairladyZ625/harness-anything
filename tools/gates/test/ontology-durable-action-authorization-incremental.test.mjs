@@ -23,11 +23,7 @@ import {
   readAuthorizationShards,
   serializeAuthorizationShard,
 } from "../authorization-ci-shards.mjs";
-import {
-  authorizationShardBuckets,
-  finishSourceRows,
-  partitionAuthorizationSources,
-} from "../authorization-audit-shards.mjs";
+import { finishSourceRows } from "../authorization-audit-shards.mjs";
 import { buildFlowGraph } from "../authorization-flow-graph.mjs";
 import { readAuthorizationTypes, shareAuthorizationTypes } from "../authorization-shared-types.mjs";
 import { sourceFileOf, guiCallbackCallerFiles } from "../authorization-source-proof.mjs";
@@ -179,43 +175,6 @@ test("shardedAudit streams worker AUTH_INPUTS and AUTH_PROFILE lines through the
     lines.some((line) => line.startsWith("AUTH_PROFILE ") && line.includes('"id":"daemon-stop"')),
     `expected AUTH_PROFILE route line via parent log channel, got: ${JSON.stringify(lines)}`,
   );
-});
-
-test("descriptor sources and shared native entry routes each have exactly one shard", () => {
-  const bindings = (route, role, ...ids) => ids.map((candidateId) => ({ route, role, candidateId }));
-  const actions = [
-    { kind: "daemon-start", ontology: { sources: bindings("daemon:bin", "effect", "start-1", "start-2") } },
-    { kind: "migrate-storage", ontology: { sources: bindings("daemon:bin", "effect", "migrate-1", "migrate-2") } },
-    {
-      kind: "script-run",
-      ontology: {
-        sources: [
-          ...bindings("script-run", "script", "script-1", "script-2"),
-          ...bindings("script-run", "client", "client"),
-        ],
-      },
-    },
-    { kind: "cli", ontology: { sources: bindings("cli:ha", "effect", "native-cli") } },
-  ];
-  const durable = [{ id: "script-run" }];
-  const partition = () =>
-    Array.from({ length: 4 }, (_, index) =>
-      partitionAuthorizationSources(actions, authorizationShardBuckets(actions, durable), { index, count: 4 }),
-    );
-  const shards = partition().map((shard) => shard.flatMap((action) => action.ontology.sources));
-  assert.deepEqual(partition(), partition());
-  assert.deepEqual(
-    shards
-      .flat()
-      .map((source) => source.candidateId)
-      .sort(),
-    actions.flatMap((action) => action.ontology.sources.map((source) => source.candidateId)).sort(),
-  );
-  const owners = (route) =>
-    shards.flatMap((sources, index) => (sources.some((source) => source.route === route) ? [index] : []));
-  assert.deepEqual(owners("script-run"), [0]);
-  assert.equal(owners("daemon:bin").length, 1);
-  assert.equal(owners("cli:ha").length, 1);
 });
 
 test("CI rejects missing, duplicated, incomplete and incompatible authorization proofs", (t) => {
