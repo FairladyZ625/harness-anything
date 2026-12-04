@@ -1186,3 +1186,85 @@ test("review binding permits independent runtimes but still rejects the executio
     removeTempRepository(rootDir);
   }
 });
+
+// Positive control for separation of duties on high-risk cuts: the dispatch-less escapes
+// (noIndependentReview, externalCompletionAnchor) record a dependent review, so the submitting
+// principal can still self-review a medium cut with them but never a high one. A reviewer under a
+// different principal is the release path for the high cut.
+test("a high-risk cut refuses same-principal self-review escapes and admits an independent principal", async () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-review-high-risk-"));
+  let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+  try {
+    initRepo(rootDir);
+    writeSettingsFixture(rootDir);
+    git(rootDir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    cell = await openRepoCell({
+      repoId: workspaceId("review-high-risk"),
+      rootDir: canonicalRoot(rootDir),
+      ownerId: "daemon-test",
+    });
+    const policy = (actor: { principal: { personId: string }; executor: { kind: "agent"; id: string } | null }) =>
+        withPolicyGroup(withPolicyGroup({ actor, source: "local" as const }, "maintainer"), "contributor"),
+      sponsor = policy({ principal: { personId: "person-sponsor" }, executor: null }),
+      otherPrincipal = policy({
+        principal: { personId: "person-independent" },
+        executor: { kind: "agent", id: "independent-reviewer" },
+      });
+    const submitAt = async (taskId: string, riskTier: "medium" | "high") => {
+      const executionId = `${taskId}-exec`,
+        created = await cell!.run({ kind: "task-create", taskId, title: taskId, riskTier }, sponsor);
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      await waitForFixturePublication(cell!, created.opId, sponsor);
+      const packagePath = (created as Record<string, unknown>).packagePath;
+      await realizeTaskPlanFixture(rootDir, String(packagePath), (planPath) =>
+        cell!.run({ kind: "doc-submit", paths: [planPath] }, sponsor),
+      );
+      assert.equal((await cell!.run({ kind: "task-start", taskId, executionId }, sponsor)).outcome, "applied");
+      await commitDelivery(cell!, rootDir);
+      writeCloseout(rootDir, packagePath);
+      assert.equal(submissionOutcome(await cell!.run({ kind: "task-submit", taskId, executionId }, sponsor)), "applied");
+      const reportDir = path.join(rootDir, "harness", String(packagePath), "artifacts", "reports");
+      mkdirSync(reportDir, { recursive: true });
+      for (const id of ["self-marked", "self-anchored", "independent"])
+        writeFileSync(path.join(reportDir, `${id}.md`), `# Review ${id}\n\nPhysical review findings.\n`);
+      return executionId;
+    };
+    const packet = (name: string, extra: Record<string, unknown>) =>
+      writeFileSync(
+        path.join(rootDir, name),
+        JSON.stringify({
+          verdict: "approved",
+          reason: "Reviewed.",
+          evidenceChecked: ["tests"],
+          findings: [],
+          resolutions: [],
+          ...extra,
+        }),
+      );
+    packet("marked.json", { noIndependentReview: true, noIndependentReviewReason: "No other reviewer." });
+    packet("anchored.json", { externalCompletionAnchor: "PR #2088", noDispatchReason: "Owner delivered directly." });
+    packet("independent.json", {});
+    const review = (taskId: string, executionId: string, reviewId: string, fromFile: string, binding = sponsor) =>
+      cell!.run({ kind: "task-review-execution", taskId, executionId, reviewId, fromFile }, binding);
+
+    // Control arm: below high, the same principal may still record a marked dependent review.
+    const mediumExecution = await submitAt("task-medium-self", "medium");
+    const mediumMarked = await review("task-medium-self", mediumExecution, "self-marked", "marked.json");
+    assert.equal(mediumMarked.outcome, "applied", JSON.stringify(mediumMarked));
+
+    const highExecution = await submitAt("task-high-self", "high");
+    for (const [reviewId, fromFile] of [
+      ["self-marked", "marked.json"],
+      ["self-anchored", "anchored.json"],
+    ] as const) {
+      const refused = await review("task-high-self", highExecution, reviewId, fromFile);
+      assert.equal(refused.code, "actor_unauthorized", JSON.stringify(refused));
+      assert.match(JSON.stringify(refused), /high-risk cut requires a reviewer independent/u);
+    }
+    const released = await review("task-high-self", highExecution, "independent", "independent.json", otherPrincipal);
+    assert.equal(released.outcome, "applied", JSON.stringify(released));
+  } finally {
+    await cell?.close();
+    removeTempRepository(rootDir);
+  }
+});
