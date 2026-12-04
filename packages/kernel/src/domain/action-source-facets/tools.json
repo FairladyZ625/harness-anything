@@ -2164,27 +2164,6 @@
         "order": 218
       },
       {
-        "candidateId": "action:tools:tools/run-local-check.mjs#acquireLock:8d07d7746aed3a43d027ea3c0c3e6fec",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
-        "order": 221
-      },
-      {
-        "candidateId": "action:tools:tools/run-local-check.mjs#acquireLock:8d07d7746aed3a43d027ea3c0c3e6fec:2",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
-        "order": 222
-      },
-      {
-        "candidateId": "action:tools:tools/run-local-check.mjs#acquireLock:fe14a435fb2c90f8f9339b66a22b9399",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
-        "order": 220
-      },
-      {
         "candidateId": "action:tools:tools/run-manifest-gates.mjs#runCommandAsync:35c6060f88bc3ffb33b62210e7afea15",
         "route": "package-assets-build",
         "role": "technical-port",
