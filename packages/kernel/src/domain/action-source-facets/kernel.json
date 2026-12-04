@@ -165,6 +165,31 @@
         "read": false
       }
     },
+    "ceo-reset-session": {
+      "owner": "daemon",
+      "concurrency": {
+        "expectedVersion": {
+          "authority": "not-applicable"
+        },
+        "leasePolicy": {
+          "authority": "daemon-host"
+        },
+        "occurrenceClaim": {
+          "authority": "not-applicable"
+        },
+        "idempotency": {
+          "authority": "caller-owned"
+        },
+        "artifactOwnership": {
+          "owner": "host-local",
+          "refTemplate": "daemon-host"
+        }
+      },
+      "execution": {
+        "ingress": "ceo-reset-session",
+        "read": false
+      }
+    },
     "ceo-start": {
       "owner": "daemon",
       "concurrency": {
@@ -745,6 +770,9 @@
         "ingress": "dossier-synthesize",
         "read": false
       }
+    },
+    "edge-auto-upgrade": {
+      "owner": "daemon"
     },
     "entity-archive": {
       "owner": "entity"
@@ -1855,16 +1883,10 @@
     "settings-update": {
       "owner": "settings"
     },
-    "squad-cancel": {
-      "owner": "squad"
-    },
     "squad-delete": {
       "owner": "squad"
     },
     "squad-install": {
-      "owner": "squad"
-    },
-    "squad-run": {
       "owner": "squad"
     },
     "task-amend": {
@@ -2429,16 +2451,16 @@
         "order": 1
       }
     ],
-    "squad-run": [
+    "squad-install": [
       {
         "candidateId": "action:packages/kernel:packages/kernel/src/domain/squad-action-contract.ts#squadCriterionError.attributed:3a3001f8ae03125888fc1c0cfc3db357",
-        "route": "squad-run",
+        "route": "squad-install",
         "role": "support",
         "order": 0
       },
       {
         "candidateId": "action:packages/kernel:packages/kernel/src/domain/squad-action-contract.ts#squadCriterionError:c8274bba014f1045c705d06594560238",
-        "route": "squad-run",
+        "route": "squad-install",
         "role": "support",
         "order": 1
       }

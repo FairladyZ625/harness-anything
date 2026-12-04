@@ -8,7 +8,34 @@ import {
   reviewDispatchKey,
 } from "../src/daemon-host/task-review-dispatch.ts";
 import { nodeReworkDispatchCandidate } from "../src/daemon-host/task-return-dispatch.ts";
+import { openNodeAutoDispatchLoop, type NodeAutoDispatchCandidate } from "../src/daemon-host/node-auto-dispatch.ts";
 import { lifecycleReadForSync } from "./dispatch-lifecycle-read.fixtures.ts";
+
+function deferredCompletion() {
+  let resolve!: () => void, reject!: (error: unknown) => void;
+  const promise = new Promise<void>((settle, fail) => {
+    resolve = settle;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+function dispatchCandidate(key: string): NodeAutoDispatchCandidate {
+  return {
+    repoId: "repo-edge-concurrency",
+    taskId: `task-${key}`,
+    executionId: `exe-${key}`,
+    kind: "review",
+    requiredNodeId: "node-edge",
+    dispatchKey: key,
+    payload: { dispatchKey: key },
+  };
+}
+
+/** Yields whole macrotasks so every already-runnable promise chain settles; no clock is read. */
+async function settle(turns = 4): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+}
 
 function makeReviewCell(options: {
   readonly taskId: string;
@@ -65,7 +92,8 @@ function makeReviewCell(options: {
       lease: null,
     },
     dispatchesByKey = options.dispatchesByKey ?? new Map(),
-    dispatchesBySession = new Map<string, { readonly event: Record<string, unknown>; readonly settled: boolean }>();
+    dispatchesBySession = new Map<string, { readonly event: Record<string, unknown>; readonly settled: boolean }>(),
+    taskReads = { count: 0 };
   for (const row of dispatchesByKey.values()) {
     const payload = row.event.payload as { readonly runtimeSessionId: string };
     dispatchesBySession.set(payload.runtimeSessionId, row);
@@ -75,7 +103,10 @@ function makeReviewCell(options: {
     input: { repoId: "repo-review-guards" },
     rootDir: process.cwd(),
     projection: {
-      read: () => ({ snapshot, packagePath: `tasks/${taskId}`, watermark: 10, sourceRevision: 10 }),
+      read: () => {
+        taskReads.count++;
+        return { snapshot, packagePath: `tasks/${taskId}`, watermark: 10, sourceRevision: 10 };
+      },
       readLatestLeaseIntervalForExecution: () => ({
         taskId,
         executionId,
@@ -156,7 +187,13 @@ function makeReviewCell(options: {
           : null,
     },
   } as unknown as Parameters<typeof nodeReviewDispatchCandidate>[0];
-  return { cell, execution, digest: submissionDigest(submission as never) };
+  return {
+    cell,
+    execution,
+    digest: submissionDigest(submission as never),
+    taskReads,
+    taskRow: { taskId, packagePath: `tasks/${taskId}`, snapshot },
+  };
 }
 
 function makeReviewDispatchRow(
@@ -194,6 +231,27 @@ test("nodeReviewDispatchCandidate short-circuits once current cut is reviewed, a
   const first = nodeReviewDispatchCandidate(initial.cell, { taskId, requiredNodeId: "node-edge" });
   assert.equal(first?.kind, "review");
   assert.equal(first?.payload.agentId, "closeout-reviewer");
+  const readsBeforePageCandidate = initial.taskReads.count;
+  assert.deepEqual(
+    nodeReviewDispatchCandidate(initial.cell, {
+      taskId,
+      requiredNodeId: "node-edge",
+      taskRow: initial.taskRow as never,
+    }),
+    first,
+  );
+  assert.equal(
+    initial.taskReads.count,
+    readsBeforePageCandidate + 1,
+    "a candidate page row must remove one of the candidate's task point reads",
+  );
+  process.stdout.write(
+    `AUTO_DISPATCH_TASK_READ_BUDGET ${JSON.stringify({
+      candidateRows: 1,
+      beforePointReads: readsBeforePageCandidate,
+      afterPointReads: initial.taskReads.count - readsBeforePageCandidate,
+    })}\n`,
+  );
 
   const baseKey = reviewDispatchKey(taskId, initial.execution, "closeout-reviewer");
   const dispatch0 = makeReviewDispatchRow(baseKey, "r0", 5, true);
@@ -514,4 +572,180 @@ test("nodeReworkDispatchCandidate skips already-dispatched return keys including
 
   existingKeys = new Set([freshKey, "task-arrangement:arr-manual-1"]);
   assert.equal(nodeReworkDispatchCandidate(makeCell(), { taskId, requiredNodeId: "node-laptop" }), null);
+});
+
+// Concurrency contract (dec: edge auto-dispatch must not serialize a node's reviews/rework):
+// 1. A second candidate starts while the first session's completion is still pending.
+// 2. Spawn acceptance, not session completion, reports success (clears reviewDispatchFailure).
+// 3. A candidate that is still in flight is never spawned twice.
+// 4. Concurrency is bounded by maxConcurrent; a freed slot pulls the next queued candidate.
+// 5. A rejected completion is reported once, frees its slot, and leaves no unhandled rejection.
+// 6. close() aborts and settles in-flight completions.
+test(
+  "node auto-dispatch runs distinct candidates concurrently instead of awaiting each completion",
+  { timeout: 15_000 },
+  async () => {
+    const first = deferredCompletion(),
+      second = deferredCompletion(),
+      spawned: string[] = [],
+      succeeded: string[] = [],
+      loop = openNodeAutoDispatchLoop({
+        read: async () => [dispatchCandidate("a"), dispatchCandidate("b")],
+        spawn: async (candidate) => {
+          spawned.push(candidate.dispatchKey);
+          return { completion: candidate.dispatchKey === "a" ? first.promise : second.promise };
+        },
+        onSuccess: (candidate) => {
+          succeeded.push(candidate.dispatchKey);
+        },
+        maxConcurrent: 2,
+      });
+    try {
+      const scan = loop.trigger("wake");
+      await settle();
+      // Positive control: candidate b starts while a's 20-35 minute session is still unresolved.
+      // Negative control: a loop that awaits `spawned.completion` in the scan loop leaves spawned === ["a"].
+      assert.deepEqual(spawned, ["a", "b"], "the second candidate must start while the first completion is pending");
+      assert.deepEqual(
+        succeeded,
+        ["a", "b"],
+        "success (reviewDispatchFailure clearing) is reported at spawn acceptance",
+      );
+      first.resolve();
+      second.resolve();
+      await scan;
+    } finally {
+      await loop.close();
+    }
+  },
+);
+
+test("node auto-dispatch never re-spawns a candidate that is still in flight", { timeout: 15_000 }, async () => {
+  const completion = deferredCompletion();
+  let spawns = 0;
+  const loop = openNodeAutoDispatchLoop({
+    read: async () => [dispatchCandidate("a")],
+    spawn: async () => {
+      spawns += 1;
+      return { completion: completion.promise };
+    },
+    maxConcurrent: 4,
+  });
+  try {
+    const scan = loop.trigger("wake");
+    await settle();
+    await loop.trigger("second-wake");
+    await settle();
+    assert.equal(spawns, 1, "an in-flight candidate must not be dispatched again");
+    completion.resolve();
+    await settle();
+    await loop.trigger("third-wake");
+    assert.equal(spawns, 1, "an accepted candidate that is still listed must not re-dispatch");
+    await scan;
+  } finally {
+    await loop.close();
+  }
+});
+
+test(
+  "node auto-dispatch bounds concurrency and refills a freed slot from the queued candidates",
+  { timeout: 15_000 },
+  async () => {
+    const completions = new Map([
+        ["a", deferredCompletion()],
+        ["b", deferredCompletion()],
+        ["c", deferredCompletion()],
+      ]),
+      spawned: string[] = [],
+      loop = openNodeAutoDispatchLoop({
+        read: async () => [dispatchCandidate("a"), dispatchCandidate("b"), dispatchCandidate("c")],
+        spawn: async (candidate) => {
+          spawned.push(candidate.dispatchKey);
+          return { completion: completions.get(candidate.dispatchKey)!.promise };
+        },
+        maxConcurrent: 2,
+      });
+    try {
+      const scan = loop.trigger("wake");
+      await settle();
+      assert.deepEqual(spawned, ["a", "b"], "only maxConcurrent candidates start at once");
+      completions.get("a")!.resolve();
+      await settle();
+      assert.deepEqual(spawned, ["a", "b", "c"], "a settled dispatch must pull the next queued candidate");
+      completions.get("b")!.resolve();
+      completions.get("c")!.resolve();
+      await scan;
+    } finally {
+      await loop.close();
+    }
+  },
+);
+
+test("node auto-dispatch reports a rejected completion once and frees its slot", { timeout: 15_000 }, async () => {
+  const first = deferredCompletion(),
+    second = deferredCompletion(),
+    failures: string[] = [],
+    spawned: string[] = [],
+    loop = openNodeAutoDispatchLoop({
+      read: async () => [dispatchCandidate("a"), dispatchCandidate("b")],
+      spawn: async (candidate) => {
+        spawned.push(candidate.dispatchKey);
+        return { completion: candidate.dispatchKey === "a" ? first.promise : second.promise };
+      },
+      onFailure: (candidate, error) => {
+        failures.push(`${candidate.dispatchKey}:${(error as Error).message}`);
+        return "continue" as const;
+      },
+      maxConcurrent: 1,
+    });
+  try {
+    const scan = loop.trigger("wake");
+    await settle();
+    assert.deepEqual(spawned, ["a"], "the bound keeps the second candidate queued");
+    first.reject(new Error("session await failed"));
+    await settle();
+    assert.deepEqual(failures, ["a:session await failed"], "a rejected completion reaches onFailure exactly once");
+    assert.deepEqual(spawned, ["a", "b"], "the rejected dispatch releases its slot for the next candidate");
+    second.resolve();
+    await scan;
+  } finally {
+    await loop.close();
+  }
+});
+
+test("node auto-dispatch close aborts and settles an in-flight completion", { timeout: 15_000 }, async () => {
+  let aborted = false;
+  const loop = openNodeAutoDispatchLoop({
+    read: async () => [dispatchCandidate("a")],
+    spawn: async (_candidate, signal) => ({
+      completion: new Promise<void>((_resolve, reject) => {
+        signal.addEventListener(
+          "abort",
+          () => {
+            aborted = true;
+            reject(signal.reason ?? new Error("aborted"));
+          },
+          { once: true },
+        );
+      }),
+    }),
+  });
+  const scan = loop.trigger("wake");
+  await settle();
+  await loop.close();
+  await scan;
+  assert.equal(aborted, true, "close must abort the in-flight dispatch signal");
+});
+
+test("node auto-dispatch rejects a non-positive maxConcurrent", () => {
+  for (const maxConcurrent of [0, -1, 1.5])
+    assert.throws(
+      () =>
+        openNodeAutoDispatchLoop({
+          read: async () => [],
+          spawn: async () => undefined,
+          maxConcurrent,
+        }),
+      /maxConcurrent must be a positive integer/u,
+    );
 });

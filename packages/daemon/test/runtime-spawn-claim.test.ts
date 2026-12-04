@@ -18,7 +18,8 @@ for (const boundary of ["context", "census", "preparation"] as const)
       const packageRoot = path.join(rootDir, "task-claim");
       mkdirSync(packageRoot);
       const failure = new Error(`refused at ${boundary}`);
-      let released = 0;
+      let released = 0,
+        observedArrangementId: string | undefined;
       const spawner = makeRuntimeSpawner({
         repoId: "claim-repo",
         rootDir,
@@ -34,7 +35,8 @@ for (const boundary of ["context", "census", "preparation"] as const)
         schedule: () => undefined,
         remote: {
           existing: async () => null,
-          taskContext: async (_taskId, _mission, _review, onClaimed) => {
+          taskContext: async (_taskId, _mission, _review, onClaimed, _purpose, arrangementId) => {
+            observedArrangementId = arrangementId;
             if (acquired)
               onClaimed?.(async () => {
                 released += 1;
@@ -67,7 +69,12 @@ for (const boundary of ["context", "census", "preparation"] as const)
       t.after(() => spawner.close());
       await assert.rejects(
         spawner.spawn(
-          { runtimeInstanceId: definition.instanceId, taskId: "task-claim", dispatchKey: boundary },
+          {
+            runtimeInstanceId: definition.instanceId,
+            taskId: "task-claim",
+            arrangementId: "arrangement-claim",
+            dispatchKey: boundary,
+          },
           {
             actor: { principal: { personId: "owner" }, executor: null },
             source: { kind: "node", nodeId: "node-one" },
@@ -76,4 +83,5 @@ for (const boundary of ["context", "census", "preparation"] as const)
         (error) => error === failure,
       );
       assert.equal(released, acquired ? 1 : 0);
+      assert.equal(observedArrangementId, "arrangement-claim");
     });

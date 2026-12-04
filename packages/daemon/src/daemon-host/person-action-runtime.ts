@@ -1,4 +1,4 @@
-import { createExecutionDelegationEvent } from "@harness-anything/kernel";
+import { DomainConflictError, createExecutionDelegationEvent } from "@harness-anything/kernel";
 import {
   executionDelegationPath,
   readExecutionDelegations,
@@ -51,7 +51,7 @@ export function makePersonActionRuntime(cell: RepoCellRuntimeContext): EntityAct
       fingerprint = stableStringify({ action, actor: binding.actor, source: binding.source }),
       prior = state.operations[opId];
     if (prior && prior.fingerprint !== fingerprint)
-      throw cell.cellCodedError("revision_conflict", "Delegation operation is already owned by another request.");
+      throw new DomainConflictError("revision_conflict", "Delegation operation is already owned by another request.");
     const accepted = cell.store.readEvent(opId);
     if (!prior) {
       const compile = contract.execution.compile;

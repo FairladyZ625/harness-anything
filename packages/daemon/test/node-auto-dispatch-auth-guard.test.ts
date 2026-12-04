@@ -4,6 +4,7 @@ import test from "node:test";
 import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
 import {
   createBackgroundAutoDispatchSessionGuard,
+  isUnconfiguredRemoteEdgeErrorCode,
   openNodeAutoDispatchLoop,
   type NodeAutoDispatchCandidate,
 } from "../src/daemon-host/node-auto-dispatch.ts";
@@ -85,6 +86,52 @@ test("background auto-dispatch guard skips polling without token and latches rej
   const candidates = await poll();
   assert.equal(candidates.length, 1);
   assert.equal(centerCalls, 2);
+});
+
+test("background auto-dispatch forces one refresh and retries candidate polling once", async () => {
+  const tokens: (string | undefined)[] = [];
+  let centerCalls = 0;
+  const guard = createBackgroundAutoDispatchSessionGuard({
+    readPersonalAccessToken: async (_rootDir, rejectedAccessToken) => {
+      tokens.push(rejectedAccessToken);
+      return rejectedAccessToken ? "fresh-personal-token" : "center-rejected-token";
+    },
+    errorCode: (error) =>
+      typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+        ? error.code
+        : undefined,
+  });
+  const candidates = await guard.readIfAuthenticated({ repoId: "canonical", rootDir: "/edge/repo" }, async () => {
+    centerCalls += 1;
+    if (centerCalls === 1)
+      throw Object.assign(new Error("The center rejected the cached token."), {
+        code: "human_confirmation_required",
+      });
+    return [makeCandidate()];
+  });
+  assert.equal(candidates.length, 1);
+  assert.equal(centerCalls, 2);
+  assert.deepEqual(tokens, [undefined, "center-rejected-token"]);
+});
+
+test("background auto-dispatch does not retry when the rejected token cannot be renewed", async () => {
+  let centerCalls = 0;
+  const guard = createBackgroundAutoDispatchSessionGuard({
+    readPersonalAccessToken: async (_rootDir, rejectedAccessToken) =>
+      rejectedAccessToken ? undefined : "center-rejected-token",
+    errorCode: (error) =>
+      typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+        ? error.code
+        : undefined,
+  });
+  const candidates = await guard.readIfAuthenticated({ repoId: "canonical", rootDir: "/edge/repo" }, async () => {
+    centerCalls += 1;
+    throw Object.assign(new Error("The center rejected the cached token."), {
+      code: "human_confirmation_required",
+    });
+  });
+  assert.deepEqual(candidates, []);
+  assert.equal(centerCalls, 1);
 });
 
 test("background auto-dispatch suppresses task-amend on spawn human_confirmation_required", async () => {
@@ -300,4 +347,75 @@ test("remote-edge schedule scheduler pauses on human_confirmation_required with 
   scheduler.close();
 
   assert.deepEqual(scheduledDelays, [60_000], "human_confirmation_required must use 60s human-block retry backoff");
+});
+
+test("node auto-dispatch loop consumes lifetime signal abort before close while preserving unrelated scan failures", async () => {
+  const gatedLoop = (signal: AbortSignal, failure: () => Error) => {
+    let readingResolved = false;
+    let markReading!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      markReading = () => {
+        if (!readingResolved) {
+          readingResolved = true;
+          resolve();
+        }
+      };
+    });
+    let releaseRead!: () => void;
+    const waitRead = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const loop = openNodeAutoDispatchLoop({
+      signal,
+      read: async () => {
+        markReading();
+        await waitRead;
+        throw failure();
+      },
+      spawn: async () => undefined,
+    });
+    return { loop, reading, releaseRead, scan: loop.trigger("replica-confirmed") };
+  };
+
+  const cancelledLifetime = new AbortController();
+  const cancelled = gatedLoop(cancelledLifetime.signal, () => cancelledLifetime.signal.reason as Error);
+  await cancelled.reading;
+  cancelledLifetime.abort(new Error("daemon closed"));
+  const closingCancelled = cancelled.loop.close();
+  cancelled.releaseRead();
+  await closingCancelled;
+  await cancelled.scan;
+
+  const failedLifetime = new AbortController();
+  const failed = gatedLoop(failedLifetime.signal, () => new Error("unrelated dispatch scan failure"));
+  await failed.reading;
+  failedLifetime.abort(new Error("daemon closed"));
+  const closingFailed = failed.loop.close();
+  failed.releaseRead();
+  await assert.rejects(closingFailed, /unrelated dispatch scan failure/u);
+  await assert.rejects(failed.scan, /unrelated dispatch scan failure/u);
+
+  const cancelledRead = Object.assign(new Error("Repository read was cancelled before execution."), {
+    code: "read_aborted",
+  });
+  const readAbortedLoop = gatedLoop(new AbortController().signal, () => cancelledRead);
+  await readAbortedLoop.reading;
+  const closingReadAborted = readAbortedLoop.loop.close();
+  readAbortedLoop.releaseRead();
+  await closingReadAborted;
+  await readAbortedLoop.scan;
+});
+
+test("isUnconfiguredRemoteEdgeErrorCode matches missing, invalid, unreadable, and residue configs", () => {
+  for (const code of [
+    "fleet_edge_config_missing",
+    "fleet_edge_config_invalid",
+    "fleet_edge_config_unreadable",
+    "fleet_edge_config_workspace_residue",
+  ]) {
+    assert.equal(isUnconfiguredRemoteEdgeErrorCode(code), true, code);
+  }
+  for (const code of ["authorization_denied", "human_confirmation_required", undefined, null]) {
+    assert.equal(isUnconfiguredRemoteEdgeErrorCode(code), false);
+  }
 });

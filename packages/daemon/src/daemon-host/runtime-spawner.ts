@@ -20,11 +20,9 @@ import type { RuntimeHandoffCheckpoint } from "./runtime-handoff-store.ts";
 import { readDispatchLifecycle, readyDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import path from "node:path";
 import type { CanonicalEventStore } from "@harness-anything/kernel";
 import {
   clampPermissionMode,
-  resolveScheduledPermissionMode,
   runtimeDefinitionSnapshotArtifact,
   runtimeSessionIdFromActor,
   submissionDigest,
@@ -105,7 +103,11 @@ import {
 } from "./runtime-spawn-process.ts";
 import { isStructuredSuccessResult, parseProviderFrame } from "./runtime-spawn-provider-frames.ts";
 import { publishRuntimeEvent as publishRuntimeEventImpl } from "./runtime-spawn-provider-stream.ts";
-import { runtimeProcessTreeStopped } from "./runtime-spawn-settlement.ts";
+import {
+  releaseFailedTaskClaim,
+  runtimeProcessTreeStopped,
+  type RuntimeTaskClaimScope,
+} from "./runtime-spawn-settlement.ts";
 import * as runtimeSpawnerDelegates from "./runtime-spawner-delegates.ts";
 import { runtimeBindingForDispatch } from "./runtime-spawn-types.ts";
 import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
@@ -177,12 +179,23 @@ import { requireTaskWriterAdmission } from "./runtime-dispatch-admission.ts";
 import * as taskDispatchAdmission from "./task-dispatch-admission.ts";
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { admitTaskDispatch, runtimeDispatchIdentity } from "./task-dispatch-recovery.ts";
+import {
+  attachTaskThreadControllerToSpawner,
+  createTaskThreadSpawnerSurface,
+  registerSpawnedTaskThreadTurn,
+} from "./task-thread-spawner-bridge.ts";
 import { runtimeSpawnReceipt } from "../runtime-engine/runtime-spawn-receipt.ts";
+import {
+  activeRuntimeQueries,
+  pendingSteerReceiptFlusher,
+  runtimeSpawnerCloser,
+  scheduleRuntimeLiveness,
+} from "./runtime-spawner-active-queries.ts";
+import { scheduledRuntimePayload } from "./runtime-spawner-scheduled-payload.ts";
 export const resultMediaType = "text/plain; charset=utf-8" as const;
 const { providerErrorLimit } = daemonRuntimePolicy.defaultValue.process;
 // Captured at module level: spawnAttempt's local `process` names the launched RuntimeProcess.
 const hostPlatform = process.platform;
-type RuntimeTaskClaimScope = { release?: () => Promise<void> };
 interface SpawnAttemptOptions {
   readonly inheritedFallback?: RuntimeFallbackAttempt;
   readonly trustedSchedule?: TrustedScheduleRuntime;
@@ -201,24 +214,6 @@ interface SpawnAttemptOptions {
   readonly trustedManagedCwd?: TrustedManagedCwdKind;
 }
 
-function releaseFailedTaskClaim<Args extends unknown[]>(
-  spawn: (claim: RuntimeTaskClaimScope, ...args: Args) => Promise<JsonObject>,
-): (...args: Args) => Promise<JsonObject> {
-  return async (...args) => {
-    const claim: RuntimeTaskClaimScope = {};
-    try {
-      return await spawn(claim, ...args);
-    } catch (error) {
-      try {
-        await claim.release?.();
-      } catch (releaseError) {
-        throw new AggregateError([error, releaseError], "Runtime spawn and task claim release both failed.");
-      }
-      throw error;
-    }
-  };
-}
-
 export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
   const dispatchState = input.runtimeInstanceDispatchState ?? createRuntimeInstanceDispatchState();
   const activeRuntimeHandles = new Map<string, ActiveRuntime>(),
@@ -235,6 +230,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       perOwnerCapacity: daemonRuntimePolicy.defaultValue.runtime.modelSlots.perOwnerCapacity,
     });
   const ownsModelSlotQueue = input.modelSlotQueue === undefined;
+  const activeQueries = activeRuntimeQueries(activeRuntimeHandles);
   let fallbackClosed = false;
   const fallbackAbort = new AbortController();
   const spawnAttempt = releaseFailedTaskClaim(spawnClaimAttempt);
@@ -267,6 +263,9 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       return spawnAttempt(payload, binding, {
         preparedWorktree,
         recoveryRequested: options?.recoveryRequested === true,
+        ...(options?.handoffFromRuntimeSessionId
+          ? { handoffFromRuntimeSessionId: options.handoffFromRuntimeSessionId }
+          : {}),
       });
     },
     runtimeResultText: (active, code, outcome) =>
@@ -323,6 +322,12 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       }),
     ...(input.onPendingSteerReceipt ? { triggerSteerReceiptFlush: input.onPendingSteerReceipt } : {}),
   };
+  const taskThreadBridge = attachTaskThreadControllerToSpawner(extracted, {
+    closeSignal: fallbackAbort.signal,
+    isClosing: () => fallbackClosed,
+  });
+  const taskThreads = taskThreadBridge?.controller;
+  const unregisterTaskThreadObserver = taskThreadBridge?.unregisterObserver;
   async function spawnClaimAttempt(
     claim: RuntimeTaskClaimScope,
     payload: JsonObject,
@@ -399,6 +404,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
           : requiredRuntimeSpawnText(payload.taskId, "taskId"),
       requestedExecutionId =
         payload.executionId === undefined ? undefined : requiredRuntimeSpawnText(payload.executionId, "executionId"),
+      requestedArrangementId =
+        payload.arrangementId === undefined
+          ? undefined
+          : requiredRuntimeSpawnText(payload.arrangementId, "arrangementId"),
       decisionReviewTarget = parseDecisionReviewTarget(payload.reviewTarget),
       taskReviewTarget = parseTaskReviewTarget(payload.reviewTarget),
       providerSessionId =
@@ -430,6 +439,8 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
               (release) => {
                 claim.release = release;
               },
+              undefined,
+              requestedArrangementId,
             )
           : null,
       projection = input.remote ? null : requiredRuntimeProjection(input);
@@ -503,15 +514,12 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         requestedDispatchId && projection
           ? projection.readRuntimeDispatchById(requestedDispatchId)?.event.payload.dispatchKey
           : undefined,
-      arrangementId =
-        payload.arrangementId !== undefined
-          ? requiredRuntimeSpawnText(payload.arrangementId, "arrangementId")
-          : arrangementKey &&
-              (inheritedFallback?.rootDispatchKey === arrangementKey ||
-                resumeKey === arrangementKey ||
-                resumeKey?.startsWith(`${arrangementKey}:fallback:`))
-            ? arrangement?.id
-            : undefined;
+      continuesArrangement =
+        arrangementKey !== undefined &&
+        (inheritedFallback?.rootDispatchKey === arrangementKey ||
+          resumeKey === arrangementKey ||
+          resumeKey?.startsWith(`${arrangementKey}:fallback:`)),
+      arrangementId = requestedArrangementId ?? (continuesArrangement ? arrangement?.id : undefined);
     if (taskId && !input.remote && !reviewerBinding) {
       if (
         !dryRun &&
@@ -1552,7 +1560,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
               },
             }
           : {}),
-        ...(!taskId && !reviewerBinding && !decisionReviewTarget && daemonRoute
+        ...(!taskId &&
+        daemonRoute &&
+        ((Boolean(input.remote) && decisionReviewTarget && reviewerBinding) ||
+          (!reviewerBinding && !decisionReviewTarget))
           ? {
               execution: {
                 repoId: input.repoId,
@@ -1562,7 +1573,8 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                 dispatchId: newDispatchId,
                 taskId: null,
                 executionId: null,
-                role: dispatchRole === "read-only" ? "read-only" : "session",
+                role: decisionReviewTarget ? "reviewer" : dispatchRole === "read-only" ? "read-only" : "session",
+                ...(decisionReviewTarget ? { surfaces: [], reviewDecisionId: decisionReviewTarget.decisionId } : {}),
               },
             }
           : {}),
@@ -1709,6 +1721,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       mcpPolicy: launchedMcpPolicy ?? null,
       agent,
       role: dispatchRole ?? null,
+      ...(payload.thread === true ? { threadMode: true } : {}),
       delegatedBy,
       squadId: squad?.squadId ?? null,
       publicationOwner,
@@ -1743,6 +1756,20 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       throw runtimeSpawnError("daemon_closed", "Runtime spawner closed.");
     }
     activeRuntimeHandles.set(runtimeSessionId, active);
+    registerSpawnedTaskThreadTurn(taskThreads, {
+      payload,
+      taskId: taskBinding?.taskId,
+      agentId: agent?.id ?? null,
+      role: dispatchRole ?? null,
+      instanceId: definition.instanceId,
+      model: definition.model,
+      permissionMode: launchedPermissionMode ?? null,
+      mcpPolicy: launchedMcpPolicy ?? null,
+      dispatchId: newDispatchId,
+      runtimeSessionId,
+      kindId: declaredKindId,
+      binding: activeBinding,
+    });
     input.recordLifecycle?.({
       event: "runtime_spawn",
       runtimeSessionId,
@@ -1750,23 +1777,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       ...(runtimeProcess.pid === undefined ? {} : { pid: runtimeProcess.pid }),
       ...readDispatchStageClock(),
     });
-    if (!runtimeProcess.cloud)
-      input.schedule(async () => {
-        await publishRuntimeEvent(
-          "runtime_session_liveness_changed",
-          {
-            runtimeSessionId,
-            liveness: "live",
-            ...(runtimeProcess.pid !== globalThis.process.pid &&
-            Number.isSafeInteger(runtimeProcess.pid) &&
-            runtimeProcess.pid > 1
-              ? { processGroupPid: runtimeProcess.pid }
-              : {}),
-          },
-          randomUUID(),
-          binding,
-        );
-      }, activeBinding);
+    scheduleRuntimeLiveness(input, runtimeProcess, runtimeSessionId, binding, activeBinding, publishRuntimeEvent);
     // Attachment can refuse: a present workspace the liveness watcher cannot open is a real fault, not a
     // reason to run unwatched. The process is already launched, so the failed-launch path retires
     // it — terminate, release, and drop the stream — instead of leaving a live worker owned by a
@@ -1892,28 +1903,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         onPrepared,
       }),
     spawnScheduled: (scheduled: TrustedScheduleSpawn, binding: RuntimeBinding) => {
-      const agentPermissionMode = input.resolveAgent?.(scheduled.agentId)?.permissionMode,
-        scheduledPermissionMode = resolveScheduledPermissionMode({
-          ...(agentPermissionMode === undefined ? {} : { agentPermissionMode }),
-          scheduleDefault: "bypass",
-        });
-      return spawnAttempt(
-        {
-          agentId: scheduled.agentId,
-          prompt: scheduled.mission,
-          dispatchKey: `${scheduled.scheduleId}:${scheduled.occurrenceId}:${scheduled.claimFence}`,
-          cwd:
-            scheduled.cwd === input.rootDir
-              ? { scope: "repo-root" }
-              : { scope: "repo-relative", path: path.relative(input.rootDir, scheduled.cwd) },
-          ...(scheduled.effort ? { effort: scheduled.effort } : {}),
-          ...(scheduled.fast === undefined ? {} : { fast: scheduled.fast }),
-          // Honor declared Agent ceilings; only undeclared scheduled Agents take the headless bypass default.
-          ...(agentPermissionMode === undefined ? { permissionMode: scheduledPermissionMode } : {}),
-        },
-        binding,
-        { trustedSchedule: scheduled },
-      );
+      const agentPermissionMode = input.resolveAgent?.(scheduled.agentId)?.permissionMode;
+      return spawnAttempt(scheduledRuntimePayload(input.rootDir, scheduled, agentPermissionMode), binding, {
+        trustedSchedule: scheduled,
+      });
     },
     /** The same trusted-schedule channel for a caller-assembled payload: a scheduled Squad run's
      * leader turns carry the squad decision protocol, so their spawn comes from the coordinator. */
@@ -1933,41 +1926,22 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
       binding: RuntimeBinding,
       options?: { readonly remoteControlRequestId?: string; readonly remoteControlOpId?: string },
     ) => steerRuntime(extracted, payload, binding, options),
-    activeRuntimeSessionIds: (): readonly string[] => [...activeRuntimeHandles.keys()],
-    activeRuntimeCount: (): number => activeRuntimeHandles.size,
-    isRuntimeActive: (runtimeSessionId: string): boolean => {
-      const runtimeHandles = activeRuntimeHandles;
-      return runtimeHandles.has(runtimeSessionId);
-    },
-    activeDispatchId: (runtimeSessionId: string): string | null => {
-      const runtimeHandles = activeRuntimeHandles;
-      return runtimeHandles.get(runtimeSessionId)?.dispatchId ?? null;
-    },
-    activeRuntimeForSelector: (
-      selector: { readonly dispatchId: string } | { readonly runtimeSessionId: string },
-    ): { readonly runtimeSessionId: string; readonly dispatchId: string } | null => {
-      const runtimeHandles = activeRuntimeHandles;
-      if ("runtimeSessionId" in selector) {
-        const active = runtimeHandles.get(selector.runtimeSessionId);
-        return active ? { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId } : null;
-      }
-      for (const active of runtimeHandles.values()) {
-        if (active.dispatchId === selector.dispatchId)
-          return { runtimeSessionId: active.runtimeSessionId, dispatchId: active.dispatchId };
-      }
-      return null;
-    },
-    flushPendingSteerReceipts: async (defaultBinding?: RuntimeBinding): Promise<void> => {
-      const { flushAllPendingSteerReceipts } = await import("./runtime-spawn-active.ts");
-      await flushAllPendingSteerReceipts(extracted, (id) => activeRuntimeHandles.get(id)?.binding, defaultBinding);
-    },
+    ...activeQueries,
+    flushPendingSteerReceipts: pendingSteerReceiptFlusher(extracted, activeRuntimeHandles),
+    ...createTaskThreadSpawnerSurface(taskThreads),
     isIdle: () => activeRuntimeHandles.size === 0 && exiting.size === 0,
-    close: () => {
-      fallbackClosed = true;
-      fallbackAbort.abort(new DOMException("Runtime spawner closed.", "AbortError"));
-      if (ownsModelSlotQueue) modelSlotQueue.close();
-      return closeRuntimes(extracted);
-    },
+    close: runtimeSpawnerCloser({
+      abort: fallbackAbort,
+      closeTaskThreads: () => taskThreads?.close(),
+      closeModelSlotQueue: () => {
+        if (ownsModelSlotQueue) modelSlotQueue.close();
+      },
+      closeRuntimes: () => closeRuntimes(extracted),
+      markClosed: () => {
+        fallbackClosed = true;
+      },
+      unregisterTaskThreadObserver,
+    }),
   };
   async function publishRuntimeEvent<T extends RuntimeEventType>(
     type: T,

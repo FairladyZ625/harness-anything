@@ -9,7 +9,7 @@ import {
 } from "../src/domain/transition-document-readiness.ts";
 import {
   assessTransitionDocument,
-  missingChineseCloseoutSections,
+  missingPublicPrCloseoutSections,
   submissionFromCloseout,
   assertTransitionDocumentReady,
   getTaskActionForTransition,
@@ -80,13 +80,12 @@ const planTemplate = readFileSync(
 
 test("transition document bindings enumerate canonical consumers and omit work closeout without a transition", () => {
   assert.deepEqual(
-    ["task.start", "runtime.run", "squad.run", "decision.accept", "agent.install", "squad.install"].map(
+    ["task.start", "runtime.run", "decision.accept", "agent.install", "squad.install"].map(
       (transition) => `${transition}:${requireTransitionDocumentKind(transition)}`,
     ),
     [
       "task.start:task.plan",
       "runtime.run:task.plan",
-      "squad.run:task.plan",
       "decision.accept:decision.body",
       "agent.install:agent.instructions",
       "squad.install:squad.roster",
@@ -94,7 +93,9 @@ test("transition document bindings enumerate canonical consumers and omit work c
   );
   // dec_E369B8616F50A6208B293997E7 CH2: a closeout is authored prose. `task.complete` names no
   // readiness-judged document, so completion never compares it to a scaffold and never rejects it
-  // for retaining a template sentence. `work.closeout` still has no transition of its own.
+  // for retaining a template sentence. `work.closeout` still has no transition of its own, and
+  // `squad.run` retired with the legacy JSON-Oracle Squad engine.
+  assert.throws(() => requireTransitionDocumentKind("squad.run"), /no canonical document binding/u);
   assert.throws(() => requireTransitionDocumentKind("task.complete"), /no canonical document binding/u);
   assert.throws(() => requireTransitionDocumentKind("work.closeout"), /no canonical document binding/u);
 });
@@ -544,10 +545,13 @@ test("the lightweight closeout submits without risk sections and keeps its own V
 });
 
 test("the bilingual closeout judgment reads authored aliases and names only missing required sections", () => {
-  assert.deepEqual(missingChineseCloseoutSections("# Closeout\n\n## Summary\n\nEnglish only.\n"), ["摘要", "验证"]);
+  assert.deepEqual(missingPublicPrCloseoutSections("# Closeout\n\n## Summary\n\nEnglish only.\n").chinese, [
+    "摘要",
+    "验证",
+  ]);
   const bilingual =
     "# Closeout\n\n## 概要\n\n中文摘要。\n\n## 改动\n\n- 中文改动。\n\n## 验证记录\n\n- 退出码 0。\n\n## 剩余风险\n\n- 无。\n";
-  assert.deepEqual(missingChineseCloseoutSections(bilingual), []);
+  assert.deepEqual(missingPublicPrCloseoutSections(bilingual).chinese, []);
   const bodies = chineseCloseoutSectionBodies(bilingual);
   assert.equal(bodies.Summary, "中文摘要。");
   assert.equal(bodies["What Changed"], "- 中文改动。");
@@ -556,8 +560,10 @@ test("the bilingual closeout judgment reads authored aliases and names only miss
 });
 
 test("an empty required Chinese section is missing even when its heading exists", () => {
-  assert.deepEqual(missingChineseCloseoutSections("# Closeout\n\n## 摘要\n\n## 验证\n\n- 退出码 0。\n"), ["摘要"]);
-  assert.deepEqual(missingChineseCloseoutSections("# Closeout\n\n## Summary\n\nEnglish.\n\n## 验证\n\n"), [
+  assert.deepEqual(missingPublicPrCloseoutSections("# Closeout\n\n## 摘要\n\n## 验证\n\n- 退出码 0。\n").chinese, [
+    "摘要",
+  ]);
+  assert.deepEqual(missingPublicPrCloseoutSections("# Closeout\n\n## Summary\n\nEnglish.\n\n## 验证\n\n").chinese, [
     "摘要",
     "验证",
   ]);
@@ -575,4 +581,32 @@ test("the bilingual closeout table is the published Chinese section order and al
   );
   assert.deepEqual(chineseCloseoutSections[0]?.aliases, ["摘要", "概要"]);
   assert.deepEqual(chineseCloseoutSections[2]?.aliases, ["验证", "验证记录", "验证结果"]);
+});
+
+test("missingPublicPrCloseoutSections judges English and Chinese required sections together", () => {
+  assert.deepEqual(missingPublicPrCloseoutSections("# Closeout\n\n## 摘要\n\n仅中文。\n\n## 验证\n\n- 退出码 0。\n"), {
+    english: ["Summary", "What Changed", "Verification"],
+    chinese: [],
+    all: ["Summary", "What Changed", "Verification"],
+  });
+  assert.deepEqual(
+    missingPublicPrCloseoutSections(
+      "# Closeout\n\n## Summary\n\nS.\n\n## What Changed\n\nC.\n\n## Verification\n\nV.\n",
+    ),
+    {
+      english: [],
+      chinese: ["摘要", "验证"],
+      all: ["摘要", "验证"],
+    },
+  );
+  assert.deepEqual(
+    missingPublicPrCloseoutSections(
+      "# Closeout\n\n## Summary\n\n<!-- only comment -->\n\n## What Changed\n\nC.\n\n## Verification\n\nV.\n\n## 摘要\n\n摘。\n\n## 验证\n\n<!-- comment -->\n",
+    ),
+    {
+      english: ["Summary"],
+      chinese: ["验证"],
+      all: ["Summary", "验证"],
+    },
+  );
 });

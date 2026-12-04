@@ -72,7 +72,12 @@ test("retired People mutations are absent from the durable authorization invento
   // task_72457562bfa00acb8aa018d482 (dec_A7A88E2079CA1DE548234A6CC3) adds Commander PR 1 runtime-report (193 -> 194).
   // task_0cb0602df0442361e46ff018e9 (dec_D75C5F36D3E0C4D2346D4B3961) adds KB S1 kb-put & kb-mount (194 -> 196).
   // task_9765ac6aeefa19de69310e2b6c (dec_D75C5F36D3E0C4D2346D4B3961/CH3) adds KB S3 kb-publish (196 -> 197).
+  // task_ee311f26260dffe0cb9b81d579 (dec_A7A88E2079CA1DE548234A6CC3) retires squad-run & squad-cancel (197 -> 195).
+  // task_204f69de81190a1cfe94bc04aa adds host-local edge-auto-upgrade (195 -> 196).
+  // task_ea455c1073c11c23c40de1fafb adds host-local ceo-reset-session (196 -> 197).
   assert.equal(durablePolicyActions.length, 197);
+  assert.equal(durablePolicyActions.includes("squad-run"), false);
+  assert.equal(durablePolicyActions.includes("squad-cancel"), false);
   for (const kind of ["cli-local-effects", "package-assets-build", "daemon-local-state", "preset-convert-local"]) {
     assert.equal(durablePolicyActions.includes(kind), false);
     assert.equal(durableActionKinds.includes(kind), false);
@@ -80,6 +85,7 @@ test("retired People mutations are absent from the durable authorization invento
   assert.equal(durablePolicyActions.includes("task-witness-run"), true);
   assert.equal(durablePolicyActions.includes("migrate-storage"), true);
   assert.equal(durablePolicyActions.includes("daemon-node-auto-claim"), true);
+  assert.equal(durablePolicyActions.includes("edge-auto-upgrade"), true);
   assert.equal(durablePolicyActions.includes("task-adjudicate"), false);
   assert.equal(durablePolicyActions.includes("task-code-doc-reconcile"), false);
   assert.equal(durablePolicyActions.includes("task-code-doc-repoint"), false);

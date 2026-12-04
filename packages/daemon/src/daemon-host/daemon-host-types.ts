@@ -1,6 +1,5 @@
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import type { DaemonHomeOverviewResult } from "./home/home-overview-types.ts";
-import type { SquadControlResult } from "./squad-control-result.ts";
 import {
   type AuthorizationDecision,
   type DaemonRepoMode,
@@ -93,11 +92,7 @@ export interface DaemonHost {
     params: JsonObject,
   ) => Promise<DaemonAuthenticationContext["oidcPrincipal"]>;
   readonly parkedWaitSignal: AbortSignal;
-  readonly run: (
-    repoId: string,
-    action: RepoTaskAction,
-    auth: DaemonAuthenticationContext,
-  ) => Promise<WriteReceipt | SquadControlResult>;
+  readonly run: (repoId: string, action: RepoTaskAction, auth: DaemonAuthenticationContext) => Promise<WriteReceipt>;
   readonly presetRun: (
     repoId: string,
     action: RepoTaskAction,
@@ -141,7 +136,17 @@ export interface DaemonHost {
   ) => Promise<JsonObject>;
   readonly residentCeo: (
     repoId: string,
-    operation: "config" | "start" | "stop" | "status" | "chat" | "history" | "proposals" | "approve" | "reject",
+    operation:
+      | "config"
+      | "reset-session"
+      | "start"
+      | "stop"
+      | "status"
+      | "chat"
+      | "history"
+      | "proposals"
+      | "approve"
+      | "reject",
     payload: JsonObject,
     auth: DaemonAuthenticationContext,
   ) => Promise<JsonObject>;
@@ -312,6 +317,17 @@ export interface DaemonHost {
     }[];
     readonly repos: readonly RepoCellStatus[];
     readonly fleetVersionWarnings?: readonly string[];
+    readonly edgeAutoUpgrade?: {
+      readonly enabled: boolean;
+      readonly configuration: string;
+      readonly decision: OperationalStatus.EdgeAutoUpgradePhase;
+      readonly targetCommit: string | null;
+      readonly reason: string;
+      readonly lockHeld: boolean;
+      readonly blockedCommitCount: number;
+      readonly activeRuntimeCount: number;
+      readonly activeDispatchStreamCount: number;
+    };
     readonly summary: string;
   };
   /** Lightweight queue snapshot from loaded cells only; no registry/build/cell re-read. */
@@ -328,6 +344,7 @@ export interface DaemonHost {
     readonly reasons: readonly string[];
   };
   readonly configureNodeAutoClaim: (policy: unknown, auth: DaemonAuthenticationContext) => Promise<JsonObject>;
+  readonly configureEdgeAutoUpgrade: (request: unknown, auth: DaemonAuthenticationContext) => Promise<JsonObject>;
   readonly pendingFleetDeliveries: () => number;
   readonly startAttachments: () => void;
   readonly attachmentsSettled: () => Promise<void>;

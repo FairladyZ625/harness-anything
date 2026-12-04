@@ -135,6 +135,7 @@ export function writeProviderStub(
   kindId: "claude" | "codex",
   argsTarget?: string,
   lineDelayMs = 40,
+  includeCacheMetrics = false,
 ): string {
   const lines =
     kindId === "claude"
@@ -214,7 +215,9 @@ export function writeProviderStub(
           },
           {
             type: "turn.completed",
-            usage: { input_tokens: 1, output_tokens: 1 },
+            usage: includeCacheMetrics
+              ? { input_tokens: 10, cached_input_tokens: 4, output_tokens: 1 }
+              : { input_tokens: 1, output_tokens: 1 },
           },
         ];
   const structuredFlag =

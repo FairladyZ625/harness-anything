@@ -25,6 +25,7 @@ import { runLedgerAuditExport, runLedgerAuditVerify, runTaskDeliveryCertificate 
 import { parseBackupRetentionInvocation, runBackupRetention } from "./cli/thin-command-backup-retention.ts";
 import { runDoctorHealth } from "./cli/thin-command-doctor-health.ts";
 import { renderCliReceipt } from "./cli/receipt-render-registry.ts";
+import { exportSubmissionArtifacts } from "./cli/submission-artifact-export.ts";
 import { presentTaskList } from "./cli/task-list-presentation.ts";
 import { withFactStatementGuidance, withTitleFocusGuidance } from "./cli/guidance-plane.ts";
 import {
@@ -60,7 +61,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     (command === "restore" && !argv.includes("--drill") && !argv.includes("--help")) ||
     command === "events" ||
     (command === "migrate" &&
-      ["ledger", "completion", "agent-declaration", "settings", "writer-epoch"].includes(
+      ["ledger", "completion", "agent-declaration", "settings", "writer-epoch", "pg"].includes(
         argv[firstCliCommandIndex(argv) + 1] ?? "",
       ))
   ) {
@@ -136,7 +137,9 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     command === "daemon" ||
     command === "gui" ||
     command === "fde" ||
-    (command === "edge" && argv[firstCliCommandIndex(argv) + 1] === "upgrade") ||
+    (command === "edge" &&
+      (argv[firstCliCommandIndex(argv) + 1] === "upgrade" ||
+        argv[firstCliCommandIndex(argv) + 1] === "auto-upgrade")) ||
     (command === "fleet" && argv[firstCliCommandIndex(argv) + 1] === "center")
   ) {
     const { runDaemonControl } = await import("./daemon/control.ts");
@@ -181,6 +184,10 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
       );
     dispatchMeasured = true;
     cliPhaseEnd("dispatch", dispatchStartedAt);
+    if (typedCommand.id === "task-artifact-read" && typedCommand.artifactExportDir && receipt.ok === true) {
+      await exportSubmissionArtifacts(typedCommand.artifactExportDir, receipt.artifacts);
+      if (!typedCommand.json) receipt = { ...receipt, exportedTo: typedCommand.artifactExportDir };
+    }
     const renderStartedAt = cliPhaseStart();
     if (typedCommand.action.kind === "doc-show" && receipt.ok === true && typeof receipt.evidenceFile === "string") {
       await renderDocumentDescriptor(receipt, typedCommand);

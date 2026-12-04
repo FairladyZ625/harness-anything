@@ -1,6 +1,6 @@
 import { runtimeErrorCode } from "../../runtime-engine/runtime-spawn-errors.ts";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import type { createReplicaStatusTracker } from "./replica-status.ts";
+import type { createReplicaStatusTracker, ReplicaSyncPhase } from "./replica-status.ts";
 import type { createNodeSessionStatus } from "./node-session-status.ts";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -125,6 +125,55 @@ export function withFleetRequestMetrics(
   };
 }
 
+export interface ReplicationSessionControl {
+  readonly setPhase: (phase: ReplicaSyncPhase) => void;
+  readonly registerWakeWait: (wake: () => void) => () => void;
+}
+
+export interface ReplicationOwnerEntry {
+  readonly socket: TLSSocket;
+  readonly daemonInstanceId?: string;
+  readonly evict: (reason: string) => void;
+  readonly probeLiveness: (timeoutMs: number) => Promise<boolean>;
+}
+
+export function isReplicationOwnerConnected(
+  owners: ReadonlyMap<string, ReplicationOwnerEntry>,
+  slotKey: string,
+): boolean {
+  const owner = owners.get(slotKey);
+  return owner !== undefined && !owner.socket.destroyed;
+}
+
+export function connectedReplicationNodeIds(owners: ReadonlyMap<string, ReplicationOwnerEntry>): Set<string> {
+  return new Set([...owners].flatMap(([key, owner]) => (owner.socket.destroyed ? [] : [key.split("\0", 1)[0]!])));
+}
+
+async function awaitProbeForIncoming(
+  previous: ReplicationOwnerEntry,
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return false;
+  return await new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      resolve(false);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    void previous.probeLiveness(timeoutMs).then(
+      (alive) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(alive);
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(false);
+      },
+    );
+  });
+}
+
 export async function serve(
   socket: TLSSocket,
   options: FleetCenterOptions,
@@ -138,7 +187,7 @@ export async function serve(
     errorReply: (error: unknown) => Delivery,
   ) => Promise<Delivery>,
   sessions: Map<string, Set<TLSSocket>>,
-  replicationOwners: Map<string, TLSSocket>,
+  replicationOwners: Map<string, ReplicationOwnerEntry>,
   nodeSessions: Pick<ReturnType<typeof createNodeSessionStatus>, "hello" | "online" | "failure">,
   replicaStatus: Pick<
     ReturnType<typeof createReplicaStatusTracker>,
@@ -176,7 +225,24 @@ export async function serve(
   let pendingReplicationStart: Extract<ReplicationFrame, { readonly type: "replica.start" }> | null = null;
   let replicationMode = false,
     replicationStarted = false,
+    replicationSuperseded = false,
     sessionFailure = false;
+  let replicationPhase: ReplicaSyncPhase | null = null;
+  let wakeReplicationWait: (() => void) | null = null;
+  let activeReplicationProbe: Promise<boolean> | null = null;
+  let inboundActivityWaiters: Array<() => void> = [];
+  let drainActivityWaiters: Array<() => void> = [];
+  const notifyInboundActivity = (): void => {
+    const pending = inboundActivityWaiters;
+    inboundActivityWaiters = [];
+    for (const notify of pending) notify();
+  };
+  const notifyDrainActivity = (): void => {
+    const pending = drainActivityWaiters;
+    drainActivityWaiters = [];
+    for (const notify of pending) notify();
+  };
+  socket.on("drain", notifyDrainActivity);
   const untrackSocket = (node: string) => {
     const live = sessions.get(node);
     if (!live) return;
@@ -201,16 +267,17 @@ export async function serve(
     sessionFailure = true;
   };
   socket.on("error", (error) => {
-    if (!sessionFailure) recordFailure(error, "connection_error");
+    if (!replicationSuperseded && !sessionFailure) recordFailure(error, "connection_error");
   });
   socket.once("close", () => {
-    if (!replicationStarted || nodeId === null) return;
+    if (!replicationStarted || nodeId === null || replicationSuperseded) return;
     nodeSessions.online(nodeId);
     if (!sessionFailure)
       recordFailure(new Error("Replication TLS connection closed without a reported cause"), "connection_closed");
   });
   const replicationFrames: ReplicationFrame[] = [];
   const replicationWaiters: ((frame: ReplicationFrame) => void)[] = [];
+  const sessionCapabilities = new Set<string>();
   const reader = new FleetUtf8LineDecoder(),
     transfers = new FleetTransferAssembler({
       direction: "request",
@@ -222,6 +289,7 @@ export async function serve(
     }),
     window: SessionWindow = {
       holderId: randomUUID(),
+      capabilities: sessionCapabilities,
       // bytesWritten includes queued writes; subtract the bytes still held by the writable.
       drainedBytes: () => socket.bytesWritten - socket.writableLength,
       requestRepos: new Map(),
@@ -329,7 +397,19 @@ export async function serve(
       if (!socket.write(line)) {
         if (nodeId !== null && replicationRepoId !== null)
           replicaStatus.recordActivity({ nodeId, repoId: replicationRepoId }, "waiting_socket_drain");
-        await untilAborted(() => once(socket, "drain", { signal: disconnected.signal }), disconnected.signal);
+        replicationPhase = "waiting_socket_drain";
+        const writeTimeoutMs =
+          options.replicationWriteTimeoutMs ?? daemonProtocolFleetPolicy.defaultValue.fleet.replicationIdleTimeoutMs;
+        const drainSignal = Number.isFinite(writeTimeoutMs)
+          ? AbortSignal.any([disconnected.signal, AbortSignal.timeout(Math.max(1, writeTimeoutMs))])
+          : disconnected.signal;
+        try {
+          await untilAborted(() => once(socket, "drain", { signal: drainSignal }), drainSignal);
+        } catch (error) {
+          if (drainSignal.aborted && !disconnected.signal.aborted)
+            throw new FleetFault("replica_write_timeout", "Replication socket write drain timed out.", true);
+          throw error;
+        }
       }
     },
     receive: async (signal) => {
@@ -359,65 +439,173 @@ export async function serve(
       }),
     ).catch((error) => consumeKnownError(error));
   };
-  // Keep the live owner: replacing it on every start lets two resident reconnect loops endlessly
-  // evict each other. Command sessions and other node/repository pairs remain independent.
-  const startReplication = (
+  const probeOwnerLiveness = async (timeoutMs: number): Promise<boolean> => {
+    if (socket.destroyed || replicationSuperseded || disconnected.signal.aborted) return false;
+    if (
+      replicationPhase === null ||
+      replicationPhase === "authorizing" ||
+      replicationPhase === "waiting_backup" ||
+      replicationPhase === "waiting_shared_backup" ||
+      replicationPhase === "installing_backup"
+    ) {
+      return true;
+    }
+    const bytesAtProbeStart = socket.bytesWritten;
+    wakeReplicationWait?.();
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (alive: boolean): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        inboundActivityWaiters = inboundActivityWaiters.filter((fn) => fn !== onAlive);
+        drainActivityWaiters = drainActivityWaiters.filter((fn) => fn !== onDrainAlive);
+        socket.off("close", onDead);
+        disconnected.signal.removeEventListener("abort", onDead);
+        resolve(alive);
+      };
+      const onAlive = () => finish(true);
+      const onDrainAlive = () => finish(true);
+      const onDead = () => finish(false);
+      inboundActivityWaiters.push(onAlive);
+      if (
+        replicationPhase === "waiting_socket_drain" ||
+        replicationPhase === "sending_backup" ||
+        replicationPhase === "sending_objects" ||
+        replicationPhase === "sending_commits"
+      ) {
+        drainActivityWaiters.push(onDrainAlive);
+      }
+      socket.once("close", onDead);
+      disconnected.signal.addEventListener("abort", onDead, { once: true });
+      const timer = setTimeout(
+        () => {
+          if (
+            replicationPhase === "waiting_backup" ||
+            replicationPhase === "waiting_shared_backup" ||
+            replicationPhase === "installing_backup" ||
+            ((replicationPhase === "sending_backup" || replicationPhase === "sending_commits") &&
+              !socket.writableNeedDrain &&
+              socket.bytesWritten > bytesAtProbeStart)
+          ) {
+            finish(true);
+            return;
+          }
+          finish(false);
+        },
+        Math.max(1, timeoutMs),
+      );
+      timer.unref?.();
+    });
+  };
+  // Same-instance reconnects evict stale half-open sockets immediately; distinct or legacy instances
+  // run a bounded keepalive probe first so live owners stay protected against duplicate ping-pong.
+  const startReplication = async (
     node: string,
     frame: Extract<ReplicationFrame, { readonly type: "replica.start" }>,
-  ): void => {
-    const key = replicationSlotKey({ nodeId: node, repoId: frame.repoId }),
-      previous = replicationOwners.get(key);
-    if (previous && previous !== socket && !previous.destroyed) {
-      replicationMode = true;
-      recordFailure(
-        new FleetFault(
-          "replica_duplicate_connection",
-          "This node already has a live replication connection for this repository",
-        ),
-        "replica_duplicate_connection",
-      );
-      socket.end(
-        serializeReplicationFrame({
-          type: "replica.reject",
-          code: "replica_duplicate_connection",
-          message:
-            "replica_duplicate_connection: This node already has a live replication connection for this repository; stop the other daemon before retrying.",
-          centerBuildCommit: daemonBuildStamp().commit,
-          taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
-        }),
-      );
-      return;
+  ): Promise<void> => {
+    replicationMode = true;
+    const key = replicationSlotKey({ nodeId: node, repoId: frame.repoId });
+    const probeTimeoutMs =
+      options.replicationProbeTimeoutMs ?? daemonProtocolFleetPolicy.defaultValue.transport.connectTimeoutMs;
+    for (;;) {
+      const previous = replicationOwners.get(key);
+      if (!previous || previous.socket === socket || previous.socket.destroyed) break;
+      if (frame.daemonInstanceId !== undefined && previous.daemonInstanceId === frame.daemonInstanceId) {
+        previous.evict("Superseded by reconnecting replication stream from the same daemon instance.");
+        break;
+      }
+      const alive = await awaitProbeForIncoming(previous, probeTimeoutMs, disconnected.signal);
+      if (disconnected.signal.aborted || socket.destroyed) return;
+      if (alive) {
+        if (replicationOwners.get(key) === previous && !previous.socket.destroyed) {
+          recordFailure(
+            new FleetFault(
+              "replica_duplicate_connection",
+              "This node already has a live replication connection for this repository",
+            ),
+            "replica_duplicate_connection",
+          );
+          socket.end(
+            serializeReplicationFrame({
+              type: "replica.reject",
+              code: "replica_duplicate_connection",
+              message:
+                "replica_duplicate_connection: This node already has a live replication connection for this repository; stop the other daemon before retrying.",
+              centerBuildCommit: daemonBuildStamp().commit,
+              taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION,
+            }),
+          );
+          return;
+        }
+      } else if (replicationOwners.get(key) === previous) {
+        previous.evict("Evicted unresponsive half-open replication connection after keepalive probe timeout.");
+      }
     }
-    replicationOwners.set(key, socket);
+    if (disconnected.signal.aborted || socket.destroyed) return;
+    const owner: ReplicationOwnerEntry = {
+      socket,
+      ...(frame.daemonInstanceId === undefined ? {} : { daemonInstanceId: frame.daemonInstanceId }),
+      evict: (reason) => {
+        if (replicationSuperseded) return;
+        replicationSuperseded = true;
+        sessionFailure = true;
+        if (replicationOwners.get(key) === owner) replicaStatus.clearActivity({ nodeId: node, repoId: frame.repoId });
+        const err = new FleetFault("replica_connection_evicted", reason, true);
+        disconnected.abort(err);
+        socket.destroy(err);
+      },
+      probeLiveness: (timeoutMs) => {
+        if (activeReplicationProbe) return activeReplicationProbe;
+        activeReplicationProbe = probeOwnerLiveness(timeoutMs).finally(() => {
+          activeReplicationProbe = null;
+        });
+        return activeReplicationProbe;
+      },
+    };
+    replicationOwners.set(key, owner);
     replicationRepoId = frame.repoId;
     replicationStarted = true;
     nodeSessions.online(node, frame.repoId);
     socket.once("close", () => {
-      if (replicationOwners.get(key) === socket) {
+      if (replicationOwners.get(key) === owner) {
         replicationOwners.delete(key);
         replicaStatus.clearActivity({ nodeId: node, repoId: frame.repoId });
       }
     });
-    replicationMode = true;
     replicationFrames.push(frame);
     if (!options.onReplicationStart) {
       socket.destroy(new FleetFault("replication_unavailable", "Replication is unavailable."));
       return;
     }
-    void options.onReplicationStart(node, accessToken, frame, replicationPeer, disconnected.signal).catch((error) => {
-      // A definite admission fault must survive a peer closing while its authority check resolves.
-      if (error instanceof FleetFault || (!sessionFailure && !disconnected.signal.aborted))
-        recordFailure(error, "replication_failed");
-      // A peer that went away aborts its stream; any other end is a center failure worth reporting.
-      if (!disconnected.signal.aborted && !peerDisconnected(socket, error))
-        (options.onError ?? ((entry) => console.error("[fleet-center] replication failed", entry)))({
-          nodeId: node,
-          messageId: null,
-          error,
-        });
-      if (error instanceof FleetFault && error.code === "CENTER_MOVED") socket.end();
-      else socket.destroy(error instanceof Error ? error : new Error(String(error)));
-    });
+    const control: ReplicationSessionControl = {
+      setPhase: (phase) => {
+        replicationPhase = phase;
+      },
+      registerWakeWait: (wake) => {
+        wakeReplicationWait = wake;
+        return () => {
+          if (wakeReplicationWait === wake) wakeReplicationWait = null;
+        };
+      },
+    };
+    void options
+      .onReplicationStart(node, accessToken, frame, replicationPeer, disconnected.signal, control)
+      .catch((error) => {
+        if (replicationSuperseded) return;
+        // A definite admission fault must survive a peer closing while its authority check resolves.
+        if (error instanceof FleetFault || (!sessionFailure && !disconnected.signal.aborted))
+          recordFailure(error, "replication_failed");
+        // A peer that went away aborts its stream; any other end is a center failure worth reporting.
+        if (!disconnected.signal.aborted && !peerDisconnected(socket, error))
+          (options.onError ?? ((entry) => console.error("[fleet-center] replication failed", entry)))({
+            nodeId: node,
+            messageId: null,
+            error,
+          });
+        if (error instanceof FleetFault && error.code === "CENTER_MOVED") socket.end();
+        else socket.destroy(error instanceof Error ? error : new Error(String(error)));
+      });
   };
   socket.on("data", (chunk) => {
     // A cut session stops processing: lines still buffered on it never reach a handler.
@@ -446,8 +634,12 @@ export async function serve(
               pendingReplicationStart = frame;
               return;
             }
-            startReplication(nodeId, frame);
+            void startReplication(nodeId, frame).catch((error) => {
+              if (!replicationSuperseded) recordFailure(error, "replication_failed");
+              socket.destroy(error instanceof Error ? error : new Error(String(error)));
+            });
           } else if (replicationMode) {
+            notifyInboundActivity();
             const waiter = replicationWaiters.shift();
             if (waiter) waiter(frame);
             else replicationFrames.push(frame);
@@ -648,6 +840,7 @@ export async function serve(
         if (socket.destroyed) return;
         helloAdmitted();
         nodeId = frame.nodeId;
+        for (const capability of frame.capabilities ?? []) sessionCapabilities.add(capability);
         nodeSessions.hello(nodeId, frame.buildCommit ?? null, frame.runtimeInstances);
         if (!isFleetProtocolVersionCompatible(frame.protocolVersion))
           throw new FleetFault(
@@ -657,11 +850,8 @@ export async function serve(
               "Run ha edge upgrade on the edge node (and update the center if behind) before retrying.",
           );
         accessToken = frame.accessToken;
-        if (pendingReplicationStart) {
-          const start = pendingReplicationStart;
-          pendingReplicationStart = null;
-          startReplication(nodeId, start);
-        }
+        const queuedReplicationStart = pendingReplicationStart;
+        pendingReplicationStart = null;
         const centerBuildCommit = daemonBuildStamp().commit,
           loginAuthority = (await options.loginAuthority?.(nodeId)) ?? null,
           versionWarning =
@@ -685,6 +875,12 @@ export async function serve(
             loginAuthority: loginAuthorityForSession(loginAuthority, frame.capabilities),
           }),
         );
+        if (queuedReplicationStart && !socket.destroyed && !disconnected.signal.aborted) {
+          void startReplication(nodeId, queuedReplicationStart).catch((error) => {
+            if (!replicationSuperseded) recordFailure(error, "replication_failed");
+            socket.destroy(error instanceof Error ? error : new Error(String(error)));
+          });
+        }
         return;
       }
       if (frame.schema === "fleet.session.hello/v1")

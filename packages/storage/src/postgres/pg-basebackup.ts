@@ -10,6 +10,9 @@ import { createHotSetTracker } from "../fleet-basebackup-hotset.ts";
 import { taskProjectionSchemaVersion } from "../projection/projection-schema.ts";
 import type { BaseBackupMetadata, BaseBackupObjectEntry, PostgresBaseBackupInput } from "../fleet-basebackup.ts";
 import type { Pool } from "pg";
+import type { ContentBlobStore } from "./content-blob-store.ts";
+import { resolvePgContentBlobRow } from "./pg-blob-read.ts";
+import { createContentBlobStore } from "./s3-content-blob-store.ts";
 import { materializeSqliteBaseBackup } from "./pg-basebackup-sqlite.ts";
 
 const PG_BLOB_QUERY_BATCH_SIZE = 4096;
@@ -32,106 +35,122 @@ export async function prepareSqlBaseBackup(
   input: PostgresBaseBackupInput,
   pinned: (metadata: BaseBackupMetadata) => void,
   pool: Pool,
+  blobStoreOverride?: ContentBlobStore,
 ) {
   const scope = resolvePostgresEventStoreScope(input.storage.scope),
     format = input.format ?? "v3",
     payload = path.join(input.directory, "payload"),
-    store = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3");
+    store = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3"),
+    blobStoreConfig = input.storage.backend === "postgres" ? input.storage.blobStore : undefined,
+    ownedBlobStore = !blobStoreOverride && blobStoreConfig ? createContentBlobStore(blobStoreConfig) : undefined,
+    blobStore = blobStoreOverride ?? ownedBlobStore;
   await /* @gate-identity state-store/task.backup-postgres */ mkdir(store, { recursive: true });
-  return await withPostgresTransaction(
-    pool,
-    async (client) => {
-      const cut = await resolveConfirmedRepoCut(client, scope, input.repoId);
-      if (!cut) throw new TaskEventStoreError("invalid_store", "repository has no canonical PG head");
-      const position = { history: cut.history, sequence: cut.confirmedSequence, revision: cut.confirmedRevision },
-        metadata: BaseBackupMetadata = {
-          schema: format === "v4" ? "fleet-basebackup/v4" : "fleet-basebackup/v3",
+  try {
+    return await withPostgresTransaction(
+      pool,
+      async (client) => {
+        const cut = await resolveConfirmedRepoCut(client, scope, input.repoId);
+        if (!cut) throw new TaskEventStoreError("invalid_store", "repository has no canonical PG head");
+        const position = { history: cut.history, sequence: cut.confirmedSequence, revision: cut.confirmedRevision },
+          metadata: BaseBackupMetadata = {
+            schema: format === "v4" ? "fleet-basebackup/v4" : "fleet-basebackup/v3",
+            repoId: input.repoId,
+            readerProfile: input.readerProfile ?? null,
+            position,
+            ledgerGeneration: 3,
+            projectionSchema: taskProjectionSchemaVersion,
+          };
+        pinned(metadata);
+        const writerRow = (
+          await client.query<{ writer_holder_id: string; writer_epoch: string }>(
+            "SELECT writer_holder_id,writer_epoch FROM ha_repo_heads WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3",
+            [scope.tenantId, scope.projectId, input.repoId],
+          )
+        ).rows[0]!;
+        const writer = {
           repoId: input.repoId,
-          readerProfile: input.readerProfile ?? null,
-          position,
-          ledgerGeneration: 3,
-          projectionSchema: taskProjectionSchemaVersion,
+          holder: writerRow.writer_holder_id,
+          epoch: Number(writerRow.writer_epoch),
         };
-      pinned(metadata);
-      const writerRow = (
-        await client.query<{ writer_holder_id: string; writer_epoch: string }>(
-          "SELECT writer_holder_id,writer_epoch FROM ha_repo_heads WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3",
-          [scope.tenantId, scope.projectId, input.repoId],
-        )
-      ).rows[0]!;
-      const writer = {
-        repoId: input.repoId,
-        holder: writerRow.writer_holder_id,
-        epoch: Number(writerRow.writer_epoch),
-      };
-      if (!writer.holder || !Number.isSafeInteger(writer.epoch) || writer.epoch < 1) {
-        throw new TaskEventStoreError("invalid_store", "PostgreSQL writer fence cannot seed a generation ledger");
-      }
-
-      const tracker = createHotSetTracker({
-        coldThresholdBytes: input.hotSetThresholdBytes,
-        requireTextDocumentsHot: true,
-      });
-      const priorSqliteBaseBackupDirectory =
-        input.priorSqliteBaseBackupDirectory ??
-        (input.sqliteBaseBackupCacheDirectory
-          ? readPriorSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory)
-          : undefined);
-      await materializeSqliteBaseBackup({
-        client,
-        scope,
-        repoId: input.repoId,
-        payloadRoot: payload,
-        position,
-        writer,
-        tracker,
-        priorSqliteBaseBackupDirectory,
-      });
-      if (input.sqliteBaseBackupCacheDirectory && !input.deferSqliteBaseBackupCachePublish)
-        publishSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory, payload, position);
-
-      // Only objects claimed by this repository's events belong to its archive.
-      const claimed = tracker.claimedSha256s();
-      if (input.mode === "split") {
-        const sizeByHash = new Map<string, number>();
-        for (let offset = 0; offset < claimed.length; offset += PG_BLOB_QUERY_BATCH_SIZE) {
-          const slice = claimed.slice(offset, offset + PG_BLOB_QUERY_BATCH_SIZE);
-          const rows = (
-            await client.query<{ sha256: string; size: string | number }>(
-              "SELECT sha256,octet_length(body)::bigint AS size FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
-              [scope.tenantId, scope.projectId, slice],
-            )
-          ).rows;
-          for (const row of rows) sizeByHash.set(row.sha256, Number(row.size));
+        if (!writer.holder || !Number.isSafeInteger(writer.epoch) || writer.epoch < 1) {
+          throw new TaskEventStoreError("invalid_store", "PostgreSQL writer fence cannot seed a generation ledger");
         }
-        const objects: readonly BaseBackupObjectEntry[] =
-          format === "v4"
-            ? tracker.finalize((sha256) => sizeByHash.get(sha256) ?? 0).entries
-            : claimed
-                .filter((sha256) => sizeByHash.has(sha256))
-                .map((sha256) => ({ sha256, size: sizeByHash.get(sha256)! }));
-        writeFileDurably(path.join(payload, "objects.json"), JSON.stringify(objects));
-      } else {
-        for (let offset = 0; offset < claimed.length; offset += PG_BLOB_QUERY_BATCH_SIZE) {
-          const slice = claimed.slice(offset, offset + PG_BLOB_QUERY_BATCH_SIZE);
-          const objects = (
-            await client.query<{ sha256: string; body: Buffer }>(
-              "SELECT sha256,body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
-              [scope.tenantId, scope.projectId, slice],
-            )
-          ).rows;
-          for (const object of objects)
-            writeFileDurably(
-              path.join(store, "objects", "sha256", object.sha256.slice(0, 2), object.sha256.slice(2)),
-              object.body,
-            );
+
+        const tracker = createHotSetTracker({
+          coldThresholdBytes: input.hotSetThresholdBytes,
+          requireTextDocumentsHot: true,
+        });
+        const priorSqliteBaseBackupDirectory =
+          input.priorSqliteBaseBackupDirectory ??
+          (input.sqliteBaseBackupCacheDirectory
+            ? readPriorSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory)
+            : undefined);
+        await materializeSqliteBaseBackup({
+          client,
+          scope,
+          repoId: input.repoId,
+          payloadRoot: payload,
+          position,
+          writer,
+          tracker,
+          priorSqliteBaseBackupDirectory,
+          blobStore,
+        });
+        if (input.sqliteBaseBackupCacheDirectory && !input.deferSqliteBaseBackupCachePublish)
+          publishSqliteBaseBackupCache(input.sqliteBaseBackupCacheDirectory, payload, position);
+
+        // Only objects claimed by this repository's events belong to its archive.
+        const claimed = tracker.claimedSha256s();
+        if (input.mode === "split") {
+          const sizeByHash = new Map<string, number>();
+          for (let offset = 0; offset < claimed.length; offset += PG_BLOB_QUERY_BATCH_SIZE) {
+            const slice = claimed.slice(offset, offset + PG_BLOB_QUERY_BATCH_SIZE);
+            const rows = (
+              await client.query<{ sha256: string; size: string | number }>(
+                "SELECT sha256,size::bigint AS size FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
+                [scope.tenantId, scope.projectId, slice],
+              )
+            ).rows;
+            for (const row of rows) sizeByHash.set(row.sha256, Number(row.size));
+          }
+          const objects: readonly BaseBackupObjectEntry[] =
+            format === "v4"
+              ? tracker.finalize((sha256) => sizeByHash.get(sha256) ?? 0).entries
+              : claimed
+                  .filter((sha256) => sizeByHash.has(sha256))
+                  .map((sha256) => ({ sha256, size: sizeByHash.get(sha256)! }));
+          writeFileDurably(path.join(payload, "objects.json"), JSON.stringify(objects));
+        } else {
+          for (let offset = 0; offset < claimed.length; offset += PG_BLOB_QUERY_BATCH_SIZE) {
+            const slice = claimed.slice(offset, offset + PG_BLOB_QUERY_BATCH_SIZE);
+            const objects = (
+              await client.query<{
+                sha256: string;
+                size: string | number;
+                body: Buffer | null;
+                storage_backend: string | null;
+              }>(
+                "SELECT sha256,body,size,storage_backend FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=ANY($3::text[])",
+                [scope.tenantId, scope.projectId, slice],
+              )
+            ).rows;
+            for (const object of objects) {
+              const body = await resolvePgContentBlobRow(object, scope, blobStore);
+              writeFileDurably(
+                path.join(store, "objects", "sha256", object.sha256.slice(0, 2), object.sha256.slice(2)),
+                body,
+              );
+            }
+          }
         }
-      }
-      return metadata;
-    },
-    scope,
-    { isolationLevel: "repeatable read" },
-  );
+        return metadata;
+      },
+      scope,
+      { isolationLevel: "repeatable read" },
+    );
+  } finally {
+    await ownedBlobStore?.close?.();
+  }
 }
 
 interface SqliteBaseBackupCacheManifest {

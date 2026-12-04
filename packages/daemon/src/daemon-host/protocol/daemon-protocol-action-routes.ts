@@ -8,8 +8,8 @@ import {
   decisionProviderVendorWords,
   residentCeoApprovalGateModeWords,
   residentCeoExecutionPolicyWords,
+  residentCeoHistoryCauseFilterWords,
   residentCeoProposalStatusWords,
-  residentCeoWakeCauseWords,
 } from "./daemon-protocol-vocabulary.ts";
 import { daemonReadRoutes } from "./daemon-protocol-read-routes.ts";
 import { todoActionRoutes } from "./todo-action-routes.ts";
@@ -63,6 +63,9 @@ export const daemonActionRoutes = Object.freeze([
         runtimeInstanceId: "string",
         model: "string",
         heartbeatIntervalSec: "number",
+        sessionIdleRotateSec: "number?",
+        sessionMaxInputTokens: "number?",
+        sessionMaxTurns: "number?",
         executionPolicy: optionalEnum(residentCeoExecutionPolicyWords),
         defaultWorkId: "string-null?",
         defaultAgentId: "string-null?",
@@ -73,6 +76,16 @@ export const daemonActionRoutes = Object.freeze([
         gateMinConfidence: "number?",
       }),
     }),
+  },
+  {
+    id: "ceo-reset-session",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    method: "repo.residentCeo.reset-session",
+    actionKind: "ceo-reset-session",
+    requiresRepo: true,
+    commandClass: "admin",
+    params: shape({ repo: shape({ repoId: "string" }), payload: shape({}) }),
   },
   {
     id: "ceo-start",
@@ -126,7 +139,8 @@ export const daemonActionRoutes = Object.freeze([
       repo: shape({ repoId: "string" }),
       payload: shape({
         limit: "number?",
-        cause: optionalEnum(residentCeoWakeCauseWords),
+        cause: optionalEnum(residentCeoHistoryCauseFilterWords),
+        cursor: "string?",
       }),
     }),
   },
@@ -212,7 +226,12 @@ export const daemonActionRoutes = Object.freeze([
   },
   { ...taskCreate, method: "repo.task.create", actionKind: "task-create" },
   ...taskReworkRoutes,
-  actionRpc("task.start", "repo.task.start", "task-start", shape({ taskId: "string", executionId: "string" })),
+  actionRpc(
+    "task.start",
+    "repo.task.start",
+    "task-start",
+    shape({ taskId: "string", executionId: "string", arrangementId: "string?" }),
+  ),
   actionRpc(
     "task.progress.append",
     "repo.task.progress.append",
@@ -408,6 +427,7 @@ export const daemonActionRoutes = Object.freeze([
       providerSessionId: "string?",
       expectedAgentDeclarationDigest: "string?",
       expectedSkillSnapshotDigest: "string?",
+      arrangementId: "string?",
       // Fenced recovery of a stopped implementation dispatch: { dispatchId, executionId, expectedVersion? }.
       recovery: "json?",
       // Reviewer dispatches carry the canonical decision/task binding through the

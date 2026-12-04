@@ -3,10 +3,16 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  DISPATCH_LIFECYCLE_MODEL_VERSION,
+  isDispatchLifecycleInput,
+} from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
+import {
   runtimeEventContentClaims,
   type AgentRuntimeEventV1,
 } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
+import { backfillPgDispatchLifecycle, projectPgDispatchLifecycle } from "../../src/pg/pg-dispatch-lifecycle.ts";
 import { createPGliteStorageBackend } from "../../src/pglite/storage-backend.ts";
+import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
 import { makeTaskProjection } from "../../src/projection/rebuildable-task-projection.ts";
 import { canonicalEventWritePlan, makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import { withTempStoreAsync } from "../store/helpers.ts";
@@ -15,6 +21,7 @@ import {
   history,
   requested,
   snapshot,
+  taskTerminalLifecycleHistory,
 } from "../store/dispatch-lifecycle.fixtures.ts";
 import { pgliteIntegrationSuite } from "./pglite-runtime.fixture.ts";
 
@@ -202,6 +209,128 @@ pgliteIntegrationSuite("PGlite dispatch lifecycle", () => {
       } finally {
         second.projection.close();
         await second.store.drain();
+      }
+    });
+  });
+
+  test("backfill selects only lifecycle inputs in bounded revision pages and batches all seven models", async (t) => {
+    await withTempStoreAsync(async (rootDir) => {
+      const repoId = "pglite-dispatch-lifecycle-paged",
+        scope = { tenantId: "t", projectId: "p", policyEpoch: 1 },
+        storage = { backend: "pglite" as const, dataDir: join(rootDir, "database"), scope },
+        backend = await createPGliteStorageBackend({ repoId, storage });
+      try {
+        const template = history()[0]!,
+          historical = taskTerminalLifecycleHistory(),
+          unrelated = historical.find((event) => event.schema === "task-event/v1" && !isDispatchLifecycleInput(event))!,
+          prefix = Array.from({ length: 501 }, (_, index) => ({
+            ...template,
+            payload: {
+              ...template.payload,
+              dispatchId: `paged-dispatch-${index}`,
+              runtimeSessionId: `paged-session-${index}`,
+            },
+          })),
+          wrongSchema = { ...template, schema: "task-event/v1" },
+          events = [...prefix.flatMap((event) => [unrelated, event]), wrongSchema, ...historical].map(
+            (event, index) => ({
+              ...event,
+              workspaceRevision: index + 1,
+              opId: `paged-op-${index}`,
+              eventId: `paged-event-${index}`,
+            }),
+          ),
+          selected = events.filter(isDispatchLifecycleInput),
+          revisions = selected.map((event) => event.workspaceRevision),
+          readers = ["person-reader"];
+        await withPostgresTransaction(
+          backend.pool,
+          async (client) => {
+            await client.query(
+              "INSERT INTO ha_repo_heads (tenant_id, project_id, repo_id, policy_epoch) VALUES ($1,$2,$3,$4)",
+              [scope.tenantId, scope.projectId, repoId, scope.policyEpoch],
+            );
+            await client.query(
+              `INSERT INTO ha_events
+               (tenant_id,project_id,repo_id,policy_epoch,readers,revision,op_id,event_id,event_type,event_digest,occurred_at,event_json)
+             SELECT $1,$2,$3,$4,$5, (event->>'workspaceRevision')::bigint, event->>'opId', event->>'eventId',
+                    event->>'type', 'fixture', event->>'occurredAt', event::text
+             FROM jsonb_array_elements($6::jsonb) AS event`,
+              [scope.tenantId, scope.projectId, repoId, scope.policyEpoch, readers, JSON.stringify(events)],
+            );
+            await client.query(
+              `INSERT INTO ha_projection_meta (tenant_id,project_id,policy_epoch,schema_version,dispatch_lifecycle_version)
+             VALUES ($1,$2,$3,1,$4)`,
+              [scope.tenantId, scope.projectId, scope.policyEpoch, DISPATCH_LIFECYCLE_MODEL_VERSION - 1],
+            );
+            for (const event of selected) await projectPgDispatchLifecycle(client, { ...scope, readers }, event);
+          },
+          scope,
+        );
+        const readModels = async () =>
+          (
+            await backend.pool.query<{ model: string }>(
+              `SELECT model,entity_id,owner_id,workspace_revision,readers,value FROM ha_projection_values
+             WHERE model = ANY($1::text[]) ORDER BY model,entity_id,owner_id`,
+              [LIFECYCLE_MODELS],
+            )
+          ).rows;
+        const expected = await readModels();
+        assert.deepEqual([...new Set(expected.map(({ model }) => model))].sort(), [...LIFECYCLE_MODELS].sort());
+
+        const pages: number[][] = [],
+          cursorParams: unknown[] = [],
+          projectionQueries: { sql: string; parameterCount: number }[] = [];
+        const folded = await withPostgresTransaction(
+          backend.pool,
+          async (client) => {
+            const query = t.mock.method(
+              client,
+              "query",
+              new Proxy(client.query, {
+                async apply(target, thisArg, args: [string, unknown[]?]) {
+                  const [sql, values] = args,
+                    result = await Reflect.apply(target, thisArg, args);
+                  if (sql.includes("FROM ha_events")) {
+                    pages.push(result.rows.map((row: { revision: string | number }) => Number(row.revision)));
+                    cursorParams.push(values?.[3]);
+                  }
+                  if (sql.includes("ha_projection_values")) {
+                    projectionQueries.push({ sql, parameterCount: values?.length ?? 0 });
+                  }
+                  return result;
+                },
+              }),
+            );
+            try {
+              return await backfillPgDispatchLifecycle(client, scope, repoId);
+            } finally {
+              query.mock.restore();
+            }
+          },
+          scope,
+        );
+        assert.deepEqual(
+          pages.map((page) => page.length),
+          [500, revisions.length - 500, 0],
+        );
+        assert.deepEqual(pages.flat(), revisions, "SQL excludes noise and returns each matching revision exactly once");
+        assert.deepEqual(cursorParams.map(Number), [0, revisions[499], revisions.at(-1)]);
+        assert.equal(folded, revisions.length);
+        assert.match(projectionQueries[0]!.sql, /^DELETE FROM ha_projection_values/);
+        const writes = projectionQueries.slice(1);
+        assert.ok(writes.length > 0 && writes.length < expected.length);
+        for (const { sql, parameterCount } of writes) {
+          assert.match(sql, /^INSERT INTO ha_projection_values/);
+          assert.ok(parameterCount > 9, "a buffered INSERT writes multiple rows");
+        }
+        assert.deepEqual(await readModels(), expected);
+        const version = await backend.pool.query<{ dispatch_lifecycle_version: number }>(
+          "SELECT dispatch_lifecycle_version FROM ha_projection_meta",
+        );
+        assert.deepEqual(version.rows, [{ dispatch_lifecycle_version: DISPATCH_LIFECYCLE_MODEL_VERSION }]);
+      } finally {
+        await backend.close();
       }
     });
   });

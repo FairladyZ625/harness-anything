@@ -111,6 +111,7 @@ import {
 } from "./dispatch-lifecycle.ts";
 import { inboxStatusVocabularies } from "./status-word-register-inbox.ts";
 import { centerSwitchoverFenceStates, centerSwitchoverPhases } from "./center-switchover.ts";
+import { taskThreadStatuses } from "./task-thread.ts";
 import {
   residentCeoActionAuditOutcomes,
   residentCeoPeerReplyOutcomes,
@@ -145,10 +146,18 @@ export const statusVocabularies: readonly StatusVocabulary[] = [
     words: residentCeoProfileStatuses,
   },
   {
+    id: "task-thread.status",
+    entity: "RuntimeSession",
+    field: "task thread status",
+    module: "packages/kernel/src/domain/task-thread.ts",
+    anchor: "taskThreadStatuses",
+    words: taskThreadStatuses,
+  },
+  {
     id: "resident-ceo.wake-status",
     entity: "RuntimeSession",
     field: "resident CEO wake status",
-    module: "packages/kernel/src/domain/resident-ceo.ts",
+    module: "packages/kernel/src/domain/resident-ceo-history.ts",
     anchor: "residentCeoWakeStatuses",
     words: residentCeoWakeStatuses,
   },

@@ -59,6 +59,49 @@ export function isFactDomainTypeSummaryRow(value: unknown): value is FactDomainT
 /** repo.tasks.document.read(daemon.document-read/v2)。内容真相字段是这里的重点:
  * 缺了 contentKind/mediaType/size/bytes/repositoryPath,一份空 `body` 与「这不是文本」
  * 无法区分,PDF 就会被渲染成一张白页。 */
+export interface TaskSubmissionArtifactRow {
+  readonly path: string;
+  readonly ledgerPath: string;
+  readonly revision: number;
+  readonly blobSha256: string;
+  readonly size: number;
+  readonly encoding: "utf8" | "base64";
+  readonly body: string;
+}
+
+export interface TaskSubmissionArtifactsRead {
+  readonly ok: true;
+  readonly schema: "task-submission-artifacts/v1";
+  readonly taskId: string;
+  readonly packagePath: string;
+  readonly packageDisposition: string;
+  readonly executionId: string;
+  readonly artifacts: readonly TaskSubmissionArtifactRow[];
+}
+
+export function isTaskSubmissionArtifactsRead(value: unknown): value is TaskSubmissionArtifactsRead {
+  const artifact = (row: unknown): row is TaskSubmissionArtifactRow =>
+    isRendererRecord(row) &&
+    typeof row.path === "string" &&
+    typeof row.ledgerPath === "string" &&
+    Number.isSafeInteger(row.revision) &&
+    typeof row.blobSha256 === "string" &&
+    Number.isSafeInteger(row.size) &&
+    (row.encoding === "utf8" || row.encoding === "base64") &&
+    typeof row.body === "string";
+  return (
+    isRendererRecord(value) &&
+    value.ok === true &&
+    value.schema === "task-submission-artifacts/v1" &&
+    typeof value.taskId === "string" &&
+    typeof value.packagePath === "string" &&
+    typeof value.packageDisposition === "string" &&
+    typeof value.executionId === "string" &&
+    Array.isArray(value.artifacts) &&
+    value.artifacts.every(artifact)
+  );
+}
+
 export function isTaskDocumentRead(value: unknown): boolean {
   return (
     isRendererRecord(value) &&

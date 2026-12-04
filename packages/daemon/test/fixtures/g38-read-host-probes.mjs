@@ -1,5 +1,4 @@
 import { orchestrateRuntimeSessionsAwait } from "../../src/daemon-host/runtime-orchestration.ts";
-import { readSquadRecoveryState } from "../../src/daemon-host/squad-run-state.ts";
 import { READ_SESSION_ID } from "./g38-read-ledger.mjs";
 import { readRollback } from "../../../cli/test/fixtures/g38-read-rollback.mjs";
 import { prepareKbImportProbe, readKbImportProbe } from "../../../cli/test/fixtures/g38-read-kb-import.mjs";
@@ -92,11 +91,6 @@ export const HOST_READ_PROBES = {
         },
       ),
     size: () => 1,
-  },
-  "squad-recovery": {
-    reads: ["background:squad-recovery"],
-    run: ({ rootDir, projection }) => readSquadRecoveryState(rootDir, projection),
-    size: (result) => result.states.size,
   },
   "agent-version-rpc": {
     reads: ["method:repo.agent.version.read"],

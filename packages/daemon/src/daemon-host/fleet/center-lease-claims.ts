@@ -159,6 +159,7 @@ export function verifyTaskCommandClaims(
   frame: {
     readonly docChanges: readonly { readonly candidate: FleetDescriptor }[] | null;
     readonly artifact?: FleetDescriptor;
+    readonly deliveryBundle?: FleetDescriptor;
   },
   command: FleetTaskAction,
 ): {
@@ -166,6 +167,7 @@ export function verifyTaskCommandClaims(
   readonly docGenerations?: ReadonlyMap<string, number>;
   readonly handoffGenerations?: ReadonlyMap<string, number>;
   readonly artifactGenerations?: ReadonlyMap<string, number>;
+  readonly bundleGenerations?: ReadonlyMap<string, number>;
 } {
   const docGenerations =
     frame.docChanges !== null ? verifyOwnedClaims(context, nodeId, repoId, frame.docChanges) : undefined;
@@ -193,7 +195,14 @@ export function verifyTaskCommandClaims(
     };
   } else if (command.kind === "task-artifact-add")
     throw new context.FleetFault("claim_not_owned", "Edge artifacts require staged bytes.");
-  return { command: resolved, docGenerations, handoffGenerations, artifactGenerations };
+  let bundleGenerations: ReadonlyMap<string, number> | undefined;
+  if (frame.deliveryBundle) {
+    const owned = findOwnedClaim(context, nodeId, repoId, frame.deliveryBundle);
+    if ((command.kind !== "task-submit" && command.kind !== "task-complete") || !owned)
+      throw new context.FleetFault("claim_not_owned", "Delivery bundle must name this node's staged claim.");
+    bundleGenerations = new Map([[owned[0], claimGeneration(context, owned[0])]]);
+  }
+  return { command: resolved, docGenerations, handoffGenerations, artifactGenerations, bundleGenerations };
 }
 
 export function discardOwnedClaims(

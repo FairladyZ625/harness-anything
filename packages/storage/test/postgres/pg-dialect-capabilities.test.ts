@@ -18,7 +18,10 @@ import {
   ensurePoolDialectCapabilities,
   type PgDialectCapabilities,
 } from "../../src/postgres/dialect.ts";
-import { postgresEventLedgerSchemaStatements } from "../../src/postgres/event-ledger-schema.ts";
+import {
+  postgresContentBlobSchemaStatements,
+  postgresEventLedgerSchemaStatements,
+} from "../../src/postgres/event-ledger-schema.ts";
 import {
   postgresScopeRlsStatements,
   postgresScopeWriteGuardFunctionStatements,
@@ -409,4 +412,27 @@ test("readDecisions preserves first-occurrence ordering for duplicate decision I
     bFirst.decisions.map((decision) => decision.decisionId),
     ["dec_B", "dec_A"],
   );
+});
+
+test("ha_content_blobs online migration separates NOT VALID DDL from VALIDATE CONSTRAINT statements", () => {
+  const statements = postgresContentBlobSchemaStatements(STANDARD_POSTGRES_DIALECT_CAPABILITIES);
+  const ddlIndex = statements.findIndex((sql) => /ADD CONSTRAINT ha_content_blobs_body_backend_check/u.test(sql));
+  const validateIndexes = statements.flatMap((sql, index) => (/VALIDATE CONSTRAINT/u.test(sql) ? [index] : []));
+  assert.ok(ddlIndex >= 0);
+  // The lock-taking DO block never validates; validation scans are their own trailing statements.
+  assert.doesNotMatch(statements[ddlIndex]!, /VALIDATE CONSTRAINT/u);
+  assert.match(statements[ddlIndex]!, /DROP NOT NULL/u);
+  assert.equal((statements[ddlIndex]!.match(/NOT VALID/gu) ?? []).length, 2);
+  assert.deepEqual(
+    validateIndexes.map((index) => statements[index]),
+    [
+      "ALTER TABLE ha_content_blobs VALIDATE CONSTRAINT ha_content_blobs_storage_backend_check",
+      "ALTER TABLE ha_content_blobs VALIDATE CONSTRAINT ha_content_blobs_body_backend_check",
+    ],
+  );
+  assert.ok(validateIndexes.every((index) => index > ddlIndex));
+
+  // openGauss keeps immediate constraints (no NOT VALID / VALIDATE split).
+  const og = postgresContentBlobSchemaStatements(capabilitiesFromProbeRow(OPENGAUSS_503_PG_PROBE)).join("\n;\n");
+  assert.doesNotMatch(og, /NOT VALID|VALIDATE CONSTRAINT/u);
 });

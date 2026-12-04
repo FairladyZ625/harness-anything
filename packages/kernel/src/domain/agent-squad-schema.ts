@@ -458,16 +458,6 @@ export const daemonAgentPolicySources = [
 // Source identities and values for daemon policy declarations registered by EntityKindContract.
 export const daemonSquadPolicySources = [
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/squad-coordinator.ts#makeSquadCoordinator.startScheduled.state.permissionMode:2665c47e7dffa0fb0b27e66e0bab7d70",
-    "packages/daemon/src/daemon-host/squad-coordinator.ts#makeSquadCoordinator.startScheduled.state.permissionMode",
-    'permissionMode: claimed.schedule.mode === "detect" ? "read-only" : null,',
-  ],
-  [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/squad-coordinator.ts#makeSquadCoordinator.spawnWorker:98607b4d1520a1a2a50e4fcbab597776",
-    "packages/daemon/src/daemon-host/squad-coordinator.ts#makeSquadCoordinator.spawnWorker",
-    'if (childLease?.phase !== "held" || isSameExecution(childLease.actor, state.binding.actor))',
-  ],
-  [
     "policy:packages/daemon:packages/daemon/src/daemon-host/squad-run-contract.ts#validateSquadRunRead:489f31d305ae5d005ed88b84014bf6a3",
     "packages/daemon/src/daemon-host/squad-run-contract.ts#validateSquadRunRead",
     "return squadRunRecord(value) &&",
@@ -486,10 +476,5 @@ export const daemonSquadPolicySources = [
     "policy:packages/application:packages/application/src/queries/squad-run-state.ts#squadState:58d2fa377245fd6d5cb33f221c549339",
     "packages/application/src/queries/squad-run-state.ts#squadState",
     'return row.schema === "squad-run/v1" &&',
-  ],
-  [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/squad-runtime-ingress.ts#requireSquadBusinessAction:9e72d9b485b6f62c246a81196d897364",
-    "packages/daemon/src/daemon-host/squad-runtime-ingress.ts#requireSquadBusinessAction",
-    "if (",
   ],
 ] as const;

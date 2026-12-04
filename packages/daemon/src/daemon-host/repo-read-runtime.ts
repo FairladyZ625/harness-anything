@@ -269,18 +269,7 @@ export function makeRepoReadRuntime(
       };
     let actionRuntimes: EntityActionCatalogRuntimes = Object.freeze({}),
       knownTaskIds: Set<string> | null = null;
-    const squadCoordinator = {
-        hydrate: unsupportedWrite,
-        retentionProtectedDispatchIds: unsupportedWrite,
-        cancelRejectedChildren: unsupportedWrite,
-        start: unsupportedWrite,
-        startScheduled: unsupportedWrite,
-        cancel: unsupportedWrite,
-        reconcile: unsupportedWrite,
-        flushPublications: unsupportedWrite,
-        observeOutcome: unsupportedWrite,
-      },
-      runtimeReads = repositoryRuntimeReads(writableProjection, readStore, input.now, input.rootDir),
+    const runtimeReads = repositoryRuntimeReads(writableProjection, readStore, input.now, input.rootDir),
       now = input.now ?? (() => new Date().toISOString());
     const runtimeSpawner: RepoCellRuntimeContext["runtimeSpawner"] = {
         prepareWorktree: unsupportedWrite,
@@ -298,9 +287,13 @@ export function makeRepoReadRuntime(
         activeRuntimeSessionIds: () => [],
         activeRuntimeCount: () => 0,
         isRuntimeActive: () => false,
+        runtimeHandleActivity: () => null,
         activeDispatchId: () => null,
         activeRuntimeForSelector: () => null,
         flushPendingSteerReceipts: unsupportedWrite,
+        shouldPreserveLeaseForThreadWaiting: () => false,
+        reconcileTaskThreads: unsupportedWrite,
+        inspectTaskThread: () => null,
         isIdle: unsupportedWrite,
         close: unsupportedWrite,
       },
@@ -334,7 +327,6 @@ export function makeRepoReadRuntime(
         setKnownTaskIds: (value) => {
           knownTaskIds = value;
         },
-        getSquadCoordinator: () => squadCoordinator,
       }),
       runtimeContext = Object.assign(actionContext, {
         mode: input.mode ?? "local",
@@ -388,7 +380,6 @@ export function makeRepoReadRuntime(
         now,
         settings,
         ...(edgeView ? {} : { withReadSession: query }),
-        squadCoordinator,
         runtimeReads,
         dispatchRead,
         requiredCellText,
@@ -624,11 +615,23 @@ export function makeRepoReadRuntime(
           const taskId = row.taskId;
           const review =
             dispatchQuery.kind === "center-review-fallback"
-              ? nodeReviewDispatchCandidate(cell, { taskId, centerFallback: true })
-              : nodeReviewDispatchCandidate(cell, { taskId, requiredNodeId: dispatchQuery.nodeId });
+              ? nodeReviewDispatchCandidate(cell, {
+                  taskId,
+                  centerFallback: true,
+                  taskRow: row,
+                })
+              : nodeReviewDispatchCandidate(cell, {
+                  taskId,
+                  requiredNodeId: dispatchQuery.nodeId,
+                  taskRow: row,
+                });
           if (review) return [review];
           if (dispatchQuery.kind === "center-review-fallback") return [];
-          const rework = nodeReworkDispatchCandidate(cell, { taskId, requiredNodeId: dispatchQuery.nodeId });
+          const rework = nodeReworkDispatchCandidate(cell, {
+            taskId,
+            requiredNodeId: dispatchQuery.nodeId,
+            taskRow: row,
+          });
           return rework ? [rework] : [];
         });
       }),

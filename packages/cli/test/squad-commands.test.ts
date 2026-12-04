@@ -5,17 +5,21 @@ import { renderCliReceipt } from "../src/cli/receipt-render-registry.ts";
 import { isRuntimeFacadeCommand } from "../src/cli-runtime-command.ts";
 import { parseThinCommand } from "../src/cli/thin-command.ts";
 
-test("squad cancel routes a required run id through the daemon", () => {
-  const parsed = parseThinCommand(["squad", "cancel", "squad_0123456789abcdef01234567"]);
-  assert.equal(parsed.ok, true);
-  if (parsed.ok) {
-    assert.equal(parsed.command.method, "repo.task.run");
-    assert.deepEqual(parsed.command.action, {
-      kind: "squad-cancel",
-      squadRunId: "squad_0123456789abcdef01234567",
-    });
-  }
-  assert.equal(parseThinCommand(["squad", "cancel"]).ok, false);
+test("squad run and squad cancel are removed and rejected as unsupported commands", () => {
+  const cancelled = parseThinCommand(["squad", "cancel", "squad_0123456789abcdef01234567"]);
+  assert.equal(cancelled.ok, false);
+  if (!cancelled.ok) assert.equal(cancelled.code, "unsupported_command");
+  const started = parseThinCommand([
+    "squad",
+    "run",
+    "core-squad",
+    "--instance",
+    "codex-local",
+    "--task",
+    "task_0123456789abcdef01234567",
+  ]);
+  assert.equal(started.ok, false);
+  if (!started.ok) assert.equal(started.code, "unsupported_command");
 });
 
 test("Squad list renders healthy rows as ids and degraded rows with state and error columns", () => {
@@ -167,15 +171,13 @@ test("Squad status renders an admission-rejected worker with its reason instead 
   );
 });
 
-test("squad status --wait routes through the CLI wait instead of a single daemon read", () => {
+test("squad status stays a single historical read and rejects removed --wait", () => {
   const squadRunId = "squad_0123456789abcdef01234567",
-    read = parseThinCommand(["squad", "status", squadRunId]),
-    waited = parseThinCommand(["squad", "status", squadRunId, "--wait"]);
-  assert.equal(read.ok && waited.ok, true);
-  if (!read.ok || !waited.ok) return;
+    read = parseThinCommand(["squad", "status", squadRunId]);
+  assert.equal(read.ok, true);
+  if (!read.ok) return;
   assert.deepEqual(read.command.action, { kind: "squad-status", squadRunId });
   assert.equal(isRuntimeFacadeCommand(read.command), false);
-  assert.deepEqual(waited.command.action, { kind: "squad-status", squadRunId, wait: true });
-  assert.equal(isRuntimeFacadeCommand(waited.command), true);
+  assert.equal(parseThinCommand(["squad", "status", squadRunId, "--wait"]).ok, false);
   assert.equal(parseThinCommand(["squad", "status", squadRunId, "--bogus"]).ok, false);
 });

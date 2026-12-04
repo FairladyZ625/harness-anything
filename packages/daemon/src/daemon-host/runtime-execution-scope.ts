@@ -186,6 +186,16 @@ export function requireExecutionActionScope(p: RuntimeExecutionPrincipal, action
     if (p.role === "reviewer" && action.taskId === p.taskId) return;
     throw executionCredentialRejected("write-other-task");
   }
+  if (action.kind === "decision-review") {
+    if (p.role === "reviewer" && typeof p.reviewDecisionId === "string" && action.decisionId === p.reviewDecisionId)
+      return;
+    throw executionCredentialRejected("write-other-task");
+  }
+  if (action.kind === "decision-dispatch-review" && p.role !== "session") {
+    const error = executionCredentialRejected("self-approval");
+    error.message = "Workers cannot dispatch decision reviewers.";
+    throw error;
+  }
   if (action.kind === "task-dispatch-review" && p.role !== "session")
     throw Object.assign(executionCredentialRejected("self-approval"), {
       message:
@@ -299,6 +309,7 @@ export function requireCurrentExecutionScope(input: {
     "read" | "readRuntimeSession" | "readRuntimeDispatch" | "readDispatchLifecycle" | "currentLease"
   > & {
     readonly readRuntimeDispatchById?: TaskProjection["readRuntimeDispatchById"];
+    readonly readDecision?: TaskProjection["readDecision"];
   };
   readonly now: string;
   /** Admits owner/host physical exit & archive settlement after the 12h worker lease expires. */
@@ -465,10 +476,20 @@ export function requireCurrentExecutionScope(input: {
       role: p.role,
       detail: `Dispatch provenance for ${p.dispatchId} changed or no longer matches this credential.`,
     });
+  const decisionReviewDispatch =
+    p.role === "reviewer" &&
+    p.taskId === null &&
+    p.executionId === null &&
+    typeof p.reviewDecisionId === "string" &&
+    dispatch?.payload.taskId == null &&
+    dispatch?.payload.role === "reviewer" &&
+    dispatch.payload.reviewTarget?.kind === "decision" &&
+    dispatch.payload.reviewTarget.decisionId === p.reviewDecisionId;
   if (
     p.role === "session"
       ? dispatch.payload.taskId != null || dispatch.payload.role === "read-only" || dispatch.payload.role === "reviewer"
-      : !session.taskBindings.some((b) => b.taskId === p.taskId && b.executionId === p.executionId)
+      : !decisionReviewDispatch &&
+        !session.taskBindings.some((b) => b.taskId === p.taskId && b.executionId === p.executionId)
   )
     throw executionCredentialRejected("scope", {
       dispatchId: p.dispatchId,
@@ -476,7 +497,7 @@ export function requireCurrentExecutionScope(input: {
       detail: `Session ${p.runtimeSessionId} is not bound to task ${String(p.taskId)} execution ${String(p.executionId)}.`,
     });
   if (p.role === "session") return;
-  if (p.taskId === null || p.executionId === null)
+  if (!decisionReviewDispatch && (p.taskId === null || p.executionId === null))
     throw executionCredentialRejected("scope", {
       dispatchId: p.dispatchId,
       role: p.role,
@@ -484,7 +505,10 @@ export function requireCurrentExecutionScope(input: {
     });
   if (p.role === "reviewer") {
     const target = dispatch.payload.reviewTarget,
-      execution = input.projection.read(p.taskId).snapshot.executions.find((e) => e.executionId === p.executionId);
+      execution =
+        p.taskId !== null && p.executionId !== null
+          ? input.projection.read(p.taskId).snapshot.executions.find((e) => e.executionId === p.executionId)
+          : undefined;
     const taskReview =
       target?.kind === "task" &&
       target.taskId === p.taskId &&
@@ -499,7 +523,60 @@ export function requireCurrentExecutionScope(input: {
         role: p.role,
         detail: `Dispatch ${p.dispatchId} is not a reviewer dispatch (actual role: ${String(dispatch.payload.role)}).`,
       });
-    if (input.action.kind === "task-review-execution") {
+    if (input.action.kind === "decision-review") {
+      if (!decisionReviewDispatch || input.action.decisionId !== p.reviewDecisionId)
+        throw executionCredentialRejected("scope", {
+          dispatchId: p.dispatchId,
+          role: p.role,
+          detail: `Reviewer dispatch ${p.dispatchId} is not bound to decision ${String(input.action.decisionId)}.`,
+        });
+      const expectedReportPath = `decisions/decision-${p.reviewDecisionId}/artifacts/reports/${p.dispatchId}.md`,
+        reportPacket = `decisions/decision-${p.reviewDecisionId}/artifacts/reports/${p.dispatchId}.json`,
+        expectedReviewId = `review-${p.dispatchId}`,
+        fromFile = typeof input.action.fromFile === "string" ? input.action.fromFile : "",
+        normalizedFromFile = fromFile.replace(/\\/gu, "/").replace(/^(?:\.\/)+/u, ""),
+        packetNamed =
+          normalizedFromFile.replace(/^harness\//u, "") === reportPacket ||
+          normalizedFromFile === reportPacket ||
+          (path.isAbsolute(fromFile) && fromFile.replace(/\\/gu, "/").endsWith(`/${reportPacket}`));
+      const docChanges = input.action.docChanges,
+        carriedPaths = Array.isArray(docChanges)
+          ? docChanges.map((change) => (isJsonObject(change) ? change.path : null))
+          : null,
+        carriedValid =
+          carriedPaths !== null &&
+          carriedPaths.length >= 1 &&
+          carriedPaths.length <= 2 &&
+          new Set(carriedPaths).size === carriedPaths.length &&
+          carriedPaths.includes(expectedReportPath) &&
+          carriedPaths.every((candidate) => candidate === expectedReportPath || candidate === reportPacket),
+        packetFieldsExpanded = input.action.fromFile === undefined || input.action.reviewId !== undefined,
+        wrongReviewId = packetFieldsExpanded && input.action.reviewId !== expectedReviewId,
+        wrongDigest =
+          (packetFieldsExpanded || input.action.reviewContentDigest !== undefined) &&
+          input.action.reviewContentDigest !== target?.digest,
+        wrongDocChanges = docChanges !== undefined && !carriedValid,
+        missingPacket = docChanges === undefined && !packetNamed;
+      if (wrongReviewId || wrongDigest || wrongDocChanges || missingPacket) {
+        const mismatchDetail = wrongReviewId
+          ? `Expected --review-id ${expectedReviewId} (received ${String(input.action.reviewId ?? "<missing>")}). `
+          : wrongDigest
+            ? `Expected reviewContentDigest ${String(target?.digest)} (received ${String(input.action.reviewContentDigest ?? "<missing>")}). `
+            : wrongDocChanges
+              ? `Expected docChanges containing ${expectedReportPath} and optionally ${reportPacket} (received ${Array.isArray(docChanges) ? `${docChanges.length} entries` : String(docChanges)}). `
+              : fromFile
+                ? `Expected --from-file ${`harness/${reportPacket}`} (received ${fromFile}). `
+                : "--from-file is required (inline --json-input without --from-file is not allowed for scoped reviewer dispatches). ";
+        throw executionCredentialRejected("scope", {
+          dispatchId: p.dispatchId,
+          role: p.role,
+          overrideMessage:
+            `Decision reviewer dispatch ${p.dispatchId} may register only its assigned review. ${mismatchDetail}Use ` +
+            `ha decision review ${p.reviewDecisionId} --from-file harness/${reportPacket}. ` +
+            "A carried review must contain this dispatch's Markdown report and may include its JSON packet.",
+        });
+      }
+    } else if (input.action.kind === "task-review-execution") {
       if (!taskReview)
         throw executionCredentialRejected("scope", {
           dispatchId: p.dispatchId,

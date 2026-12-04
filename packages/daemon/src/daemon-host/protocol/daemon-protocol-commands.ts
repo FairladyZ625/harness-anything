@@ -42,8 +42,8 @@ import {
   daemonRepoModeWords,
   residentCeoApprovalGateModeWords,
   residentCeoExecutionPolicyWords,
+  residentCeoHistoryCauseFilterWords,
   residentCeoProposalStatusWords,
-  residentCeoWakeCauseWords,
 } from "./daemon-protocol-vocabulary.ts";
 
 const slotInput = cliInput(
@@ -551,6 +551,42 @@ const residentCeoProtocolCommands = Object.freeze([
         },
       ),
       cliInput(
+        "--session-idle-rotate-sec",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "sessionIdleRotateSec",
+          pathKind: "non-path",
+          projection: "number",
+          regex: "^(?:0|[1-9][0-9]*)$",
+        },
+      ),
+      cliInput(
+        "--session-max-input-tokens",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "sessionMaxInputTokens",
+          pathKind: "non-path",
+          projection: "number",
+          regex: "^[1-9][0-9]*$",
+        },
+      ),
+      cliInput(
+        "--session-max-turns",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "sessionMaxTurns",
+          pathKind: "non-path",
+          projection: "number",
+          regex: "^[1-9][0-9]*$",
+        },
+      ),
+      cliInput(
         "--policy",
         "single",
         false,
@@ -628,6 +664,16 @@ const residentCeoProtocolCommands = Object.freeze([
     ],
   }),
   defineHostAdminCommand({
+    id: "ceo-reset-session",
+    hostAuthority: "own-session",
+    phase: "ResidentCeo",
+    path: ["ceo", "reset-session"],
+    summary: "Clear the resident CEO provider session so the next wake starts with a deterministic state digest.",
+    method: "repo.residentCeo.reset-session",
+    payloadFields: [],
+    inputs: [],
+  }),
+  defineHostAdminCommand({
     id: "ceo-start",
     hostAuthority: "own-session",
     phase: "ResidentCeo",
@@ -675,7 +721,7 @@ const residentCeoProtocolCommands = Object.freeze([
     hostAuthority: "own-session",
     phase: "ResidentCeo",
     path: ["ceo", "history"],
-    summary: "Read bounded persisted resident CEO conversation, peer-request, and heartbeat history.",
+    summary: "Read paginated resident CEO conversation, peer-request, and heartbeat history.",
     method: "repo.residentCeo.history",
     payloadFields: [],
     inputs: [
@@ -691,8 +737,9 @@ const residentCeoProtocolCommands = Object.freeze([
         "single",
         false,
         { code: "invalid_field" },
-        { field: "cause", pathKind: "non-path", enum: residentCeoWakeCauseWords },
+        { field: "cause", pathKind: "non-path", enum: residentCeoHistoryCauseFilterWords },
       ),
+      cliInput("--cursor", "single", false, { code: "invalid_field" }, { field: "cursor", pathKind: "non-path" }),
     ],
   }),
   defineRepoReadCommand({
@@ -1196,6 +1243,17 @@ export const daemonProtocolMethods = Object.freeze([
     method: "daemon.nodeAutoClaim.configure",
     requiresRepo: false,
     params: shape({ policy: "json" }),
+  },
+  {
+    id: "edge-auto-upgrade",
+    phase: "Edge-Resident-H1",
+    method: "daemon.edgeAutoUpgrade.configure",
+    requiresRepo: false,
+    params: shape({
+      operation: { values: ["status", "enable", "disable", "unblock"] as const, optional: false },
+      commit: "string?",
+      stabilizeDelayMs: "number?",
+    }),
   },
   {
     id: "daemon.skillEval.case.add",

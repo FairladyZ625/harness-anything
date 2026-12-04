@@ -25,6 +25,7 @@ import type { FleetEdgeRuntimeRequest } from "../fleet-edge-runtime.ts";
 import { FleetEdgeTaskError, runFleetEdgeTask } from "../fleet-edge-task.ts";
 import { readFleetOperationalClient, readFleetRepositoryMetadataClient, raceLifetime } from "../fleet-edge-write.ts";
 import { forwardingIntentIssue, type ForwardingIntent } from "./forwarding-intent.ts";
+import { resolveDecisionReviewAction } from "../repo-cell-action-parse.ts";
 
 const forwardedRuntimeAuthContext = new AsyncLocalStorage<DaemonAuthenticationContext>();
 
@@ -83,12 +84,13 @@ export async function forward(input: {
         ? AbortSignal.any([input.signal, input.auth.connectionSignal])
         : (input.signal ?? input.auth.connectionSignal),
     runtimeAuth = signal ? { ...input.auth, connectionSignal: signal } : input.auth;
-  const readAccessToken = async () => resolveBoundAccessToken(await bindPersonSession(input, workspaceRoot));
+  const readAccessToken = async (rejectedAccessToken?: string) =>
+    resolveBoundAccessToken(await bindPersonSession(input, workspaceRoot, rejectedAccessToken));
   signal?.throwIfAborted();
   if (input.intent.kind === "node-unregister") {
     const bound = await bindPersonSession(input, workspaceRoot);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    const { writePeer } = runtimeForwardingContext(config, () => resolveBoundAccessToken(bound));
+    const { writePeer } = runtimeForwardingContext(config, readAccessToken);
     return raceLifetime(
       unregisterFleetNodeClient(
         { ...writePeer, signal },
@@ -103,7 +105,7 @@ export async function forward(input: {
   if (input.intent.kind === "operational-read") {
     const bound = await bindPersonSession(input, workspaceRoot);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    const { runtimeReadPeer } = runtimeForwardingContext(config, () => resolveBoundAccessToken(bound));
+    const { runtimeReadPeer } = runtimeForwardingContext(config, readAccessToken);
     return raceLifetime(
       readFleetOperationalClient({
         ...runtimeReadPeer,
@@ -126,12 +128,10 @@ export async function forward(input: {
     return receipt;
   }
   const action = input.intent.inputs as RepoTaskAction;
-  const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule",
-    squadControl = action.kind === "squad-run" || action.kind === "squad-cancel";
-  if (scheduleAction || squadControl) {
-    if (scheduleAction && (input.auth.executionPrincipal || input.auth.executionCredential))
-      throw executionCredentialRejected();
-    const bound = scheduleAction ? await bindPersonSession(input, workspaceRoot) : runtimeAuth;
+  const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule";
+  if (scheduleAction) {
+    if (input.auth.executionPrincipal || input.auth.executionCredential) throw executionCredentialRejected();
+    const bound = await bindPersonSession(input, workspaceRoot);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
     const {
       kind: _kind,
@@ -145,10 +145,53 @@ export async function forward(input: {
       input.runRuntime(
         {
           ...config,
-          method: scheduleAction ? "repo.schedule.run" : "repo.squad.control",
+          method: "repo.schedule.run",
           action: { ...runtimeAction, kind: action.kind } as JsonObject,
         },
         { ...bound, ...(signal ? { connectionSignal: signal } : {}) },
+      ),
+      signal,
+    );
+  }
+  if (action.kind === "decision-dispatch-review") {
+    if (input.auth.executionPrincipal && !input.auth.executionCredential) throw executionCredentialRejected();
+    if (input.auth.executionPrincipal && input.auth.executionPrincipal.role !== "session")
+      throw executionCredentialRejected("self-approval");
+    const bound = await bindPersonSession(input, workspaceRoot);
+    if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+    if (
+      input.auth.executionPrincipal &&
+      input.auth.executionPrincipal.personId !== localDefaultBinding(bound).actor.principal.personId
+    )
+      throw executionCredentialRejected();
+    const {
+      kind: _kind,
+      executor: _executor,
+      wait: _wait,
+      noStream: _noStream,
+      detach: _detach,
+      createMode: _createMode,
+      verb: _verb,
+      commandType: _commandType,
+      planSource: _planSource,
+      ...runtimeAction
+    } = action;
+    const forwardedAuth = {
+      ...bound,
+      ...(input.auth.executionPrincipal ? { executionPrincipal: input.auth.executionPrincipal } : {}),
+      ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
+      ...(signal ? { connectionSignal: signal } : {}),
+    };
+    return raceLifetime(
+      forwardedRuntimeAuthContext.run(forwardedAuth, () =>
+        input.runRuntime(
+          {
+            ...config,
+            method: "repo.decision.dispatchReview",
+            action: { ...runtimeAction, kind: action.kind } as JsonObject,
+          },
+          forwardedAuth,
+        ),
       ),
       signal,
     );
@@ -167,6 +210,16 @@ export async function forward(input: {
   const personId = input.auth.executionPrincipal?.personId ?? localDefaultBinding(bound).actor.principal.personId;
   if (input.auth.executionPrincipal && personId !== localDefaultBinding(bound).actor.principal.personId)
     throw executionCredentialRejected();
+  const forwardedAction = (() => {
+    if (wireAction.kind === "decision-review" && typeof wireAction.fromFile === "string") {
+      const { fromFile: _droppedFromFile, ...expanded } = resolveDecisionReviewAction(
+        workspaceRoot,
+        wireAction as RepoTaskAction,
+      );
+      return expanded;
+    }
+    return wireAction;
+  })();
   const receipt = await runFleetEdgeTask(
     {
       ...(signal ? { signal } : {}),
@@ -175,7 +228,7 @@ export async function forward(input: {
         ...config,
         principalId: personId,
         ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
-        action: wireAction as never,
+        action: forwardedAction as never,
       },
     },
     readAccessToken,
@@ -246,7 +299,7 @@ function invalidRuntimeLocation(): never {
 
 export function runtimeForwardingContext(
   request: Omit<FleetEdgeRuntimeRequest["payload"], "method" | "action">,
-  readAccessToken: () => Promise<string | undefined>,
+  readAccessToken: (rejectedAccessToken?: string) => Promise<string | undefined>,
 ) {
   const centerWriteWaitMs = request.waitTimeoutMs ?? 30_000,
     peer: FleetPeerOptions = {
@@ -286,9 +339,11 @@ function registeredRemoteEdge(userRoot: string | undefined, repoId: string) {
 async function bindPersonSession(
   input: { readonly auth: DaemonAuthenticationContext; readonly oidc: IdentitySessionPort },
   workspaceRoot: string,
+  rejectedAccessToken?: string,
 ) {
-  if (input.auth.oidcPrincipal || input.auth.sessionUnavailable) return input.auth;
-  return input.oidc.bind(input.auth, workspaceRoot);
+  if ((input.auth.oidcPrincipal || input.auth.sessionUnavailable) && rejectedAccessToken === undefined)
+    return input.auth;
+  return input.oidc.bind(input.auth, workspaceRoot, undefined, rejectedAccessToken);
 }
 
 /** Physical readiness observation uses exactly the metadata and Git validator used by runtime spawn. */

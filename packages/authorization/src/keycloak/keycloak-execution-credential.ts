@@ -293,10 +293,16 @@ function validPrincipal(value: unknown): value is RuntimeExecutionPrincipal {
       p.role === "session") &&
     (p.role === "read-only" || p.role === "session"
       ? p.taskId === null && p.executionId === null
-      : typeof p.taskId === "string" &&
-        /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.taskId) &&
-        typeof p.executionId === "string" &&
-        /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.executionId)) &&
+      : p.role === "reviewer" && p.taskId === null && p.executionId === null
+        ? typeof p.reviewDecisionId === "string" &&
+          /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.reviewDecisionId) &&
+          p.reviewTaskId === undefined
+        : typeof p.taskId === "string" &&
+          /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.taskId) &&
+          typeof p.executionId === "string" &&
+          /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.executionId)) &&
+    (p.reviewDecisionId === undefined ||
+      (typeof p.reviewDecisionId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.reviewDecisionId))) &&
     (p.reviewTaskId === undefined || typeof p.reviewTaskId === "string") &&
     (p.surfaces === undefined ||
       (Array.isArray(p.surfaces) && p.surfaces.every((surface) => typeof surface === "string"))) &&

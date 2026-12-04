@@ -33,6 +33,7 @@ test("repository skills are discoverable with agent metadata", () => {
     "create-agent",
     "create-skill",
     "easytier-ha-mesh",
+    "fleet-efficiency-audit",
     "gate-customization",
     "harness-ceo",
     "harness-contributing",

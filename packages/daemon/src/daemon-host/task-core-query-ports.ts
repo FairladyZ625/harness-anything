@@ -7,7 +7,11 @@ import { taskLineageExecutorCandidates } from "./dispatch-read.ts";
 import { readIncidentActionReceipt } from "./decision-incident-receipt.ts";
 import { readReckoningAgenda } from "./reckoning-agenda-read.ts";
 import { isolateDaemonTaskSnapshotRows } from "./protocol/daemon-protocol.contract.ts";
-import { deliveryContainment, rebaseEquivalentDelivery } from "./task-delivery-containment.ts";
+import {
+  deliveryContainment,
+  rebaseEquivalentDelivery,
+  verifiedDeliveryMergeOnTarget,
+} from "./task-delivery-containment.ts";
 import { isLinkedWorktree, readWorktreeSetupSucceeded } from "./worktree-setup.ts";
 import { readDispatchRuling } from "../runtime-engine/runtime-ruling.ts";
 import { runProcessText } from "./process-port.ts";
@@ -20,7 +24,9 @@ export const daemonTaskCoreQueryPorts: TaskCoreQueryPorts = {
   readWorktreeSetupSucceeded,
   git: {
     hasCommit: (rootDir, sha) => localGitObjectRefStore.hasCommit(rootDir, sha),
-    isAncestor: (rootDir, ancestor, descendant) => localGitObjectRefStore.isAncestor(rootDir, ancestor, descendant),
+    isAncestor: (rootDir, ancestor, descendant) =>
+      localGitObjectRefStore.isAncestor(rootDir, ancestor, descendant) ||
+      verifiedDeliveryMergeOnTarget(rootDir, ancestor, descendant),
     rebaseEquivalentDelivery,
     deliveryContainment,
   },

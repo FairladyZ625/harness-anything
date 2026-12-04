@@ -107,7 +107,7 @@ function edgeSession(t: TestContext) {
   function issueTokens(): Response {
     const serial = ++state.issued;
     return Response.json({
-      access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, serial })).toString("base64url")}.x`,
+      access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, serial, exp: Math.ceil((state.now + 60_000) / 1_000) })).toString("base64url")}.x`,
       refresh_token: `edge-refresh-${serial}`,
       expires_in: 60,
       refresh_expires_in: 90 * 24 * 60 * 60,
@@ -151,7 +151,7 @@ test("Device login without verification_uri_complete keeps secrets private and b
       if (polls < 3)
         return Response.json({ error: polls === 1 ? "authorization_pending" : "slow_down" }, { status: 400 });
       return Response.json({
-        access_token: `x.${Buffer.from(JSON.stringify({ iss: "http://127.0.0.1:8080/realms/harness" })).toString("base64url")}.x`,
+        access_token: `x.${Buffer.from(JSON.stringify({ iss: "http://127.0.0.1:8080/realms/harness", exp: Math.ceil((now + 300_000) / 1_000) })).toString("base64url")}.x`,
         refresh_token: "private-refresh",
         expires_in: 300,
         refresh_expires_in: 21_600,
@@ -225,7 +225,7 @@ test("invited login authority supplies a request-scoped TLS CA", async (t) => {
       if (url.endsWith("/userinfo")) return Response.json({ sub: "person-one", harness_person_id: "person-one" });
       tokenRequests++;
       return Response.json({
-        access_token: `x.${Buffer.from(JSON.stringify({ iss: "https://identity.example.test/realms/harness" })).toString("base64url")}.x`,
+        access_token: `x.${Buffer.from(JSON.stringify({ iss: "https://identity.example.test/realms/harness", exp: Math.ceil((Date.now() + 60_000) / 1_000) })).toString("base64url")}.x`,
         refresh_token: `refresh-${tokenRequests}`,
         expires_in: 60,
         refresh_expires_in: 600,
@@ -345,7 +345,7 @@ test("device login survives transient transport loss and replaces a code invalid
           if (tokenRequests === 1) throw new TypeError("fetch failed", { cause });
           if (tokenRequests === 2) return Response.json({ error: "invalid_grant" }, { status: 400 });
           return Response.json({
-            access_token: `x.${Buffer.from(JSON.stringify({ iss: "https://identity.example.test/realms/harness" })).toString("base64url")}.x`,
+            access_token: `x.${Buffer.from(JSON.stringify({ iss: "https://identity.example.test/realms/harness", exp: Math.ceil((Date.now() + 60_000) / 1_000) })).toString("base64url")}.x`,
             refresh_token: "private-refresh",
             expires_in: 300,
             refresh_expires_in: 21_600,

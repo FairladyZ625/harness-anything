@@ -788,6 +788,11 @@ export function extractResidentCeoExecutionSummary(
     ...(metrics
       ? {
           inputTokens: metrics.inputTokens,
+          cachedInputTokens: metrics.cacheReadTokens,
+          cacheHitRate:
+            metrics.inputTokens + metrics.cacheReadTokens > 0
+              ? metrics.cacheReadTokens / (metrics.inputTokens + metrics.cacheReadTokens)
+              : 0,
           outputTokens: metrics.outputTokens,
           totalTokens: metrics.totalTokens,
           toolCallCount: metrics.toolCallCount,
@@ -796,14 +801,26 @@ export function extractResidentCeoExecutionSummary(
   };
 }
 
-export function formatResidentCeoHistorySummary(entries: readonly ResidentCeoHistoryEntry[]): string {
-  if (entries.length === 0) return "No resident CEO history entries.";
-  return entries
-    .map((entry) => {
-      const source = entry.fromPersonId ? ` · from=${entry.fromPersonId}` : "";
-      const summary = entry.peerSummary ?? entry.requestText ?? entry.detail ?? entry.responseText ?? "";
-      const preview = summary.replace(/\s+/gu, " ").trim().slice(0, 120);
-      return `${entry.requestedAt} · ${entry.cause} · ${entry.status}${source}${preview ? ` · ${preview}` : ""}`;
-    })
-    .join("\n");
+export function formatResidentCeoHistorySummary(
+  entries: readonly ResidentCeoHistoryEntry[],
+  pageMeta?: { readonly nextCursor?: string | null; readonly hasMore?: boolean; readonly hasCursor?: boolean },
+): string {
+  if (entries.length === 0) {
+    return pageMeta?.hasCursor ? "No older resident CEO history entries." : "No resident CEO history entries.";
+  }
+  const lines = entries.map((entry) => {
+    const source = entry.fromPersonId ? ` · from=${entry.fromPersonId}` : "";
+    const summary = entry.peerSummary ?? entry.requestText ?? entry.detail ?? entry.responseText ?? "";
+    const preview = summary.replace(/\s+/gu, " ").trim().slice(0, 120);
+    const metrics = entry.execution;
+    const usage = metrics
+      ? ` · input=${metrics.inputTokens ?? "-"} · cached=${metrics.cachedInputTokens ?? "-"} · cache-hit=${metrics.cacheHitRate ?? "-"}` +
+        `${metrics.sessionRotated ? ` · rotated=${metrics.rotationReason ?? "yes"}` : ""} · turns=${metrics.sessionTurnCount ?? "-"}`
+      : "";
+    return `${entry.requestedAt} · ${entry.cause} · ${entry.status}${usage}${source}${preview ? ` · ${preview}` : ""}`;
+  });
+  if (pageMeta?.hasMore && pageMeta.nextCursor) {
+    lines.push(`more: use --cursor ${pageMeta.nextCursor}`);
+  }
+  return lines.join("\n");
 }

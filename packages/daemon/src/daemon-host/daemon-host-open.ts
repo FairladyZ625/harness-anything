@@ -1,4 +1,3 @@
-import { reviewDispatchDiagnostic } from "@harness-anything/application/internal/queries/review-dispatch-failure-read.ts";
 import { configuredDaemonAttachTimeoutMs } from "./attach-timeout.ts";
 import type { DaemonHostOpenInput } from "./daemon-host-types.ts";
 import { readHostFleetRuntimeInstances } from "./fleet/node-session-status.ts";
@@ -10,8 +9,6 @@ import {
   type ForwardingIntent,
 } from "./fleet/forwarding-intent.ts";
 import { runtimeInstanceUsesCredential } from "./runtime-hosting-credentials.ts";
-import { markDaemonOperationPhase } from "./daemon-operation.ts";
-import type { TaskReviewDispatchFailureV1 } from "@harness-anything/kernel";
 import { readHomeOverview } from "./home/home-overview-read.ts";
 import {
   readFleetCenterCertificatePaths,
@@ -21,7 +18,8 @@ import {
 import { restoreSavedFleetCenter } from "./daemon-host-fleet-center-restore.ts";
 import { createStandbyCandidateAnnouncer } from "./fleet/center-switchover-transport.ts";
 import { executionCredentialRejected, runtimeExecutionActor } from "./runtime-execution-credential.ts";
-import { centerReviewFailurePrefix } from "./task-review-dispatch.ts";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { openRuntimeZombieReaper, reapLocalZombieSessions } from "./runtime-zombie-reaper.ts";
 /** @daemon-transport-authority Host composition and RepoCell ownership. */
 import path from "node:path";
 import { existsSync, readFileSync } from "node:fs";
@@ -51,24 +49,11 @@ import {
   readFleetEdgeConfig,
   readFleetEdgeConfigForRoot,
 } from "./client/fleet-edge-config.ts";
-import {
-  openNodeAutoClaimLoop,
-  type NodeAutoClaimCandidate,
-  parseNodeAutoClaimSnapshot,
-  type NodeAutoClaimSnapshot,
-  type NodeAutoClaimDiagnosticRow,
-} from "./node-auto-claim.ts";
-import {
-  createBackgroundAutoDispatchSessionGuard,
-  openNodeAutoDispatchLoop,
-  parseNodeAutoDispatchSnapshot,
-  type NodeAutoDispatchCandidate,
-} from "./node-auto-dispatch.ts";
+import { openDaemonHostEdgeLoops } from "./daemon-host-edge-loops.ts";
 import {
   readNodeAutoClaimDiagnostics,
   readNodeAutoClaimPolicy,
   parseNodeAutoClaimPolicy,
-  recordNodeAutoClaimDiagnostic,
   writeNodeAutoClaimPolicy,
   type NodeAutoClaimPolicy,
 } from "./node-auto-claim-config.ts";
@@ -103,7 +88,9 @@ import {
 import {
   createDaemonHostLifecycleApi,
   createIdentityReadinessController,
+  createRbacResumeCoordinator,
   instrumentTrackedRepoMaps,
+  runDaemonHostTeardown,
 } from "./daemon-host-lifecycle-api.ts";
 import {
   attachInitial as attachInitialImpl,
@@ -150,7 +137,7 @@ import { canonicalRoot, jsonRpcMethodContracts, workspaceId } from "./protocol/d
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import { makeRecoveryProbe } from "./recovery-state.ts";
 import { openDaemonRuntimePorts } from "./daemon-runtime-ports.ts";
-import { latchReprobeThrottleMs, type RepoCell, type RepoCellBinding, type RepoCellStatus } from "./repo-cell.ts";
+import { latchReprobeThrottleMs, type RepoCell, type RepoCellStatus } from "./repo-cell.ts";
 import { openRepoCell } from "./repo-cell-open.ts";
 import { type RepoModeAdmission } from "./repo-mode.ts";
 
@@ -160,7 +147,7 @@ import type { DaemonHostApiContext, DaemonHostRegistryContext } from "./daemon-h
 import { openRemoteProxyManager } from "./remote-proxy.ts";
 import { credentialPort } from "./agent-runtime-credential-port.ts";
 import { runtimeInstanceCredentialService } from "./runtime-instance-credentials.ts";
-import { runtimeErrorCode, runtimeErrorMessage, runtimeSpawnError } from "../runtime-engine/runtime-spawn-errors.ts";
+import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { openRuntimeRecoveryWatch, runReplicaConfirmedRound } from "./runtime-recovery-watch.ts";
 import { openDecisionProviderService } from "./decision-provider.ts";
 import { openDecisionPointExecutorFactory } from "./decision-point-executor.ts";
@@ -287,33 +274,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       closeDaemonWriterEpoch,
       daemonWriterBinding,
     } = openDaemonWriterEpochs({ userRoot: input.userRoot, daemonId: input.daemonId, now, storage: input.storage });
-  let rbacResumeSucceeded = false,
-    rbacResumeInFlight: Promise<void> | null = null;
   // host/managed-identity-lifecycle: a later request retries a failed resume; concurrent requests share it.
-  const ensureRbacResumed = (): Promise<void> => {
-    if (rbacResumeSucceeded) return Promise.resolve();
-    if (rbacResumeInFlight) return rbacResumeInFlight;
-    const attempt = Promise.resolve().then(() => managedRbac.resume());
-    const inFlight = attempt
-      .then(() => {
-        rbacResumeSucceeded = true;
-      })
-      .finally(() => {
-        if (rbacResumeInFlight === inFlight) rbacResumeInFlight = null;
-      });
-    rbacResumeInFlight = inFlight;
-    void inFlight
-      .then(
-        () => input.recordLifecycle?.({ event: "identity_ready" }),
-        (error: unknown) =>
-          input.recordLifecycle?.({
-            event: "rbac_resume_failed",
-            error: error instanceof Error ? error.message : String(error),
-          }),
-      )
-      .catch(consumeKnownError);
-    return inFlight;
-  };
+  const { ensureResumed: ensureRbacResumed, waitInFlight: waitRbacResumeInFlight } = createRbacResumeCoordinator({
+    resume: () => managedRbac.resume(),
+    ...(input.recordLifecycle ? { recordLifecycle: input.recordLifecycle } : {}),
+  });
   const identityCenter: import("@harness-anything/kernel").IdentitySessionPort["center"] = async (
     rejectedAccessToken,
   ) => {
@@ -429,302 +394,42 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           };
     return writerRepoId ? daemonWriterBinding(writerRepoId, base) : base;
   };
-  type AutoClaimRepo = {
-    readonly repoId: string;
-    readonly rootDir: string;
-    readonly mode: DaemonRepoMode;
-    readonly cell: RepoCell;
-  };
-  const autoClaimSnapshots = new Map<string, NodeAutoClaimSnapshot>();
-  const autoClaimRepos = (): AutoClaimRepo[] =>
-    [...cells.entries()]
-      .map(([repoId, cell]) => ({ repoId, rootDir: cell.status().rootDir, mode: cell.status().mode, cell }))
-      .filter((repo): repo is AutoClaimRepo => repo.mode === "remote-edge");
-  const autoClaimBinding = async (repo: AutoClaimRepo): Promise<RepoCellBinding | null> => {
-    if (repo.mode !== "remote-edge") return null;
-    const { nodeId } = resolveRuntimeLocation(input.userRoot, repo.repoId),
-      binding = {
-        ...(await hostBinding(repo.rootDir, { transportKind: "unix-socket" })),
-        source: { kind: "node", nodeId } as const,
-      };
-    await repo.cell.readNodeAutoClaimAssignments(binding);
-    return binding;
-  };
-  const readAutoClaimSnapshot = async (repo: AutoClaimRepo): Promise<NodeAutoClaimSnapshot> => {
-    const binding = await autoClaimBinding(repo);
-    if (!binding) return { candidates: [], activeTaskIds: [] };
-    const result = await forwardRuntime({
-      repoId: repo.repoId,
-      method: "repo.tasks.autoClaimCandidates",
-      action: {},
-      auth: { transportKind: "unix-socket" },
-    });
-    if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
-    return parseNodeAutoClaimSnapshot(result);
-  };
-  const autoClaimLoop = openNodeAutoClaimLoop<AutoClaimRepo, NodeAutoClaimCandidate>({
-    userRoot: input.userRoot,
+  const {
+    autoClaimLoop,
+    autoDispatchLoop,
+    centerReviewLoop,
+    edgeAutoUpgradeService,
+    autoDispatchSessionGuard,
+    triggerCenterReviewFallback,
+  } = openDaemonHostEdgeLoops({
+    input,
     now,
+    closeSignal: closeController.signal,
+    cells,
+    fleetVersionWarnings,
+    edgeRuntimeOwners,
+    binding: hostBinding,
+    oidc,
+    forwardRuntime,
+    onAutoClaimTrigger: (reason, releasedTask) => extracted.onAutoClaimTrigger(reason, releasedTask),
+    fleetCenter: () => fleetCenter,
+  });
+  const zombieReaper = openRuntimeZombieReaper({
     signal: closeController.signal,
-    repos: autoClaimRepos,
-    repoIdOf: (repo) => repo.repoId,
-    ownerPersonIdFor: async (repo) => (await autoClaimBinding(repo))?.actor.principal.personId ?? null,
-    candidates: async (repo) => {
-      return (autoClaimSnapshots.get(repo.repoId) ?? (await readAutoClaimSnapshot(repo))).candidates;
-    },
-    taskIdOf: (candidate) => candidate.taskId,
-    assignmentOf: async (candidate) => {
-      return candidate.autoAssignment;
-    },
-    activeTaskKeys: async () => {
-      autoClaimSnapshots.clear();
-      if (!readNodeAutoClaimPolicy(input.userRoot).policy.enabled) return [];
-      const active = new Set<string>();
-      for (const repo of autoClaimRepos()) {
-        const snapshot = await readAutoClaimSnapshot(repo);
-        autoClaimSnapshots.set(repo.repoId, snapshot);
-        for (const taskId of snapshot.activeTaskIds) active.add(`${repo.repoId}:${taskId}`);
-      }
-      return [...active];
-    },
-    agentIds: (_repo, policy) => policy.allowedAgentIds,
-    claimAndRun: async (repo, candidate, agentId, dispatchKey, signal) => {
-      const binding = await autoClaimBinding(repo);
-      if (!binding) throw new Error("authentication_required: node identity is unavailable");
-      if (signal.aborted) throw new Error("node auto-claim was cancelled");
-      const spawnAction = { agentId, taskId: candidate.taskId, dispatchKey },
-        receipt = await forwardRuntime({
-          repoId: repo.repoId,
-          method: "repo.agentRuntime.spawn",
-          action: spawnAction,
-          auth: { transportKind: "unix-socket", connectionSignal: signal },
-        });
-      if (!receipt) throw new Error("node auto-claim runtime is unavailable");
-      const runtimeSessionId = typeof receipt.runtimeSessionId === "string" ? receipt.runtimeSessionId : null;
-      if (!runtimeSessionId) throw new Error("runtime spawn did not return a runtimeSessionId");
-      const awaited = await forwardRuntime({
-        repoId: repo.repoId,
-        method: "repo.agentRuntime.sessions.await",
-        action: { runtimeSessionIds: [runtimeSessionId], mode: "all" },
-        auth: { transportKind: "unix-socket", connectionSignal: signal },
-      });
-      if (!awaited) throw new Error("node auto-claim runtime is unavailable while awaiting completion");
-    },
-    onDiagnostic: (row: NodeAutoClaimDiagnosticRow) => {
-      recordNodeAutoClaimDiagnostic(input.userRoot, {
-        repoId: row.repoId,
-        taskId: row.taskId,
-        reason: row.reason,
-        observedAt: row.observedAt,
-        ...(row.assignedByPersonId ? { assignedByPersonId: row.assignedByPersonId } : {}),
-        ...(row.agentId ? { agentId: row.agentId } : {}),
-      });
-    },
-  });
-  const autoDispatchSessionGuard = createBackgroundAutoDispatchSessionGuard({
-    readPersonalAccessToken: async (rootDir) =>
-      resolveBoundAccessToken(await oidc.bind({ transportKind: "unix-socket" }, rootDir)),
-    errorCode: (error) => runtimeErrorCode(error),
-  });
-  const readAutoDispatchCandidates = async (
-    repo: AutoClaimRepo,
-    signal: AbortSignal,
-  ): Promise<readonly NodeAutoDispatchCandidate[]> =>
-    autoDispatchSessionGuard.readIfAuthenticated(repo, async () => {
-      const result = await forwardRuntime({
-        repoId: repo.repoId,
-        method: "repo.tasks.autoDispatchCandidates",
-        action: {},
-        auth: { transportKind: "unix-socket", connectionSignal: signal },
-      });
-      if (!result) throw hostCodedError("fleet_edge_config_invalid", `Remote-edge ${repo.repoId} is unavailable.`);
-      return parseNodeAutoDispatchSnapshot(result).candidates;
-    });
-  const autoDispatchLoop = openNodeAutoDispatchLoop({
-    read: async (signal) =>
-      (await Promise.all(autoClaimRepos().map((repo) => readAutoDispatchCandidates(repo, signal)))).flat(),
-    spawn: async (candidate, signal) => {
-      const repo = autoClaimRepos().find((value) => value.repoId === candidate.repoId);
-      if (!repo) throw new Error(`required node repository for ${candidate.taskId} is unavailable`);
-      const spawn = (payload: JsonObject) =>
-        forwardRuntime({
-          repoId: repo.repoId,
-          method: "repo.agentRuntime.spawn",
-          action: payload,
-          auth: { transportKind: "unix-socket", connectionSignal: signal },
-          requiredNodeId: candidate.requiredNodeId,
-        });
-      let receipt: JsonObject;
-      try {
-        receipt = (await spawn(candidate.payload)) ?? {};
-      } catch (error) {
-        if (!candidate.fallbackPayload || runtimeErrorCode(error) !== "runtime_resume_failed") throw error;
-        consumeKnownError(error);
-        receipt = (await spawn(candidate.fallbackPayload)) ?? {};
-      }
-      if (receipt.code === "runtime_resume_failed" && candidate.fallbackPayload)
-        receipt = (await spawn(candidate.fallbackPayload)) ?? {};
-      const runtimeSessionId = typeof receipt.runtimeSessionId === "string" ? receipt.runtimeSessionId : null;
-      if (!runtimeSessionId || !["applied", "no_changes"].includes(String(receipt.outcome)))
-        throw runtimeSpawnError(
-          typeof receipt.code === "string" ? receipt.code : "node_auto_dispatch_failed",
-          `Node ${candidate.requiredNodeId} runtime spawn did not start ${candidate.dispatchKey}: ` +
-            String(receipt.rejectionExplanation ?? receipt.summary ?? receipt.code ?? receipt.outcome),
-        );
-      return {
-        completion: forwardRuntime({
-          repoId: repo.repoId,
-          method: "repo.agentRuntime.sessions.await",
-          action: { runtimeSessionIds: [runtimeSessionId], mode: "all" },
-          auth: { transportKind: "unix-socket", connectionSignal: signal },
-          requiredNodeId: candidate.requiredNodeId,
-        }).then((result) => {
-          if (!result) throw new Error(`auto-dispatch node ${candidate.requiredNodeId} is unavailable`);
-        }),
-      };
-    },
-    onFailure: async (candidate, error, signal) => {
-      if (autoDispatchSessionGuard.observeFailure(candidate.repoId, error)) return "continue" as const;
-      if (candidate.kind !== "review") return;
-      const failure = {
-        executionId: candidate.executionId,
-        dispatchKey: candidate.dispatchKey,
-        ...reviewDispatchDiagnostic({
-          code: runtimeErrorCode(error),
-          message: `Node ${candidate.requiredNodeId}: ${runtimeErrorMessage(error)}`,
-        }),
-        failedAt: now(),
-      };
-      try {
-        await writeNodeReviewDispatchFailure(candidate, failure, signal);
-        triggerCenterReviewFallback("edge-review-dispatch-failed");
-      } catch (publicationError) {
-        throw runtimeSpawnError(
-          failure.code,
-          `review dispatch failed: ${failure.code}; ${failure.message} ` +
-            `Recording the failure also failed: ${runtimeErrorCode(publicationError) ?? "review_dispatch_state_rejected"}; ${runtimeErrorMessage(publicationError)}`,
+    intervalMs: daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs,
+    reap: async () => {
+      for (const cell of cells.values()) {
+        if (cell.status().mode !== "local") continue;
+        const binding = await hostBinding(cell.status().rootDir, { transportKind: "unix-socket" });
+        await reapLocalZombieSessions(
+          cell,
+          binding,
+          now(),
+          (runtimeSessionId) => cell.liveRuntimeActivity?.(runtimeSessionId) ?? null,
         );
       }
     },
-    onSuccess: async (candidate, signal) => {
-      if (candidate.kind === "review") await writeNodeReviewDispatchFailure(candidate, null, signal);
-    },
   });
-  async function writeNodeReviewDispatchFailure(
-    candidate: NodeAutoDispatchCandidate,
-    failure: TaskReviewDispatchFailureV1 | null,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    const repo = autoClaimRepos().find((value) => value.repoId === candidate.repoId);
-    if (!repo) throw new Error(`auto-dispatch repository ${candidate.repoId} is unavailable`);
-    const action = {
-        kind: "task-amend",
-        taskId: candidate.taskId,
-        patches: [{ field: "reviewDispatchFailure", value: JSON.stringify(failure) }],
-      },
-      receipt = await forward({
-        userRoot: input.userRoot,
-        repoId: repo.repoId,
-        intent: forwardingIntentForAction("repo.task.run", action, {
-          requiredNodeId: candidate.requiredNodeId,
-        }),
-        auth: { transportKind: "unix-socket" },
-        oidc,
-        signal: signal ? AbortSignal.any([signal, closeController.signal]) : closeController.signal,
-        runRuntime: async () => {
-          throw new Error("Review-dispatch state must use the repository command intent.");
-        },
-      });
-    if (!receipt) throw new Error(`auto-dispatch node ${candidate.requiredNodeId} is unavailable`);
-    if (!["applied", "no_changes"].includes(String(receipt.outcome)))
-      throw Object.assign(new Error(`The center rejected review-dispatch state for task ${candidate.taskId}.`), {
-        code: typeof receipt.code === "string" ? receipt.code : "review_dispatch_state_rejected",
-      });
-  }
-  const centerReviewTarget = (candidate: NodeAutoDispatchCandidate) => {
-    const cell = cells.get(candidate.repoId);
-    if (!cell || !fleetCenter)
-      throw hostCodedError(
-        "execution_scope_mismatch",
-        `Center review repository for ${candidate.taskId} is unavailable.`,
-      );
-    return cell;
-  };
-  const centerReviewLoop = openNodeAutoDispatchLoop({
-    read: async (signal) => {
-      const center = fleetCenter;
-      if (!center) return [];
-      const candidates = (
-        await Promise.all(
-          [...cells.values()].map((cell) =>
-            cell.status().mode === "local"
-              ? (cell.readNodeAutoDispatchCandidates?.({ kind: "center-review-fallback" }, signal) ?? [])
-              : [],
-          ),
-        )
-      ).flat();
-      const online = new Map<string, boolean>();
-      return candidates.filter((candidate) => {
-        if (candidate.edgeDispatchFailed) return true;
-        const nodeId = candidate.requiredNodeId;
-        if (!online.has(nodeId)) online.set(nodeId, center.inspectNode(nodeId).online);
-        return online.get(nodeId) === false;
-      });
-    },
-    spawn: async (candidate, signal) => {
-      const cell = centerReviewTarget(candidate),
-        binding = await hostBinding(cell.status().rootDir, { transportKind: "unix-socket" }, null, candidate.repoId);
-      signal.throwIfAborted();
-      if (!candidate.edgeDispatchFailed && fleetCenter?.inspectNode(candidate.requiredNodeId).online !== false)
-        throw hostCodedError("execution_scope_mismatch", "The implementation node became available before fallback.");
-      const receipt = await cell.spawnCenterReview(candidate.payload, binding),
-        runtimeSessionId = typeof receipt.runtimeSessionId === "string" ? receipt.runtimeSessionId : null;
-      if (!runtimeSessionId || !["applied", "no_changes"].includes(String(receipt.outcome)))
-        throw runtimeSpawnError(
-          typeof receipt.code === "string" ? receipt.code : "center_review_dispatch_failed",
-          `Center reviewer did not start ${candidate.dispatchKey}: ` +
-            String(receipt.rejectionExplanation ?? receipt.summary ?? receipt.code ?? receipt.outcome),
-        );
-    },
-    onFailure: async (candidate, error, signal) => {
-      if (signal.aborted || runtimeErrorCode(error) === "execution_scope_mismatch") return "continue" as const;
-      const failure = {
-        executionId: candidate.executionId,
-        dispatchKey: candidate.dispatchKey,
-        ...reviewDispatchDiagnostic({
-          code: runtimeErrorCode(error),
-          message: `${centerReviewFailurePrefix} ${runtimeErrorMessage(error)}`,
-        }),
-        failedAt: now(),
-      };
-      await writeCenterReviewDispatchFailure(candidate, failure);
-      return "continue" as const;
-    },
-    onSuccess: async (candidate) => {
-      if (candidate.edgeDispatchFailed) await writeCenterReviewDispatchFailure(candidate, null);
-    },
-  });
-  async function writeCenterReviewDispatchFailure(
-    candidate: NodeAutoDispatchCandidate,
-    failure: TaskReviewDispatchFailureV1 | null,
-  ): Promise<void> {
-    const cell = centerReviewTarget(candidate),
-      binding = await hostBinding(cell.status().rootDir, { transportKind: "unix-socket" }, null, candidate.repoId),
-      receipt = await cell.recordReviewDispatchFailure(candidate.taskId, failure, binding);
-    if (!["applied", "no_changes"].includes(String(receipt.outcome)))
-      throw hostCodedError(
-        typeof receipt.code === "string" ? receipt.code : "review_dispatch_state_rejected",
-        `The Center rejected review-dispatch state for task ${candidate.taskId}.`,
-      );
-  }
-  function triggerCenterReviewFallback(reason: string): void {
-    if (!fleetCenter || closeController.signal.aborted) return;
-    void centerReviewLoop.trigger(reason).catch((error: unknown) => {
-      process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
-        code: "CENTER_REVIEW_FALLBACK_SCAN_FAILED",
-      });
-    });
-  }
   function runtimeOwnerFor({
     repoId,
     nodeId,
@@ -745,8 +450,10 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             );
             return { ...binding, source: { kind: "node", nodeId } };
           },
-          readAccessToken: async (request) =>
-            resolveBoundAccessToken(await oidc.bind({ transportKind: "unix-socket" }, request.workspaceRoot)),
+          readAccessToken: async (request, rejectedAccessToken) =>
+            resolveBoundAccessToken(
+              await oidc.bind({ transportKind: "unix-socket" }, request.workspaceRoot, false, rejectedAccessToken),
+            ),
           controlBinding: async (request = location()) => {
             const binding = await hostBinding(request.workspaceRoot, { transportKind: "unix-socket" });
             return { ...binding, source: { kind: "node", nodeId } };
@@ -771,6 +478,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             return receipt as JsonObject;
           },
           onTaskSettled: (taskId) => {
+            void edgeAutoUpgradeService.loop.trigger("runtime-terminal").catch(consumeKnownError);
             void autoClaimLoop.trigger("runtime-terminal", { repoId, taskId }).catch((error: unknown) => {
               process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
                 code: "NODE_AUTO_CLAIM_SCAN_FAILED",
@@ -1197,6 +905,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     },
     edgeRuntimeOwners,
     fleetVersionWarnings,
+    edgeAutoUpgradeStatus: () => edgeAutoUpgradeService.loop.snapshot(),
     runtimeRecoveryWatch,
     runtimeDaemonRoute,
     scheduleScheduler,
@@ -1313,6 +1022,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         authorizationDecision: authorizationDecision as unknown as JsonObject,
       };
     },
+    configureEdgeAutoUpgrade: (request, auth) => edgeAutoUpgradeService.configure(request, auth),
     home,
     identityCenter: keycloakCenter,
     readRepositoryMembers: async (repoId, auth) => {
@@ -1644,11 +1354,12 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       closeController.abort(new Error("daemon closed"));
       // Run every teardown step even when one fails: a rejected step must not strand the rest of
       // the daemon's handles. The first failure still surfaces once teardown has completed.
-      let failure: unknown;
-      const teardown: readonly (readonly [phase: string, step: () => Promise<unknown>])[] = [
+      await runDaemonHostTeardown([
         ["auto-claim.close", () => autoClaimLoop.close()],
+        ["edge-auto-upgrade.close", () => edgeAutoUpgradeService.loop.close()],
         ["auto-dispatch.close", () => autoDispatchLoop.close()],
         ["center-review-fallback.close", () => centerReviewLoop.close()],
+        ["runtime-zombie-reaper.close", () => zombieReaper.close()],
         ["resident-ceo.close", () => closeResidentCeos()],
         ["runtime-auth-warmup.close", () => instanceStore.closeAuthWarmup()],
         ["runtime-discovery.close", () => discoveryInFlight?.catch(consumeKnownError) ?? Promise.resolve()],
@@ -1663,23 +1374,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         [
           "rbac-resume-and-access-admin.close",
           async () => {
-            await rbacResumeInFlight?.catch(consumeKnownError);
+            await waitRbacResumeInFlight();
             await accessAdmin.close();
           },
         ],
         ["managed-rbac.stop", () => managedRbac.stop()],
         ["lifecycle.close", () => lifecycle.close()],
-      ];
-      for (const [phase, step] of teardown) {
-        markDaemonOperationPhase(phase);
-        await step().then(
-          () => undefined,
-          (error: unknown) => {
-            failure = failure === undefined ? error : failure;
-          },
-        );
-      }
-      if (failure !== undefined) throw failure;
+      ]);
     },
   };
   const refreshRepoReplicaStatus = (repoId: string): void => {
@@ -1697,6 +1398,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     onRepointCommitted: (repoId) => restoreResidentCeos({ repoId, resetEventCursor: true }),
     recordLifecycle: input.recordLifecycle,
   });
+  const setFleetVersionWarning = (repoId: string, warning: FleetVersionWarning | null): void => {
+    if (warning === null) fleetVersionWarnings.delete(repoId);
+    else fleetVersionWarnings.set(repoId, warning);
+    void edgeAutoUpgradeService.loop.trigger("version-warning").catch(consumeKnownError);
+  };
   const startReplicaSyncs = (admittedRepoId?: string): void => {
     if (closing) return;
     if (admittedRepoId) autoRepointCoordinator.clearLatch(admittedRepoId);
@@ -1730,7 +1436,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             });
           }
         }
-        fleetVersionWarnings.delete(repo.repoId);
+        setFleetVersionWarning(repo.repoId, null);
         continue;
       }
       activeRemoteEdges.add(repo.repoId);
@@ -1741,7 +1447,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         connection = JSON.stringify([rootDir, streamConfig]);
       if (!stagedConfig && autoRepointCoordinator.isLatched(repo.repoId, connection)) continue;
       if (running?.config === connection) continue;
-      fleetVersionWarnings.delete(repo.repoId);
+      setFleetVersionWarning(repo.repoId, null);
       running?.controller.abort();
       const controller = new AbortController(),
         replicaSync = { controller, config: connection, task: Promise.resolve() };
@@ -1782,10 +1488,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         diskQuotaBytes: config.quotaBytes,
         signal: controller.signal,
         shutdownSignal: closeController.signal,
-        onVersionWarning: (warning) => {
-          if (warning === null) fleetVersionWarnings.delete(repo.repoId);
-          else fleetVersionWarnings.set(repo.repoId, warning);
-        },
+        onVersionWarning: (warning) => setFleetVersionWarning(repo.repoId, warning),
         onRevoked: () => {
           revokeFleetMirrorTree(rootDir);
           refreshEdgeReplicaStatus();
@@ -1815,6 +1518,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
                 materialized = applyFleetMirrorCut(viewRoot, config.repoId, rootDir, "replica-confirmed", {
                   changedPaths: effectivePaths,
                 });
+              if (materialized.degradedSymbolicLinks?.length)
+                input.recordLifecycle?.({
+                  event: "diagnostics",
+                  repoId: repo.repoId,
+                  code: "symlink_eperm_pointer_fallback",
+                  reason: `Materialized ${materialized.degradedSymbolicLinks.length} canonical symbolic link(s) as regular pointer file(s) after Windows EPERM: ${materialized.degradedSymbolicLinks.map((entry) => entry.path).join(", ")}`,
+                });
               if (materialized.outcome === "pull_blocked") throw pullBlockedMirrorError(materialized);
             },
             observeConfirm: (failure) =>
@@ -1829,7 +1539,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             reconcile: async () => {
               const result = await forwardRuntime({
                 repoId: repo.repoId,
-                method: "repo.squad.control",
+                method: "repo.agentRuntime.overview",
                 action: {},
                 auth: { transportKind: "unix-socket", ...(signal ? { connectionSignal: signal } : {}) },
                 operation: "reconcile",
@@ -1892,7 +1602,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       replicaSyncControllers.delete(repoId);
       standbyCandidateAnnouncer.clear(repoId);
       autoRepointCoordinator.clearLatch(repoId);
-      fleetVersionWarnings.delete(repoId);
+      setFleetVersionWarning(repoId, null);
       runtimeRecoveryWatch.observeConfirm(repoId, null, now());
     }
   };

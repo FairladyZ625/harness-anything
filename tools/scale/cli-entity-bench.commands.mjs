@@ -385,9 +385,7 @@ export const commandTable = [
   ["repo-bootstrap", "measured once as `ha init` during fixture setup"],
   // Excluded, with the reason.
   ["gui", "launches the Electron GUI"],
-  ["squad-run", runtime],
-  ["squad-status", "needs a squad run, which spawns runtimes"],
-  ["squad-cancel", "needs a squad run, which spawns runtimes"],
+  ["squad-status", "reads a historical squad run handle"],
   ["runtime-run", runtime],
   ["runtime-batch", runtime],
   ["runtime-cancel", "needs a live runtime session"],

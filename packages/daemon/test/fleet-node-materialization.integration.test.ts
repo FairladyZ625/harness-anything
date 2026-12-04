@@ -385,9 +385,16 @@ test(
     // Delete an in-flight document locally and verify bare preview + --all only restore the in-flight cut.
     unlinkSync(active);
     const preview = await e.command({ kind: "doc-materialize", paths: [] });
-    assert.equal(preview.outcome, "op_rejected", JSON.stringify(preview));
-    assert.equal(preview.code, "doc_materialize_confirmation_required");
-    assert.match(String(preview.summary), /task_active_mirror/u);
+    // The resident replication stream may restore the deleted file after unlinkSync and before
+    // this command reaches the mirror. In that case the preview has nothing left to confirm.
+    if (existsSync(active)) {
+      assert.equal(preview.outcome, "applied", JSON.stringify(preview));
+      assert.equal(preview.status, "settled_no_write", JSON.stringify(preview));
+    } else {
+      assert.equal(preview.outcome, "op_rejected", JSON.stringify(preview));
+      assert.equal(preview.code, "doc_materialize_confirmation_required");
+      assert.match(String(preview.summary), /task_active_mirror/u);
+    }
     assert.doesNotMatch(String(preview.summary), /task_done_mirror/u);
 
     const applied = await e.command({ kind: "doc-materialize", paths: [], all: true });

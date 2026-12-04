@@ -1,7 +1,5 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
-import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -17,21 +15,19 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { waitForDurableCondition } from "../../../tools/fixtures/event-arrival.ts";
-import { makeTaskEventReader } from "@harness-anything/storage";
-import { deriveTaskWorktreeBinding, type TaskV2, type WriteReceiptDraft } from "@harness-anything/kernel";
-import { appendRuntimeWorkerRecord, openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
+import { type TaskV2, type WriteReceiptDraft } from "@harness-anything/kernel";
 import { readDispatchStageClock, withDispatchStageClock } from "../src/daemon-host/dispatch-stage-clock.ts";
-import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import {
   applyTaskWorktreeLifecycle,
   checkoutTaskWorktree,
+  pinnedReviewWorktreeDefect,
   prepareTaskStartWorktree,
   reclaimReviewWorktree,
   reconcileClosedTaskWorktrees,
+  resolveManagedReviewWorktreePath,
   taskWorkspaceView,
   verifyReviewCheckout,
 } from "../src/daemon-host/task-worktree.ts";
-import { prepareWorkerWorktree, reclaimWorkerWorktree } from "../src/daemon-host/squad-worker-checkout.ts";
 import { nodeModulesSetupAdapter } from "../src/daemon-host/worktree-setup-node-modules.ts";
 import { remoteDefaultBranch, repositoryBaseRef } from "../src/daemon-host/schedule-occurrence-workspace.ts";
 import {
@@ -41,169 +37,13 @@ import {
   runWorktreeSetup,
   worktreeSetupFailure,
 } from "../src/daemon-host/worktree-setup.ts";
-import { seedSquadWaitState } from "./squad-terminal-wait.fixtures.ts";
-import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
-import { openBootstrappedRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
-import { actor, initRepo } from "./task-surface.fixtures.ts";
+import { initRepo } from "./task-surface.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const taskId = "task_12345678",
   bindingOf = (id: string) => ({ branch: id, path: `.worktrees/${id}` }),
   binding = bindingOf(taskId);
 
-test("attach cancels a rejected Squad child through the task lifecycle writer", async (t) => {
-  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-startup-squad-orphan-")),
-    repoId = workspaceId("startup-squad-orphan"),
-    cellBinding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
-    orphanTaskId = "task-squad-orphan",
-    squadRunId = "squad_0123456789abcdef01234567",
-    hash = createHash("sha256").update(`${repoId}\0squad-wait:${squadRunId}`).digest("hex"),
-    leaderDispatchId = `dispatch_${hash.slice(0, 24)}`;
-  t.after(() => removeTempRepository(rootDir));
-  initRepo(rootDir);
-  const first = await openBootstrappedRepoCell({
-    repoId,
-    rootDir: canonicalRoot(rootDir),
-    keycloakSession: async () => cellBinding.keycloakAuthorization.session,
-    ownerId: "first-open",
-  });
-  assert.equal(
-    (await first.run({ kind: "task-create", taskId: orphanTaskId, title: "Rejected Squad child" }, cellBinding))
-      .outcome,
-    "applied",
-  );
-  const parent = await first.run(
-    { kind: "task-create", taskId: "task-squad-parent", title: "Squad parent" },
-    cellBinding,
-  );
-  assert.equal(parent.outcome, "applied");
-  await waitForFixturePublication(first, parent.opId!, cellBinding);
-  await realizeTaskPlanFixture(rootDir, String(parent.packagePath), (planPath) =>
-    first.run({ kind: "doc-submit", paths: [planPath] }, cellBinding),
-  );
-  await seedSquadWaitState(
-    first,
-    repoId,
-    {
-      squadRunId,
-      squadId: "core-squad",
-      subject: { kind: "task", taskId: "task-squad-parent", executionId: "execution-squad-parent" },
-      mission: "Rejected child fixture",
-      leaderAgentId: "fable",
-      runRevision: 1,
-      phase: "planning",
-      error: null,
-      currentLeaderRuntimeSessionId: null,
-      leaderTurns: [],
-      workerAttempts: [],
-      workerCallbackCount: 0,
-      pendingLeaderCallbackCount: 0,
-      synthesisReportPath: null,
-    },
-    cellBinding,
-  );
-  await first.close();
-  // Model a coordinator crash after appending its next local state, before canonical publication.
-  openDispatchStream(rootDir, {
-    dispatchId: leaderDispatchId,
-    taskId: "task-squad-parent",
-    executionId: "execution-squad-parent",
-    agentId: "fable",
-    runtimeSessionId: `runtime_${hash.slice(24, 48)}`,
-    instanceId: "runtime-squad-instance",
-    startedAt: "2026-09-29T00:00:00.000Z",
-  });
-  appendRuntimeWorkerRecord(rootDir, leaderDispatchId, {
-    kind: "squad_run_state",
-    squadRunId,
-    revision: 2,
-    state: {
-      schema: "squad-run/v1",
-      publicMission: "Rejected child fixture",
-      squadRunId,
-      stateDispatchId: leaderDispatchId,
-      squadId: "core-squad",
-      subject: { kind: "task", taskId: "task-squad-parent", executionId: "execution-squad-parent" },
-      scheduleRuntime: null,
-      runtimeInstanceId: "runtime-squad-instance",
-      cwd: rootDir,
-      baseSha: null,
-      mission: "Rejected child fixture",
-      model: null,
-      effort: null,
-      leaderAgentId: "fable",
-      roster: "fable -> sol",
-      workers: ["sol"],
-      leaderTurnBudget: 1,
-      binding: cellBinding,
-      leaderTurns: [],
-      leaderProviderSessionId: null,
-      currentLeaderRuntimeSessionId: null,
-      workerAttempts: [
-        {
-          attemptId: "worker-sol",
-          workerId: "sol",
-          leaderTurnId: "leader-1",
-          taskId: orphanTaskId,
-          executionId: "execution-squad-orphan",
-          ownedPaths: [],
-          ownershipCheck: null,
-          dispatchId: null,
-          runtimeSessionId: null,
-          worktree: null,
-          rejection: "runtime admission rejected",
-        },
-      ],
-      observedWorkerRuntimeSessionIds: [],
-      workerWaits: [],
-      pendingLeaderTriggers: [],
-      phase: "failed",
-      revision: 2,
-      error: "leader budget exhausted",
-    },
-  });
-  const reopened = await openBootstrappedRepoCell({
-    repoId,
-    rootDir: canonicalRoot(rootDir),
-    ownerId: "startup-reconciliation",
-    keycloakSession: async () => cellBinding.keycloakAuthorization.session,
-  });
-  try {
-    assert.equal(
-      (
-        await reopened.run(
-          { kind: "task-create", taskId: "task-after-reconcile", title: "Queue sentinel" },
-          cellBinding,
-        )
-      ).outcome,
-      "applied",
-      "a write queued after attach waits behind startup reconciliation",
-    );
-    const shown = JSON.parse(
-      String((await reopened.run({ kind: "task-show", taskId: orphanTaskId }, cellBinding)).evidence),
-    ) as { readonly task: { readonly status: string } };
-    assert.equal(shown.task.status, "cancelled");
-    const reader = makeTaskEventReader({ repoId, rootDir });
-    try {
-      assert.ok(
-        reader
-          .read()
-          .events.some(
-            (event) =>
-              event.type === "runtime_squad_run_observed" &&
-              event.payload.squadRunId === squadRunId &&
-              event.payload.runRevision === 2 &&
-              event.payload.phase === "failed",
-          ),
-        "startup reconciliation must publish the terminal Squad state through an accepted owner dispatch",
-      );
-    } finally {
-      await reader.drain();
-    }
-  } finally {
-    await reopened.close();
-  }
-});
 // The binding is derived from the task and the output shape of the preset snapshot it was compiled from.
 const repositoryDiff = () => ({ profile: { outputShape: "repository-diff" } });
 
@@ -999,33 +839,6 @@ test("an applied write that leaves the task open does not touch its worktree", a
   }
 });
 
-test("a finished Squad run's worker checkout is reclaimed against the Commander branch", async (t) => {
-  for (const merged of [true, false]) {
-    const fixture = repositoryFixture(t);
-    try {
-      git(fixture.root, "switch", "-q", "-c", taskId);
-      const baseSha = git(fixture.root, "rev-parse", "HEAD"),
-        worker = (await prepareWorkerWorktree(
-          baseSha,
-          deriveTaskWorktreeBinding({ taskId: "task_child", taskClass: "standard", outputShape: "repository-diff" }),
-          { rootDir: fixture.root, taskId: "task_child", ...noWorktreeSetup() },
-        ))!;
-      commit(worker.cwd, "worker.txt");
-      if (merged) git(fixture.root, "merge", "-q", "--no-ff", "-m", "merge worker", worker.branch);
-      const result = await reclaimWorkerWorktree(fixture.root, worker);
-      assert.equal(existsSync(worker.cwd), false);
-      assert.deepEqual(
-        result,
-        merged
-          ? { outcome: "removed", archiveTag: null, unmergedCommits: 0 }
-          : { outcome: "removed", archiveTag: `archive/wt-${path.basename(worker.cwd)}`, unmergedCommits: 1 },
-      );
-    } finally {
-      removeTempRepository(fixture.base);
-    }
-  }
-});
-
 test("handoff checkout uses the accepted SHA even when the published branch advances", async (t) => {
   const fixture = repositoryFixture(t);
   t.after(() => removeTempRepository(fixture.base));
@@ -1233,4 +1046,112 @@ test("concurrent review worktree reclaim and pinned checkout serialize without c
     orphanedDir = path.join(fixture.root, ".worktrees", ".review", "task-review-race", mainHead);
   mkdirSync(orphanedDir, { recursive: true });
   await assert.rejects(verifyReviewCheckout(orphanedDir, mainHead), { code: "review_checkout_commit_mismatch" });
+});
+
+test("pinned review checkout self-heals non-git, dirty, and wrong-head directories while leaving task worktree intact", async (t) => {
+  const fixture = repositoryFixture(t);
+  git(fixture.root, "checkout", "-qb", "task-self-heal");
+  commit(fixture.root, "commit-a.txt");
+  const commitA = git(fixture.root, "rev-parse", "HEAD");
+  commit(fixture.root, "commit-b.txt");
+  const commitB = git(fixture.root, "rev-parse", "HEAD");
+  git(fixture.root, "checkout", "-q", "main");
+
+  const workerBinding = bindingOf("task-self-heal");
+  const workerCheckout = await checkoutTaskWorktree(fixture.root, "task-self-heal", workerBinding, noWorktreeSetup());
+  assert.ok(workerCheckout);
+  writeFileSync(path.join(workerCheckout.cwd, "worker-local.txt"), "keep-me\n", "utf8");
+
+  const reviewBinding = bindingOf("task-self-heal");
+  const expectedReviewCwd = path.join(fixture.root, ".worktrees", ".review", "task-self-heal", commitB);
+
+  // Case 1: stale non-git directory (left over after partial removal or handle lock).
+  mkdirSync(expectedReviewCwd, { recursive: true });
+  writeFileSync(path.join(expectedReviewCwd, "stale-non-git.txt"), "stale", "utf8");
+  assert.notEqual(await pinnedReviewWorktreeDefect(fixture.root, expectedReviewCwd, commitB), null);
+
+  const recoveredFromNonGit = await checkoutTaskWorktree(
+    fixture.root,
+    "task-self-heal",
+    reviewBinding,
+    noWorktreeSetup(),
+    undefined,
+    undefined,
+    { pinnedCommit: commitB },
+  );
+  assert.ok(recoveredFromNonGit);
+  assert.equal(recoveredFromNonGit.cwd, expectedReviewCwd);
+  assert.equal(git(recoveredFromNonGit.cwd, "rev-parse", "HEAD"), commitB);
+  assert.equal(existsSync(path.join(recoveredFromNonGit.cwd, "stale-non-git.txt")), false);
+  assert.equal(await pinnedReviewWorktreeDefect(fixture.root, recoveredFromNonGit.cwd, commitB), null);
+
+  // Case 2: dirty linked review worktree is rebuilt cleanly.
+  writeFileSync(path.join(recoveredFromNonGit.cwd, "dirty-leak.txt"), "dirty\n", "utf8");
+  assert.notEqual(await pinnedReviewWorktreeDefect(fixture.root, recoveredFromNonGit.cwd, commitB), null);
+  const recoveredFromDirty = await checkoutTaskWorktree(
+    fixture.root,
+    "task-self-heal",
+    reviewBinding,
+    noWorktreeSetup(),
+    undefined,
+    undefined,
+    { pinnedCommit: commitB },
+  );
+  assert.ok(recoveredFromDirty);
+  assert.equal(existsSync(path.join(recoveredFromDirty.cwd, "dirty-leak.txt")), false);
+  assert.equal(git(recoveredFromDirty.cwd, "rev-parse", "HEAD"), commitB);
+
+  // Case 3: linked review worktree checked out at a wrong commit is rebuilt to pinnedCommit.
+  git(recoveredFromDirty.cwd, "checkout", "-q", "--detach", commitA);
+  assert.notEqual(await pinnedReviewWorktreeDefect(fixture.root, recoveredFromDirty.cwd, commitB), null);
+  const recoveredFromWrongHead = await checkoutTaskWorktree(
+    fixture.root,
+    "task-self-heal",
+    reviewBinding,
+    noWorktreeSetup(),
+    undefined,
+    undefined,
+    { pinnedCommit: commitB },
+  );
+  assert.ok(recoveredFromWrongHead);
+  assert.equal(git(recoveredFromWrongHead.cwd, "rev-parse", "HEAD"), commitB);
+  assert.equal(await pinnedReviewWorktreeDefect(fixture.root, recoveredFromWrongHead.cwd, commitB), null);
+
+  // Worker's primary worktree was never modified or removed.
+  assert.equal(existsSync(path.join(workerCheckout.cwd, "worker-local.txt")), true);
+});
+
+test("review worktree containment and non-git reclaim stay strictly inside .worktrees/.review/<task-id>/<sha>", async (t) => {
+  const fixture = repositoryFixture(t);
+  git(fixture.root, "checkout", "-qb", "task-containment");
+  commit(fixture.root, "contained.txt");
+  const commitSha = git(fixture.root, "rev-parse", "HEAD");
+  git(fixture.root, "checkout", "-q", "main");
+
+  const workerCheckout = await checkoutTaskWorktree(
+    fixture.root,
+    "task-containment",
+    bindingOf("task-containment"),
+    noWorktreeSetup(),
+  );
+  assert.ok(workerCheckout);
+
+  const reviewRoot = path.join(fixture.root, ".worktrees", ".review"),
+    taskBucket = path.join(reviewRoot, "task-containment"),
+    leafDir = path.join(taskBucket, commitSha);
+  mkdirSync(leafDir, { recursive: true });
+  writeFileSync(path.join(leafDir, "orphan.txt"), "orphan\n", "utf8");
+
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, reviewRoot), null);
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, taskBucket), null);
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, workerCheckout.cwd), null);
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, path.join(leafDir, "..", "..")), null);
+  assert.equal(resolveManagedReviewWorktreePath(fixture.root, leafDir), leafDir);
+
+  assert.equal(await reclaimReviewWorktree(fixture.root, workerCheckout.cwd), null);
+  assert.equal(existsSync(workerCheckout.cwd), true);
+
+  assert.equal(await reclaimReviewWorktree(fixture.root, leafDir), null);
+  assert.equal(existsSync(leafDir), false);
+  assert.equal(existsSync(workerCheckout.cwd), true);
 });

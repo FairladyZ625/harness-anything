@@ -275,3 +275,60 @@ test("runtime report, runtime collect, and runtime status --cursor parse cleanly
   assert.equal(statusCursor.command.action.limit, 64);
   assert.equal(statusCursor.command.action.cursor, "runtime-session:runtime_abc");
 });
+
+test("PR2/PR3 CLI: agent run --thread, runtime report --summary-file, squad run/cancel removed, and no MCP server", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "pr2-cli-thread-"));
+  try {
+    const threadRun = parseThinCommand(
+      ["agent", "run", "neon-commander", "--task", "task_abcdef0123456789abcdef01", "--thread"],
+      root,
+    );
+    assert.equal(threadRun.ok, true, JSON.stringify(threadRun));
+    if (!threadRun.ok) throw new Error(threadRun.nextAction);
+    assert.equal(threadRun.command.method, "repo.agentRuntime.spawn");
+    assert.equal(threadRun.command.action.thread, true);
+    assert.equal(threadRun.command.action.taskId, "task_abcdef0123456789abcdef01");
+
+    // --thread requires --task
+    const threadNoTask = parseThinCommand(["agent", "run", "neon-commander", "--thread"], root);
+    assert.equal(threadNoTask.ok, false);
+
+    // runtime report supports --summary-file for long shell-safe bodies
+    writeFileSync(path.join(root, "report.md"), "Milestone: package A green\nwith quotes ' and `backticks`");
+    const reportFile = parseThinCommand(
+      [
+        "runtime",
+        "report",
+        "--task",
+        "task_abcdef0123456789abcdef01",
+        "--kind",
+        "milestone",
+        "--summary-file",
+        "report.md",
+      ],
+      root,
+    );
+    assert.equal(reportFile.ok, true, JSON.stringify(reportFile));
+    if (!reportFile.ok) throw new Error(reportFile.nextAction);
+    const materializedReport = materializeCommandFileInputs(reportFile.command);
+    assert.equal(materializedReport.action.summary, "Milestone: package A green\nwith quotes ' and `backticks`");
+    assert.equal(materializedReport.action.summaryFile, undefined);
+
+    // PR 3: legacy squad run and squad cancel are removed
+    const legacySquadRun = parseThinCommand(
+      ["squad", "run", "core-squad", "--instance", "codex-local", "--task", "task_abcdef0123456789abcdef01"],
+      root,
+    );
+    assert.equal(legacySquadRun.ok, false);
+    if (!legacySquadRun.ok) assert.equal(legacySquadRun.code, "unsupported_command");
+    const legacySquadCancel = parseThinCommand(["squad", "cancel", "squad_0123456789abcdef01234567"], root);
+    assert.equal(legacySquadCancel.ok, false);
+    if (!legacySquadCancel.ok) assert.equal(legacySquadCancel.code, "unsupported_command");
+
+    // Explicitly no `ha mcp serve` command
+    const mcpServe = parseThinCommand(["mcp", "serve"], root);
+    assert.equal(mcpServe.ok, false);
+  } finally {
+    removeTempRepository(root);
+  }
+});

@@ -22,6 +22,7 @@ import {
   type LocalKbStorePort,
   type LocalKbWriteInput,
 } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
+import { DomainConflictError } from "@harness-anything/kernel/internal/domain/errors.ts";
 import { sha256Bytes, sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import {
   localLedgerBackupFileSystem,
@@ -345,7 +346,7 @@ export function putLocalKbBundle(userRoot: string, repoId: string, input: LocalK
   const current = readManagedBundle(userRoot, repoId, input.docId);
   const currentRevision = current?.revision ?? 0;
   if (input.expectedVersion !== undefined && input.expectedVersion !== currentRevision) {
-    throw new LocalKbStoreError(
+    throw new DomainConflictError(
       "revision_conflict",
       `Local KB document ${input.docId} expected revision ${input.expectedVersion}, current revision is ${currentRevision}.`,
     );
@@ -437,7 +438,7 @@ export function updateLocalKbBundleView(
     throw new LocalKbStoreError("entity_not_found", `Local KB document ${input.docId} does not exist.`);
   }
   if (input.expectedVersion !== undefined && input.expectedVersion !== current.revision) {
-    throw new LocalKbStoreError(
+    throw new DomainConflictError(
       "revision_conflict",
       `Local KB document ${input.docId} expected revision ${input.expectedVersion}, current revision is ${current.revision}.`,
     );
@@ -495,7 +496,7 @@ export function removeLocalKbBundle(
   const current = readManagedBundle(userRoot, repoId, docId);
   const currentRevision = current?.revision ?? 0;
   if (options?.expectedVersion !== undefined && options.expectedVersion !== currentRevision) {
-    throw new LocalKbStoreError(
+    throw new DomainConflictError(
       "revision_conflict",
       `Local KB document ${docId} expected revision ${options.expectedVersion}, current revision is ${currentRevision}.`,
     );

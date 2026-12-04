@@ -270,7 +270,7 @@ function validRegistry() {
     )
     .replace(
       '  { method: "daemon.skillEval.case.add", requiresRepo: false },',
-      '  { method: "daemon.nodeAutoClaim.configure", requiresRepo: false },\n  { method: "daemon.skillEval.case.add", requiresRepo: false },',
+      '  { method: "daemon.nodeAutoClaim.configure", requiresRepo: false },\n  { method: "daemon.edgeAutoUpgrade.configure", requiresRepo: false },\n  { method: "daemon.skillEval.case.add", requiresRepo: false },',
     );
 }
 function validServerSource() {
@@ -279,7 +279,7 @@ function validServerSource() {
 function validServer() {
   return validServerSource().replace(
     'request.method === "daemon.status";',
-    'request.method === "daemon.status"; request.method === "daemon.nodeAutoClaim.configure";',
+    'request.method === "daemon.status"; request.method === "daemon.nodeAutoClaim.configure"; request.method === "daemon.edgeAutoUpgrade.configure";',
   );
 }
 function validHostComposition() {

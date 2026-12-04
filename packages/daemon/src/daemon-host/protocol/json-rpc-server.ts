@@ -306,6 +306,7 @@ export function createJsonRpcProtocolServer(options: {
       method === "daemon.status" ||
       method === "daemon.stop" ||
       method === "daemon.nodeAutoClaim.configure" ||
+      method === "daemon.edgeAutoUpgrade.configure" ||
       (method === "daemon.fleet.edge.sync" && params.payload.repoint === true);
     if (daemonControl && executionCredential !== undefined)
       return reply(method, protocolFailure(method, executionCredentialRejected()));
@@ -420,6 +421,13 @@ export function createJsonRpcProtocolServer(options: {
     if (request.method === "daemon.nodeAutoClaim.configure" && method === request.method) {
       try {
         return reply(method, await options.host.configureNodeAutoClaim(params.policy, options.authContext));
+      } catch (error) {
+        return reply(method, protocolFailure(method, error));
+      }
+    }
+    if (request.method === "daemon.edgeAutoUpgrade.configure" && method === request.method) {
+      try {
+        return reply(method, await options.host.configureEdgeAutoUpgrade(params, options.authContext));
       } catch (error) {
         return reply(method, protocolFailure(method, error));
       }
@@ -689,6 +697,7 @@ export function createJsonRpcProtocolServer(options: {
       const residentCeoParams = params as { readonly repo: { readonly repoId: string }; readonly payload: JsonObject };
       const operation = method.slice("repo.residentCeo.".length) as
           | "config"
+          | "reset-session"
           | "start"
           | "stop"
           | "status"
@@ -842,6 +851,8 @@ export function createJsonRpcProtocolServer(options: {
       // create plan is compiled.
       if (action.kind === "task-create" && typeof commandParams.planSource === "string")
         action = { ...action, planSource: commandParams.planSource };
+      if (action.kind === "task-start" && typeof commandParams.payload.arrangementId === "string")
+        action = { ...action, arrangementId: commandParams.payload.arrangementId };
     } catch (error) {
       return reply(commandMethod, protocolFailure(commandMethod, error));
     }
@@ -860,8 +871,8 @@ export function createJsonRpcProtocolServer(options: {
     markDaemonOperationPhase(commandClassForAction(action.kind) === "repo-read" ? "projection-read" : "write-queue");
     const receipt = await options.host.run(repo, action, options.authContext);
     try {
-      // Receipt assembly is result validation too: a squad-control result naming another
-      // command must answer on this request id, not tear the connection down past the handler.
+      // Receipt assembly is result validation too: contract errors must answer on this request id,
+      // not tear the connection down past the handler.
       const result = makeDaemonCommandReceipt(action.kind, receipt);
       return reply(
         commandMethod,

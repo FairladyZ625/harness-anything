@@ -52,7 +52,6 @@ export const dispatchLifecyclePolicies = [
       "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-host-repository-api.ts#createDaemonHostRepositoryApi.readNodeAutoClaimCandidates:921904248fd7c6864080e58564307106",
       "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-control.ts#enforceRuntimeSpendCap:75d51b45ad4eaca54efd2fc7ad7ee991",
       "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-mission.ts#resolveRuntimeInstanceCandidates:c62f0c68b8807afea23f9471a77da597",
-      "policy:packages/daemon:packages/daemon/src/daemon-host/squad-coordinator-publication.ts#makeSquadPublicationController.publishState:c33102c3afb14ad57596688874a8b88c",
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#dispatchAdmissionBlocker:a491cd99bd418e1cb55841e3c427c91b",
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#dispatchAdmissionBlocker:2ef193c4cf48dd763a7480a2729b2bf2",
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#DEFAULT_DISPATCH_INSTANCE_CAPACITY:dd334dec9f46f5f11fb1d1dd3f7ff1c0",
@@ -67,7 +66,7 @@ export const dispatchLifecyclePolicies = [
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#reduceDispatchLifecycle:c41671665f96a2179bde52064ae469c8",
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#reduceDispatchLifecycle:b9f7804a5216d05b525d0a06811c57cd",
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#reduceDispatchLifecycle.ruling:009d57c1b7f3765c6a9fd1b3f0b1a793",
-      "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#admit.attempt:6dba184e3b1114eae18563b6b97332b8",
+      "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#admit.attempt:0d5b0e5a718b768469a25e9af392ccd6",
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#admit.attempt.task.leaseVersion:2ab8993af980b44a91f1a45b2613c14a",
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#admit.attempt.task.leaseReleased:0918a2f9659dad6c63671c8ae06c7017",
       "policy:packages/kernel:packages/kernel/src/domain/dispatch-lifecycle.ts#reduceTaskInput.leaseReleased:0918a2f9659dad6c63671c8ae06c7017",
@@ -322,19 +321,34 @@ export const daemonResidentCeoPolicySources = [
     "Resident CEO runtime turns use the disabled MCP policy.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.page.limit:0dd585c292e12f6bf0b47a1d330750d6",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onIteration.page.limit:0dd585c292e12f6bf0b47a1d330750d6",
     "residentCeoInbox",
     "Resident CEO inbox reads use the bounded page limit.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.receipt.limit:5fe71253427187a597c501af26bb9f84",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onIteration.receipt.limit:5fe71253427187a597c501af26bb9f84",
     "residentCeoInbox",
     "Resident CEO peer inbox scans use the bounded 20-item page limit.",
   ],
   [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.runLoop.runIteration.waitForEvents.limit:bf38217595aafee0d2b364031d7e7000",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-runtime.ts#createResidentCeoRuntimeController.watchResidentCeoInbox.entry.onIteration.waitForEvents.limit:bf38217595aafee0d2b364031d7e7000",
     "residentCeoInbox",
     "Resident CEO event reads use the bounded page limit.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-report-routing.ts#parseResidentCeoCommanderReportDecision:dbce2e8f5bcb5b92b3e5cb49ac886fe3",
+    "residentCeoCommanderReportRouting",
+    "Commander question|blocker triage escalates forbidden Tier 2 actions to human approval.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-report-routing.ts#parseResidentCeoCommanderReportDecision:80ccad4e75c5bcedceca876dcd5aa371",
+    "residentCeoCommanderReportRouting",
+    "Commander question|blocker triage allows autonomous Tier 0 runtime_steer back into task:<taskId>.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-report-routing.ts#parseResidentCeoCommanderReportDecision:e88de5ed80b98a63f99b6a6494012b56",
+    "residentCeoCommanderReportRouting",
+    "Commander question|blocker triage escalates brokered HA commands to human approval.",
   ],
   [
     "policy:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#buildResidentCeoPeerPrompt:ccaccacce2b66c9b012149ef5a1eb49b",
@@ -682,9 +696,19 @@ export const daemonResidentCeoPolicySources = [
     "GUI Resident CEO wire guard tolerates omitted Phase 2/3 executionPolicy while checking string type when present.",
   ],
   [
-    "policy:packages/gui:packages/gui/src/renderer/views/ResidentCeoView.tsx#ResidentCeoView.historyQuery.queryFn.limit:281836eca24c2eb78d50f8542399ca4d",
+    "policy:packages/gui:packages/gui/src/renderer/views/ResidentCeoView.tsx#RESIDENT_CEO_HISTORY_PAGE_LIMIT:e2f2b4cfbf23a8a36c42f2bfd603f3a6",
     "residentCeoHistory",
-    "GUI Resident CEO cockpit requests the bounded 100-entry persisted conversation timeline.",
+    "GUI Resident CEO cockpit requests bounded 40-entry pages for incremental conversation pagination.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-history.ts#RESIDENT_CEO_DEFAULT_HISTORY_PAGE_LIMIT:f01a388a760ccadfbee646111bb5d942",
+    "residentCeoHistory",
+    "Resident CEO history pagination defaults page size to 50 entries when the caller omits limit.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-history.ts#clampResidentCeoHistoryLimit:af1e25b4d2d66c580d5e44e15104d6bd",
+    "residentCeoHistory",
+    "Resident CEO history pagination requires positive integer page limits before clamping to RESIDENT_CEO_MAX_HISTORY.",
   ],
   [
     "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#listResidentCeoHistoryEntries.limit:eba8fd443e16bbaec961dd9f8bfe43c9",
@@ -960,6 +984,21 @@ export const daemonResidentCeoPolicySources = [
     "policy:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.commitProfileMutation:5c2f8dd8bfc1d1749c78cdabdbb1d1cc",
     "residentCeoProfileCas",
     "Resident CEO profile CAS retry rethrows immediately on non-conflict errors or after the final attempt.",
+  ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.wake.priorHistory.limit:b77ec581ecf75368d1dd58b3e8111fc1",
+    "daemonResidentCeo",
+    "Resident CEO cold-start digest reads a bounded ten-entry history page.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#createResidentCeoProfile:64b6d91bac240b32fa876713c6edd682",
+    "daemonResidentCeo",
+    "Resident CEO rotation settings require non-negative idle seconds and positive integer input-token and turn budgets.",
+  ],
+  [
+    "policy:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:b20a293d50effa2ac5be901897498334",
+    "daemonResidentCeo",
+    "Daemon Resident CEO wire validation preserves optional session-rotation metadata types.",
   ],
 ] as const;
 

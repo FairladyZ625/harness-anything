@@ -145,10 +145,11 @@ function parseRuntimeReport(
   const taskId = f.one.get("--task"),
     reportKind = f.one.get("--kind"),
     summary = f.one.get("--summary"),
+    summaryFile = f.one.get("--summary-file"),
     idempotencyKey = f.one.get("--idempotency-key");
   if (!nonEmpty(taskId)) return rejectInput(inputs, kind, "--task", json);
   if (!nonEmpty(reportKind)) return rejectInput(inputs, kind, "--kind", json);
-  if (!nonEmpty(summary)) return rejectInput(inputs, kind, "--summary", json);
+  if (!nonEmpty(summary) && !nonEmpty(summaryFile)) return rejectInput(inputs, kind, "--summary", json);
   return accepted(
     rootDir,
     repoId,
@@ -157,7 +158,8 @@ function parseRuntimeReport(
       kind,
       taskId: taskId!,
       reportKind: reportKind!,
-      summary: summary!,
+      ...(nonEmpty(summary) ? { summary } : {}),
+      ...(nonEmpty(summaryFile) ? { summaryFile } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
     },
     route.method,

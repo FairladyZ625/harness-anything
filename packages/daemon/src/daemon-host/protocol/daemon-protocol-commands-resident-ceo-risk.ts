@@ -74,6 +74,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   // agent raise its own trust, approve its own proposals, or wake itself recursively.
   "ceo-start": "operational",
   "ceo-stop": "operational",
+  "ceo-reset-session": "operational",
   "ceo-config": "host_admin_forbidden",
   "ceo-chat": "host_admin_forbidden",
   "ceo-approve": "host_admin_forbidden",
@@ -98,8 +99,6 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "agent-unassign": "operational",
   "squad-install": "high_impact_governance",
   "squad-delete": "high_impact_governance",
-  "squad-run": "operational",
-  "squad-cancel": "operational",
   "squad-assign": "operational",
   "squad-unassign": "operational",
   // Runtime control. A task-bound agent dispatch is operational; a taskless raw runtime or batch is
@@ -191,6 +190,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "preset-init": "high_impact_governance",
   "vertical-init": "high_impact_governance",
   "daemon-node-auto-claim": "high_impact_governance",
+  "edge-auto-upgrade": "host_admin_forbidden",
   "script-run": "host_admin_forbidden",
   "preset-run-start": "host_admin_forbidden",
   // Host, identity, storage and fleet administration.
@@ -246,6 +246,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "work-show": "read_only",
   "task-list": "read_only",
   "task-show": "read_only",
+  "task-artifact-read": "read_only",
   "task-read-set": "read_only",
   "task-delivery-certificate": "read_only",
   "receipt-show": "read_only",

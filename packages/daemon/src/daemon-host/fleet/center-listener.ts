@@ -1,7 +1,5 @@
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { fleetVersionWarningMessages } from "@harness-anything/application/internal/queries/fleet-version-warning-read.ts";
-import { validDispatchLifecycleQuery } from "../runtime-dispatch-admission.ts";
-import { previousDispatchLifecycleReadResult } from "../protocol/json-rpc-dispatch-support.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {
   beginDaemonOperation,
@@ -9,22 +7,11 @@ import {
   markDaemonOperationPhase,
   observeDaemonOperation,
 } from "../daemon-operation.ts";
-import { parseDaemonRpcParams, validateTaskDispatchesPayload } from "../protocol/daemon-protocol-rpc-validation.ts";
-import {
-  actionForDaemonMethod,
-  commandClassForAction,
-  commandDescriptorForAction,
-  makeDaemonCommandReceipt,
-} from "../protocol/daemon-protocol.contract.ts";
-import { parseDaemonActionResult } from "../protocol/daemon-result-validation.ts";
+import { commandClassForAction, commandDescriptorForAction } from "../protocol/daemon-protocol.contract.ts";
 import { createFleetDeliveryDrain } from "../../fleet-sync/fleet/center-delivery-drain.ts";
 import { createResourceBudget, DOC_SHOW_BUDGET_LIMITS, ResourceBudgetExceeded } from "./resource-budget.ts";
-import { fetchWorkerDelivery } from "../runtime-worker-push.ts";
 import { hostEnvironmentFilePath, writeHostEnvironmentFile } from "../host-environment-io.ts";
-import { assertFleetDeliveryHolder, type FleetDeliveryTask } from "../fleet-task-delivery.ts";
-import type { JsonObject } from "../protocol/json-rpc-types.ts";
-import { isSquadControlResult } from "../squad-control-result.ts";
-import { resolveTaskReadTargetFromMethod } from "../host-action-authorization.ts";
+import { prepareCenterTaskDeliveryCommand } from "./center-delivery-bundle.ts";
 import {
   appendFileSync,
   existsSync,
@@ -39,21 +26,23 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import {
-  cursorSecretBytesOrNull,
-  finalizeFleetTokenUsageDetailResult,
-  fleetTokenUsageDetailCursorKey,
-  unwrapFleetTokenUsageDetailCursor,
-} from "@harness-anything/application/internal/queries/token-usage-detail-read.ts";
 import { createServer, type Server, type TLSSocket } from "node:tls";
 import {
   consumeKnownError,
+  INITIAL_SETTINGS_V1,
   resolveHarnessLayout,
-  sha256Bytes,
   TASK_EVENT_SHAPE_COMPAT_VERSION,
+  type RepositorySettingsV1,
 } from "@harness-anything/kernel";
 import { daemonBuildStamp } from "../build-identity.ts";
-import { readFileWindow, syncDirectory, syncFile, type BaseBackupArchive } from "@harness-anything/storage";
+import {
+  readFileWindow,
+  sha256File,
+  syncDirectory,
+  syncFile,
+  openFleetStorage,
+  type BaseBackupArchive,
+} from "@harness-anything/storage";
 import { runtimeErrorCode, runtimeErrorMessage } from "../../runtime-engine/runtime-spawn-errors.ts";
 import {
   claimGeneration,
@@ -68,14 +57,18 @@ import {
   verifyTaskCommandClaims,
 } from "./center-lease-claims.ts";
 import {
+  connectedReplicationNodeIds,
   digestId,
   immediate,
+  isReplicationOwnerConnected,
   loadState,
   mid,
   ownedUpload,
   serve,
   withFleetRequestMetrics,
   writeCenterDurableJson,
+  type ReplicationOwnerEntry,
+  type ReplicationSessionControl,
 } from "./center-transport.ts";
 import { createHelloRateLimiter } from "./center-hello-guard.ts";
 import { dispatchCenterRuntimeControl, runtimeEventStorageOpId } from "./center-runtime-control.ts";
@@ -88,9 +81,7 @@ import {
 } from "./center-listener-relocation.ts";
 import type { Delivery, FleetCenterOptions, FleetTlsCenter, SessionWindow } from "./center-types.ts";
 import { FleetFault } from "./center-types.ts";
-import { fleetBusinessOperationalReadMethods, type FleetFrameV1 } from "./command-protocol.ts";
-import type { FleetOverviewResult } from "./fleet-overview-read.ts";
-import { openFleetStorage, hasDaemonGitFollower } from "@harness-anything/storage";
+import type { FleetFrameV1 } from "./command-protocol.ts";
 import {
   BASEBACKUP_V4_CAPABILITY,
   CENTER_MOVED_DETAILS_CAPABILITY,
@@ -121,7 +112,6 @@ import { createReplicationRetention, openReplicationSlots, replicationSlotKey } 
 import { createNodeRetirementAdmission } from "./node-retirement.ts";
 import { createNodeSessionStatus } from "./node-session-status.ts";
 import { createReplicaStatusTracker } from "./replica-status.ts";
-import { readFleetCenterGitMetadata } from "../fleet-edge-git-preflight.ts";
 import { acquireBaseBackupForRepo, createBaseBackupQueue } from "../../fleet-sync/fleet/basebackup-queue.ts";
 import { forwardingIntentForAction, forwardingIntentIssue } from "./forwarding-intent.ts";
 import {
@@ -129,40 +119,29 @@ import {
   sendCenterMovedReplicaFailure,
   sendCenterMovedReplicaReject,
 } from "./center-listener-errors.ts";
-import { readCenterRepointLineage } from "./center-listener-repoint.ts";
 import { centerSqliteBaseBackupCacheDirectory } from "./center-sqlite-basebackup-cache.ts";
-import { awaitWithSignal, bindTlsServer, closeFleetListenerResources, delay } from "./center-listener-async.ts";
+import {
+  awaitWithSignal,
+  bindTlsServer,
+  closeFleetListenerResources,
+  waitForReplicationHead,
+} from "./center-listener-async.ts";
 import { fleetFrameBusinessOutcome } from "./frame-business-outcome.ts";
 import { handleSwitchoverFleetFrame, resolveListenerSwitchoverControl } from "./center-switchover-transport.ts";
-import { handleFleetBlobGetFrame } from "./blob-fetch.ts";
+import { handleCenterReadFrame } from "./center-listener-read-frames.ts";
 /** The replication head poll interval: commit-to-edge latency floor versus idle reads. */
 const REPLICATION_HEAD_POLL_MS = 50;
 /** Edges treat three missed keepalives as a dead connection (peer.ts). */
 export const REPLICATION_KEEPALIVE_MS = 15_000;
 /** Active (unfinished) uploads one node may hold across all of its sessions. */
 const FLEET_NODE_ACTIVE_UPLOADS = 16;
-const FLEET_BUSINESS_READ_METHODS = new Set<string>(fleetBusinessOperationalReadMethods);
-const FLEET_READ_FAULT_CODES = new Set<string>([
-  "cursor_secret_unconfigured",
-  "entity_not_found",
-  "execution_scope_mismatch",
-  "human_confirmation_required",
-  "ingress_binding_forbidden",
-  "invalid_command",
-  "invalid_cursor",
-  "invalid_field",
-  "invalid_request",
-  "runtime_session_not_found",
-  "unsupported_command",
-]);
-const FLEET_TASK_READ_DENIAL_CODES = new Set<string>([
-  "authentication_required",
-  "authorization_denied",
-  "execution_scope_mismatch",
-  "human_confirmation_required",
-  "ingress_binding_forbidden",
-  "repo_mode_read_only",
-]);
+const isReadAuthorizationFault = (code: string | null): code is string => {
+  // prettier-ignore
+  return code !== null &&
+    ["authentication_required", "authorization_denied", "keycloak_unavailable", "projection_pending"].includes(
+      code,
+    );
+};
 export async function listenFleetTls(options: FleetCenterOptions): Promise<FleetTlsCenter> {
   /* @gate-identity non-state/environment-io.f4d8382218704581 */ mkdirSync(options.stateRoot, { recursive: true });
   const closing = new AbortController(),
@@ -497,9 +476,11 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     frame: import("../../fleet-sync/fleet/protocol.ts").ReplicationFrame & { readonly type: "replica.start" },
     peer: import("../../fleet-sync/fleet/protocol.ts").ReplicationPeer,
     signal: AbortSignal,
+    control?: ReplicationSessionControl,
   ) => {
     const replicaKeyForNode = { nodeId, repoId: frame.repoId },
       supportsCenterMovedDetails = frame.capabilities?.includes(CENTER_MOVED_DETAILS_CAPABILITY) ?? false;
+    control?.setPhase("authorizing");
     replicaStatus.recordActivity(replicaKeyForNode, "authorizing");
     let readerProfile: { personId: string; nodeId: string };
     try {
@@ -554,6 +535,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     const rootDir = repoRoot(frame.repoId);
     const store = openFleetStorage({ rootDir, repoId: frame.repoId, storage: options.storage?.[frame.repoId] });
     const slots = replicationSlots;
+    signal.throwIfAborted();
     nodeAdmission.assertOpen(nodeId);
     const owned = ownedEpochFor(frame.repoId),
       lease = writerEpoch.withAppendFence(frame.repoId, owned.epoch, owned.holderId, () =>
@@ -612,14 +594,14 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       // Commits land in the repo writer process, so this process polls the head on a short timer; an
       // idle stream costs one indexed read per interval, never a spinning event loop.
       // Returning without a new commit makes the sender emit `replica.progress`: the idle keepalive.
-      wait: async (after: import("@harness-anything/storage").ReplicationPosition, waitSignal: AbortSignal) => {
-        const until = AbortSignal.any([
+      wait: (after: import("@harness-anything/storage").ReplicationPosition, waitSignal: AbortSignal) =>
+        waitForReplicationHead({
+          keepaliveMs: options.replicationKeepaliveMs ?? REPLICATION_KEEPALIVE_MS,
+          pollMs: REPLICATION_HEAD_POLL_MS,
           waitSignal,
-          AbortSignal.timeout(options.replicationKeepaliveMs ?? REPLICATION_KEEPALIVE_MS),
-        ]);
-        while (!until.aborted && store.replicationPosition().sequence <= after.sequence)
-          await delay(REPLICATION_HEAD_POLL_MS, until);
-      },
+          registerWakeWait: control?.registerWakeWait,
+          hasAdvanced: () => store.replicationPosition().sequence > after.sequence,
+        }),
       backup: async (
         backupSignal: AbortSignal,
         resumeSnapshot?: { readonly snapshotId: string; readonly offset: number },
@@ -822,10 +804,17 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         slots,
         lease,
         signal,
+        ackTimeoutMs:
+          options.replicationAckTimeoutMs ?? daemonProtocolFleetPolicy.defaultValue.fleet.replicationIdleTimeoutMs,
         onActivity: (phase, transfer) => {
-          if (!signal.aborted) replicaStatus.recordActivity(replicaKeyForNode, phase, transfer);
+          if (!signal.aborted) {
+            control?.setPhase(phase);
+            replicaStatus.recordActivity(replicaKeyForNode, phase, transfer);
+          }
         },
-        onAcknowledged: () => replicaStatus.clearFailure(replicaKeyForNode),
+        onAcknowledged: () => {
+          if (!signal.aborted) replicaStatus.clearFailure(replicaKeyForNode);
+        },
       });
     } finally {
       store.close();
@@ -908,6 +897,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     connectionSignal: AbortSignal,
     _progress: (frame: FleetFrameV1) => Promise<void>,
   ): Promise<Delivery> => {
+    const requestSignal = connectionSignal ? AbortSignal.any([connectionSignal, closing.signal]) : closing.signal;
     if (frame.schema === "fleet.device.sessions.revoke/v1") {
       if (!(await options.nodeOwner(nodeId)))
         throw new FleetFault("node_owner_unregistered", `Node ${nodeId} is not active.`);
@@ -932,112 +922,38 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         inReplyTo: frame.messageId,
       });
     }
-    if (frame.schema === "fleet.repo.metadata.get/v1") {
-      const a = await nodeContext(nodeId, frame.repoId, frame.accessToken),
-        replicaReadAdmission = frame.actionKind === "repository-read",
-        // Machine tokens are accepted only through node-bound replica admission for this read action.
-        principal = replicaReadAdmission ? await replicaAdmission(a) : await readerAuth(a),
-        baseLedgerSha = options.host.replica(a.repoId).ledgerCut(),
-        actionAllowed =
-          frame.actionKind === undefined
-            ? null
-            : replicaReadAdmission
-              ? true
-              : (
-                  await options.host.authorize(
-                    a.repoId,
-                    frame.actionKind,
-                    {
-                      ...principal,
-                      ...(frame.executionCredential ? { executionCredential: frame.executionCredential } : {}),
-                    },
-                    frame.taskId ? { taskId: frame.taskId } : undefined,
-                  )
-                ).outcome === "allowed";
-      if (
-        actionAllowed === true &&
-        frame.actionKind === "task-submit" &&
-        frame.taskId !== undefined &&
-        frame.executionId !== undefined
-      ) {
-        const submitAuth = await writerAuth(a, frame.accessToken, frame.executionCredential),
-          shown = await observedRunCenterWriter(a.repoId, { kind: "task-show", taskId: frame.taskId }, submitAuth);
-        if (shown.outcome !== "applied" || typeof shown.evidence !== "string")
-          throw new FleetFault("task_read_failed", "Cannot read the delivery task at the center.");
-        const snapshot = JSON.parse(shown.evidence) as FleetDeliveryTask;
-        try {
-          assertFleetDeliveryHolder(snapshot, {
-            nodeId,
-            personId: principal.oidcPrincipal!.personId,
-            ...(frame.executionId !== null ? { executionId: frame.executionId } : {}),
-          });
-        } catch (error) {
-          throw new FleetFault("lease_holder_mismatch", runtimeErrorMessage(error));
-        }
-      }
-      if (!baseLedgerSha) throw new FleetFault("projection_pending", "Current ledger cut is unavailable.", true);
-      if (frame.resumePosition && !replicaReadAdmission)
-        throw new FleetFault("authorization_denied", "Lineage preflight requires repository-read admission.");
-      const centerGit = frame.includeGitMetadata
-        ? await readFleetCenterGitMetadata(
-            options.host.status().repos.find((repo) => repo.repoId === a.repoId)?.rootDir ?? "",
-            hasDaemonGitFollower(options.storage?.[a.repoId]),
-          )
-        : { originUrl: null, originAddress: null, originPushUrls: [], defaultBranch: null, defaultBranchCommit: null };
-      const owned = ownedEpochFor(a.repoId),
-        lineage = await readCenterRepointLineage({
-          rootDir: repoRoot(a.repoId),
-          repoId: a.repoId,
-          storage: options.storage?.[a.repoId],
-          position: frame.resumePosition,
-          retentionWindowCommits,
-          ownedEpoch: owned,
-          assertWriterEpoch: (repoId, epoch, holderId) => writerEpoch.assert(repoId, epoch, holderId),
-        });
-      return immediate({
-        schema: "fleet.repo.metadata.result/v1",
-        personId: principal.fleetReplicaPrincipal?.personId ?? principal.oidcPrincipal!.personId,
-        actionAllowed,
-        messageId: mid(frame.messageId, "metadata"),
-        inReplyTo: frame.messageId,
-        repoId: a.repoId,
-        baseLedgerSha,
-        writerEpoch: owned.epoch,
-        replicationSequence: lineage?.replicationSequence ?? replicationHead(a.repoId),
-        originUrl: centerGit.originUrl,
-        ...(centerGit.originAddress === undefined ? {} : { originAddress: centerGit.originAddress }),
-        originPushUrls: centerGit.originPushUrls,
-        defaultBranch: centerGit.defaultBranch,
-        defaultBranchCommit: centerGit.defaultBranchCommit,
-        ...(lineage ? { lineage: lineage.witness } : {}),
-      });
-    }
-    if (frame.schema === "fleet.receipt.get/v1") {
-      const a = await nodeContext(nodeId, frame.repoId, frame.accessToken),
-        canonicalOpId = resolveRequestReceipt(a.repoId, frame.opId),
-        receipt = await observedRunCenterWriter(
-          a.repoId,
-          { kind: "receipt-show", opId: canonicalOpId },
-          await readerAuth(a),
-        );
-      return immediate({
-        schema: "fleet.receipt.result/v1",
-        messageId: mid(frame.messageId, "receipt"),
-        inReplyTo: frame.messageId,
-        opId: frame.opId,
-        receipt: receipt as unknown as Record<string, unknown>,
-      });
-    }
-    if (frame.schema === "fleet.blob.get/v1") {
-      return handleFleetBlobGetFrame({
-        nodeId,
-        frame,
+    const readDelivery = await handleCenterReadFrame(
+      {
+        options,
         nodeContext,
-        admitReplicaRead: (node) => replicaAdmission(node),
+        replicaAdmission,
+        repoAdmission,
+        readerAuth,
+        writerAuth,
+        observedRunCenterWriter,
         repoRoot,
-        storage: options.storage,
-      });
-    }
+        retentionWindowCommits,
+        assertWriterEpoch: (repoId, epoch, holderId) => writerEpoch.assert(repoId, epoch, holderId),
+        replicationHead,
+        ownedEpochFor,
+        resolveRequestReceipt,
+        reserveDocShowBudget,
+        versionWarnings,
+        markDaemonOperationPhase,
+        isReadAuthorizationFault,
+        deliverWithReservation,
+        shouldVerifyDeliveryHolder: (actionAllowed, readFrame) =>
+          actionAllowed === true &&
+          readFrame.actionKind === "task-submit" &&
+          readFrame.taskId !== undefined &&
+          readFrame.executionId !== undefined,
+        requestSignal,
+      },
+      nodeId,
+      frame,
+      window,
+    );
+    if (readDelivery !== null) return readDelivery;
     if (frame.schema === "fleet.upload.begin/v1") {
       return runFleetCenterWrite(frame, async () => {
         const a = await nodeContext(nodeId, frame.repoId, frame.accessToken),
@@ -1162,13 +1078,14 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         if (!upload.descriptor) {
           const source = existsSync(file) ? file : target;
           if (!existsSync(source)) throw new FleetFault("upload_missing", "Durable upload prefix is missing.", true, 0);
-          const bytes = readFileSync(source);
-          if (bytes.byteLength !== upload.content.size || sha256Bytes(bytes) !== upload.content.sha256)
+          const actualSize = statSync(source).size;
+          const actualSha256 = actualSize === upload.content.size ? sha256File(source).slice(7) : null;
+          if (actualSize !== upload.content.size || actualSha256 !== upload.content.sha256)
             throw new FleetFault(
               "content_claim_mismatch",
               "Upload size or digest does not match the declaration.",
               true,
-              bytes.byteLength,
+              actualSize,
             );
           /* @gate-identity state-store/document.fleet-upload-staging */ mkdirSync(path.dirname(target), {
             recursive: true,
@@ -1217,7 +1134,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           const shown = await observedRunCenterWriter(
             a.repoId,
             { kind: "task-show", taskId: frame.taskId },
-            await auth(a, undefined, frame.executionCredential),
+            await auth(a, undefined, frame.executionCredential, requestSignal),
           );
           if (shown.outcome !== "applied" || typeof shown.evidence !== "string")
             throw new FleetFault("task_read_failed", "Cannot read the document task at the center.");
@@ -1233,13 +1150,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             baseLedgerSha: frame.baseLedgerSha,
             changes: frame.changes,
           },
-          await auth(a, undefined, frame.executionCredential),
+          await auth(a, undefined, frame.executionCredential, requestSignal),
         );
-        if (isSquadControlResult(receipt))
-          throw new FleetFault(
-            "execution_scope_mismatch",
-            "Fleet document writes cannot return runtime control results.",
-          );
         if (receipt.outcome === "applied") discardSubmittedClaims(extracted, completed);
         return immediate({
           schema: "fleet.doc.result/v1",
@@ -1277,51 +1189,34 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           frame,
           intent.inputs as typeof frame.action,
         );
-        let command = verifiedClaims.command;
-        try {
-          if (command.kind === "task-submit" && typeof command.taskId === "string") {
-            const submitAuth = await writerAuth(a, frame.accessToken, frame.executionCredential);
-            const admission = await options.host.authorize(a.repoId, command.kind, submitAuth, {
-              taskId: command.taskId,
-            });
-            if (admission.outcome !== "allowed")
-              throw new FleetFault("authorization_denied", "Task delivery is not authorized.");
-            const shown = await observedRunCenterWriter(
-              a.repoId,
-              { kind: "task-show", taskId: command.taskId },
-              submitAuth,
-            );
-            if (shown.outcome !== "applied" || typeof shown.evidence !== "string")
-              throw new FleetFault("task_read_failed", "Cannot read the delivery task.");
-            const snapshot = JSON.parse(shown.evidence) as FleetDeliveryTask;
-            if (snapshot.workspace?.kind === "worktree" && snapshot.lease) {
-              const executionId = assertFleetDeliveryHolder(snapshot, {
-                nodeId,
-                personId: (await readerAuth(a)).oidcPrincipal!.personId,
-                ...(typeof command.executionId === "string" ? { executionId: command.executionId } : {}),
-              });
-              const commitSha = await fetchWorkerDelivery(
-                repoRoot(a.repoId),
-                command.taskId,
-                typeof command.commitSha === "string" ? command.commitSha : undefined,
-              ).catch((error: unknown) => {
-                throw new FleetFault("delivery_fetch_failed", runtimeErrorMessage(error));
-              });
-              command = { ...command, executionId, commitSha };
-            }
-          }
-        } catch (error) {
-          const code = runtimeErrorCode(error);
-          if (code && ["lease_holder_mismatch", "delivery_fetch_failed"].includes(code))
-            throw new FleetFault(code, runtimeErrorMessage(error));
-          throw error;
-        }
+        const commandAuth = await writerAuth(a, frame.accessToken, frame.executionCredential, requestSignal);
+        const command = await prepareCenterTaskDeliveryCommand({
+          context: extracted,
+          rootDir: repoRoot(a.repoId),
+          nodeId,
+          repoId: a.repoId,
+          personId: (await readerAuth(a)).oidcPrincipal!.personId,
+          command: verifiedClaims.command,
+          deliveryBundle: frame.deliveryBundle,
+          bundleGenerations: verifiedClaims.bundleGenerations,
+          authorize: async (kind, taskId) =>
+            (await options.host.authorize(a.repoId, kind, commandAuth, { taskId })).outcome === "allowed",
+          readTask: (taskId) => observedRunCenterWriter(a.repoId, { kind: "task-show", taskId }, commandAuth),
+          readDeliverySettings: async () => {
+            const shown = await observedRunCenterWriter(a.repoId, { kind: "settings-read" }, commandAuth);
+            if (shown.outcome !== "applied" || !("evidence" in shown) || typeof shown.evidence !== "string")
+              return INITIAL_SETTINGS_V1.delivery;
+            const parsed = JSON.parse(shown.evidence) as {
+              readonly settings?: { readonly delivery?: RepositorySettingsV1["delivery"] };
+            };
+            return parsed.settings?.delivery ?? INITIAL_SETTINGS_V1.delivery;
+          },
+        });
         const action = {
           ...command,
           ...(frame.docChanges === null ? {} : { docChanges: frame.docChanges }),
           ...(frame.mirrorBaseCut === null ? {} : { mirrorBaseCut: frame.mirrorBaseCut }),
         };
-        const commandAuth = await writerAuth(a, frame.accessToken, frame.executionCredential);
         const reservation =
           command.kind === "doc-show" ? reserveDocShowBudget(nodeId, a.repoId, window.holderId) : null;
         try {
@@ -1374,6 +1269,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             );
           if (receipt.outcome === "applied" && frame.artifact)
             discardOwnedClaims(nodeId, a.repoId, [{ candidate: frame.artifact }], verifiedClaims.artifactGenerations);
+          if (receipt.outcome === "applied" && frame.deliveryBundle)
+            discardOwnedClaims(
+              nodeId,
+              a.repoId,
+              [{ candidate: frame.deliveryBundle }],
+              verifiedClaims.bundleGenerations,
+            );
           const response: Extract<FleetFrameV1, { schema: "fleet.task.result/v1" }> = {
             schema: "fleet.task.result/v1",
             messageId: mid(frame.messageId, "task"),
@@ -1408,14 +1310,9 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             ? { ...frame.action, idempotencyKey: frame.opId }
             : frame.action;
         assertFrameEpoch(a.repoId, frame.writerEpoch);
-        const ingressAuth = await auth(a),
+        const ingressAuth = await auth(a, undefined, undefined, requestSignal),
           receipt = await observedRunCenterWriter(a.repoId, action, ingressAuth);
         if (isRecoverableReceipt(receipt)) rememberRequestReceipt(a.repoId, frame.opId, receipt.opId);
-        if (isSquadControlResult(receipt))
-          throw new FleetFault(
-            "execution_scope_mismatch",
-            "Fleet schedule writes cannot return runtime control results.",
-          );
         return immediate({
           schema: "fleet.schedule.result/v1",
           messageId: mid(frame.messageId, "schedule"),
@@ -1460,7 +1357,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
               ...(runtimeResultClaim === undefined ? {} : { resultBody: runtimeResultClaim.resultBody }),
               ...(frame.dispatchContext === null ? {} : { dispatchContext: frame.dispatchContext }),
             },
-            await auth(a),
+            await auth(a, undefined, undefined, requestSignal),
           );
           if (isRecoverableReceipt(receipt))
             rememberRequestReceipt(a.repoId, frame.opId, receipt.opId ?? runtimeEventOpId);
@@ -1521,7 +1418,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
               kind: "archive",
               archive: frame.archive as unknown as import("../doc-sync-actions.ts").RuntimeDispatchArchive,
             },
-            await auth(a),
+            await auth(a, undefined, undefined, requestSignal),
           );
         } catch (error) {
           const code = runtimeErrorCode(error);
@@ -1583,158 +1480,6 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       onActivated: clearOwnedEpoch,
     });
     if (switchoverDelivery !== null) return switchoverDelivery;
-    if (frame.schema === "fleet.operational.read/v1") {
-      const a = await nodeContext(nodeId, frame.repoId, frame.accessToken);
-      if (frame.repoId !== a.repoId)
-        throw new FleetFault(
-          "execution_scope_mismatch",
-          "Runtime read repository must match the authenticated node request.",
-        );
-      const businessRead = FLEET_BUSINESS_READ_METHODS.has(frame.method);
-      const readTarget = resolveTaskReadTargetFromMethod(frame.method, frame.payload) ?? undefined;
-      const binding = {
-        ...(await (businessRead
-          ? replicaAdmission(a, readTarget)
-          : frame.method === "repo.access.members.read"
-            ? repoAdmission(a)
-            : auth(a))),
-        connectionSignal: connectionSignal ? AbortSignal.any([connectionSignal, closing.signal]) : closing.signal,
-      };
-      markDaemonOperationPhase("repository-admission");
-      let result,
-        reservation: { readonly release: () => void } | null = null;
-      try {
-        if (businessRead) {
-          const parsed = parseDaemonRpcParams(frame.method, {
-            repo: { repoId: a.repoId },
-            payload: frame.payload,
-          });
-          if (!parsed.ok) throw new FleetFault("invalid_field", parsed.errors.join("; "));
-          if (frame.method === "observe.tail" && frame.payload.kind !== "events")
-            throw new FleetFault(
-              "execution_scope_mismatch",
-              `observe.tail kind ${String(frame.payload.kind)} is runtime-local and cannot be read through a repository-scoped Fleet read.`,
-            );
-        }
-        if (frame.method === "repo.access.members.read") {
-          if (Object.keys(frame.payload).length > 0)
-            throw new FleetFault("invalid_field", "The repository directory read takes no payload.");
-          if (!options.host.readRepositoryMembers)
-            throw new FleetFault("repository_members_unavailable", "The repository directory is unavailable.");
-          result = await options.host.readRepositoryMembers(a.repoId, binding);
-        } else if (frame.method === "repo.agentRuntime.lifecycle.read") {
-          const query = frame.payload as unknown as import("@harness-anything/kernel").DispatchLifecycleQuery;
-          if (!validDispatchLifecycleQuery(query))
-            throw new FleetFault("invalid_field", "Invalid dispatch lifecycle query.");
-          result = await options.host.readDispatchLifecycle(a.repoId, query, binding);
-        } else if (frame.method === "repo.agentRuntime.sessions.await") {
-          markDaemonOperationPhase("projection-read");
-          result = await options.host.awaitRuntimeSessions(a.repoId, frame.payload as JsonObject, binding);
-        } else if (frame.method === "repo.tasks.autoClaimCandidates") {
-          markDaemonOperationPhase("projection-read");
-          result = await options.host.readNodeAutoClaimCandidates(a.repoId, binding);
-        } else if (frame.method === "repo.tasks.autoDispatchCandidates") {
-          markDaemonOperationPhase("projection-read");
-          result = await options.host.readNodeAutoDispatchCandidates(a.repoId, binding);
-        } else if (frame.method === "repo.task.show" || frame.method === "repo.task.read") {
-          const action = actionForDaemonMethod(frame.method, frame.payload as JsonObject),
-            descriptor = commandDescriptorForAction(action.kind),
-            edgeMode = descriptor.admission["remote-edge"];
-          if (
-            descriptor.commandClass !== "repo-read" ||
-            !("repoCellExecution" in descriptor) ||
-            descriptor.repoCellExecution !== "query-only" ||
-            edgeMode !== "edge-replica"
-          )
-            throw new FleetFault(
-              "unsupported_command",
-              `${action.kind} is not an allowed remote repository read command.`,
-            );
-          if (action.kind === "doc-show") reservation = reserveDocShowBudget(nodeId, a.repoId, window.holderId);
-          const receipt = await observedRunCenterWriter(a.repoId, action, binding);
-          if (reservation) connectionSignal.throwIfAborted();
-          if (
-            "outcome" in receipt &&
-            receipt.outcome === "op_rejected" &&
-            "code" in receipt &&
-            typeof receipt.code === "string" &&
-            FLEET_TASK_READ_DENIAL_CODES.has(receipt.code)
-          ) {
-            throw new FleetFault(
-              receipt.code,
-              "rejectionExplanation" in receipt && typeof receipt.rejectionExplanation === "string"
-                ? receipt.rejectionExplanation
-                : receipt.code,
-            );
-          }
-          const commandReceipt = makeDaemonCommandReceipt(action.kind, receipt);
-          result =
-            frame.method === "repo.task.show"
-              ? parseDaemonActionResult("repo.task.show", commandReceipt)
-              : commandReceipt;
-        } else {
-          markDaemonOperationPhase("projection-read");
-          if (frame.method === "repo.task.dispatches") {
-            const errors = validateTaskDispatchesPayload(frame.payload);
-            if (errors.length) throw new FleetFault("invalid_field", errors.join("; "));
-          }
-          let readPayload = frame.payload as JsonObject;
-          const isDetailRead = frame.method === "repo.agentRuntime.tokenUsageDetail",
-            isPaginatedDetailRead =
-              isDetailRead && (frame.payload.limit !== undefined || frame.payload.cursor !== undefined),
-            outerDetailCursor = isDetailRead && typeof frame.payload.cursor === "string" ? frame.payload.cursor : null;
-          let detailCursorKey: Buffer | null = null;
-          if (isPaginatedDetailRead) {
-            const secretBytes = cursorSecretBytesOrNull(options.cursorSecret);
-            if (secretBytes === null)
-              throw new FleetFault(
-                "cursor_secret_unconfigured",
-                "Fleet token usage detail pagination requires a configured cursorSecret.",
-              );
-            detailCursorKey = fleetTokenUsageDetailCursorKey(a.repoId, secretBytes);
-            if (outerDetailCursor !== null) {
-              const innerCursor = unwrapFleetTokenUsageDetailCursor(detailCursorKey, a.repoId, outerDetailCursor);
-              if (innerCursor === null) throw new FleetFault("invalid_cursor", "Token usage detail cursor is invalid.");
-              readPayload = { ...readPayload, cursor: innerCursor };
-            }
-          }
-          result = await options.host.read(a.repoId, frame.method, readPayload, binding);
-          if (isDetailRead)
-            result = finalizeFleetTokenUsageDetailResult(detailCursorKey, a.repoId, outerDetailCursor, result);
-          if (frame.method === "repo.fleet.overview.read") {
-            const warning = versionWarnings.get(nodeId);
-            if (warning !== undefined) {
-              const overview = result as unknown as FleetOverviewResult;
-              result = { ...overview, warnings: [...new Set([...overview.warnings, warning])] };
-            }
-          }
-        }
-      } catch (error) {
-        reservation?.release();
-        if (error instanceof FleetFault) throw error;
-        const code = runtimeErrorCode(error);
-        if (code === "resource_exhausted") throw new FleetFault(code, runtimeErrorMessage(error), true);
-        if (
-          code &&
-          ["authentication_required", "authorization_denied", "keycloak_unavailable", "projection_pending"].includes(
-            code,
-          )
-        )
-          throw new FleetFault(code, runtimeErrorMessage(error));
-        if (code && FLEET_READ_FAULT_CODES.has(code)) throw new FleetFault(code, runtimeErrorMessage(error));
-        throw error;
-      }
-      return deliverWithReservation(
-        {
-          schema: "fleet.operational.read.result/v1",
-          messageId: mid(frame.messageId, "runtime-read"),
-          inReplyTo: frame.messageId,
-          result: previousDispatchLifecycleReadResult(frame.method, result) as Readonly<Record<string, unknown>>,
-          ...(versionWarnings.has(nodeId) ? { versionWarning: versionWarnings.get(nodeId) } : {}),
-        },
-        reservation,
-      );
-    }
     throw new FleetFault("unexpected_direction", `Frame ${frame.schema} is not accepted by the center.`);
   };
   // One row per node for every TLS session it holds, from the moment its hello is dispatched.
@@ -1745,7 +1490,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
   // stalls before its hello — or one still in the handshake — is owned by this listener and by no
   // session row, and `server.close()` waits for it indefinitely.
   const connections = new Set<TLSSocket>(),
-    replicationOwners = new Map<string, TLSSocket>(),
+    replicationOwners = new Map<string, ReplicationOwnerEntry>(),
     { stateRoot, host } = options,
     nodeSessions = createNodeSessionStatus({ file: path.join(stateRoot, "node-sessions.json"), now, host });
   // Slot ACKs against each repository's log head; a slot on another history must base-backup again.
@@ -1759,7 +1504,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           .map((repo) => repo.repoId),
       ),
     head: readReplicationHead,
-    isConnected: (key) => replicationOwners.has(replicationSlotKey(key)),
+    isConnected: (key) => isReplicationOwnerConnected(replicationOwners, replicationSlotKey(key)),
     diskQuotaBytes: options.replicaDiskQuotaBytes ?? null,
     now,
   });
@@ -1971,9 +1716,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     },
     status: () => {
       const replicas = replicaStatus.snapshot();
-      const connectedNodes = new Set(
-        [...replicationOwners].flatMap(([key, socket]) => (socket.destroyed ? [] : [key.split("\0", 1)[0]!])),
-      );
+      const connectedNodes = connectedReplicationNodeIds(replicationOwners);
       return {
         replicas,
         nodeSessions: nodeSessions.snapshot(

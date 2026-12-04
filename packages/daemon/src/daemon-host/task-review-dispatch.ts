@@ -19,6 +19,8 @@ import {
   type ExecutionV1,
   type ReviewReverifyRoute,
   type ReviewV1,
+  type TaskProjectionQueries,
+  type TaskProjectionListRow,
   type TaskReviewDispatchIntentV1,
   type TaskReviewDispatchFailureV1,
   type WriteReceiptDraft,
@@ -47,6 +49,8 @@ import { reviewPathSeatPrompt } from "./review-path-matching.ts";
 import { runtimeKindForId, runtimeVendorForKind } from "../runtime-engine/runtime-inventory.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { worktreeAuthoredRelative } from "./worktree-setup.ts";
+import { cellCodedError } from "./repo-cell-errors.ts";
+import { requiredCellText } from "./repo-cell-settlement.ts";
 import { DecisionReviewContentConflictError } from "./repo-cell-errors.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
 import type { RepoCellBinding, RepoCellContinuationWrite, RepoTaskAction } from "./repo-cell-types.ts";
@@ -56,6 +60,7 @@ import { samePlacement, taskExecutionPlacement } from "./task-execution-placemen
 import { fetchPinnedReviewCommitFromOrigin } from "./task-worktree.ts";
 import { workerRootPathToken } from "./runtime-spawn-mission.ts";
 import {
+  isAuthoredTreeUnmaterialized,
   requireMaterializedDirectory,
   requireTaskPackageMaterialization,
   settleAuthoredMaterialization,
@@ -100,11 +105,12 @@ export const centerReviewFailurePrefix = "Center review fallback:";
 
 export function nodeReviewDispatchCandidate(
   cell: RepoCellOperationalContext,
-  input:
+  input: (
     | { readonly taskId: string; readonly requiredNodeId: string }
-    | { readonly taskId: string; readonly centerFallback: true },
+    | { readonly taskId: string; readonly centerFallback: true }
+  ) & { readonly taskRow?: Pick<TaskProjectionListRow, "taskId" | "snapshot" | "packagePath"> },
 ): NodeAutoDispatchCandidate | null {
-  const read = cell.projection.read(input.taskId),
+  const read = input.taskRow ?? cell.projection.read(input.taskId),
     snapshot = read.snapshot;
   if (snapshot.task?.status !== "in_review") return null;
   const execution = currentSubmittedExecutions(snapshot).find(
@@ -114,12 +120,14 @@ export function nodeReviewDispatchCandidate(
   const placement = taskExecutionPlacement(cell, input.taskId, execution.executionId);
   if (placement.kind !== "node") return null;
   const centerFallback = "centerFallback" in input;
-  if (!centerFallback && placement.nodeId !== input.requiredNodeId) return null;
   const intent =
       snapshot.task.reviewDispatchIntent?.executionId === execution.executionId
         ? snapshot.task.reviewDispatchIntent
         : undefined,
-    reverify = cutReverifyRoute(snapshot, execution);
+    reviewerNodeId = intent?.targetNodeId ?? placement.nodeId;
+  if (!centerFallback && reviewerNodeId !== input.requiredNodeId) return null;
+  const reverify = cutReverifyRoute(snapshot, execution);
+  if (centerFallback && intent?.targetNodeId) return null;
   // An owner-verify cut waits on the owner, not a reviewer; only an explicit owner request dispatches one.
   if (reverify.kind === "owner-verify" && !intent) return null;
   const selection = intent
@@ -192,6 +200,12 @@ export function nodeReviewDispatchCandidate(
     role: "reviewer",
     taskId: input.taskId,
     executionId: execution.executionId,
+    reviewTarget: {
+      kind: "task",
+      taskId: input.taskId,
+      executionId: execution.executionId,
+      digest: submissionDigest(execution.submission!),
+    },
     dispatchKey: key,
     prompt:
       reviewDispatchPrompt({
@@ -202,7 +216,7 @@ export function nodeReviewDispatchCandidate(
         gates: completionGateIds(snapshot.task.completionGateIds, execution.submission),
         artifactPrefix: worktreeAuthoredRelative(resolveHarnessLayout(cell.rootDir)),
         implementationNodeId: placement.nodeId,
-        ...(!centerFallback ? { reviewerNodeId: placement.nodeId } : {}),
+        ...(!centerFallback ? { reviewerNodeId } : {}),
         reverify,
       }) + seatPrompt,
     ...selectionHints,
@@ -216,7 +230,7 @@ export function nodeReviewDispatchCandidate(
     taskId: input.taskId,
     executionId: execution.executionId,
     kind: "review",
-    requiredNodeId: placement.nodeId,
+    requiredNodeId: reviewerNodeId,
     ...(centerFallback && failed ? { edgeDispatchFailed: true } : {}),
     dispatchKey: key,
     payload,
@@ -264,20 +278,20 @@ export function decisionReviewDispatchKey(decisionId: string, digest: string): s
   return `decision-review:${decisionId}:${digest}`;
 }
 
-export async function dispatchDecisionReview(
-  cell: RepoCellOperationalContext,
-  action: RepoTaskAction,
-  binding: RepoCellBinding,
-): Promise<WriteReceiptDraft> {
-  const decisionId = cell.requiredCellText(action.decisionId, "decisionId"),
-    read = cell.projection.readDecision(decisionId);
+export function readDecisionReviewCut(
+  projection: Pick<TaskProjectionQueries, "readDecision" | "readDocument" | "readRelationQuery">,
+  rawDecisionId: unknown,
+  expectedDigest?: unknown,
+) {
+  const decisionId = requiredCellText(rawDecisionId, "decisionId"),
+    read = projection.readDecision(decisionId);
   if (read.watermark !== read.sourceRevision || !read.decision)
-    throw cell.cellCodedError("content_not_ready", `Decision ${decisionId} is unavailable or pending.`);
-  const path = `decisions/decision-${decisionId}/decision.md`,
-    document = cell.projection.readDocument(path);
+    throw cellCodedError("content_not_ready", `Decision ${decisionId} is unavailable or pending.`);
+  const docPath = `decisions/decision-${decisionId}/decision.md`,
+    document = projection.readDocument(docPath);
   if (document.watermark !== document.sourceRevision || !document.document)
-    throw cell.cellCodedError("content_not_ready", `Decision document ${path} is unavailable or pending.`);
-  const relations = cell.projection.readRelationQuery({ ownerRef: `decision/${decisionId}` }).rows.map((edge) => ({
+    throw cellCodedError("content_not_ready", `Decision document ${docPath} is unavailable or pending.`);
+  const relations = projection.readRelationQuery({ ownerRef: `decision/${decisionId}` }).rows.map((edge) => ({
       relation_id: edge.relationId,
       source: edge.sourceRef,
       target: edge.targetRef,
@@ -290,33 +304,137 @@ export async function dispatchDecisionReview(
     })),
     current = { ...read.decision, relations },
     digest = decisionReviewContentDigest(current, document.document.body);
-  if (typeof action.expectedDigest === "string" && action.expectedDigest !== digest)
-    throw new DecisionReviewContentConflictError(action.expectedDigest, digest);
-  const baseKey = decisionReviewDispatchKey(decisionId, digest),
-    revision = cell.store.readHead()?.revision ?? 0,
-    // A session that recorded its verdict for its digest has finished that review, whether or not
-    // its runtime exit was ever observed.
-    reviewRecorded = (reviewedDigest: string, runtimeSessionId: string) =>
-      current.reviews.some(
-        (review) =>
-          review.reviewContentDigest === reviewedDigest &&
-          review.actor.executor?.id === `runtime-session:${runtimeSessionId}`,
-      );
-  const activeDecisionDispatch = cell.projection.readRuntimeDispatchesByDecision(decisionId).find(({ event }) => {
+  if (typeof expectedDigest === "string" && expectedDigest !== digest)
+    throw new DecisionReviewContentConflictError(expectedDigest, digest);
+  return { decisionId, path: docPath, document: document.document, current, digest };
+}
+
+export function decisionReviewAlreadyRecorded(
+  reviews: readonly {
+    readonly reviewContentDigest: string;
+    readonly actor: { readonly executor: { readonly id: string } | null };
+  }[],
+  reviewedDigest: string,
+  runtimeSessionId: string,
+): boolean {
+  return reviews.some(
+    (review) =>
+      review.reviewContentDigest === reviewedDigest &&
+      review.actor.executor?.id === `runtime-session:${runtimeSessionId}`,
+  );
+}
+
+export function rejectOtherDecisionReviewInFlight(
+  projection: Pick<
+    TaskProjectionQueries,
+    "readRuntimeDispatchesByDecision" | "readRuntimeSessionEventsByType" | "readDispatchLifecycle"
+  >,
+  decisionId: string,
+  digest: string,
+  reviews: Parameters<typeof decisionReviewAlreadyRecorded>[0],
+): void {
+  const activeDecisionDispatch = projection.readRuntimeDispatchesByDecision(decisionId).find(({ event }) => {
     const target = event.payload.reviewTarget;
     return (
       target?.kind === "decision" &&
       target.decisionId === decisionId &&
-      !reviewDispatchGroupSettled(cell, event.payload) &&
-      !reviewRecorded(target.digest, event.payload.runtimeSessionId)
+      !reviewDispatchGroupSettled({ projection }, event.payload) &&
+      !decisionReviewAlreadyRecorded(reviews, target.digest, event.payload.runtimeSessionId)
     );
   });
   if (activeDecisionDispatch && activeDecisionDispatch.event.payload.reviewTarget?.digest !== digest)
-    throw cell.cellCodedError(
+    throw cellCodedError(
       "review_dispatch_failed",
       `Decision ${decisionId} already has an unfinished review dispatch for digest ${activeDecisionDispatch.event.payload.reviewTarget?.digest}; ` +
         "wait for it to finish before dispatching the amended digest.",
     );
+}
+
+export function decisionReviewAlreadyDispatchedReceipt(input: {
+  readonly decisionId: string;
+  readonly digest: string;
+  readonly revision: number;
+  readonly ids: ReturnType<typeof reviewDispatchIds>;
+  readonly existing: NonNullable<ReturnType<TaskProjectionQueries["readRuntimeDispatchByDispatchKey"]>>["event"];
+  readonly requestedAgentId: unknown;
+}): WriteReceiptDraft {
+  const holdingAgent = typeof input.existing.payload.agentId === "string" ? input.existing.payload.agentId : null;
+  if (
+    typeof input.requestedAgentId === "string" &&
+    input.requestedAgentId.length > 0 &&
+    holdingAgent !== input.requestedAgentId
+  )
+    throw cellCodedError(
+      "review_dispatch_failed",
+      `Decision ${input.decisionId} already holds review dispatch ${input.existing.payload.dispatchId} by agent ` +
+        `${holdingAgent ?? "with no recorded agent"} (runtime session ${input.existing.payload.runtimeSessionId}, ` +
+        `instance ${input.existing.payload.instanceId}); --agent ${input.requestedAgentId} was not dispatched. Re-run ` +
+        `ha decision dispatch-review ${input.decisionId} --agent ${input.requestedAgentId} after that review session ends.`,
+    );
+  return {
+    outcome: "applied",
+    opId: input.existing.opId,
+    revision: input.revision,
+    summary: `Decision ${input.decisionId} already has review dispatch ${input.ids.dispatchId} for ${input.digest}.`,
+    dispatches: [
+      {
+        decisionId: input.decisionId,
+        digest: input.digest,
+        ...input.ids,
+        dispatchOpId: input.existing.opId,
+        ...(holdingAgent === null ? {} : { agentId: holdingAgent }),
+        instanceId: input.existing.payload.instanceId,
+        outcome: "already_dispatched",
+      },
+    ],
+  } as WriteReceiptDraft;
+}
+
+export function buildDecisionReviewDispatchPayload(input: {
+  readonly agentId: string;
+  readonly decisionId: string;
+  readonly digest: string;
+  readonly dispatchId: string;
+  readonly dispatchKey: string;
+  readonly cwd: JsonObject;
+  readonly action: Readonly<Record<string, unknown>>;
+  readonly reviews: readonly (NonNullable<Parameters<typeof decisionReviewDispatchPrompt>[0]["previousReview"]> & {
+    readonly reviewContentDigest: string;
+  })[];
+}): JsonObject {
+  return {
+    agentId: input.agentId,
+    role: "reviewer",
+    reviewTarget: { kind: "decision", decisionId: input.decisionId, digest: input.digest },
+    cwd: input.cwd,
+    dispatchKey: input.dispatchKey,
+    ...(typeof input.action.runtimeInstanceId === "string"
+      ? { runtimeInstanceId: input.action.runtimeInstanceId }
+      : {}),
+    ...(typeof input.action.model === "string" ? { model: input.action.model } : {}),
+    ...(typeof input.action.effort === "string" ? { effort: input.action.effort } : {}),
+    prompt: decisionReviewDispatchPrompt({
+      decisionId: input.decisionId,
+      digest: input.digest,
+      dispatchId: input.dispatchId,
+      previousReview: input.reviews.filter((review) => review.reviewContentDigest !== input.digest).at(-1),
+    }),
+  };
+}
+
+export async function dispatchDecisionReview(
+  cell: RepoCellOperationalContext,
+  action: RepoTaskAction,
+  binding: RepoCellBinding,
+): Promise<WriteReceiptDraft> {
+  const { decisionId, path, document, current, digest } = readDecisionReviewCut(
+      cell.projection,
+      action.decisionId,
+      action.expectedDigest,
+    ),
+    baseKey = decisionReviewDispatchKey(decisionId, digest),
+    revision = cell.store.readHead()?.revision ?? 0;
+  rejectOtherDecisionReviewInFlight(cell.projection, decisionId, digest, current.reviews);
   let attempt = 0,
     key = reviewAttemptKey(baseKey, attempt),
     ids = reviewDispatchIds(cell.input.repoId, key),
@@ -324,43 +442,22 @@ export async function dispatchDecisionReview(
   while (
     existing !== null &&
     reviewDispatchGroupSettled(cell, existing.payload) &&
-    !reviewRecorded(digest, ids.runtimeSessionId)
+    !decisionReviewAlreadyRecorded(current.reviews, digest, ids.runtimeSessionId)
   ) {
     attempt += 1;
     key = reviewAttemptKey(baseKey, attempt);
     ids = reviewDispatchIds(cell.input.repoId, key);
     existing = cell.projection.readRuntimeDispatchByDispatchKey(key)?.event ?? null;
   }
-  if (existing !== null) {
-    // One content cut holds one review dispatch at a time: an explicit --agent must never
-    // masquerade as another agent's in-flight dispatch, so refuse naming both agents instead.
-    const holdingAgent = typeof existing.payload.agentId === "string" ? existing.payload.agentId : null;
-    if (typeof action.agentId === "string" && action.agentId.length > 0 && holdingAgent !== action.agentId)
-      throw cell.cellCodedError(
-        "review_dispatch_failed",
-        `Decision ${decisionId} already holds review dispatch ${existing.payload.dispatchId} by agent ` +
-          `${holdingAgent ?? "with no recorded agent"} (runtime session ${existing.payload.runtimeSessionId}, ` +
-          `instance ${existing.payload.instanceId}); --agent ${action.agentId} was not dispatched. Re-run ` +
-          `ha decision dispatch-review ${decisionId} --agent ${action.agentId} after that review session ends.`,
-      );
-    return {
-      outcome: "applied",
-      opId: existing.opId,
+  if (existing !== null)
+    return decisionReviewAlreadyDispatchedReceipt({
+      decisionId,
+      digest,
       revision,
-      summary: `Decision ${decisionId} already has review dispatch ${ids.dispatchId} for ${digest}.`,
-      dispatches: [
-        {
-          decisionId,
-          digest,
-          ...ids,
-          dispatchOpId: existing.opId,
-          ...(holdingAgent === null ? {} : { agentId: holdingAgent }),
-          instanceId: existing.payload.instanceId,
-          outcome: "already_dispatched",
-        },
-      ],
-    } as WriteReceiptDraft;
-  }
+      ids,
+      existing,
+      requestedAgentId: action.agentId,
+    });
   const reviewerId =
       typeof action.agentId === "string" && action.agentId.length > 0
         ? action.agentId
@@ -373,25 +470,22 @@ export async function dispatchDecisionReview(
     });
   if (!resolved)
     throw cell.cellCodedError("review_dispatch_failed", `Reviewer ${reviewerId} is not bundled or installed.`);
-  const payload = {
+  const cwd: JsonObject = isAuthoredTreeUnmaterialized(cell)
+      ? { scope: "repo-root" }
+      : {
+          scope: "repo-relative",
+          path: requireMaterializedDirectory(cell, path, document.workspaceRevision),
+        },
+    payload = buildDecisionReviewDispatchPayload({
       agentId: resolved.declaration.id,
-      role: "reviewer",
-      reviewTarget: { kind: "decision", decisionId, digest },
-      cwd: {
-        scope: "repo-relative",
-        path: requireMaterializedDirectory(cell, path, document.document.workspaceRevision),
-      },
+      decisionId,
+      digest,
+      dispatchId: ids.dispatchId,
       dispatchKey: key,
-      ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),
-      ...(typeof action.model === "string" ? { model: action.model } : {}),
-      ...(typeof action.effort === "string" ? { effort: action.effort } : {}),
-      prompt: decisionReviewDispatchPrompt({
-        decisionId,
-        digest,
-        dispatchId: ids.dispatchId,
-        previousReview: current.reviews.filter((review) => review.reviewContentDigest !== digest).at(-1),
-      }),
-    },
+      cwd,
+      action,
+      reviews: current.reviews,
+    }),
     authorizationDecision = await evaluateRepoCellAction({
       action: { kind: "runtime-spawn", ...payload },
       repoId: cell.input.repoId,
@@ -433,7 +527,7 @@ export async function dispatchDecisionReview(
   } as WriteReceiptDraft;
 }
 
-function reviewAttemptKey(base: string, attempt: number): string {
+export function reviewAttemptKey(base: string, attempt: number): string {
   return attempt === 0 ? base : `${base}:attempt${String(attempt)}`;
 }
 
@@ -1015,6 +1109,12 @@ export async function spawnCutReviewDispatch(
       role: "reviewer",
       taskId: input.taskId,
       executionId: input.execution.executionId,
+      reviewTarget: {
+        kind: "task",
+        taskId: input.taskId,
+        executionId: input.execution.executionId,
+        digest: submissionDigest(submission),
+      },
       dispatchKey: key,
       ...selectionHints,
       ...(continuation?.resume ? { dispatchId: continuation.dispatchId } : {}),
@@ -1404,6 +1504,20 @@ export async function dispatchInReviewCutReview(
 }
 
 /**
+ * The node this daemon acts for: an edge's own node id from its Fleet edge config, or the center.
+ * `--instance` names are scoped to the node that defines them, so this identity decides whether an
+ * untargeted review dispatch pins the caller's instance or lets the remote node resolve its own.
+ */
+function reviewDispatchLocalNodeId(cell: RepoCellOperationalContext, binding: RepoCellBinding): string {
+  const edgeNodeId = cell.input.edgeConfig?.()?.nodeId;
+  if (typeof edgeNodeId === "string" && edgeNodeId.length > 0) return edgeNodeId;
+  const sourceNodeId = binding.sourceNodeId;
+  if (typeof sourceNodeId === "string" && sourceNodeId.length > 0 && !sourceNodeId.startsWith("local:"))
+    return sourceNodeId;
+  return "center";
+}
+
+/**
  * `ha task dispatch-review`: expand one batch invocation into one independent reviewer dispatch per
  * task. Each dispatch is keyed by the task's submitted cut and binds to that execution only — never
  * to the task's active implementation lease — so a review cannot open or claim an implementation
@@ -1592,16 +1706,29 @@ export async function prepareTaskReviewDispatch(
     const submissionOpId = cell.projection.readTaskSubmissionOperation(taskId, execution.executionId),
       target = { taskId, execution, submissionOpId, reviewerId, placement };
     if (placement.kind === "node") {
-      const intent: TaskReviewDispatchIntentV1 = {
-        executionId: execution.executionId,
-        reviewerId,
-        ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),
-        ...(typeof action.model === "string" ? { model: action.model } : {}),
-        ...(typeof action.effort === "string" ? { effort: action.effort as TaskReviewDispatchIntentV1["effort"] } : {}),
-        ...(typeof action.fast === "boolean" ? { fast: action.fast } : {}),
-      };
+      const explicitTarget = typeof action.targetNodeId === "string" ? action.targetNodeId : undefined,
+        nodeId = explicitTarget ?? placement.nodeId,
+        runtimeInstanceId = typeof action.runtimeInstanceId === "string" ? action.runtimeInstanceId : undefined,
+        // An --instance name is meaningful only on the node that defines it. An explicit --to targets a
+        // node whose instances are checked before dispatch, so keep the name. Without --to, keep it only
+        // when the reviewer stays on this daemon's own node; a remote implementation node resolves its
+        // own instance for the agent, so a caller-local name must not be persisted into its queue.
+        keepRuntimeInstance =
+          runtimeInstanceId !== undefined &&
+          (explicitTarget !== undefined || nodeId === reviewDispatchLocalNodeId(cell, binding)),
+        intent: TaskReviewDispatchIntentV1 = {
+          executionId: execution.executionId,
+          reviewerId,
+          ...(explicitTarget !== undefined ? { targetNodeId: explicitTarget } : {}),
+          ...(keepRuntimeInstance && runtimeInstanceId !== undefined ? { runtimeInstanceId } : {}),
+          ...(typeof action.model === "string" ? { model: action.model } : {}),
+          ...(typeof action.effort === "string"
+            ? { effort: action.effort as TaskReviewDispatchIntentV1["effort"] }
+            : {}),
+          ...(typeof action.fast === "boolean" ? { fast: action.fast } : {}),
+        };
       const failure = recordedReviewFailureForCut(snapshot.task?.reviewDispatchFailure, execution);
-      steps.push({ ...target, kind: "node", nodeId: placement.nodeId, intent, failure });
+      steps.push({ ...target, kind: "node", nodeId, intent, failure });
       continue;
     }
     const seatPrompt = seat.source === "path" ? reviewPathSeatPrompt({ seat }) : null,
@@ -1619,6 +1746,12 @@ export async function prepareTaskReviewDispatch(
         role: "reviewer",
         taskId,
         executionId: execution.executionId,
+        reviewTarget: {
+          kind: "task",
+          taskId,
+          executionId: execution.executionId,
+          digest: submissionDigest(execution.submission!),
+        },
         dispatchKey: key,
         ...selectionHints,
         ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),

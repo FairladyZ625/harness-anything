@@ -3,6 +3,7 @@ import { isRendererRecord, localErrorHint } from "./result-validation.ts";
 export type ResidentCeoProfileStatus = "stopped" | "running";
 export type ResidentCeoWakeStatus = "running" | "succeeded" | "failed";
 export type ResidentCeoWakeCause = "heartbeat" | "peer-request" | "human-chat";
+export type ResidentCeoHistoryCauseFilter = ResidentCeoWakeCause | "all";
 export type ResidentCeoExecutionPolicy = "advisory-only" | "approval-gated";
 export type ResidentCeoProposalStatus = "pending_approval" | "promoted" | "rejected" | "failed";
 export type ResidentCeoPromotedTaskStatus = "done" | "cancelled";
@@ -204,6 +205,8 @@ export interface ResidentCeoHistoryReceipt {
   readonly profile: ResidentCeoProfileRead | null;
   readonly summary?: string;
   readonly history: readonly ResidentCeoHistoryEntryRead[];
+  readonly nextCursor?: string | null;
+  readonly hasMore?: boolean;
 }
 
 export interface ResidentCeoProposalDecisionReceipt {
@@ -253,7 +256,8 @@ export interface ResidentCeoRejectProposalInput {
 export interface ResidentCeoHistoryQuery {
   readonly repoId: string;
   readonly limit?: number;
-  readonly cause?: ResidentCeoWakeCause;
+  readonly cause?: ResidentCeoHistoryCauseFilter;
+  readonly cursor?: string;
 }
 
 function isNullableString(value: unknown): value is string | null {
@@ -380,7 +384,9 @@ export function readResidentCeoHistoryReceipt(value: unknown): ResidentCeoHistor
     value.ok !== true ||
     (value.profile !== null && !isResidentCeoProfile(value.profile)) ||
     !Array.isArray(value.history) ||
-    !value.history.every(isResidentCeoHistoryEntry)
+    !value.history.every(isResidentCeoHistoryEntry) ||
+    (value.nextCursor !== undefined && !isNullableString(value.nextCursor)) ||
+    (value.hasMore !== undefined && typeof value.hasMore !== "boolean")
   )
     throw new Error(localErrorHint(value, "Resident CEO history returned an invalid result."));
   return value as unknown as ResidentCeoHistoryReceipt;

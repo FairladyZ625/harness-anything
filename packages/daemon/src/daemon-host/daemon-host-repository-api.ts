@@ -68,7 +68,6 @@ import {
   type RepoCellReadMethod,
   type RepoTaskAction,
 } from "./repo-cell-types.ts";
-import type { SquadControlResult } from "./squad-control-result.ts";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import { localDefaultBinding, localSystemActionBinding } from "./daemon-host-binding.ts";
 import {
@@ -272,7 +271,10 @@ export function createDaemonHostRepositoryApi(
         } | null;
       }[] = [];
       const parkedActiveTaskIds = new Set(basis.parkedActiveTaskIds ?? []),
-        candidateRows = basis.candidates.rows.filter((row) => !parkedActiveTaskIds.has(row.taskId));
+        blockedTaskIds = new Set(basis.blockedTaskIds ?? []),
+        candidateRows = basis.candidates.rows.filter(
+          (row) => !parkedActiveTaskIds.has(row.taskId) && !blockedTaskIds.has(row.taskId),
+        );
       if (candidateTaskIds.length > 0 && (basis.candidates.status !== "ready" || candidateRows.length > 0)) {
         let ancestorReaderPromise:
           | Promise<((taskId: string) => TaskAncestorAuthorizationMetadata | null) | undefined>
@@ -971,6 +973,26 @@ export function createDaemonHostRepositoryApi(
       }
       if (!modeAdmission.ok && !forwardThroughPort)
         return context.rejectHostAction(action, modeAdmission.code, modeAdmission.nextAction);
+      if (action.kind === "task-dispatch-review" && typeof action.targetNodeId === "string" && context.fleetCenter) {
+        const target = context.fleetCenter.status().nodeSessions.find((node) => node.nodeId === action.targetNodeId);
+        if (!target?.connected)
+          return context.rejectHostAction(
+            action,
+            "fleet_node_unavailable",
+            `Review target node ${action.targetNodeId} is not online.`,
+          );
+        if (
+          typeof action.runtimeInstanceId === "string" &&
+          !target.runtimeInstances?.some(
+            (instance) => instance.instanceId === action.runtimeInstanceId && instance.enabled,
+          )
+        )
+          return context.rejectHostAction(
+            action,
+            "runtime_instance_not_found",
+            `Runtime instance ${action.runtimeInstanceId} is not enabled on review target node ${action.targetNodeId}.`,
+          );
+      }
       if (action.kind === "agent-install" || action.kind === "agent-delete") {
         try {
           const edgeScopeReceipt = await runEdgeAgentScopeAction({
@@ -1076,7 +1098,7 @@ export function createDaemonHostRepositoryApi(
                   action.patches.some((patch) => patch?.field === "reviewDispatchFailure")))
             )
               context.triggerCenterReviewFallback?.(`forwarded:${action.kind}`);
-            return forwarded as WriteReceiptDraft | SquadControlResult;
+            return forwarded as unknown as WriteReceiptDraft;
           }
         } catch (error) {
           if (context.code(error) === "local_transport_required" && !modeAdmission.ok)
@@ -1191,8 +1213,11 @@ export function createDaemonHostRepositoryApi(
                 action: resolvedAction as never,
               },
               async () =>
-                (await cell.run(resolvedAction, serverBinding, auth.connectionSignal)) as Record<string, unknown>,
-            )) as Awaited<ReturnType<typeof cell.run>>)
+                (await cell.run(resolvedAction, serverBinding, auth.connectionSignal)) as unknown as Record<
+                  string,
+                  unknown
+                >,
+            )) as unknown as Awaited<ReturnType<typeof cell.run>>)
           : await cell.run(resolvedAction, serverBinding, auth.connectionSignal);
         if (
           cell.status().mode === "remote-edge" &&

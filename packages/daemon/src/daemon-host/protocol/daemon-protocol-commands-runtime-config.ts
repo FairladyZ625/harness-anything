@@ -462,6 +462,19 @@ export const runtimeConfigProtocolCommands = Object.freeze([
     ],
   }),
   defineHostAdminCommand({
+    id: "edge-auto-upgrade",
+    phase: "Edge-Resident-H1",
+    path: ["edge", "auto-upgrade", "<operation>"],
+    positional: "operation",
+    positionalInputs: [{ name: "<operation>", pathKind: "non-path", pathReader: "none" }],
+    summary: "Read or update the local opt-in edge auto-upgrade policy and unblock failed commits.",
+    method: "daemon.edgeAutoUpgrade.configure",
+    inputs: [
+      cliInput("--commit", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+      cliInput("--delay-ms", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+    ],
+  }),
+  defineHostAdminCommand({
     id: "runtime-instance-create",
     phase: "Runtime-Instances-S1",
     path: ["runtime", "instance", "create"],

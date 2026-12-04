@@ -30,17 +30,19 @@ export function readsAuthoredWorktree(
   action: RepoTaskAction,
   source: RepoCellBinding["source"],
   projection: RepoCellApiContext["projection"],
+  authoredTreeUnmaterialized = false,
 ): boolean {
   switch (action.kind) {
     case "doc-materialize":
     case "doc-retire":
     case "doc-conflict-resolve":
     case "doc-conflict-overwrite-center":
-    case "decision-dispatch-review":
     case "decision-rematerialize":
     case "fact-rematerialize":
     case "task-rematerialize":
       return true;
+    case "decision-dispatch-review":
+      return !authoredTreeUnmaterialized;
     case "doc-submit":
       return source === "local";
     case "task-artifact-add":

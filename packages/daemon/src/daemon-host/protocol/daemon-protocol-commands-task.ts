@@ -1,6 +1,7 @@
 import {
   defineEdgeReplicaQueryOnlyReadCommand,
   defineRepoQueryOnlyReadCommand,
+  defineRepoReadCommand,
   defineCenterForwardWriteCommand,
   cliInput,
   defineCliCommand,
@@ -270,6 +271,7 @@ export const taskExecutionProtocolCommands = Object.freeze([
         items: { field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" },
       },
       { field: "agentId", type: "string", required: false, regex: "^[A-Za-z0-9_-]{1,96}$" },
+      { field: "targetNodeId", type: "string", required: false, regex: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" },
       { field: "runtimeInstanceId", type: "string", required: false, regex: "^[A-Za-z0-9_-]{1,96}$" },
       { field: "executionId", type: "string", required: false, regex: "^[A-Za-z0-9_-]{1,96}$" },
     ],
@@ -281,6 +283,7 @@ export const taskExecutionProtocolCommands = Object.freeze([
     inputs: [
       cliInput("--task", "repeated", false, { code: "invalid_field" }, { pathKind: "non-path", field: "taskIds" }),
       cliInput("--agent", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "agentId" }),
+      cliInput("--to", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "targetNodeId" }),
       cliInput("--execution-id", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
       cliInput(
         "--instance",
@@ -345,6 +348,39 @@ export const taskExecutionProtocolCommands = Object.freeze([
       ),
     ],
     actionConstraints: [["source", "run"]],
+  }),
+  defineRepoReadCommand({
+    id: "task-artifact-read",
+    helpTier: "advanced",
+    repositoryRead: true,
+    payloadFields: [
+      { field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" },
+      { field: "path", type: "string", required: false },
+    ],
+    phase: "W3",
+    path: ["task", "artifact", "read", "<task-id>"],
+    summary: "Read frozen submission artifacts, including after the task package is archived.",
+    method: "repo.tasks.submissionArtifacts.read",
+    inputs: [
+      cliInput(
+        "--path",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", field: "path", description: "One package-relative or ledger artifact path" },
+      ),
+      cliInput(
+        "--out",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          pathKind: "non-path",
+          field: "out",
+          description: "Write the frozen bytes under this directory; the directory is not sent to the daemon",
+        },
+      ),
+    ],
   }),
   defineLedgerWriteCommand({
     id: "task-rematerialize",

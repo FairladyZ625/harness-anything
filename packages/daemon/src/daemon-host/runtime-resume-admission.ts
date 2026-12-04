@@ -29,6 +29,7 @@ import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RuntimeSpawnerInput } from "./runtime-spawn-types.ts";
 import {
   checkoutTaskWorktree,
+  fallbackReviewWorktreeDefect,
   openTaskWorktreeBinding,
   presetSnapshotReader,
   resolveManagedReviewWorktreePath,
@@ -432,6 +433,10 @@ const runtimeSpawnInternalFields = Object.freeze([
   "preferredRuntimeInstanceId",
   "preferredModel",
   "avoidVendor",
+  "thread",
+  "zeroActiveChildrenGraceTtlMs",
+  "maxIdleTtlMs",
+  "threadConverging",
 ]);
 
 /** Select trusted checkpoint inheritance or ordinary local resume before assembling a launch. */
@@ -644,11 +649,14 @@ export async function ensureFallbackReviewWorktree(
       requireCurrentTaskProjection(requiredRuntimeProjection(input), params.taskId, "runtime.run").snapshot,
     );
   if (existsSync(params.cwd)) {
-    if (
-      typeof pinnedCommit === "string" &&
-      (params.trustedManagedCwd === "worktree" || resolveManagedReviewWorktreePath(input.rootDir, params.cwd) !== null)
-    )
-      await verifyReviewCheckout(params.cwd, pinnedCommit);
+    if (typeof pinnedCommit === "string") {
+      if (resolveManagedReviewWorktreePath(input.rootDir, params.cwd) !== null) {
+        const defect = await fallbackReviewWorktreeDefect(input.rootDir, params.cwd, pinnedCommit);
+        if (!defect) return null;
+        return prepareDispatchWorktree(input, worktreePayload, projectedWorktreeBinding(input), pinnedCommit);
+      }
+      if (params.trustedManagedCwd === "worktree") await verifyReviewCheckout(params.cwd, pinnedCommit);
+    }
     return null;
   }
   return prepareDispatchWorktree(input, worktreePayload, projectedWorktreeBinding(input), pinnedCommit);

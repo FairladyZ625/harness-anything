@@ -14,6 +14,7 @@ import {
 import path from "node:path";
 import {
   consumeKnownError,
+  resolveHarnessLayout,
   type TaskProjection,
   type TaskV2,
   type TaskWorktreeBindingV1,
@@ -47,8 +48,12 @@ import {
   type WorktreeReclaim,
 } from "./schedule-occurrence-workspace.ts";
 import {
+  cleanupWorktreeSetup,
   isLinkedWorktree,
+  removeMirrorEntry,
   runWorktreeSetup,
+  unlinkWorktreeLedger,
+  worktreeAuthoredRelative,
   worktreeSetupFailure,
   type WorktreeSetupResult,
   type WorktreeSetupSettings,
@@ -202,9 +207,20 @@ export async function checkoutTaskWorktree(
     bumpReviewWorktreeGeneration(turnKey);
     return inWorktreeTurn(reviewCwd, async () => {
       bumpReviewWorktreeGeneration(turnKey);
-      const fresh = !existsSync(reviewCwd);
       await ensurePinnedCommit(rootDir, binding.branch, pinnedCommit);
-      if (fresh) await addPinnedReviewWorktree(rootDir, reviewCwd, pinnedCommit);
+      let fresh = lstatSync(reviewCwd, { throwIfNoEntry: false }) === undefined;
+      if (!fresh && (await pinnedReviewWorktreeDefect(rootDir, reviewCwd, pinnedCommit)) !== null) {
+        await removeManagedReviewWorktreeDirectory(rootDir, reviewCwd);
+        fresh = true;
+      }
+      if (fresh) {
+        try {
+          await addPinnedReviewWorktree(rootDir, reviewCwd, pinnedCommit);
+        } catch (error) {
+          await removeManagedReviewWorktreeDirectory(rootDir, reviewCwd).catch(consumeKnownError);
+          throw error;
+        }
+      }
       const verify = () => verifyReviewCheckout(reviewCwd, pinnedCommit);
       await verify();
       const prepared = await runWorktreeSetup({
@@ -434,6 +450,31 @@ function reviewGit(rootDir: string, ...args: string[]): Promise<string> {
 }
 
 /** The reviewer's checkout is the frozen cut or it is not prepared: never advance, reset, or silently accept another HEAD. */
+function reviewCheckoutHeadMismatch(
+  cwd: string,
+  commit: string,
+  actualRoot: string,
+  actualHead: string,
+): { readonly code: string; readonly message: string } | null {
+  if (!actualRoot || canonicalWorktreeTurnKey(actualRoot) !== canonicalWorktreeTurnKey(cwd))
+    return {
+      code: "review_checkout_commit_mismatch",
+      message:
+        `Reviewer checkout ${cwd} is not an independent Git worktree for frozen delivery commit ${commit}; ` +
+        "the cut must be reviewed at its frozen commit.",
+    };
+  if (actualHead !== commit)
+    return {
+      code: "review_checkout_commit_mismatch",
+      message: actualHead
+        ? `Reviewer checkout ${cwd} is at ${actualHead}, not the frozen delivery commit ${commit}; ` +
+          "the cut must be reviewed at its frozen commit."
+        : `Reviewer checkout ${cwd} has no readable Git HEAD for frozen delivery commit ${commit}; ` +
+          "the cut must be reviewed at its frozen commit.",
+    };
+  return null;
+}
+
 export async function verifyReviewCheckout(cwd: string, commit: string): Promise<void> {
   if (!/^[0-9a-f]{40}$/u.test(commit))
     throw cellCodedError("review_checkout_commit_unavailable", "The frozen delivery commit is not a full Git SHA.");
@@ -447,23 +488,8 @@ export async function verifyReviewCheckout(cwd: string, commit: string): Promise
       { timeoutMs: 30_000 },
     ),
     lines = head.exitCode === 0 ? head.stdout.trim().split(/\r?\n/u) : [],
-    actualRoot = lines[0]?.trim() ?? "",
-    actualHead = lines[1]?.trim() ?? "";
-  if (!actualRoot || canonicalWorktreeTurnKey(actualRoot) !== canonicalWorktreeTurnKey(cwd))
-    throw cellCodedError(
-      "review_checkout_commit_mismatch",
-      `Reviewer checkout ${cwd} is not an independent Git worktree for frozen delivery commit ${commit}; ` +
-        "the cut must be reviewed at its frozen commit.",
-    );
-  if (actualHead !== commit)
-    throw cellCodedError(
-      "review_checkout_commit_mismatch",
-      actualHead
-        ? `Reviewer checkout ${cwd} is at ${actualHead}, not the frozen delivery commit ${commit}; ` +
-            "the cut must be reviewed at its frozen commit."
-        : `Reviewer checkout ${cwd} has no readable Git HEAD for frozen delivery commit ${commit}; ` +
-            "the cut must be reviewed at its frozen commit.",
-    );
+    mismatch = reviewCheckoutHeadMismatch(cwd, commit, lines[0]?.trim() ?? "", lines[1]?.trim() ?? "");
+  if (mismatch !== null) throw cellCodedError(mismatch.code, mismatch.message);
 }
 
 /**
@@ -622,14 +648,110 @@ export function writeTaskWorktreeExecutionBinding(
   }
 }
 
-/** Resolves a managed detached review checkout path using the same realpath containment rule as admission. */
+/** Resolves a managed detached review checkout path (`<rootDir>/.worktrees/.review/<task-id>/<sha>`) under realpath containment. */
 export function resolveManagedReviewWorktreePath(rootDir: string, cwd: string): string | null {
-  const reviewRoot = path.join(rootDir, ".worktrees", ".review");
-  if (!existsSync(reviewRoot) || !existsSync(cwd)) return null;
-  const resolvedRoot = resolveContainedPath(reviewRoot, "."),
-    resolvedTarget = resolveContainedPath(reviewRoot, path.relative(reviewRoot, cwd));
-  if (resolvedRoot === null || resolvedTarget === null || resolvedTarget === resolvedRoot) return null;
-  return resolvedTarget;
+  const reviewRoot = path.join(rootDir, ".worktrees", ".review"),
+    resolvedRoot = existsSync(reviewRoot) ? resolveContainedPath(reviewRoot, ".") : null;
+  if (resolvedRoot === null) return null;
+  const entry = lstatSync(cwd, { throwIfNoEntry: false });
+  if (!entry) return null;
+  if (existsSync(cwd)) {
+    const resolvedTarget = resolveContainedPath(reviewRoot, path.relative(reviewRoot, cwd));
+    if (resolvedTarget === null || resolvedTarget === resolvedRoot) return null;
+    const relative = path.relative(resolvedRoot, resolvedTarget),
+      segments = relative.split(path.sep);
+    if (
+      path.isAbsolute(relative) ||
+      segments.length !== 2 ||
+      segments.some((segment) => !segment || segment === "." || segment === "..")
+    )
+      return null;
+    return resolvedTarget;
+  }
+  if (!entry.isSymbolicLink()) return null;
+  const base = path.basename(cwd),
+    resolvedParent = resolveContainedPath(reviewRoot, path.relative(reviewRoot, path.dirname(cwd)));
+  if (resolvedParent === null || !base || base === "." || base === "..") return null;
+  const parentRel = path.relative(resolvedRoot, resolvedParent),
+    parentSegments = parentRel.split(path.sep);
+  if (
+    path.isAbsolute(parentRel) ||
+    parentSegments.length !== 1 ||
+    !parentSegments[0] ||
+    parentSegments[0] === "." ||
+    parentSegments[0] === ".."
+  )
+    return null;
+  return path.join(resolvedParent, base);
+}
+
+async function inspectPinnedReviewWorktree(
+  rootDir: string,
+  cwd: string,
+  commit: string,
+  statusArgs: readonly string[],
+): Promise<string | null> {
+  if (!/^[0-9a-f]{40}$/u.test(commit)) return "The frozen delivery commit is not a full Git SHA.";
+  if (!isLinkedWorktree(cwd)) return `Reviewer checkout ${cwd} is not a linked Git worktree.`;
+  const headResult = await reviewGit(cwd, "rev-parse", "--show-toplevel", "HEAD").then(
+    (stdout) => ({ ok: true as const, stdout }),
+    () => ({ ok: false as const, stdout: "" }),
+  );
+  if (!headResult.ok) return `Reviewer checkout ${cwd} failed rev-parse.`;
+  const headLines = headResult.stdout.split(/\r?\n/u),
+    mismatch = reviewCheckoutHeadMismatch(cwd, commit, headLines[0]?.trim() ?? "", headLines[1]?.trim() ?? "");
+  if (mismatch !== null) return mismatch.message;
+  const statusResult = await reviewGit(cwd, ...statusArgs).then(
+    (stdout) => ({ ok: true as const, stdout }),
+    () => ({ ok: false as const, stdout: "" }),
+  );
+  if (!statusResult.ok) return `Reviewer checkout ${cwd} failed git status.`;
+  const layout = resolveHarnessLayout(rootDir),
+    localRelative = path.relative(rootDir, layout.localRoot).split(path.sep).join("/"),
+    authoredRelative = worktreeAuthoredRelative(layout).split(path.sep).join("/"),
+    managedPrefixes = ["node_modules", localRelative, authoredRelative].filter(
+      (value) => value.length > 0 && value !== ".",
+    ),
+    dirtyLines = statusResult.stdout.split(/\r?\n/u).filter((line) => {
+      if (line.length === 0) return false;
+      if (!line.startsWith("?? ")) return true;
+      const entry = line
+        .slice(3)
+        .trim()
+        .replace(/^"(.*)"$/u, "$1");
+      return !managedPrefixes.some((prefix) => entry === prefix || entry.startsWith(`${prefix}/`));
+    });
+  return dirtyLines.length === 0 ? null : `Reviewer checkout ${cwd} has dirty entries.`;
+}
+
+/** Returns a defect description when `cwd` is not a healthy, clean independent linked Git worktree at `commit`. */
+export function pinnedReviewWorktreeDefect(rootDir: string, cwd: string, commit: string): Promise<string | null> {
+  return inspectPinnedReviewWorktree(rootDir, cwd, commit, ["status", "--porcelain", "--ignore-submodules=none"]);
+}
+
+/** Fallback reuse variant keeping tracked state & HEAD verified while tolerating attempt scratch files. */
+export function fallbackReviewWorktreeDefect(rootDir: string, cwd: string, commit: string): Promise<string | null> {
+  return inspectPinnedReviewWorktree(rootDir, cwd, commit, [
+    "status",
+    "--porcelain",
+    "--ignore-submodules=none",
+    "--untracked-files=no",
+  ]);
+}
+
+async function removeManagedReviewWorktreeDirectory(rootDir: string, target: string): Promise<void> {
+  const current = resolveManagedReviewWorktreePath(rootDir, target);
+  if (current === null) return;
+  await cleanupWorktreeSetup(current, rootDir).catch(() => undefined);
+  await Promise.resolve()
+    .then(() => unlinkWorktreeLedger(rootDir, current))
+    .catch(() => undefined);
+  if (isLinkedWorktree(current)) {
+    await reviewGit(rootDir, "worktree", "remove", "--force", current).catch(() => undefined);
+  }
+  const remaining = resolveManagedReviewWorktreePath(rootDir, current);
+  if (remaining !== null) removeMirrorEntry(remaining, true);
+  await reviewGit(rootDir, "worktree", "prune", "--expire=now");
 }
 
 /** Removes a detached reviewer snapshot after settlement; returns a diagnostic for the caller to record. */
@@ -645,11 +767,8 @@ export async function reclaimReviewWorktree(
   return inWorktreeTurn(target, async () => {
     if ((reviewWorktreeGenerations.get(turnKey) ?? 0) !== observedGeneration) return null;
     if (shouldReclaim && !shouldReclaim()) return null;
-    const current = resolveManagedReviewWorktreePath(rootDir, target);
-    if (current === null) return null;
     try {
-      await reviewGit(rootDir, "worktree", "remove", "--force", current);
-      await reviewGit(rootDir, "worktree", "prune");
+      await removeManagedReviewWorktreeDirectory(rootDir, target);
       return null;
     } catch (error) {
       return error instanceof Error ? error : new Error(String(error));
@@ -826,23 +945,17 @@ export async function reclaimClosedTaskWorktree(
   return { taskId, worktree, result, detail: reclaimDetail("Worktree", worktree, result) };
 }
 
-/** What a daemon start adds to the shared sweep: the orphan cancellations, and how the rows are reported. */
+/** Startup options for reporting reclaimed or retained worktrees. */
 export interface StartupTaskWorktreeReconciliation {
-  /** Cancels the child tasks rejected Squad attempts left behind; the caller's write surface owns how. */
-  readonly cancelSquadOrphans: () => Promise<void> | void;
   /** Removals and retentions a person can find later; defaults to the daemon log with a [task-worktree] prefix. */
   readonly report?: (note: string, warning: boolean) => void;
 }
 
-/**
- * What a daemon start runs once per attached repository: the same reconciliation a close runs, with one addition a
- * close cannot make — the cancelling writes for rejected Squad children, which would deadlock inside a write turn.
- */
+/** What a daemon start runs once per attached repository: reclaims abandoned task worktrees and logs outcomes. */
 export async function reconcileAbandonedTaskWorktrees(
   input: TaskWorktreeLifecycleInput,
-  startup: StartupTaskWorktreeReconciliation,
+  startup: StartupTaskWorktreeReconciliation = {},
 ): Promise<void> {
-  await startup.cancelSquadOrphans();
   const report =
     startup.report ?? ((note, warning) => (warning ? console.warn : console.log)(`[task-worktree] ${note}`));
   for (const row of await reconcileClosedTaskWorktrees(input)) {

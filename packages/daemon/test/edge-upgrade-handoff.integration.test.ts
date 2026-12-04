@@ -7,6 +7,11 @@ import path from "node:path";
 import test from "node:test";
 import { registerDaemonRepo } from "@harness-anything/storage";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import {
+  applyEdgeAutoUpgradeOperation,
+  readEdgeAutoUpgradePolicy,
+} from "../src/daemon-host/edge-auto-upgrade-config.ts";
+import { openEdgeAutoUpgradeLoop } from "../src/daemon-host/edge-auto-upgrade.ts";
 import { runEdgeUpgrade, type EdgeUpgradeInstallerInvocation } from "../src/daemon-host/client/edge-upgrade.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { daemonProcessAlive } from "../src/daemon-host/daemon-singleton.ts";
@@ -306,5 +311,113 @@ test(
     assert.deepEqual(syncAttempts, [checkout.commitB, checkout.commitA]);
     assert.equal(generation, 3, "failed sync on gen2 must trigger build_superseded rollback to gen3");
     assert.equal(daemonProcessAlive(worker.pid!), true, "in-flight worker must survive upgrade + rollback handoffs");
+  },
+);
+
+test(
+  "openEdgeAutoUpgradeLoop + runEdgeUpgrade --auto handles origin/main check, real build_superseded rollback, and circuit breaker",
+  { timeout: 60_000 },
+  async (t) => {
+    const parent = mkdtempSync(path.join(tmpdir(), "ha-edge-auto-upgrade-e2e-"));
+    const userRoot = path.join(parent, "user");
+    const repoId = "edge-auto-e2e";
+    const daemonId = "edge-auto-e2e-daemon";
+    const checkout = createRealCheckout(parent);
+    git(checkout.installRoot, ["update-ref", "refs/remotes/origin/main", checkout.commitB]);
+    const repoRoot = setupEdgeWorkspace(parent, userRoot, repoId);
+    applyEdgeAutoUpgradeOperation(userRoot, "enable", { stabilizeDelayMs: 0 });
+    let activeDaemon: RunningDaemon | undefined;
+    let generation = 0;
+
+    t.after(async () => {
+      await activeDaemon?.stop();
+      await removeTempRepository(parent);
+    });
+
+    const startGeneration = async (): Promise<RunningDaemon> => {
+      generation += 1;
+      const started = await startDaemon({
+        daemonId,
+        userRoot,
+        runtimeFile: checkout.runtimeFile,
+        onSupersededExit: async () => {
+          activeDaemon = await startGeneration();
+        },
+        openCell: (input) => openBootstrappedRepoCell(input),
+      });
+      if (!("stop" in started)) {
+        throw new Error(`generation ${generation} failed to start: ${JSON.stringify(started)}`);
+      }
+      activeDaemon = started;
+      return started;
+    };
+
+    activeDaemon = await startGeneration();
+
+    const launchedTargets: string[] = [];
+    const loop = openEdgeAutoUpgradeLoop({
+      userRoot,
+      daemonId,
+      now: () => new Date().toISOString(),
+      localBuildCommit: () => checkout.commitA,
+      warnings: () => [{ repoId, centerBuildCommit: checkout.commitB, localBuildCommit: checkout.commitA }],
+      activity: () => ({ activeRuntimeCount: 0, activeDispatchStreamCount: 0 }),
+      launchUpgrade: async (req) => {
+        launchedTargets.push(req.targetCommit);
+        const receipt = await runEdgeUpgrade({
+          installRoot: checkout.installRoot,
+          userRoot: req.userRoot,
+          daemonId: req.daemonId,
+          rootDir: repoRoot,
+          toRef: req.targetCommit,
+          auto: true,
+          offline: true,
+          env: {},
+          pollIntervalMs: 40,
+          handoffTimeoutMs: 15_000,
+          runInstaller: async (invocation) => {
+            const head = git(invocation.installRoot, ["rev-parse", "HEAD"]);
+            writeFileSync(checkout.buildIdPath, `${head}\n`);
+            return { exitCode: 0, stdout: "built", stderr: "" };
+          },
+          requestDaemonRpc: async (socketPath, method, params, timeoutMs, responseTimeoutMs, reportStaleBuild) => {
+            if (method === "daemon.fleet.edge.sync") {
+              const currentBuild = readFileSync(checkout.buildIdPath, "utf8").trim();
+              if (currentBuild === checkout.commitB) {
+                return {
+                  ok: false,
+                  code: "edge_upgrade_sync_failed",
+                  error: { code: "edge_upgrade_sync_failed", hint: "sync rejected on target commit" },
+                };
+              }
+              return { ok: true, ackCut: 77, lagRevisions: 0, mirrorOutcome: "clean" };
+            }
+            const { requestDaemonJsonRpcAt } = await import("../src/daemon-host/client/local-json-rpc-client.ts");
+            return requestDaemonJsonRpcAt(
+              socketPath,
+              method,
+              params,
+              timeoutMs,
+              responseTimeoutMs,
+              undefined,
+              reportStaleBuild,
+            );
+          },
+        });
+        assert.equal(receipt.outcome, "rolled_back");
+      },
+    });
+    t.after(() => loop.close());
+
+    await loop.trigger("version-warning");
+    assert.deepEqual(launchedTargets, [checkout.commitB]);
+    assert.equal(generation, 3);
+    assert.equal(readEdgeAutoUpgradePolicy(userRoot).policy.blockedCommits[0]?.commit, checkout.commitB);
+    assert.equal(readEdgeAutoUpgradePolicy(userRoot).policy.blockedCommits[0]?.circuitBroken, true);
+
+    // Second trigger for the same broken commit must circuit-break and never relaunch.
+    await loop.trigger("version-warning");
+    assert.deepEqual(launchedTargets, [checkout.commitB]);
+    assert.equal(loop.snapshot().decision, "circuit_broken");
   },
 );

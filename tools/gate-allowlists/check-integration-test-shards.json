@@ -997,6 +997,41 @@
         "value": "packages/daemon/test/adjudicate-reviewer-instance.integration.test.ts",
         "ref": "task_799ca104a7af7b18432b2ded54",
         "reason": "Decision dec_E369B8616F50A6208B293997E7/CH5 retires the manual adjudicate forward/return surface this reviewer-instance lane exercised."
+      },
+      {
+        "value": "packages/cli/test/squad-resident-leader-scenario-1.integration.test.ts",
+        "ref": "task_ee311f26260dffe0cb9b81d579",
+        "reason": "Decision dec_A7A88E2079CA1DE548234A6CC3 PR 3 retires the legacy JSON-Oracle Squad execution engine and ha squad run/cancel; replaced by persistent Commander threads (ha agent run --thread)."
+      },
+      {
+        "value": "packages/daemon/test/fleet-squad-canonical.integration.test.ts",
+        "ref": "task_ee311f26260dffe0cb9b81d579",
+        "reason": "Decision dec_A7A88E2079CA1DE548234A6CC3 PR 3 retires the legacy JSON-Oracle Fleet Squad coordinator and repo.squad.control; historical squad replay remains covered by squad-history-replay.integration.test.ts."
+      },
+      {
+        "value": "packages/daemon/test/squad-attach-scale.integration.test.ts",
+        "ref": "task_ee311f26260dffe0cb9b81d579",
+        "reason": "Decision dec_A7A88E2079CA1DE548234A6CC3 PR 3 retires the legacy JSON-Oracle Squad coordinator and its attach-time squad recovery path."
+      },
+      {
+        "value": "packages/daemon/test/squad-worker-ownership.test.ts",
+        "ref": "task_ee311f26260dffe0cb9b81d579",
+        "reason": "Decision dec_A7A88E2079CA1DE548234A6CC3 PR 3 retires squad-worker-ownership.ts along with the legacy JSON-Oracle Squad execution engine."
+      },
+      {
+        "value": "packages/daemon/test/task-squad-orchestration-boundaries.integration.test.ts",
+        "ref": "task_ee311f26260dffe0cb9b81d579",
+        "reason": "Decision dec_A7A88E2079CA1DE548234A6CC3 PR 3 retires the legacy JSON-Oracle Squad orchestration engine; replaced by persistent Commander threads."
+      },
+      {
+        "value": "packages/daemon/test/task-squad-orchestration-lifecycle.integration.test.ts",
+        "ref": "task_ee311f26260dffe0cb9b81d579",
+        "reason": "Decision dec_A7A88E2079CA1DE548234A6CC3 PR 3 retires the legacy JSON-Oracle Squad orchestration engine; replaced by persistent Commander threads."
+      },
+      {
+        "value": "packages/daemon/test/task-squad-orchestration.integration.test.ts",
+        "ref": "task_ee311f26260dffe0cb9b81d579",
+        "reason": "Decision dec_A7A88E2079CA1DE548234A6CC3 PR 3 retires the legacy JSON-Oracle Squad orchestration engine; replaced by persistent Commander threads."
       }
     ],
     "overBudgetFiles": []

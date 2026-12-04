@@ -1,8 +1,11 @@
 import { releaseFallbackResources } from "./runtime-spawn-fallback.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { CanonicalSquadRun, DispatchLifecycleView, RuntimeResultClaim } from "@harness-anything/kernel";
 import { consumeKnownError } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { ownerCancelForceKillReasonCode } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import {
   readDispatchStream,
   readDispatchStreamSummary,
@@ -53,12 +56,12 @@ export async function publishExit(
   _resumePublishedExit = false,
 ): Promise<void> {
   if ("terminal" in active) {
-    reclaimSessionSkillSnapshot(
-      context.input.rootDir,
-      active.attempt.runtimeSessionId,
-      readDispatchStream(context.input.rootDir, active.attempt.dispatchId)?.header.cwd,
-    );
-    return publishTerminalOutcome(context, active.terminal, active);
+    const replayHeader = readDispatchStream(context.input.rootDir, active.attempt.dispatchId)?.header;
+    reclaimSessionSkillSnapshot(context.input.rootDir, active.attempt.runtimeSessionId, replayHeader?.cwd);
+    return publishTerminalOutcome(context, active.terminal, {
+      ...active,
+      ...(replayHeader ? { role: replayHeader.role ?? null, cwd: replayHeader.cwd ?? null } : {}),
+    });
   }
   if (active.exitSettlement) return active.exitSettlement;
   if (context.exiting.has(active.runtimeSessionId)) return;
@@ -91,7 +94,14 @@ export async function publishExit(
           active.binding,
         );
     }
-    if (!(await runtimeProcessTreeStopped(context.input.rootDir, active.dispatchId, active.process))) {
+    if (
+      !(await runtimeProcessTreeStopped(
+        context.input.rootDir,
+        active.dispatchId,
+        active.process,
+        runtimeCancelStopOptions(active.cancelRequested),
+      ))
+    ) {
       if (active.process.cloud)
         throw context.runtimeSpawnError(
           "stop_unconfirmed",
@@ -437,7 +447,8 @@ export async function publishExit(
             : `${body}\n\nWorker branch push failed (no retry): ${detail || "GitHub credential resolution failed."}`;
       }
     }
-    const submissionRecovery = unsubmittedDeliveryRecovery(context, active, outcome, hasDelivery);
+    const hasRuling = ruling !== null;
+    const submissionRecovery = await unsubmittedDeliveryRecovery(context, active, outcome, hasDelivery, hasRuling);
     if (submissionRecovery) body = `${body}\n\n${submissionRecovery}`;
     const exitGuidance = unsubmittedExitGuidance(active, outcome);
     if (exitGuidance) body = `${body}\n\n${exitGuidance}`;
@@ -450,7 +461,12 @@ export async function publishExit(
               ? "review_cut_superseded"
               : reviewResultMissing
                 ? "review_result_missing"
-                : null,
+                : cancelled &&
+                    readDispatchStream(context.input.rootDir, active.dispatchId)?.records.some(
+                      (record) => record.kind === "process_force_killed",
+                    )
+                  ? ownerCancelForceKillReasonCode
+                  : null,
       sha256 = createHash("sha256").update(body).digest("hex"),
       result: RuntimeResultClaim = {
         sha256,
@@ -751,8 +767,84 @@ export async function publishExit(
     if (active.task !== null && !context.input.remote) {
       const parentTaskId = context.input.projection?.().read(active.task.taskId).snapshot.task?.metadata?.parentTaskId;
       notifyRuntimeCollectWaiters(context.input.repoId, [active.task.taskId, parentTaskId]);
+      if (parentTaskId && context.taskThreads) {
+        const childTaskId = active.task.taskId;
+        context.input.schedule(
+          () =>
+            context
+              .taskThreads!.notifyChildTaskSettled({
+                childTaskId,
+                parentTaskId,
+                childDispatchId: active.dispatchId,
+                childOutcome: outcome,
+                childReason: attemptOutcome.reason,
+                childFinalText: active.finalText,
+                binding: active.binding,
+              })
+              .then(() => undefined),
+          active.binding,
+        );
+      }
     }
-    if (
+    const existingThread =
+      active.task !== null && !context.input.remote && context.taskThreads
+        ? context.taskThreads.readThread(active.task.taskId)
+        : null;
+    const isPersistentThreadTurn =
+      active.task !== null &&
+      !context.input.remote &&
+      context.taskThreads !== undefined &&
+      (active.threadMode === true || (existingThread !== null && existingThread.status !== "closed"));
+    if (isPersistentThreadTurn && active.task !== null && context.taskThreads) {
+      const threadTaskId = active.task.taskId;
+      const releaseAuth = active.binding.retainAuthorization?.();
+      setImmediate(() => {
+        void context
+          .taskThreads!.onThreadTurnSettled({
+            taskId: threadTaskId,
+            dispatchId: active.dispatchId,
+            runtimeSessionId: active.runtimeSessionId,
+            kindId: active.kindId,
+            providerSessionId: active.providerSessionId,
+            finalText: active.finalText,
+            outcome,
+            failureReason: outcome === "succeeded" ? null : attemptOutcome.reason,
+            hasRuling: ruling !== null,
+            binding: active.binding,
+          })
+          .catch((error: unknown) => {
+            consumeKnownError(error);
+            console.error("[task-thread-settlement]", error);
+          })
+          .finally(() => releaseAuth?.());
+      });
+    } else if (
+      !cancelled &&
+      !escalationStop &&
+      outcome !== "cancelled" &&
+      active.task !== null &&
+      queuedSteerTargetRefusalReason({ role: active.role, permissionMode: active.permissionMode }) === null &&
+      context.input.remote?.consumeRemoteQueuedSteers !== undefined
+    ) {
+      const trigger = {
+        taskId: active.task.taskId,
+        previousDispatchId: active.dispatchId,
+        previousRuntimeSessionId: active.runtimeSessionId,
+        previousKindId: active.kindId,
+        previousProviderSessionId: active.providerSessionId,
+        previousAgentId: active.agent?.id ?? null,
+        previousRole: active.role,
+        previousInstanceId: active.instanceId,
+        previousModel: active.model,
+        previousPermissionMode: active.permissionMode,
+        previousMcpPolicy: active.mcpPolicy ?? null,
+        previousFinalText: active.finalText,
+      };
+      context.input.schedule(
+        () => context.input.remote!.consumeRemoteQueuedSteers!(trigger).then(() => undefined),
+        active.binding,
+      );
+    } else if (
       !cancelled &&
       !escalationStop &&
       outcome !== "cancelled" &&
@@ -800,20 +892,25 @@ export async function publishExit(
   }
 }
 
+export function runtimeCancelStopOptions(cancelRequested: boolean): { readonly graceMs: number } | undefined {
+  return cancelRequested ? { graceMs: daemonRuntimePolicy.defaultValue.process.cancelForceKillGraceMs } : undefined;
+}
+
 export async function runtimeProcessTreeStopped(
   rootDir: string,
   dispatchId: string,
   runtime: RuntimeExecutionHandle,
+  options?: { readonly graceMs?: number },
 ): Promise<boolean> {
   if (runtime.cloud) return runtime.cloud.stop();
   const pid = runtime.pid;
   if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return false;
   if (probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) === "proven_stopped") return true;
-  if (runtime.terminateTree) await runtime.terminateTree();
+  if (runtime.terminateTree) await runtime.terminateTree(options);
   else {
     runtime.terminate();
     if (probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) !== "proven_stopped")
-      await terminateRuntimeTree(rootDir, dispatchId, pid);
+      await terminateRuntimeTree(rootDir, dispatchId, pid, options);
   }
   return probeProcessGroup({ pid, dispatch: { rootDir, dispatchId } }) === "proven_stopped";
 }
@@ -836,7 +933,7 @@ async function dispatchLifecycleForTerminal(
 
 type TerminalPublication =
   | { readonly active: ActiveRuntime; readonly previous?: DispatchLifecycleView; readonly archiveAllowed?: boolean }
-  | RuntimeTerminalReplay;
+  | (RuntimeTerminalReplay & { readonly role?: string | null; readonly cwd?: string | null });
 
 async function publishTerminalOutcome(
   context: RuntimeSpawnerContext,
@@ -932,6 +1029,17 @@ async function publishTerminalOutcome(
           now: context.input.now,
         }),
       );
+  } else {
+    const replayHeader =
+      publication.role !== undefined || publication.cwd !== undefined
+        ? null
+        : readDispatchStream(context.input.rootDir, dispatchId)?.header;
+    await releaseFallbackResources(
+      context,
+      lifecycle,
+      publication.role ?? replayHeader?.role ?? null,
+      publication.cwd ?? replayHeader?.cwd ?? null,
+    );
   }
   if (publication.previous && !publication.previous.policy.attemptSettled && lifecycle.groupPhase !== "waiting_backoff")
     await context.input.onAttemptTerminal?.({
@@ -954,28 +1062,134 @@ async function publishTerminalOutcome(
     });
 }
 
-function unsubmittedDeliveryRecovery(
+async function unsubmittedDeliveryRecovery(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
   outcome: "succeeded" | "failed" | "unknown" | "cancelled" | "stopped",
   hasDelivery: boolean,
-): string | null {
-  if (outcome !== "succeeded" || !active.task || active.role === "reviewer" || !hasDelivery) return null;
+  hasRuling: boolean,
+): Promise<string | null> {
+  if (
+    (outcome !== "succeeded" && !(outcome === "stopped" && active.squadId === null)) ||
+    hasRuling ||
+    !active.task ||
+    active.role === "reviewer" ||
+    active.permissionMode === "read-only"
+  )
+    return null;
   // The owner recovery reads this node's projection; an edge has none, and its center reports the task state.
   if (!context.input.projection) return null;
   const projection = context.requiredRuntimeProjection(context.input),
     read = projection.read(active.task.taskId),
     execution = read.snapshot.executions.find((candidate) => candidate.executionId === active.task?.executionId);
-  if (
-    execution?.submission ||
-    taskOutputShape(read.snapshot.task, presetSnapshotReader(projection)) !== "repository-diff" ||
-    !read.packagePath ||
-    !projection.readDocument(`${read.packagePath}/closeout.md`).document
-  )
-    return null;
+  if (execution?.submission || !read.packagePath) return null;
+  const outputShape = taskOutputShape(read.snapshot.task, presetSnapshotReader(projection));
+  if (outputShape === null) return null;
+  if (outputShape === "repository-diff") {
+    let branchDelivered = hasDelivery;
+    if (!branchDelivered && outcome === "stopped") {
+      branchDelivered = await workerBranchHasDelivery({
+        cwd: active.cwd,
+        canonicalRoot: context.input.rootDir,
+        taskId: active.task.taskId,
+      });
+    }
+    if (!branchDelivered || !closeoutDocumentPresent(context, active, projection, read.packagePath)) return null;
+    const detail =
+      outcome === "succeeded"
+        ? "runtime success and task submission are separate states"
+        : "branch commits and closeout were written before exit";
+    return (
+      `Task ${active.task.taskId} is not submitted: ${detail}. ` +
+      `The owner can recover this delivered closeout with: ha task submit ${active.task.taskId} --as-owner`
+    );
+  }
+  if (!packageArtifactPresent(context, active, projection, read.packagePath)) return null;
+  const detail =
+    outcome === "succeeded"
+      ? "runtime success and task submission are separate states"
+      : "task package artifacts were written before exit";
   return (
-    `Task ${active.task.taskId} is not submitted: runtime success and task submission are separate states. ` +
-    `The owner can recover this delivered closeout with: ha task submit ${active.task.taskId} --as-owner`
+    `Task ${active.task.taskId} is not submitted: ${detail}. ` +
+    `The owner can recover this delivered task package with: ha task submit ${active.task.taskId} --as-owner`
+  );
+}
+
+function closeoutDocumentPresent(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  projection: ReturnType<RuntimeSpawnerContext["requiredRuntimeProjection"]>,
+  packagePath: string,
+): boolean {
+  if (projection.readDocument(`${packagePath}/closeout.md`).document !== null) return true;
+  const packageRelative = packagePath.split("/"),
+    candidates = new Set([
+      path.join(active.cwd, "harness", ...packageRelative, "closeout.md"),
+      path.join(active.cwd, ...packageRelative, "closeout.md"),
+      path.join(active.cwd, "closeout.md"),
+      path.join(context.input.rootDir, "harness", ...packageRelative, "closeout.md"),
+    ]);
+  for (const candidate of candidates) {
+    const body = readFileIfPresent(candidate, 2 * 1024 * 1024);
+    if (body !== null && body.trim() !== "") return true;
+  }
+  return false;
+}
+
+function packageArtifactPresent(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  projection: ReturnType<RuntimeSpawnerContext["requiredRuntimeProjection"]>,
+  packagePath: string,
+): boolean {
+  const reader = projection as {
+    readDocuments?: (prefix: string) => { readonly documents?: readonly { readonly path: string }[] };
+  };
+  if (typeof reader.readDocuments === "function") {
+    const prefix = `${packagePath}/artifacts/`;
+    const documents = reader.readDocuments(prefix).documents ?? [];
+    const delivered = documents.some(
+      (doc) => doc.path.startsWith(prefix) && deliverableArtifactRelativePath(doc.path.slice(prefix.length)),
+    );
+    if (delivered) return true;
+  }
+  const packageRelative = packagePath.split("/"),
+    candidates = new Set([
+      path.join(active.cwd, "artifacts"),
+      path.join(active.cwd, "harness", ...packageRelative, "artifacts"),
+      path.join(active.cwd, ...packageRelative, "artifacts"),
+      path.join(context.input.rootDir, "harness", ...packageRelative, "artifacts"),
+    ]);
+  for (const candidate of candidates) {
+    if (artifactDirectoryHasDeliverable(candidate)) return true;
+  }
+  return false;
+}
+
+function artifactDirectoryHasDeliverable(directory: string, prefix = ""): boolean {
+  if (!existsSync(directory)) return false;
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (!prefix && (entry.name === "reports" || entry.name === "rulings" || entry.name === "reflections")) continue;
+      if (artifactDirectoryHasDeliverable(path.join(directory, entry.name), relative)) return true;
+      continue;
+    }
+    if (entry.isFile() && deliverableArtifactRelativePath(relative)) return true;
+  }
+  return false;
+}
+
+function deliverableArtifactRelativePath(relative: string): boolean {
+  return (
+    relative !== "" &&
+    relative !== ".gitkeep" &&
+    !relative.endsWith("/.gitkeep") &&
+    relative !== "explainer.html" &&
+    !relative.startsWith("reports/") &&
+    !relative.startsWith("rulings/") &&
+    !relative.startsWith("reflections/")
   );
 }
 
@@ -1171,9 +1385,18 @@ async function reviewerReviewRegistered(
             review.reviewId === reviewId || review.actor.executor?.id === `runtime-session:${active.runtimeSessionId}`,
         )
     );
-  return active.decisionReviewTarget !== null && active.decisionReviewTarget !== undefined
-    ? decisionReviewRegistered(context, active.decisionReviewTarget, active.dispatchId)
-    : false;
+  if (active.decisionReviewTarget !== null && active.decisionReviewTarget !== undefined) {
+    if (context.input.remote?.decisionReviewRegistered)
+      return context.input.remote.decisionReviewRegistered({
+        decisionId: active.decisionReviewTarget.decisionId,
+        digest: active.decisionReviewTarget.digest,
+        dispatchId: active.dispatchId,
+      });
+    return context.input.projection !== undefined
+      ? decisionReviewRegistered(context, active.decisionReviewTarget, active.dispatchId)
+      : false;
+  }
+  return false;
 }
 
 /** The registration witness for a dispatched Decision review: the Decision carries a review by
@@ -1444,4 +1667,24 @@ export function controlReceipt(
         outcome: "pending" as const,
         guidance: [{ kind: "retry-receipt", args: { opId } }],
       };
+}
+
+export type RuntimeTaskClaimScope = { release?: () => Promise<void> };
+
+export function releaseFailedTaskClaim<Args extends unknown[]>(
+  spawn: (claim: RuntimeTaskClaimScope, ...args: Args) => Promise<JsonObject>,
+): (...args: Args) => Promise<JsonObject> {
+  return async (...args) => {
+    const claim: RuntimeTaskClaimScope = {};
+    try {
+      return await spawn(claim, ...args);
+    } catch (error) {
+      try {
+        await claim.release?.();
+      } catch (releaseError) {
+        throw new AggregateError([error, releaseError], "Runtime spawn and task claim release both failed.");
+      }
+      throw error;
+    }
+  };
 }

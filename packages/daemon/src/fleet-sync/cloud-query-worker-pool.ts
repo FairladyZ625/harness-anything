@@ -2,6 +2,7 @@ import { extname } from "node:path";
 import { Worker } from "node:worker_threads";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import type { PgProjectionScope } from "../../../storage/src/pg/pg-task-event-materialize.ts";
+import type { ContentBlobStoreConfig } from "@harness-anything/storage/pg";
 import type { CloudQueryWorkerRequest, CloudQueryWorkerResponse, SerializedWorkerError } from "./cloud-query-worker.ts";
 
 export interface CloudQueryWorkerDispatch {
@@ -9,6 +10,7 @@ export interface CloudQueryWorkerDispatch {
   readonly repoId: string;
   readonly scope: PgProjectionScope;
   readonly connectionString: string;
+  readonly blobStore?: ContentBlobStoreConfig;
   readonly search: string;
   readonly personId: string;
   readonly statelessRoot: string;

@@ -4,8 +4,6 @@ import type { ThinCommand } from "./cli/thin-command.ts";
 export function isRuntimeFacadeCommand(command: ThinCommand): boolean {
   return (
     command.action.kind === "task-submit" ||
-    command.action.kind === "squad-run" ||
-    (command.action.kind === "squad-status" && command.action.wait === true) ||
     command.method.startsWith("repo.agentRuntime.") ||
     command.method.startsWith("repo.runtimeInstance.auth.")
   );
@@ -69,14 +67,6 @@ export async function runRuntimeFacadeCommand(
   if (action.kind === "runtime-batch") {
     const { runRuntimeBatch } = await import("./cli-runtime-batch.ts");
     return runRuntimeBatch(command);
-  }
-  if (action.kind === "squad-run") {
-    const { runSquadRun } = await import("./cli-squad-run.ts");
-    return runSquadRun(command, writeActivity);
-  }
-  if (action.kind === "squad-status") {
-    const { waitForSquadRun } = await import("./cli-runtime-wait.ts");
-    return waitForSquadRun(command, String(action.squadRunId));
   }
   if (action.kind === "runtime-sessions-await") {
     const { waitForRuntimeSessions } = await import("./cli-runtime-wait.ts");

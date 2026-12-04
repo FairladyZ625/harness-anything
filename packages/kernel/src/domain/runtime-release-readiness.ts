@@ -37,11 +37,22 @@ export type RuntimeReleaseReadinessErrorCode =
   | "missing_node_coverage"
   | "missing_required_surface"
   | "invalid_minimum_node"
-  | "invalid_release_boundary";
+  | "invalid_release_boundary"
+  | "missing_unsettled_turn_continuation";
+
+export interface RuntimeKindContinuationContract {
+  readonly kindId: string;
+  readonly unsettledTurnContinuation?: {
+    readonly maxContinuations: number;
+    readonly prompt?: string;
+  };
+  readonly unsettledTurnContinuationUnsupportedReason?: string;
+}
 
 export interface RuntimeReleaseReadinessValidationError {
   readonly code: RuntimeReleaseReadinessErrorCode;
   readonly surface?: RuntimeReadinessSurface;
+  readonly kindId?: string;
   readonly message: string;
 }
 
@@ -126,6 +137,7 @@ export const harnessRuntimeReleaseReadiness: RuntimeReleaseReadinessPolicy = run
 
 export function validateRuntimeReleaseReadiness(
   policy: RuntimeReleaseReadinessPolicy,
+  runtimeKinds?: readonly RuntimeKindContinuationContract[],
 ): RuntimeReleaseReadinessValidationResult {
   const expected = runtimeReleasePolicy.defaultValue;
   const errors: RuntimeReleaseReadinessValidationError[] = [];
@@ -170,26 +182,50 @@ export function validateRuntimeReleaseReadiness(
     });
   }
 
+  if (runtimeKinds !== undefined) {
+    for (const kind of runtimeKinds) {
+      const hasContinuation =
+        kind.unsettledTurnContinuation !== undefined &&
+        Number.isSafeInteger(kind.unsettledTurnContinuation.maxContinuations) &&
+        kind.unsettledTurnContinuation.maxContinuations > 0;
+      const hasUnsupportedReason =
+        typeof kind.unsettledTurnContinuationUnsupportedReason === "string" &&
+        kind.unsettledTurnContinuationUnsupportedReason.trim().length > 0;
+      if (hasContinuation === hasUnsupportedReason) {
+        errors.push({
+          code: "missing_unsettled_turn_continuation",
+          kindId: kind.kindId,
+          message: hasContinuation
+            ? `Runtime kind ${kind.kindId} cannot declare both unsettledTurnContinuation and ` +
+              "unsettledTurnContinuationUnsupportedReason."
+            : `Runtime kind ${kind.kindId} must declare unsettledTurnContinuation or ` +
+              "unsettledTurnContinuationUnsupportedReason.",
+        });
+      }
+    }
+  }
+
   return { ok: errors.length === 0, errors };
 }
 
 export const runtimeReleasePolicyJudgment = {
   id: "validateRuntimeReleaseReadiness",
   symbol: "packages/kernel/src/domain/runtime-release-readiness.ts#validateRuntimeReleaseReadiness",
-  inputs: ["RuntimeReleaseReadinessPolicy"],
+  inputs: ["RuntimeReleaseReadinessPolicy", "optional RuntimeKindContinuationContract[]"],
   output: "validation result with ordered errors",
   failureCodes: [
     "missing_node_coverage",
     "missing_required_surface",
     "invalid_minimum_node",
     "invalid_release_boundary",
+    "missing_unsettled_turn_continuation",
   ],
   explain: "Validate existing runtime-release-readiness claims against the declared release boundary.",
   consumers: ["tools/check-runtime-release-readiness.mjs"],
   sources: [
     {
       candidateId:
-        "judgment:packages/kernel:packages/kernel/src/domain/runtime-release-readiness.ts#validateRuntimeReleaseReadiness:01ee1469ab1b7ddb35188089485b48b3",
+        "judgment:packages/kernel:packages/kernel/src/domain/runtime-release-readiness.ts#validateRuntimeReleaseReadiness:afc5e704c0ff8f4533eb0e9152499e64",
       route: "runtime-release-readiness",
     },
   ],

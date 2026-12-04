@@ -14,6 +14,10 @@ import { createActiveRuntime } from "../src/daemon-host/runtime-spawn-active.ts"
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
 import { readRuntimeSteerVersion } from "../src/daemon-host/runtime-steer-target.ts";
 import {
+  consumeRemoteQueuedSteersOnEdge,
+  discoverStoppedEdgeQueuedSteerTriggers,
+} from "../src/daemon-host/runtime-remote-queued-steer.ts";
+import {
   createFleetEdgeRuntimeControlConsumer,
   extractRemoteControlRequest,
   type RemoteRuntimeControlEvent,
@@ -168,7 +172,20 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
   const scheduledCallbacks: unknown[] = [];
   const localContinuationSpawns: unknown[] = [];
 
+  const inboxItems: Array<Record<string, unknown>> = [];
   const projection = {
+    read: (id: string) => ({
+      status: "ready" as const,
+      watermark: 20,
+      sourceRevision: 20,
+      snapshot: {
+        task: id === taskId ? { taskId, status: "active", taskClass: "task", metadata: {} } : null,
+      },
+    }),
+    readInbox: () => ({ status: "ready" as const, watermark: 20, sourceRevision: 20, items: [], nextCursor: null }),
+    apply: (event: { readonly type?: string; readonly payload?: Record<string, unknown> }) => {
+      if (event.type === "inbox_item_enqueued" && event.payload) inboxItems.push(event.payload);
+    },
     readLatestRuntimeDispatchesByTaskIds: (ids: readonly string[]) =>
       ids.includes(taskId) ? [dispatches.get(latestDispatchId)!] : [],
     readTaskExists: (id: string) => id === taskId,
@@ -235,6 +252,10 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
           return { revision: 21 };
         },
       }),
+      commitRuntimeInboxBundles: async (bundles: readonly unknown[]) => {
+        storeAppends.push(...bundles);
+        return { revision: 21 + storeAppends.length };
+      },
       projection: () => projection,
     },
     processes: new Map(),
@@ -287,37 +308,66 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
   assert.equal(interruptReceipt.detail, "steer_requested");
   assert.equal((publishedEvents[1]!.payload.controlRequest as Record<string, unknown>).mode, "interrupt");
 
-  // 3. Running remote codex task with --mode queue is explicitly rejected (zero local enqueue/spawn, zero live interrupt).
-  await assert.rejects(
-    () =>
-      steerRuntime(centerContext, { taskId, mode: "queue", prompt: "Queue on remote." }, { actor, source: "local" }),
-    { code: "runtime_steer_unsupported" },
+  // 3. Running remote codex task with --mode queue writes Center task:<id> Inbox + Fleet control frame with targetNodeId (zero local spawn on Center!).
+  const remoteQueueReceipt = await steerRuntime(
+    centerContext,
+    { taskId, mode: "queue", prompt: "Queue on remote." },
+    { actor, source: "local" },
   );
-  assert.equal(publishedEvents.length, 2, "rejected queue steer must not publish a remote control event");
-  assert.equal(storeAppends.length, 0);
-  assert.equal(scheduledCallbacks.length, 0);
+  assert.equal(remoteQueueReceipt.ok, true);
+  assert.equal(remoteQueueReceipt.outcome, "queued");
+  assert.equal(remoteQueueReceipt.mode, "queue");
+  assert.equal(remoteQueueReceipt.targetNodeId, "node-edge-1");
+  assert.equal(remoteQueueReceipt.inboxId, `task:${taskId}`);
+  assert.equal(storeAppends.length, 1, "Center must persist queued steer into task:<id> Inbox");
+  assert.equal(publishedEvents.length, 3, "Center must emit Fleet control notification for owning targetNodeId");
+  assert.equal((publishedEvents[2]!.payload.controlRequest as Record<string, unknown>).mode, "queue");
+  assert.equal((publishedEvents[2]!.payload.controlRequest as Record<string, unknown>).targetNodeId, "node-edge-1");
+  assert.equal(
+    scheduledCallbacks.length,
+    0,
+    "Center must never schedule center-local continuation consumer for remote edge",
+  );
+  assert.equal(localContinuationSpawns.length, 0);
 
-  // 4. Running remote agy task with --mode auto|queue is explicitly rejected (zero center enqueue/spawn).
+  // 4. Running remote agy task with --mode auto|queue queues durably into Center Inbox + notifies owning Edge (zero Center spawn).
   latestDispatchId = agyDispatchId;
   for (const mode of ["auto", "queue"] as const) {
-    await assert.rejects(
-      () => steerRuntime(centerContext, { taskId, mode, prompt: "Steer remote agy." }, { actor, source: "local" }),
-      { code: "runtime_steer_unsupported" },
+    const agyReceipt = await steerRuntime(
+      centerContext,
+      { taskId, mode, prompt: `Steer remote agy (${mode}).` },
+      { actor, source: "local" },
     );
+    assert.equal(agyReceipt.ok, true);
+    assert.equal(agyReceipt.outcome, "queued");
+    assert.equal(agyReceipt.targetNodeId, "node-edge-1");
   }
-  assert.equal(storeAppends.length, 0);
-  assert.equal(scheduledCallbacks.length, 0);
-
-  // 5. Exited remote codex task with --mode auto is explicitly rejected (never spawns duplicate local turn on center).
-  latestDispatchId = exitedDispatchId;
-  await assert.rejects(
-    () =>
-      steerRuntime(centerContext, { taskId, mode: "auto", prompt: "After remote exit." }, { actor, source: "local" }),
-    { code: "runtime_steer_unavailable" },
-  );
-  assert.equal(storeAppends.length, 0);
   assert.equal(scheduledCallbacks.length, 0);
   assert.equal(localContinuationSpawns.length, 0);
+
+  // 5. Exited remote codex task with --mode auto queues into Center Inbox + notifies Edge (never spawns duplicate local turn on center).
+  latestDispatchId = exitedDispatchId;
+  const exitedAutoReceipt = await steerRuntime(
+    centerContext,
+    { taskId, mode: "auto", prompt: "After remote exit." },
+    { actor, source: "local" },
+  );
+  assert.equal(exitedAutoReceipt.ok, true);
+  assert.equal(exitedAutoReceipt.outcome, "queued");
+  assert.equal(exitedAutoReceipt.targetNodeId, "node-edge-1");
+  assert.equal(scheduledCallbacks.length, 0);
+  assert.equal(localContinuationSpawns.length, 0);
+
+  // 6. Exited remote codex task with explicit --mode interrupt still fails closed (cannot interrupt stopped process).
+  await assert.rejects(
+    () =>
+      steerRuntime(
+        centerContext,
+        { taskId, mode: "interrupt", prompt: "Cannot interrupt exited." },
+        { actor, source: "local" },
+      ),
+    { code: "runtime_steer_unavailable" },
+  );
 });
 
 test("F-7C2A9E41: edge control consumer preserves optional mode, stays N-1 compatible without mode, and edge rejects queue without interrupting", async (t) => {
@@ -505,7 +555,154 @@ test("F-7C2A9E41: edge control consumer preserves optional mode, stays N-1 compa
   assert.equal(
     readRuntimeSteerVersion(rootDir, dispatchId),
     2,
-    "only N-1 no-mode and auto steers append; queue must not interrupt",
+    "only N-1 no-mode and auto steers append live interrupts; queue must acknowledge non-destructively without interrupting",
   );
-  assert.deepEqual(rejections, [{ controlRequestId: "ctrl-queue-mode", code: "runtime_steer_unsupported" }]);
+  assert.deepEqual(rejections, [], "queue steer on consumable edge runtime must acknowledge cleanly without rejection");
+});
+
+test("PR2 Constraint 3: owning Edge consumes Center-written task:<id> queued steers on turn settlement and wrong node refuses", async () => {
+  const taskId = "task_edge_queue_1",
+    dispatchId = "dispatch_edge_q1",
+    sessionId = "runtime_edge_q1";
+
+  const inboxItem = {
+    inboxId: `task:${taskId}`,
+    itemId: "steer_remote_1",
+    source: "runtime_steer" as const,
+    sourceRef: `dispatch/${dispatchId}`,
+    sourceEpoch: 30,
+    dedupeKey: "runtime-steer:remote-1",
+    taskId,
+    agentId: "sol-worker",
+    senderPersonId: "person-owner",
+    workId: "task_work_1",
+    lane: "steer",
+    correlationId: dispatchId,
+    minRevision: 30,
+    requiredBlobSha256s: [],
+    consumerKind: "unattended_dispatch" as const,
+    summary: "Remote edge follow-up instruction",
+    status: "pending" as const,
+    enqueuedAt: "2026-12-03T00:00:00.000Z",
+    enqueuedRevision: 30,
+    claimId: null,
+    claimCount: 0,
+    claimedAt: null,
+    leaseUntil: null,
+    settledAt: null,
+    settlementReason: null,
+    completedByDispatchId: null,
+    observedSourceEpoch: null,
+    revision: 30,
+  };
+
+  const mockProjection = {
+    read: () => ({
+      status: "ready" as const,
+      watermark: 30,
+      sourceRevision: 30,
+      snapshot: {
+        task: { taskId, status: "active", iteration: 1, title: "Edge task", metadata: {} },
+        executions: [],
+      },
+    }),
+    readInbox: () => ({
+      status: "ready" as const,
+      watermark: 30,
+      sourceRevision: 30,
+      items: [inboxItem],
+      nextCursor: null,
+    }),
+    readLatestRuntimeDispatchesByTaskIds: () => [
+      {
+        source: { kind: "node" as const, nodeId: "node-edge-1" },
+        payload: {
+          dispatchId,
+          runtimeSessionId: sessionId,
+          taskId,
+          kindId: "agy",
+          agentId: "sol-worker",
+          role: "worker",
+          instanceId: "agy-edge",
+          definitionSnapshot: { model: "gemini-4-neon", mcpPolicy: "disabled" },
+          launchedPermissionMode: "workspace-write",
+        },
+      },
+    ],
+    readRuntimeDispatchesByTaskIds: () => [],
+    readRuntimeDispatchById: () => null,
+    readRuntimeSession: () => ({ runtimeSessionId: sessionId, outcome: "succeeded", providerSessionId: "prov-edge-1" }),
+  };
+
+  const trigger = {
+    taskId,
+    previousDispatchId: dispatchId,
+    previousRuntimeSessionId: sessionId,
+    previousKindId: "agy",
+    previousProviderSessionId: "prov-edge-1",
+    previousAgentId: "sol-worker",
+    previousRole: "worker",
+    previousInstanceId: "agy-edge",
+    previousModel: "gemini-4-neon",
+    previousPermissionMode: "workspace-write",
+    previousMcpPolicy: "disabled",
+    previousFinalText: "Turn 1 complete on edge.",
+  };
+
+  // Wrong node (`node-edge-2`) must NOT consume or spawn for `node-edge-1`'s task.
+  const wrongNodeEvents: string[] = [];
+  const wrongResult = await consumeRemoteQueuedSteersOnEdge({
+    nodeId: "node-edge-2",
+    now: () => "2026-12-03T00:01:00.000Z",
+    inFlight: new Set(),
+    isTaskActiveLocally: () => false,
+    readProjection: (fn) => fn(mockProjection as never),
+    publisher: {
+      publishInboxEvent: async (type) => {
+        wrongNodeEvents.push(type);
+      },
+    },
+    spawnLocalContinuation: async () => ({ dispatchId: "should-not-spawn" }),
+    trigger,
+  });
+  assert.equal(wrongResult, null);
+  assert.deepEqual(wrongNodeEvents, []);
+
+  // Owning node (`node-edge-1`) claims, spawns locally, and completes inbox item on Center.
+  const published: Array<{ type: string; payload: Record<string, unknown> }> = [];
+  const spawnedPayloads: Array<Record<string, unknown>> = [];
+  const edgeResult = await consumeRemoteQueuedSteersOnEdge({
+    nodeId: "node-edge-1",
+    now: () => "2026-12-03T00:01:00.000Z",
+    inFlight: new Set(),
+    isTaskActiveLocally: () => false,
+    readProjection: (fn) => fn(mockProjection as never),
+    publisher: {
+      publishInboxEvent: async (type, payload) => {
+        published.push({ type, payload: payload as Record<string, unknown> });
+      },
+    },
+    spawnLocalContinuation: async (payload) => {
+      spawnedPayloads.push(payload as Record<string, unknown>);
+      return { dispatchId: "dispatch_edge_q2" };
+    },
+    trigger,
+  });
+  assert.ok(edgeResult);
+  assert.equal(edgeResult.targetNodeId, "node-edge-1");
+  assert.equal(edgeResult.spawnedDispatchId, "dispatch_edge_q2");
+  assert.deepEqual(edgeResult.consumedItemIds, ["steer_remote_1"]);
+  assert.deepEqual(
+    published.map((e) => e.type),
+    ["inbox_item_claimed", "inbox_item_completed"],
+  );
+  assert.equal(spawnedPayloads.length, 1);
+  assert.match(String(spawnedPayloads[0]!.prompt), /Remote edge follow-up instruction/u);
+
+  // Stopped-edge discovery finds pending steers strictly for the owning nodeId.
+  const discoveredOwner = discoverStoppedEdgeQueuedSteerTriggers(mockProjection as never, "node-edge-1", () => false);
+  assert.equal(discoveredOwner.length, 1);
+  assert.equal(discoveredOwner[0]!.taskId, taskId);
+  const discoveredOther = discoverStoppedEdgeQueuedSteerTriggers(mockProjection as never, "node-edge-2", () => false);
+  assert.equal(discoveredOther.length, 0);
 });

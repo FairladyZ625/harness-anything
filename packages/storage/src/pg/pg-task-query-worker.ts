@@ -22,10 +22,14 @@ import { maintainPgRelationCycleAuditPage } from "./pg-relation-cycle-audit.ts";
 import { backfillPgRelationReaderIndexPage } from "./pg-relation-queries.ts";
 import { withPostgresTransaction, withPostgresCommitGuard, createPostgresPool } from "../postgres/transaction.ts";
 import { dialectRuntimeRoleUnsafeQuery, ensurePoolDialectCapabilities } from "../postgres/dialect.ts";
+import { normalizePostgresRuntimeError, verifyPostgresRuntimeSchema } from "./pg-schema-migration.ts";
 import { pgEpochTransactions, type PgEpochRequest } from "../postgres/pg-epoch-transaction.ts";
 import { pgReplicationHead, pgReplicationPage } from "../postgres/pg-replication.ts";
 import type { ReplicationPosition } from "../store/replication-log.ts";
 import { pgSlotOperation } from "../postgres/pg-slot-operations.ts";
+import type { ContentBlobStoreConfig } from "../postgres/content-blob-store.ts";
+import { readPgContentBlobDual } from "../postgres/pg-blob-read.ts";
+import { createContentBlobStore } from "../postgres/s3-content-blob-store.ts";
 import path from "node:path";
 import { readAuthoredNode } from "../authored-node-read.ts";
 
@@ -33,6 +37,7 @@ export interface PgQuerySessionInput {
   readonly requestPort: MessagePort;
   readonly requireRuntimeRole?: boolean;
   readonly authoredRoot?: string;
+  readonly blobStore?: ContentBlobStoreConfig;
   readonly scope: PgProjectionScope;
   readonly repoId: string;
   readonly path: string;
@@ -108,11 +113,13 @@ function startWorker(
   } = {},
 ): { readonly close: () => Promise<void>; readonly fail: (error: Error, processExiting?: boolean) => void } {
   const ownsPools = options.ownsPools !== false,
-    epochs = options.epochs ?? (authorityPool ? pgEpochTransactions(authorityPool) : null);
+    epochs = options.epochs ?? (authorityPool ? pgEpochTransactions(authorityPool) : null),
+    blobStore = input.blobStore ? createContentBlobStore(input.blobStore) : undefined;
   const backend = createPgStorageBackend({
     pool,
     repoId: input.repoId,
     scope: { ...input.scope, readers: input.scope.readers ?? [] },
+    blobStore,
     readAuthoredDocument: input.authoredRoot
       ? (logical) => {
           const node = readAuthoredNode(path.join(input.authoredRoot!, ...logical.split("/")));
@@ -162,7 +169,9 @@ function startWorker(
     // Destroy the checked-out client before draining the pool; no transaction can be
     // reused after an asynchronous connection error.
     sessionEnd?.(true);
-    const cleanup = cancelReaderIndexBackfill().finally(() => (ownsPools ? pool.end() : undefined));
+    const cleanup = cancelReaderIndexBackfill()
+      .finally(() => blobStore?.close?.())
+      .finally(() => (ownsPools ? pool.end() : undefined));
     // A fatal reply makes the caller terminate this thread. Finish maintenance
     // cancellation first; a process already exiting can only notify synchronously.
     if (readerIndexBackfill && processExiting !== true) void cleanup.finally(publishFailure).catch(consumeKnownError);
@@ -200,6 +209,7 @@ function startWorker(
           throw Object.assign(new Error("PostgreSQL runtime requires a non-owner role without BYPASSRLS"), {
             code: "pg_runtime_role_unsafe",
           });
+        await verifyPostgresRuntimeSchema(client, capabilities);
       }
     } finally {
       await client.release();
@@ -235,7 +245,13 @@ function startWorker(
             "SELECT watermark FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1'",
             [input.scope.tenantId, input.scope.projectId, input.scope.policyEpoch],
           );
-          await initializePgTerminalMaterialization(client, input.scope, Number(metadata.rows[0]?.watermark ?? 0));
+          await initializePgTerminalMaterialization(
+            client,
+            input.scope,
+            Number(metadata.rows[0]?.watermark ?? 0),
+            undefined,
+            blobStore,
+          );
         },
         input.scope,
       );
@@ -270,6 +286,7 @@ function startWorker(
       await Promise.all(pending);
       await finishSession("ROLLBACK");
       await epochs?.close();
+      await blobStore?.close?.();
       if (ownsPools) {
         await authorityPool?.end();
         await pool.end();
@@ -366,13 +383,8 @@ function startWorker(
               events: events.map((row) => JSON.parse(row.event_json) as CanonicalEventV1),
               sourceRevision: Number(head?.revision ?? 0),
               readEventReaders: (event) => readers.get(event.opId) ?? [],
-              readContentBlob: async (sha256) =>
-                (
-                  await client.query<{ body: Buffer }>(
-                    "SELECT body FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND sha256=$3",
-                    [input.scope.tenantId, input.scope.projectId, sha256],
-                  )
-                ).rows[0]?.body ?? null,
+              readContentBlob: (sha256) => readPgContentBlobDual(client, input.scope, sha256, blobStore),
+              blobStore,
             });
           },
           input.scope,
@@ -469,7 +481,7 @@ function startWorker(
           input.state,
           await withPostgresTransaction(
             pool,
-            (client) => backfillPgKbDocuments(client, input.scope, input.repoId),
+            (client) => backfillPgKbDocuments(client, input.scope, input.repoId, blobStore),
             input.scope,
           ),
         );
@@ -549,7 +561,7 @@ function startWorker(
         consumeKnownError(error);
         return;
       }
-      let failure = error;
+      let failure = normalizePostgresRuntimeError(error);
       if (request.op === "begin" && sessionCompletion) {
         try {
           await finishSession("ROLLBACK");
@@ -567,13 +579,16 @@ function startWorker(
     }
   };
 
-  const guardCommit = async (state: Int32Array, requestHooks: boolean) => {
+  const guardCommit = async (state: Int32Array, requestHooks: boolean, perRpcState?: Int32Array) => {
     if (requestHooks) await options.beforeCommitCasHook?.();
-    const previous = Atomics.compareExchange(state, 1, 0, 1);
-    if (previous === -1)
+    const rpcPrevious = perRpcState ? Atomics.compareExchange(perRpcState, 1, 0, 1) : 0;
+    const previous = rpcPrevious === -1 ? -1 : Atomics.compareExchange(state, 1, 0, 1);
+    if (previous === -1) {
+      if (perRpcState) Atomics.compareExchange(perRpcState, 1, 1, -1);
       throw Object.assign(new Error("PostgreSQL write aborted before commit"), {
         code: "write_aborted_pre_commit",
       });
+    }
     // Startup and multi-transaction requests remain uncancellable after their first COMMIT.
     if (requestHooks) await options.afterCommitCasHook?.();
   };
@@ -607,6 +622,35 @@ function startWorker(
       input.requestPort.on("message", (request: PgQueryWorkerRequest) => {
         const owner = request.writeRequest;
         if (owner) requestOwners.add(owner);
+        let settled = false;
+        const propagateOwnerAbort = () => {
+          if (settled || stopped || !owner) return;
+          if (Atomics.load(owner.state, 1) === -1) {
+            Atomics.compareExchange(input.state, 1, 0, -1);
+            Atomics.compareExchange(input.state, 0, 0, 2);
+            Atomics.notify(input.state, 0);
+          }
+        };
+        if (owner) {
+          const watchOwner = () => {
+            if (settled || stopped) return;
+            if (Atomics.load(owner.state, 1) === -1) {
+              propagateOwnerAbort();
+              return;
+            }
+            const waiter = Atomics.waitAsync(owner.state, 0, 0);
+            if (waiter.async) {
+              void waiter.value.then((status) => {
+                if (settled || stopped) return;
+                if (Atomics.load(owner.state, 1) === -1) propagateOwnerAbort();
+                else if (status === "ok" && Atomics.load(owner.state, 0) === 0) watchOwner();
+              });
+            } else {
+              propagateOwnerAbort();
+            }
+          };
+          watchOwner();
+        }
         // Logical reads can commit deferred cold-recovery writes. Bind their physical
         // owner at begin too: its async context survives until end resolves the session.
         const operation = withPostgresCommitGuard(
@@ -616,15 +660,17 @@ function startWorker(
                 throw Object.assign(new Error("Storage write request no longer owns its slot"), {
                   code: "write_request_stale",
                 });
-              await guardCommit(owner.state, true);
+              await guardCommit(owner.state, true, input.state);
+            } else {
+              await guardCommit(input.state, true);
             }
-            await guardCommit(input.state, !owner);
           },
           () => handle(request),
         );
         if (request.op !== "close") pending.add(operation);
         void operation.then(
           () => {
+            settled = true;
             pending.delete(operation);
             if (owner) {
               requestOwners.delete(owner);
@@ -632,7 +678,9 @@ function startWorker(
             }
           },
           (error: unknown) => {
+            settled = true;
             pending.delete(operation);
+            if (owner) Atomics.notify(owner.state, 0);
             fail(error instanceof Error ? error : new Error(String(error)));
           },
         );
@@ -643,7 +691,7 @@ function startWorker(
         consumeKnownError(error);
         return;
       }
-      let failure = error;
+      let failure = normalizePostgresRuntimeError(error);
       try {
         await closeResources();
       } catch (closeError) {
@@ -666,7 +714,19 @@ function serializeError(value: unknown): {
 } {
   if (!(value instanceof Error)) return { name: "Error", message: String(value), fields: {} };
   const fields: Record<string, unknown> = {};
-  for (const key of ["code", "detail", "hint", "constraint", "severity", "schema", "table", "column", "position"])
+  for (const key of [
+    "code",
+    "detail",
+    "hint",
+    "constraint",
+    "severity",
+    "schema",
+    "table",
+    "column",
+    "position",
+    "nextAction",
+    "data",
+  ])
     if (key in value) fields[key] = Reflect.get(value, key);
   return { name: value.name, message: value.message, fields };
 }

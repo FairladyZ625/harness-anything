@@ -28,7 +28,7 @@ export const DEFAULT_RPC_RESPONSE_TIMEOUT_MS: number = daemonRuntimePolicy.defau
 export const SUPERVISED_RESPAWN_GRACE_MS: number = cliOperationalPolicy.defaultValue.daemon.warmingPollMs * 10;
 const MAX_INSTALLER_OUTPUT_CHARS = 8_192;
 const COMMIT_HEX_PATTERN = /^[0-9a-f]{7,40}$/iu;
-const DAEMON_RUNTIME_SCOPED_ENV_KEYS = [
+export const DAEMON_RUNTIME_SCOPED_ENV_KEYS = [
   "HARNESS_ACTOR",
   "HARNESS_EXECUTION_CREDENTIAL",
   "HARNESS_EXECUTION_EXPIRES_AT",
@@ -131,6 +131,7 @@ export interface EdgeUpgradeInstallerResult {
 
 export interface EdgeUpgradeOptions {
   readonly toRef?: string;
+  readonly auto?: boolean;
   readonly offline?: boolean;
   readonly rollback?: boolean;
   readonly installRoot?: string;
@@ -453,6 +454,36 @@ export function tailText(text: string, limit: number): string {
 
 export function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function verifyAutoUpgradeOriginMainAncestor(input: {
+  readonly installRoot: string;
+  readonly targetCommit: string;
+  readonly offline: boolean;
+  readonly runGit: NonNullable<EdgeUpgradeOptions["runGit"]>;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly code: string; readonly hint: string }> {
+  if (!input.offline) {
+    const fetched = await captureAsync(() => input.runGit(input.installRoot, ["fetch", "origin", "main"]));
+    if (!fetched.ok) {
+      const detail = fetched.error instanceof Error ? fetched.error.message : String(fetched.error);
+      return {
+        ok: false,
+        code: "edge_upgrade_fetch_failed",
+        hint: `Failed to fetch origin/main at ${input.installRoot} before auto-upgrade: ${detail}`,
+      };
+    }
+  }
+  const ancestor = await captureAsync(() =>
+    input.runGit(input.installRoot, ["merge-base", "--is-ancestor", input.targetCommit, "origin/main"]),
+  );
+  if (!ancestor.ok) {
+    return {
+      ok: false,
+      code: "edge_upgrade_untrusted_commit",
+      hint: `Commit ${input.targetCommit} is not an ancestor of origin/main at ${input.installRoot}; auto-upgrade refused and circuit-broken.`,
+    };
+  }
+  return { ok: true };
 }
 
 function appendBounded(current: string, chunk: string, limit: number): string {

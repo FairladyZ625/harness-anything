@@ -45,13 +45,14 @@ const closeoutOverridesEnvelope = (value: unknown): value is JsonObject =>
   isJsonObject(value) && Object.values(value).every((entry) => typeof entry === "boolean");
 
 function reviewDispatchIntent(value: unknown): boolean {
-  const fields = ["executionId", "reviewerId", "runtimeInstanceId", "model", "effort", "fast"];
+  const fields = ["executionId", "reviewerId", "targetNodeId", "runtimeInstanceId", "model", "effort", "fast"];
   return (
     recordWith(value, ["executionId", "reviewerId"]) &&
     Object.keys(value).every((field) => fields.includes(field)) &&
     nonEmpty(value.executionId) &&
     typeof value.reviewerId === "string" &&
     /^[A-Za-z0-9_-]{1,96}$/u.test(value.reviewerId) &&
+    (value.targetNodeId === undefined || /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(String(value.targetNodeId))) &&
     (value.runtimeInstanceId === undefined || nonEmpty(value.runtimeInstanceId)) &&
     (value.model === undefined || nonEmpty(value.model)) &&
     (value.effort === undefined ||
@@ -728,70 +729,6 @@ export function lease(value: unknown): boolean {
     Number(value.ttlMs) > 0 &&
     integer(value.version) &&
     Number(value.version) >= 0
-  );
-}
-
-const wireText = (value: unknown): value is string => nonEmpty(value) && value.trim().length > 0;
-export function wireUnmetCriterion(value: unknown): boolean {
-  return (
-    exactRecord(value, ["ref", "failureCode", "explain"]) &&
-    wireText(value.ref) &&
-    wireText(value.failureCode) &&
-    wireText(value.explain)
-  );
-}
-function wireAuthorizationActor(value: unknown): boolean {
-  return (
-    exactRecord(value, ["principal", "executor"]) &&
-    exactRecord(value.principal, ["personId"]) &&
-    wireText(value.principal.personId) &&
-    (value.executor === null ||
-      (exactRecord(value.executor, ["kind", "id"]) && value.executor.kind === "agent" && wireText(value.executor.id)))
-  );
-}
-// Exactly the built-in ref candidates emitted by repo-cell-authorization actionTarget.
-// It constructs kind/id locally: external harness aliases and artifact refs cannot occur here.
-function squadControlSubject(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  return (
-    value === "settings/repository" ||
-    /^task\/(?:task_[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9_-]+)$/u.test(value) ||
-    /^decision\/(?:dec_[A-Za-z0-9_-]+|[A-Za-z0-9][A-Za-z0-9_-]*-[A-Za-z0-9_-]+)(?:\/[A-Za-z0-9][A-Za-z0-9_-]*)?$/u.test(
-      value,
-    ) ||
-    /^fact\/F-[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(value) ||
-    /^execution\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(value) ||
-    /^(?:schedule|agent|squad)\/[a-z0-9][a-z0-9-]{0,63}$/u.test(value)
-  );
-}
-export function validSquadControlAuthorization(value: unknown): boolean {
-  if (
-    !exactRecord(value, [
-      "policyRef",
-      "actor",
-      "subject",
-      "bindingsUsed",
-      "outcome",
-      "reasonCodes",
-      "nextActions",
-      "evaluatedAtCut",
-    ])
-  )
-    return false;
-  const denied = value.outcome === "denied";
-  return (
-    /^\S+@[1-9][0-9]*$/u.test(String(value.policyRef)) &&
-    wireAuthorizationActor(value.actor) &&
-    squadControlSubject(value.subject) &&
-    Array.isArray(value.bindingsUsed) &&
-    value.bindingsUsed.every(isJsonObject) &&
-    (value.outcome === "allowed" || denied) &&
-    Array.isArray(value.reasonCodes) &&
-    value.reasonCodes.every(wireText) &&
-    Array.isArray(value.nextActions) &&
-    value.nextActions.every(wireText) &&
-    (!denied || (value.reasonCodes.length > 0 && value.nextActions.length > 0)) &&
-    wireText(value.evaluatedAtCut)
   );
 }
 

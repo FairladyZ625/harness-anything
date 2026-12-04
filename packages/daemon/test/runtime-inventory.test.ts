@@ -202,6 +202,19 @@ test("Codex and Claude declare steer resume, every ACP kind steers in place, oth
     2,
     "only the CLI resume kinds restart a process",
   );
+  const agy = runtimeKinds.find((entry) => entry.kindId === "agy")!;
+  assert.deepEqual(agy.unsettledTurnContinuation, codex.unsettledTurnContinuation);
+  for (const kind of runtimeKinds) {
+    const hasContinuation = kind.unsettledTurnContinuation !== undefined;
+    const hasReason =
+      typeof kind.unsettledTurnContinuationUnsupportedReason === "string" &&
+      kind.unsettledTurnContinuationUnsupportedReason.trim().length > 0;
+    assert.notEqual(
+      hasContinuation,
+      hasReason,
+      `${kind.kindId} must declare either unsettledTurnContinuation or unsettledTurnContinuationUnsupportedReason`,
+    );
+  }
 });
 
 test("Codex resume refuses an argv it cannot express without throwing", () => {

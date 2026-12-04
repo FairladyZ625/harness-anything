@@ -9,6 +9,7 @@ import {
 } from "@harness-anything/kernel";
 import { writeFileDurably } from "@harness-anything/storage";
 import { runtimeSpawnError } from "../runtime-engine/runtime-spawn-errors.ts";
+import { readAgentSkillGitTreeFiles, type AgentSkillGitTree } from "./agent-skill-git-tree.ts";
 import type { ResolvedAgentSkill } from "./agent-skills.ts";
 import { resolveContainedPath } from "./contained-path.ts";
 import { resolveOwnedDirectory } from "./local-root-paths.ts";
@@ -85,20 +86,24 @@ export function prepareDispatchSkillSnapshot(input: {
 
   for (const skill of input.skills) {
     const safeSkillId = safeSnapshotSegment(skill.id, "skillId"),
-      skillDestDir = path.join(snapshotRoot, safeSkillId),
-      realSkillRoot = realpathSync.native(skill.sourceDir);
+      skillDestDir = path.join(snapshotRoot, safeSkillId);
     const unitFiles: SkillSnapshotFileDigest[] = [];
-    collectSkillDirectoryFiles({
-      skillId: skill.id,
-      realSkillRoot,
-      currentSourceDir: realSkillRoot,
-      relativePrefix: "",
-      skillDestDir,
-      ancestorRealDirs: new Set([realSkillRoot]),
-      unitFiles,
-      allFiles,
-      sourceToSnapshotPath,
-    });
+    if (skill.gitTree)
+      collectGitTreeSkillFiles(skill, skill.gitTree, skillDestDir, unitFiles, allFiles, sourceToSnapshotPath);
+    else {
+      const realSkillRoot = realpathSync.native(skill.sourceDir);
+      collectSkillDirectoryFiles({
+        skillId: skill.id,
+        realSkillRoot,
+        currentSourceDir: realSkillRoot,
+        relativePrefix: "",
+        skillDestDir,
+        ancestorRealDirs: new Set([realSkillRoot]),
+        unitFiles,
+        allFiles,
+        sourceToSnapshotPath,
+      });
+    }
     if (!unitFiles.some((file) => file.relativePath === "SKILL.md")) {
       throw runtimeSpawnError(
         "agent_skill_snapshot_invalid",
@@ -123,6 +128,29 @@ export function prepareDispatchSkillSnapshot(input: {
     files: allFiles,
     units,
   };
+}
+
+/** A skill the work tree does not hold is sealed from the exact blobs of its Git tree directory. */
+function collectGitTreeSkillFiles(
+  skill: ResolvedAgentSkill,
+  gitTree: AgentSkillGitTree,
+  skillDestDir: string,
+  unitFiles: SkillSnapshotFileDigest[],
+  allFiles: PreparedSkillFile[],
+  sourceToSnapshotPath: Map<string, string>,
+): void {
+  const files = readAgentSkillGitTreeFiles(gitTree, (relativePath) =>
+    runtimeSpawnError(
+      "agent_skill_snapshot_invalid",
+      `Skill ${skill.id} contains a symbolic link or non-regular Git tree entry at ${relativePath}.`,
+    ),
+  );
+  for (const { relativePath, bytes } of files) {
+    const destPath = path.join(skillDestDir, ...relativePath.split("/"));
+    unitFiles.push({ relativePath, sha256: sha256Bytes(bytes), byteLength: bytes.byteLength });
+    allFiles.push({ bytes, destPath });
+    sourceToSnapshotPath.set(path.join(skill.sourceDir, ...relativePath.split("/")), destPath);
+  }
 }
 
 function collectSkillDirectoryFiles(input: {

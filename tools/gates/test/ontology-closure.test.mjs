@@ -122,25 +122,30 @@ test("the full repository passes the classified closure gate", (t) => {
 // projection-readiness.ts and unique-id-prefix.ts are re-exports; their candidates live in application/queries.
 test("daemon host migration and observation slice has zero frozen ontology debt", () => {
   const scope =
-    /^packages\/daemon\/(?:scripts\/(?:copy-assets|smoke-package)\.mjs|src\/(?:daemon-host|runtime-engine)\/(?:bin|conn-log|daemon-diagnostics(?:-worker)?|daemon-host-(?:control-api|open|recovery|registry|repository-api|runtime-api|writer-epoch)|daemon-operation(?:-table)?|daemon-singleton|daemon-trace-(?:buckets|completions)|dispatch-(?:activity|causal-context|read|stream(?:-archive|-lines)?)|edge-replica-doctor|gui-catalog|lifecycle-log|migration-import(?:-(?:authored-audit|backfill|dispositions|entities|legacy|oracle-rebuild|projection-restatement|relations|run|task-restatement|tasks))?|node-auto-(?:claim-config|claim|dispatch)|observe-(?:jsonl-tail|tail)|probe-log-sink|projection-readiness|request-log|resident-ceo-runtime|secret-scrub|unique-id-prefix)\.ts)$/u;
+    /^packages\/daemon\/(?:scripts\/(?:copy-assets|smoke-package)\.mjs|src\/(?:daemon-host|runtime-engine)\/(?:bin|conn-log|daemon-diagnostics(?:-worker)?|daemon-host-(?:control-api|edge-loops|open|recovery|registry|repository-api|runtime-api|writer-epoch)|daemon-operation(?:-table)?|daemon-singleton|daemon-trace-(?:buckets|completions)|dispatch-(?:activity|causal-context|read|stream(?:-archive|-lines)?)|edge-replica-doctor|gui-catalog|lifecycle-log|migration-import(?:-(?:authored-audit|backfill|dispositions|entities|legacy|oracle-rebuild|projection-restatement|relations|run|task-restatement|tasks))?|node-auto-(?:claim-config|claim|dispatch)|observe-(?:jsonl-tail|tail)|probe-log-sink|projection-readiness|request-log|resident-ceo-runtime|secret-scrub|unique-id-prefix)\.ts)$/u;
   const baseline = loadGateAllowlist("ontology-closure", { report: false }).candidates;
   assertEmpty(baseline.filter((row) => scope.test(row.path)));
   const result = evaluateOntologyClosure({ rootDir: repoRoot, base: "HEAD" });
   const classified = result.classified.filter((row) => scope.test(row.file));
-  assert.equal(new Set(classified.map((row) => row.file)).size, 48);
+  assert.equal(new Set(classified.map((row) => row.file)).size, 49);
   // dec_89D06D7360CBEC09795F7B12EC/CH4 moves two migration scratch removals to the host I/O port.
   // task_211789c20aee8c48a40535b9ac adds three registered actions and four policy scopes;
   // task_0c21f32136a93ca9edd13b16e5 adds the repo.residentCeo.history limit policy scope (56 -> 57);
   // task_547856174bf4ab2670bfc901a5 extracts resident-ceo-runtime.ts into this zero-debt slice (47 -> 48 files)
   // and registers restoreResidentCeos (181 -> 182 actions) and WATCHER_RETRY_DELAY_MS (57 -> 58 policies).
-  assert.equal(classified.filter((row) => row.category === "action").length, 182);
-  assert.equal(classified.filter((row) => row.category === "policy").length, 58);
+  // task_204f69de81190a1cfe94bc04aa consolidates four inline fleetVersionWarnings updates in startReplicaSyncs
+  // into setFleetVersionWarning (182 -> 179 actions).
+  // task_7dbdbb6423729f9254710e0f4e tracks concurrent auto-dispatches in inFlight/tracks sets and per-candidate
+  // dispatch controllers (179 -> 186 actions).
+  assert.equal(classified.filter((row) => row.category === "action").length, 186);
+  // origin/main@431ef7e053 adds two Resident CEO session policy sources (58 -> 60).
+  assert.equal(classified.filter((row) => row.category === "policy").length, 60);
   assertRegistered(classified); // Includes the node-local replica settlement branch.
   assertEmpty(result.findings.filter((row) => scope.test(row.file)));
   for (const [symbol, owner] of [
     ["runMigrationImport", "migrate-import"],
     ["createDaemonHostRuntimeApi.terminalAction", "terminal-"],
-    ["openDaemonHost.autoDispatchLoop.spawn", "runtime-run"],
+    ["openDaemonHostEdgeLoops.autoDispatchLoop.spawn", "runtime-run"],
   ]) {
     const effects = classified.filter((row) => row.category === "action" && row.symbol === symbol);
     assert.ok(
@@ -193,7 +198,8 @@ test("daemon domain service actions and policies are closed under the shared ont
   // dec_166C5D2EAB57F8BCA3F15107E2/CH4 adds 2 registered `LocalAgentStorePort` calls (`persistLocalAgent`,
   // `deleteLocalAgent`) in `packages/application/src/commands/agent-scope-service.ts`.
   // Sinking `task-progress-append.ts` into `packages/application/src/commands` adds 1 registered `appendProgress.appended`.
-  assert.equal(actions.length, 166);
+  // dec_A7A88E2079CA1DE548234A6CC3 PR 3 deletes the 14 legacy JSON-Oracle squad execution engine files, removing 11 registered `squad-*.ts` domain actions.
+  assert.equal(actions.length, 155);
   // CH1 closes migration debt, while later registered policies may grow the live set.
   assert.ok(policies.length >= 126, "all 126 migrated policy sources remain represented");
   assert.deepEqual(
@@ -279,7 +285,6 @@ test("daemon domain service actions and policies are closed under the shared ont
     false,
   );
   for (const candidateId of [
-    "policy:packages/daemon:packages/daemon/src/daemon-host/squad-coordinator-publication.ts#makeSquadPublicationController.publishState:c33102c3afb14ad57596688874a8b88c",
     "policy:packages/application:packages/application/src/queries/task-query-read.ts#makeTaskQueryReadModel.agenda.awaitingRuling:632767b9b836887b526c540ca6ec1de4",
     "policy:packages/application:packages/application/src/queries/task-query-read.ts#makeTaskQueryReadModel.agenda.awaitingRuling:c6e10f3bdbdac92ac14cf8e1b3956656",
   ]) {
@@ -1657,6 +1662,7 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
       processTableTimeoutMs: 10_000,
       exitPollMs: 25,
       terminationGraceMs: 500,
+      cancelForceKillGraceMs: 10_000,
       streamPollMs: 250,
       firstRecordPollMs: 10,
       groupSweepAttempts: 80,

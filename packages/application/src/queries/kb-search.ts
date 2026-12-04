@@ -16,6 +16,7 @@ import {
   kbSearchLimit,
   locateKbSearchHit,
   matchesKbDocumentListFilter,
+  prepareKbSearchText,
   tokenizeKbQueryTerms,
   type KbSearchBackendHit,
   type KbSearchHitV1,
@@ -63,7 +64,7 @@ function resolveSearchScope(raw: unknown): KbQueryScope {
 }
 
 function countTermOccurrences(text: string): Map<string, number> {
-  const normalized = text
+  const normalized = prepareKbSearchText(text)
     .normalize("NFD")
     .replace(/\p{Mn}+/gu, "")
     .toLowerCase();

@@ -5,10 +5,12 @@ import {
   type EdgeUpgradeReceipt,
 } from "@harness-anything/daemon/internal/client/edge-upgrade";
 import { firstCliCommandIndex } from "../cli/command-index.ts";
+import { runEdgeAutoUpgradeControl } from "./edge-auto-upgrade.ts";
 import { daemonFailure } from "./control-support.ts";
 
 export interface ParsedEdgeUpgradeArgs {
   readonly toRef?: string;
+  readonly auto: boolean;
   readonly offline: boolean;
   readonly rollback: boolean;
   readonly installRoot?: string;
@@ -43,12 +45,17 @@ export function parseEdgeUpgradeArgs(argv: readonly string[]): ParseEdgeUpgradeR
   const trailing = at < 0 ? argv : argv.slice(at + 2);
   const tokens = [...leading, ...trailing];
   const values = new Map<string, string>();
+  let auto = false;
   let offline = false;
   let rollback = false;
   let json = false;
 
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]!;
+    if (token === "--auto") {
+      auto = true;
+      continue;
+    }
     if (token === "--offline" || token === "--no-pull") {
       offline = true;
       continue;
@@ -95,11 +102,26 @@ export function parseEdgeUpgradeArgs(argv: readonly string[]): ParseEdgeUpgradeR
       hint: "Cannot combine --rollback with --to <ref>; choose one.",
     };
   }
+  if (auto && rollback) {
+    return {
+      ok: false,
+      code: "invalid_field",
+      hint: "Cannot combine --auto with --rollback.",
+    };
+  }
+  if (auto && (!values.has("--to") || !/^[0-9a-f]{40}$/iu.test(values.get("--to")!.trim()))) {
+    return {
+      ok: false,
+      code: "invalid_field",
+      hint: "--auto requires --to <40-hex-commit>.",
+    };
+  }
 
   return {
     ok: true,
     args: {
       ...(values.has("--to") ? { toRef: values.get("--to")! } : {}),
+      auto,
       offline,
       rollback,
       ...(values.has("--install-root") ? { installRoot: path.resolve(values.get("--install-root")!) } : {}),
@@ -161,6 +183,7 @@ export async function runEdgeUpgradeControl(
   const args = parsed.args;
   const receipt = await upgradeRunner({
     ...(args.toRef ? { toRef: args.toRef } : {}),
+    auto: args.auto,
     offline: args.offline,
     rollback: args.rollback,
     ...(args.installRoot ? { installRoot: args.installRoot } : {}),
@@ -205,6 +228,9 @@ export async function dispatchClientLocalControl(
   }
   if (argv[at] === "edge" && command === "upgrade") {
     return await runEdgeUpgradeControl(argv, userRoot, daemonId, invokingRoot, finish);
+  }
+  if (argv[at] === "edge" && command === "auto-upgrade") {
+    return await runEdgeAutoUpgradeControl(argv, at, userRoot, daemonId, invokingRoot, finish);
   }
   return undefined;
 }

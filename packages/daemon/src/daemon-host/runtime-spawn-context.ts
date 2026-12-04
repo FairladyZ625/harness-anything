@@ -128,6 +128,8 @@ export interface RuntimeSpawnerContext {
   readonly triggerSteerReceiptFlush?: () => void;
   /** Per-task single-flight guard ensuring at most one queued-steer continuation turn per `task:<id>`. */
   readonly queuedSteerInFlight?: Set<string>;
+  /** Persistent task-scoped Commander thread controller (task:<taskId> Mailbox Wake Pump + dual TTLs). */
+  readonly taskThreads?: import("./task-thread-runtime.ts").TaskThreadRuntimeController;
   /** Spawns a follow-up turn consuming queued Inbox steers at a turn boundary. */
   readonly spawnQueuedSteerTurn?: (
     payload: JsonObject,
@@ -135,6 +137,7 @@ export interface RuntimeSpawnerContext {
     options?: {
       readonly recoveryRequested?: boolean;
       readonly preparedWorktree?: import("./task-worktree.ts").TaskWorktreeCheckout | null;
+      readonly handoffFromRuntimeSessionId?: string;
     },
   ) => Promise<JsonObject>;
 }

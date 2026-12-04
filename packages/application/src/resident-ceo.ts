@@ -15,14 +15,14 @@ import {
   isResidentCeoTier1ActionKind,
   isValidResidentCeoEntityId,
   isValidResidentCeoTargetNodeId,
-  listResidentCeoHistoryEntries,
+  latestHeartbeatTimestampFromEntries,
+  parseResidentCeoHistoryCursor,
   recordResidentCeoProposalGateVerdict,
   recordResidentCeoProposalTerminalOutcome,
   ResidentCeoProfileError,
   residentCeoWakeDue,
   residentCeoWakeReceipt,
   transitionResidentCeoProposal,
-  upsertResidentCeoHistoryEntry,
   upsertResidentCeoProposal,
   type ResidentCeoActionAuditEntry,
   type ResidentCeoActionAuditOutcome,
@@ -34,6 +34,8 @@ import {
   type ResidentCeoGateObservation,
   type ResidentCeoHistoryEntry,
   type ResidentCeoHistoryExecutionSummary,
+  type ResidentCeoHistoryPage,
+  type ResidentCeoHistoryPageQuery,
   type ResidentCeoPeerReplyOutcome,
   type ResidentCeoProfile,
   type ResidentCeoProfileInput,
@@ -45,11 +47,19 @@ import {
   type ResidentCeoWakeStatus,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import {
+  createInMemoryResidentCeoHistoryStore,
+  legacyFallbackEntriesFromProfile,
+  stripLegacyResidentCeoHistory,
+  type ResidentCeoHistoryStore,
+} from "./resident-ceo-history.ts";
+import {
   makeResidentCeoHaCommandFlow,
   type ResidentCeoHaCommandInput,
   type ResidentCeoHaCommandPort,
   type ResidentCeoHaCommandReceipt,
 } from "./resident-ceo-ha-command.ts";
+
+export type { ResidentCeoHistoryStore } from "./resident-ceo-history.ts";
 
 export interface ResidentCeoProfileStore {
   readonly read: (principalPersonId: string) => Promise<ResidentCeoProfile | null>;
@@ -98,6 +108,34 @@ export interface ResidentCeoWakeMetadata {
   readonly fromPersonId?: string | null;
   readonly peerSummary?: string | null;
   readonly requestText?: string | null;
+}
+
+export const RESIDENT_CEO_COLD_START_DIGEST_MAX_CHARS = 6_000;
+
+export function buildResidentCeoColdStartDigest(input: {
+  readonly history: readonly ResidentCeoHistoryEntry[];
+  readonly proposals: NonNullable<ResidentCeoProfile["proposals"]>;
+  readonly auditLog: NonNullable<ResidentCeoProfile["actionAuditLog"]>;
+}): string {
+  const lines = ["Resident CEO deterministic state digest", "Recent history:"];
+  const recentHistory = [...input.history]
+    .sort((left, right) => left.requestedAt.localeCompare(right.requestedAt))
+    .slice(-10);
+  for (const entry of recentHistory) {
+    const summary = (entry.requestText ?? entry.peerSummary ?? entry.responseText ?? entry.detail ?? "")
+      .replace(/\s+/gu, " ")
+      .trim();
+    lines.push(`${entry.requestedAt} ${entry.cause} ${entry.status}: ${summary}`);
+  }
+  lines.push("Open proposals:");
+  for (const proposal of input.proposals.filter((item) => item.status === "pending_approval").slice(-20)) {
+    lines.push(`${proposal.proposalId} ${proposal.proposedTitle}: ${proposal.summary}`);
+  }
+  lines.push("Recent audit:");
+  for (const audit of input.auditLog.slice(-10)) {
+    lines.push(`${audit.recordedAt} ${audit.actionKind} ${audit.outcome}`);
+  }
+  return lines.join("\n").slice(0, RESIDENT_CEO_COLD_START_DIGEST_MAX_CHARS);
 }
 
 export interface ResidentCeoDelegationExecutor {
@@ -216,6 +254,7 @@ export interface ResidentCeoApprovalGatePort {
 
 export interface ResidentCeoServiceInput {
   readonly profiles: ResidentCeoProfileStore;
+  readonly history?: ResidentCeoHistoryStore;
   readonly runtime: ResidentCeoRuntime;
   readonly delegation?: ResidentCeoDelegationExecutor;
   readonly approvalGate?: ResidentCeoApprovalGatePort;
@@ -375,6 +414,12 @@ export function buildResidentCeoPromotedTaskPlan(input: ResidentCeoPromotedTaskP
 }
 
 export function makeResidentCeoService(input: ResidentCeoServiceInput) {
+  const historyStore = input.history ?? createInMemoryResidentCeoHistoryStore();
+  const migrateLegacyHistory = async (principalPersonId: string, profile: ResidentCeoProfile): Promise<void> => {
+    if (profile.history && profile.history.length > 0) {
+      await historyStore.importLegacyEntries?.(principalPersonId, profile.history);
+    }
+  };
   const requiredProfile = async (principalPersonId: string, repoId?: string): Promise<ResidentCeoProfile> => {
     const profile = await input.profiles.read(principalPersonId);
     if (profile === null) throw new Error(`Resident CEO is not configured for ${principalPersonId}.`);
@@ -385,10 +430,10 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
   };
 
   const update = async (profile: ResidentCeoProfile, next: ResidentCeoProfile): Promise<ResidentCeoProfile> => {
-    const updated = {
+    const updated = stripLegacyResidentCeoHistory({
       ...next,
       updatedAt: new Date(Math.max(Date.parse(next.updatedAt), Date.parse(profile.updatedAt) + 1)).toISOString(),
-    };
+    });
     await input.profiles.write(updated, profile.updatedAt);
     return updated;
   };
@@ -747,7 +792,42 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       const wake = profile.lastWake;
       if (wake?.status !== "running" || wake.wakeId !== wakeId) return profile;
       const completedAt = input.now();
-      const existingHistory = (profile.history ?? []).find((entry) => entry.wakeId === wakeId);
+      await migrateLegacyHistory(principalPersonId, profile);
+      const existingHistory =
+        (await historyStore.findByWakeId?.(principalPersonId, wakeId)) ??
+        (profile.history ?? []).find((entry) => entry.wakeId === wakeId);
+      await historyStore.appendOrUpdate(principalPersonId, {
+        wakeId,
+        cause: wake.cause,
+        requestedAt: wake.requestedAt,
+        completedAt,
+        status: settlement.succeeded ? "succeeded" : "failed",
+        runtimeSessionId: settlement.runtimeSessionId,
+        ...(wake.peerRequestId === undefined ? {} : { peerRequestId: wake.peerRequestId }),
+        ...(existingHistory?.fromPersonId === undefined ? {} : { fromPersonId: existingHistory.fromPersonId }),
+        ...(existingHistory?.peerSummary === undefined ? {} : { peerSummary: existingHistory.peerSummary }),
+        requestText: existingHistory?.requestText ?? null,
+        responseText: settlement.responseText ?? existingHistory?.responseText ?? null,
+        detail: settlement.detail,
+        ...(settlement.proposalId !== undefined
+          ? { proposalId: settlement.proposalId }
+          : existingHistory?.proposalId !== undefined
+            ? { proposalId: existingHistory.proposalId }
+            : {}),
+        execution: {
+          ...(settlement.execution ??
+            existingHistory?.execution ?? {
+              model: profile.model,
+              runtimeInstanceId: profile.runtimeInstanceId,
+              permissionMode: "read-only",
+            }),
+          sessionRotated: profile.lastRotationReason !== null && profile.lastRotationReason !== undefined,
+          rotationReason: profile.lastRotationReason ?? null,
+          sessionTurnCount: settlement.succeeded
+            ? (profile.sessionTurnCount ?? 0) + 1
+            : (profile.sessionTurnCount ?? 0),
+        },
+      });
       const settled = residentCeoWakeReceipt({
         profile,
         wakeId,
@@ -760,38 +840,17 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         ...(settlement.succeeded ? { persistentSessionId: settlement.persistentSessionId } : {}),
         detail: settlement.detail,
       });
-      return update(
-        profile,
-        upsertResidentCeoHistoryEntry(
-          settled,
-          {
-            wakeId,
-            cause: wake.cause,
-            requestedAt: wake.requestedAt,
-            completedAt,
-            status: settlement.succeeded ? "succeeded" : "failed",
-            runtimeSessionId: settlement.runtimeSessionId,
-            ...(wake.peerRequestId === undefined ? {} : { peerRequestId: wake.peerRequestId }),
-            ...(existingHistory?.fromPersonId === undefined ? {} : { fromPersonId: existingHistory.fromPersonId }),
-            ...(existingHistory?.peerSummary === undefined ? {} : { peerSummary: existingHistory.peerSummary }),
-            requestText: existingHistory?.requestText ?? null,
-            responseText: settlement.responseText ?? existingHistory?.responseText ?? null,
-            detail: settlement.detail,
-            ...(settlement.proposalId !== undefined
-              ? { proposalId: settlement.proposalId }
-              : existingHistory?.proposalId !== undefined
-                ? { proposalId: existingHistory.proposalId }
-                : {}),
-            execution: settlement.execution ??
-              existingHistory?.execution ?? {
-                model: profile.model,
-                runtimeInstanceId: profile.runtimeInstanceId,
-                permissionMode: "read-only",
-              },
-          },
-          completedAt,
-        ),
-      );
+      return update(profile, {
+        ...settled,
+        ...(settlement.succeeded
+          ? {
+              sessionStartedAt: profile.sessionStartedAt ?? wake.requestedAt,
+              sessionTurnCount: (profile.sessionTurnCount ?? 0) + 1,
+              lastInputTokens: settlement.execution?.inputTokens ?? null,
+              lastCachedInputTokens: settlement.execution?.cachedInputTokens ?? null,
+            }
+          : {}),
+      });
     },
     configure: async (principalPersonId: string, configuration: Omit<ResidentCeoProfileInput, "principalPersonId">) => {
       const previous = await input.profiles.read(principalPersonId);
@@ -801,6 +860,15 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       const mergedConfig: ResidentCeoProfileInput = {
         ...configuration,
         principalPersonId,
+        ...(configuration.sessionIdleRotateSec === undefined && previous?.sessionIdleRotateSec !== undefined
+          ? { sessionIdleRotateSec: previous.sessionIdleRotateSec }
+          : {}),
+        ...(configuration.sessionMaxInputTokens === undefined && previous?.sessionMaxInputTokens !== undefined
+          ? { sessionMaxInputTokens: previous.sessionMaxInputTokens }
+          : {}),
+        ...(configuration.sessionMaxTurns === undefined && previous?.sessionMaxTurns !== undefined
+          ? { sessionMaxTurns: previous.sessionMaxTurns }
+          : {}),
         ...(configuration.executionPolicy === undefined && previous?.executionPolicy !== undefined
           ? { executionPolicy: previous.executionPolicy }
           : {}),
@@ -821,20 +889,25 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           : {}),
       };
       const created = createResidentCeoProfile(mergedConfig, input.now());
+      if (previous) await migrateLegacyHistory(principalPersonId, previous);
+      const providerUnchanged =
+        previous !== null &&
+        previous.repoId === created.repoId &&
+        previous.runtimeInstanceId === created.runtimeInstanceId &&
+        previous.model === created.model;
       const next: ResidentCeoProfile = previous
         ? {
             ...created,
-            persistentSessionId:
-              previous.repoId === created.repoId &&
-              previous.runtimeInstanceId === created.runtimeInstanceId &&
-              previous.model === created.model
-                ? previous.persistentSessionId
-                : null,
+            persistentSessionId: providerUnchanged ? previous.persistentSessionId : null,
             status: previous.status,
             lastWake: previous.lastWake,
+            sessionStartedAt: providerUnchanged ? (previous.sessionStartedAt ?? null) : null,
+            sessionTurnCount: providerUnchanged ? (previous.sessionTurnCount ?? 0) : 0,
+            lastInputTokens: providerUnchanged ? (previous.lastInputTokens ?? null) : null,
+            lastCachedInputTokens: providerUnchanged ? (previous.lastCachedInputTokens ?? null) : null,
+            lastRotationReason: providerUnchanged ? (previous.lastRotationReason ?? null) : null,
             ...(previous.proposals === undefined ? {} : { proposals: previous.proposals }),
             ...(previous.actionAuditLog === undefined ? {} : { actionAuditLog: previous.actionAuditLog }),
-            ...(previous.history === undefined ? {} : { history: previous.history }),
           }
         : created;
       if (previous) return update(previous, next);
@@ -853,14 +926,43 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         status: "stopped",
         updatedAt: input.now(),
       })),
+    resetSession: async (principalPersonId: string, repoId?: string) =>
+      commitProfileMutation(principalPersonId, repoId, (profile) => {
+        if (profile.lastWake?.status === "running")
+          throw codedError("resident_ceo_busy", "Resident CEO has a turn in progress.");
+        return {
+          ...profile,
+          persistentSessionId: null,
+          sessionStartedAt: null,
+          sessionTurnCount: 0,
+          lastInputTokens: null,
+          lastCachedInputTokens: null,
+          lastRotationReason: "manual_reset",
+          updatedAt: input.now(),
+        };
+      }),
     status: requiredProfile,
-    listHistory: async (
+    listHistoryPage: async (
       principalPersonId: string,
-      filter?: { readonly limit?: number; readonly cause?: ResidentCeoWakeCause },
+      query?: ResidentCeoHistoryPageQuery,
       repoId?: string,
-    ): Promise<readonly ResidentCeoHistoryEntry[]> => {
+    ): Promise<ResidentCeoHistoryPage> => {
+      if (query?.cursor !== undefined && parseResidentCeoHistoryCursor(query.cursor) === null) {
+        throw codedError("invalid_field", "cursor must be a valid resident CEO history cursor.");
+      }
       const profile = await requiredProfile(principalPersonId, repoId);
-      return listResidentCeoHistoryEntries(profile, filter);
+      const legacyEntries = legacyFallbackEntriesFromProfile(profile);
+      return historyStore.queryPage(principalPersonId, {
+        ...query,
+        ...(legacyEntries === undefined ? {} : { legacyEntries }),
+      });
+    },
+    latestHeartbeatAt: async (principalPersonId: string, repoId?: string): Promise<number | null> => {
+      const profile = await requiredProfile(principalPersonId, repoId);
+      if (historyStore.latestHeartbeatAt) {
+        return historyStore.latestHeartbeatAt(principalPersonId, profile.history);
+      }
+      return latestHeartbeatTimestampFromEntries(profile.history ?? []);
     },
     recordHeartbeatCheck: async (
       principalPersonId: string,
@@ -869,29 +971,32 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
     ): Promise<ResidentCeoProfile> => {
       const timestamp = input.now();
       const wakeId = input.createId();
-      return commitProfileMutation(principalPersonId, repoId, (current) =>
-        upsertResidentCeoHistoryEntry(
-          current,
-          {
-            wakeId,
-            cause: "heartbeat",
-            requestedAt: timestamp,
-            completedAt: timestamp,
-            status: "succeeded",
-            runtimeSessionId: null,
-            requestText: null,
-            responseText: null,
-            detail,
-            execution: {
-              model: current.model,
-              runtimeInstanceId: current.runtimeInstanceId,
-              permissionMode: "read-only",
-              toolCallCount: 0,
-            },
-          },
-          timestamp,
-        ),
-      );
+      let current = await requiredProfile(principalPersonId, repoId);
+      if (current.history && current.history.length > 0) {
+        await migrateLegacyHistory(principalPersonId, current);
+        current = await commitProfileMutation(principalPersonId, repoId, (latest) => ({
+          ...latest,
+          updatedAt: timestamp,
+        }));
+      }
+      await historyStore.appendOrUpdate(principalPersonId, {
+        wakeId,
+        cause: "heartbeat",
+        requestedAt: timestamp,
+        completedAt: timestamp,
+        status: "succeeded",
+        runtimeSessionId: null,
+        requestText: null,
+        responseText: null,
+        detail,
+        execution: {
+          model: current.model,
+          runtimeInstanceId: current.runtimeInstanceId,
+          permissionMode: "read-only",
+          toolCallCount: 0,
+        },
+      });
+      return current;
     },
     listProposals: async (
       principalPersonId: string,
@@ -1466,6 +1571,43 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
       const wakeId = input.createId();
       const requestedAt = input.now();
       const requestText = metadata?.requestText !== undefined ? metadata.requestText : message;
+      const idleSeconds = profile.lastWake?.completedAt
+        ? (Date.parse(requestedAt) - Date.parse(profile.lastWake.completedAt)) / 1_000
+        : 0;
+      const manualResetPending =
+        profile.persistentSessionId === null &&
+        profile.lastRotationReason === "manual_reset" &&
+        (profile.sessionTurnCount ?? 0) === 0 &&
+        profile.sessionStartedAt == null;
+      const rotationReason =
+        profile.persistentSessionId === null
+          ? manualResetPending
+            ? "manual_reset"
+            : null
+          : profile.sessionIdleRotateSec !== 0 && idleSeconds > (profile.sessionIdleRotateSec ?? 300)
+            ? "idle_ttl"
+            : (profile.lastInputTokens ?? 0) >= (profile.sessionMaxInputTokens ?? 60_000)
+              ? "max_input_tokens"
+              : (profile.sessionTurnCount ?? 0) >= (profile.sessionMaxTurns ?? 20)
+                ? "max_turns"
+                : null;
+      const sessionRotated = rotationReason !== null;
+      const coldStart = profile.persistentSessionId === null || sessionRotated;
+      const priorHistory = coldStart
+        ? await historyStore.queryPage(principalPersonId, {
+            limit: 10,
+            cause: "all",
+            legacyEntries: legacyFallbackEntriesFromProfile(profile),
+          })
+        : null;
+      const coldStartDigest = coldStart
+        ? buildResidentCeoColdStartDigest({
+            history: priorHistory?.entries ?? [],
+            proposals: profile.proposals ?? [],
+            auditLog: profile.actionAuditLog ?? [],
+          })
+        : undefined;
+      const runtimeMessage = coldStartDigest ? `${coldStartDigest}\n\nCurrent request:\n${message}` : message;
       const baseHistory = (
         current: ResidentCeoProfile,
         patch: {
@@ -1491,34 +1633,50 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         responseText: patch.responseText,
         detail: patch.detail,
         ...(patch.proposalId === undefined ? {} : { proposalId: patch.proposalId }),
-        execution: patch.execution ?? {
-          model: current.model,
-          runtimeInstanceId: current.runtimeInstanceId,
-          permissionMode: "read-only",
+        execution: {
+          ...(patch.execution ?? {
+            model: current.model,
+            runtimeInstanceId: current.runtimeInstanceId,
+            permissionMode: "read-only",
+          }),
+          sessionRotated,
+          rotationReason,
+          sessionTurnCount: (coldStart ? 0 : (current.sessionTurnCount ?? 0)) + 1,
         },
       });
+      await migrateLegacyHistory(principalPersonId, profile);
+      await historyStore.appendOrUpdate(
+        principalPersonId,
+        baseHistory(profile, {
+          completedAt: null,
+          status: "running",
+          runtimeSessionId: null,
+          responseText: null,
+          detail: null,
+        }),
+      );
       profile = await update(
         profile,
-        upsertResidentCeoHistoryEntry(
-          residentCeoWakeReceipt({
-            profile,
-            wakeId,
-            cause,
-            requestedAt,
-            completedAt: null,
-            status: "running",
-            runtimeSessionId: null,
-            ...(peerRequestId === undefined ? {} : { peerRequestId }),
-          }),
-          baseHistory(profile, {
-            completedAt: null,
-            status: "running",
-            runtimeSessionId: null,
-            responseText: null,
-            detail: null,
-          }),
+        residentCeoWakeReceipt({
+          profile,
+          wakeId,
+          cause,
           requestedAt,
-        ),
+          completedAt: null,
+          status: "running",
+          runtimeSessionId: null,
+          ...(peerRequestId === undefined ? {} : { peerRequestId }),
+          ...(coldStart
+            ? {
+                persistentSessionId: null,
+                sessionStartedAt: requestedAt,
+                sessionTurnCount: 0,
+                lastInputTokens: null,
+                lastCachedInputTokens: null,
+                lastRotationReason: rotationReason,
+              }
+            : {}),
+        }),
       );
       let run: Awaited<ReturnType<ResidentCeoRuntime["run"]>>;
       try {
@@ -1526,9 +1684,9 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           principalPersonId,
           runtimeInstanceId: profile.runtimeInstanceId,
           model: profile.model,
-          persistentSessionId: profile.persistentSessionId,
+          persistentSessionId: coldStart ? null : profile.persistentSessionId,
           cause,
-          message,
+          message: runtimeMessage,
           wakeId,
           ...(peerRequestId === undefined ? {} : { peerRequestId }),
         });
@@ -1536,18 +1694,8 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         const completedAt = input.now();
         const detail = error instanceof Error ? error.message : String(error);
         profile = await requiredProfile(principalPersonId, repoId);
-        const failed = upsertResidentCeoHistoryEntry(
-          residentCeoWakeReceipt({
-            profile,
-            wakeId,
-            cause,
-            requestedAt,
-            completedAt,
-            status: "failed",
-            runtimeSessionId: null,
-            ...(peerRequestId === undefined ? {} : { peerRequestId }),
-            detail,
-          }),
+        await historyStore.appendOrUpdate(
+          principalPersonId,
           baseHistory(profile, {
             completedAt,
             status: "failed",
@@ -1555,36 +1703,46 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
             responseText: null,
             detail,
           }),
-          completedAt,
         );
+        const failed = residentCeoWakeReceipt({
+          profile,
+          wakeId,
+          cause,
+          requestedAt,
+          completedAt,
+          status: "failed",
+          runtimeSessionId: null,
+          ...(peerRequestId === undefined ? {} : { peerRequestId }),
+          detail,
+        });
         const saved = await update(profile, failed);
         throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
           residentCeoProfile: saved,
         });
       }
       profile = await requiredProfile(principalPersonId, repoId);
+      await historyStore.appendOrUpdate(
+        principalPersonId,
+        baseHistory(profile, {
+          completedAt: null,
+          status: "running",
+          runtimeSessionId: run.runtimeSessionId,
+          responseText: null,
+          detail: null,
+        }),
+      );
       profile = await update(
         profile,
-        upsertResidentCeoHistoryEntry(
-          residentCeoWakeReceipt({
-            profile,
-            wakeId,
-            cause,
-            requestedAt,
-            completedAt: null,
-            status: "running",
-            runtimeSessionId: run.runtimeSessionId,
-            ...(peerRequestId === undefined ? {} : { peerRequestId }),
-          }),
-          baseHistory(profile, {
-            completedAt: null,
-            status: "running",
-            runtimeSessionId: run.runtimeSessionId,
-            responseText: null,
-            detail: null,
-          }),
-          input.now(),
-        ),
+        residentCeoWakeReceipt({
+          profile,
+          wakeId,
+          cause,
+          requestedAt,
+          completedAt: null,
+          status: "running",
+          runtimeSessionId: run.runtimeSessionId,
+          ...(peerRequestId === undefined ? {} : { peerRequestId }),
+        }),
       );
       let completedResponse: Awaited<ReturnType<Awaited<ReturnType<ResidentCeoRuntime["run"]>>["awaitResponse"]>>;
       try {
@@ -1593,18 +1751,8 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         const completedAt = input.now();
         const detail = error instanceof Error ? error.message : String(error);
         profile = await requiredProfile(principalPersonId, repoId);
-        const failed = upsertResidentCeoHistoryEntry(
-          residentCeoWakeReceipt({
-            profile,
-            wakeId,
-            cause,
-            requestedAt,
-            completedAt,
-            status: "failed",
-            runtimeSessionId: run.runtimeSessionId,
-            ...(peerRequestId === undefined ? {} : { peerRequestId }),
-            detail,
-          }),
+        await historyStore.appendOrUpdate(
+          principalPersonId,
           baseHistory(profile, {
             completedAt,
             status: "failed",
@@ -1612,43 +1760,68 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
             responseText: null,
             detail,
           }),
-          completedAt,
         );
+        const failed = residentCeoWakeReceipt({
+          profile,
+          wakeId,
+          cause,
+          requestedAt,
+          completedAt,
+          status: "failed",
+          runtimeSessionId: run.runtimeSessionId,
+          ...(peerRequestId === undefined ? {} : { peerRequestId }),
+          detail,
+        });
         const saved = await update(profile, failed);
         throw Object.assign(error instanceof Error ? error : new Error(String(error)), {
           residentCeoProfile: saved,
         });
       }
       const completedAt = input.now();
-      const saved = await commitProfileMutation(principalPersonId, repoId, (current) =>
-        upsertResidentCeoHistoryEntry(
-          residentCeoWakeReceipt({
-            profile: current,
-            wakeId,
-            cause,
-            requestedAt,
-            completedAt,
-            status: "succeeded",
-            runtimeSessionId: run.runtimeSessionId,
-            ...(peerRequestId === undefined ? {} : { peerRequestId }),
-            ...(current.repoId === profile.repoId &&
-            current.runtimeInstanceId === profile.runtimeInstanceId &&
-            current.model === profile.model
-              ? { persistentSessionId: completedResponse.persistentSessionId }
-              : {}),
-          }),
-          baseHistory(current, {
-            completedAt,
-            status: "succeeded",
-            runtimeSessionId: run.runtimeSessionId,
-            responseText: completedResponse.response,
-            detail: null,
-            ...(completedResponse.proposalId === undefined ? {} : { proposalId: completedResponse.proposalId }),
-            ...(completedResponse.execution === undefined ? {} : { execution: completedResponse.execution }),
-          }),
+      const executionSummary: ResidentCeoHistoryExecutionSummary = {
+        ...(completedResponse.execution ?? {
+          model: profile.model,
+          runtimeInstanceId: profile.runtimeInstanceId,
+          permissionMode: "read-only",
+        }),
+        sessionRotated,
+        rotationReason,
+        sessionTurnCount: (coldStart ? 0 : (profile.sessionTurnCount ?? 0)) + 1,
+      };
+      await historyStore.appendOrUpdate(
+        principalPersonId,
+        baseHistory(profile, {
           completedAt,
-        ),
+          status: "succeeded",
+          runtimeSessionId: run.runtimeSessionId,
+          responseText: completedResponse.response,
+          detail: null,
+          ...(completedResponse.proposalId === undefined ? {} : { proposalId: completedResponse.proposalId }),
+          execution: executionSummary,
+        }),
       );
+      const saved = await commitProfileMutation(principalPersonId, repoId, (current) => ({
+        ...residentCeoWakeReceipt({
+          profile: current,
+          wakeId,
+          cause,
+          requestedAt,
+          completedAt,
+          status: "succeeded",
+          runtimeSessionId: run.runtimeSessionId,
+          ...(peerRequestId === undefined ? {} : { peerRequestId }),
+          ...(current.repoId === profile.repoId &&
+          current.runtimeInstanceId === profile.runtimeInstanceId &&
+          current.model === profile.model
+            ? { persistentSessionId: completedResponse.persistentSessionId }
+            : {}),
+        }),
+        sessionStartedAt: coldStart ? requestedAt : (current.sessionStartedAt ?? requestedAt),
+        sessionTurnCount: (coldStart ? 0 : (current.sessionTurnCount ?? 0)) + 1,
+        lastInputTokens: completedResponse.execution?.inputTokens ?? null,
+        lastCachedInputTokens: completedResponse.execution?.cachedInputTokens ?? null,
+        lastRotationReason: rotationReason,
+      }));
       return {
         profile: saved,
         response: completedResponse.response,

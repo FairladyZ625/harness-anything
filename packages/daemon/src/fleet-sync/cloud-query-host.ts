@@ -13,6 +13,7 @@ import { localSettings, SETTINGS_ID, type AssignmentRelationLike } from "@harnes
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { withPgProjectionReadSession } from "@harness-anything/storage/pg/read-only";
+import type { ContentBlobStoreConfig } from "@harness-anything/storage/pg";
 import type { PgTaskQueryReader } from "../../../storage/src/pg/pg-task-query-reader.ts";
 import { createCloudDomainRoutes } from "./cloud-domain-routes.ts";
 import { createCloudQueryWorkerPool } from "./cloud-query-worker-pool.ts";
@@ -117,6 +118,8 @@ export interface CloudQueryHostOptions {
   readonly authorizer: CloudQueryAuthorizer;
   /** Deployment-owned repository admission. Values determine the PG tenant, project, epoch and reader scope. */
   readonly repositories: ReadonlyMap<string, ReadSession["scope"]>;
+  /** Optional per-repository external S3 content blob store configuration for dual-read routes. */
+  readonly repositoryBlobStores?: ReadonlyMap<string, ContentBlobStoreConfig>;
   /** Optional reader factory for embedded PG/PGlite or test hosts without a TCP connection string. */
   readonly openQueryReader?: (input: {
     readonly repoId: string;
@@ -252,12 +255,14 @@ export function createCloudQueryHost(options: CloudQueryHostOptions): CloudQuery
             const connectionString = options.pool.options?.connectionString;
             if (typeof connectionString !== "string" || connectionString.length === 0)
               throw new QueryFault(503, "query_store_unavailable");
+            const blobStore = options.repositoryBlobStores?.get(repoId);
             value = await workerPool.query(
               {
                 routeName: routeName!,
                 repoId,
                 scope,
                 connectionString,
+                ...(blobStore === undefined ? {} : { blobStore }),
                 search: url.searchParams.toString(),
                 personId,
                 statelessRoot: STATELESS_ROOT,

@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, wr
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
+  DomainConflictError,
   consumeKnownError,
   entitySlug,
   parseAgentDeclarationV1,
@@ -13,14 +14,6 @@ import {
 } from "@harness-anything/kernel";
 
 export type LocalAgentRecord = LocalAgentRecordV1;
-
-class LocalAgentStoreError extends Error {
-  readonly code: string;
-  constructor(code: string, message: string) {
-    super(message);
-    this.code = code;
-  }
-}
 
 function parsePendingTransfer(value: unknown): LocalAgentTransferIntent | undefined {
   if (value === undefined) return undefined;
@@ -130,7 +123,7 @@ export function writeLocalAgentDeclaration(
   const current = readLocalAgentRecord(userRoot, repoId, declaration.id),
     revision = current?.revision ?? 0;
   if (options.expectedVersion !== undefined && options.expectedVersion !== revision)
-    throw new LocalAgentStoreError(
+    throw new DomainConflictError(
       "revision_conflict",
       `Local Agent ${declaration.id} expected revision ${options.expectedVersion}, current revision is ${revision}.`,
     );
@@ -177,7 +170,7 @@ export function removeLocalAgentDeclaration(
   if (options?.expectedVersion !== undefined) {
     const revision = current?.revision ?? 0;
     if (revision !== options.expectedVersion)
-      throw new LocalAgentStoreError(
+      throw new DomainConflictError(
         "revision_conflict",
         `Local Agent ${agentId} expected revision ${options.expectedVersion}, current revision is ${revision}.`,
       );

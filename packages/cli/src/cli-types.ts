@@ -37,19 +37,5 @@ export type RuntimeBatchResult = {
   readonly resultText: string | null;
 };
 
-export type SquadRunAction = {
-  readonly kind: "squad-run";
-  readonly squadId: string;
-  readonly runtimeInstanceId: string;
-  readonly prompt?: string;
-  readonly effort?: string;
-  readonly model?: string;
-  readonly permissionMode?: string;
-  readonly mcpPolicy?: string;
-  readonly cwd: Readonly<Record<string, string>>;
-  readonly taskId: string;
-  readonly detach?: boolean;
-};
-
 export const runtimeBatchDefaultConcurrency = cliOperationalPolicy.defaultValue.batch.defaultConcurrency,
   runtimeBatchMaxConcurrency = cliOperationalPolicy.defaultValue.batch.maximumConcurrency;

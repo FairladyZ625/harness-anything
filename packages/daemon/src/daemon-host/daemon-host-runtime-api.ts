@@ -36,7 +36,7 @@ import {
   effectiveResidentCeoExecutionPolicy,
   isResidentCeoApprovalGateMode,
   isResidentCeoExecutionPolicy,
-  isResidentCeoWakeCause,
+  isResidentCeoHistoryCauseFilter,
   type ResidentCeoProposalStatus,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import { catalogRereadReceipt } from "./gui-catalog.ts";
@@ -246,24 +246,37 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       const service = residentCeoRuntime.service(repoId, auth);
       if (operation === "history") {
         const cause = payload.cause;
-        if (cause !== undefined && !isResidentCeoWakeCause(cause))
-          throw context.hostCodedError("invalid_field", "cause must be heartbeat, peer-request, or human-chat.");
+        if (cause !== undefined && !isResidentCeoHistoryCauseFilter(cause))
+          throw context.hostCodedError("invalid_field", "cause must be human-chat, peer-request, heartbeat, or all.");
         const limit = payload.limit;
         if (limit !== undefined && (!Number.isSafeInteger(limit) || Number(limit) < 1))
           throw context.hostCodedError("invalid_field", "limit must be a positive integer.");
-        const history = saved
-          ? await service.listHistory(
+        const cursor = payload.cursor;
+        if (cursor !== undefined && (typeof cursor !== "string" || cursor.trim().length === 0))
+          throw context.hostCodedError("invalid_field", "cursor must be a non-empty string.");
+        const page = saved
+          ? await service.listHistoryPage(
               principalPersonId,
               {
                 ...(cause === undefined ? {} : { cause }),
                 ...(limit === undefined ? {} : { limit: Number(limit) }),
+                ...(cursor === undefined ? {} : { cursor: cursor.trim() }),
               },
               repoId,
             )
-          : [];
+          : { entries: [], nextCursor: null, hasMore: false };
         return {
-          ...receipt(saved, formatResidentCeoHistorySummary(history)),
-          history: history as unknown as JsonObject[],
+          ...receipt(
+            saved,
+            formatResidentCeoHistorySummary(page.entries, {
+              nextCursor: page.nextCursor,
+              hasMore: page.hasMore,
+              hasCursor: cursor !== undefined,
+            }),
+          ),
+          history: page.entries as unknown as JsonObject[],
+          nextCursor: page.nextCursor,
+          hasMore: page.hasMore,
         };
       }
       if (operation === "proposals") {
@@ -292,6 +305,18 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
         const executionPolicy = payload.executionPolicy;
         if (executionPolicy !== undefined && !isResidentCeoExecutionPolicy(executionPolicy))
           throw context.hostCodedError("invalid_field", "executionPolicy must be advisory-only or approval-gated.");
+        for (const [field, minimum] of [
+          ["sessionIdleRotateSec", 0],
+          ["sessionMaxInputTokens", 1],
+          ["sessionMaxTurns", 1],
+        ] as const) {
+          const value = payload[field];
+          if (value !== undefined && (!Number.isSafeInteger(value) || Number(value) < minimum))
+            throw context.hostCodedError(
+              "invalid_field",
+              `${field} must be an integer greater than or equal to ${minimum}.`,
+            );
+        }
         const autoApproveSenders =
           payload.autoApproveSenders !== undefined
             ? Array.isArray(payload.autoApproveSenders) &&
@@ -342,6 +367,13 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           model,
           heartbeatIntervalSec:
             typeof payload.heartbeatIntervalSec === "number" ? payload.heartbeatIntervalSec : Number.NaN,
+          ...(typeof payload.sessionIdleRotateSec === "number"
+            ? { sessionIdleRotateSec: payload.sessionIdleRotateSec }
+            : {}),
+          ...(typeof payload.sessionMaxInputTokens === "number"
+            ? { sessionMaxInputTokens: payload.sessionMaxInputTokens }
+            : {}),
+          ...(typeof payload.sessionMaxTurns === "number" ? { sessionMaxTurns: payload.sessionMaxTurns } : {}),
           ...(executionPolicy === undefined ? {} : { executionPolicy }),
           ...(payload.defaultWorkId === null || typeof payload.defaultWorkId === "string"
             ? { defaultWorkId: payload.defaultWorkId }
@@ -365,6 +397,10 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
         const profile = await service.stop(principalPersonId, repoId);
         residentCeoRuntime.stopWatcher(repoId, principalPersonId);
         return receipt(profile, "Resident CEO stopped.");
+      }
+      if (operation === "reset-session") {
+        const profile = await service.resetSession(principalPersonId, repoId);
+        return receipt(profile, "Resident CEO session reset; the next wake will cold-start with a state digest.");
       }
       if (operation === "approve") {
         const proposalId = String(payload.proposalId ?? "").trim();
@@ -453,6 +489,9 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       const receipt = await cell.spawnRuntime(
         payload,
         await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
       );
       return annotateHostingCredentialNotice(receipt, payload, cell.status().rootDir, {
         repoId,
@@ -466,7 +505,13 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       await context.attemptHostRecovery(repoId);
       guardCenterRelocation(repoId, true);
       const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
-      return cell.cancelRuntime(payload, await context.binding(cell.status().rootDir, auth, undefined, repoId));
+      return cell.cancelRuntime(
+        payload,
+        await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
+      );
     },
     steerRuntime: async (repoId, payload, auth) => {
       const edgeReceipt = await runRemoteEdgeRuntime(repoId, "repo.agentRuntime.steer", payload, auth);
@@ -475,7 +520,13 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       await context.attemptHostRecovery(repoId);
       guardCenterRelocation(repoId, true);
       const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
-      return cell.steerRuntime(payload, await context.binding(cell.status().rootDir, auth, undefined, repoId));
+      return cell.steerRuntime(
+        payload,
+        await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
+      );
     },
     handoffRuntime: async (repoId, payload, auth) => {
       const edgeReceipt = await runRemoteEdgeRuntime(repoId, "repo.agentRuntime.handoff", payload, auth);
@@ -484,7 +535,13 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       await context.attemptHostRecovery(repoId);
       guardCenterRelocation(repoId, true);
       const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
-      return cell.handoffRuntime(payload, await context.binding(cell.status().rootDir, auth, undefined, repoId));
+      return cell.handoffRuntime(
+        payload,
+        await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
+      );
     },
     batchRuntime: async (repoId, payload, auth) => {
       context.requireHostMode(repoId, commandDescriptorForAction("runtime-batch"), auth);
@@ -534,6 +591,9 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       const receipt = await cell.runtimeIngress(
         action,
         await context.binding(cell.status().rootDir, auth, undefined, repoId),
+        undefined,
+        undefined,
+        auth.connectionSignal,
       );
       if (
         cell.status().mode === "local" &&
@@ -904,8 +964,10 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
                 const candidateTokenReader = createFleetReplicaAccessTokenReader({
                   config: edgeConfig,
                   configDir: fleetEdgeConfigDir(context.input.userRoot, authorityRepo.repoId),
-                  readUserAccessToken: async () =>
-                    resolveBoundAccessToken(await context.oidc.bind(auth, authorityRepo.canonicalRoot)),
+                  readUserAccessToken: async (rejectedAccessToken) =>
+                    resolveBoundAccessToken(
+                      await context.oidc.bind(auth, authorityRepo.canonicalRoot, undefined, rejectedAccessToken),
+                    ),
                 });
                 const discoveredLogin = context.oidc.discovery(edgeConfig.nodeId);
                 await announceSwitchoverCandidateToCenter({
@@ -1007,7 +1069,8 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             ? createFleetReplicaAccessTokenReader({
                 config: persistedConfig,
                 configDir: fleetEdgeConfigDir(context.input.userRoot, request.repoId),
-                readUserAccessToken: async () => resolveBoundAccessToken(await context.oidc.bind(auth, edgeRoot)),
+                readUserAccessToken: async (rejectedAccessToken) =>
+                  resolveBoundAccessToken(await context.oidc.bind(auth, edgeRoot, undefined, rejectedAccessToken)),
               })
             : undefined;
           return prefetchFleetEdgeMirror(
@@ -1062,8 +1125,10 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
               ...(matchingConfig?.loginCertificate ? { loginCertificate: matchingConfig.loginCertificate } : {}),
             },
             configDir: fleetEdgeConfigDir(context.input.userRoot, syncRequest.repoId),
-            readUserAccessToken: async () =>
-              resolveBoundAccessToken(await context.oidc.bind(auth, syncRequest.workspaceRoot)),
+            readUserAccessToken: async (rejectedAccessToken) =>
+              resolveBoundAccessToken(
+                await context.oidc.bind(auth, syncRequest.workspaceRoot, undefined, rejectedAccessToken),
+              ),
           });
         const receipt = await syncFleetEdgeMirror(
           { userRoot: context.input.userRoot, payload: effectiveSyncPayload },
@@ -1075,7 +1140,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           reconcile: async () => {
             const result = await context.forwardRuntime({
               repoId: syncRequest.repoId,
-              method: "repo.squad.control",
+              method: "repo.agentRuntime.overview",
               action: {},
               operation: "reconcile",
               auth: { transportKind: "unix-socket" },

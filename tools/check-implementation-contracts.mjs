@@ -4,6 +4,7 @@ import path from "node:path";
 import { entryPairs, entryValues, loadGateAllowlist } from "./gate-allowlists/load-gate-allowlist.mjs";
 import { hasContractEvidence, missingEventStoreEvidence } from "./implementation-contract-evidence.mjs";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { archivedSubmissionArtifactReadViolations } from "./archived-submission-artifact-read-contract.mjs";
 
 const root = process.cwd();
 const sourceFile = /\.(?:ts|tsx|mts|js|jsx|mjs|html)$/;
@@ -496,6 +497,8 @@ for (const file of files) {
     }
   }
 }
+
+for (const violation of archivedSubmissionArtifactReadViolations(root)) record(violation);
 
 if (violations.length > 0) {
   console.error("Implementation contract check failed:");

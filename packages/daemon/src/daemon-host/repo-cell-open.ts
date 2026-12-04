@@ -81,7 +81,6 @@ import type {
 } from "@harness-anything/application/internal/commands/entity-action-catalog-executor.ts";
 import { makeRuntimeSpawner, type RuntimeAttemptTerminal } from "./runtime-spawn.ts";
 import { withOnlineRuntimeSession } from "./runtime-online-binding.ts";
-import { makeRepoCellSquadCoordinator } from "./repo-cell-squad-coordinator.ts";
 import { reconcileAbandonedTaskWorktrees } from "./task-worktree.ts";
 import { makeAgentActionRuntime, makeSquadActionRuntime } from "./squad-action-runtime.ts";
 
@@ -457,6 +456,9 @@ export async function openRepoWriterCell(
   let handoffTaskLease: NonNullable<Parameters<typeof makeRuntimeSpawner>[0]["handoffTaskLease"]> = async () => {
     throw cellCodedError("runtime_preconditions_unavailable", "RepoCell task lease handoff is not ready.");
   };
+  let releaseParentTaskLease: NonNullable<
+    Parameters<typeof makeRuntimeSpawner>[0]["releaseParentTaskLease"]
+  > = async () => undefined;
   // Async work outlives its initiating RPC. Resolve the daemon's current local session at acceptance;
   // a device request must keep its own verified session and can never borrow this local one.
   const onlineBinding = async (binding: RepoCellBinding): Promise<RepoCellBinding> =>
@@ -542,7 +544,6 @@ export async function openRepoWriterCell(
         verticalId: verticalId ?? projectedRepositorySettings(projection)?.defaultVertical,
       }),
     onRuntimeOutcome: (event) => {
-      schedule(() => squadCoordinator.observeOutcome(event));
       outcomeWaiters.notify();
       input.onRuntimeOutcome?.(event);
     },
@@ -603,6 +604,7 @@ export async function openRepoWriterCell(
       return input.onAttemptTerminal?.(terminal);
     },
     handoffTaskLease: (handoff) => handoffTaskLease(handoff),
+    releaseParentTaskLease: (taskId, reason, binding) => releaseParentTaskLease(taskId, reason, binding),
     authorizeRuntimeContinuation: async (payload, binding, actionId) =>
       await authorizeRuntimeAction({ ...payload, kind: "runtime-spawn" }, binding, actionId),
     commitRuntimeInboxBundles: async (bundles, binding) => {
@@ -738,6 +740,11 @@ export async function openRepoWriterCell(
       get nodeTaskMaterializationPolicy() {
         return input.storage?.nodeTaskMaterializationPolicy;
       },
+      authoredTreeMaterialized: !(
+        input.storage &&
+        "materialize" in input.storage &&
+        input.storage.materialize === false
+      ),
     },
     rootDir,
     now,
@@ -757,9 +764,12 @@ export async function openRepoWriterCell(
     setKnownTaskIds: (value) => {
       knownTaskIds = value;
     },
-    getSquadCoordinator: () => squadCoordinator,
   });
-  const runtimeContext = Object.assign(extracted, { mode, runtimeSpawner });
+  const runtimeContext = Object.assign(extracted, {
+    mode,
+    runtimeSpawner,
+    shouldPreserveLeaseForThreadWaiting: runtimeSpawner.shouldPreserveLeaseForThreadWaiting,
+  });
   runtimeContext satisfies RepoCellRuntimeContext;
   const settings = makeRepoCellSettingsState({
       input: extracted.input,
@@ -854,11 +864,6 @@ export async function openRepoWriterCell(
       "runtime-session": runtimeSessionActionPreparer(() => projection),
     },
   };
-  const squadCoordinator = makeRepoCellSquadCoordinator(runtimeContext, {
-    readWorktreeSetup: () => readSettings().worktree,
-    authorizeRuntimeAction,
-    onlineBinding,
-  });
   const operationalContext = Object.defineProperty(runtimeContext, "settings", {
     value: settings,
     writable: true,
@@ -980,15 +985,9 @@ export async function openRepoWriterCell(
   let restoringRuntimes = true;
   scheduleBackgroundImmediate(() =>
     recoveryWork
-      .run(async () => {
-        const [recoveryResults, squadRecoveryDispatchIds] = await Promise.all([
-          runtimeSpawner.adopt(),
-          squadCoordinator.retentionProtectedDispatchIds(),
-        ]);
-        return { recoveryResults, squadRecoveryDispatchIds };
-      })
+      .run(async () => runtimeSpawner.adopt())
       .then(
-        ({ recoveryResults, squadRecoveryDispatchIds }) => {
+        (recoveryResults) => {
           if (state === "closed") return;
           const adoptionProtectedIds = recoveryResults.flatMap((entry) =>
             entry.outcome !== "settled" && entry.dispatchId !== null ? [entry.dispatchId] : [],
@@ -998,7 +997,7 @@ export async function openRepoWriterCell(
             projection: () => projection,
             readRetention: () => readEffectiveDispatchArchiveRetention(projection),
             schedule,
-            recoveryDispatchIds: [...squadRecoveryDispatchIds, ...adoptionProtectedIds],
+            recoveryDispatchIds: adoptionProtectedIds,
             onComplete: () => {
               if (state !== "closed") scheduleArchivedDispatchStreamCompaction(rootDir, schedule);
             },
@@ -1013,18 +1012,28 @@ export async function openRepoWriterCell(
         restoringRuntimes = false;
       }),
   );
-  schedule(() => squadCoordinator.reconcile());
-  // The close-run reconciliation, once more at attach: failed reclaims and rejected Squad children get another chance.
-  schedule(() =>
-    reconcileAbandonedTaskWorktrees(taskWorktreeInput(operationalContext), {
-      cancelSquadOrphans: () =>
-        squadCoordinator.cancelRejectedChildren({
-          readTask: (taskId) => projection.read(taskId).snapshot.task,
-          cancel: async (action, binding, actionId) =>
-            operationalContext.lifecycleAction(action, await authorizeRuntimeAction(action, binding, actionId)),
-        }),
-    }),
-  );
+  releaseParentTaskLease = async (taskId, reason, binding) => {
+    const action: RepoTaskAction = { kind: "task-release", taskId, reason };
+    const {
+      authorizationDecision: _staleAuth,
+      executionPrincipal: _staleExec,
+      ...restBinding
+    } = binding as RepoCellBinding & { readonly executionPrincipal?: unknown };
+    const releaseBinding: RepoCellBinding = {
+      ...restBinding,
+      actor: { principal: binding.actor.principal, executor: null },
+    };
+    const authorized = await authorizeRuntimeAction(action, releaseBinding, `task-thread-release:${taskId}:${now()}`);
+    await schedule(() => {
+      if (state === "closed") return;
+      const lease = projection.currentLease(taskId, now());
+      if (!lease || lease.phase !== "held") return;
+      operationalContext.lifecycleAction(action, authorized);
+    }, authorized);
+  };
+  scheduleBackgroundImmediate(() => runtimeSpawner.reconcileTaskThreads().then(() => undefined));
+  // The close-run reconciliation, once more at attach: failed reclaims get another chance.
+  schedule(() => reconcileAbandonedTaskWorktrees(taskWorktreeInput(operationalContext)));
 
   const apiContext = {
     canHibernate: () => {
@@ -1122,7 +1131,6 @@ export async function openRepoWriterCell(
     },
     now,
     executeAction: extracted.executeAction,
-    squadCoordinator,
     presetProcess,
     get runtimeReads() {
       return runtimeReads;
@@ -1148,6 +1156,7 @@ export async function openRepoWriterCell(
     lock,
   };
   const api = createRepoCellApi(apiContext);
+  api.liveRuntimeActivity = (runtimeSessionId: string) => runtimeSpawner.runtimeHandleActivity(runtimeSessionId);
   return Object.assign(api, {
     backup,
     pruneReplicationLog,

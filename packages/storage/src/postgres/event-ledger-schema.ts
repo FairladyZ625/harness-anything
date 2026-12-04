@@ -78,6 +78,94 @@ export const POSTGRES_EVENT_OCCURRED_MS_SCHEMA_STATEMENTS: readonly string[] = O
   postgresEventOccurredMsSchemaStatements(),
 );
 
+const CONTENT_BLOB_VALIDATE_CONSTRAINT_STATEMENTS: readonly string[] = Object.freeze([
+  "ALTER TABLE ha_content_blobs VALIDATE CONSTRAINT ha_content_blobs_storage_backend_check",
+  "ALTER TABLE ha_content_blobs VALIDATE CONSTRAINT ha_content_blobs_body_backend_check",
+]);
+
+/**
+ * Online-safe schema evolution for `ha_content_blobs` (dec_7570523882C3EEB5122A2B2388):
+ * adds `storage_backend` (`DEFAULT 'pg'`, O(1) metadata-only on PG 11+), drops `NOT NULL` on `body`,
+ * and replaces the legacy `CHECK (octet_length(body) = size)` with a dual-mode constraint.
+ * On PostgreSQL the lock-taking DDL only adds constraints `NOT VALID` (no table scan); the full-table
+ * `VALIDATE CONSTRAINT` scans are separate trailing statements. Callers must run the returned
+ * statements in autocommit mode for the ACCESS EXCLUSIVE lock to be released before validation.
+ */
+export function postgresContentBlobSchemaStatements(
+  capabilities: PgDialectCapabilities = STANDARD_POSTGRES_DIALECT_CAPABILITIES,
+): readonly string[] {
+  const addBackendConstraint =
+      capabilities.engine === "postgresql"
+        ? `ALTER TABLE ha_content_blobs
+             ADD CONSTRAINT ha_content_blobs_storage_backend_check
+             CHECK (storage_backend IN ('pg', 's3')) NOT VALID;`
+        : `ALTER TABLE ha_content_blobs
+             ADD CONSTRAINT ha_content_blobs_storage_backend_check
+             CHECK (storage_backend IN ('pg', 's3'));`,
+    addBodyBackendConstraint =
+      capabilities.engine === "postgresql"
+        ? `ALTER TABLE ha_content_blobs
+             ADD CONSTRAINT ha_content_blobs_body_backend_check
+             CHECK ((storage_backend = 'pg' AND body IS NOT NULL AND octet_length(body) = size)
+                 OR (storage_backend = 's3' AND body IS NULL)) NOT VALID;`
+        : `ALTER TABLE ha_content_blobs
+             ADD CONSTRAINT ha_content_blobs_body_backend_check
+             CHECK ((storage_backend = 'pg' AND body IS NOT NULL AND octet_length(body) = size)
+                 OR (storage_backend = 's3' AND body IS NULL));`;
+  return [
+    dialectAddColumnIfNotExistsSql(capabilities, "ha_content_blobs", "storage_backend", "text NOT NULL DEFAULT 'pg'"),
+    `DO $blob_mig$ DECLARE
+      con record;
+      has_body_not_null boolean;
+      has_backend_check boolean;
+      has_body_backend_check boolean;
+    BEGIN
+      SELECT a.attnotnull INTO has_body_not_null
+        FROM pg_catalog.pg_attribute a
+        JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+        WHERE c.relname = 'ha_content_blobs' AND pg_catalog.pg_table_is_visible(c.oid)
+          AND a.attname = 'body' AND NOT a.attisdropped;
+      IF COALESCE(has_body_not_null, false) THEN
+        ALTER TABLE ha_content_blobs ALTER COLUMN body DROP NOT NULL;
+      END IF;
+      FOR con IN
+        SELECT c.conname
+        FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'ha_content_blobs' AND pg_catalog.pg_table_is_visible(t.oid)
+          AND c.contype = 'c'
+          AND c.conname <> 'ha_content_blobs_body_backend_check'
+          AND c.conname <> 'ha_content_blobs_storage_backend_check'
+          AND pg_catalog.pg_get_constraintdef(c.oid) LIKE '%octet_length(body)%'
+      LOOP
+        EXECUTE format('ALTER TABLE ha_content_blobs DROP CONSTRAINT %I', con.conname);
+      END LOOP;
+      SELECT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'ha_content_blobs' AND pg_catalog.pg_table_is_visible(t.oid)
+          AND c.conname = 'ha_content_blobs_storage_backend_check'
+      ) INTO has_backend_check;
+      IF NOT has_backend_check THEN
+        ${addBackendConstraint}
+      END IF;
+      SELECT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_constraint c
+        JOIN pg_catalog.pg_class t ON t.oid = c.conrelid
+        WHERE t.relname = 'ha_content_blobs' AND pg_catalog.pg_table_is_visible(t.oid)
+          AND c.conname = 'ha_content_blobs_body_backend_check'
+      ) INTO has_body_backend_check;
+      IF NOT has_body_backend_check THEN
+        ${addBodyBackendConstraint}
+      END IF;
+    END $blob_mig$`,
+    // Phase 2 runs as separate statements after the DDL above has committed and released its
+    // ACCESS EXCLUSIVE lock: VALIDATE CONSTRAINT scans existing rows under SHARE UPDATE EXCLUSIVE only,
+    // so reads and writes continue. It is a no-op for constraints that are already valid.
+    ...(capabilities.engine === "postgresql" ? CONTENT_BLOB_VALIDATE_CONSTRAINT_STATEMENTS : []),
+  ];
+}
+
 function lsnSyncConfirmationStatements(capabilities: PgDialectCapabilities): readonly string[] {
   const signature = dialectLsnSyncFunctionSignature(capabilities),
     syncFunction = capabilities.supportsWalLsn
@@ -223,12 +311,18 @@ export function postgresEventLedgerSchemaStatements(
     project_id text NOT NULL,
     sha256 text NOT NULL,
     size bigint NOT NULL CHECK (size >= 0),
-    body bytea NOT NULL,
+    body bytea,
+    storage_backend text NOT NULL DEFAULT 'pg',
     ${scopeColumns()},
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, project_id, sha256),
-    CHECK (octet_length(body) = size)
+    CONSTRAINT ha_content_blobs_storage_backend_check CHECK (storage_backend IN ('pg', 's3')),
+    CONSTRAINT ha_content_blobs_body_backend_check CHECK (
+      (storage_backend = 'pg' AND body IS NOT NULL AND octet_length(body) = size)
+      OR (storage_backend = 's3' AND body IS NULL)
+    )
   )`,
+    ...postgresContentBlobSchemaStatements(capabilities),
     /* @gate-identity state-store/task.source.storage.src.postgres.event-ledger-schema.postgres-database */ `CREATE TABLE IF NOT EXISTS ha_document_heads (
     tenant_id text NOT NULL,
     project_id text NOT NULL,
@@ -281,7 +375,9 @@ export function postgresEventLedgerSchemaStatements(
     fence bigint NOT NULL, history text NOT NULL, ack text, acked_at text,
     ${scopeColumns()}, PRIMARY KEY(tenant_id,project_id,repo_id,node_id)
   )`,
-    ...POSTGRES_EVENT_LEDGER_TABLES.flatMap((tableName) => postgresScopeRlsStatements(tableName, { capabilities })),
+    ...POSTGRES_EVENT_LEDGER_TABLES.flatMap((tableName) =>
+      postgresScopeRlsStatements(tableName, { ifNotExists: true, capabilities }),
+    ),
     // Expansion also covers pre-trigger outcomes. Unknown pruned positions require a WAL proof.
     `UPDATE ha_command_outcomes o SET replication_sequence=p.sequence FROM ha_replication_positions p
     WHERE o.tenant_id=p.tenant_id AND o.project_id=p.project_id AND o.repo_id=p.repo_id

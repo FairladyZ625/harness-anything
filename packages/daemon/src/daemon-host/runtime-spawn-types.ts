@@ -76,7 +76,7 @@ export interface RuntimeProcess extends RuntimeExecutionObserver {
   readonly pid: number;
   readonly cloud?: never;
   readonly terminate: () => void;
-  readonly terminateTree?: () => Promise<void>;
+  readonly terminateTree?: (options?: { readonly graceMs?: number }) => Promise<void>;
   /** Live descendants of this runtime's root process, excluding the root itself. The probe
    *  reports unavailability as a failure result rather than an empty list: the watchdog must
    *  keep its historical deadline when the process table cannot be read. */
@@ -244,6 +244,7 @@ export type ActiveRuntime = {
   readonly mcpPolicy?: RuntimeMcpPolicy | null;
   readonly agent: Pick<RuntimeAgent, "id" | "name"> | null;
   readonly role: string | null;
+  readonly threadMode?: boolean;
   readonly delegatedBy: Pick<RuntimeAgent, "id" | "name"> | null;
   readonly squadId: string | null;
   readonly publicationOwner: "runtime" | "commander";
@@ -269,6 +270,10 @@ export type ActiveRuntime = {
   readonly stallTimeoutMs: number;
   /** Last provider event or workspace change observed by the owner daemon. */
   lastProgressAtMs: number;
+  /** Latest stdout chunk or progress clock. Streaming does not write a canonical event. */
+  lastOutputAtMs: number;
+  /** Last bounded canonical liveness heartbeat published for flowing output. */
+  lastCanonicalActivityAtMs: number;
   /** Last provider or workspace event that was real progress; reconnect attempts stay out so the
    * provider-unreachable judgment and the reconnect stamp share one clock. */
   lastRealProgressAtMs: number;
@@ -276,7 +281,7 @@ export type ActiveRuntime = {
   providerUnreachable: RuntimeProviderUnreachable | null;
   workspaceActivityCount: number;
   stalledAt: string | null;
-  recordProviderProgress: (() => void) | null;
+  recordProviderProgress: (() => void | Promise<void>) | null;
   recordWorkspaceProgress: ((observedAtMs?: number) => void | Promise<void>) | null;
   /** Whether the underlying worker host emits correlated remote steer outcome records (F17). */
   readonly steerReceiptCapable?: boolean;
@@ -418,6 +423,12 @@ export interface RemoteRuntimePersistence {
     readonly reviewId: string;
     readonly runtimeSessionId: string;
   }) => Promise<boolean>;
+  /** Read the center-published Decision Review through the edge replica after settlement. */
+  readonly decisionReviewRegistered?: (input: {
+    readonly decisionId: string;
+    readonly digest: string;
+    readonly dispatchId: string;
+  }) => Promise<boolean>;
   /** The center receipt for the cancellation event most recently published by this edge. */
   readonly runtimeControlReceipt?: (runtimeSessionId: string) => JsonObject | null;
   readonly taskContext: (
@@ -427,6 +438,7 @@ export interface RemoteRuntimePersistence {
     onClaimed?: (release: () => Promise<void>) => void,
     /** Settlement reads the existing replica; only a new mission requires the center's serving cut. */
     purpose?: "settlement",
+    arrangementId?: string,
   ) => Promise<{
     readonly executionId: string;
     readonly reviewerSubmission?: Parameters<typeof import("@harness-anything/kernel").submissionDigest>[0];
@@ -479,6 +491,10 @@ export interface RemoteRuntimePersistence {
     readonly receipt: JsonObject;
   }>;
   readonly archive: (archive: RuntimeDispatchArchive) => Promise<{ readonly outcome: string }>;
+  /** Edge-side turn-end continuation consumer for Center-persisted `task:<id>` queued steers. */
+  readonly consumeRemoteQueuedSteers?: (
+    trigger: import("./runtime-remote-queued-steer.ts").RemoteQueuedSteerTrigger,
+  ) => Promise<void>;
 }
 
 export interface RuntimeDispatchOwnerEvidence {
@@ -595,6 +611,8 @@ export interface RuntimeSpawnerInput {
     readonly fromRuntimeSessionId: string | null;
     readonly binding: RuntimeBinding;
   }) => Promise<{ readonly binding: RuntimeBinding; readonly releaseUnadmittedLease: () => Promise<void> }>;
+  /** Releases a persistent Commander thread's parent task lease when a waiting TTL converges/expires. */
+  readonly releaseParentTaskLease?: (taskId: string, reason: string, binding: RuntimeBinding) => Promise<void>;
   /** Re-authorizes a persisted provider continuation before admitting its next attempt. */
   readonly authorizeRuntimeContinuation?: (
     payload: JsonObject,

@@ -5,7 +5,14 @@ import { taskIncludedByNodeMaterializationPolicy } from "@harness-anything/kerne
 import type { TaskProjectionQueries } from "@harness-anything/kernel/internal/ports/task-projection.ts";
 import type { StorageScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
 import type { NodeTaskMaterializationPolicy } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
+import type { ContentBlobStoreConfig } from "./postgres/content-blob-store.ts";
 export type { StorageScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
+export type {
+  ContentBlobStoreConfig,
+  S3BlobStoreConfig,
+  S3BlobStoreCredentialsConfig,
+  S3BlobStoreCredentialsFromEnvConfig,
+} from "./postgres/content-blob-store.ts";
 
 export interface SqliteStorageBackendConfig {
   readonly backend?: "sqlite";
@@ -24,6 +31,8 @@ export interface PostgresStorageBackendConfig {
   /** Centers without agents may leave their authored tree unmaterialized. */
   readonly materialize?: boolean;
   readonly nodeTaskMaterializationPolicy?: NodeTaskMaterializationPolicy;
+  /** Optional external S3-compatible content blob store for Claim-Check offloading. */
+  readonly blobStore?: ContentBlobStoreConfig;
 }
 
 export interface PGliteStorageBackendConfig {

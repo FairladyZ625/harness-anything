@@ -68,6 +68,7 @@ export interface FleetLoginAuthority {
 }
 export const FLEET_SESSION_CAPABILITY = {
   extendedLoginAuthority: "login-authority-extended-v1",
+  deliveryBundle: "delivery-bundle-v1",
 } as const;
 export type FleetTaskAction = Readonly<Record<string, unknown>> & { readonly kind: FleetTaskCommandKind };
 // Closed per-kind action surface: every field of a fleet task command must be
@@ -88,6 +89,7 @@ export const fleetBusinessOperationalReadMethods = [
   "repo.task.read",
   "repo.tasks.document.read",
   "repo.tasks.documents.list",
+  "repo.tasks.submissionArtifacts.read",
   "observe.tail",
   "repo.events.read",
   "repo.agentRuntime.events.read",
@@ -226,6 +228,7 @@ export type FleetFrameV1 =
         originPushUrls: readonly string[];
         defaultBranch: string | null;
         defaultBranchCommit: string | null;
+        deliveryBundleSupported?: boolean;
         lineage?: {
           readonly ledgerGeneration: number;
           readonly tipHash: string | null;
@@ -301,6 +304,7 @@ export type FleetFrameV1 =
       {
         executionCredential?: string;
         artifact?: FleetDescriptor;
+        deliveryBundle?: FleetDescriptor;
         writerEpoch: number;
         opId: string;
         repoId: string;
@@ -655,6 +659,7 @@ export class FleetUtf8LineDecoder {
 }
 type RecordValue = Readonly<Record<string, unknown>>;
 type Check = (value: unknown) => boolean;
+type FrameCheck = (value: unknown, inbound?: boolean) => boolean;
 const id: Check = (value) => typeof value === "string" && /^[A-Za-z0-9_-]{1,96}$/u.test(value),
   text: Check = (value) => typeof value === "string" && value.length > 0 && value.length <= 512;
 const uint: Check = (value) => Number.isSafeInteger(value) && Number(value) >= 0,
@@ -666,9 +671,9 @@ const bodyText: Check = (value) => typeof value === "string" && value.length > 0
 const accessToken: Check = (value) =>
   typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 16 * 1024;
 const nullable =
-    (check: Check): Check =>
-    (value) =>
-      value === null || check(value),
+    (check: FrameCheck): FrameCheck =>
+    (value, inbound = false) =>
+      value === null || check(value, inbound),
   one =
     (...values: readonly unknown[]): Check =>
     (value) =>
@@ -681,18 +686,38 @@ const shape =
     record(value) &&
     Object.keys(value).length === Object.keys(fields).length &&
     Object.entries(fields).every(([key, check]) => Object.hasOwn(value, key) && check(value[key]));
-const loginAuthority: Check = (value) =>
+const responseShape =
+  (
+    fields: Readonly<Record<string, FrameCheck>>,
+    required: readonly string[],
+    retiredFields: readonly string[] = [],
+  ): FrameCheck =>
+  (value, inbound = false) =>
+    record(value) &&
+    required.every((field) => Object.hasOwn(value, field)) &&
+    retiredFields.every((field) => !Object.hasOwn(value, field)) &&
+    Object.entries(value).every(([field, entry]) =>
+      Object.hasOwn(fields, field) ? fields[field]!(entry, inbound) : inbound,
+    );
+const requiredResponseShape = (
+  fields: Readonly<Record<string, FrameCheck>>,
+  retiredFields: readonly string[] = [],
+): FrameCheck => responseShape(fields, Object.keys(fields), retiredFields);
+const loginAuthority: FrameCheck = (value, inbound = false) =>
   record(value) &&
-  Object.keys(value).length >= 3 &&
-  Object.keys(value).length <= 6 &&
+  (inbound || (Object.keys(value).length >= 3 && Object.keys(value).length <= 6)) &&
   typeof value.url === "string" &&
   typeof value.realm === "string" &&
   typeof value.clientId === "string" &&
-  Object.values(value).every((field) => typeof field === "string");
+  (inbound
+    ? Object.entries(value).every(
+        ([field, entry]) => !["certificate", "servername", "browserUrl"].includes(field) || typeof entry === "string",
+      )
+    : Object.values(value).every((field) => typeof field === "string"));
 const array =
-  (check: Check, maximum: number = FLEET_PAGE_ROWS): Check =>
-  (value) =>
-    Array.isArray(value) && value.length <= maximum && value.every(check);
+  (check: FrameCheck, maximum: number = FLEET_PAGE_ROWS): FrameCheck =>
+  (value, inbound = false) =>
+    Array.isArray(value) && value.length <= maximum && value.every((item) => check(item, inbound));
 const logicalPath: Check = (value) =>
   typeof value === "string" &&
   value === value.normalize("NFC") &&
@@ -1076,7 +1101,6 @@ const scheduleActionShapes: Readonly<Record<string, Check>> = {
 const runtimeEventType = one(
   "runtime_installation_observed",
   "runtime_dispatch_requested",
-  "runtime_squad_run_observed",
   "runtime_session_started",
   "runtime_session_provider_bound",
   "runtime_session_task_bound",
@@ -1093,7 +1117,7 @@ const runtimeDispatchContext = optionalShape(
 const docChange = shape({ path: logicalPath, baseBlobSha256: nullable(sha64), policyId: text, candidate: descriptor });
 const common = { schema: text, messageId: id } as const,
   reply = { ...common, inReplyTo: id } as const;
-const schemas: Readonly<Record<string, Check>> = {
+const schemas: Readonly<Record<string, FrameCheck>> = {
   // accessToken is validated separately below and deliberately excluded from the
   // closed-schema payload so the secret never enters generic shape validation.
   "fleet.edge.link.create/v1": shape({ ...common, repoId: id, repoIds: array(id) }),
@@ -1104,10 +1128,10 @@ const schemas: Readonly<Record<string, Check>> = {
       "nodeId",
     ]),
   }),
-  "fleet.node.unregister.result/v1": shape({ ...reply, result: record }),
-  "fleet.edge.link.created/v1": shape({
+  "fleet.node.unregister.result/v1": requiredResponseShape({ ...reply, result: record }),
+  "fleet.edge.link.created/v1": requiredResponseShape({
     ...reply,
-    result: shape({
+    result: requiredResponseShape({
       ok: (value) => value === true,
       joinId: id,
       state: (value) => value === "pending",
@@ -1120,6 +1144,7 @@ const schemas: Readonly<Record<string, Check>> = {
     ["schema", "messageId", "joinId"],
   ),
   "fleet.edge.join.status/v1": shape({ ...common, joinId: id }),
+  // Pre-session recovery status stays strictly closed and credential-free.
   "fleet.edge.join.status.result/v1": optionalShape(
     {
       ...reply,
@@ -1129,33 +1154,32 @@ const schemas: Readonly<Record<string, Check>> = {
     },
     ["schema", "messageId", "inReplyTo", "joinId", "state"],
   ),
-  "fleet.edge.join.result/v1": shape({
+  "fleet.edge.join.result/v1": requiredResponseShape({
     ...reply,
     joinId: id,
     nodeId: id,
     personId: id,
     credential: text,
     repositories: array(
-      (value) =>
-        optionalShape(
-          {
-            repoId: id,
-            harnessYaml: bodyText,
-            originUrl: nullable(text),
-            originAddress: nullable(text),
-            originPushUrls: array(text, 16),
-            defaultBranch: nullable(text),
-            defaultBranchCommit: nullable(gitCommitSha),
-          },
-          ["repoId", "harnessYaml", "originUrl", "originPushUrls", "defaultBranch", "defaultBranchCommit"],
-        )(value),
+      responseShape(
+        {
+          repoId: id,
+          harnessYaml: bodyText,
+          originUrl: nullable(text),
+          originAddress: nullable(text),
+          originPushUrls: array(text, 16),
+          defaultBranch: nullable(text),
+          defaultBranchCommit: nullable(gitCommitSha),
+        },
+        ["repoId", "harnessYaml", "originUrl", "originPushUrls", "defaultBranch", "defaultBranchCommit"],
+      ),
       64,
     ),
   }),
   "fleet.device.sessions.revoke/v1": shape(common),
-  "fleet.device.sessions.revoked/v1": shape(reply),
+  "fleet.device.sessions.revoked/v1": requiredResponseShape(reply),
   "fleet.device.login/v1": shape({ ...common, userCode: text, createdAt: uint, expiresAt: uint, pending: boolean }),
-  "fleet.device.login.result/v1": shape(reply),
+  "fleet.device.login.result/v1": requiredResponseShape(reply),
   "fleet.session.hello/v1": optionalShape(
     {
       ...common,
@@ -1176,7 +1200,7 @@ const schemas: Readonly<Record<string, Check>> = {
     },
     ["schema", "messageId", "protocolVersion", "nodeId", "credential"],
   ),
-  "fleet.session.ready/v1": optionalShape(
+  "fleet.session.ready/v1": responseShape(
     {
       ...reply,
       sessionId: id,
@@ -1201,7 +1225,7 @@ const schemas: Readonly<Record<string, Check>> = {
     },
     ["schema", "messageId", "repoId"],
   ),
-  "fleet.repo.metadata.result/v1": optionalShape(
+  "fleet.repo.metadata.result/v1": responseShape(
     {
       ...reply,
       personId: id,
@@ -1215,7 +1239,8 @@ const schemas: Readonly<Record<string, Check>> = {
       originPushUrls: array(text, 16),
       defaultBranch: nullable(text),
       defaultBranchCommit: nullable(gitCommitSha),
-      lineage: shape({
+      deliveryBundleSupported: boolean,
+      lineage: requiredResponseShape({
         ledgerGeneration: uint,
         tipHash: nullable((value) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value)),
         revision: uint,
@@ -1236,9 +1261,11 @@ const schemas: Readonly<Record<string, Check>> = {
       "defaultBranch",
       "defaultBranchCommit",
     ],
+    // Retired static-assignment authority fields must remain rejected at the wire boundary.
+    ["scope", "expiresAt"],
   ),
   "fleet.receipt.get/v1": shape({ ...common, repoId: id, opId: id }),
-  "fleet.receipt.result/v1": shape({ ...reply, opId: id, receipt: record }),
+  "fleet.receipt.result/v1": requiredResponseShape({ ...reply, opId: id, receipt: record }),
   "fleet.blob.get/v1": optionalShape(
     {
       ...common,
@@ -1249,7 +1276,7 @@ const schemas: Readonly<Record<string, Check>> = {
     },
     ["schema", "messageId", "repoId", "sha256"],
   ),
-  "fleet.blob.get.result/v1": shape({
+  "fleet.blob.get.result/v1": requiredResponseShape({
     ...reply,
     repoId: id,
     sha256: sha64,
@@ -1259,7 +1286,7 @@ const schemas: Readonly<Record<string, Check>> = {
     eof: boolean,
   }),
   "fleet.upload.begin/v1": shape({ ...common, repoId: id, opId: id, content: blob }),
-  "fleet.upload.ready/v1": shape({
+  "fleet.upload.ready/v1": requiredResponseShape({
     ...reply,
     uploadId: id,
     resumeOffset: uint,
@@ -1268,7 +1295,7 @@ const schemas: Readonly<Record<string, Check>> = {
   }),
   "fleet.upload.chunk/v1": shape({ ...common, uploadId: id, opId: id, offset: uint, dataBase64: base64 }),
   "fleet.upload.finish/v1": shape({ ...common, uploadId: id, opId: id }),
-  "fleet.upload.result/v1": shape({
+  "fleet.upload.result/v1": requiredResponseShape({
     ...reply,
     status: one("staged", "already_staged"),
     descriptor,
@@ -1288,7 +1315,7 @@ const schemas: Readonly<Record<string, Check>> = {
     },
     ["schema", "messageId", "opId", "repoId", "executionId", "writerEpoch", "baseLedgerSha", "changes"],
   ),
-  "fleet.doc.result/v1": shape({
+  "fleet.doc.result/v1": requiredResponseShape({
     ...reply,
     outcome: one("applied", "pending", "no_changes", "op_rejected", "indeterminate"),
     opId: text,
@@ -1306,13 +1333,14 @@ const schemas: Readonly<Record<string, Check>> = {
       taskId: nullable(id),
       action: taskAction,
       artifact: descriptor,
+      deliveryBundle: descriptor,
       docChanges: nullable(array(docChange, 128)),
       mirrorBaseCut: nullable(mirrorBaseCutShape),
       executionCredential: text,
     },
     ["schema", "messageId", "writerEpoch", "opId", "repoId", "taskId", "action", "docChanges", "mirrorBaseCut"],
   ),
-  "fleet.task.result/v1": optionalShape(
+  "fleet.task.result/v1": responseShape(
     {
       ...reply,
       outcome: one("applied", "op_rejected"),
@@ -1324,6 +1352,8 @@ const schemas: Readonly<Record<string, Check>> = {
       receipt: nullable(record),
     },
     ["schema", "messageId", "inReplyTo", "outcome", "opId", "revision", "replicationSequence", "code", "receipt"],
+    // Retired broker fields must remain rejected at the wire boundary.
+    ["queuePosition", "lease"],
   ),
   "fleet.schedule.command/v1": shape({
     ...common,
@@ -1333,7 +1363,7 @@ const schemas: Readonly<Record<string, Check>> = {
     scheduleId: id,
     action: scheduleAction,
   }),
-  "fleet.schedule.result/v1": shape({
+  "fleet.schedule.result/v1": requiredResponseShape({
     ...reply,
     opId: id,
     outcome: one("applied", "pending", "no_changes", "op_rejected", "indeterminate"),
@@ -1352,21 +1382,25 @@ const schemas: Readonly<Record<string, Check>> = {
     result: nullable(descriptor),
     dispatchContext: nullable(runtimeDispatchContext),
   }),
-  "fleet.runtime.event.result/v1": shape({
+  "fleet.runtime.event.result/v1": requiredResponseShape({
     ...reply,
     replicationSequence: nullable(uint),
     event: nullable(record),
     receipt: record,
   }),
   "fleet.runtime.archive/v1": shape({ ...common, writerEpoch: uint, repoId: id, opId: id, archive: record }),
-  "fleet.runtime.archive.result/v1": shape({ ...reply, replicationSequence: nullable(uint), receipt: record }),
+  "fleet.runtime.archive.result/v1": requiredResponseShape({
+    ...reply,
+    replicationSequence: nullable(uint),
+    receipt: record,
+  }),
   "fleet.operational.read/v1": shape({
     ...common,
     repoId: id,
     method: one(...fleetOperationalReadMethods),
     payload: record,
   }),
-  "fleet.operational.read.result/v1": optionalShape({ ...reply, result: record, versionWarning: text }, [
+  "fleet.operational.read.result/v1": responseShape({ ...reply, result: record, versionWarning: text }, [
     "schema",
     "messageId",
     "inReplyTo",
@@ -1405,7 +1439,7 @@ const schemas: Readonly<Record<string, Check>> = {
     },
     ["schema", "messageId", "repoId", "targetExternalUrl", "targetLoginUrl", "targetSpkiSha256"],
   ),
-  "fleet.switchover.candidate.register.result/v1": shape({
+  "fleet.switchover.candidate.register.result/v1": requiredResponseShape({
     ...reply,
     repoId: id,
     nodeId: text,
@@ -1428,7 +1462,7 @@ const schemas: Readonly<Record<string, Check>> = {
     },
     ["schema", "messageId", "repoId", "expectedTargetNodeId"],
   ),
-  "fleet.switchover.status.result/v1": shape({
+  "fleet.switchover.status.result/v1": requiredResponseShape({
     ...reply,
     repoId: id,
     nodeId: text,
@@ -1438,7 +1472,7 @@ const schemas: Readonly<Record<string, Check>> = {
     availableDiskBytes: uint,
     writerEpoch: uint,
     cut: nullable(
-      shape({
+      requiredResponseShape({
         repoId: id,
         revision: uint,
         tipHash: text,
@@ -1458,7 +1492,7 @@ const schemas: Readonly<Record<string, Check>> = {
     slots: array(switchoverReplicationSlotShape, 512),
     cededProof: switchoverCededProofShape,
   }),
-  "fleet.switchover.slots.stage.result/v1": shape({
+  "fleet.switchover.slots.stage.result/v1": requiredResponseShape({
     ...reply,
     repoId: id,
     switchoverId: text,
@@ -1511,9 +1545,9 @@ const schemas: Readonly<Record<string, Check>> = {
       "cededProof",
     ],
   ),
-  "fleet.switchover.activate.result/v1": shape({
+  "fleet.switchover.activate.result/v1": requiredResponseShape({
     ...reply,
-    activation: shape({
+    activation: requiredResponseShape({
       switchoverId: text,
       repoId: id,
       oldEpoch: positiveInt,
@@ -1535,30 +1569,25 @@ const schemas: Readonly<Record<string, Check>> = {
     cededEpoch: positiveInt,
     cededProof: switchoverCededProofShape,
   }),
-  "fleet.switchover.invalidate.result/v1": shape({
+  "fleet.switchover.invalidate.result/v1": requiredResponseShape({
     ...reply,
     targetNeverActivated: boolean,
     targetInvalidated: boolean,
     observedTargetEpoch: uint,
   }),
-  "fleet.error/v1": optionalShape(
+  "fleet.error/v1": responseShape(
     {
       ...reply,
       code: text,
       message: bodyText,
       retryable: (value) => typeof value === "boolean",
       resumeOffset: nullable(uint),
-      centerMoved: optionalShape({ newExternalUrl: text, newLoginUrl: text, newEpoch: uint, spkiSha256: text }, [
-        "newExternalUrl",
-        "newLoginUrl",
-        "newEpoch",
-        "spkiSha256",
-      ]),
+      centerMoved: requiredResponseShape({ newExternalUrl: text, newLoginUrl: text, newEpoch: uint, spkiSha256: text }),
     },
     ["schema", "messageId", "inReplyTo", "code", "message", "retryable", "resumeOffset"],
   ),
 };
-function validateFleetFrame(value: unknown): FleetFrameV1 {
+function validateFleetFrame(value: unknown, inbound: boolean): FleetFrameV1 {
   const payload = record(value)
     ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== "accessToken" && key !== "humanClientId"))
     : value;
@@ -1574,7 +1603,7 @@ function validateFleetFrame(value: unknown): FleetFrameV1 {
     (value.humanClientId !== undefined &&
       (typeof value.humanClientId !== "string" || value.humanClientId.length === 0)) ||
     typeof value.schema !== "string" ||
-    !schemas[value.schema]?.(payload)
+    !schemas[value.schema]?.(payload, inbound)
   )
     throw new FleetContractError(
       `Fleet frame violates closed schema ${record(value) ? String(value.schema) : "unknown"}` +
@@ -1607,25 +1636,28 @@ export function parseFleetFrame(input: string | unknown): FleetFrameV1 {
   } catch {
     throw new FleetContractError("Fleet frame is not valid JSON");
   }
-  const parsed = validateFleetFrame(value);
+  const parsed = validateFleetFrame(value, true);
   if (Buffer.byteLength(JSON.stringify(value)) > FLEET_FRAME_BYTES)
     throw new FleetContractError("Fleet frame exceeds 98304 bytes");
   return parsed;
 }
 export function serializeFleetFrame(value: unknown): string {
-  return `${JSON.stringify(parseFleetFrame(value))}\n`;
+  const frame = validateFleetFrame(value, false);
+  const encoded = JSON.stringify(frame);
+  if (Buffer.byteLength(encoded) > FLEET_FRAME_BYTES) throw new FleetContractError("Fleet frame exceeds 98304 bytes");
+  return `${encoded}\n`;
 }
 
 /** Serializes one validated logical frame before it is encoded as transfer envelopes. */
 export function serializeFleetTransferPayload(value: FleetFrameV1): Buffer {
-  const payload = Buffer.from(JSON.stringify(validateFleetFrame(value)));
+  const payload = Buffer.from(JSON.stringify(validateFleetFrame(value, false)));
   if (payload.byteLength > FLEET_UPLOAD_MAX_BYTES)
     throw new FleetContractError("Fleet transfer payload exceeds 64 MiB");
   return payload;
 }
 /** Counts JSON UTF-8 bytes without materializing the complete string or buffer. */
 export function measureFleetTransferPayload(value: FleetFrameV1): number {
-  const frame = validateFleetFrame(value),
+  const frame = validateFleetFrame(value, false),
     active = new Set<object>();
   const stringBytes = (text: string): number => {
     let bytes = 2;
@@ -1695,5 +1727,5 @@ export function parseFleetTransferPayload(input: Uint8Array): FleetFrameV1 {
   } catch {
     throw new FleetContractError("Fleet transfer payload is not valid UTF-8 JSON");
   }
-  return validateFleetFrame(value);
+  return validateFleetFrame(value, true);
 }

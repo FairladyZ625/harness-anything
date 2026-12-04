@@ -191,30 +191,10 @@ function evaluateCriterion(
       status: "invocation-required",
       nextActions: [`Use expectedVersion ${input.entity.revision} when assigning squad/${input.entity.id}.`],
     };
-  if (
-    criterionRef === "squad/task-mission-ready" ||
-    criterionRef === "squad/task-run-available" ||
-    criterionRef === "squad/execution-lease-holder" ||
-    criterionRef === "squad/execution-lease-reacquisition" ||
-    criterionRef === "squad/leader-dispatch"
-  )
+  if (criterionRef === "squad/run-id" || criterionRef === "squad/run-present")
     return {
       status: "invocation-required",
-      nextActions: [`Supply a task and runtime instance, then run ${squadActionUsage(action, input.entity.id)}.`],
-    };
-  if (
-    criterionRef === "squad/run-id" ||
-    criterionRef === "squad/run-present" ||
-    criterionRef === "squad/run-owner" ||
-    criterionRef === "squad/cancellation-complete"
-  )
-    return {
-      status: "invocation-required",
-      nextActions: [
-        criterionRef === "squad/cancellation-complete"
-          ? "Invoke cancellation with a concrete squad run handle to evaluate runtime settlement."
-          : "Use the squad run handle returned by ha squad run to evaluate this predicate.",
-      ],
+      nextActions: ["Supply a historical squad run handle to evaluate this predicate."],
     };
   throw new Error(`Squad Action ${action.id} criterion ${criterionRef} has no capability classification.`);
 }

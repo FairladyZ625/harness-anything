@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { ResidentCeoHistoryEntryRead, ResidentCeoWakeCause } from "../../api-client.ts";
 import { t } from "../../i18n/index.tsx";
 import { formatListTime, formatTime } from "../../model/time.ts";
@@ -9,7 +9,7 @@ import { Empty } from "../../components/primitives/Empty.tsx";
 import { KV, KVRow } from "../../components/primitives/Fields.tsx";
 import { StatusTag, type StatusTone } from "../../components/primitives/StatusTag.tsx";
 
-type TimelineFilter = "all" | ResidentCeoWakeCause;
+export type ResidentCeoTimelineFilter = "conversations" | ResidentCeoWakeCause | "all";
 
 function wakeStatusTone(status: ResidentCeoHistoryEntryRead["status"]): StatusTone {
   switch (status) {
@@ -31,6 +31,15 @@ function causeLabel(cause: ResidentCeoWakeCause): string {
     case "heartbeat":
       return t("residentCeo.cause.heartbeat");
   }
+}
+
+export function matchesResidentCeoTimelineFilter(
+  cause: ResidentCeoWakeCause,
+  filter: ResidentCeoTimelineFilter,
+): boolean {
+  if (filter === "conversations") return cause === "human-chat" || cause === "peer-request";
+  if (filter === "all") return true;
+  return cause === filter;
 }
 
 function ExecutionDetails({
@@ -95,25 +104,53 @@ function ExecutionDetails({
 
 export function ResidentCeoTimeline({
   entries,
+  filter,
   configured,
+  hasMore,
+  loadingOlder,
+  hasLoadedOlder,
+  loadOlderError,
+  onFilterChange,
+  onLoadOlder,
   onNavigateEntity,
 }: {
   readonly entries: readonly ResidentCeoHistoryEntryRead[];
+  readonly filter: ResidentCeoTimelineFilter;
   readonly configured: boolean;
+  readonly hasMore: boolean;
+  readonly loadingOlder: boolean;
+  readonly hasLoadedOlder: boolean;
+  readonly loadOlderError: string | null;
+  readonly onFilterChange: (next: ResidentCeoTimelineFilter) => void;
+  readonly onLoadOlder: () => void;
   readonly onNavigateEntity: (ref: string) => void;
 }) {
-  const [filter, setFilter] = useState<TimelineFilter>("all");
   const [expandedDetails, setExpandedDetails] = useState<Readonly<Record<string, boolean>>>(() => ({}));
   const [expandedHeartbeats, setExpandedHeartbeats] = useState<Readonly<Record<string, boolean>>>(() => ({}));
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const pendingAnchorRef = useRef<{ readonly prevHeight: number; readonly prevTop: number } | null>(null);
 
-  const counts = {
-    all: entries.length,
-    "human-chat": entries.filter((item) => item.cause === "human-chat").length,
-    "peer-request": entries.filter((item) => item.cause === "peer-request").length,
-    heartbeat: entries.filter((item) => item.cause === "heartbeat").length,
+  const visible = entries.filter((item) => matchesResidentCeoTimelineFilter(item.cause, filter));
+
+  useLayoutEffect(() => {
+    const anchor = pendingAnchorRef.current;
+    const container = scrollContainerRef.current;
+    if (!anchor || !container || loadingOlder) return;
+    pendingAnchorRef.current = null;
+    const delta = container.scrollHeight - anchor.prevHeight;
+    if (delta > 0) {
+      container.scrollTop = anchor.prevTop + delta;
+    }
+  }, [entries, loadingOlder]);
+
+  const triggerLoadOlder = () => {
+    if (!hasMore || loadingOlder) return;
+    const container = scrollContainerRef.current;
+    if (container) {
+      pendingAnchorRef.current = { prevHeight: container.scrollHeight, prevTop: container.scrollTop };
+    }
+    onLoadOlder();
   };
-
-  const visible = filter === "all" ? entries : entries.filter((item) => item.cause === filter);
 
   const toggleDetail = (wakeId: string) => {
     setExpandedDetails((prev) => ({ ...prev, [wakeId]: !prev[wakeId] }));
@@ -123,11 +160,12 @@ export function ResidentCeoTimeline({
     setExpandedHeartbeats((prev) => ({ ...prev, [wakeId]: !prev[wakeId] }));
   };
 
-  const filterButtons: readonly { readonly id: TimelineFilter; readonly label: string; readonly count: number }[] = [
-    { id: "all", label: t("residentCeo.filter.all"), count: counts.all },
-    { id: "human-chat", label: t("residentCeo.filter.humanChat"), count: counts["human-chat"] },
-    { id: "peer-request", label: t("residentCeo.filter.peerRequest"), count: counts["peer-request"] },
-    { id: "heartbeat", label: t("residentCeo.filter.heartbeat"), count: counts.heartbeat },
+  const filterButtons: readonly { readonly id: ResidentCeoTimelineFilter; readonly label: string }[] = [
+    { id: "conversations", label: t("residentCeo.filter.conversations") },
+    { id: "human-chat", label: t("residentCeo.filter.humanChat") },
+    { id: "peer-request", label: t("residentCeo.filter.peerRequest") },
+    { id: "heartbeat", label: t("residentCeo.filter.heartbeat") },
+    { id: "all", label: t("residentCeo.filter.all") },
   ];
 
   return (
@@ -141,15 +179,55 @@ export function ResidentCeoTimeline({
             variant={filter === item.id ? "primary" : "ghost"}
             tip={item.id === "heartbeat" ? t("residentCeo.heartbeatHint") : undefined}
             testId={`resident-ceo-filter-${item.id}`}
-            onClick={() => setFilter(item.id)}
+            onClick={() => onFilterChange(item.id)}
           >
             {item.label}
-            <span className="font-mono tabular-nums opacity-75">{item.count}</span>
+            {filter === item.id ? (
+              <span className="font-mono tabular-nums opacity-75">
+                {visible.length}
+                {hasMore ? "+" : ""}
+              </span>
+            ) : null}
           </Button>
         ))}
       </div>
 
-      <div data-testid="resident-ceo-timeline" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4">
+      <div
+        ref={scrollContainerRef}
+        data-testid="resident-ceo-timeline"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4"
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          if (el.scrollTop <= 48 && el.scrollHeight > el.clientHeight && hasMore && !loadingOlder && !loadOlderError) {
+            triggerLoadOlder();
+          }
+        }}
+      >
+        {hasMore || (hasLoadedOlder && visible.length > 0) || loadOlderError ? (
+          <div data-testid="resident-ceo-load-older-bar" className="flex flex-col items-center gap-1 pb-1">
+            {hasMore ? (
+              <Button
+                size="sm"
+                variant="plain"
+                loading={loadingOlder}
+                testId="resident-ceo-load-older"
+                onClick={triggerLoadOlder}
+              >
+                {loadingOlder ? t("residentCeo.loadingOlder") : t("residentCeo.loadOlder")}
+              </Button>
+            ) : hasLoadedOlder ? (
+              <span data-testid="resident-ceo-history-start" className="ui-micro text-text-faint">
+                {t("residentCeo.historyStart")}
+              </span>
+            ) : null}
+            {loadOlderError ? (
+              <span data-testid="resident-ceo-load-older-error" className="ui-micro text-danger">
+                {t("residentCeo.loadOlderFailed")}: {loadOlderError}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
         {visible.length === 0 ? (
           <Empty>{configured ? t("residentCeo.emptyHistory") : t("residentCeo.notConfiguredHint")}</Empty>
         ) : (

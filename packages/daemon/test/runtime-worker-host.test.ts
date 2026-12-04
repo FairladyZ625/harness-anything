@@ -800,18 +800,43 @@ function codexHostLaunchArgs(mode: "bypass" | "workspace-write" | "read-only"): 
 const codexCompactionWarning =
   "Heads up: Long threads and multiple compactions can cause the model to be less accurate. Start a new thread when possible to keep threads small and targeted.";
 
-/** Runs one Codex-shaped dispatch to completion and returns the provider invocations and the
- * records the worker host appended. `frames` decides what each invocation emits. `identity`
+function agyHostLaunchArgs(): string[] {
+  return launchArgs(
+    {
+      schemaVersion: 2,
+      instanceId: "agy-test",
+      name: "AGY Test",
+      kindId: "agy",
+      installationId: "agy-installation",
+      providerId: "google",
+      models: ["gemini-4-neon-high"],
+      defaultModel: "gemini-4-neon-high",
+      enabled: true,
+      isolationState: "operator-environment",
+      auth: { mode: "subscription" },
+      agy: {},
+    },
+    "gemini-4-neon-high",
+    "initial prompt",
+    undefined,
+    null,
+    "bypass",
+    false,
+  );
+}
+
+/** Runs one Codex- or AGY-shaped dispatch to completion and returns the provider invocations and
+ * the records the worker host appended. `frames` decides what each invocation emits. `identity`
  * decides whether the dispatch owes a settle action: the header's own task/squad fields are what
  * the host reads to judge a turn end. */
-async function driveCodexWorker(
+async function driveTurnWorker(
+  kindId: "codex" | "agy",
   name: string,
   frames: (invocation: number) => Record<string, unknown>[],
   identity: {
     readonly taskId?: string | null;
     readonly squadId?: string;
     readonly role?: string;
-    /** Provider argv; production fresh `exec` argv by default. */
     readonly args?: readonly string[];
   } = {},
 ): Promise<{
@@ -825,7 +850,11 @@ async function driveCodexWorker(
     tracePath = path.join(parent, "provider-trace.jsonl"),
     // Dispatch ids are pinned to dispatch_<24 hex>; derive one per fixture so parallel tests differ.
     dispatchId = `dispatch_${createHash("sha256").update(name).digest("hex").slice(0, 24)}`,
-    runtimeSessionId = `runtime_${createHash("sha256").update(`runtime:${name}`).digest("hex").slice(0, 24)}`;
+    runtimeSessionId = `runtime_${createHash("sha256").update(`runtime:${name}`).digest("hex").slice(0, 24)}`,
+    initFrame =
+      kindId === "agy"
+        ? { event: "init", conversation_id: "provider-agy-conversation" }
+        : { type: "thread.started", thread_id: "provider-thread-compaction" };
   mkdirSync(rootDir);
   writeFileSync(
     executablePath,
@@ -835,7 +864,7 @@ async function driveCodexWorker(
       `fs.appendFileSync(process.env.STEER_TRACE, JSON.stringify({ args: process.argv.slice(2), prompt }) + "\\n");\n` +
       `const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");\n` +
       `const invocation = fs.readFileSync(process.env.STEER_TRACE, "utf8").trim().split("\\n").length;\n` +
-      `emit({ type: "thread.started", thread_id: "provider-thread-compaction" });\n` +
+      `emit(${JSON.stringify(initFrame)});\n` +
       `for (const frame of JSON.parse(process.env.STEER_FRAMES)[invocation - 1] ?? []) emit(frame);\n` +
       `process.exit(0);\n`,
   );
@@ -847,10 +876,10 @@ async function driveCodexWorker(
     ...(identity.squadId === undefined ? {} : { squadId: identity.squadId }),
     ...(identity.role === undefined ? {} : { role: identity.role }),
     runtimeSessionId,
-    instanceId: "codex-test",
+    instanceId: `${kindId}-test`,
     startedAt: new Date().toISOString(),
     dispatchOpId: `dispatch-op-${name}`,
-    kindId: "codex",
+    kindId,
     permissionMode: null,
     binding: operatorBinding,
     cwd: rootDir,
@@ -866,7 +895,7 @@ async function driveCodexWorker(
       // iteration's fixture hand-wrote `exec --json --model … -`, which no launch ever produces, so
       // it could not observe the fresh `--sandbox` block leaking into the resume argv. A case that
       // owns a hand-written argv passes it explicitly to prove the host settles instead of crashing.
-      args: [...(identity.args ?? codexHostLaunchArgs("bypass"))],
+      args: [...(identity.args ?? (kindId === "agy" ? agyHostLaunchArgs() : codexHostLaunchArgs("bypass")))],
       env: {
         ...runtimeWorkerProviderEnvironment(process.env),
         STEER_TRACE: tracePath,
@@ -875,8 +904,8 @@ async function driveCodexWorker(
       },
       cwd: rootDir,
       prompt: "initial prompt",
-      installation: { kindId: "codex" },
-      protocolFamily: "codex",
+      installation: { kindId },
+      protocolFamily: kindId,
       permissionMode: "bypass",
     } as never,
     { rootDir, dispatchId },
@@ -897,6 +926,19 @@ async function driveCodexWorker(
     records: readDispatchStream(rootDir, dispatchId)!.records,
     cleanup: () => removeTempRepository(parent),
   };
+}
+
+function driveCodexWorker(
+  name: string,
+  frames: (invocation: number) => Record<string, unknown>[],
+  identity: {
+    readonly taskId?: string | null;
+    readonly squadId?: string;
+    readonly role?: string;
+    readonly args?: readonly string[];
+  } = {},
+) {
+  return driveTurnWorker("codex", name, frames, identity);
 }
 
 /** The tool call the incident dispatch completed right before its compaction. */
@@ -1360,6 +1402,104 @@ test(
     } finally {
       child.stdin?.end();
       removeTempRepository(parent);
+    }
+  },
+);
+
+const agyCommandTool = (stepIndex: number, commandLine: string) =>
+  ({
+    event: "step_update",
+    step_update: {
+      conversation_id: "provider-agy-conversation",
+      step_index: stepIndex,
+      state: "DONE",
+      step_type: "tool",
+      tool_name: "run_command",
+      tool_info: { name: "run_command", parameters: { CommandLine: commandLine }, output: "ok" },
+    },
+  }) as const;
+
+const agySuccessResult = (response: string) =>
+  ({
+    event: "result",
+    result: { conversation_id: "provider-agy-conversation", status: "SUCCESS", response },
+  }) as const;
+
+test(
+  "a task-bound agy turn that ends after command work without submitting continues via --conversation",
+  { timeout: 20_000 },
+  async () => {
+    const read = await driveTurnWorker(
+      "agy",
+      "agy-unsubmitted-continue",
+      (invocation) =>
+        invocation === 0
+          ? [
+              agyCommandTool(1, "git status"),
+              {
+                event: "step_update",
+                step_update: {
+                  conversation_id: "provider-agy-conversation",
+                  step_index: 2,
+                  state: "DONE",
+                  step_type: "tool",
+                  tool_name: "write_to_file",
+                  tool_info: { name: "write_to_file", parameters: { TargetFile: "artifacts/research-neon.md" } },
+                },
+              },
+              agySuccessResult("research written"),
+            ]
+          : [agyCommandTool(3, "ha task submit task_074ecb459989ae394b77c7cf70"), agySuccessResult("submitted")],
+      { taskId: "task_074ecb459989ae394b77c7cf70" },
+    );
+    try {
+      assert.equal(read.invocations.length, 2);
+      assert.match(read.invocations[1]!.prompt, /Continue the current task/u);
+      assert.deepEqual(read.invocations[1]!.args, [
+        ...agyHostLaunchArgs(),
+        "--conversation",
+        "provider-agy-conversation",
+      ]);
+      assert.equal(read.records.filter((record) => record.kind === "turn_continued").length, 1);
+      assert.equal(read.records.filter((record) => record.kind === "process_exit").length, 1);
+    } finally {
+      read.cleanup();
+    }
+  },
+);
+
+test(
+  "agy turn continuations are bounded per dispatch and stop on escalation or ruling",
+  { timeout: 20_000 },
+  async () => {
+    const bounded = await driveTurnWorker(
+      "agy",
+      "agy-continuation-bounded",
+      () => [agyCommandTool(1, "ls"), agySuccessResult("still not submitting")],
+      { taskId: "task_074ecb459989ae394b77c7cf70" },
+    );
+    try {
+      assert.equal(bounded.invocations.length, 4);
+      assert.equal(bounded.records.filter((record) => record.kind === "turn_continued").length, 3);
+      assert.equal(bounded.records.filter((record) => record.kind === "process_exit").length, 1);
+    } finally {
+      bounded.cleanup();
+    }
+
+    const escalated = await driveTurnWorker(
+      "agy",
+      "agy-escalation-stop",
+      () => [
+        agyCommandTool(1, 'ha task escalate task_074ecb459989ae394b77c7cf70 --question "Proceed?" --option "Yes"'),
+        agySuccessResult("escalated"),
+      ],
+      { taskId: "task_074ecb459989ae394b77c7cf70" },
+    );
+    try {
+      assert.equal(escalated.invocations.length, 1);
+      assert.equal(escalated.records.filter((record) => record.kind === "turn_continued").length, 0);
+    } finally {
+      escalated.cleanup();
     }
   },
 );

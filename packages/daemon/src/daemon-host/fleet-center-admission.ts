@@ -397,6 +397,9 @@ export async function syncFleetEdgeMirror(
       mirrorOutcome: materialized.outcome,
       dirtyPaths: materialized.dirtyPaths,
       conflicts: materialized.conflicts,
+      ...(materialized.degradedSymbolicLinks?.length
+        ? { degradedSymbolicLinks: materialized.degradedSymbolicLinks }
+        : {}),
       ...(worktrees ? { worktrees } : {}),
     };
   });

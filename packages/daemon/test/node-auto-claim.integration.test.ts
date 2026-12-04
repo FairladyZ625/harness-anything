@@ -128,6 +128,153 @@ test("two same-owner nodes auto-claim through one canonical task lease", { timeo
 });
 
 test(
+  "node auto-claim loop skips depends-on downstream even with free concurrency slots and relays on upstream done",
+  { timeout: 60_000 },
+  async (t) => {
+    const { waitForFleetPublication } = await import("./fleet-store.fixture.ts");
+    const fixture = await fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, true);
+    const localAuth = localAuthFixture();
+    const migrated = await fixture.host.run("lease-repo", { kind: "vertical-declaration-migrate" }, localAuth);
+    assert.equal(migrated.outcome, "applied");
+    const userRoot = mkdtempSync(path.join(tmpdir(), "ha-auto-claim-relay-"));
+    t.after(() => removeTempRepository(userRoot));
+    writeNodeAutoClaimPolicy(userRoot, {
+      schema: "node-auto-claim/v1",
+      enabled: true,
+      allowedSources: { personIds: [], teamIds: [] },
+      allowedAgentIds: ["auto-agent"],
+      maxConcurrent: 2,
+    });
+
+    const createAndAssign = async (taskId: string, extraCreate: Record<string, unknown> = {}) => {
+      const created = await fixture.command("node-one", {
+        kind: "task-create",
+        taskId,
+        title: taskId,
+        ...extraCreate,
+      });
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      const shown = await fixture.host.run("lease-repo", { kind: "task-show", taskId }, localAuth);
+      const revision = Number(JSON.parse(String(shown.evidence)).revision);
+      const assigned = await fixture.command("node-one", {
+        kind: "task-assign",
+        taskId,
+        nodeId: "node-one",
+        expectedVersion: revision,
+      });
+      assert.equal(assigned.outcome, "applied", JSON.stringify(assigned));
+      return String((created.receipt as Record<string, unknown>).packagePath);
+    };
+
+    const upstreamPackage = await createAndAssign("task-relay-upstream", {
+      presetId: "docs-task",
+      riskTier: "low",
+    });
+    await createAndAssign("task-relay-downstream");
+    const depEdge = await fixture.command("node-one", {
+      kind: "relation-relate",
+      sourceRef: "task/task-relay-downstream",
+      targetRef: "task/task-relay-upstream",
+      relationType: "depends-on",
+      rationale: "wait for upstream completion",
+      expectedVersion: 0,
+    });
+    assert.equal(depEdge.outcome, "applied", JSON.stringify(depEdge));
+
+    const claimed: string[] = [];
+    let releaseUpstream!: () => void;
+    const upstreamClaimed = new Promise<void>((resolve) => {
+      releaseUpstream = resolve;
+    });
+    let finishUpstreamRun!: () => void;
+    const upstreamRunFinished = new Promise<void>((resolve) => {
+      finishUpstreamRun = resolve;
+    });
+    let downstreamClaimedResolve!: () => void;
+    const downstreamClaimed = new Promise<void>((resolve) => {
+      downstreamClaimedResolve = resolve;
+    });
+
+    const loop = openNodeAutoClaimLoop({
+      userRoot,
+      now: () => new Date().toISOString(),
+      ownerPersonIdFor: async () => "person-one",
+      repos: () => ["lease-repo"],
+      repoIdOf: (repo) => repo,
+      candidates: async () => {
+        const result = await fixture.host.readNodeAutoClaimCandidates(
+          "lease-repo",
+          fixture.owners.auth({ nodeId: "node-one" }),
+        );
+        return result.candidates;
+      },
+      taskIdOf: (candidate) => candidate.taskId,
+      assignmentOf: async (candidate) => candidate.autoAssignment,
+      activeTaskKeys: async () => [],
+      agentIds: () => ["auto-agent"],
+      claimAndRun: async (_repo, candidate) => {
+        claimed.push(candidate.taskId);
+        const started = await fixture.command("node-one", {
+          kind: "task-start",
+          taskId: candidate.taskId,
+          executionId: `exe-${candidate.taskId}`,
+        });
+        assert.equal(started.outcome, "applied", JSON.stringify(started));
+        if (candidate.taskId === "task-relay-upstream") {
+          releaseUpstream();
+          await upstreamRunFinished;
+        } else if (candidate.taskId === "task-relay-downstream") {
+          downstreamClaimedResolve();
+        }
+      },
+    });
+
+    try {
+      await loop.trigger("initial-scan");
+      await upstreamClaimed;
+      // Even with maxConcurrent=2, a second scan while upstream is active must not claim downstream.
+      await loop.trigger("while-upstream-active");
+      assert.deepEqual(claimed, ["task-relay-upstream"]);
+
+      // Complete upstream -> done, then settle the upstream run so auto-claim triggers the next scan.
+      const upstreamKey = upstreamPackage.replace(/^harness\//u, "");
+      mkdirSync(path.join(fixture.repo, "harness", upstreamKey, "artifacts"), { recursive: true });
+      writeFileSync(
+        path.join(fixture.repo, "harness", upstreamKey, "artifacts", "deliverable.md"),
+        "# Upstream Deliverable\nDone.\n",
+      );
+      writeFileSync(
+        path.join(fixture.repo, "harness", upstreamKey, "closeout.md"),
+        "## Summary\nRelay upstream done.\n## Verification\nVerified.\n",
+      );
+      const synced = await fixture.host.run(
+        "lease-repo",
+        {
+          kind: "doc-submit",
+          paths: [`${upstreamKey}/artifacts/deliverable.md`, `${upstreamKey}/closeout.md`],
+        },
+        localAuth,
+      );
+      assert.equal(synced.outcome, "applied", JSON.stringify(synced));
+      if (synced.opId) await waitForFleetPublication(fixture.host, "lease-repo", String(synced.opId), localAuth);
+      const submitted = await fixture.command("node-one", {
+        kind: "task-submit",
+        taskId: "task-relay-upstream",
+        executionId: "exe-task-relay-upstream",
+      });
+      assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+
+      finishUpstreamRun();
+      await downstreamClaimed;
+      assert.deepEqual(claimed, ["task-relay-upstream", "task-relay-downstream"]);
+    } finally {
+      finishUpstreamRun();
+      await loop.close();
+    }
+  },
+);
+
+test(
   "production edge hosts enforce source policy and expiry, then run assigned work through Fleet settlement",
   { timeout: 180_000 },
   async (t) => {

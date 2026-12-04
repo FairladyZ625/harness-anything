@@ -30,9 +30,11 @@ export function recordRuntimeExecutionPrincipal(
         : header.role === "coordinator"
           ? "coordinator"
           : "implementation"
-      : header.role === "read-only"
-        ? "read-only"
-        : "session",
+      : header.role === "reviewer" && header.reviewTarget?.kind === "decision"
+        ? "reviewer"
+        : header.role === "read-only"
+          ? "read-only"
+          : "session",
     ...(header.reviewTarget?.kind === "decision" ? { reviewDecisionId: header.reviewTarget.decisionId } : {}),
     ...(header.reviewTarget?.kind === "task" ? { reviewTaskId: header.reviewTarget.taskId } : {}),
     source: header.binding.source,
@@ -98,9 +100,11 @@ function isPersistedPrincipal(
     typeof value.dispatchId === "string" &&
     (value.role === "session" || value.role === "read-only"
       ? value.taskId === null && value.executionId === null
-      : (value.role === "implementation" || value.role === "coordinator" || value.role === "reviewer") &&
-        typeof value.taskId === "string" &&
-        typeof value.executionId === "string") &&
+      : value.role === "reviewer" && value.taskId === null && value.executionId === null
+        ? typeof value.reviewDecisionId === "string" && value.reviewDecisionId.length > 0
+        : (value.role === "implementation" || value.role === "coordinator" || value.role === "reviewer") &&
+          typeof value.taskId === "string" &&
+          typeof value.executionId === "string") &&
     (value.reviewDecisionId === undefined || typeof value.reviewDecisionId === "string") &&
     (value.reviewTaskId === undefined || typeof value.reviewTaskId === "string") &&
     (value.surfaces === undefined ||

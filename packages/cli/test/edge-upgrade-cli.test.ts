@@ -5,7 +5,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { EdgeUpgradeReceipt } from "@harness-anything/daemon/internal/client/edge-upgrade";
+import {
+  readEdgeAutoUpgradePolicy,
+  recordBlockedCommitFailure,
+} from "@harness-anything/daemon/internal/edge-auto-upgrade-config";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import {
+  applyEdgeAutoUpgradeControl,
+  parseEdgeAutoUpgradeControl,
+  renderEdgeAutoUpgradeReceipt,
+} from "../src/daemon/edge-auto-upgrade.ts";
 import {
   parseEdgeUpgradeArgs,
   renderEdgeUpgradeReceipt,
@@ -46,23 +55,37 @@ test("parseEdgeUpgradeArgs parses valid flags and rejects conflicting or unknown
   const missing = parseEdgeUpgradeArgs(["edge", "upgrade", "--to"]);
   assert.equal(missing.ok, false);
   if (!missing.ok) assert.equal(missing.code, "missing_field");
+
+  const validAuto = parseEdgeUpgradeArgs(["edge", "upgrade", "--to", "a".repeat(40), "--auto", "--json"]);
+  assert.equal(validAuto.ok, true);
+  if (validAuto.ok) assert.equal(validAuto.args.auto, true);
+
+  const invalidAutoShortSha = parseEdgeUpgradeArgs(["edge", "upgrade", "--to", "abcdef1", "--auto"]);
+  assert.equal(invalidAutoShortSha.ok, false);
+  if (!invalidAutoShortSha.ok) assert.equal(invalidAutoShortSha.code, "invalid_field");
+
+  const autoRollbackConflict = parseEdgeUpgradeArgs(["edge", "upgrade", "--auto", "--rollback"]);
+  assert.equal(autoRollbackConflict.ok, false);
+  if (!autoRollbackConflict.ok) assert.equal(autoRollbackConflict.code, "invalid_field");
 });
 
 test("ha edge upgrade is declared in CLI capabilities, help, and doctor command validation", (t) => {
   assert.ok(cliCapabilities.edge?.includes("edge-upgrade"));
+  assert.ok(cliCapabilities.edge?.includes("edge-auto-upgrade"));
   assert.ok(cliCapabilities.edge?.includes("edge-join"));
   const help = renderThinHelp([], "edge");
   assert.match(help, /ha edge upgrade/u);
+  assert.match(help, /ha edge auto-upgrade/u);
 
   const root = mkdtempSync(path.join(tmpdir(), "ha-doctor-edge-upgrade-"));
   t.after(() => removeTempRepository(root));
   mkdirSync(path.join(root, "docs-release"), { recursive: true });
   writeFileSync(
     path.join(root, "docs-release", "edge.md"),
-    "Run `ha edge upgrade`, `ha edge upgrade --to abcdef123456`, or `ha edge upgrade --rollback`.\n",
+    "Run `ha edge upgrade`, `ha edge upgrade --to abcdef123456`, `ha edge upgrade --rollback`, or `ha edge auto-upgrade status` / `ha edge auto-upgrade enable` / `ha edge auto-upgrade disable` / `ha edge auto-upgrade unblock`.\n",
   );
   const report = runDoctor(root);
-  assert.equal(report.checked, 3);
+  assert.equal(report.checked, 7);
   assert.deepEqual(report.findings, []);
 });
 
@@ -111,6 +134,59 @@ test("execution credentials cannot invoke ha edge upgrade", async () => {
   let emitted: Record<string, unknown> | null = null;
   try {
     const code = await runDaemonControl(["edge", "upgrade", "--json"], (receipt) => {
+      emitted = receipt;
+    });
+    assert.equal(code, 1);
+    assert.equal(emitted?.["code"], "execution_credential_rejected");
+  } finally {
+    if (prev === undefined) delete process.env.HARNESS_EXECUTION_CREDENTIAL;
+    else process.env.HARNESS_EXECUTION_CREDENTIAL = prev;
+  }
+});
+
+test("ha edge auto-upgrade CLI parses, configures offline/online state, unblocks commits, and refuses execution credentials", async (t) => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-cli-edge-auto-upgrade-"));
+  t.after(() => removeTempRepository(userRoot));
+
+  const badOp = parseEdgeAutoUpgradeControl(["unknown"]);
+  assert.equal(typeof badOp, "string");
+  const badDelay = parseEdgeAutoUpgradeControl(["enable", "--delay-ms", "-1"]);
+  assert.equal(typeof badDelay, "string");
+  const badCommit = parseEdgeAutoUpgradeControl(["unblock", "--commit", "not-hex"]);
+  assert.equal(typeof badCommit, "string");
+
+  const enableParsed = parseEdgeAutoUpgradeControl(["enable", "--delay-ms", "2500", "--json"]);
+  assert.equal(typeof enableParsed, "object");
+  if (typeof enableParsed === "string") return;
+  const enabled = await applyEdgeAutoUpgradeControl(enableParsed, userRoot);
+  assert.equal(enabled.enabled, true);
+  assert.equal(enabled.stabilizeDelayMs, 2500);
+  assert.equal(readEdgeAutoUpgradePolicy(userRoot).policy.enabled, true);
+
+  const commit = "c".repeat(40);
+  recordBlockedCommitFailure(userRoot, {
+    targetCommit: commit,
+    code: "edge_upgrade_sync_failed",
+    hint: "sync failed",
+    hardBlocked: true,
+    outcome: "rolled_back",
+  });
+  const statusReceipt = await applyEdgeAutoUpgradeControl({ operation: "status" }, userRoot);
+  assert.equal((statusReceipt.blockedCommits as unknown[]).length, 1);
+  assert.match(renderEdgeAutoUpgradeReceipt(statusReceipt), /blocked: commit=cccccccccccc/u);
+
+  const unblocked = await applyEdgeAutoUpgradeControl({ operation: "unblock", commit: commit.slice(0, 12) }, userRoot);
+  assert.deepEqual(unblocked.unblockedCommits, [commit]);
+  assert.equal(readEdgeAutoUpgradePolicy(userRoot).policy.blockedCommits.length, 0);
+
+  const disabled = await applyEdgeAutoUpgradeControl({ operation: "disable" }, userRoot);
+  assert.equal(disabled.enabled, false);
+
+  const prev = process.env.HARNESS_EXECUTION_CREDENTIAL;
+  process.env.HARNESS_EXECUTION_CREDENTIAL = "exec-cred-token";
+  let emitted: Record<string, unknown> | null = null;
+  try {
+    const code = await runDaemonControl(["edge", "auto-upgrade", "enable", "--json"], (receipt) => {
       emitted = receipt;
     });
     assert.equal(code, 1);

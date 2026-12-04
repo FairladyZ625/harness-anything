@@ -137,6 +137,7 @@
     "effect": "3.22.5"
   },
   "overrides": {
+    "dompurify": "^3.5.1",
     "esbuild": "0.28.1",
     "katex": "0.18.10",
     "tar": "^8.0.5"

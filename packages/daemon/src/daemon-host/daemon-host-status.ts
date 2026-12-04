@@ -19,6 +19,7 @@ export function unavailableStatus(
   mode: DaemonRepoMode,
   error: unknown,
 ): RepoCellStatus {
+  const nextAction = unavailableNextAction(error);
   return {
     repoId,
     rootDir,
@@ -30,7 +31,19 @@ export function unavailableStatus(
     materialization: null,
     lastError: daemonErrorMessage(error),
     causeClass: causeClassOf(error),
+    ...(nextAction ? { nextAction } : {}),
   };
+}
+
+function unavailableNextAction(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const record = error as Record<string, unknown>;
+  if (typeof record.nextAction === "string" && record.nextAction.length > 0) return record.nextAction;
+  if (record.data && typeof record.data === "object" && !Array.isArray(record.data)) {
+    const nested = (record.data as Record<string, unknown>).nextAction;
+    if (typeof nested === "string" && nested.length > 0) return nested;
+  }
+  return undefined;
 }
 
 export function warmingStatus(repo: {

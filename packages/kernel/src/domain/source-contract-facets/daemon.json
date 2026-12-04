@@ -454,6 +454,18 @@
         "order": 183
       },
       {
+        "id": "daemon/src/edge-auto-upgrade.ts#decideEdgeAutoUpgrade",
+        "symbol": "packages/daemon/src/daemon-host/edge-auto-upgrade.ts#decideEdgeAutoUpgrade",
+        "explain": "Edge auto-upgrade coordinator deciding delay wait, draining auto-claim pause, retry backoff, circuit-break, or detached launch.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/edge-auto-upgrade.ts#decideEdgeAutoUpgrade:8729cb700480790947f34a6bcf753cac",
+            "route": "packages/daemon/src/daemon-host/edge-auto-upgrade.ts#decideEdgeAutoUpgrade"
+          }
+        ],
+        "order": 241
+      },
+      {
         "id": "daemon/src/entity-rows-read.ts#validateDescriptor",
         "symbol": "packages/daemon/src/daemon-host/entity-rows-read.ts#validateDescriptor",
         "explain": "Artifact/entity descriptor metadata shape validator inside `entity-rows-read` responses.",
@@ -543,7 +555,7 @@
         "explain": "Fleet mTLS wire-frame codec validating closed schema discriminants, request IDs and per-command payload shapes across center/edge RPC frames.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/command-protocol.ts#validateFleetFrame:b8a102f972c022d61c6867c1adfa15c0",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/command-protocol.ts#validateFleetFrame:9ded20bcfcdf5612a8367b7a35505145",
             "route": "packages/daemon/src/daemon-host/fleet/command-protocol.ts#validateFleetFrame"
           }
         ],
@@ -639,7 +651,7 @@
         "explain": "Daemon exit wire-response validator for `FleetNodeRow` entries in `daemon.fleet-overview/v1`, checking center/edge role, matching lease and recent-activity redactions, activity bounds and replica progress fields.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow:2700a18d39127295a46cce7cdc8fc1e2",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow:27ea843afd9cbac43d4e28d191c0e3cb",
             "route": "packages/daemon/src/daemon-host/fleet/fleet-overview-read.ts#validateNodeRow"
           }
         ],
@@ -1023,7 +1035,7 @@
         "explain": "Wire-response validator for `command-receipt/v2` GUI mutation receipts across entity commands, checking cut fidelity and optional boolean steerSupported only on runtime-spawn, and delegating committed acceptance intervals to kernel `validateReceiptAcceptance`.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:ea5981f0cb3fc098b67f9341e70fd1a8",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:21aec7726d2d58ebc04bcec2b42218c5",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt"
           }
         ],
@@ -1606,7 +1618,7 @@
         "explain": "N/N-1 wire-response structural validator for Resident CEO profile payloads across Phase 1 and Phase 2/3 daemons; domain invariants remain kernel-owned.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:267fe3caf18bbcbcb51cbdeca0d8500b",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue:3ab4ff005ebc68c7b4cd5f0abde36d03",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#isValidResidentCeoProfileValue"
           }
         ]
@@ -1628,7 +1640,7 @@
         "explain": "Daemon protocol result validator for all repo.residentCeo.* JSON-RPC methods so custom Resident CEO responses do not fall through to command-receipt/v2 validation.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:bf8c972109e189de0900c1d9219cef6e",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:c467ffd2a4311d5ffad3e125cae202a3",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult"
           }
         ]
@@ -1644,18 +1656,6 @@
           }
         ],
         "order": 16
-      },
-      {
-        "id": "daemon/src/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt",
-        "symbol": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt",
-        "explain": "Wire-response validator for squad control command receipts and embedded authorization decision records.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt:b88c13711a3be2e69a539ba8ca546f66",
-            "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateSquadControlReceipt"
-          }
-        ],
-        "order": 17
       },
       {
         "id": "daemon/src/protocol/daemon-protocol-validate-task.ts#validateSessionEnvironment",
@@ -1740,6 +1740,18 @@
           }
         ],
         "order": 35.5
+      },
+      {
+        "id": "daemon/src/runtime-report-collect-action.ts#hasActiveTaskThreadObserver",
+        "symbol": "packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver",
+        "explain": "Fast-path observer guard skipping projection lookups on commits when no persistent task thread is active in this repository.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver:e71e4e7b1b1d4fc3964105b4ee9075d8",
+            "route": "packages/daemon/src/daemon-host/runtime-report-collect-action.ts#hasActiveTaskThreadObserver"
+          }
+        ],
+        "order": 35.6
       },
       {
         "id": "daemon/src/runtime-resume-admission.ts#assertBareProviderSessionResumeIdentity",
@@ -1896,6 +1908,42 @@
           }
         ],
         "order": 48
+      },
+      {
+        "id": "daemon/src/task-thread-runtime.ts#hasConvergedSelfReportSince",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince",
+        "explain": "Read task:<taskId> inbox to check whether the persistent Commander thread recorded a converged self-report since creation.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince:4ddb0ae60930116087b7eb56e57fecba",
+            "route": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.hasConvergedSelfReportSince"
+          }
+        ],
+        "order": 35.7
+      },
+      {
+        "id": "daemon/src/task-thread-runtime.ts#shouldPreserveLeaseAtSettlement",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement",
+        "explain": "Decide at runtime settlement whether a persistent task thread should preserve its parent task lease while releasing the provider slot into thread_waiting.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement:fcc5d4906aa5da097866c079c04a1986",
+            "route": "packages/daemon/src/daemon-host/task-thread-runtime.ts#createTaskThreadRuntimeController.shouldPreserveLeaseAtSettlement"
+          }
+        ],
+        "order": 35.8
+      },
+      {
+        "id": "daemon/src/task-thread-spawner-bridge.ts#hasActiveRuntimeForTask",
+        "symbol": "packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask",
+        "explain": "Spawner bridge predicate checking whether the target task currently holds an active runtime handle.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask:bce9d726975e37ab0d67aa9f2279bba6",
+            "route": "packages/daemon/src/daemon-host/task-thread-spawner-bridge.ts#attachTaskThreadControllerToSpawner.controller.hasActiveRuntimeForTask"
+          }
+        ],
+        "order": 35.9
       }
     ],
     "judgments": []
@@ -2271,6 +2319,18 @@
           }
         ],
         "order": 41
+      },
+      {
+        "id": "daemon/src/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead",
+        "symbol": "packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead",
+        "explain": "Wire-response validator for `repo.tasks.submissionArtifacts.read` frozen submission artifact bytes.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead:fab285537e102729464c9025e67c7c55",
+            "route": "packages/daemon/src/daemon-host/protocol/daemon-result-validation.ts#validateSubmissionArtifactsRead"
+          }
+        ],
+        "order": 45
       },
       {
         "id": "daemon/src/protocol/daemon-result-validation.ts#validateTaskRuntimeContextRead",

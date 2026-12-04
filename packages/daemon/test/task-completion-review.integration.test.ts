@@ -1194,6 +1194,7 @@ test("a worker resubmission after consented CI rework dispatches the next review
       },
       "contributor",
     );
+    await f.cell().settlePendingMaterialization("review rework before resubmission");
     const submitted = (await f
       .cell()
       .run({ kind: "task-submit", taskId, executionId: next.executionId }, worker)) as Receipt;

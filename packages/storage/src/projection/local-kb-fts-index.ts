@@ -9,6 +9,7 @@ import {
   buildKbFtsMatchQuery,
   kbSearchLimit,
   locateKbSearchHit,
+  prepareKbSearchText,
   tokenizeKbQueryTerms,
   type KbSearchBackendHit,
 } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
@@ -56,6 +57,15 @@ function bundleFingerprint(bundle: KbDocumentBundleV1): string {
 
 export function createLocalKbFtsIndex(): LocalKbFtsIndex {
   const db = openInMemoryLocalKbFtsDatabase();
+  const existingCols =
+    /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ db
+      .prepare("PRAGMA table_info(local_kb_doc)")
+      .all() as unknown as readonly { readonly name: string }[];
+  if (existingCols.length > 0 && !existingCols.some((col) => col.name === "view_text")) {
+    /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ db.exec(
+      "DROP TABLE IF EXISTS local_kb_fts; DROP TABLE IF EXISTS local_kb_doc;",
+    );
+  }
   /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ db.exec(`
     /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ CREATE TABLE IF NOT EXISTS local_kb_doc (
       doc_id TEXT PRIMARY KEY,
@@ -64,6 +74,7 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
       domain TEXT NOT NULL,
       tags_json TEXT NOT NULL,
       readers_json TEXT NOT NULL,
+      view_text TEXT NOT NULL DEFAULT '',
       record_json TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS local_kb_doc_status_domain ON local_kb_doc(status, domain, doc_id);
@@ -86,14 +97,15 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
     );
   const upsertDoc =
     /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ db.prepare(
-      `INSERT INTO local_kb_doc(doc_id, fingerprint, status, domain, tags_json, readers_json, record_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO local_kb_doc(doc_id, fingerprint, status, domain, tags_json, readers_json, view_text, record_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(doc_id) DO UPDATE SET
          fingerprint = excluded.fingerprint,
          status = excluded.status,
          domain = excluded.domain,
          tags_json = excluded.tags_json,
          readers_json = excluded.readers_json,
+         view_text = excluded.view_text,
          record_json = excluded.record_json`,
     );
   const deleteDoc =
@@ -134,6 +146,7 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
           bundle.manifest.domain,
           JSON.stringify(bundle.manifest.tags),
           JSON.stringify(bundle.manifest.allowedReaders ?? []),
+          viewMarkdown,
           JSON.stringify(bundle),
         );
         const row = selectRowId.get(bundle.docId) as { readonly rowid: number } | undefined;
@@ -142,10 +155,10 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
           insertFts.run(
             row.rowid,
             bundle.docId,
-            bundle.manifest.title,
-            bundle.manifest.aliases.join(" "),
-            bundle.manifest.summary,
-            viewMarkdown,
+            prepareKbSearchText(bundle.manifest.title),
+            prepareKbSearchText(bundle.manifest.aliases.join(" ")),
+            prepareKbSearchText(bundle.manifest.summary),
+            prepareKbSearchText(viewMarkdown),
           );
         }
         fingerprints.set(bundle.docId, nextFp);
@@ -198,7 +211,7 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
       const rows =
         /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ db
           .prepare(
-            `SELECT d.doc_id, d.record_json, local_kb_fts.body AS body,
+            `SELECT d.doc_id, d.record_json, d.view_text AS body,
                bm25(local_kb_fts, 0.0, ${KB_BM25_WEIGHTS.title}.0, ${KB_BM25_WEIGHTS.aliases}.0, ${KB_BM25_WEIGHTS.summary}.0, ${KB_BM25_WEIGHTS.body}.0) AS rank
              FROM local_kb_fts
              JOIN local_kb_doc d ON d.rowid = local_kb_fts.rowid

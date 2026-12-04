@@ -52,6 +52,7 @@ function renewalFixture(
   t: TestContext,
   sessionAuthority: { readonly clientId?: string; readonly clientSecret?: string },
   expectedRequest: RefreshRequest,
+  expiresAt = 1_000,
 ) {
   const root = mkdtempSync(path.join(tmpdir(), "ha-oidc-renewal-authority-")),
     issuer = "https://identity.example.test/realms/harness",
@@ -72,6 +73,11 @@ function renewalFixture(
   writeFileSync(path.join(root, "fleet-edge.json"), JSON.stringify(edge));
   t.after(() => removeTempRepository(root));
 
+  let now = 1_000,
+    resolveRefreshWrite!: () => void;
+  const refreshWritten = new Promise<void>((resolve) => {
+    resolveRefreshWrite = resolve;
+  });
   let stored: string | undefined = JSON.stringify({
     schema: "harness-oidc-session/v3",
     issuer,
@@ -79,7 +85,7 @@ function renewalFixture(
     refreshToken: "refresh-original",
     subject: "subject-a",
     personId: "person-a",
-    expiresAt: 1_000,
+    expiresAt,
     sessionExpiresAt: null,
     roles: [],
     loginTarget: root,
@@ -89,6 +95,8 @@ function renewalFixture(
     read: () => stored,
     write: (value: string) => {
       stored = value;
+      if ((JSON.parse(value) as { readonly refreshToken?: string }).refreshToken === "refresh-next")
+        resolveRefreshWrite();
     },
     delete: () => {
       stored = undefined;
@@ -116,7 +124,7 @@ function renewalFixture(
     fetchWithTlsCa: (fetcher, _ca, input, init) => fetcher(input, init),
   };
   const ports: Partial<OidcSessionPorts> = {
-    now: () => 1_000,
+    now: () => now,
     sessionStore: () => store,
     fetch: async (_input, init) => {
       const form = init?.body as URLSearchParams,
@@ -125,7 +133,7 @@ function renewalFixture(
       if (request.clientId !== expectedRequest.clientId || request.clientSecret !== expectedRequest.clientSecret)
         return Response.json({ error: "invalid_grant" }, { status: 400 });
       return Response.json({
-        access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer })).toString("base64url")}.x`,
+        access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, exp: 1_200 })).toString("base64url")}.x`,
         refresh_token: "refresh-next",
         expires_in: 3_600,
         refresh_expires_in: 0,
@@ -137,6 +145,10 @@ function renewalFixture(
     root,
     requests,
     store,
+    refreshWritten,
+    setNow: (value: number) => {
+      now = value;
+    },
     service: new OidcSessionService(root, host, ports),
   };
 }
@@ -171,6 +183,47 @@ test("renewal preserves an explicit login client after Fleet edge configuration 
       assert.equal(JSON.parse(fixture.store.read()!).refreshToken, "refresh-next");
     });
   }
+});
+
+test("a center-rejected access token forces one refresh while local exp is still in the future", async (t) => {
+  const fixture = renewalFixture(
+    t,
+    { clientId: "harness-gui", clientSecret: "gui-client-secret" },
+    { clientId: "harness-gui", clientSecret: "gui-client-secret" },
+    100_000,
+  );
+  const bound = await fixture.service.bind(
+    { transportKind: "unix-socket" },
+    fixture.root,
+    false,
+    "expired-access-token",
+  );
+  assert.notEqual(bound.oidcPrincipal?.accessToken, "expired-access-token");
+  assert.equal(fixture.requests.length, 1);
+  const renewed = JSON.parse(fixture.store.read()!) as { readonly refreshToken: string; readonly expiresAt: number };
+  assert.equal(renewed.refreshToken, "refresh-next");
+  assert.equal(renewed.expiresAt, 1_170_000, "JWT exp caps expiry with a 30 second clock-skew margin");
+  await fixture.service.close();
+});
+
+test("a background renewal refreshes a session before its local expiry margin", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const fixture = renewalFixture(
+    t,
+    { clientId: "harness-gui", clientSecret: "gui-client-secret" },
+    { clientId: "harness-gui", clientSecret: "gui-client-secret" },
+    100_000,
+  );
+  await fixture.service.status(fixture.root);
+  assert.equal(fixture.requests.length, 0);
+  fixture.setNow(71_000);
+  t.mock.timers.tick(10_000);
+  await fixture.refreshWritten;
+  assert.equal(fixture.requests.length, 1);
+  assert.equal(JSON.parse(fixture.store.read()!).refreshToken, "refresh-next");
+  await fixture.service.close();
+  t.mock.timers.tick(10_000);
+  assert.equal(fixture.requests.length, 1, "closing the service removes the background renewal timer");
 });
 
 function rotatingRefreshFixture(
@@ -275,7 +328,7 @@ function rotatingRefreshFixture(
         serial += 1;
         activeRefreshToken = `refresh-${serial}`;
         return Response.json({
-          access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, serial })).toString("base64url")}.x`,
+          access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, serial, exp: (now + expiresIn * 1_000) / 1_000 })).toString("base64url")}.x`,
           refresh_token: activeRefreshToken,
           expires_in: expiresIn,
           refresh_expires_in: 0,
@@ -503,7 +556,7 @@ test("beginDevice retries transient pre-response ECONNRESET and fails fast on TL
       }
       if (url.endsWith("/token")) {
         return Response.json({
-          access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer })).toString("base64url")}.x`,
+          access_token: `x.${Buffer.from(JSON.stringify({ iss: issuer, exp: Math.ceil((now + 300_000) / 1_000) })).toString("base64url")}.x`,
           refresh_token: "refresh-login-1",
           expires_in: 300,
           refresh_expires_in: 0,
@@ -559,4 +612,129 @@ test("beginDevice retries transient pre-response ECONNRESET and fails fast on TL
   });
   await assert.rejects(certService.beginDevice(root, authority), { code: "keycloak_tls_certificate_error" });
   assert.equal(certAttempts, 1, "TLS certificate errors must fail closed on first attempt without retrying");
+});
+
+test("bind refreshes a non-lapsing rejected access token once across concurrent callers and fails closed on invalid_grant", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-oidc-rejected-refresh-")),
+    issuer = "https://identity.example.test/realms/harness",
+    authority = { url: "https://identity.example.test", realm: "harness", clientId: "harness-node-node-a" };
+  mkdirSync(root, { recursive: true });
+  writeFileSync(
+    path.join(root, "fleet-edge.json"),
+    JSON.stringify({
+      schema: "fleet-edge-config/v1",
+      repoId: "repo-a",
+      host: "edge.example.test",
+      port: 443,
+      caPath: path.join(root, "edge-ca.pem"),
+      nodeId: "node-a",
+      credential: "edge-credential",
+      viewRoot: root,
+      quotaBytes: 1_024,
+    }),
+  );
+  t.after(() => removeTempRepository(root));
+
+  let stored: string | undefined = JSON.stringify({
+    schema: "harness-oidc-session/v3",
+    issuer,
+    accessToken: "token-v1",
+    refreshToken: "refresh-v1",
+    subject: "subject-a",
+    personId: "person-a",
+    expiresAt: 1_000_000,
+    accessTokenLifespanMs: 300_000,
+    sessionExpiresAt: null,
+    roles: [],
+    loginTarget: root,
+    authority,
+  });
+  const store: OidcSessionStorePort = {
+    read: () => stored,
+    write: (value: string) => {
+      stored = value;
+    },
+    delete: () => {
+      stored = undefined;
+    },
+    retireBootstrap: () => {},
+  };
+  const selections = new Map<string, { readonly authority: OidcLoginAuthority; readonly issuer: string }>([
+    [root, { authority, issuer }],
+  ]);
+  const host: KeycloakSessionHost = {
+    centers: {
+      read: (target) => selections.get(target ?? ""),
+      write: (target, selection) => selections.set(target ?? "", selection),
+    },
+    readFleetEdgeConfig: (target) => {
+      const file = path.join(target, "fleet-edge.json");
+      return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as KeycloakEdgeLogin) : null;
+    },
+    readFleetLoginAuthorityClient: async () => authority,
+    reportFleetDeviceLogin: async () => {},
+    errorMessageWithCause: (error) => String(error),
+    rootCaFromCertificateChain: () => undefined,
+    systemCaCertificates: () => [],
+    probeSystemCaTrust: async () => true,
+    fetchWithTlsCa: (fetcher, _ca, input, init) => fetcher(input, init),
+  };
+
+  let refreshMode: "ok" | "invalid_grant" = "ok";
+  let refreshCalls = 0;
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>((resolve) => {
+    releaseRefresh = resolve;
+  });
+  const service = new OidcSessionService(root, host, {
+    now: () => 1_000,
+    sessionStore: () => store,
+    fetch: async (_input, init) => {
+      refreshCalls += 1;
+      const form = init?.body as URLSearchParams;
+      assert.equal(form.get("grant_type"), "refresh_token");
+      if (refreshMode === "ok") {
+        await refreshGate;
+        return Response.json({
+          access_token: `token-v2.${Buffer.from(JSON.stringify({ iss: issuer })).toString("base64url")}.sig`,
+          refresh_token: "refresh-v2",
+          expires_in: 300,
+          refresh_expires_in: 0,
+          scope: "openid profile email offline_access",
+        });
+      }
+      return Response.json({ error: "invalid_grant" }, { status: 400 });
+    },
+  });
+
+  // Without rejectedAccessToken, non-lapsing token-v1 is reused directly.
+  const cached = await service.bind({ transportKind: "unix-socket" }, root);
+  assert.equal(cached.oidcPrincipal?.accessToken, "token-v1");
+  assert.equal(refreshCalls, 0);
+
+  // Three concurrent callers rejecting token-v1 share ONE refresh grant.
+  const pending = Promise.all([
+    service.bind({ transportKind: "unix-socket" }, root, false, "token-v1"),
+    service.bind({ transportKind: "unix-socket" }, root, false, "token-v1"),
+    service.bind({ transportKind: "unix-socket" }, root, false, "token-v1"),
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
+  releaseRefresh();
+  const bound = await pending;
+  assert.equal(refreshCalls, 1, "concurrent rejectedAccessToken refreshes must deduplicate to 1 Keycloak request");
+  for (const item of bound) assert.match(String(item.oidcPrincipal?.accessToken), /^token-v2\./u);
+
+  // A late caller still naming stale token-v1 adopts token-v2 without refreshing again.
+  const adopted = await service.bind({ transportKind: "unix-socket" }, root, false, "token-v1");
+  assert.match(String(adopted.oidcPrincipal?.accessToken), /^token-v2\./u);
+  assert.equal(refreshCalls, 1);
+
+  // Negative control: rejecting the current token when refresh_token is invalid clears session once without looping.
+  refreshMode = "invalid_grant";
+  const currentToken = adopted.oidcPrincipal!.accessToken;
+  await assert.rejects(service.bind({ transportKind: "unix-socket" }, root, false, currentToken), {
+    code: "human_confirmation_required",
+  });
+  assert.equal(stored, undefined, "invalid_grant clears the dead session");
+  assert.equal(refreshCalls, 2);
 });

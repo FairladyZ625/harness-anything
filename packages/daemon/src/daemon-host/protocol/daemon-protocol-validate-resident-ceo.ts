@@ -1,6 +1,7 @@
 import { isJsonObject } from "./json-rpc-types.ts";
 import { validationError } from "./daemon-protocol-validate-entities.ts";
 import { residentCeoWakeCauseWords } from "./daemon-protocol-vocabulary.ts";
+import { isValidResidentCeoSessionRotationMetadata } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 
 function isNullableString(value: unknown): boolean {
   return value === null || typeof value === "string";
@@ -24,6 +25,7 @@ function isValidResidentCeoProfileValue(value: unknown): boolean {
   // and validated loosely by type when present; additive fields from newer daemons are preserved.
   if (value.repoId !== undefined && typeof value.repoId !== "string") return false;
   if (value.executionPolicy !== undefined && typeof value.executionPolicy !== "string") return false;
+  if (!isValidResidentCeoSessionRotationMetadata(value)) return false;
   if (value.defaultWorkId !== undefined && !isNullableString(value.defaultWorkId)) return false;
   if (value.defaultAgentId !== undefined && !isNullableString(value.defaultAgentId)) return false;
   if (
@@ -105,11 +107,14 @@ export function validateResidentCeoRpcResult(method: string, value: unknown): re
     (!Array.isArray(value.proposals) || !value.proposals.every(isJsonObject))
   )
     return [validationError(method, "proposals", value.proposals, "must be an array of delegation proposals")];
-  if (
-    method === "repo.residentCeo.history" &&
-    (!Array.isArray(value.history) || !value.history.every(isValidHistoryEntry))
-  )
-    return [validationError(method, "history", value.history, "must be an array of resident CEO history entries")];
+  if (method === "repo.residentCeo.history") {
+    if (!Array.isArray(value.history) || !value.history.every(isValidHistoryEntry))
+      return [validationError(method, "history", value.history, "must be an array of resident CEO history entries")];
+    if (value.nextCursor !== undefined && !isNullableString(value.nextCursor))
+      return [validationError(method, "nextCursor", value.nextCursor, "must be a string or null")];
+    if (value.hasMore !== undefined && typeof value.hasMore !== "boolean")
+      return [validationError(method, "hasMore", value.hasMore, "must be a boolean")];
+  }
   if (
     (method === "repo.residentCeo.approve" || method === "repo.residentCeo.reject") &&
     value.proposal !== undefined &&

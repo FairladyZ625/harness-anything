@@ -94,7 +94,6 @@ import { readAuditExportPage as readAuditExportPageImpl } from "@harness-anythin
 import { readTaskDeliveryCertificate as readTaskDeliveryCertificateImpl } from "@harness-anything/application/internal/queries/task-delivery-certificate.ts";
 import { type PublicPublication, type RepoTaskAction } from "./repo-cell-types.ts";
 import type { TaskQueryReadModel } from "./task-query-read.ts";
-import type { makeSquadCoordinator } from "./squad-coordinator.ts";
 import type {
   EntityActionCatalogRuntimes,
   makeEntityActionCatalogExecutor,
@@ -107,6 +106,7 @@ export function createRepoCellActionContext(bindings: {
     readonly repoId: string;
     readonly edgeConfig?: () => import("./client/fleet-edge-config.ts").FleetEdgeConfig | null;
     readonly nodeTaskMaterializationPolicy?: NodeTaskMaterializationPolicy;
+    readonly authoredTreeMaterialized?: boolean;
     readonly runtimeDaemonRoute?: import("./runtime-spawn.ts").RuntimeDaemonRoute;
     readonly killpoint?: (point: EventPublicationKillpoint) => void;
     readonly shouldStop?: () => boolean;
@@ -129,7 +129,6 @@ export function createRepoCellActionContext(bindings: {
   readonly setRecoveryUncertain: (value: boolean) => void;
   readonly getKnownTaskIds: () => Set<string> | null;
   readonly setKnownTaskIds: (value: Set<string> | null) => void;
-  readonly getSquadCoordinator: () => ReturnType<typeof makeSquadCoordinator>;
 }): RepoCellActionContext {
   const actionContext: { current: object | null } = { current: null };
   const bind =
@@ -339,9 +338,6 @@ export function createRepoCellActionContext(bindings: {
     lifecycleAction: boundLifecycleAction,
     get service() {
       return bindings.getService();
-    },
-    get squadCoordinator() {
-      return bindings.getSquadCoordinator();
     },
     workspaceText,
     buildCommand,

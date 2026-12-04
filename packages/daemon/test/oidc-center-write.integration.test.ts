@@ -59,7 +59,7 @@ test("a local-center repository still writes after login to an edge center", asy
         url.pathname.endsWith("/token") &&
         (init?.body as URLSearchParams).get("grant_type") === "authorization_code"
       ) {
-        const token = `x.${Buffer.from(JSON.stringify({ iss: `${center.url}/realms/harness` })).toString("base64url")}.x`;
+        const token = `x.${Buffer.from(JSON.stringify({ iss: `${center.url}/realms/harness`, exp: Math.ceil((Date.now() + 3_600_000) / 1_000) })).toString("base64url")}.x`;
         center.keycloak.interactiveSession(center.personId, "gui", center.url, token, "harness-gui");
         return Response.json({
           access_token: token,

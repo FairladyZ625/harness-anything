@@ -669,13 +669,30 @@ export const inboxJudgments = [
     output: "SessionContinuationFenceVerdict",
     failureCodes: ["unattended_prior_stop_unproven", "unattended_handoff_packet_missing"],
     explain:
-      "Govern only unattended wakeups: refuse without stop proof or handoff, cold-start instead of resuming an unclean session; operator recovery and provider-fallback are not governed.",
-    consumers: [],
+      "Govern only unattended wakeups: refuse without stop proof or handoff, cold-start instead of resuming an unclean or poisoned-branch session; operator recovery and provider-fallback are not governed.",
+    consumers: ["packages/daemon/src/daemon-host/runtime-continuation-safety.ts"],
     sources: [
       {
         candidateId:
-          "judgment:packages/kernel:packages/kernel/src/domain/runtime-session-continuation.ts#assertSessionContinuationFence:11a4e74bbffe81664d8e0e4e41629894",
+          "judgment:packages/kernel:packages/kernel/src/domain/runtime-session-continuation.ts#assertSessionContinuationFence:0b3dac72195b7d6bd9ee719b40f1aae1",
         route: "assertSessionContinuationFence",
+      },
+    ],
+  },
+  {
+    id: "task-thread-record-valid",
+    symbol: "packages/kernel/src/domain/task-thread.ts#isValidTaskThreadRecord",
+    inputs: ["unknown"],
+    output: "boolean",
+    failureCodes: [],
+    explain:
+      "Validate persisted persistent Commander TaskThreadRecord structural invariants, status vocabulary, and bounded dual TTL fields.",
+    consumers: ["packages/daemon/src/daemon-host/task-thread-store.ts"],
+    sources: [
+      {
+        candidateId:
+          "judgment:packages/kernel:packages/kernel/src/domain/task-thread.ts#isValidTaskThreadRecord:7b2f8f12dcf6d694d8a6c7045424b95c",
+        route: "isValidTaskThreadRecord",
       },
     ],
   },

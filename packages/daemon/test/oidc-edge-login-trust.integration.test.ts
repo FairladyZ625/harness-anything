@@ -69,7 +69,7 @@ test("edge device login trusts only the invitation's self-signed Keycloak certif
                 }
               : request.url?.endsWith("/token")
                 ? {
-                    access_token: `x.${Buffer.from(JSON.stringify({ iss: `https://${request.headers.host}/realms/harness` })).toString("base64url")}.x`,
+                    access_token: `x.${Buffer.from(JSON.stringify({ iss: `https://${request.headers.host}/realms/harness`, exp: Math.ceil((Date.now() + 3_600_000) / 1_000) })).toString("base64url")}.x`,
                     refresh_token: "private-refresh",
                     expires_in: 300,
                     refresh_expires_in: 600,

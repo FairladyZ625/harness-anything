@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
 import type { PostgresAppendHooks, PostgresEventStoreScope } from "../postgres/pg-event-store.ts";
 import { makePostgresTaskEventStore } from "../postgres/pg-task-event-store.ts";
 import { createPgEntityStore, type PgEntityDeclarationStore } from "./pg-entity-store.ts";
@@ -11,6 +12,8 @@ export interface PgStorageBackendOptions {
   readonly scope: PostgresEventStoreScope;
   /** Optional authored-tree capability used by document replacement admission. */
   readonly readAuthoredDocument?: PostgresAppendHooks["readAuthoredDocument"];
+  /** Optional external content blob store (defaults to PG inline bytea when omitted). */
+  readonly blobStore?: ContentBlobStore;
 }
 
 export { resolvePostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
@@ -25,7 +28,8 @@ export function createPgStorageBackend(options: PgStorageBackendOptions): PgStor
       repoId: options.repoId,
       scope,
       readAuthoredDocument: options.readAuthoredDocument,
-      project: (client, input) => materializePgProjectionEvents(client, scope, input),
+      blobStore: options.blobStore,
+      project: (client, input) => materializePgProjectionEvents(client, scope, input, options.blobStore),
     }),
     projection = createPgTaskProjectionSource({ pool: options.pool, repoId: options.repoId, scope }),
     entities = createPgEntityStore({ pool: options.pool, scope });

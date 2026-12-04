@@ -102,3 +102,16 @@ test("runtime readiness rejects every unshipped release claim without narrowing 
   } as unknown as RuntimeReleaseReadinessPolicy;
   assert.equal(validateRuntimeReleaseReadiness(additionalMajor).ok, true);
 });
+
+test("runtime readiness rejects runtime kinds missing unsettled-turn continuation or unsupported reason", () => {
+  const result = validateRuntimeReleaseReadiness(harnessRuntimeReleaseReadiness, [
+    { kindId: "agy", unsettledTurnContinuation: { maxContinuations: 3 } },
+    { kindId: "zcode", unsettledTurnContinuationUnsupportedReason: "Argv prompt only." },
+    { kindId: "unverified-kind" },
+  ]);
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.errors.map((error) => ({ code: error.code, kindId: error.kindId })),
+    [{ code: "missing_unsettled_turn_continuation", kindId: "unverified-kind" }],
+  );
+});

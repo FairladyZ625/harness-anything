@@ -36,6 +36,7 @@ export const taskQueryKeys = {
   briefs: (repoId: string) => ["tasks", repoId, "briefs"] as const,
   document: (repoId: string, taskId: string, path: string) => ["tasks", repoId, taskId, "document", path] as const,
   documentList: (repoId: string, taskId: string) => ["tasks", repoId, taskId, "document-list"] as const,
+  submissionArtifacts: (repoId: string, taskId: string) => ["tasks", repoId, taskId, "submission-artifacts"] as const,
   deliveryDiff: (repoId: string, taskId: string) => ["tasks", repoId, taskId, "delivery-diff"] as const,
   rework: (repoId: string, taskId: string) => ["tasks", repoId, taskId, "rework"] as const,
 };
@@ -398,6 +399,15 @@ export function taskDocumentListQuery(repoId: string, taskId: string) {
 
 export function useTaskDocumentListQuery(repoId: string, taskId: string | null) {
   return useQuery({ ...taskDocumentListQuery(repoId, taskId ?? ""), enabled: taskId !== null });
+}
+
+export function useTaskSubmissionArtifactsQuery(repoId: string, taskId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: taskQueryKeys.submissionArtifacts(repoId, taskId),
+    queryFn: () => harnessClient.getSubmissionArtifacts({ repoId, taskId }),
+    enabled,
+    staleTime: 10_000,
+  });
 }
 
 export function useTaskDeliveryDiffQuery(repoId: string, taskId: string | null) {
