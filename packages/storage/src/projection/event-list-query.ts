@@ -45,10 +45,19 @@ export function readEventList(db: DatabaseSync, query: EventListQuery): EventLis
   // An entity filter drives from the ref index (ref, revision) so the page stops after k matches
   // instead of reading every historical event to test its JSON array.
   if (query.entity !== undefined) add("ref.entity_ref = ?", query.entity);
-  const from =
-    query.entity === undefined
-      ? "event_summary AS event"
-      : "event_summary_entity_ref AS ref JOIN event_summary AS event ON event.workspace_revision = ref.workspace_revision";
+  // Date-window readers must seek from the occurred_at index before applying the revision
+  // snapshot bound. Without the hint SQLite prefers the primary-key revision order needed by
+  // ORDER BY and visits every historical row before it can discard old timestamps. The temporary
+  // sort is bounded by the requested time window, while the index seek stays independent of the
+  // repository's retained history.
+  const eventSummary =
+      query.after !== undefined || query.before !== undefined
+        ? "event_summary AS event INDEXED BY event_summary_occurred_revision"
+        : "event_summary AS event",
+    from =
+      query.entity === undefined
+        ? eventSummary
+        : "event_summary_entity_ref AS ref JOIN event_summary AS event ON event.workspace_revision = ref.workspace_revision";
   const selected = queryRows(
     db,
     `SELECT event.row_json FROM ${from} ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY event.workspace_revision ${order === "asc" ? "ASC" : "DESC"} LIMIT ?`,

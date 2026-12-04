@@ -48,6 +48,20 @@ test("G38 dossier and submission-artifact reads use the same bounded cut as acce
   }
 });
 
+test("G38 human attention SQLite reads stay bounded as unrelated history grows", async () => {
+  const { measureReadScale } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs"),
+    probeIds = ["cli-human-attention"],
+    small = await measureReadScale("sqlite", "task-history", 20, { probeIds }),
+    large = await measureReadScale("sqlite", "task-history", 200, { probeIds });
+  assert.equal(large[probeIds[0]].resultSize, small[probeIds[0]].resultSize);
+  for (const phase of ["firstCall", "counts"])
+    for (const [metric, margin] of Object.entries(READ_MARGINS))
+      assert.ok(
+        large[probeIds[0]][phase][metric] <= small[probeIds[0]][phase][metric] + margin,
+        `${probeIds[0]}/${phase}/${metric}: ${small[probeIds[0]][phase][metric]} -> ${large[probeIds[0]][phase][metric]}`,
+      );
+});
+
 function fixture() {
   const section = {
     schema: "read-cost-scaling-budget/v1",
