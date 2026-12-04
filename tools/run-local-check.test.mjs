@@ -188,7 +188,7 @@ test("build cache restores matching workspace outputs and ignores changed source
   assert.equal(warmed.restored.length, workspaces.length);
   assert.equal(
     readFileSync(path.join(secondRepoRoot, "packages/kernel/dist/index.d.ts"), "utf8"),
-    'export declare const value: "kernel";\n',
+    'export declare const value = "kernel";\n',
   );
   const warmBuildOutput = build(secondRepoRoot, true);
   assert.match(warmBuildOutput, /up to date/u);
