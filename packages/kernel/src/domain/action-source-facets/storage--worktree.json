@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/worktree-materialization.ts#createWorktreeSettlement.prepare.requirePreviousPaths:250ce9f0b3f0ac046e6ed592a799bd39",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1291
+      }
+    ]
+  }
+}
