@@ -1,6 +1,15 @@
 /** Offline, read-only analysis of task-package dispatch, review, report, and stream metadata. */
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { hash } from "node:crypto";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -17,7 +26,9 @@ const THEMES = Object.freeze([
 ]);
 
 const finiteCount = (value) => Number.isSafeInteger(value) && value >= 0;
-const stableRef = (value) => createHash("sha256").update(String(value)).digest("hex").slice(0, 12);
+const stableRef = (value) => hash("sha256", String(value), "hex").slice(0, 12);
+const FIRST_ATTEMPT_INDEX = 0;
+const retryDispatch = ({ attemptIndex }) => Number.isSafeInteger(attemptIndex) && attemptIndex > FIRST_ATTEMPT_INDEX;
 
 function readJson(filePath) {
   try {
@@ -30,7 +41,9 @@ function readJson(filePath) {
 function listFiles(directory, accept) {
   if (!existsSync(directory)) return [];
   const found = [];
-  for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name, "en"))) {
+  for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name, "en"),
+  )) {
     const fullPath = path.join(directory, entry.name);
     if (entry.isDirectory()) found.push(...listFiles(fullPath, accept));
     else if (entry.isFile() && accept(entry.name)) found.push(fullPath);
@@ -146,11 +159,12 @@ function buildProposals(themeCounts, idleStats) {
       target,
       theme,
       occurrences: count,
-      rationale: target === "static-gate"
-        ? "Repeated deterministic review findings can be rejected before review."
-        : target === "template-or-skill"
-          ? "Repeated exploration patterns need a reusable search boundary or checklist."
-          : "Repeated failed dispatches warrant a bounded retry and escalation threshold review.",
+      rationale:
+        target === "static-gate"
+          ? "Repeated deterministic review findings can be rejected before review."
+          : target === "template-or-skill"
+            ? "Repeated exploration patterns need a reusable search boundary or checklist."
+            : "Repeated failed dispatches warrant a bounded retry and escalation threshold review.",
     });
   }
   if (idleStats.failedDispatches >= 2) {
@@ -176,7 +190,9 @@ export function auditTaskWaste(tasksRoot, options = {}) {
   const dispatchesByTask = new Map();
   const reviewCounts = new Map();
   const reworkReviewsByTask = new Map();
-  const taskPackages = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name, "en"));
+  const taskPackages = readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .sort((a, b) => a.name.localeCompare(b.name, "en"));
   let scannedDispatches = 0;
   let malformedDispatches = 0;
   let totalDispatchMs = 0;
@@ -223,13 +239,22 @@ export function auditTaskWaste(tasksRoot, options = {}) {
       const started = dispatchTime(dispatch);
       if (started === null || started < cutoff || started > now.getTime()) continue;
       scannedDispatches += 1;
-      const group = dispatchesByTask.get(taskKey) ?? { dispatches: [], totalDurationMs: 0, reworkDurationMs: 0, totalTokens: 0, outputTokens: 0, reworkTokens: 0, reworkTokenMissing: false, failed: 0 };
+      const group = dispatchesByTask.get(taskKey) ?? {
+        dispatches: [],
+        totalDurationMs: 0,
+        reworkDurationMs: 0,
+        totalTokens: 0,
+        outputTokens: 0,
+        reworkTokens: 0,
+        reworkTokenMissing: false,
+        failed: 0,
+      };
       const ended = Date.parse(dispatch.endedAt ?? "");
       if (Number.isFinite(ended) && ended >= started) {
         const duration = ended - started;
         group.totalDurationMs += duration;
         totalDispatchMs += duration;
-        if (Number.isSafeInteger(dispatch.attemptIndex) && dispatch.attemptIndex > 0) group.reworkDurationMs += duration;
+        if (retryDispatch(dispatch)) group.reworkDurationMs += duration;
       }
       const successful = dispatch.outcome === "succeeded" && dispatch.exitCode === 0;
       if (!successful) {
@@ -254,7 +279,7 @@ export function auditTaskWaste(tasksRoot, options = {}) {
       }
       group.totalTokens += dispatchTokenCount;
       group.outputTokens += dispatchOutputTokens;
-      if (Number.isSafeInteger(dispatch.attemptIndex) && dispatch.attemptIndex > 0) {
+      if (retryDispatch(dispatch)) {
         group.reworkTokens += dispatchTokenCount;
         if (!dispatchHasTokenUsage) group.reworkTokenMissing = true;
       }
@@ -263,30 +288,43 @@ export function auditTaskWaste(tasksRoot, options = {}) {
     }
   }
 
-  const taskWaste = [...dispatchesByTask.entries()].map(([taskKey, group]) => {
-    const retryDispatches = group.dispatches.filter((dispatch) => Number.isSafeInteger(dispatch.attemptIndex) && dispatch.attemptIndex > 0).length;
-    const reviewRejections = reworkReviewsByTask.get(taskKey) ?? 0;
-    const reworkRounds = Math.max(retryDispatches, reviewRejections);
-    const localDuration = group.totalDurationMs;
-    return {
-      taskRef: stableRef(taskKey),
-      dispatchCount: group.dispatches.length,
-      reworkRounds,
-      reviewRejections,
-      retryDispatches,
-      totalDurationMs: localDuration,
-      reworkDurationShare: localDuration > 0 && (reworkRounds === 0 || group.reworkDurationMs > 0)
-        ? Number((group.reworkDurationMs / localDuration).toFixed(4))
-        : null,
-      totalTokens: group.totalTokens,
-      outputTokens: group.outputTokens,
-      tokenOutputRatio: group.totalTokens > 0 ? Number((group.outputTokens / group.totalTokens).toFixed(4)) : null,
-      reworkTokens: group.reworkTokens,
-      reworkTokenShare: group.totalTokens > 0 && !group.reworkTokenMissing ? Number((group.reworkTokens / group.totalTokens).toFixed(4)) : null,
-      failedDispatches: group.failed,
-      tokenStatus: group.totalTokens === 0 ? "missing_telemetry" : group.reworkTokenMissing ? "partial" : "attributed",
-    };
-  }).sort((a, b) => b.reworkDurationShare - a.reworkDurationShare || b.reworkRounds - a.reworkRounds || b.totalDurationMs - a.totalDurationMs || a.taskRef.localeCompare(b.taskRef, "en"));
+  const taskWaste = [...dispatchesByTask.entries()]
+    .map(([taskKey, group]) => {
+      const retryDispatches = group.dispatches.filter(retryDispatch).length;
+      const reviewRejections = reworkReviewsByTask.get(taskKey) ?? 0;
+      const reworkRounds = Math.max(retryDispatches, reviewRejections);
+      const localDuration = group.totalDurationMs;
+      return {
+        taskRef: stableRef(taskKey),
+        dispatchCount: group.dispatches.length,
+        reworkRounds,
+        reviewRejections,
+        retryDispatches,
+        totalDurationMs: localDuration,
+        reworkDurationShare:
+          localDuration > 0 && (reworkRounds === 0 || group.reworkDurationMs > 0)
+            ? Number((group.reworkDurationMs / localDuration).toFixed(4))
+            : null,
+        totalTokens: group.totalTokens,
+        outputTokens: group.outputTokens,
+        tokenOutputRatio: group.totalTokens > 0 ? Number((group.outputTokens / group.totalTokens).toFixed(4)) : null,
+        reworkTokens: group.reworkTokens,
+        reworkTokenShare:
+          group.totalTokens > 0 && !group.reworkTokenMissing
+            ? Number((group.reworkTokens / group.totalTokens).toFixed(4))
+            : null,
+        failedDispatches: group.failed,
+        tokenStatus:
+          group.totalTokens === 0 ? "missing_telemetry" : group.reworkTokenMissing ? "partial" : "attributed",
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.reworkDurationShare - a.reworkDurationShare ||
+        b.reworkRounds - a.reworkRounds ||
+        b.totalDurationMs - a.totalDurationMs ||
+        a.taskRef.localeCompare(b.taskRef, "en"),
+    );
 
   const themeCounts = Object.fromEntries([...reviewCounts.entries()].sort(([a], [b]) => a.localeCompare(b, "en")));
   const zombieTasks = [];
@@ -308,7 +346,12 @@ export function auditTaskWaste(tasksRoot, options = {}) {
     version: 1,
     generatedAt: now.toISOString(),
     windowDays: days,
-    source: { taskPackageCount: taskPackages.length, scannedDispatches, malformedDispatches, reportsWithTokenUsage: reportsWithTokens },
+    source: {
+      taskPackageCount: taskPackages.length,
+      scannedDispatches,
+      malformedDispatches,
+      reportsWithTokenUsage: reportsWithTokens,
+    },
     rework: {
       taskCount: taskWaste.length,
       reworkedTaskCount: taskWaste.filter((item) => item.reworkRounds > 0).length,
@@ -325,14 +368,32 @@ export function auditTaskWaste(tasksRoot, options = {}) {
       telemetryCoverage: totalAttributedTokens > 0 ? "partial" : "missing_telemetry",
       missingTelemetrySources: missingTokenSources,
     },
-    repeatedReviewThemes: Object.entries(themeCounts).map(([theme, count]) => ({ theme, count })).sort((a, b) => b.count - a.count || a.theme.localeCompare(b.theme, "en")),
-    highCostLowOutput: taskWaste.filter((item) => item.tokenOutputRatio !== null)
-      .sort((a, b) => b.totalTokens - a.totalTokens || a.tokenOutputRatio - b.tokenOutputRatio || a.taskRef.localeCompare(b.taskRef, "en"))
+    repeatedReviewThemes: Object.entries(themeCounts)
+      .map(([theme, count]) => ({ theme, count }))
+      .sort((a, b) => b.count - a.count || a.theme.localeCompare(b.theme, "en")),
+    highCostLowOutput: taskWaste
+      .filter((item) => item.tokenOutputRatio !== null)
+      .sort(
+        (a, b) =>
+          b.totalTokens - a.totalTokens ||
+          a.tokenOutputRatio - b.tokenOutputRatio ||
+          a.taskRef.localeCompare(b.taskRef, "en"),
+      )
       .slice(0, options.topN ?? 10)
-      .map(({ taskRef, totalTokens, outputTokens, tokenOutputRatio }) => ({ taskRef, totalTokens, outputTokens, tokenOutputRatio })),
-    idle: { failedDispatches, zombieTaskRefs: zombieTasks.sort(), mergedNotClosedCount, mergedStatusTelemetry: "unavailable" },
+      .map(({ taskRef, totalTokens, outputTokens, tokenOutputRatio }) => ({
+        taskRef,
+        totalTokens,
+        outputTokens,
+        tokenOutputRatio,
+      })),
+    idle: {
+      failedDispatches,
+      zombieTaskRefs: zombieTasks.sort(),
+      mergedNotClosedCount,
+      mergedStatusTelemetry: "unavailable",
+    },
     proposals,
-    limitations: { reworkDurationShareIsUnavailableWithoutAttemptTiming: true, streamTruncatedCount: truncatedStreams },
+    limitations: { streamTruncatedCount: truncatedStreams },
   };
   return report;
 }
@@ -350,7 +411,10 @@ export function formatWasteAuditMarkdown(report) {
     "",
     "| Task ref | Dispatches | Rounds | Rework duration share | Rework token share | Duration ms | Tokens |",
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ...report.rework.topTasks.map((item) => `| ${item.taskRef} | ${item.dispatchCount} | ${item.reworkRounds} | ${item.reworkDurationShare ?? "unknown"} | ${item.reworkTokenShare ?? "missing_telemetry"} | ${item.totalDurationMs} | ${item.totalTokens} |`),
+    ...report.rework.topTasks.map(
+      (item) =>
+        `| ${item.taskRef} | ${item.dispatchCount} | ${item.reworkRounds} | ${item.reworkDurationShare ?? "unknown"} | ${item.reworkTokenShare ?? "missing_telemetry"} | ${item.totalDurationMs} | ${item.totalTokens} |`,
+    ),
     "",
     "## Token attribution",
     "",
@@ -359,11 +423,18 @@ export function formatWasteAuditMarkdown(report) {
     "",
     "## High-cost, low-output tasks",
     "",
-    ...(report.highCostLowOutput.length ? report.highCostLowOutput.map((item) => `- ${item.taskRef}: ${item.totalTokens} total, ${item.outputTokens} output, ratio ${item.tokenOutputRatio}`) : ["- Missing token telemetry in the selected window"]),
+    ...(report.highCostLowOutput.length
+      ? report.highCostLowOutput.map(
+          (item) =>
+            `- ${item.taskRef}: ${item.totalTokens} total, ${item.outputTokens} output, ratio ${item.tokenOutputRatio}`,
+        )
+      : ["- Missing token telemetry in the selected window"]),
     "",
     "## Repeated review themes",
     "",
-    ...(report.repeatedReviewThemes.length ? report.repeatedReviewThemes.map((item) => `- ${item.theme}: ${item.count}`) : ["- No classified review themes"]),
+    ...(report.repeatedReviewThemes.length
+      ? report.repeatedReviewThemes.map((item) => `- ${item.theme}: ${item.count}`)
+      : ["- No classified review themes"]),
     "",
     "## Idle work",
     "",
@@ -371,31 +442,46 @@ export function formatWasteAuditMarkdown(report) {
     "",
     "## Rule distillation proposals",
     "",
-    ...(report.proposals.length ? report.proposals.map((item) => `- ${item.target}: ${item.theme} (${item.occurrences}) — ${item.rationale}`) : ["- No proposal met the deterministic frequency threshold"]),
+    ...(report.proposals.length
+      ? report.proposals.map((item) => `- ${item.target}: ${item.theme} (${item.occurrences}) — ${item.rationale}`)
+      : ["- No proposal met the deterministic frequency threshold"]),
     "",
-    `Telemetry note: ${report.limitations.streamTruncatedCount} truncated stream(s); failed-dispatch share is used as a duration proxy where attempt timing is unavailable.`,
+    `Telemetry note: ${report.limitations.streamTruncatedCount} truncated stream(s). Rework duration share requires recorded attempt timing.`,
     "",
   ];
   return sanitizeText(lines.join("\n"));
 }
 
-function assertOutputOutsideTasksRoot(outputPath, tasksRoot) {
-  const root = path.resolve(tasksRoot);
-  const target = path.resolve(outputPath);
+function pathInside(root, target) {
   const relative = path.relative(root, target);
-  if (relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))) {
-    throw new Error("Report output must be outside --tasks-root");
-  }
-  return target;
+  return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }
 
-function assertOutputOutsideRepository(outputPath) {
+function resolvedOutputPath(target) {
+  const entry = lstatSync(target, { throwIfNoEntry: false });
+  if (entry) return realpathSync(target);
+  const parent = path.dirname(target);
+  if (parent === target) return realpathSync(target);
+  return path.join(resolvedOutputPath(parent), path.basename(target));
+}
+
+function reportDestination(outputPath, tasksRoot) {
   const target = path.resolve(outputPath);
-  const relative = path.relative(REPOSITORY_ROOT, target);
-  if (relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))) {
-    throw new Error("Report output must be outside the repository");
+  const resolvedTarget = resolvedOutputPath(target);
+  const boundaries = [
+    [path.resolve(tasksRoot), "--tasks-root"],
+    [REPOSITORY_ROOT, "the repository"],
+  ];
+  for (const [root, label] of boundaries) {
+    if (pathInside(root, target) || pathInside(resolvedOutputPath(root), resolvedTarget)) {
+      throw new Error(`Report output must be outside ${label}`);
+    }
   }
-  return target;
+  const existing = statSync(resolvedTarget, { throwIfNoEntry: false });
+  if (existing && (!existing.isFile() || existing.nlink !== 1)) {
+    throw new Error("Report output must be a regular file with a single hard link");
+  }
+  return resolvedTarget;
 }
 
 export function runWasteAuditCli(argv = [], io = {}) {
@@ -403,10 +489,20 @@ export function runWasteAuditCli(argv = [], io = {}) {
   const stderr = io.stderr ?? ((line) => console.error(line));
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, strict: true, allowPositionals: false, options: {
-      "tasks-root": { type: "string" }, days: { type: "string", default: "7" }, now: { type: "string" },
-      "top-n": { type: "string", default: "10" }, out: { type: "string" }, markdown: { type: "string" }, help: { type: "boolean", short: "h" },
-    } });
+    parsed = parseArgs({
+      args: argv,
+      strict: true,
+      allowPositionals: false,
+      options: {
+        "tasks-root": { type: "string" },
+        days: { type: "string", default: "7" },
+        now: { type: "string" },
+        "top-n": { type: "string", default: "10" },
+        out: { type: "string" },
+        markdown: { type: "string" },
+        help: { type: "boolean", short: "h" },
+      },
+    });
   } catch (error) {
     stderr(error.message);
     return 2;
@@ -419,10 +515,11 @@ export function runWasteAuditCli(argv = [], io = {}) {
   try {
     const days = Number(values.days);
     const topN = Number(values["top-n"]);
-    if (!Number.isSafeInteger(days) || days <= 0 || !Number.isSafeInteger(topN) || topN <= 0) throw new Error("--days and --top-n must be positive integers");
+    if (!Number.isSafeInteger(days) || days <= 0 || !Number.isSafeInteger(topN) || topN <= 0)
+      throw new Error("--days and --top-n must be positive integers");
     const tasksRoot = values["tasks-root"] ?? path.resolve("harness", "tasks");
-    const jsonTarget = values.out ? assertOutputOutsideRepository(assertOutputOutsideTasksRoot(values.out, tasksRoot)) : null;
-    const markdownTarget = values.markdown ? assertOutputOutsideRepository(assertOutputOutsideTasksRoot(values.markdown, tasksRoot)) : null;
+    const jsonTarget = values.out ? reportDestination(values.out, tasksRoot) : null;
+    const markdownTarget = values.markdown ? reportDestination(values.markdown, tasksRoot) : null;
     const report = auditTaskWaste(tasksRoot, { days, topN, now: values.now });
     if (jsonTarget) {
       mkdirSync(path.dirname(jsonTarget), { recursive: true });

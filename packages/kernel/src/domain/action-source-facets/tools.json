@@ -2150,6 +2150,20 @@
         "order": 429
       },
       {
+        "candidateId": "action:tools:tools/retro/waste-audit.mjs#runWasteAuditCli:0f75d53e3336bad57bc06eda4c8ae6d7",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1019
+      },
+      {
+        "candidateId": "action:tools:tools/retro/waste-audit.mjs#runWasteAuditCli:154d5f91bed27c8982a7c1d3aaec9726",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1020
+      },
+      {
         "candidateId": "action:tools:tools/run-gui-tests.mjs#main.child:91619e5f97a431a86859a5bdf3329925",
         "route": "package-assets-build",
         "role": "technical-port",
