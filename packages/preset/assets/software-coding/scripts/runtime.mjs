@@ -57,7 +57,7 @@ function architectureSnapshot(context) {
       sha256: sha(readFileSync(file)),
       size: statSync(file).size,
     })),
-    body = `${JSON.stringify({ schema: "architecture-snapshot/v1", sourceCommitSha: context.repository.commitSha, files, digest: `sha256:${sha(JSON.stringify(files))}` }, null, 2)}\n`;
+    body = `${JSON.stringify({ schema: "architecture-snapshot/v1", ...(context.repository.cut ? { sourceCut: context.repository.cut } : { sourceCommitSha: context.repository.commitSha }), files, digest: `sha256:${sha(JSON.stringify(files))}` }, null, 2)}\n`;
   return generated(
     context,
     path.join(context.outputRoot, "artifacts/architecture/code-facts.json"),

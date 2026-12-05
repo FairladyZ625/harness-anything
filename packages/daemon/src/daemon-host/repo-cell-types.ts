@@ -742,6 +742,7 @@ export interface RepoCellApiContext {
   readonly extracted: RepoCellOperationalContext;
   readonly mode: DaemonRepoMode;
   readonly input: {
+    readonly ledgerMode?: DaemonRepoMode;
     readonly repoId: string;
     readonly userRoot?: string;
     readonly runtimeDaemonRoute?: import("./runtime-spawn.ts").RuntimeDaemonRoute;

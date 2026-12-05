@@ -17,11 +17,7 @@ import {
 import { publishVerticalScriptChanges } from "./doc-sync-actions.ts";
 import { runProcessTextAsync } from "./process-port.ts";
 
-type ExecutionInput = {
-  readonly action: unknown;
-  readonly rootDir: string;
-  readonly commitSha: string;
-  readonly verticalId: string;
+type ExecutionInput = Parameters<typeof prepareBuiltinVerticalScriptExecution>[0] & {
   readonly signal?: AbortSignal;
 };
 type PublicationInput = {
@@ -40,12 +36,7 @@ export interface ExecutedVerticalScript {
 
 export async function executeVerticalScriptAction(input: ExecutionInput): Promise<ExecutedVerticalScript> {
   input.signal?.throwIfAborted();
-  const prepared = prepareBuiltinVerticalScriptExecution({
-      rootDir: input.rootDir,
-      action: input.action,
-      commitSha: input.commitSha,
-      verticalId: input.verticalId,
-    }),
+  const prepared = prepareBuiltinVerticalScriptExecution(input),
     blocker = process.env.HARNESS_TEST_VERTICAL_SCRIPT_BLOCK_FILE;
   const testPermissions = blocker
       ? [

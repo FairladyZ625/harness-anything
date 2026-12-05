@@ -849,10 +849,11 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
               "rbac_listener_invalid",
               "The start carried no certificate and the login service has no listener certificate to reuse; configure the login listener first, or pass --key and --cert.",
             );
+          const savedCenter = readFleetCenterConfig(context.input.userRoot, context.input.daemonId);
           const stateRootForRouting = rawRequest.stateRoot ?? path.join(context.input.userRoot, "fleet"),
             externalUrl =
               rawRequest.externalUrl ??
-              readFleetCenterConfig(context.input.userRoot, context.input.daemonId)?.externalUrl ??
+              savedCenter?.externalUrl ??
               readCenterRelocationRouting(stateRootForRouting, authorityRepoId)?.externalUrl,
             request = {
               ...rawRequest,
@@ -929,7 +930,6 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           await context.waitForWarming(authorityRepoId);
           if (!context.input?.userRoot || centerMovedError(context.input.userRoot, authorityRepoId) === null)
             context.requiredCell(context.cells, context.warming, context.unavailable, authorityRepoId);
-          const activatingCenter = readFleetCenterConfig(context.input.userRoot, context.input.daemonId) === null;
           const replaced = context.fleetCenter !== null;
           if (context.fleetCenter) {
             const previous = context.fleetCenter;
@@ -950,7 +950,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
                 quotaBytes: request.quotaBytes,
                 stateRoot: path.resolve(started.stateRoot),
               });
-              if (activatingCenter) {
+              if (savedCenter === null) {
                 await Promise.all(context.openings.values());
                 const localCells = [...context.cells].filter(([, cell]) => cell.status().mode === "local");
                 await Promise.all(localCells.map(([repoId]) => context.closeCell(repoId)));

@@ -41,7 +41,12 @@ export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFo
     withProjection: reader.withSession,
     materializeTree: () => options.storage.materialize !== false,
   });
-  let git: CanonicalFollowerFacet = { status: "pending", cut: null, commitSha: null };
+  let git: CanonicalFollowerFacet = {
+    status: "pending",
+    cut: null,
+    commitSha: null,
+    reason: "Git follower is not configured",
+  };
   const prepareConfirmedFollower = (request?: Parameters<CanonicalEventStore["materialize"]>[0]) => {
     const prepared = tree.prepare(request, !!options.storage.gitFollower);
     if ("done" in prepared && prepared.done?.status === "planned" && git.commitSha)

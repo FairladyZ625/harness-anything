@@ -172,8 +172,10 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
       // Transaction-internal rollback hooks remain on the direct storage contract under test.
       options.killpoint?.("before_event_write");
       options.killpoint?.("after_event_write");
+      const previousRevision = gitFollower?.onAccepted ? sqlite.revision() : null;
       const receipt = options.canonicalWriter.append(bundle, { authoredRoot: latestAppendLayout.authoredRoot });
-      gitFollower?.onAccepted?.(bundle);
+      if (previousRevision !== null && bundle.event.workspaceRevision > previousRevision)
+        gitFollower?.onAccepted?.(bundle);
       const committedBlobs = [...(bundle.preceding ?? []), bundle].flatMap((member) => member.blobs);
       if (committedBlobs.length > 0) sqlite.rememberContentObjects(committedBlobs);
       try {
