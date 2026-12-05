@@ -108,13 +108,18 @@ function readJson(filePath) {
  */
 export function probeInvocation(command, args, { platform = process.platform, env = process.env } = {}) {
   if (platform !== "win32") return { file: command, args };
+  if (command === "gh") return { file: "gh.exe", args };
   return { file: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", command, ...args] };
 }
 
-function runJsonProbe(command, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}) {
+export function runJsonProbe(
+  command,
+  args,
+  { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env, platform = process.platform, spawn = spawnSync } = {},
+) {
   try {
-    const invocation = probeInvocation(command, args, { env });
-    const result = spawnSync(invocation.file, invocation.args, {
+    const invocation = probeInvocation(command, args, { platform, env });
+    const result = spawn(invocation.file, invocation.args, {
       cwd,
       env,
       encoding: "utf8",
@@ -134,9 +139,42 @@ function runJsonProbe(command, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env 
   }
 }
 
-export function defaultProbes({ cwd = process.cwd(), timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export function defaultProbes({
+  cwd = process.cwd(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  platform = process.platform,
+  env = process.env,
+  spawn = spawnSync,
+} = {}) {
   const taskList = (status) =>
-    runJsonProbe("ha", ["task", "list", "--status", status, "--limit", "500", "--json"], { cwd, timeoutMs });
+    runJsonProbe("ha", ["task", "list", "--status", status, "--limit", "500", "--json"], {
+      cwd,
+      timeoutMs,
+      platform,
+      env,
+      spawn,
+    });
+  const pullRequests = () => {
+    const fields = "number,title,state,createdAt,mergedAt,updatedAt,reviews,statusCheckRollup";
+    const open = runJsonProbe("gh", ["pr", "list", "--state", "open", "--limit", "25", "--json", fields], {
+      cwd,
+      timeoutMs,
+      platform,
+      env,
+      spawn,
+    });
+    const closed = runJsonProbe("gh", ["pr", "list", "--state", "closed", "--limit", "25", "--json", fields], {
+      cwd,
+      timeoutMs,
+      platform,
+      env,
+      spawn,
+    });
+    if (open.status === "unavailable") return open;
+    if (closed.status === "unavailable") return closed;
+    if (!Array.isArray(open.value) || !Array.isArray(closed.value)) return unavailable("invalid_pr_list_output");
+    return available([...open.value, ...closed.value]);
+  };
   return {
     fleet: () => runJsonProbe("ha", ["daemon", "fleet", "status", "--json"], { cwd, timeoutMs }),
     tasks: () => {
@@ -153,21 +191,7 @@ export function defaultProbes({ cwd = process.cwd(), timeoutMs = DEFAULT_TIMEOUT
           : [];
       return available([...activeRows, ...reviewRows]);
     },
-    prs: () =>
-      runJsonProbe(
-        "gh",
-        [
-          "pr",
-          "list",
-          "--state",
-          "all",
-          "--limit",
-          "100",
-          "--json",
-          "number,title,state,createdAt,mergedAt,updatedAt,reviews,statusCheckRollup",
-        ],
-        { cwd, timeoutMs },
-      ),
+    prs: pullRequests,
     colab: () => runJsonProbe("colab-pool", ["status", "--json"], { cwd, timeoutMs }),
   };
 }

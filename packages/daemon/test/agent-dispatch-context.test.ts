@@ -714,6 +714,32 @@ test("artifact task cwd stays in its package while permissions follow request, a
       binding,
     );
     assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+    const readOnlyInstalled = await cell.run(
+      {
+        kind: "agent-install",
+        declaration: {
+          schema: "agent-declaration/v1",
+          id: "read-only-auditor",
+          name: "Read-only Auditor",
+          instructions: "Inspect and report without changing files.",
+          runtimes: [{ type: "codex" }],
+          permissionMode: "read-only",
+        },
+      },
+      binding,
+    );
+    assert.equal(readOnlyInstalled.outcome, "applied", JSON.stringify(readOnlyInstalled));
+    const auditReceipt = await cell.spawnRuntime(
+      {
+        runtimeInstanceId: definition.instanceId,
+        agentId: "read-only-auditor",
+        prompt: "Inspect the repository and report findings.",
+        dispatchKey: "read-only-auditor-on-bypass-instance",
+      },
+      binding,
+    );
+    assert.equal(auditReceipt.outcome, "applied", JSON.stringify(auditReceipt));
+    assert.equal(prepared?.permissionMode, "read-only");
     for (const [index, override] of [undefined, "bypass", "workspace-write", "read-only"].entries()) {
       const taskId = `task_package_${index}`;
       const packagePath = await createTask(cell, root, {

@@ -11,6 +11,8 @@ import {
   MAX_OUTPUT_BYTES,
   SNAPSHOT_SCHEMA,
   buildSnapshot,
+  defaultProbes,
+  runJsonProbe,
 } from "./fleet-efficiency-snapshot.mjs";
 
 const NOW = new Date("2026-12-04T00:00:00.000Z");
@@ -206,11 +208,63 @@ test("probe defaults allow slow gh/colab-pool and large payloads", () => {
   assert.ok(PROBE_MAX_BUFFER_BYTES >= 4 * 1024 * 1024);
 });
 
-test("windows probes run through cmd.exe with an argument list", () => {
+test("windows shims use cmd.exe while gh uses its native executable", () => {
   const win = probeInvocation("ha", ["task", "list"], { platform: "win32", env: { ComSpec: "C:\\Windows\\cmd.exe" } });
   assert.equal(win.file, "C:\\Windows\\cmd.exe");
   assert.deepEqual(win.args, ["/d", "/s", "/c", "ha", "task", "list"]);
+  const gh = probeInvocation("gh", ["pr", "list", "--json", "number,title"], {
+    platform: "win32",
+    env: { ComSpec: "C:\\Windows\\cmd.exe" },
+  });
+  assert.equal(gh.file, "gh.exe");
+  assert.deepEqual(gh.args, ["pr", "list", "--json", "number,title"]);
   assert.deepEqual(probeInvocation("ha", ["x"], { platform: "linux" }), { file: "ha", args: ["x"] });
+});
+
+test("Windows PR probes pass gh arguments directly and report nonzero exits", () => {
+  let invocation;
+  const query = ["pr", "list", "--json", "number,title,state,statusCheckRollup"];
+  const result = runJsonProbe("gh", query, {
+    platform: "win32",
+    env: { ComSpec: "C:\\Windows\\cmd.exe" },
+    spawn(file, args) {
+      invocation = { file, args };
+      return { error: null, status: 0, stdout: '[{"number":17,"statusCheckRollup":[]}]' };
+    },
+  });
+  assert.deepEqual(invocation, { file: "gh.exe", args: query });
+  assert.deepEqual(result, { status: "ok", value: [{ number: 17, statusCheckRollup: [] }] });
+
+  assert.deepEqual(
+    runJsonProbe("gh", query, {
+      platform: "win32",
+      env: { ComSpec: "C:\\Windows\\cmd.exe" },
+      spawn: () => ({ error: null, status: 1, stdout: "", stderr: "mock gh failure" }),
+    }),
+    { status: "unavailable", reason: "exit_1" },
+  );
+});
+
+test("PR probe separates open and closed queries to bound GitHub check rollups", () => {
+  const invocations = [];
+  const probes = defaultProbes({
+    cwd: ".",
+    timeoutMs: 1000,
+    platform: "win32",
+    spawn(file, args) {
+      invocations.push({ file, args });
+      const stateIndex = args.indexOf("--state");
+      const state = args[stateIndex + 1];
+      const number = state === "open" ? 7 : 8;
+      return { error: null, status: 0, stdout: JSON.stringify([{ number, state: state.toUpperCase() }]) };
+    },
+  });
+  const result = probes.prs();
+  assert.equal(result.status, "ok");
+  assert.deepEqual(result.value.map(({ number }) => number), [7, 8]);
+  assert.deepEqual(invocations.map(({ file }) => file), ["gh.exe", "gh.exe"]);
+  assert.deepEqual(invocations.map(({ args }) => args[args.indexOf("--state") + 1]), ["open", "closed"]);
+  assert.deepEqual(invocations.map(({ args }) => args[args.indexOf("--limit") + 1]), ["25", "25"]);
 });
 
 test("CLI launched as a child process runs its entry point", () => {
