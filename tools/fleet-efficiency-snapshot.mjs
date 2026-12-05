@@ -104,7 +104,7 @@ function readJson(filePath) {
 /**
  * On Windows, npm-installed CLIs (ha, colab-pool) are .cmd shims that
  * spawnSync cannot start directly. gh is an executable and receives arguments
- * directly to avoid cmd.exe's second parsing layer around GraphQL-sized JSON.
+ * directly to avoid cmd.exe's second parsing layer around GraphQL arguments.
  */
 export function probeInvocation(command, args, { platform = process.platform, env = process.env } = {}) {
   if (platform !== "win32") return { file: command, args };
@@ -115,11 +115,11 @@ export function probeInvocation(command, args, { platform = process.platform, en
 export function runJsonProbe(
   command,
   args,
-  { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env, platform = process.platform, spawn = spawnSync } = {},
+  { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env, platform = process.platform } = {},
 ) {
   try {
     const invocation = probeInvocation(command, args, { platform, env });
-    const result = spawn(invocation.file, invocation.args, {
+    const result = spawnSync(invocation.file, invocation.args, {
       cwd,
       env,
       encoding: "utf8",
@@ -156,7 +156,7 @@ const CHECK_CONTEXTS_QUERY = `
 function readGitHubConnection(query, fields, cursor, select, options) {
   const args = ["api", "graphql", ...fields, "-f", `query=${query}`];
   if (cursor !== undefined) args.push("-f", `cursor=${cursor}`);
-  const result = runJsonProbe("gh", args, options);
+  const result = options.probe("gh", args, options);
   if (result.status === "unavailable") return result;
   if (!result.value?.data || result.value.errors?.length) return unavailable("github_graphql_error");
   return available(select(result.value.data));
@@ -247,13 +247,10 @@ export function defaultProbes({
   cwd = process.cwd(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
   now = new Date(),
-  platform = process.platform,
-  env = process.env,
-  spawn = spawnSync,
+  probe = runJsonProbe,
 } = {}) {
-  const options = { cwd, timeoutMs, platform, env, spawn };
   const taskList = (status) =>
-    runJsonProbe("ha", ["task", "list", "--status", status, "--limit", "500", "--json"], options);
+    runJsonProbe("ha", ["task", "list", "--status", status, "--limit", "500", "--json"], { cwd, timeoutMs });
   return {
     fleet: () => runJsonProbe("ha", ["daemon", "fleet", "status", "--json"], { cwd, timeoutMs }),
     tasks: () => {
@@ -270,7 +267,7 @@ export function defaultProbes({
           : [];
       return available([...activeRows, ...reviewRows]);
     },
-    prs: () => pullRequestRows(new Date(now).getTime() - DEFAULT_WINDOW_HOURS * 3_600_000, options),
+    prs: () => pullRequestRows(new Date(now).getTime() - DEFAULT_WINDOW_HOURS * 3_600_000, { cwd, timeoutMs, probe }),
     colab: () => runJsonProbe("colab-pool", ["status", "--json"], { cwd, timeoutMs }),
   };
 }

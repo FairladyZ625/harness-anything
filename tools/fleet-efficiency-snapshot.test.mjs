@@ -221,28 +221,19 @@ test("windows shims use cmd.exe while gh uses its native executable", () => {
   assert.deepEqual(probeInvocation("ha", ["x"], { platform: "linux" }), { file: "ha", args: ["x"] });
 });
 
-test("Windows PR probes pass gh arguments directly and report nonzero exits", () => {
-  let invocation;
-  const query = ["pr", "list", "--json", "number,title,state,statusCheckRollup"];
-  const result = runJsonProbe("gh", query, {
-    platform: "win32",
-    env: { ComSpec: "C:\\Windows\\cmd.exe" },
-    spawn(file, args) {
-      invocation = { file, args };
-      return { error: null, status: 0, stdout: '[{"number":17,"statusCheckRollup":[]}]' };
-    },
-  });
-  assert.deepEqual(invocation, { file: "gh.exe", args: query });
-  assert.deepEqual(result, { status: "ok", value: [{ number: 17, statusCheckRollup: [] }] });
-
-  assert.deepEqual(
-    runJsonProbe("gh", query, {
-      platform: "win32",
-      env: { ComSpec: "C:\\Windows\\cmd.exe" },
-      spawn: () => ({ error: null, status: 1, stdout: "", stderr: "mock gh failure" }),
-    }),
-    { status: "unavailable", reason: "exit_1" },
+test("JSON probes parse child output and report nonzero exits", () => {
+  // The Node executable can be launched directly on every platform.
+  const options = { platform: "linux" };
+  const result = runJsonProbe(
+    process.execPath,
+    ["-p", "JSON.stringify([{number: 17, statusCheckRollup: []}])"],
+    options,
   );
+  assert.deepEqual(result, { status: "ok", value: [{ number: 17, statusCheckRollup: [] }] });
+  assert.deepEqual(runJsonProbe(process.execPath, ["-e", "process.exit(1)"], options), {
+    status: "unavailable",
+    reason: "exit_1",
+  });
 });
 
 const recent = "2026-12-03T23:00:00.000Z";
@@ -256,7 +247,6 @@ function pr(number, state, { createdAt = recent, updatedAt = recent, mergedAt = 
     createdAt,
     updatedAt,
     mergedAt,
-    statusCheckRollup: [check],
     commits: {
       nodes: [{ commit: { id: `commit-${number}`, statusCheckRollup: { contexts: connection([check]) } } }],
     },
@@ -268,7 +258,7 @@ function connection(nodes, endCursor = null, hasNextPage = endCursor !== null) {
 }
 
 function jsonResponse(value) {
-  return { status: 0, stdout: JSON.stringify(value) };
+  return { status: "ok", value };
 }
 
 function prResponse(page) {
@@ -286,11 +276,8 @@ test("PR and CI metrics include rows beyond 25 and exhaust the open and recent c
   ];
   const probes = defaultProbes({
     now: NOW,
-    platform: "win32",
-    spawn(file, args) {
-      // The previous implementation requests only the first 25 rows of each state.
-      if (args[0] === "pr") return jsonResponse(args.includes("open") ? firstOpen : firstClosed);
-      assert.equal(file, "gh.exe");
+    probe(command, args) {
+      assert.deepEqual(probeInvocation(command, args, { platform: "win32" }), { file: "gh.exe", args });
       assert.deepEqual(args.slice(0, 6), ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}"]);
       const query = args.find((arg) => arg.startsWith("query="));
       const open = query.includes("states: [OPEN]");
@@ -327,7 +314,7 @@ test("PRs that close during collection count once and include all pages of check
   const calls = [];
   const probes = defaultProbes({
     now: NOW,
-    spawn(_file, args) {
+    probe(_command, args) {
       calls.push(args);
       const query = args.find((arg) => arg.startsWith("query="));
       if (query.includes("states: [OPEN]")) return prResponse(connection([pr(1, "OPEN")]));
@@ -355,14 +342,14 @@ test("PRs that close during collection count once and include all pages of check
 test("a failed or stalled continuation keeps the PR and CI aggregates unavailable", () => {
   const first = prResponse(connection([pr(1, "OPEN")], "next"));
   for (const [continuation, reason] of [
-    [{ status: 1, stdout: "" }, "exit_1"],
+    [{ status: "unavailable", reason: "exit_1" }, "exit_1"],
     [jsonResponse({ data: {}, errors: [{ message: "partial result" }] }), "github_graphql_error"],
     [first, "invalid_github_cursor"],
   ]) {
     let calls = 0;
     const probes = defaultProbes({
       now: NOW,
-      spawn() {
+      probe() {
         calls += 1;
         return calls === 1 ? first : continuation;
       },
