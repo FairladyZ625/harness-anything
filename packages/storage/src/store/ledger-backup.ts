@@ -71,6 +71,7 @@ export interface LedgerBackupCapture {
  * changed bytes instead of the whole ledger (2026-11-08: ~10 minutes of write queue per day).
  */
 export function stageLedgerBackup(input: {
+  readonly fleetView?: boolean;
   readonly rootInput: HarnessLayoutInput;
   readonly backupDir: string;
 }): LedgerBackupStage {
@@ -81,7 +82,7 @@ export function stageLedgerBackup(input: {
     payloadRoot = path.join(backupDir, "payload");
   fileSystem.mkdir(payloadRoot, { recursive: true });
   try {
-    copyLiveSources(resolveHarnessLayout(input.rootInput), payloadRoot, pass);
+    copyLiveSources(resolveHarnessLayout(input.rootInput), payloadRoot, pass, input.fleetView);
   } catch (error) {
     fileSystem.remove(backupDir);
     throw error;
@@ -90,6 +91,7 @@ export function stageLedgerBackup(input: {
 }
 
 export function createLedgerBackup(input: {
+  readonly fleetView?: boolean;
   readonly rootInput: HarnessLayoutInput;
   readonly backupDir: string;
   readonly now?: Date;
@@ -113,7 +115,7 @@ export function createLedgerBackup(input: {
     pass = copyPass(input.stage?.copied ?? null);
   fileSystem.mkdir(payloadRoot, { recursive: true });
   try {
-    copyLiveSources(layout, payloadRoot, pass);
+    copyLiveSources(layout, payloadRoot, pass, input.fleetView);
     const removedFiles = removeVanishedStagedEntries(layout.rootDir, payloadRoot, pass);
     for (const generation of [1, 2, 3]) {
       const database = sqliteLedgerPath(input.rootInput, generation);
@@ -300,9 +302,20 @@ export function readOfflineLedgerEvents(input: {
   });
 }
 
-function existingBackupSources(rootDir: string, authoredRoot: string, localRoot: string): readonly string[] {
+function existingBackupSources(
+  rootDir: string,
+  authoredRoot: string,
+  localRoot: string,
+  fleetView: boolean,
+): readonly string[] {
   const candidates = [
-    fileSystem.exists(path.join(authoredRoot, ".git")) ? path.join(authoredRoot, ".git") : path.join(rootDir, ".git"),
+    ...(fleetView
+      ? []
+      : [
+          fileSystem.exists(path.join(authoredRoot, ".git"))
+            ? path.join(authoredRoot, ".git")
+            : path.join(rootDir, ".git"),
+        ]),
     path.join(localRoot, "wal"),
     path.join(localRoot, "store", "imports"),
   ];
@@ -355,9 +368,33 @@ function copyPass(previous: ReadonlyMap<string, string> | null): CopyPass {
   return { previous, seen: new Map(), cloneState: createSyncCloneSessionState(), copiedFiles: 0 };
 }
 
-function copyLiveSources(layout: ReturnType<typeof resolveHarnessLayout>, payloadRoot: string, pass: CopyPass): void {
-  copyWorkingTree(layout.rootDir, layout.authoredRoot, payloadRoot, pass);
-  for (const sourcePath of existingBackupSources(layout.rootDir, layout.authoredRoot, layout.localRoot))
+function copyLiveSources(
+  layout: ReturnType<typeof resolveHarnessLayout>,
+  payloadRoot: string,
+  pass: CopyPass,
+  fleetView = false,
+): void {
+  const { rootDir, authoredRoot } = layout;
+  const sources =
+    !fleetView || fileSystem.exists(path.join(authoredRoot, ".git")) || fileSystem.exists(path.join(rootDir, ".git"))
+      ? [...workingTreeSources(authoredRoot)]
+      : [];
+  if (fleetView) {
+    // The enclosing project commonly ignores the entire materialized ledger. Its index cannot
+    // enumerate the accepted documents. Copy existing bytes at those paths (including edits).
+    sources.push(path.join(authoredRoot, "harness.yaml"));
+    const generation = resolveActiveGeneration({ rootInput: rootDir });
+    if (fileSystem.exists(sqliteLedgerPath(rootDir, generation))) {
+      const ledger = openSqliteEventStore({ rootInput: rootDir, generation, readOnly: true });
+      try {
+        for (const document of ledger.documentHeads()) sources.push(path.join(authoredRoot, document.path));
+      } finally {
+        ledger.close();
+      }
+    }
+  }
+  copyWorkingTree(rootDir, authoredRoot, payloadRoot, pass, sources);
+  for (const sourcePath of existingBackupSources(layout.rootDir, layout.authoredRoot, layout.localRoot, fleetView))
     copySource(layout.rootDir, sourcePath, payloadRoot, pass);
 }
 
@@ -377,9 +414,15 @@ function removeVanishedStagedEntries(rootDir: string, payloadRoot: string, pass:
   return removed;
 }
 
-function copyWorkingTree(rootDir: string, authoredRoot: string, payloadRoot: string, pass: CopyPass): void {
+function copyWorkingTree(
+  rootDir: string,
+  authoredRoot: string,
+  payloadRoot: string,
+  pass: CopyPass,
+  sources: readonly string[],
+): void {
   const included = new Set([authoredRoot]);
-  for (const source of workingTreeSources(authoredRoot)) {
+  for (const source of sources) {
     for (let candidate = source; !included.has(candidate); candidate = path.dirname(candidate)) included.add(candidate);
   }
   copyVanishingTree(

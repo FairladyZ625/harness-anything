@@ -1,3 +1,4 @@
+import { ledgerRepoMode } from "./fleet-center-config.ts";
 import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { forward } from "./fleet/forwarding-port.ts";
 import { forwardingIntentForAction } from "./fleet/forwarding-intent.ts";
@@ -410,6 +411,7 @@ export function createDaemonHostRepositoryApi(
           "repository_already_registered",
           `Repository id ${bootstrap.repoId} is already registered; init cannot claim another workspace with it.`,
         );
+      const ledgerMode = ledgerRepoMode(context.input.userRoot, context.input.daemonId, claimedRegistration?.mode);
       const bootstrapStorage = context.input.storage?.[bootstrap.repoId];
       enforceRepoStorageBackend({
         requiredBackend: resolveRequiredStorageBackend(context.input.requiredStorageBackend),
@@ -449,6 +451,7 @@ export function createDaemonHostRepositoryApi(
             repoId: bootstrap.repoId,
             rootDir: bootstrap.rootDir,
             mode: "local",
+            ledgerMode,
             ownerId: context.input.daemonId,
             storage: bootstrapStorage,
             defaultWriterEpochFence: context.writerEpochFence(prepared.repoId, prepared.rootDir),
@@ -492,13 +495,16 @@ export function createDaemonHostRepositoryApi(
         }
         let registered;
         try {
-          registered = registerDaemonRepo({
-            canonicalRoot: prepared.rootDir,
-            repoId: prepared.repoId,
-            mode: "local",
-            userRoot: context.input.userRoot,
-            createConvenienceLinks: false,
-          });
+          registered = registerDaemonRepo(
+            {
+              canonicalRoot: prepared.rootDir,
+              repoId: prepared.repoId,
+              mode: "local",
+              userRoot: context.input.userRoot,
+              createConvenienceLinks: false,
+            },
+            ledgerMode,
+          );
           context.cells.set(prepared.repoId, cell);
           context.unavailable.delete(prepared.repoId);
           await context.scheduleScheduler.refresh();

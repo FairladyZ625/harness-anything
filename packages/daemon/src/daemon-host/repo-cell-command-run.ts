@@ -738,6 +738,13 @@ export function makeRepoCellCommandRunner(
     }
     action = resolution.action;
     const receipt = await run(action, binding, signal, !resolution.resolved, onExecutionStart, queueObservation);
+    if (
+      receipt.authorizationDecision &&
+      receipt.acceptance === null &&
+      !receipt.git &&
+      (context.input.ledgerMode ?? context.mode) === "local"
+    )
+      return { ...receipt, git: { state: "pending", cut: null, commitSha: null } };
     return receipt;
   };
 }

@@ -40,7 +40,9 @@ command outcome to build the acceptance receipt. A committed command outcome
 establishes `accepted_durable`; Git, worktree, projection, and replica progress
 are reported separately. A pending Git facet does not undo an accepted command.
 
-`packages/storage/src/store/sqlite-task-event-store.ts` schedules Git
+In fleet mode the receipt reports worktree and projection progress and omits the Git facet.
+
+For standalone SQLite, `packages/storage/src/store/sqlite-task-event-store.ts` schedules Git
 publication after acceptance. It publishes events after the certified Git cut
 and settles the authored worktree. Concurrent worktree edits remain visible as
 conflicts rather than being overwritten. `ha receipt show <op-id> --wait

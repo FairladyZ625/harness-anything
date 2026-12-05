@@ -824,6 +824,7 @@ export interface RepoCellOpenInput {
   /** Supervisor-owned generation for physical isolate replacement, independent of wall-clock steps. */
   readonly writerGeneration?: number;
   readonly mode?: DaemonRepoMode;
+  readonly ledgerMode?: DaemonRepoMode;
   readonly authoredBranch?: string;
   readonly cloudRuntime?: import("./runtime-spawn-types.ts").RuntimeSpawnerInput["cloudRuntime"];
   readonly runtimeLaunch?: RuntimeLauncher;

@@ -71,6 +71,15 @@ export function fleetCenterConfigPath(userRoot: string, daemonId: string): strin
   return path.join(userRoot, "fleet", localDaemonTargetKey(userRoot, daemonId), "center.json");
 }
 
+/** Local registry rows also serve as center writers when this daemon has a fleet listener. */
+export function ledgerRepoMode(
+  userRoot: string,
+  daemonId: string,
+  mode: import("@harness-anything/kernel/daemon-registry").DaemonRepoMode = "local",
+) {
+  return mode === "local" && existsSync(fleetCenterConfigPath(userRoot, daemonId)) ? "remote-center" : mode;
+}
+
 export function readFleetCenterConfig(userRoot: string, daemonId: string): FleetCenterConfig | null {
   const file = fleetCenterConfigPath(userRoot, daemonId);
   if (!existsSync(file)) return null;

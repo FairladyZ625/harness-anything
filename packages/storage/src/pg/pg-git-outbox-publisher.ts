@@ -1,17 +1,14 @@
-import path from "node:path";
-import { resolveHarnessLayout, type PublicationWrite } from "@harness-anything/kernel";
+import { type PublicationWrite } from "@harness-anything/kernel";
 import { ledgerCommitSha } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import {
-  TaskEventStoreError,
   type CanonicalEventStore,
   type CanonicalFollowerFacet,
 } from "@harness-anything/kernel/internal/ports/task-event-store.ts";
-import { applyCanonicalTree } from "../canonical-tree-materialization.ts";
+import { createWorktreeSettlement } from "../worktree-materialization.ts";
 import { projectedDocumentMode, documentNodeKind } from "../document-node-kind.ts";
 import type { PgGitFollowerHandle, PgGitFollowerMountContext } from "../postgres/pg-canonical-event-store.ts";
-import { readNodeMaterializationDocuments, requireTaskMaterializationMetadata } from "../storage-backend.ts";
 import { createDurableFollowerPublisher } from "../store/durable-follower-publisher.ts";
 import { ledgerAuthoredPath, ledgerGitPath, resolveLedgerGitLayout } from "../store/ledger-git-layout.ts";
 import {
@@ -22,7 +19,7 @@ import {
   localGitWorktreeSettlement,
 } from "../store/local-version-control-system.ts";
 import type { FollowerIndexCut } from "../store/git-follower-index.ts";
-import { projectionManagedPath, restoreCanonicalDocumentSelection } from "../store/sqlite-task-event-materialize.ts";
+import { projectionManagedPath } from "../store/sqlite-task-event-materialize.ts";
 import {
   certifiedFollowerRevisionFromManifest,
   followerFilesFromDocumentHeads,
@@ -37,137 +34,21 @@ import {
 
 /** Attach host/legacy Git follower and authored worktree materialization to a PG/PGlite canonical store. */
 export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFollowerHandle {
-  const { options, rootInput, reader, head, readContentBlob, writable, checkpointSource } = context;
-  let worktree: CanonicalFollowerFacet = { status: "pending", cut: null, commitSha: null },
-    git: CanonicalFollowerFacet = {
-      status: "pending",
-      cut: null,
-      commitSha: null,
-      reason: "Git follower is not configured",
-    };
-
+  const { options, rootInput, reader, head, readContentBlob, checkpointSource } = context;
+  const tree = createWorktreeSettlement({
+    ...context,
+    cut: () => canonicalLedgerCut(options.repoId, head()),
+    withProjection: reader.withSession,
+    materializeTree: () => options.storage.materialize !== false,
+  });
+  let git: CanonicalFollowerFacet = { status: "pending", cut: null, commitSha: null };
   const prepareConfirmedFollower = (request?: Parameters<CanonicalEventStore["materialize"]>[0]) => {
-    writable();
-    const cut = canonicalLedgerCut(options.repoId, head()),
-      materializeTree = options.storage.materialize !== false;
-    if (options.storage.nodeTaskMaterializationPolicy === "none" && request === undefined) {
-      git = { status: "pending", cut, commitSha: null, reason: "Skipped by node policy" };
-      worktree = { status: "verified", cut, commitSha: null, conflicts: [] };
-      return {
-        done: { status: "visible", commitSha: null, settlements: [], conflicts: [] } as ReturnType<
-          CanonicalEventStore["materialize"]
-        >,
-      };
-    }
-    if (!materializeTree && request)
-      throw new TaskEventStoreError("materialization_failed", "Authored tree materialization is disabled");
-    if (rootInput === undefined) {
-      if (request)
-        throw new TaskEventStoreError("materialization_failed", "No authored tree is configured for this repository");
-      return {
-        done: { status: "visible", commitSha: null, settlements: [], conflicts: [] } as ReturnType<
-          CanonicalEventStore["materialize"]
-        >,
-      };
-    }
-    const preserveExistingOnly =
-      request?.reconcileNodePolicy && options.storage.nodeTaskMaterializationPolicy === "none";
-    const requirePreviousPaths = (paths: readonly string[]) => {
-      if (preserveExistingOnly) {
-        const prior = new Set(paths);
-        for (const entryPath of entries.keys()) if (!prior.has(entryPath)) entries.delete(entryPath);
-      }
-      if (paths.some((entryPath) => entryPath.startsWith("tasks/task_") && entryPath.split("/").length > 2))
-        reader.withSession((q) => requireTaskMaterializationMetadata(q, paths));
-    };
-    const layout = resolveHarnessLayout(rootInput),
-      documents =
-        materializeTree || options.storage.gitFollower
-          ? reader.withSession((q) =>
-              readNodeMaterializationDocuments(
-                q,
-                preserveExistingOnly ? "in_flight" : (options.storage.nodeTaskMaterializationPolicy ?? "include_done"),
-                request?.paths,
-              ),
-            )
-          : [],
-      entries = new Map(documents.map((doc) => [doc.path, { sha256: doc.blobSha256, mediaType: doc.mediaType }])),
-      restored =
-        request?.paths && !request.preview
-          ? restoreCanonicalDocumentSelection({
-              ledger: { rootDir: layout.authoredRoot, authoredRoot: layout.authoredRoot, authoredPrefix: "" },
-              layout,
-              headDigest: cut.headDigest,
-              paths: request.paths,
-              canonical: new Map(
-                documents
-                  .filter((doc) => request.paths!.includes(doc.path))
-                  .map((doc) => [
-                    doc.path,
-                    {
-                      target: doc.path,
-                      mode: projectedDocumentMode(doc.mediaType),
-                      body: readContentBlob(doc.blobSha256)!,
-                    },
-                  ]),
-              ),
-              killpoint: options.killpoint,
-              withFence: options.withFollowerFence,
-            })
-          : null,
-      result = materializeTree
-        ? applyCanonicalTree({
-            layout,
-            markerPath: path.join(layout.localRoot, "fleet-materialized.json"),
-            requirePreviousPaths,
-            generation: 3,
-            revision: cut.revision,
-            entries,
-            preview: request?.preview,
-            selectedPaths: request?.preview ? undefined : request?.paths,
-            acceptedRetired: new Map(context.acceptedRetired()),
-            readHistoricalDocument: (logical) =>
-              reader.withSession((q) => q.readDocumentHistory?.(logical)?.document ?? null),
-            readContent: (logical) => readContentBlob(entries.get(logical)!.sha256),
-            withFence: options.withFollowerFence,
-          })
-        : { settlements: [], dirtyPaths: [] };
-    if (materializeTree && !request?.preview) {
-      context.retainRetiredPaths(request?.paths);
-    }
-    if (request?.preview)
-      return {
-        done: {
-          status: "planned",
-          commitSha: git.commitSha ? ledgerCommitSha(options.repoId, git.commitSha) : null,
-          settlements: result.settlements,
-          conflicts: result.dirtyPaths,
-        } as ReturnType<CanonicalEventStore["materialize"]>,
-      };
-    const conflicts = [
-      ...new Set([
-        ...result.dirtyPaths,
-        ...(restored?.conflicts ?? []),
-        ...(request?.paths ? (worktree.conflicts ?? []).filter((logical) => !request.paths!.includes(logical)) : []),
-      ]),
-    ];
-    worktree = materializeTree
-      ? {
-          status: conflicts.length === 0 ? "verified" : "pending",
-          cut,
-          commitSha: null,
-          conflicts,
-        }
-      : { status: "pending", cut: null, commitSha: null, reason: "Authored tree materialization is disabled" };
-    return {
-      cut,
-      materializeTree,
-      follower: options.storage.gitFollower,
-      documents: preserveExistingOnly ? documents.filter(({ path: docPath }) => entries.has(docPath)) : documents,
-      requirePreviousPaths,
-      settlements: restored?.settlements ?? result.settlements,
-      conflicts: restored?.conflicts ?? result.dirtyPaths,
-    };
+    const prepared = tree.prepare(request, !!options.storage.gitFollower);
+    if ("done" in prepared && prepared.done?.status === "planned" && git.commitSha)
+      prepared.done = { ...prepared.done, commitSha: ledgerCommitSha(options.repoId, git.commitSha) };
+    if (prepared.skippedByPolicy)
+      git = { status: "pending", cut: tree.status().cut, commitSha: null, reason: "Skipped by node policy" };
+    return prepared;
   };
 
   const knownDocumentPaths = (paths: readonly string[]) => {
@@ -237,9 +118,9 @@ export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFo
   ): ReturnType<CanonicalEventStore["materialize"]> => {
     const prepared = prepareConfirmedFollower(request);
     if ("done" in prepared) return prepared.done!;
-    if (prepared.follower && prepared.cut.revision > 0 && rootInput !== undefined) {
+    if (options.storage.gitFollower && prepared.cut.revision > 0 && rootInput !== undefined) {
       const ledger = resolveLedgerGitLayout(rootInput),
-        authoredRef = `refs/heads/${prepared.follower.branch}`,
+        authoredRef = `refs/heads/${options.storage.gitFollower.branch}`,
         parent = localGitObjectRefStore.resolveCommit(ledger.rootDir, authoredRef),
         checkpoint =
           git.commitSha === parent && git.cut
@@ -325,9 +206,9 @@ export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFo
   ): Promise<ReturnType<CanonicalEventStore["materialize"]>> => {
     const prepared = prepareConfirmedFollower(request);
     if ("done" in prepared) return prepared.done!;
-    if (prepared.follower && prepared.cut.revision > 0 && rootInput !== undefined) {
+    if (options.storage.gitFollower && prepared.cut.revision > 0 && rootInput !== undefined) {
       const ledger = resolveLedgerGitLayout(rootInput),
-        authoredRef = `refs/heads/${prepared.follower.branch}`,
+        authoredRef = `refs/heads/${options.storage.gitFollower.branch}`,
         parent = await localGitObjectRefStoreAsync.resolveCommit(ledger.rootDir, authoredRef),
         checkpoint =
           git.commitSha === parent && git.cut
@@ -380,7 +261,7 @@ export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFo
 
   const markReplicationUnconfirmed = (error: unknown): void => {
     if (error instanceof Error && error.message === "sync_replication_unconfirmed") {
-      worktree = { ...worktree, status: "pending", reason: error.message };
+      tree.markUnconfirmed(error);
       git = { ...git, status: "pending", reason: error.message };
     }
   };
@@ -410,7 +291,7 @@ export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFo
     revision: () => head()?.revision ?? 0,
     checkpoint: () =>
       Math.min(
-        options.storage.materialize === false ? Infinity : (worktree.cut?.revision ?? 0),
+        options.storage.materialize === false ? Infinity : (tree.status().cut?.revision ?? 0),
         options.storage.gitFollower ? (git.cut?.revision ?? 0) : (head()?.revision ?? 0),
       ),
     onHealthChange: options.onMaterializationHealthChange,
@@ -419,7 +300,7 @@ export function attachPgGitFollower(context: PgGitFollowerMountContext): PgGitFo
 
   return {
     currentCommit: () => (git.commitSha ? ledgerCommitSha(options.repoId, git.commitSha) : null),
-    followerStatus: () => ({ git, worktree }),
+    followerStatus: () => ({ git, worktree: tree.status() }),
     materialize: publisher.publish,
     materializationHealth: publisher.health,
     settlePendingMaterialization: async (_context: string) => {

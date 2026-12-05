@@ -77,6 +77,7 @@ export async function fleetReplicationFixture(
     readonly retentionWindowCommits?: number;
     readonly replicationKeepaliveMs?: number;
     readonly replicationProbeTimeoutMs?: number;
+    readonly mode?: "remote-center";
     readonly replicationAckTimeoutMs?: number;
     readonly replicationWriteTimeoutMs?: number;
     readonly now?: () => string;
@@ -121,7 +122,13 @@ export async function fleetReplicationFixture(
     mkdirSync(userRoot, { recursive: true });
     writeFileSync(path.join(userRoot, "daemon-storage.json"), JSON.stringify({ [replicationRepoId]: options.storage }));
   }
-  registerDaemonRepo({ canonicalRoot: repo, repoId: replicationRepoId, userRoot, createConvenienceLinks: false });
+  registerDaemonRepo({
+    canonicalRoot: repo,
+    repoId: replicationRepoId,
+    mode: options.mode,
+    userRoot,
+    createConvenienceLinks: false,
+  });
   execFileSync(
     "openssl",
     [

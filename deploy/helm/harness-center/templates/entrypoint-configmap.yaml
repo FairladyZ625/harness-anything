@@ -195,7 +195,7 @@ data:
           const repoRoot = path.join(defaultReposBase, repoId);
           mkdirSync(repoRoot, { recursive: true });
           const authoredBranch =
-            cfg.gitFollower && typeof cfg.gitFollower.branch === "string" && cfg.gitFollower.branch.trim()
+            !fleetEnabled && cfg.gitFollower && typeof cfg.gitFollower.branch === "string" && cfg.gitFollower.branch.trim()
               ? cfg.gitFollower.branch.trim()
               : null;
           nextRegistry.repos.push({

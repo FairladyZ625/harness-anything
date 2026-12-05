@@ -1,3 +1,4 @@
+import { ledgerRepoMode } from "./fleet-center-config.ts";
 import { existsSync } from "node:fs";
 import { observeDaemonOperation } from "./daemon-operation.ts";
 import { centerMovedError, enforceRepoStorageBackend, resolveRequiredStorageBackend } from "@harness-anything/storage";
@@ -188,6 +189,7 @@ export async function performOpenRegistered(
       repoId: workspaceId(repo.repoId),
       rootDir: resolvedRoot,
       mode: repo.mode,
+      ledgerMode: ledgerRepoMode(context.input.userRoot, context.input.daemonId, repo.mode),
       ownerId: context.input.daemonId,
       storage: resolvedStorage,
       ...(repo.mode === "remote-edge" ? {} : { defaultWriterEpochFence: context.writerEpochFence(repo.repoId) }),

@@ -1623,7 +1623,6 @@ export function controlReceipt(
       status: "unknown",
       acceptance: null,
       projection: { state: "pending", cut: null, reason: "Center cancellation receipt is not available yet." },
-      git: { state: "pending", cut: null, reason: "Center cancellation receipt is not available yet." },
       worktree: { state: "pending", cut: null, reason: "Center cancellation receipt is not available yet." },
       replica: { state: "pending", cut: null, reason: "Center cancellation receipt is not available yet." },
       evidence: `runtime-cancel:${detail}:${runtimeSessionId}`,
