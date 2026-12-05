@@ -1,15 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { RuntimeProviderUnreachable } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { providerConnectionFailure } from "./dispatch-activity.ts";
 import type { RuntimeSpawnerContext } from "./runtime-spawn-context.ts";
 import type { ActiveRuntime, ProviderReconnect } from "./runtime-spawn-types.ts";
 import { scrubSecretText } from "../runtime-engine/secret-scrub.ts";
 
+const providerUnreachableReportCooldownMs = daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs / 2;
+const lastReportedUnreachable = new WeakMap<ActiveRuntime, RuntimeProviderUnreachable>();
+
 /**
  * The executing node owns the provider-connectivity judgment: the network exit is local. These
  * two transitions report it through the existing runtime event channel so the center can serve
  * the same classification without probing anything itself. Publishing happens only when the
- * state changes (or the provider's error text changes), never per frame and never on a timer.
+ * reachability flips or a new diagnostic outlasts the cooldown.
  */
 export async function noteProviderProgress(
   context: RuntimeSpawnerContext,
@@ -21,8 +25,9 @@ export async function noteProviderProgress(
   active.lastRealProgressAtMs = Math.max(previousProgress, observedAtMs);
   const evidence = active.providerUnreachable ?? null;
   if (evidence === null || observedAtMs <= Date.parse(evidence.lastProgressAt)) return;
-  active.providerUnreachable = null;
   await publishProviderState(context, active, null);
+  active.providerUnreachable = null;
+  lastReportedUnreachable.delete(active);
 }
 
 /** A reconnect is the provider failing to carry the turn, not progress. Once the real-progress
@@ -51,15 +56,14 @@ export async function noteProviderReconnect(
     );
   if (evidence === null) return;
   const current = active.providerUnreachable ?? null;
-  if (current !== null) {
-    const textChanged = current.lastError !== evidence.lastError;
-    active.providerUnreachable = evidence;
-    if (!textChanged) return;
+  const reported = lastReportedUnreachable.get(active) ?? current;
+  if (reported === null || observedAtMs - Date.parse(reported.lastErrorAt) >= providerUnreachableReportCooldownMs) {
     await publishProviderState(context, active, evidence);
-    return;
+    lastReportedUnreachable.set(active, evidence);
+  } else {
+    lastReportedUnreachable.set(active, reported);
   }
   active.providerUnreachable = evidence;
-  await publishProviderState(context, active, evidence);
 }
 
 async function publishProviderState(

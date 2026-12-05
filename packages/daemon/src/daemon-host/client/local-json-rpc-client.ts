@@ -2,6 +2,7 @@ import net from "node:net";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 export { daemonHelloFailureCode } from "./daemon-hello.ts";
 import { assertDaemonHello, daemonHelloParams } from "./daemon-hello.ts";
+import { isDispatchLifecycleReadMethod } from "../protocol/dispatch-lifecycle-read-methods.ts";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import type { DaemonSessionEnvironment } from "../protocol/daemon-protocol.contract.ts";
@@ -219,8 +220,10 @@ export class JsonRpcLineClient {
   // request is still outstanding (build-drift restart, connection recycling). The re-issuing caller
   // has to tell that apart from a socket that never produced a frame, and only this reader knows.
   private answered = false;
+  private readonly enableDispatchLifecycle: boolean;
   private readonly handleOutputError = (error: Error) => this.onOutputError(error);
-  constructor(input: Readable, output: Writable) {
+  constructor(input: Readable, output: Writable, enableDispatchLifecycle = true) {
+    this.enableDispatchLifecycle = enableDispatchLifecycle;
     this.output = output;
     this.lines = createInterface({ input });
     this.lines.on("line", (line) => this.onLine(line));
@@ -252,6 +255,7 @@ export class JsonRpcLineClient {
     if (method === "protocol.hello") {
       assertDaemonHello(response.result);
       if (
+        this.enableDispatchLifecycle &&
         Array.isArray(response.result.methods) &&
         response.result.methods.includes("protocol.dispatchLifecycle.enable")
       )
@@ -317,7 +321,7 @@ async function requestWithSocket(
   reportStaleBuild = false,
   invokingCommand?: string,
 ): Promise<JsonObject> {
-  const client = new JsonRpcLineClient(socket, socket);
+  const client = new JsonRpcLineClient(socket, socket, isDispatchLifecycleReadMethod(method));
   try {
     const hello = await client.request(
       "protocol.hello",

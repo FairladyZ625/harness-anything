@@ -14,6 +14,12 @@ const defaultMaxBytes = 8 * 1024 * 1024;
 const defaultKeptDays = 7;
 // Backstop for a wedged disk: an observability line may be lost; request handling may not stall.
 const maxPendingLines = 10_000;
+const compactProbeMethods = new Set([
+  "protocol.hello",
+  "protocol.dispatchLifecycle.enable",
+  "daemon.status",
+  "repo.task.read",
+]);
 
 export interface DaemonConnLogOptions {
   readonly userRoot: string;
@@ -150,7 +156,21 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
         handlerStartedAt = entry.handlerStartedAt ?? entry.startedAt,
         repliedAt = entry.repliedAt ?? entry.startedAt + entry.durationMs,
         dispatchDelayMs = entry.dispatchDelayMs ?? Math.max(0, handlerStartedAt - frameReceivedAt),
-        serviceMs = entry.serviceMs ?? entry.durationMs;
+        serviceMs = entry.serviceMs ?? entry.durationMs,
+        // Keep each sample readable by existing log consumers. Slow probes, deferred calls,
+        // and failures retain the expanded timing and trace record for diagnosis.
+        compact =
+          entry.ok &&
+          entry.code === null &&
+          !entry.wait &&
+          entry.nodeId == null &&
+          !entry.queueHead &&
+          entry.queueMs === undefined &&
+          entry.writeExecutionMs === undefined &&
+          entry.durationMs + dispatchDelayMs < 250 &&
+          (entry.eventLoopStallMs ?? 0) === 0 &&
+          entry.method !== null &&
+          compactProbeMethods.has(entry.method);
       append({
         event: "request",
         conn: entry.conn,
@@ -161,10 +181,14 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
         actor: entry.actor ?? null,
         ...(entry.wait === true ? { wait: true } : {}),
         at: new Date(entry.startedAt).toISOString(),
-        frameReceivedAt: new Date(frameReceivedAt).toISOString(),
-        handlerStartedAt: new Date(handlerStartedAt).toISOString(),
-        repliedAt: new Date(repliedAt).toISOString(),
-        atEnd: new Date(repliedAt).toISOString(),
+        ...(!compact
+          ? {
+              frameReceivedAt: new Date(frameReceivedAt).toISOString(),
+              handlerStartedAt: new Date(handlerStartedAt).toISOString(),
+              repliedAt: new Date(repliedAt).toISOString(),
+              atEnd: new Date(repliedAt).toISOString(),
+            }
+          : {}),
         dispatchDelayMs,
         ...(entry.eventLoopStallMs !== undefined && entry.eventLoopStallMs > 0
           ? { eventLoopStallMs: entry.eventLoopStallMs }
@@ -173,11 +197,11 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
         replyBytes: entry.replyBytes ?? 0,
         nodeId: entry.nodeId ?? null,
         ...(entry.traceId ? { traceId: entry.traceId, spanId: entry.spanId ?? null } : {}),
-        ...(entry.phases && entry.phases.length > 0 ? { phases: entry.phases } : {}),
+        ...(!compact && entry.phases && entry.phases.length > 0 ? { phases: entry.phases } : {}),
         ...(entry.queueMs === undefined ? {} : { queueMs: entry.queueMs }),
         ...(entry.writeExecutionMs === undefined ? {} : { writeExecutionMs: entry.writeExecutionMs }),
         ...(entry.queueHead === undefined ? {} : { queueHead: entry.queueHead }),
-        ...(entry.traceId
+        ...(!compact && entry.traceId
           ? {
               otel: {
                 traceId: entry.traceId,

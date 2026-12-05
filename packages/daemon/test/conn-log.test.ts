@@ -185,6 +185,49 @@ test("conn log records open/request/close with monotonic ids, active counts, and
   removeTempRepository(userRoot);
 });
 
+test("successful short probes use compact request records while slow, failed, and write requests retain traces", async (t) => {
+  const userRoot = tempRoot(t);
+  const log = openDaemonConnLog({ userRoot, daemonId: "compact", now: at("2026-08-20T10:00:00Z") });
+  const request = {
+    conn: "c-1",
+    transport: "unix-socket",
+    method: "daemon.status",
+    startedAt: 1_000,
+    durationMs: 4,
+    ok: true,
+    code: null,
+    detail: null,
+    traceId: "a".repeat(32),
+    requestBytes: 20,
+    replyBytes: 90,
+  };
+  log.request(request);
+  log.request({ ...request, method: "repo.task.read" });
+  log.request({ ...request, method: "protocol.hello" });
+  log.request({ ...request, method: "protocol.dispatchLifecycle.enable" });
+  log.request({ ...request, durationMs: 250 });
+  log.request({ ...request, ok: false, code: "timeout", detail: "probe failed" });
+  log.request({ ...request, method: "repo.task.run" });
+  await log.settle();
+  const records = recordsOf(userRoot, "compact");
+  assert.equal(records.length, 7);
+  for (const record of records.slice(0, 4)) {
+    assert.equal(record.event, "request");
+    assert.equal(record.durationMs, 4);
+    assert.equal(record.requestBytes, 20);
+    assert.equal(record.replyBytes, 90);
+    assert.equal(record.traceId, request.traceId);
+    assert.equal(record.otel, undefined);
+    assert.equal(record.frameReceivedAt, undefined);
+  }
+  for (const record of records.slice(4)) {
+    assert.ok(record.otel);
+    assert.equal(typeof record.frameReceivedAt, "string");
+  }
+  assert.equal(records[5]?.detail, "probe failed");
+  assert.ok(JSON.stringify(records[0]).length < JSON.stringify(records[6]).length / 2);
+});
+
 test("conn log rolls over at a UTC day boundary and keeps both day files", async (t) => {
   const userRoot = tempRoot(t);
   let iso = "2026-08-20T23:59:58Z";

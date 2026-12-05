@@ -3,6 +3,7 @@ import type { DaemonRequestLogEntry } from "../request-log.ts";
 import { daemonProtocolError } from "./daemon-protocol-validate-results.ts";
 import type { DaemonProtocolErrorResult } from "./daemon-protocol-results.ts";
 import { errorMessageWithCause } from "../error-cause.ts";
+import { isDispatchLifecycleReadMethod } from "./dispatch-lifecycle-read-methods.ts";
 import {
   isDaemonActionRoute,
   isDaemonReadRoute,
@@ -241,15 +242,7 @@ export function daemonStopRefusal(
 /** Previous closed decoders reject nested additions. Remove negotiated runtime-session fields at
  * the wire boundary until 2026-12-07; internal readers always retain the current session DTO. */
 export function previousDispatchLifecycleReadResult<T>(method: string, result: T): T {
-  if (
-    ![
-      "repo.agentRuntime.overview",
-      "repo.agentRuntime.sessions.read",
-      "repo.projection.read",
-      "repo.task.dispatches",
-    ].includes(method)
-  )
-    return result;
+  if (!isDispatchLifecycleReadMethod(method)) return result;
   const hiddenKeys = new Set([
       "lifecycle",
       "effectivePermissionMode",
