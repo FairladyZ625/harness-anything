@@ -853,9 +853,9 @@ function run(
   assert.equal(result.status, 0, `${result.stderr}\n${JSON.stringify(result.receipt)}`);
   return result.receipt;
 }
-// Writes return at durable acceptance; a test that reads Git or the worktree waits for both followers explicitly.
+// The fleet command reads the materialized files after durable acceptance.
 function published(fixture: ReturnType<typeof setup>, machine: "center" | "edge", receipt: Record<string, unknown>) {
-  const wait = ["--wait", "git_verified,worktree_visible", "--timeout-ms", "5000"];
+  const wait = ["--wait", "worktree_visible", "--timeout-ms", "5000"];
   return run(fixture, machine, ["receipt", "show", String(receipt.opId), ...wait]);
 }
 function maybeRun(
