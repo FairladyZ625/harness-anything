@@ -43,10 +43,7 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
                 ),
                 query = typeof sql === "string" ? sql : (sql as { readonly text?: string }).text;
               if (query !== undefined) statements.push(query.replace(/\s+/gu, " ").trim());
-              if (
-                query !== undefined &&
-                /^\s*(?:SELECT|WITH)\b/iu.test(query)
-              ) {
+              if (query !== undefined && /^\s*(?:SELECT|WITH)\b/iu.test(query)) {
                 const explainSql = `EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) ${query}`,
                   explain = typeof sql === "string" ? [explainSql, ...rest] : [{ ...sql, text: explainSql }],
                   plan = (
