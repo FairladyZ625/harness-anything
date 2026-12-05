@@ -25,11 +25,17 @@ export * from "./repo-cell-graph-view.ts";
 export * from "./file-trace-read.ts";
 export {
   buildStandingPolicyIndex,
+  buildConstitutionDigest,
+  matchStandingPoliciesByAction,
   matchStandingPolicyDiff,
+  readConstitutionDigest,
   standingPolicyTopicKeywords,
 } from "./standing-policy-index.ts";
 export type {
   StandingPolicyDiffMatches,
+  ConstitutionDigestOptions,
+  ConstitutionDigest,
+  ConstitutionDigestEntry,
   StandingPolicyIndex,
   StandingPolicyIndexRow,
   StandingPolicyMatch,

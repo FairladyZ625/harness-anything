@@ -65,7 +65,7 @@ export function assertDecisionAdmissionAtCut(state: DecisionAdmissionState, even
       }
       if (
         event.payload.standingPolicy &&
-        current.appliesTo.modules.length + current.appliesTo.productLines.length === 0
+        current.appliesTo.modules.length + current.appliesTo.productLines.length + (current.appliesTo.actions?.length ?? 0) === 0
       )
         fail("invalid_transition", "Standing policy acceptance requires a non-empty applies_to scope.");
     }

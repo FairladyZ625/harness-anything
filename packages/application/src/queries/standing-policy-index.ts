@@ -1,11 +1,17 @@
-import type { DecisionProjectionRow } from "@harness-anything/kernel";
+import type { DecisionProjectionRow, TaskProjectionQueries } from "@harness-anything/kernel";
 import { normalizeRepoPath } from "@harness-anything/kernel/internal/domain/production-delta.ts";
 import { DEFAULT_REVIEW_MAX_DECISIONS, TRACE_SECTION_ROWS } from "./file-trace-budget.ts";
 
 export type StandingPolicyIndexRow = Pick<
   DecisionProjectionRow,
   "decisionId" | "state" | "decisionClass" | "title" | "question" | "appliesTo" | "chosen" | "claims"
-> & { readonly body?: { readonly body: string } | null };
+> & {
+  readonly body?: { readonly body: string } | null;
+  readonly appliesTo: DecisionProjectionRow["appliesTo"] & {
+    readonly actions?: readonly string[];
+    readonly actionScopes?: readonly string[];
+  };
+};
 
 export type StandingPolicyMatchReason = "explicit_path" | "module_prefix" | "topic_keyword";
 
@@ -30,6 +36,41 @@ export interface StandingPolicyIndex {
   readonly byTopic: ReadonlyMap<string, readonly IndexedPolicy[]>;
   readonly supersededByPath: ReadonlyMap<string, readonly IndexedPolicy[]>;
   readonly supersededByTopic: ReadonlyMap<string, readonly IndexedPolicy[]>;
+  readonly byAction: ReadonlyMap<string, readonly IndexedPolicy[]>;
+}
+
+export interface ConstitutionDigestEntry {
+  readonly decisionId: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly decisionClass: "standing_policy";
+  readonly scopes: readonly string[];
+}
+
+export interface ConstitutionDigest {
+  readonly schema: "constitution-digest/v1";
+  readonly groups: readonly {
+    readonly category: string;
+    readonly scope: string;
+    readonly entries: readonly ConstitutionDigestEntry[];
+  }[];
+  readonly truncated: boolean;
+}
+
+export interface ConstitutionDigestOptions {
+  readonly limit?: number;
+  readonly maxBytes?: number;
+}
+
+export function readConstitutionDigest(
+  projection: Pick<TaskProjectionQueries, "listDecisions">,
+  options: ConstitutionDigestOptions = {},
+): ConstitutionDigest {
+  const limit = checkedMatchLimit(options.limit);
+  const empty = buildConstitutionDigest([], options);
+  if (limit === 0) return empty;
+  const read = projection.listDecisions({ state: "in_effect", limit: TRACE_SECTION_ROWS, withBody: false });
+  return buildConstitutionDigestFromRows(read.decisions, options, read.decisions.length === TRACE_SECTION_ROWS);
 }
 
 export interface StandingPolicyDiffMatches {
@@ -111,13 +152,15 @@ export function buildStandingPolicyIndex(rows: readonly StandingPolicyIndexRow[]
     byPath = new Map<string, IndexedPolicy[]>(),
     byTopic = new Map<string, IndexedPolicy[]>(),
     supersededByPath = new Map<string, IndexedPolicy[]>(),
-    supersededByTopic = new Map<string, IndexedPolicy[]>();
+    supersededByTopic = new Map<string, IndexedPolicy[]>(),
+    byAction = new Map<string, IndexedPolicy[]>();
 
   for (const row of rows) {
     if (row.decisionClass !== "standing_policy" || (row.state !== "in_effect" && row.state !== "superseded")) continue;
     const policy = { row },
       modules = normalizeModules(row.appliesTo.modules),
-      topics = decisionTopics(row);
+      topics = decisionTopics(row),
+      actions = normalizeActions([...(row.appliesTo.actions ?? []), ...(row.appliesTo.actionScopes ?? [])]);
     if (row.state === "in_effect") policies.push(policy);
     const isSuperseded = row.state === "superseded",
       pathIndex = isSuperseded ? supersededByPath : byPath,
@@ -126,11 +169,12 @@ export function buildStandingPolicyIndex(rows: readonly StandingPolicyIndexRow[]
       addToIndex(pathIndex, module, policy);
     }
     for (const topic of topics) addToIndex(topicIndex, topic, policy);
+    if (!isSuperseded) for (const action of actions) addToIndex(byAction, action, policy);
   }
 
   const sortPolicies = (left: IndexedPolicy, right: IndexedPolicy) =>
     compareText(left.row.decisionId, right.row.decisionId);
-  for (const index of [byPath, byTopic, supersededByPath, supersededByTopic]) {
+  for (const index of [byPath, byTopic, supersededByPath, supersededByTopic, byAction]) {
     for (const [key, entries] of index) index.set(key, entries.sort(sortPolicies));
   }
   policies.sort(sortPolicies);
@@ -140,7 +184,157 @@ export function buildStandingPolicyIndex(rows: readonly StandingPolicyIndexRow[]
     byTopic,
     supersededByPath,
     supersededByTopic,
+    byAction,
   };
+}
+
+/** Match explicit action bindings. `*` binds every action and results are decision-id ordered. */
+export function matchStandingPoliciesByAction(
+  actionName: string,
+  index: StandingPolicyIndex,
+  limit = DEFAULT_REVIEW_MAX_DECISIONS,
+): readonly StandingPolicyIndexRow[] {
+  const action = normalizeAction(actionName);
+  const checkedLimit = checkedMatchLimit(limit);
+  if (!action || checkedLimit === 0) return [];
+  const matches = new Map<string, StandingPolicyIndexRow>();
+  for (const key of [action, "*"]) {
+    for (const entry of index.byAction.get(key) ?? []) matches.set(entry.row.decisionId, entry.row);
+  }
+  return [...matches.values()]
+    .sort((left, right) => compareText(left.decisionId, right.decisionId))
+    .slice(0, checkedLimit);
+}
+
+/** Build a deterministic, byte-bounded projection of effective standing policies. */
+export function buildConstitutionDigest(
+  rows: readonly StandingPolicyIndexRow[],
+  options: ConstitutionDigestOptions = {},
+): ConstitutionDigest {
+  return buildConstitutionDigestFromRows(rows, options, false);
+}
+
+function buildConstitutionDigestFromRows(
+  rows: readonly StandingPolicyIndexRow[],
+  options: ConstitutionDigestOptions,
+  sourceTruncated: boolean,
+): ConstitutionDigest {
+  const limit = checkedMatchLimit(options.limit);
+  const maxBytes = checkedByteLimit(options.maxBytes);
+  const empty = emptyConstitutionDigest();
+  if (utf8Size(empty) > maxBytes) throw new RangeError("maxBytes is too small for a constitution digest.");
+  if (rows.length === 0 || limit === 0) return { ...empty, truncated: sourceTruncated };
+  const entries = rows
+    .filter((row) => row.state === "in_effect" && row.decisionClass === "standing_policy")
+    .map((row) => ({
+      decisionId: row.decisionId,
+      title: row.title,
+      summary: row.chosen[0]?.text ?? row.question ?? row.title,
+      decisionClass: "standing_policy" as const,
+      scopes: [
+        ...normalizeModules(row.appliesTo.modules).map((scope) => `module:${scope}`),
+        ...row.appliesTo.productLines.map((scope) => `product-line:${scope.trim()}`),
+        ...normalizeActions([...(row.appliesTo.actions ?? []), ...(row.appliesTo.actionScopes ?? [])]).map(
+          (scope) => `action:${scope}`,
+        ),
+      ].sort(compareText),
+    }))
+    .sort(
+      (left, right) =>
+        compareText(left.decisionClass, right.decisionClass) ||
+        compareText(left.scopes[0] ?? "", right.scopes[0] ?? "") ||
+        compareText(left.decisionId, right.decisionId),
+    )
+    .slice(0, limit);
+  const effectiveCount = rows.filter(isEffectiveStandingPolicy).length;
+  let included: ConstitutionDigestEntry[] = [];
+  let truncated = sourceTruncated || entries.length < effectiveCount;
+  for (const entry of entries) {
+    const next = [...included, entry];
+    const candidate = digestGroups(next, truncated);
+    if (utf8Size(candidate) > maxBytes) {
+      const shortened = fitDigestEntry(entry, [...included], maxBytes, truncated);
+      if (shortened === null) {
+        truncated = true;
+        break;
+      }
+      included = [...included, shortened];
+      truncated = true;
+      break;
+    }
+    included = next;
+  }
+  let result = digestGroups(included, truncated);
+  if (utf8Size(result) > maxBytes) throw new RangeError("maxBytes is too small for a constitution digest.");
+  return result;
+}
+
+function fitDigestEntry(
+  entry: ConstitutionDigestEntry,
+  included: readonly ConstitutionDigestEntry[],
+  maxBytes: number,
+  _truncated: boolean,
+): ConstitutionDigestEntry | null {
+  let summary = entry.summary;
+  while (summary.length > 0) {
+    summary = [...summary].slice(0, Math.floor([...summary].length / 2)).join("");
+    const candidate = [...included, { ...entry, summary }];
+    if (utf8Size(digestGroups(candidate, true)) <= maxBytes) return { ...entry, summary };
+  }
+  return null;
+}
+
+function isEffectiveStandingPolicy(row: StandingPolicyIndexRow): boolean {
+  return row.state === "in_effect" && row.decisionClass === "standing_policy";
+}
+
+function digestGroups(entries: readonly ConstitutionDigestEntry[], truncated: boolean): ConstitutionDigest {
+  const groups = new Map<string, ConstitutionDigestEntry[]>();
+  for (const entry of entries) {
+    for (const scope of entry.scopes.length === 0 ? ["global"] : entry.scopes) {
+      const key = `${entry.decisionClass}\0${scope}`;
+      const group = groups.get(key) ?? [];
+      group.push(entry);
+      groups.set(key, group);
+    }
+  }
+  return {
+    schema: "constitution-digest/v1",
+    groups: [...groups].sort(([left], [right]) => compareText(left, right)).map(([key, groupEntries]) => {
+      const [category, scope] = key.split("\0");
+      return { category: category!, scope: scope!, entries: groupEntries };
+    }),
+    truncated,
+  };
+}
+
+function emptyConstitutionDigest(): ConstitutionDigest {
+  return { schema: "constitution-digest/v1", groups: [], truncated: false };
+}
+
+function normalizeActions(actions: readonly string[]): readonly string[] {
+  return [
+    ...new Set(
+      actions.flatMap((action) => {
+        const normalized = normalizeAction(action);
+        return normalized ? [normalized] : [];
+      }),
+    ),
+  ].sort(compareText);
+}
+
+function normalizeAction(action: string): string | null {
+  const normalized = action.trim().toLowerCase();
+  return normalized.length > 0 && !/[\s\0]/u.test(normalized) ? normalized : null;
+}
+
+function checkedByteLimit(value: number | undefined): number {
+  if (value === undefined) return 4096;
+  return Number.isSafeInteger(value) ? Math.max(0, Math.min(value, 65536)) : 0;
+}
+
+function utf8Size(value: ConstitutionDigest): number {
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
 }
 
 /** Match a normalized or raw diff path set against exact paths, module ancestors, and topic terms. */

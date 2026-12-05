@@ -76,10 +76,11 @@ export function proposalIssues(
   );
   check(
     isRecord(value.appliesTo) &&
-      matchesFields(value.appliesTo, ["modules", "productLines"], allowUnknownFields) &&
+      matchesFields(value.appliesTo, ["modules", "productLines", "actions"], allowUnknownFields) &&
       uniqueFactStrings(value.appliesTo.modules) &&
-      uniqueFactStrings(value.appliesTo.productLines),
-    "appliesTo must carry exactly modules and productLines as arrays of unique non-empty strings",
+      uniqueFactStrings(value.appliesTo.productLines) &&
+      (value.appliesTo.actions === undefined || uniqueFactStrings(value.appliesTo.actions)),
+    "appliesTo must carry exactly modules and productLines, with optional unique non-empty actions",
   );
   check(typeof value.body === "string", "body must be a string");
   for (const field of ["chosen", "rejected"] as const)
@@ -374,9 +375,10 @@ export function amendableSnapshot(value: unknown, allowUnknownFields: boolean): 
   if (
     value.appliesTo !== undefined &&
     (!isRecord(value.appliesTo) ||
-      !matchesFields(value.appliesTo, ["modules", "productLines"], allowUnknownFields) ||
+      !matchesFields(value.appliesTo, ["modules", "productLines", "actions"], allowUnknownFields) ||
       !uniqueFactStrings(value.appliesTo.modules) ||
-      !uniqueFactStrings(value.appliesTo.productLines))
+      !uniqueFactStrings(value.appliesTo.productLines) ||
+      (value.appliesTo.actions !== undefined && !uniqueFactStrings(value.appliesTo.actions)))
   )
     return false;
   const chosen = value.chosen.every(

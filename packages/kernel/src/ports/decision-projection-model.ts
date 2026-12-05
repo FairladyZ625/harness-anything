@@ -48,6 +48,7 @@ export interface DecisionProjectionRow {
   readonly appliesTo: {
     readonly modules: readonly string[];
     readonly productLines: readonly string[];
+    readonly actions?: readonly string[];
   };
   readonly proposer: ActorIdentity;
   readonly arbiter: ActorIdentity | null;

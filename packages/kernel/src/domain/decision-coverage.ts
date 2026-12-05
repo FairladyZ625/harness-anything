@@ -6,7 +6,7 @@ export interface CoverageDecision {
   readonly ref: string;
   readonly state: string;
   readonly decisionClass: string;
-  readonly appliesTo: { readonly modules: readonly string[]; readonly productLines: readonly string[] };
+  readonly appliesTo: { readonly modules: readonly string[]; readonly productLines: readonly string[]; readonly actions?: readonly string[] };
   readonly claims: readonly {
     readonly ref: string;
     readonly loadBearing: boolean;
@@ -121,7 +121,7 @@ function coveragePath(
       covered:
         decision.state === "in_effect" &&
         decision.decisionClass === "standing_policy" &&
-        decision.appliesTo.modules.length + decision.appliesTo.productLines.length > 0,
+        decision.appliesTo.modules.length + decision.appliesTo.productLines.length + (decision.appliesTo.actions?.length ?? 0) > 0,
       path: [decision.ref],
     };
   if (mode === "delivered") {
