@@ -388,6 +388,16 @@ async function dispatchFleetControl(
     const { fleetPrefetchControl } = await import("./fleet-prefetch-control.ts");
     return await fleetPrefetchControl(argv, userRoot, daemonId, finish);
   }
+  if (argv[at + 2] === "edge" && (argv[at + 3] === "backup-pull" || argv[at + 3] === "backup-restore")) {
+    const { fleetBackupControl } = await import("./fleet-backup-control.ts");
+    return await fleetBackupControl(
+      argv,
+      argv[at + 3] === "backup-pull" ? "pull" : "restore",
+      userRoot,
+      daemonId,
+      finish,
+    );
+  }
   return await fleetControl(argv, at, userRoot, daemonId, finish);
 }
 async function fleetControl(

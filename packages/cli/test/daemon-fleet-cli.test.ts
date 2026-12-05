@@ -73,6 +73,8 @@ test(
           "daemon-fleet-center-promote-from-edge",
           "daemon-fleet-center-start",
           "daemon-fleet-center-switch",
+          "daemon-fleet-edge-backup-pull",
+          "daemon-fleet-edge-backup-restore",
           "daemon-fleet-edge-prefetch",
           "daemon-fleet-edge-repoint",
           "daemon-fleet-edge-sync",

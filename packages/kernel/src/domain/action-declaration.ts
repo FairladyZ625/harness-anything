@@ -123,6 +123,16 @@ export const actionPresentation = {
     description: "在双重人工确认后提升完整边缘副本并旋转复制谱系。",
   },
   "daemon-fleet-edge-sync": { domain: "daemon", name: "同步边缘", description: "将边缘节点与中心同步。" },
+  "daemon-fleet-edge-backup-pull": {
+    domain: "daemon",
+    name: "拉取异地备份",
+    description: "在备份边缘校验、加密并保留中心已完成的灾备副本。",
+  },
+  "daemon-fleet-edge-backup-restore": {
+    domain: "daemon",
+    name: "准备灾备恢复",
+    description: "在隔离目录解密并校验边缘灾备副本。",
+  },
   "daemon-repo-register": { domain: "daemon", name: "登记仓库", description: "将仓库登记到当前节点。" },
   "repo-purge": { domain: "repo", name: "清除仓库", description: "清除仓库的台账数据。" },
   "repo-unbind": { domain: "repo", name: "解绑仓库", description: "解除仓库与节点的绑定。" },
@@ -502,6 +512,8 @@ export const actionDeclarations = Object.freeze([
   declare("daemon-fleet-center-switch", "admin", { scope: "host-local", writer: "caller-process" }),
   declare("daemon-fleet-center-promote-from-edge", "admin", { scope: "host-local", writer: "caller-process" }),
   hostAdmin("daemon-fleet-edge-sync", undefined, false),
+  hostAdmin("daemon-fleet-edge-backup-pull", undefined, false),
+  hostAdmin("daemon-fleet-edge-backup-restore", undefined, false),
   hostAdmin("access-manage", undefined, false),
   // The signed-in person's own session is the authority: it changes only that person's password.
   hostAdmin("access-password-change", undefined, false),

@@ -533,6 +533,20 @@ const physicalSourceStoreRows = Object.freeze([
     projectionRead: { kind: "task", store: "task.task-events", cursor: "revision", reader: "startBaseBackup" },
   },
   {
+    owner: "settings",
+    id: "settings.fleet-disaster-backups",
+    module: "packages/daemon/src/daemon-host/fleet/disaster-backup-store.ts",
+    kind: "filesystem-store",
+    role: "projection",
+    residency: "host-local",
+    projectionRead: {
+      kind: "task",
+      store: "task.task-events",
+      cursor: "revision",
+      reader: "stageDisasterBackupRestore",
+    },
+  },
+  {
     owner: "task",
     id: "task.backup-postgres",
     module: "packages/storage/src/postgres/pg-basebackup.ts",
@@ -1029,6 +1043,7 @@ const storesByKind: Readonly<Record<string, readonly StateStoreDeclaration[]>> =
     ),
   ],
   settings: [
+    ...physicalStoresForKind("settings"),
     canonical("settings.events", "settings-event/v1", "packages/kernel/src/domain/settings-event.ts", [
       "settings.state",
     ]),

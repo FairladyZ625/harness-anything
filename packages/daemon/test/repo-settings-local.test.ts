@@ -58,6 +58,7 @@ test("local state stays local and does not append a settings event", () => {
       nodeTaskMaterializationPolicy: "include_done",
       locale: "zh-CN",
       gui: { connectTimeoutMs: 2000, requestTimeoutMs: 30000, terminalBrowser: "embedded" },
+      fleetBackup: { enabled: false, retentionCount: 3 },
     });
   } finally {
     removeTempRepository(rootDir);

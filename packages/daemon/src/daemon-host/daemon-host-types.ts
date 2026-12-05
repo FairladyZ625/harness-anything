@@ -300,6 +300,10 @@ export interface DaemonHost {
       auth: DaemonAuthenticationContext,
     ) => Promise<Record<string, unknown>>;
     readonly edgeSync: (payload: JsonObject, auth: DaemonAuthenticationContext) => Promise<Record<string, unknown>>;
+    readonly edgeDisasterBackup: (
+      payload: JsonObject,
+      auth: DaemonAuthenticationContext,
+    ) => Promise<Record<string, unknown>>;
     readonly edgeRuntime: (payload: JsonObject, auth: DaemonAuthenticationContext) => Promise<Record<string, unknown>>;
   };
   readonly status: () => {

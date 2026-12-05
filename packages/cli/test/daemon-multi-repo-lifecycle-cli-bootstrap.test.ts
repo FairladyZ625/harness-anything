@@ -110,6 +110,7 @@ test("REQ-CTX-01..10 empty init publishes the canonical scaffold, authority pari
       nodeTaskMaterializationPolicy: "include_done",
       locale: "en-US",
       gui: { connectTimeoutMs: 2000, requestTimeoutMs: 30000, terminalBrowser: "embedded" },
+      fleetBackup: { enabled: false, retentionCount: 3 },
     });
     assert.match(
       architecture,
