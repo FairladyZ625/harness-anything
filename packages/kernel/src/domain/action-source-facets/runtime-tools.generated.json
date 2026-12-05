@@ -2275,6 +2275,20 @@
     "sources": {
       "package-assets-build": [
         {
+          "candidateId": "action:tools:tools/retro/goodhart-audit.mjs#runGoodhartAuditCli:0f75d53e3336bad57bc06eda4c8ae6d7",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+          "order": 1021
+        },
+        {
+          "candidateId": "action:tools:tools/retro/goodhart-audit.mjs#runGoodhartAuditCli:3d07966c80c0c16e094e37d14b84f978",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+          "order": 1022
+        },
+        {
           "candidateId": "action:tools:tools/retro/waste-audit.mjs#runWasteAuditCli:0f75d53e3336bad57bc06eda4c8ae6d7",
           "route": "package-assets-build",
           "role": "technical-port",
