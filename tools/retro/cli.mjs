@@ -24,7 +24,16 @@ export const EXIT_CODES = Object.freeze({
   BUDGET_EXCEEDED: BUDGET_EXIT_CODE,
 });
 
-export const SUBCOMMANDS = Object.freeze(["extract", "eval", "kb-eval", "distill", "audit", "waste", "goodhart", "prune"]);
+export const SUBCOMMANDS = Object.freeze([
+  "extract",
+  "eval",
+  "kb-eval",
+  "distill",
+  "audit",
+  "waste",
+  "goodhart",
+  "prune",
+]);
 
 export function formatCliUsage() {
   return [
