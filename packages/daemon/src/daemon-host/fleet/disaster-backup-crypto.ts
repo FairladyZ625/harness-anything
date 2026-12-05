@@ -1,9 +1,11 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { open } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { createGunzip, createGzip } from "node:zlib";
 import { createBytesDigestAccumulator } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import type { FleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
+import { readFileWindow } from "@harness-anything/storage";
 
 const ivSize = 12;
 const tagSize = 16;
@@ -49,26 +51,16 @@ export async function* sealBackupBytes(
 }
 
 export async function* openBackupBytes(file: string, key: Buffer, aad: string): AsyncGenerator<Uint8Array> {
-  const handle = await open(file, "r");
-  try {
-    const { size } = await handle.stat(),
-      tagOffset = size - tagSize,
-      iv = Buffer.alloc(ivSize),
-      tag = Buffer.alloc(tagSize);
-    if (
-      tagOffset <= ivSize ||
-      (await handle.read(iv, 0, ivSize, 0)).bytesRead !== ivSize ||
-      (await handle.read(tag, 0, tagSize, tagOffset)).bytesRead !== tagSize
-    )
-      throw new Error("Incomplete encrypted Fleet backup object.");
-    const decipher = createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAAD(Buffer.from(aad));
-    decipher.setAuthTag(tag);
-    yield* handle
-      .createReadStream({ start: ivSize, end: tagOffset - 1, autoClose: false })
-      .compose(decipher)
-      .compose(createGunzip());
-  } finally {
-    await handle.close();
-  }
+  const entry = await stat(file),
+    tagOffset = entry.size - tagSize;
+  if (!entry.isFile() || tagOffset <= ivSize) throw new Error("Incomplete encrypted Fleet backup object.");
+  const iv = readFileWindow(file, 0, ivSize),
+    tag = readFileWindow(file, tagOffset, tagSize);
+  if (iv.length !== ivSize || tag.length !== tagSize) throw new Error("Incomplete encrypted Fleet backup object.");
+  const decipher = createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAAD(Buffer.from(aad));
+  decipher.setAuthTag(tag);
+  yield* createReadStream(file, { start: ivSize, end: tagOffset - 1 })
+    .compose(decipher)
+    .compose(createGunzip());
 }

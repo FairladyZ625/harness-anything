@@ -1,5 +1,7 @@
-import { open, readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import { sha256Text } from "@harness-anything/kernel";
@@ -31,7 +33,7 @@ export async function readCenterDisasterBackup(input: {
     grants = JSON.parse(await readFile(path.join(root, "nodes.json"), { encoding: "utf8", signal }));
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-    grants = [];
+    throw new FleetFault("authorization_denied", "This Fleet device is not approved to read disaster backups.");
   }
   if (!Array.isArray(grants) || !grants.includes(input.nodeId))
     throw new FleetFault("authorization_denied", "This Fleet device is not approved to read disaster backups.");
@@ -58,30 +60,27 @@ export async function readCenterDisasterBackup(input: {
         frame.manifestSha256 === frame.sha256
           ? path.join(cut, "manifest.json")
           : path.join(cut, "objects", frame.sha256.slice(0, 2), frame.sha256.slice(2)),
-      file = await open(target, "r");
-    try {
-      const stat = await file.stat();
-      if (!stat.isFile() || !Number.isSafeInteger(stat.size) || frame.offset > stat.size)
-        throw new FleetFault("invalid_field", "Fleet disaster backup object range is invalid.");
-      const length = Math.min(FLEET_DISASTER_BACKUP_WINDOW_BYTES, stat.size - frame.offset),
-        bytes = Buffer.alloc(length),
-        { bytesRead } = await file.read(bytes, 0, length, frame.offset);
-      if (bytesRead !== length)
-        throw new FleetFault("backup_unavailable", "Fleet disaster backup object changed.", true);
-      const compressed = await compress(bytes),
-        useCompressed = compressed.length < bytes.length;
-      return {
-        schema: "fleet.disaster-backup.read.result/v1",
-        ...reply,
-        sha256: frame.sha256,
-        offset: frame.offset,
-        size: stat.size,
-        encoding: useCompressed ? "gzip" : "identity",
-        dataBase64: (useCompressed ? compressed : bytes).toString("base64"),
-      };
-    } finally {
-      await file.close();
-    }
+      entry = await stat(target);
+    if (!entry.isFile() || !Number.isSafeInteger(entry.size) || frame.offset > entry.size)
+      throw new FleetFault("invalid_field", "Fleet disaster backup object range is invalid.");
+    const length = Math.min(FLEET_DISASTER_BACKUP_WINDOW_BYTES, entry.size - frame.offset),
+      bytes =
+        length === 0
+          ? Buffer.alloc(0)
+          : await buffer(createReadStream(target, { start: frame.offset, end: frame.offset + length - 1, signal }));
+    if (bytes.length !== length)
+      throw new FleetFault("backup_unavailable", "Fleet disaster backup object changed.", true);
+    const compressed = await compress(bytes),
+      useCompressed = compressed.length < bytes.length;
+    return {
+      schema: "fleet.disaster-backup.read.result/v1",
+      ...reply,
+      sha256: frame.sha256,
+      offset: frame.offset,
+      size: entry.size,
+      encoding: useCompressed ? "gzip" : "identity",
+      dataBase64: (useCompressed ? compressed : bytes).toString("base64"),
+    };
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT")
       throw new FleetFault("backup_unavailable", "The requested completed Fleet disaster backup is unavailable.", true);
