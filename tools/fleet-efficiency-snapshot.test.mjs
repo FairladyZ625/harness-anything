@@ -245,26 +245,133 @@ test("Windows PR probes pass gh arguments directly and report nonzero exits", ()
   );
 });
 
-test("PR probe separates open and closed queries to bound GitHub check rollups", () => {
+const recent = "2026-12-03T23:00:00.000Z";
+const old = "2026-12-02T00:00:00.000Z";
+
+function pr(number, state, { createdAt = recent, updatedAt = recent, mergedAt = null } = {}) {
+  const check = { name: "unit", status: "COMPLETED", conclusion: number === 126 ? "FAILURE" : "SUCCESS" };
+  return {
+    number,
+    state,
+    createdAt,
+    updatedAt,
+    mergedAt,
+    statusCheckRollup: [check],
+    commits: {
+      nodes: [{ commit: { id: `commit-${number}`, statusCheckRollup: { contexts: connection([check]) } } }],
+    },
+  };
+}
+
+function connection(nodes, endCursor = null, hasNextPage = endCursor !== null) {
+  return { nodes, pageInfo: { hasNextPage, endCursor } };
+}
+
+function jsonResponse(value) {
+  return { status: 0, stdout: JSON.stringify(value) };
+}
+
+function prResponse(page) {
+  return jsonResponse({ data: { repository: { pullRequests: page } } });
+}
+
+test("PR and CI metrics include rows beyond 25 and exhaust the open and recent closed ranges", () => {
   const invocations = [];
+  const firstOpen = Array.from({ length: 25 }, (_, index) => pr(index + 1, "OPEN"));
+  const firstClosed = Array.from({ length: 25 }, (_, index) => pr(index + 101, "MERGED", { mergedAt: recent }));
+  const openTail = [pr(26, "OPEN", { createdAt: old, updatedAt: old })];
+  const closedTail = [
+    pr(126, "MERGED", { createdAt: old, mergedAt: recent }),
+    pr(127, "CLOSED", { createdAt: old, updatedAt: old }),
+  ];
   const probes = defaultProbes({
-    cwd: ".",
-    timeoutMs: 1000,
+    now: NOW,
     platform: "win32",
     spawn(file, args) {
-      invocations.push({ file, args });
-      const stateIndex = args.indexOf("--state");
-      const state = args[stateIndex + 1];
-      const number = state === "open" ? 7 : 8;
-      return { error: null, status: 0, stdout: JSON.stringify([{ number, state: state.toUpperCase() }]) };
+      // The previous implementation requests only the first 25 rows of each state.
+      if (args[0] === "pr") return jsonResponse(args.includes("open") ? firstOpen : firstClosed);
+      assert.equal(file, "gh.exe");
+      assert.deepEqual(args.slice(0, 6), ["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}"]);
+      const query = args.find((arg) => arg.startsWith("query="));
+      const open = query.includes("states: [OPEN]");
+      const cursor = args.find((arg) => arg.startsWith("cursor="))?.slice("cursor=".length);
+      invocations.push([open ? "open" : "closed", cursor]);
+      if (open)
+        return prResponse(
+          cursor === undefined ? connection(firstOpen, "open-next") : connection(openTail, "open-end", false),
+        );
+      return prResponse(
+        cursor === undefined ? connection(firstClosed, "closed-next") : connection(closedTail, "older"),
+      );
     },
   });
-  const result = probes.prs();
-  assert.equal(result.status, "ok");
-  assert.deepEqual(result.value.map(({ number }) => number), [7, 8]);
-  assert.deepEqual(invocations.map(({ file }) => file), ["gh.exe", "gh.exe"]);
-  assert.deepEqual(invocations.map(({ args }) => args[args.indexOf("--state") + 1]), ["open", "closed"]);
-  assert.deepEqual(invocations.map(({ args }) => args[args.indexOf("--limit") + 1]), ["25", "25"]);
+  const snapshot = buildSnapshot({ probes: { ...healthyProbes(), prs: probes.prs }, now: NOW });
+  assert.equal(snapshot.pullRequests.merged, 26);
+  assert.equal(snapshot.pullRequests.opened, 50);
+  assert.equal(snapshot.pullRequests.staleReviews, 1);
+  assert.deepEqual(snapshot.ci, { checks: 52, failures: 1, flakeRate: 0.019 });
+  assert.deepEqual(invocations, [
+    ["open", undefined],
+    ["open", "open-next"],
+    ["closed", undefined],
+    ["closed", "closed-next"],
+  ]);
+});
+
+test("PRs that close during collection count once and include all pages of checks", () => {
+  const updated = pr(1, "MERGED", { mergedAt: recent });
+  updated.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo = {
+    hasNextPage: true,
+    endCursor: "next-check",
+  };
+  const calls = [];
+  const probes = defaultProbes({
+    now: NOW,
+    spawn(_file, args) {
+      calls.push(args);
+      const query = args.find((arg) => arg.startsWith("query="));
+      if (query.includes("states: [OPEN]")) return prResponse(connection([pr(1, "OPEN")]));
+      if (query.includes("states: [CLOSED, MERGED]")) return prResponse(connection([updated]));
+      assert.ok(args.includes("id=commit-1"));
+      assert.ok(args.includes("cursor=next-check"));
+      return jsonResponse({
+        data: {
+          node: {
+            statusCheckRollup: {
+              contexts: connection([{ context: "legacy-check", state: "FAILURE" }], "last-check", false),
+            },
+          },
+        },
+      });
+    },
+  });
+  const snapshot = buildSnapshot({ probes: { ...healthyProbes(), prs: probes.prs }, now: NOW });
+  assert.equal(snapshot.pullRequests.opened, 1);
+  assert.equal(snapshot.pullRequests.merged, 1);
+  assert.deepEqual(snapshot.ci, { checks: 2, failures: 1, flakeRate: 0.5 });
+  assert.equal(calls.length, 3);
+});
+
+test("a failed or stalled continuation keeps the PR and CI aggregates unavailable", () => {
+  const first = prResponse(connection([pr(1, "OPEN")], "next"));
+  for (const [continuation, reason] of [
+    [{ status: 1, stdout: "" }, "exit_1"],
+    [jsonResponse({ data: {}, errors: [{ message: "partial result" }] }), "github_graphql_error"],
+    [first, "invalid_github_cursor"],
+  ]) {
+    let calls = 0;
+    const probes = defaultProbes({
+      now: NOW,
+      spawn() {
+        calls += 1;
+        return calls === 1 ? first : continuation;
+      },
+    });
+    const snapshot = buildSnapshot({ probes: { ...healthyProbes(), prs: probes.prs }, now: NOW });
+    assert.deepEqual(snapshot.pullRequests, { status: "unavailable", reason });
+    assert.deepEqual(snapshot.ci, snapshot.pullRequests);
+    assert.equal(calls, 2);
+  }
 });
 
 test("CLI launched as a child process runs its entry point", () => {
