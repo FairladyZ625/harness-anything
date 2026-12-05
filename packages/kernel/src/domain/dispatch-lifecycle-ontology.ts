@@ -48,6 +48,7 @@ export const dispatchLifecyclePolicies = [
       "packages/daemon/test/runtime-execution-target.integration.test.ts",
     ],
     sources: [
+      "policy:packages/daemon:packages/daemon/src/daemon-host/task-dispatch-recovery.ts#admitTaskDispatch:d40324589be9313e1a5a5cda2e6a9f8d",
       "policy:packages/daemon:packages/daemon/src/daemon-host/repo-cell-runtime-ingress.ts#appendAuxiliaryRuntimeIngress:bafde6c7428425b528f1814ff097ad5a",
       "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-host-repository-api.ts#createDaemonHostRepositoryApi.readNodeAutoClaimCandidates:921904248fd7c6864080e58564307106",
       "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-control.ts#enforceRuntimeSpendCap:75d51b45ad4eaca54efd2fc7ad7ee991",

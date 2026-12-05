@@ -1035,7 +1035,7 @@
         "explain": "Wire-response validator for `command-receipt/v2` GUI mutation receipts across entity commands, checking cut fidelity and optional boolean steerSupported only on runtime-spawn, and delegating committed acceptance intervals to kernel `validateReceiptAcceptance`.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:21aec7726d2d58ebc04bcec2b42218c5",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt:609aa4f630946b8e2cf437651030c885",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-results.ts#validateDaemonGuiCommandReceipt"
           }
         ],
@@ -1136,6 +1136,18 @@
           }
         ],
         "order": 247
+      },
+      {
+        "id": "daemon/src/runtime.ts#startDaemon.canSupersedeBuild",
+        "symbol": "packages/daemon/src/daemon-host/runtime.ts#startDaemon.canSupersedeBuild",
+        "explain": "dec_DD232DD28712672DE20E7D19DE/CH2: a remote-edge resident supersedes its build only for an installed target bound to the live upgrade lock owner. Non-edge residents retain automatic disk supersession.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/runtime.ts#startDaemon.canSupersedeBuild:e1900887f1626df6c99b77da71cd3413",
+            "route": "packages/daemon/src/daemon-host/runtime.ts#startDaemon.canSupersedeBuild"
+          }
+        ],
+        "order": 251
       },
       {
         "id": "daemon/src/runtime/model-slot-queue.ts#ModelSlotQueue.validateRequest",

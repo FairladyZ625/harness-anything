@@ -128,6 +128,10 @@ export function createJsonRpcProtocolServer(options: {
     helloReservationHeld = false,
     helloContinuationAdmitted = false;
   const drainActive = (): boolean => options.stopping?.() === true || options.buildDraining?.() === true;
+  const staleBuildNotice = () =>
+    options.buildDraining?.() === false
+      ? null
+      : daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus);
   const releaseHello = (): void => {
     if (!helloPending) return;
     helloPending = false;
@@ -278,7 +282,7 @@ export function createJsonRpcProtocolServer(options: {
       executionCredential = params.executionCredential;
       Reflect.deleteProperty(options.authContext, "executionPrincipal");
       Reflect.deleteProperty(options.authContext, "executionCredential");
-      const warning = daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus);
+      const warning = staleBuildNotice();
       recoverableStreamsEnabled = supportsRecoverableStreams(params.protocolVersion);
       handshaken = true;
       return reply(method, {
@@ -415,7 +419,7 @@ export function createJsonRpcProtocolServer(options: {
       }
     }
     if (request.method === "daemon.status") {
-      const warning = daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus);
+      const warning = staleBuildNotice();
       return reply("daemon.status", { ok: true, ...withDaemonDrainSummary(options.host.status(), warning, options) });
     }
     if (request.method === "daemon.nodeAutoClaim.configure" && method === request.method) {

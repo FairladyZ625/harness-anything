@@ -587,10 +587,10 @@ export function createDaemonHostLifecycleApi(
               `${observedBuild.loadedBuildId ?? "missing"}`,
               " while disk has ",
               `${observedBuild.diskBuildId ?? "missing"}`,
-              "; it will keep serving the loaded build until queued writes drain, then exit and ",
-              "restart on the disk build, re-adopting its live runtime sessions; ",
-              "no `ha daemon stop` is required. ",
-              "The next command finds the disk build running or autostarts it.",
+              registry.repos.some((repo) => repo.state === "enabled" && repo.mode === "remote-edge")
+                ? "."
+                : "; after queued writes drain, the daemon restarts on the disk build without `ha daemon stop`. " +
+                  "The next command finds the disk build running or autostarts it.",
             ].join("")
           : base,
         fleetWarnings = [

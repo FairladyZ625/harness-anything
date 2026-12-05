@@ -352,11 +352,18 @@ test(
           cwd: { scope: "repo-root" },
           taskId: fixture.subject.taskId,
           dispatchKey: "immediately-after-owner-resolution",
+          recovery: {
+            dispatchId: String(spawned.dispatchId),
+            executionId: String(spawned.executionId),
+            expectedVersion: served.snapshot.revision,
+          },
         },
       },
       localAuthFixture(),
     );
     assert.equal(fresh.outcome, "applied", JSON.stringify(fresh));
+    assert.equal(fresh.executionId, spawned.executionId);
+    assert.equal((fresh.recovery as { sourceDispatchId: string }).sourceDispatchId, spawned.dispatchId);
     const prompt = launchedPrompts.at(-1)!;
     assert.ok(prompt.includes(question));
     assert.ok(prompt.includes("Keep the boundary."));

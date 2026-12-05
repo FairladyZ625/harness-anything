@@ -427,7 +427,7 @@ export type DaemonAgendaResult = {
   /** 待裁 decision 行;下一步 `ha decision accept|reject|defer`。 */
   readonly awaitingDecision: readonly AgendaDecisionRow[];
   /**
-   * 无人值守派工停下等业主裁决;下一步按选项答复后用 `ha agent run --resume-dispatch` 续派。
+   * 无人值守派工停下等业主裁决。用 `ha task escalation resolve` 写入答复。
    * 可选:daemon 现在总是发出它,而更早的 agenda 读者不认识这个键——声明为可选让两侧都不必
    * 为一个新增分组升级读契约(读方按 `?? []` 处理缺席)。
    */

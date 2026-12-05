@@ -13,6 +13,7 @@ import {
 } from "../src/daemon-host/edge-auto-upgrade-config.ts";
 import { openEdgeAutoUpgradeLoop } from "../src/daemon-host/edge-auto-upgrade.ts";
 import { runEdgeUpgrade, type EdgeUpgradeInstallerInvocation } from "../src/daemon-host/client/edge-upgrade.ts";
+import { requestDaemonJsonRpcAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { daemonProcessAlive } from "../src/daemon-host/daemon-singleton.ts";
 import { startDaemon, type RunningDaemon } from "../src/daemon-host/runtime.ts";
@@ -160,7 +161,15 @@ test(
       return started;
     };
 
-    activeDaemon = await startGeneration();
+    const daemon = (activeDaemon = await startGeneration());
+    // A source install outside edge upgrade must not authorize a daemon handoff.
+    writeFileSync(checkout.buildIdPath, `${checkout.commitB}\n`);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const status = await requestDaemonJsonRpcAt(daemon.endpoint, "daemon.status", {}, 1_000, 5_000);
+      assert.equal((status.build as { loadedBuildId: string }).loadedBuildId, checkout.commitA);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(generation, 1, "unmanaged disk build must not replace a remote-edge daemon");
     const installerInvocations: EdgeUpgradeInstallerInvocation[] = [];
 
     const receipt = await runEdgeUpgrade({
@@ -186,7 +195,6 @@ test(
           syncCalls.push(currentBuild);
           return { ok: true, ackCut: 108, lagRevisions: 0, mirrorOutcome: "materialized" };
         }
-        const { requestDaemonJsonRpcAt } = await import("../src/daemon-host/client/local-json-rpc-client.ts");
         return requestDaemonJsonRpcAt(
           socketPath,
           method,
