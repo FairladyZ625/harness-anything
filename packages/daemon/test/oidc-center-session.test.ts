@@ -262,8 +262,19 @@ test("edge connection changes do not select a different OIDC center", (t) => {
     loginCertificate: "new-test-certificate",
   });
   assert.deepEqual(selection.read(active.edgeRoot), { issuer: active.edgeIssuer, authority });
-  writeFleetEdgeConfig(active.userRoot, "edge-repo", { ...edgeConfig, repoId: "another-edge-repo" });
-  assert.equal(selection.read(active.edgeRoot), undefined, "a different repository target selects a new session");
+  const anotherEdgeRoot = path.join(path.dirname(active.edgeRoot), "another-edge-repo");
+  mkdirSync(path.join(anotherEdgeRoot, "harness"), { recursive: true });
+  writeFileSync(path.join(anotherEdgeRoot, "harness", "harness.yaml"), "schema: harness-anything/v1\n");
+  writeDaemonRegistryRepo({
+    userRoot: active.userRoot,
+    canonicalRoot: anotherEdgeRoot,
+    repoId: "another-edge-repo",
+    mode: "remote-edge",
+    authoredBranch: "main",
+    createConvenienceLinks: false,
+  });
+  writeFleetEdgeConfig(active.userRoot, "another-edge-repo", { ...edgeConfig, repoId: "another-edge-repo" });
+  assert.equal(selection.read(anotherEdgeRoot), undefined, "a different repository target selects a new session");
   assert.equal(existsSync(fleetEdgeConfigPath(active.userRoot, "edge-repo")), true);
 });
 
