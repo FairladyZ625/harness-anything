@@ -152,19 +152,16 @@ export function archiveRuntimeDispatch(
       .digest("hex")}`,
     existing = input.store.readEvent(opId),
     recordedPaths =
-      existing !== null && isDocEvent(existing)
-        ? new Set(existing.payload.changes.map(({ path }) => path))
-        : null,
+      existing !== null && isDocEvent(existing) ? new Set(existing.payload.changes.map(({ path }) => path)) : null,
     projectedMissionRef = runtimeArchiveMissionRef(input, packagePath, value),
     defaultMissionRef = `${packagePath}/artifacts/missions/${value.dispatchId}.md`,
     recordedMissionRef =
       recordedPaths === null
         ? null
-        : [...recordedPaths].find((target) => target.startsWith(`${packagePath}/artifacts/missions/`)) ?? null,
+        : ([...recordedPaths].find((target) => target.startsWith(`${packagePath}/artifacts/missions/`)) ?? null),
     existingMissionRef = projectedMissionRef,
     missionRef = recordedMissionRef ?? existingMissionRef ?? defaultMissionRef,
-    publishMission =
-      recordedPaths === null ? existingMissionRef === null : recordedPaths.has(documentPath(missionRef)),
+    publishMission = recordedPaths === null ? existingMissionRef === null : recordedPaths.has(documentPath(missionRef)),
     reportRef = documentPath(`${packagePath}/artifacts/reports/${value.dispatchId}.md`),
     // A package-bound dispatch works inside the canonical package itself, so its ruling file is
     // already at the authored path settlement would publish to. That file is this archive's own

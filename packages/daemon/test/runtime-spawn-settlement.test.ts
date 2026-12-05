@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -32,7 +32,7 @@ test("exit notification falls back to the repository root after a managed worktr
   try {
     mkdirSync(worktree, { recursive: true });
     assert.equal(exitNotificationCwd(worktree, rootDir), worktree);
-    rmSync(path.join(rootDir, ".worktrees"), { recursive: true, force: true });
+    removeTempRepository(path.join(rootDir, ".worktrees"));
     assert.equal(existsSync(worktree), false);
     assert.equal(exitNotificationCwd(worktree, rootDir), rootDir);
   } finally {
