@@ -35,7 +35,7 @@ const PG_BLOB_CHECK_CHUNK = 1_000;
 const SCOPE_COLUMNS = { tenant_id: "text", project_id: "text" };
 const REPO_COLUMNS = { ...SCOPE_COLUMNS, repo_id: "text" };
 const REPO_KEY = Object.keys(REPO_COLUMNS);
-const POLICY_EPOCH_COLUMN = { [POSTGRES_SCOPE_SCHEMA_CONTRACT.columns.policyEpoch]: "bigint" };
+const EPOCH_COLUMN = { [POSTGRES_SCOPE_SCHEMA_CONTRACT.columns.policyEpoch]: "bigint" };
 
 interface MigrationBatchSpec {
   readonly table: string;
@@ -104,7 +104,7 @@ const EVENT_BATCH: MigrationBatchSpec = {
   table: "ha_events",
   types: {
     ...REPO_COLUMNS,
-    ...POLICY_EPOCH_COLUMN,
+    ...EPOCH_COLUMN,
     revision: "bigint",
     op_id: "text",
     event_id: "text",
@@ -125,7 +125,7 @@ const DOCUMENT_BATCH: MigrationBatchSpec = {
   table: "ha_document_heads",
   types: {
     ...REPO_COLUMNS,
-    ...POLICY_EPOCH_COLUMN,
+    ...EPOCH_COLUMN,
     path: "text",
     sha256: "text",
     size: "bigint",
@@ -140,7 +140,7 @@ const OUTCOME_BATCH: MigrationBatchSpec = {
   table: "ha_command_outcomes",
   types: {
     ...REPO_COLUMNS,
-    ...POLICY_EPOCH_COLUMN,
+    ...EPOCH_COLUMN,
     op_id: "text",
     status: "text",
     first_revision: "bigint",
@@ -241,7 +241,7 @@ async function importTuple(
       table: "ha_content_blobs",
       types: {
         ...SCOPE_COLUMNS,
-        ...POLICY_EPOCH_COLUMN,
+        ...EPOCH_COLUMN,
         sha256: "text",
         size: "bigint",
         body: "bytea",
