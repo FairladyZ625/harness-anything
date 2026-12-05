@@ -621,6 +621,119 @@ test("appendProgress appends, replays idempotently, rejects conflicts, and carri
   );
 });
 
+test("appendProgress falls back to readDocumentHistory when active progress.md is archived", () => {
+  const archivedTask = sampleTask({ taskId: "task_done", status: "done" });
+  const archivedBody = "# Progress\n\n## Entries\n\n### 2026-11-25T00:00:00.000Z\n\nCompleted entry.\n";
+  const archivedSha = sha256Text(archivedBody);
+  let appendedEvent: CanonicalEventV1 | null = null;
+  let appendedBlobs: readonly { readonly sha256: string; readonly body: string }[] = [];
+  const headRevision = 5;
+
+  const cell: TaskProgressCommandCell = {
+    input: { repoId: "repo-1" },
+    now: () => "2026-11-25T00:15:00.000Z",
+    cellCodedError,
+    requiredCellText,
+    operationId: () => "op-archived-backfill",
+    publicPublication: (value) => value,
+    progressReceipt: (event, publication) => ({
+      outcome: "applied",
+      opId: event.opId,
+      revision: event.workspaceRevision,
+      evidence: event.eventId,
+      visibility: "center",
+      proof: {
+        committedRevision: event.workspaceRevision,
+        appliedCut: event.workspaceRevision,
+        durable: true,
+        canonicalVisible: true,
+        worktreeVisible: false,
+      },
+      commitSha: publication.commitSha,
+      cut: publication.cut,
+      worktreeVisible: false,
+    }),
+    store: {
+      readEvent: () => null,
+      readHead: () => ({ revision: headRevision }),
+      publication: () => ({ commitSha: null, cut: null }),
+      append: (bundle: {
+        readonly event: CanonicalEventV1;
+        readonly blobs: readonly { readonly sha256: string; readonly body: string }[];
+      }) => {
+        appendedEvent = bundle.event;
+        appendedBlobs = bundle.blobs;
+        return {
+          status: "applied",
+          revision: bundle.event.workspaceRevision,
+          commitSha: null,
+          cut: {
+            repoId: "repo-1",
+            revision: bundle.event.workspaceRevision,
+            opId: bundle.event.opId,
+            headDigest: `sha256:${"2".repeat(64)}`,
+          },
+        };
+      },
+    } as unknown as CanonicalEventStore,
+    projection: {
+      read: () =>
+        ({
+          status: "ready",
+          snapshot: sampleSnapshot(archivedTask),
+          packagePath: "tasks/task_done-done",
+          watermark: headRevision,
+          sourceRevision: headRevision,
+          warnings: [],
+        }) as ReturnType<TaskProjection["read"]>,
+      currentLease: () =>
+        ({
+          executionId: "exe_done_1",
+          holder: owner,
+          version: 1,
+          phase: "released",
+        }) as unknown as ReturnType<TaskProjection["currentLease"]>,
+      readRuntimeSession: () => null,
+      readDocument: () =>
+        ({
+          status: "ready",
+          watermark: headRevision,
+          sourceRevision: headRevision,
+          document: null,
+        }) as unknown as ReturnType<TaskProjection["readDocument"]>,
+      readDocumentHistory: (target: string) =>
+        ({
+          status: "ready",
+          watermark: headRevision,
+          sourceRevision: headRevision,
+          document: { path: target, body: archivedBody, blobSha256: archivedSha },
+        }) as unknown as ReturnType<NonNullable<TaskProjection["readDocumentHistory"]>>,
+      apply: () => ({ metrics: { storeTransactions: 1, reducedItems: 1 } }),
+    } as unknown as TaskProjection,
+  };
+
+  const receipt = appendProgress(
+    cell,
+    {
+      kind: "task-progress-append",
+      taskId: "task_done",
+      executionId: "exe_done_1",
+      text: "Post-close owner backfill.",
+      asOwner: true,
+    },
+    binding,
+  );
+  assert.equal(receipt.outcome, "applied");
+  assert.ok(appendedEvent);
+  const progressEvent = appendedEvent as {
+    readonly payload: { readonly baseDocumentSha256: string | null; readonly backfilled: boolean };
+  };
+  assert.equal(progressEvent.payload.baseDocumentSha256, archivedSha);
+  assert.equal(progressEvent.payload.backfilled, true);
+  assert.match(appendedBlobs[0]?.body ?? "", /Completed entry\./u);
+  assert.match(appendedBlobs[0]?.body ?? "", /Post-close owner backfill\./u);
+});
+
 test("taskMaintenanceSelection filters archive candidates by state/before and restates retired classes", () => {
   const queries: unknown[] = [];
   const ids = archiveCandidateIds(
