@@ -282,9 +282,10 @@ function runtimeLocation(
   const { config } = edge;
   if (!config || config.repoId !== repoId || (requiredNodeId !== undefined && config.nodeId !== requiredNodeId))
     return null;
-  const workspaceRoot = edge.workspaceRoot;
+  const { backupRole: _backupRole, ...runtimeConfig } = config,
+    workspaceRoot = edge.workspaceRoot;
   return {
-    ...config,
+    ...runtimeConfig,
     workspaceRoot,
     caPath: path.isAbsolute(config.caPath)
       ? config.caPath

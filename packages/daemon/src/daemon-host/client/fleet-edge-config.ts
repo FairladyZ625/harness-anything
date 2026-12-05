@@ -174,9 +174,10 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     if (row.backupRole === null || typeof row.backupRole !== "object" || Array.isArray(row.backupRole))
       fail("backupRole must be a JSON object when present");
     const backup = row.backupRole as Record<string, unknown>;
+    const enabled = backup.enabled;
     if (Object.keys(backup).some((key) => !["enabled", "retentionCount", "encryptionKeyEnv"].includes(key)))
       fail("backupRole contains an unsupported field");
-    if (typeof backup.enabled !== "boolean") fail("backupRole.enabled must be a boolean");
+    if (typeof enabled !== "boolean") fail("backupRole.enabled must be a boolean");
     const retentionCount =
       backup.retentionCount === undefined
         ? DEFAULT_FLEET_EDGE_BACKUP_RETENTION_COUNT
@@ -188,10 +189,10 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
       (typeof backup.encryptionKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(backup.encryptionKeyEnv))
     )
       fail("backupRole.encryptionKeyEnv must name an environment variable");
-    if (backup.enabled && typeof backup.encryptionKeyEnv !== "string")
+    if (enabled && typeof backup.encryptionKeyEnv !== "string")
       fail("enabled backup roles require encryptionKeyEnv");
     backupRole = {
-      enabled: backup.enabled,
+      enabled,
       retentionCount,
       ...(typeof backup.encryptionKeyEnv === "string" ? { encryptionKeyEnv: backup.encryptionKeyEnv } : {}),
     };
