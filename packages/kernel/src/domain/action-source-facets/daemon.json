@@ -1940,7 +1940,7 @@
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#runFleetMirrorMaterializationWorker:5b39401c613be5b9a6f197d8a5bae312",
         "route": "daemon-local-state",
         "role": "technical-port",
-        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
         "order": 10033
       },
       {
