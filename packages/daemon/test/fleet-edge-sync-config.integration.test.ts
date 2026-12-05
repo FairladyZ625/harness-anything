@@ -185,15 +185,9 @@ test(
     assert.equal(typeof firstWriterEpoch, "number");
     if (process.platform !== "win32")
       assert.equal(statSync(configFile).mode & 0o777, 0o600, "the file carries the machine credential");
-    const backupRole = {
-      enabled: true,
-      retentionCount: 4,
-      encryptionKeyEnv: "HA_EDGE_TEST_KEY",
-    } as const;
 
     writeFleetEdgeConfig(e.edgeUser, "lease-repo", {
       ...connection,
-      backupRole,
       loginUrl: f.owners.url,
       loginRealm: "harness",
       loginServername: "ssh-login.edge.example.test",
@@ -223,7 +217,6 @@ test(
       loginServername: _changedLoginServername,
       loginBrowserUrl: _changedLoginBrowserUrl,
       loginCertificate: _changedLoginCertificate,
-      backupRole: _backupRole,
       writerEpoch: _writerEpoch,
       spkiSha256: _spkiSha256,
       ...persistedConnection
@@ -234,7 +227,6 @@ test(
     assert.equal(persisted?.loginServername, "ssh-login.edge.example.test");
     assert.equal(persisted?.loginBrowserUrl, "https://edge-browser.example.test");
     assert.equal(persisted?.loginCertificate, "ssh-edge-certificate");
-    assert.deepEqual(persisted?.backupRole, backupRole);
     const listed = await e.command({ kind: "task-list" });
     const rows = listed.rows as Array<{ readonly taskId?: string }>;
     assert.deepEqual(

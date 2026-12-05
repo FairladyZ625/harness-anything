@@ -783,7 +783,6 @@ function buildEdgeConnectionConfig(
     ...(previous?.waitTimeoutMs !== undefined ? { waitTimeoutMs: previous.waitTimeoutMs } : {}),
     ...(previous?.maxAgeMs !== undefined ? { maxAgeMs: previous.maxAgeMs } : {}),
     ...(previous?.maxLagRevisions !== undefined ? { maxLagRevisions: previous.maxLagRevisions } : {}),
-    ...(previous?.backupRole ? { backupRole: previous.backupRole } : {}),
   };
 }
 

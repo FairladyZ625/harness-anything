@@ -1,6 +1,5 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,7 +7,6 @@ import test from "node:test";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
 import {
   fleetEdgeCaPath,
-  fleetEdgeBackupDirectory,
   fleetEdgeConfigDir,
   fleetEdgeConfigPath,
   fleetEdgePendingRepointPath,
@@ -19,7 +17,6 @@ import {
   removeFleetEdgeConfig,
   removeFleetEdgePendingRepoint,
   resolveFleetEdgeRepoIdForRoot,
-  updateFleetEdgeBackupRole,
   writeFleetEdgeConfig,
   writeFleetEdgePendingRepoint,
 } from "../src/daemon-host/client/fleet-edge-config.ts";
@@ -81,76 +78,6 @@ test("a fleet-edge config lives under userRoot by repoId and carries the machine
     removeFleetEdgeConfig(userRoot, repoId);
     assert.equal(existsSync(configFile), false);
     assert.equal(existsSync(fleetEdgeCaPath(userRoot, repoId)), false);
-  } finally {
-    removeTempRepository(userRoot);
-  }
-});
-
-test("an edge backup role is node-local, uses a per-node directory, and validates encryption configuration", () => {
-  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-fleet-edge-backup-role-")),
-    repoId = "plt-center-testbed",
-    configFile = fleetEdgeConfigPath(userRoot, repoId),
-    backupRole = {
-      enabled: true,
-      encryptionKeyEnv: "HA_EDGE_BACKUP_KEY",
-    };
-  try {
-    assert.equal(
-      fleetEdgeBackupDirectory(userRoot, repoId, "edge-1"),
-      path.join(
-        path.resolve(userRoot),
-        "fleet",
-        "backups",
-        createHash("sha256").update(repoId).digest("hex"),
-        createHash("sha256").update("edge-1").digest("hex"),
-      ),
-    );
-    assert.notEqual(
-      fleetEdgeBackupDirectory(userRoot, repoId, "edge-1"),
-      fleetEdgeBackupDirectory(userRoot, repoId, "edge-2"),
-    );
-    assert.notEqual(
-      fleetEdgeBackupDirectory(userRoot, repoId, "edge-1"),
-      fleetEdgeBackupDirectory(userRoot, repoId, "EDGE-1"),
-    );
-    assert.throws(() => fleetEdgeBackupDirectory(userRoot, repoId, "../edge"), {
-      code: "fleet_edge_config_invalid",
-    });
-    mkdirSync(path.dirname(configFile), { recursive: true });
-    writeFileSync(configFile, JSON.stringify({ ...valid, backupRole }));
-    assert.deepEqual(readFleetEdgeConfig(userRoot, repoId)?.backupRole, { ...backupRole, retentionCount: 3 });
-    assert.deepEqual(
-      updateFleetEdgeBackupRole(userRoot, repoId, { enabled: true, retentionCount: 5 }),
-      { enabled: true, retentionCount: 5, encryptionKeyEnv: "HA_EDGE_BACKUP_KEY" },
-    );
-    const { schema: _schema, ...registeredConfig } = valid;
-    writeFleetEdgeConfig(userRoot, repoId, {
-      ...registeredConfig,
-      backupRole: readFleetEdgeConfig(userRoot, repoId)?.backupRole,
-    });
-    assert.equal(readFleetEdgeConfig(userRoot, repoId)?.credential, valid.credential);
-    assert.deepEqual(readFleetEdgeConfig(userRoot, repoId)?.backupRole, {
-      enabled: true,
-      retentionCount: 5,
-      encryptionKeyEnv: "HA_EDGE_BACKUP_KEY",
-    });
-    assert.throws(
-      () => updateFleetEdgeBackupRole(userRoot, "missing-repo", { enabled: true }),
-      /registered fleet edge is required/u,
-    );
-    assert.throws(
-      () => updateFleetEdgeBackupRole(userRoot, repoId, { enabled: true, encryptionKeyEnv: "not valid" }),
-      /environment variable name/u,
-    );
-
-    for (const patch of [
-      { backupRole: { ...backupRole, retentionCount: 0 } },
-      { backupRole: { ...backupRole, encryptionKeyEnv: "secret-value" } },
-      { backupRole: { ...backupRole, unexpected: true } },
-    ]) {
-      writeFileSync(configFile, JSON.stringify({ ...valid, ...patch }));
-      assert.throws(() => readFleetEdgeConfig(userRoot, repoId), { code: "fleet_edge_config_invalid" });
-    }
   } finally {
     removeTempRepository(userRoot);
   }

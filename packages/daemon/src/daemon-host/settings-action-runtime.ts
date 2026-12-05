@@ -96,6 +96,9 @@ export function makeSettingsActionRuntime(
       "runtimeAgentBindings",
       "decisionsProvider",
       "residentCeoProfilesJson",
+      "fleetBackupEnabled",
+      "fleetBackupRetentionCount",
+      "fleetBackupEncryptionKeyEnv",
     ]);
     if (
       local !== null &&
@@ -263,7 +266,14 @@ function localSettingsFromAction(
       settingsState.readLocal() as unknown as Readonly<Record<string, unknown>>,
       action as unknown as Readonly<Record<string, unknown>>,
     );
-    return applied === undefined ? null : (applied as unknown as LocalSettingsV1);
+    if (applied === undefined) return null;
+    const next = applied as unknown as LocalSettingsV1;
+    if (next.fleetBackup.enabled && next.fleetBackup.encryptionKeyEnv === undefined)
+      throw cell.cellCodedError(
+        "invalid_field",
+        "An enabled Fleet backup role requires an encryption key environment variable name.",
+      );
+    return next;
   } catch (error: unknown) {
     if (error instanceof SettingsDeclarationError) throw cell.cellCodedError("invalid_command", error.message);
     throw error;

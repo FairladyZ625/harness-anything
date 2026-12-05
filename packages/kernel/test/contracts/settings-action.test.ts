@@ -37,6 +37,25 @@ const documentBody = [
 ].join("\n");
 const current = repositorySettings(readSettingsFacet(documentBody));
 
+test("Fleet backup settings default off and remain node-local", () => {
+  assert.deepEqual(localSettings({}).fleetBackup, { enabled: false, retentionCount: 3 });
+  const applied = SETTINGS_DECLARATION_RUNTIME.applyLocalAction(localSettings({}), {
+    fleetBackupEnabled: true,
+    fleetBackupRetentionCount: 5,
+    fleetBackupEncryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY",
+  });
+  assert.deepEqual(applied?.fleetBackup, {
+    enabled: true,
+    retentionCount: 5,
+    encryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY",
+  });
+  assert.ok(!Object.hasOwn(repositorySettings(readSettingsFacet(documentBody)), "fleetBackup"));
+  assert.throws(
+    () => SETTINGS_DECLARATION_RUNTIME.applyLocalAction(localSettings({}), { fleetBackupRetentionCount: 0 }),
+    /fleetBackupRetentionCount/u,
+  );
+});
+
 test("Settings updates preserve unrelated authored YAML bytes", () => {
   const authoredBody = [
       "schema: harness-anything/v1",

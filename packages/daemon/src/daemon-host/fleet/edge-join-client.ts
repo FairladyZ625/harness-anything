@@ -338,7 +338,6 @@ export async function joinFleetEdge(
         deriveEdgeJoinQuotaBytes(root, ports.availableBytes ?? ((directory) => availableFilesystemBytes(directory)));
     writeFileDurably(caPath, certificate, 0o600);
     writeFleetEdgeConfig(userRoot, repository.repoId, {
-      ...(saved?.backupRole ? { backupRole: saved.backupRole } : {}),
       ...(savedWaitTimeoutMs === undefined ? {} : { waitTimeoutMs: savedWaitTimeoutMs }),
       ...(savedMaxAgeMs === undefined ? {} : { maxAgeMs: savedMaxAgeMs }),
       ...(savedMaxLagRevisions === undefined ? {} : { maxLagRevisions: savedMaxLagRevisions }),
