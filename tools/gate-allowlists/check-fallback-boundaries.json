@@ -3,6 +3,12 @@
   "gateId": "check-fallback-boundaries",
   "baseline": "Existing CH4 fallback exits are ratcheted here. W2 removes the old socket reconnect catch under dec_89D06D7360CBEC09795F7B12EC/CH3.",
   "rationales": {
+    "packages/daemon/src/daemon-host/fleet-edge-runtime-control-bridge.ts#flushOnce": {
+      "task": "task_6b693ec0f79386b74f620e342b",
+      "decision": "dec_193D3BD6C59FCA1ECE4C820415",
+      "errors": "background runtime receipt flush transport failures",
+      "reason": "A transient failure schedules a bounded retry for pending receipts; a connection failure uses the shared fleet backoff delay. Non-connection failures remain logged, and pending receipt state stays intact for the next flush."
+    },
     "packages/kernel/src/domain/entity-event.ts#validateUnknownKindUpsertPayload": {
       "task": "task_6bd384286e852d9ed8474f9dce",
       "decision": "dec_7E44897ECDCAEF2B92EC66A260",
@@ -167,6 +173,7 @@
   "entries": {
     "consumeKnownError": [
       "packages/kernel/src/domain/entity-event.ts#validateUnknownKindUpsertPayload",
+      "packages/daemon/src/daemon-host/fleet-edge-runtime.ts#openFleetEdgeRuntime",
       "packages/application/src/commands/decision-surface-actions.ts#jsonEqual",
       "packages/application/src/commands/decision-surface-actions.ts#jsonObject",
       "packages/application/src/commands/decision-surface-actions.ts#unquoteDecisionScalar",
@@ -517,6 +524,8 @@
       }
     ],
     "catchSubstitutions": [
+
+      "packages/daemon/src/daemon-host/fleet-edge-runtime-control-bridge.ts#flushOnce",
       "packages/application/src/task-lifecycle-service.ts#executeInternal",
       "packages/cli/src/cli-runtime-auth.ts#runRuntimeAuthCommand",
       "packages/cli/src/cli-runtime-batch.ts#runRuntimeBatch",

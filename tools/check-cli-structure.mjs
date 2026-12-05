@@ -170,6 +170,7 @@ function checkDaemonTransportImportGraph() {
     "packages/daemon/src/runtime-engine/json-helpers.ts",
     "packages/daemon/src/daemon-host/protocol/version.ts",
     "packages/daemon/src/daemon-host/protocol/json-rpc-types.ts",
+    "packages/daemon/src/daemon-host/protocol/dispatch-lifecycle-read-methods.ts",
     "packages/daemon/src/daemon-host/protocol/daemon-protocol.contract.ts",
     "packages/daemon/src/daemon-host/protocol/daemon-protocol-commands.ts",
     "packages/daemon/src/daemon-host/protocol/daemon-protocol-commands-provider.ts",

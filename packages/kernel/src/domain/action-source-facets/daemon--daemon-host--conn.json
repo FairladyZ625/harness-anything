@@ -48,13 +48,6 @@
         "order": 1026
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/conn-log.ts#openDaemonConnLog.request:193f46acc270786b194cb1c3a3a3a1fd",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/daemon/src/daemon-host/conn-log.ts#openDaemonConnLog.append",
-        "order": 1027
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/conn-log.ts#openDaemonConnLog.writeLine:1dfad8844c83d6cbc09ee2d5efa727ba",
         "route": "daemon-local-state",
         "role": "technical-port",

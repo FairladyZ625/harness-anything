@@ -471,6 +471,7 @@ test("provider reconnect diagnostics are rate-limited while reachability transit
       runtimeSessionId,
       dispatchId,
       kindId: "codex",
+      stallTimeoutMs: 5 * 60_000,
       binding: {},
       stalledAt: null,
       lastRealProgressAtMs: now - 6 * 60_000,
