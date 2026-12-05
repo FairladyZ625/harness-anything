@@ -14,7 +14,8 @@ import type {
 } from "@harness-anything/kernel";
 import { isTerminalStatus, isWorkRoot } from "@harness-anything/kernel";
 import type { QueryAction, QueryBinding, WorkQueryCell } from "./query-ports.ts";
-import { requireSameProjectionCut } from "./projection-cut.ts";
+import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.ts";
+import { readReceiptOverlapCandidates, unrelatedCandidates } from "./task-overlap-read.ts";
 import {
   taskChildren,
   workPresentationStatus,
@@ -60,21 +61,26 @@ export function workListFromProjection(
   };
 }
 
-/**
- * The one line a create receipt owes the reader: which work the task landed under (id and title,
- * plus that work's stated goal), or, for a task that landed nowhere, the answer plus the work roots
- * it could join. A landed task also hears which other open works match its title best, each with
- * the move command that re-hangs it, so a mismatched placement is corrected at creation time
- * instead of surfacing later as an unexplainable grouping. Both the live create paths and a replay
- * of the create event render through this function, so a retried receipt cannot say less than the
- * first one did.
- */
+type WorkReceiptProjection = Pick<
+  TaskProjection,
+  | "read"
+  | "readTaskIndex"
+  | "readDocument"
+  | "readDocumentBatch"
+  | "readTaskChildCounts"
+  | "readTaskRelationsBySources"
+  | "readTaskRelationsByTargets"
+>;
+
+/** Create and replay receipts share work placement guidance and advisory leaf overlap hints. */
 export function workReceiptLine(
-  projection: Pick<TaskProjection, "read" | "readTaskIndex" | "readDocument">,
+  projection: WorkReceiptProjection,
   task: Pick<TaskV2, "taskId" | "title" | "taskClass" | "metadata">,
+  now = Date.now(),
 ): string {
   const parentTaskId = task.metadata?.parentTaskId ?? null,
-    work = parentTaskId === null ? null : workRootOf(projection, parentTaskId);
+    work = parentTaskId === null ? null : workRootOf(projection, parentTaskId),
+    overlaps = task.taskClass === "work" ? [] : receiptOverlapLines(projection, task, parentTaskId, now);
   if (work !== null) {
     const goal = workGoal(projection, work.taskId),
       candidates = candidateWorkLines(projection, task.taskId, task.title, work.taskId, true);
@@ -82,6 +88,7 @@ export function workReceiptLine(
       `\nwork: ${work.taskId} ${work.title}`,
       ...(goal === null ? [] : [`goal: ${goal}`]),
       ...(candidates.length ? ["if this task does not belong to that work, move it now:", ...candidates] : []),
+      ...overlaps,
     ].join("\n");
   }
   if (task.taskClass === "work")
@@ -90,6 +97,7 @@ export function workReceiptLine(
   return [
     "\nwork: none (standalone task)",
     ...(candidates.length ? ["candidate works:", ...candidates] : []),
+    ...overlaps,
     "next: ha work list",
   ].join("\n");
 }
@@ -190,6 +198,106 @@ function workReceiptOverlap(left: Set<string>, right: Set<string>): number {
   let shared = 0;
   for (const token of left) if (right.has(token)) shared += 1;
   return shared;
+}
+
+const RECEIPT_PLANNED_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+const RECEIPT_STOP_WORDS = new Set([
+  "a",
+  "an",
+  "and",
+  "as",
+  "at",
+  "be",
+  "by",
+  "for",
+  "from",
+  "in",
+  "of",
+  "on",
+  "or",
+  "the",
+  "to",
+  "with",
+  "add",
+  "change",
+  "fix",
+  "implement",
+  "improve",
+  "issue",
+  "task",
+  "title",
+  "update",
+  "use",
+  "实现",
+  "修复",
+  "任务",
+  "更新",
+  "支持",
+]);
+
+function receiptOverlapLines(
+  projection: WorkReceiptProjection,
+  task: Pick<TaskV2, "taskId" | "title">,
+  parentTaskId: string | null,
+  now: number,
+): string[] {
+  const { candidates, reads } = readReceiptOverlapCandidates(
+    projection,
+    new Date(now - RECEIPT_PLANNED_WINDOW_MS).toISOString(),
+  );
+  const peers = candidates.filter((row) => row.taskId !== task.taskId && row.taskClass !== "work");
+  if (peers.length === 0) return [];
+  const childCounts = projection.readTaskChildCounts(peers.map((row) => row.taskId));
+  const leaves = unrelatedCandidates(
+    projection,
+    { taskId: task.taskId, parentTaskId },
+    peers.filter((row) => !childCounts[row.taskId]),
+    reads,
+  );
+  if (leaves.length === 0) return [];
+
+  const subject = projection.read(task.taskId, false, false);
+  const plans = [{ taskId: task.taskId, packagePath: subject.packagePath }, ...leaves].flatMap(
+    ({ taskId, packagePath }) => (packagePath === null ? [] : [{ taskId, path: packagePath + "/task_plan.md" }]),
+  );
+  const paths = plans.map(({ path }) => path);
+  const planReads = projection.readDocumentBatch?.(paths) ?? paths.map((path) => projection.readDocument(path));
+  if (![...reads, subject, ...planReads].every((read) => matchesReceiptCut(subject, read))) return [];
+  const goals = new Map(
+    plans.map(({ taskId }, index) => [taskId, planGoalSummary(planReads[index]?.document?.body ?? "")]),
+  );
+  const ownTitle = receiptOverlapTokens(task.title);
+  const ownGoal = new Set(
+    [...receiptOverlapTokens(goals.get(task.taskId) ?? "")].filter((token) => !ownTitle.has(token)),
+  );
+  const lines = leaves
+    .map((row) => {
+      const title = receiptOverlapTokens(row.title);
+      const goal = receiptOverlapTokens(goals.get(row.taskId) ?? "");
+      // Scaffold goals can be identical across tasks. Each shared token needs a title anchor.
+      return {
+        row,
+        score: workReceiptOverlap(ownTitle, new Set([...title, ...goal])) + workReceiptOverlap(ownGoal, title),
+      };
+    })
+    .filter(({ score }) => score > 0)
+    .sort((left, right) => right.score - left.score || right.row.updatedAt.localeCompare(left.row.updatedAt))
+    .slice(0, WORK_RECEIPT_CANDIDATE_LIMIT)
+    .map(({ row }) => "- " + row.taskId + " [" + row.status + "] " + row.title);
+  return lines.length === 0 ? [] : ["possible task overlaps:", ...lines];
+}
+
+function matchesReceiptCut(basis: ProjectionCut, observed: ProjectionCut): boolean {
+  return (
+    basis.status === "ready" &&
+    observed.status === basis.status &&
+    observed.watermark === basis.watermark &&
+    observed.sourceRevision === basis.sourceRevision
+  );
+}
+
+function receiptOverlapTokens(text: string): Set<string> {
+  return new Set([...workReceiptTokens(text)].filter((token) => !RECEIPT_STOP_WORDS.has(token)));
 }
 
 export interface WorkIndexRow extends WorkListRow {

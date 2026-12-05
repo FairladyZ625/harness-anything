@@ -25,9 +25,26 @@ export const DEFAULT_TRACE_COMMITS = 20;
 export const MAX_TRACE_COMMITS = 200;
 /** Per-section row count for `ha trace`; every projection read below is a bounded, indexed page. */
 const TRACE_SECTION_ROWS = 20;
-const CODE_PATH_EXTENSIONS = /\.(?:ts|tsx|js|mjs|cjs|json|py|rs|go|sql|sh|css|html|md|yaml|yml)$/iu;
-const CODE_PATH_ROOTS = new Set(["packages", "tools", "scripts", "src", "test", "docs", "apps"]);
-const NON_CODE_PREFIXES = ["http://", "https://", "harness/", ".harness/", "tasks/", "decisions/", "facts/"];
+const CODE_PATH_EXTENSIONS =
+  /\.(?:[cm]?[jt]sx?|jsonc?|pyi?|rb|php|rs|go|java|kts?|scala|groovy|swift|cs|fsx?|[ch]|cc|cpp|cxx|hh|hpp|hxx|m|mm|sql|sh|bash|ps1|bat|cmd|vue|svelte|astro|css|scss|sass|less|html?|mdx?|ya?ml|toml|xml|ini|cfg|conf|properties|proto|gradle|tf|zig|lua|exs?|erl|dart)$/iu;
+const NON_CODE_PREFIXES = ["harness/", ".harness/", "tasks/", "decisions/", "facts/", "artifacts/"];
+const HOTSPOT_MANIFESTS = new Set([
+  "agents.md",
+  "cargo.lock",
+  "cargo.toml",
+  "go.mod",
+  "go.sum",
+  "package-lock.json",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pom.xml",
+  "pyproject.toml",
+  "tsconfig.json",
+  "yarn.lock",
+]);
+const CODE_PATH_TOKEN = /(?<![\p{L}\p{N}_./\\:@*-])[./\\\p{L}\p{N}_@*-]+(?::\d+(?:[-:]\d+)*|#L\d+(?:-L?\d+)?)?/gu;
+const FORBIDDEN_CLAUSE =
+  /禁区|禁改|不得|不允许|禁止|不要(?:改|动|写|编辑|触碰)|勿(?:改|动|写)|\b(?:forbidden|out of scope|do not (?:modify|edit|change|touch|write)|must not (?:modify|edit|change|touch|write))\b/iu;
 const TASK_ID = /\btask_[0-9a-f]{26}\b/iu;
 
 export type GitHistoryOutcome =
@@ -172,22 +189,110 @@ export function traceModulePrefixes(path: string): readonly string[] {
 /** Up to `maxFiles` distinct repository code paths named in a task plan (backticked or bare). */
 export function extractReferencedCodePaths(markdown: string, maxFiles = MAX_TRACED_FILES): readonly string[] {
   if (!markdown || maxFiles <= 0) return [];
-  const selected: string[] = [];
-  for (const match of markdown.matchAll(/`([^`\r\n]+)`|(?:^|[\s(])([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)/gu)) {
-    const token = (match[1] ?? match[2] ?? "")
-      .trim()
-      .replace(/^["'([]+|["'),;:\]]+$/gu, "")
-      .replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?:[-:]\d+)*)$/u, "");
-    if (!token || NON_CODE_PREFIXES.some((prefix) => token.toLowerCase().startsWith(prefix))) continue;
-    const normalized = normalizeTraceTargetPath(token);
-    if (!normalized.ok || !normalized.path.includes("/") || /[\s*{}<>$]/u.test(normalized.path)) continue;
-    const root = normalized.path.slice(0, normalized.path.indexOf("/"));
-    if (!CODE_PATH_EXTENSIONS.test(normalized.path) || !CODE_PATH_ROOTS.has(root)) continue;
-    if (selected.includes(normalized.path)) continue;
-    selected.push(normalized.path);
-    if (selected.length >= maxFiles) break;
+  const selected = new Set<string>();
+  for (const path of declaredPathTokens(markdown)) {
+    if (!path.includes("/") || path.endsWith("/")) continue;
+    selected.add(path);
+    if (selected.size >= maxFiles) break;
   }
-  return selected;
+  return [...selected];
+}
+
+export function isHotspotManifestPath(repoPath: string): boolean {
+  const basename = repoPath.replaceAll("\\", "/").split("/").at(-1)?.toLowerCase() ?? "";
+  return HOTSPOT_MANIFESTS.has(basename) || /^index\.[cm]?[jt]sx?$/u.test(basename);
+}
+
+export function extractDeclaredWritePaths(markdown: string, maxFiles = 20): readonly string[] {
+  if (maxFiles <= 0) return [];
+  const sections = declaredPathSections(markdown);
+  const selected = sections.has("execution surface")
+    ? ["execution surface", "implementation plan"]
+    : ["brief", "context"];
+  const paths = new Set<string>();
+  const hotspots = new Set<string>();
+  for (const section of selected) {
+    for (const line of sections.get(section) ?? []) {
+      for (const path of declaredPathTokens(line)) {
+        (isHotspotManifestPath(path) ? hotspots : paths).add(path);
+        if (paths.size >= maxFiles) return [...paths];
+      }
+    }
+  }
+  return [...paths, ...hotspots].slice(0, maxFiles);
+}
+
+function declaredPathSections(markdown: string): Map<string, string[]> {
+  const sections = new Map<string, string[]>();
+  let lines: string[] | undefined;
+  let fence: string | undefined;
+  let forbiddenHeadingDepth: number | undefined;
+  let forbiddenListIndent: number | undefined;
+  for (const line of markdown.split(/\r?\n/u)) {
+    const marker = /^\s{0,3}(\x60{3,}|~{3,})/u.exec(line)?.[1];
+    if (marker !== undefined && fence === undefined) {
+      fence = marker;
+      continue;
+    }
+    if (fence !== undefined) {
+      if (marker?.startsWith(fence) && /^\s{0,3}[\x60~]+\s*$/u.test(line)) fence = undefined;
+      continue;
+    }
+    const heading = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+    if (heading !== null) {
+      forbiddenListIndent = undefined;
+      const depth = heading[1]!.length;
+      if (forbiddenHeadingDepth !== undefined && depth <= forbiddenHeadingDepth) forbiddenHeadingDepth = undefined;
+      if (depth === 2) {
+        const name = heading[2]!.toLowerCase();
+        lines = sections.get(name) ?? [];
+        sections.set(name, lines);
+      } else if (depth > 2 && FORBIDDEN_CLAUSE.test(heading[2]!)) {
+        forbiddenHeadingDepth ??= depth;
+      } else if (depth <= 2) lines = undefined;
+      continue;
+    }
+    if (lines === undefined || forbiddenHeadingDepth !== undefined) continue;
+    const indent = /^\s*/u.exec(line)![0].length;
+    if (forbiddenListIndent !== undefined && (line.trim() === "" || indent > forbiddenListIndent)) continue;
+    forbiddenListIndent = undefined;
+    const prose = line.replace(/\x60[^\x60]*\x60/gu, (code) => " ".repeat(code.length));
+    const separators = [...prose.matchAll(/[;；。]|\bbut\b|但(?:是)?/giu)];
+    let start = 0;
+    for (const { index, 0: separator } of separators) {
+      if (!FORBIDDEN_CLAUSE.test(prose.slice(start, index))) lines.push(line.slice(start, index));
+      start = index + separator.length;
+    }
+    if (!FORBIDDEN_CLAUSE.test(prose.slice(start))) lines.push(line.slice(start));
+    else if (/^\s*(?:[-+*]|\d+[.)])\s+/u.test(line)) forbiddenListIndent = indent;
+  }
+  return sections;
+}
+
+function declaredPathTokens(markdown: string): readonly string[] {
+  const found = new Set<string>();
+  for (const part of markdown.split(/(\x60[^\x60\r\n]+\x60|https?:\/\/[^\s\x60<>()]+)/iu)) {
+    if (/^https?:\/\//iu.test(part)) continue;
+    const tokens = part.startsWith("\x60")
+      ? [part.slice(1, -1)]
+      : [...part.matchAll(CODE_PATH_TOKEN)].map(([token]) => token);
+    for (const token of tokens) {
+      const cleaned = token
+        .trim()
+        .replace(/[.,;]+$/u, "")
+        .replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?:[-:]\d+)*)$/u, "");
+      if (!/^[\p{L}\p{N}_.@/\\-]+(?:\*{1,2})?$/u.test(cleaned)) continue;
+      const directory = /[/\\](?:\*{1,2})?$/u.test(cleaned);
+      const normalized = normalizeTraceTargetPath(directory ? cleaned.replace(/[/\\](?:\*{1,2})?$/u, "") : cleaned);
+      if (!normalized.ok) continue;
+      const path = normalized.path;
+      if (NON_CODE_PREFIXES.some((prefix) => (directory ? path + "/" : path).toLowerCase().startsWith(prefix)))
+        continue;
+      if (directory || CODE_PATH_EXTENSIONS.test(path) || isHotspotManifestPath(path))
+        found.add(directory ? path + "/" : path);
+    }
+  }
+  return [...found];
 }
 
 interface ParsedCommit {
@@ -228,8 +333,10 @@ export function parseBranchCollisions(stdout: string, paths: readonly string[]) 
   for (const record of stdout.split("\x1e")) {
     const [header = "", ...files] = record.split("\0"),
       [, source = ""] = header.trim().split("\x1f");
-    const taskId = TASK_ID.exec(source)?.[0].toLowerCase();
-    if (taskId === undefined) continue;
+    const branch = source.replace(/^refs\/heads\//u, "");
+    const sourceTask = branch.replace(/^refs\/harness\/delivery\/submit\//u, "");
+    const taskId = TASK_ID.exec(sourceTask)?.[0].toLowerCase();
+    if (taskId === undefined || (source.startsWith("refs/harness/") && sourceTask.toLowerCase() !== taskId)) continue;
     const touched =
       paths.length === 1
         ? paths
@@ -239,7 +346,7 @@ export function parseBranchCollisions(stdout: string, paths: readonly string[]) 
               return target === path || target.startsWith(`${path}/`);
             }),
           );
-    const entry = byTask.get(taskId) ?? { branch: source.replace(/^refs\/heads\//u, ""), commits: 0, tracePaths: [] };
+    const entry = byTask.get(taskId) ?? { branch, commits: 0, tracePaths: [] };
     byTask.set(taskId, {
       ...entry,
       commits: entry.commits + 1,
