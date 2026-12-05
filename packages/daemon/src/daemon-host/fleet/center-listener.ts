@@ -129,6 +129,7 @@ import {
 import { fleetFrameBusinessOutcome } from "./frame-business-outcome.ts";
 import { handleSwitchoverFleetFrame, resolveListenerSwitchoverControl } from "./center-switchover-transport.ts";
 import { handleCenterReadFrame } from "./center-listener-read-frames.ts";
+import { readCenterDisasterBackup } from "./center-disaster-backup.ts";
 /** The replication head poll interval: commit-to-edge latency floor versus idle reads. */
 const REPLICATION_HEAD_POLL_MS = 50;
 /** Edges treat three missed keepalives as a dead connection (peer.ts). */
@@ -898,6 +899,26 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     _progress: (frame: FleetFrameV1) => Promise<void>,
   ): Promise<Delivery> => {
     const requestSignal = connectionSignal ? AbortSignal.any([connectionSignal, closing.signal]) : closing.signal;
+    if (frame.schema === "fleet.disaster-backup.latest/v1" || frame.schema === "fleet.disaster-backup.read/v1") {
+      await nodeContext(nodeId, frame.repoId);
+      const reservation = reserveDocShowBudget(nodeId, frame.repoId, window.holderId);
+      try {
+        return deliverWithReservation(
+          await readCenterDisasterBackup({
+            stateRoot: options.stateRoot,
+            nodeId,
+            nodeOwner: options.nodeOwner,
+            frame,
+            window,
+            signal: requestSignal,
+          }),
+          reservation,
+        );
+      } catch (error) {
+        reservation.release();
+        throw error;
+      }
+    }
     if (frame.schema === "fleet.device.sessions.revoke/v1") {
       if (!(await options.nodeOwner(nodeId)))
         throw new FleetFault("node_owner_unregistered", `Node ${nodeId} is not active.`);

@@ -209,6 +209,7 @@ export type State = { uploads: Record<string, Upload> };
 
 export type SessionWindow = {
   readonly holderId: string;
+  disasterBackupCut?: { readonly repoId: string; readonly sha256: string };
   readonly capabilities: ReadonlySet<string>;
   readonly drainedBytes: () => number;
   readonly requestRepos: Map<string, string>;

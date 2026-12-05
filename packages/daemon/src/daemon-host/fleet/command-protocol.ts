@@ -20,6 +20,7 @@ import {
   fleetActionPayloadIssue,
 } from "../protocol/daemon-protocol-fleet-validation.ts";
 import { isUtcTimestamp } from "../protocol/json-rpc-types.ts";
+import type { FleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
 
 export const currentFleetProtocolVersion = CONTRACT_VERSION_1_0;
 
@@ -51,6 +52,7 @@ export const FLEET_FRAME_BYTES = fleetPolicy.frameBytes,
   FLEET_KEY_SEND_WINDOW_BYTES = fleetPolicy.keySendWindowBytes,
   FLEET_SESSION_SEND_WINDOW_BYTES = fleetPolicy.sessionSendWindowBytes;
 export type FleetCut = Readonly<{ revision: number; headDigest: string; schemaGeneration: number }>;
+export const FLEET_DISASTER_BACKUP_WINDOW_BYTES = 16 * FLEET_CHUNK_BYTES;
 // The edge names the exact cut its carried documents were based on — revision
 // AND head digest — so a center rollback or same-revision rewrite can never
 // pass the mirror gate on numbers alone.
@@ -239,6 +241,13 @@ export type FleetFrameV1 =
     >
   | Msg<"fleet.receipt.get/v1", { repoId: string; opId: string }>
   | Msg<"fleet.receipt.result/v1", { inReplyTo: string; opId: string; receipt: Readonly<Record<string, unknown>> }>
+  | Msg<"fleet.disaster-backup.latest/v1", { repoId: string }>
+  | Msg<"fleet.disaster-backup.latest.result/v1", { inReplyTo: string; repoId: string; manifest: FleetBackupObject }>
+  | Msg<"fleet.disaster-backup.read/v1", { repoId: string; manifestSha256: string; sha256: string; offset: number }>
+  | Msg<
+      "fleet.disaster-backup.read.result/v1",
+      { inReplyTo: string; repoId: string; sha256: string; offset: number; size: number; dataBase64: string }
+    >
   | Msg<"fleet.blob.get/v1", { repoId: string; sha256: string; offset?: number; length?: number }>
   | Msg<
       "fleet.blob.get.result/v1",
@@ -731,6 +740,11 @@ const base64: Check = (value) =>
   Buffer.from(value, "base64").byteLength <= FLEET_CHUNK_BYTES &&
   Buffer.from(value, "base64").toString("base64") === value;
 const base64OrEmpty: Check = (value) => value === "" || base64(value);
+const disasterBackupData: Check = (value) => {
+  if (typeof value !== "string" || value.length > 4 * Math.ceil(FLEET_DISASTER_BACKUP_WINDOW_BYTES / 3)) return false;
+  const bytes = Buffer.from(value, "base64");
+  return bytes.length <= FLEET_DISASTER_BACKUP_WINDOW_BYTES && bytes.toString("base64") === value;
+};
 const cut = shape({
     revision: uint,
     headDigest: (value) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value),
@@ -1266,6 +1280,21 @@ const schemas: Readonly<Record<string, FrameCheck>> = {
   ),
   "fleet.receipt.get/v1": shape({ ...common, repoId: id, opId: id }),
   "fleet.receipt.result/v1": requiredResponseShape({ ...reply, opId: id, receipt: record }),
+  "fleet.disaster-backup.latest/v1": shape({ ...common, repoId: id }),
+  "fleet.disaster-backup.latest.result/v1": requiredResponseShape({
+    ...reply,
+    repoId: id,
+    manifest: shape({ sha256: sha64, size: uint }),
+  }),
+  "fleet.disaster-backup.read/v1": shape({ ...common, repoId: id, manifestSha256: sha64, sha256: sha64, offset: uint }),
+  "fleet.disaster-backup.read.result/v1": requiredResponseShape({
+    ...reply,
+    repoId: id,
+    sha256: sha64,
+    offset: uint,
+    size: uint,
+    dataBase64: disasterBackupData,
+  }),
   "fleet.blob.get/v1": optionalShape(
     {
       ...common,

@@ -38,8 +38,8 @@ import { resolveWriteSessionIdentity } from "./session-identity/index.ts";
 
 const repositoryEffect = "settings-event/settings_changed";
 const localEffect = "settings-local/locale_changed";
-const backupFields = SETTINGS_FIELD_DECLARATIONS.flatMap(({ path, action }) =>
-  path[0] === "fleetBackup" && action ? [action.field] : [],
+const backupFields = SETTINGS_FIELD_DECLARATIONS.flatMap((declaration) =>
+  declaration.path[0] === "fleetBackup" && "action" in declaration ? [declaration.action.field] : [],
 );
 const strictLocalFields = new Set([
   "taskMaterializationPolicy",
