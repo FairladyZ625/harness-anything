@@ -5762,7 +5762,7 @@
       "allowlistPolicy": {
         "allowed": true,
         "location": "tools/gates/migration-boundary.mjs:IMPORT_ALLOWLIST,IMPLEMENTATION_ALLOWLIST",
-        "adrOrDecisionRequired": false,
+        "adrOrDecisionRequired": true,
         "notes": "Exact exceptions are storage API exports, backup/reconciliation entrypoints, generation-0/event-shape converters, the legacy document source reader, and writer-epoch migration/read checks. New parser implementations and callers fail until moved into packages/storage/src/migration or explicitly listed here with a test. Generation-0 remains needed by backup, reconciliation, and offline conversion. Writer-epoch source detection remains active until all repositories have migrated off writer-epochs.sqlite and that file is retired. Event-shape source/action records and legacy document DDD/fallback consumer records pin their current files, so relocation requires those gate contracts to move in an authorized follow-up. The legacy relation normalization and edge adapters were moved into migration in this change."
       },
       "changeControl": {

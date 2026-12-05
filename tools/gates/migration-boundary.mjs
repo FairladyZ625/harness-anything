@@ -107,7 +107,13 @@ function importBindings(bindingText) {
   return new Set(
     named
       .split(",")
-      .map((name) => name.trim().replace(/^type\s+/u, "").split(/\s+as\s+/u)[0])
+      .map(
+        (name) =>
+          name
+            .trim()
+            .replace(/^type\s+/u, "")
+            .split(/\s+as\s+/u)[0],
+      )
       .filter((name) => COMPATIBILITY_SYMBOLS.has(name)),
   );
 }
@@ -137,7 +143,7 @@ export function findMigrationBoundaryLeaks(sourceText, fileName = "inline.ts") {
       names = importBindings(bindingText),
       isRetiredImplementation = RETIRED_IMPLEMENTATION_IMPORTS.has(modulePath),
       migrationImport = modulePath.includes("/migration/") || modulePath.startsWith("./migration/"),
-        unapprovedNames = [...names].filter((name) => !allowedBindings.has(name));
+      unapprovedNames = [...names].filter((name) => !allowedBindings.has(name));
     if ((isRetiredImplementation || migrationImport) && !bindingText.includes("{"))
       add(match.index, `implementation import ${modulePath} bypasses the migration boundary`);
     for (const name of unapprovedNames)
