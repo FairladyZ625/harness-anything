@@ -317,7 +317,7 @@ export const daemonRuntimePolicy = {
     "policy:packages/daemon:packages/daemon/src/runtime-engine/skill-eval-runner.ts#SkillEvalRunner.registerVersion:7e7ebd759f8ecdfda9d8d6ab38df11f8",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonRuntimePolicy.defaultValue.process.lockHolderProbeTimeoutMs:77b91e44273526b6c04b93bc907986e5",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonRuntimePolicy.defaultValue.evidence.correlationIdsLimit:a1ba24ea33dddbe9b9cd82641c90cb96",
-    "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonRuntimePolicy.defaultValue.runtime.nativePrintTimeout:49d322be04f96999dccf813c2d07ec2c",
+    "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonRuntimePolicy.defaultValue.runtime.nativePrintTimeout:bff177f05498e82c10f5902b3136e0e8",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonRuntimePolicy.defaultValue.skillEvaluation.diagnosticLimit:a222101bc7bfd2ba991fafeff9cfa773",
     "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonRuntimePolicy.defaultValue.runtime.subscriptionProbeTimeoutMs:f52061a2e1b86ea1aab17cc1d694d90a",
     "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-spawn-active.ts#attachActiveRuntime.handlers.exit:55b839f8212dfbd3892f6308bc6806ca",
