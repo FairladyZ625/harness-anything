@@ -563,6 +563,7 @@ test("review trace connects bounded decision FTS probes to the standing-policy i
                 : [
                     {
                       ...decision("dec_THEME_OLD", "superseded", []),
+                      title: "Merge strategy before the active policy",
                       decisionClass: "standing_policy",
                     } as StandingPolicyIndexRow,
                   ],

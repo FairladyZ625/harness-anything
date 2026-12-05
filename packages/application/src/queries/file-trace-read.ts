@@ -754,7 +754,7 @@ function rankReviewDecisions(decisions: readonly TraceDecision[]): readonly Trac
 /**
  * Pure read-only review-time causal activation (dec_D8EECF29C93D0C300252060A10 CH4):
  * accepts arbitrary PR diff path counts (no MAX_TRACED_FILES=5 cap), spawns zero Git processes,
- * activates up to `maxDecisions` (default 10) in-effect Decisions ranked by deepest module-prefix
+ * activates up to `maxDecisions` (default 10, maximum 50) in-effect Decisions ranked by deepest module-prefix
  * specificity, and returns up to `maxFacts` (default 5) finalized non-archived standing Facts.
  */
 export function selectReviewTraceContext(input: {
