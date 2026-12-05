@@ -23,8 +23,7 @@ import {
   bindVerifiedExecutorClaim,
   withAuthorizationDecision,
 } from "./repo-cell-authorization.ts";
-import { cellErrorCode, cellErrorMessage } from "./repo-cell-errors.ts";
-import { explainEdgeTaskConsentScopeMismatch } from "./repo-cell-task-consent-errors.ts";
+import { cellErrorCode } from "./repo-cell-errors.ts";
 import type {
   RepoCellBinding,
   RepoCellContinuationWrite,
@@ -78,8 +77,7 @@ function failAction(
       contract,
       contract ? action : undefined,
     );
-  const result = contract ? deriveActionResult(contract, action, receipt) : receipt,
-    explained = explainEdgeTaskConsentScopeMismatch(result, action, binding.source, cellErrorMessage(error));
+  const explained = contract ? deriveActionResult(contract, action, receipt) : receipt;
   if (!authorizationDecision) return explained as WriteReceipt;
   return withAuthorizationDecision(
     explained,
@@ -407,8 +405,7 @@ export function makeRepoCellCommandRunner(
           // opens: a failed execution must never adopt one of them as its accepted outcome.
           ingest?.(queuedDecision);
           try {
-            const executed = context.withHumanSummary(await execute(queuedDecision)),
-              explained = explainEdgeTaskConsentScopeMismatch(executed, action, binding.source),
+            const explained = context.withHumanSummary(await execute(queuedDecision)),
               receipt = recordRejection(
                 queuedDecision ? withAuthorizationDecision(explained, queuedDecision) : (explained as WriteReceipt),
               );

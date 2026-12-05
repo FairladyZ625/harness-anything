@@ -70,7 +70,7 @@ const action = {
   executor: runtimeActor.executor,
 } as const;
 
-test("the queued edge consent command preserves a returned scope refusal", async (t) => {
+test("the queued edge consent command preserves the returned refusal without inventing its scope", async (t) => {
   const context = contextFor(
       Promise.resolve(),
       () => null,
@@ -93,13 +93,12 @@ test("the queued edge consent command preserves a returned scope refusal", async
     }).run(action, { ...binding, source });
     t.diagnostic(JSON.stringify(receipt));
     assert.equal(receipt.code, "execution_scope_mismatch");
-    assert.equal(receipt.diagnostic?.field, "executionScope");
-    assert.match(String(receipt.diagnostic?.expectation), /source=local/u);
-    assert.match(String(receipt.diagnostic?.actual), /source=node:edge-one/u);
-    assert.match(String(receipt.rejectionExplanation), /on the center machine/u);
-    assert.match(String(receipt.rejectionExplanation), /--review-id review-approved/u);
-    if ("rejectionExplanation" in initial)
-      assert.match(String(receipt.rejectionExplanation), /This cut requires the center writer/u);
+    assert.deepEqual(receipt.diagnostic, "diagnostic" in initial ? initial.diagnostic : undefined);
+    assert.equal(
+      receipt.rejectionExplanation,
+      "rejectionExplanation" in initial ? initial.rejectionExplanation : undefined,
+    );
+    assert.equal(receipt.nextActions, undefined);
   }
 });
 

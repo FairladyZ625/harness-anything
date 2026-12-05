@@ -8,19 +8,11 @@ import { centerMovedDetails, type CenterMovedDetails } from "@harness-anything/s
 export { diagnosticForError } from "./receipt-guidance.ts";
 import { type RepoBootstrapReceipt } from "./repo-bootstrap.ts";
 import { type RepoTaskAction } from "./repo-cell-types.ts";
-import { explainEdgeTaskConsentScopeMismatch } from "./repo-cell-task-consent-errors.ts";
 import { scrubSecretText } from "../runtime-engine/secret-scrub.ts";
 
-/** Keep execution fences intact while telling CLI and GUI callers where to act. */
-export function formatRejectionExplanation(code: string, message: string): string {
-  return scrubSecretText(
-    code === "execution_scope_mismatch"
-      ? message +
-          " For owner actions such as annotate or rework, run the same command on the center machine " +
-          "in this repository's canonical checkout, using your personal session outside an agent runtime. " +
-          "For execution-owned actions, use the assigned node and execution shown by `ha task show <task-id>`."
-      : message,
-  );
+/** Preserve the rejection's own explanation without guessing which execution boundary applied. */
+export function formatRejectionExplanation(_code: string, message: string): string {
+  return scrubSecretText(message);
 }
 
 export function extractCenterMoved(error: unknown): CenterMovedDetails | undefined {
@@ -48,7 +40,7 @@ export function rejectHostAction(
   explanation: string,
   diagnostic?: ReceiptDiagnostic,
   centerMoved?: CenterMovedDetails,
-  source: WriteSource = "local",
+  _source: WriteSource = "local",
 ): WriteReceipt {
   const receipt: WriteReceipt = {
     outcome: "op_rejected",
@@ -60,7 +52,7 @@ export function rejectHostAction(
     rejectionExplanation: formatRejectionExplanation(errorCode, explanation),
     ...(centerMoved === undefined ? {} : { centerMoved: centerMovedDetails(centerMoved) }),
   };
-  return explainEdgeTaskConsentScopeMismatch(receipt, action, source, explanation);
+  return receipt;
 }
 
 export function rejectPresetRun(runId: string, code: string, rejectionExplanation: string) {
