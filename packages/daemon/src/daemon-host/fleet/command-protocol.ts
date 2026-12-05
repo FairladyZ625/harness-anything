@@ -52,7 +52,7 @@ export const FLEET_FRAME_BYTES = fleetPolicy.frameBytes,
   FLEET_KEY_SEND_WINDOW_BYTES = fleetPolicy.keySendWindowBytes,
   FLEET_SESSION_SEND_WINDOW_BYTES = fleetPolicy.sessionSendWindowBytes;
 export type FleetCut = Readonly<{ revision: number; headDigest: string; schemaGeneration: number }>;
-export const FLEET_DISASTER_BACKUP_WINDOW_BYTES = 16 * FLEET_CHUNK_BYTES;
+export const FLEET_DISASTER_BACKUP_WINDOW_BYTES = FLEET_CHUNK_BYTES;
 // The edge names the exact cut its carried documents were based on — revision
 // AND head digest — so a center rollback or same-revision rewrite can never
 // pass the mirror gate on numbers alone.
