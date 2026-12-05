@@ -40,6 +40,7 @@ export function createWorktreeSettlement(context: WorktreeContext) {
     const cut = context.cut(),
       materializeTree = context.materializeTree();
     if (options.storage?.nodeTaskMaterializationPolicy === "none" && request === undefined) {
+      context.retainRetiredPaths();
       worktree = { status: "verified", cut, commitSha: null, conflicts: [] };
       return {
         skippedByPolicy: true,
