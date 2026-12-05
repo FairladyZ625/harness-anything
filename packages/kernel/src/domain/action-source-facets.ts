@@ -5,7 +5,7 @@ import type { OntologyActionSources, OntologySourceBinding } from "./ontology-so
 
 type SourceRow = OrderedFacetRow<OntologySourceBinding>;
 const actionMetadata = kernel.actions as Readonly<Record<string, Omit<OntologyActionSources, "sources">>>;
-const shards = actionSourceShards as readonly {
+const shards = actionSourceShards as unknown as readonly {
   readonly sources: Readonly<Record<string, readonly SourceRow[]>>;
 }[];
 
