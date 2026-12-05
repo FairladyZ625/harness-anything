@@ -73,6 +73,7 @@ export interface ColdDecisionProjectionRow {
   readonly path: string;
   readonly moduleKeys: readonly string[];
   readonly productLineKeys: readonly string[];
+  readonly actionKeys?: readonly string[];
   readonly riskTier?: string;
   readonly urgency?: string;
   readonly vertical?: string;
@@ -471,6 +472,7 @@ function decisionRow(
     path: sourcePath(rootDir, filePath),
     moduleKeys: applies.modules,
     productLineKeys: applies.productLines,
+    ...(applies.actions.length > 0 ? { actionKeys: applies.actions } : {}),
     ...optional("riskTier", readScalar(frontmatter, "riskTier")),
     ...optional("urgency", readScalar(frontmatter, "urgency")),
     ...optional("vertical", unquote(readScalar(frontmatter, "vertical"))),
@@ -484,12 +486,19 @@ function decisionRow(
 function decisionAppliesTo(frontmatter: string): {
   readonly modules: readonly string[];
   readonly productLines: readonly string[];
+  readonly actions: readonly string[];
 } {
   const inline = readScalar(frontmatter, "applies_to");
   if (inline.startsWith("{")) {
-    const value = parseFlowObject(inline, storageReplayPolicy.defaultValue.frontmatter);
-    return { modules: coldRebuildStrings(value.modules), productLines: coldRebuildStrings(value.productLines) };
+    const raw = parseFlowObject(inline, storageReplayPolicy.defaultValue.frontmatter);
+    const value = Object.fromEntries(Object.entries(raw).map(([key, value]) => [unquote(key), value]));
+    return {
+      modules: coldRebuildStrings(value.modules),
+      productLines: coldRebuildStrings(value.productLines),
+      actions: coldRebuildStrings(value.actions ?? value.actionScopes),
+    };
   }
+  const actions = readBlockScalar(frontmatter, "applies_to", "actions");
   return {
     modules: parseStringArray(
       readBlockScalar(frontmatter, "applies_to", "modules"),
@@ -497,6 +506,10 @@ function decisionAppliesTo(frontmatter: string): {
     ),
     productLines: parseStringArray(
       readBlockScalar(frontmatter, "applies_to", "productLines"),
+      storageReplayPolicy.defaultValue.frontmatter,
+    ),
+    actions: parseStringArray(
+      actions !== "[]" ? actions : readBlockScalar(frontmatter, "applies_to", "actionScopes"),
       storageReplayPolicy.defaultValue.frontmatter,
     ),
   };

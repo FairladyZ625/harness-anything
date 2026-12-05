@@ -1390,7 +1390,7 @@ export const entityKindContracts = withBaseEntityActions(withDeclaredEntityActio
         sources: [
           {
             candidateId:
-              "judgment:packages/kernel:packages/kernel/src/domain/decision-coverage.ts#coveragePath:3fc54b7fb52e46ff07f7c1cabb3ef861",
+              "judgment:packages/kernel:packages/kernel/src/domain/decision-coverage.ts#coveragePath:be8851f64a96a18fb6959195c5c19b5f",
             route: "domain",
           },
         ],

@@ -357,6 +357,10 @@ export function listDecisionRowsPage(
     where.push("state=?");
     values.push(filters.state);
   }
+  if (filters.decisionClass) {
+    where.push("decision_class=?");
+    values.push(filters.decisionClass);
+  }
   if (filters.module) {
     where.push("EXISTS (SELECT 1 FROM json_each(decision.applies_json, '$.modules') WHERE value=?)");
     values.push(filters.module);

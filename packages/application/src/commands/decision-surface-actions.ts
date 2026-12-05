@@ -63,9 +63,10 @@ export function prepareDecisionAmend(
       appliesTo = {
         modules: scopeStrings(scope.modules, "appliesTo.modules"),
         productLines: scopeStrings(scope.productLines, "appliesTo.productLines"),
+        ...(scope.actions === undefined ? {} : { actions: scopeStrings(scope.actions, "appliesTo.actions") }),
       };
-      if (Object.keys(scope).some((key) => !["modules", "productLines"].includes(key)))
-        fail("appliesTo must carry exactly modules and productLines.");
+      if (Object.keys(scope).some((key) => !["modules", "productLines", "actions"].includes(key)))
+        fail("appliesTo must carry modules, productLines, and optional actions.");
       continue;
     }
     if (parsed.field === "chosen") {
