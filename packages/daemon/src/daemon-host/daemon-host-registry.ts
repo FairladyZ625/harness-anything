@@ -179,7 +179,8 @@ export async function performOpenRegistered(
     storage: resolvedStorage,
     hostCodedError: context.hostCodedError ?? hostCodedError,
   });
-  const resolvedRoot = canonicalRoot(repo.canonicalRoot);
+  const resolvedRoot = canonicalRoot(repo.canonicalRoot),
+    ledgerMode = ledgerRepoMode(context.input.userRoot, context.input.daemonId, repo.mode);
   let opened: RepoCell | undefined, publishedState: ReturnType<RepoCell["status"]>["state"] | undefined;
   const closeOpenedCell = async (cell: RepoCell | undefined): Promise<void> => {
     if (cell && typeof cell.close === "function") await cell.close();
@@ -189,7 +190,7 @@ export async function performOpenRegistered(
       repoId: workspaceId(repo.repoId),
       rootDir: resolvedRoot,
       mode: repo.mode,
-      ledgerMode: ledgerRepoMode(context.input.userRoot, context.input.daemonId, repo.mode),
+      ledgerMode,
       ownerId: context.input.daemonId,
       storage: resolvedStorage,
       ...(repo.mode === "remote-edge" ? {} : { defaultWriterEpochFence: context.writerEpochFence(repo.repoId) }),
@@ -270,6 +271,14 @@ export async function performOpenRegistered(
           context.unavailableStatus(repo.repoId, repo.canonicalRoot, repo.mode, revokedAttachError(repo.repoId)),
         );
       return;
+    }
+    // A listener can start while this writer is warming. Reopen it with the current role
+    // before exposing it or running scheduler work against the obsolete publisher.
+    if (ledgerMode !== ledgerRepoMode(context.input.userRoot, context.input.daemonId, repo.mode)) {
+      const superseded = opened;
+      opened = undefined;
+      await closeOpenedCell(superseded);
+      return context.performOpenRegistered(repo, progress);
     }
     const cell = opened;
     opened = undefined;

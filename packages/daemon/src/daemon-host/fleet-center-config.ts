@@ -77,7 +77,9 @@ export function ledgerRepoMode(
   daemonId: string,
   mode: import("@harness-anything/kernel/daemon-registry").DaemonRepoMode = "local",
 ) {
-  return mode === "local" && existsSync(fleetCenterConfigPath(userRoot, daemonId)) ? "remote-center" : mode;
+  return mode === "local" && statSync(fleetCenterConfigPath(userRoot, daemonId), { throwIfNoEntry: false })?.isFile()
+    ? "remote-center"
+    : mode;
 }
 
 export function readFleetCenterConfig(userRoot: string, daemonId: string): FleetCenterConfig | null {

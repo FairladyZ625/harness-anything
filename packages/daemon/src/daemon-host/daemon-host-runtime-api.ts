@@ -6,6 +6,7 @@ import { resolveBoundAccessToken } from "./daemon-host-binding.ts";
 import { createFleetReplicaAccessTokenReader } from "./fleet/replica-token.ts";
 import {
   parseFleetCenterExternalUrl,
+  ledgerRepoMode,
   readFleetCenterConfig,
   retainFleetCenterCertificatePaths,
   saveFleetCenterConfig,
@@ -849,11 +850,11 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
               "rbac_listener_invalid",
               "The start carried no certificate and the login service has no listener certificate to reuse; configure the login listener first, or pass --key and --cert.",
             );
-          const savedCenter = readFleetCenterConfig(context.input.userRoot, context.input.daemonId);
+          const activatingCenter = ledgerRepoMode(context.input.userRoot, context.input.daemonId) === "local";
           const stateRootForRouting = rawRequest.stateRoot ?? path.join(context.input.userRoot, "fleet"),
             externalUrl =
               rawRequest.externalUrl ??
-              savedCenter?.externalUrl ??
+              readFleetCenterConfig(context.input.userRoot, context.input.daemonId)?.externalUrl ??
               readCenterRelocationRouting(stateRootForRouting, authorityRepoId)?.externalUrl,
             request = {
               ...rawRequest,
@@ -950,8 +951,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
                 quotaBytes: request.quotaBytes,
                 stateRoot: path.resolve(started.stateRoot),
               });
-              if (savedCenter === null) {
-                await Promise.all(context.openings.values());
+              if (activatingCenter) {
                 const localCells = [...context.cells].filter(([, cell]) => cell.status().mode === "local");
                 await Promise.all(localCells.map(([repoId]) => context.closeCell(repoId)));
                 if (localCells.length > 0) await context.refreshRegistry();
