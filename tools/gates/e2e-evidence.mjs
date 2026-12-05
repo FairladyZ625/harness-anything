@@ -58,13 +58,15 @@ export function classifyE2eEvidence({ changedPaths = [], evidence = "" } = {}) {
               ? "direct-db-or-store-only"
               : "none",
     applies = uiChanged || crudWriteChanged,
-    warning = applies && sources.directStore && !sources.ui && !sources.apiE2e
-      ? {
-          code: "direct_db_only_e2e_warning",
-          severity: "warning",
-          message: "UI or CRUD write changes cite direct database/store evidence without a real UI or HTTP/CLI end-to-end path.",
-        }
-      : null;
+    warning =
+      applies && sources.directStore && !sources.ui && !sources.apiE2e
+        ? {
+            code: "direct_db_only_e2e_warning",
+            severity: "warning",
+            message:
+              "UI or CRUD write changes cite direct database/store evidence without a real UI or HTTP/CLI end-to-end path.",
+          }
+        : null;
   return {
     schema: "e2e-evidence-classification/v1",
     level,

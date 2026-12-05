@@ -28,14 +28,21 @@ test("UI and CRUD write changes with only direct store assertions emit the struc
     assert.deepEqual(result.warning, {
       code: "direct_db_only_e2e_warning",
       severity: "warning",
-      message: "UI or CRUD write changes cite direct database/store evidence without a real UI or HTTP/CLI end-to-end path.",
+      message:
+        "UI or CRUD write changes cite direct database/store evidence without a real UI or HTTP/CLI end-to-end path.",
     });
   }
 });
 
 test("HTTP/CLI end-to-end and API smoke evidence retain distinct levels", () => {
-  const api = classifyE2eEvidence({ changedPaths: [crudPath], evidence: "HTTP API end-to-end test against the real daemon passed." }),
-    smoke = classifyE2eEvidence({ changedPaths: [crudPath], evidence: "API smoke via curl https://localhost/tasks passed." });
+  const api = classifyE2eEvidence({
+      changedPaths: [crudPath],
+      evidence: "HTTP API end-to-end test against the real daemon passed.",
+    }),
+    smoke = classifyE2eEvidence({
+      changedPaths: [crudPath],
+      evidence: "API smoke via curl https://localhost/tasks passed.",
+    });
   assert.deepEqual([api.level, api.source, api.warning], [2, "api-http-cli-e2e", null]);
   assert.deepEqual([smoke.level, smoke.source], [1, "api-smoke"]);
 });
