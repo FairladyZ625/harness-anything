@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { localSettings, resolveHarnessLayout, serializeLocalSettings } from "@harness-anything/kernel";
 import type { FleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
@@ -12,6 +13,7 @@ import { listenFleetTls } from "../src/daemon-host/fleet/center-listener.ts";
 import { FLEET_DISASTER_BACKUP_WINDOW_BYTES } from "../src/daemon-host/fleet/command-protocol.ts";
 import { runEdgeDisasterBackup } from "../src/daemon-host/fleet/disaster-backup-client.ts";
 import { pullDisasterBackup, stageDisasterBackupRestore } from "../src/daemon-host/fleet/disaster-backup-store.ts";
+import { readLocalState } from "../src/daemon-host/repo-cell-settings-state.ts";
 import { writeSelfSignedLocalhostCertificate } from "./center-relocation-fencing.fixture.ts";
 
 const repoId = "dr-fixture";
@@ -128,8 +130,7 @@ test("a backup edge reads a completed cut over real Fleet TLS without entering t
     pg = randomBytes(FLEET_DISASTER_BACKUP_WINDOW_BYTES + 2),
     cut = backup(1, pg),
     published = path.join(stateRoot, "disaster-backups", sha256(repoId));
-  await mkdir(path.join(workspaceRoot, ".harness"), { recursive: true });
-  await mkdir(path.join(workspaceRoot, "harness"));
+  await mkdir(path.join(workspaceRoot, "harness"), { recursive: true });
   await writeFile(
     path.join(workspaceRoot, "harness", "harness.yaml"),
     "schema: harness-anything/v1\nname: dr-fixture\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
@@ -139,13 +140,11 @@ test("a backup edge reads a completed cut over real Fleet TLS without entering t
   t.after(() => {
     delete process.env[envName];
   });
-  await writeFile(
-    path.join(workspaceRoot, ".harness", "settings.local.json"),
-    JSON.stringify({
-      schema: "settings-local/v1",
-      fleetBackup: { enabled: true, retentionCount: 3, encryptionKeyEnv: envName },
-    }),
-  );
+  const { localRoot, settingsLocalPath } = resolveHarnessLayout(workspaceRoot),
+    role = { enabled: true, retentionCount: 3, encryptionKeyEnv: envName };
+  await mkdir(localRoot, { recursive: true });
+  await writeFile(settingsLocalPath, serializeLocalSettings(localSettings({ fleetBackup: role })));
+  assert.deepEqual(readLocalState(workspaceRoot).value.fleetBackup, role);
   for (const [digest, bytes] of cut.contents) {
     const release = path.join(published, "cuts", cut.descriptor.sha256),
       file =
