@@ -149,7 +149,7 @@ test("an edge backup role is node-local, uses a per-node directory, and validate
       { backupRole: { ...backupRole, unexpected: true } },
     ]) {
       writeFileSync(configFile, JSON.stringify({ ...valid, ...patch }));
-      assert.throws(() => readFleetEdgeConfig(userRoot, repoId), /fleet_edge_config_invalid/u);
+      assert.throws(() => readFleetEdgeConfig(userRoot, repoId), { code: "fleet_edge_config_invalid" });
     }
   } finally {
     removeTempRepository(userRoot);
