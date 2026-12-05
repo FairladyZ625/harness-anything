@@ -14,7 +14,6 @@ import {
   parseLocalCheckArgs,
   excludedMergedGateIds,
   resolveLocalStepCommand,
-  runStep,
   selectQosPrefix,
 } from "./run-local-check.mjs";
 import { acquireLocalCheckLocks, LocalCheckLockBusyError, parseConcurrency } from "./local-check-coordination.mjs";
