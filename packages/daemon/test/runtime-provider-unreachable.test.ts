@@ -413,6 +413,7 @@ test("the executing node reports the classification and its recovery once each",
       stallTimeoutMs: 5 * 60_000,
       binding: {},
       stalledAt: null,
+      stallTimeoutMs: 5 * 60_000,
       lastRealProgressAtMs: now - 6 * 60_000,
       providerUnreachable: null,
     } as unknown as ActiveRuntime;
@@ -454,6 +455,44 @@ test("the executing node reports the classification and its recovery once each",
     } as unknown as ActiveRuntime;
   await noteProviderReconnect(calmContext, calm, { attempt: 5, limit: 5, diagnostic: reconnectError }, now);
   assert.deepEqual(calmPublished, []);
+});
+
+test("provider reconnect diagnostics are rate-limited while reachability transitions publish immediately", async () => {
+  const published: { readonly payload: Record<string, unknown> }[] = [],
+    now = Date.parse("2026-12-05T00:00:00.000Z"),
+    context = {
+      exiting: new Set(),
+      publishRuntimeEvent: async (_type: string, payload: Record<string, unknown>) => {
+        published.push({ payload });
+        return {};
+      },
+    } as unknown as RuntimeSpawnerContext,
+    active = {
+      runtimeSessionId,
+      dispatchId,
+      kindId: "codex",
+      binding: {},
+      stalledAt: null,
+      lastRealProgressAtMs: now - 6 * 60_000,
+      providerUnreachable: null,
+    } as unknown as ActiveRuntime;
+
+  await noteProviderReconnect(context, active, { attempt: 1, limit: 5, diagnostic: "socket reset" }, now);
+  await noteProviderReconnect(context, active, { attempt: 2, limit: 5, diagnostic: "socket reset" }, now + 59_999);
+  assert.equal(published.length, 1, "the same unreachable state is not emitted inside the cooldown");
+  assert.equal((active.providerUnreachable as RuntimeProviderUnreachable).lastError, "socket reset");
+
+  await noteProviderReconnect(context, active, { attempt: 3, limit: 5, diagnostic: "socket reset 2" }, now + 60_000);
+  assert.equal(published.length, 2, "the unreachable state is reported again when the cooldown expires");
+  assert.equal(
+    published[1]?.payload.providerUnreachable &&
+      (published[1].payload.providerUnreachable as RuntimeProviderUnreachable).lastError,
+    "socket reset 2",
+  );
+
+  await noteProviderProgress(context, active, now + 61_000);
+  assert.equal(published.length, 3, "recovery state changes are never delayed by the diagnostic cooldown");
+  assert.equal(published[2]?.payload.providerUnreachable, null);
 });
 
 test("the live persisted worker-host path reports and clears without sliding the progress clock", async () => {

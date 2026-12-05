@@ -59,3 +59,55 @@ test("a request reaches a draining stale daemon and carries its build warning", 
     removeTempRepository(parent);
   }
 });
+
+test("short status probes skip lifecycle opt-in while lifecycle reads keep it", async () => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-lifecycle-opt-in-")),
+    socketPath = localUserDaemonEndpoint(parent, "lifecycle-opt-in"),
+    methods: string[] = [],
+    server = net.createServer((socket) => {
+      socket.on("data", (chunk: Buffer) => {
+        for (const line of chunk.toString("utf8").split("\n").filter(Boolean)) {
+          const request = JSON.parse(line) as { readonly id: number; readonly method: string };
+          methods.push(request.method);
+          const result =
+            request.method === "protocol.hello"
+              ? {
+                  ...fixtureDaemonHello(),
+                  methods: [
+                    "protocol.hello",
+                    "protocol.dispatchLifecycle.enable",
+                    "daemon.status",
+                    "repo.agentRuntime.sessions.read",
+                  ],
+                }
+              : { ok: true };
+          socket.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result })}\n`);
+        }
+      });
+    });
+  mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, resolve);
+  });
+  try {
+    await requestLocalDaemonJsonRpcForTarget({ socketPath }, "daemon.status", {}, 2_000, 5_000);
+    assert.deepEqual(methods, ["protocol.hello", "daemon.status"]);
+    methods.length = 0;
+    await requestLocalDaemonJsonRpcForTarget(
+      { socketPath },
+      "repo.agentRuntime.sessions.read",
+      { repo: { repoId: "alpha" }, payload: { runtimeSessionId: "runtime-alpha" } },
+      2_000,
+      5_000,
+    );
+    assert.deepEqual(methods, [
+      "protocol.hello",
+      "protocol.dispatchLifecycle.enable",
+      "repo.agentRuntime.sessions.read",
+    ]);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    removeTempRepository(parent);
+  }
+});
