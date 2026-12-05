@@ -1382,22 +1382,22 @@ partitionedTest("descriptor rows reject a source service whose allowed-decision 
   );
 });
 
-partitionedTest("authorization rejects a foreign route in a package action shard", async (t) => {
+partitionedTest("authorization rejects a foreign route in a runtime action bundle", async (t) => {
   const root = worktreeCopy(t);
-  const file = path.join(
-    root,
-    "packages/kernel/src/domain/action-source-facets/gui--renderer--task.json",
-  );
-  const shard = JSON.parse(readFileSync(file, "utf8"));
-  const [source] = shard.sources["task-submit"];
+  const file = path.join(root, "packages/kernel/src/domain/action-source-facets/runtime-gui.generated.json");
+  const bundles = JSON.parse(readFileSync(file, "utf8"));
   const baseline = inputs.constants.actionDeclarations.find(({ kind }) => kind === "task-submit");
+  const expectedSource = baseline.ontology.sources.find(({ route }) => route === "task.submit");
+  const [source] = bundles
+    .flatMap(({ sources }) => sources["task-submit"] ?? [])
+    .filter(({ candidateId }) => candidateId === expectedSource.candidateId);
   assert.equal(
     baseline.ontology.sources.find(({ candidateId }) => candidateId === source.candidateId).route,
     source.route,
   );
 
   source.route = "task-start";
-  writeFileSync(file, JSON.stringify(shard));
+  writeFileSync(file, JSON.stringify(bundles));
   await assert.rejects(loadAuthorizationInputs(root), (error) => {
     assert.equal(
       error.message,
