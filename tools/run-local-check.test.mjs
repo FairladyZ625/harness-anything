@@ -2,11 +2,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import test from "node:test";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import {
   buildLocalCheckPlan,
   buildSteps,
@@ -15,6 +14,7 @@ import {
   parseLocalCheckArgs,
   excludedMergedGateIds,
   resolveLocalStepCommand,
+  runStep,
   selectQosPrefix,
 } from "./run-local-check.mjs";
 import { acquireLocalCheckLocks, LocalCheckLockBusyError, parseConcurrency } from "./local-check-coordination.mjs";
@@ -40,6 +40,42 @@ test("parseLocalCheckArgs rejects unknown options", () => {
   assert.throws(() => parseLocalCheckArgs(["--max-concurrency", "0"]), /integer from 1 to 256/u);
   assert.throws(() => parseConcurrency("1.5"), /integer from 1 to 256/u);
 });
+
+test(
+  "local steps run Windows npm shims without sh and report the child failure",
+  { skip: process.platform !== "win32" && "requires Windows cmd.exe batch semantics" },
+  (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "local-check npm shim-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(
+      path.join(root, "npm.cmd"),
+      "@echo off\r\necho npm args %*\r\necho check diagnostic 1>&2\r\nexit /b 37\r\n",
+    );
+    const env = {
+      SystemRoot: process.env.SystemRoot,
+      ComSpec: process.env.ComSpec,
+      PATH: root,
+      PATHEXT: ".CMD",
+    };
+    assert.equal(binaryExists("sh", "win32", root), false);
+    assert.deepEqual(selectQosPrefix({ platform: "win32", hasTaskpolicy: false, hasNice: true }), []);
+    const source = `
+      import { runStep } from ${JSON.stringify(new URL("./run-local-check.mjs", import.meta.url).href)};
+      const result = runStep("fixture", ["npm", "run", "check:static"], [], { cwd: process.cwd() });
+      process.exitCode = result.ok ? 0 : 1;
+    `;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+      cwd: root,
+      env,
+      encoding: "utf8",
+    });
+    assert.ifError(child.error);
+    assert.equal(child.status, 1);
+    assert.match(child.stdout, /npm args run check:static/u);
+    assert.match(child.stderr, /check diagnostic/u);
+    assert.match(child.stderr, /failed \(exit 37\)/u);
+  },
+);
 
 test("worktree locks isolate repositories, cap host concurrency, wait, and reject reentry", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "local-check-locks-"));

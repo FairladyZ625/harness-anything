@@ -33,6 +33,7 @@ import { availableParallelism } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { cmdShellInvocation } from "../packages/storage/src/store/cmd-command-line.ts";
 import { git } from "./gates/git.mjs";
 import { selectTests } from "./gates/test-selection.mjs";
 import { discoverTestTierManifest, parseTestTierMarker } from "./test-tier-manifest.mjs";
@@ -270,7 +271,7 @@ export function selectQosPrefix({ platform, hasTaskpolicy, hasNice }) {
   if (platform === "darwin" && hasTaskpolicy) {
     return ["taskpolicy", "-c", "utility"];
   }
-  if (hasNice) {
+  if (platform !== "win32" && hasNice) {
     return ["nice", "-n", "10"];
   }
   return [];
@@ -283,15 +284,21 @@ export function binaryExists(name, platform = process.platform, searchPath = pro
   return pathEntries.some((directory) => candidates.some((candidate) => existsSync(path.join(directory, candidate))));
 }
 
-function runStep(label, stepArgv, qosPrefix) {
+export function runStep(label, stepArgv, qosPrefix, { cwd = repoRoot, env = process.env } = {}) {
   const argv = [...qosPrefix, ...stepArgv];
   const [command, ...rest] = argv;
+  // A standard Windows npm installation can expose only a batch shim on PATH.
+  const invocation =
+    process.platform === "win32" && command === "npm"
+      ? cmdShellInvocation(command, rest, env)
+      : { command, args: rest, windowsVerbatimArguments: false };
   console.log(`\n▶ ${label}  (${argv.join(" ")})`);
   const started = Date.now();
-  const result = spawnSync(command, rest, {
-    cwd: repoRoot,
+  const result = spawnSync(invocation.command, invocation.args, {
+    cwd,
     stdio: "inherit",
-    env: process.env,
+    env,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
   });
   const elapsedS = ((Date.now() - started) / 1000).toFixed(1);
   if (result.error) {
