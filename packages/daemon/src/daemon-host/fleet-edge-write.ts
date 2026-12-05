@@ -43,7 +43,7 @@ export function fleetEdgeBackoffMs(attempt: number): number {
   return exponentialBackoffMs({ attempt, baseMs: BACKOFF_MIN_MS, maxMs: BACKOFF_MAX_MS });
 }
 
-function retryableEdgeError(error: unknown): boolean {
+export function retryableEdgeError(error: unknown): boolean {
   if (error instanceof FleetRemoteErrorClass) return error.retryable;
   const code =
     typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : null;
@@ -54,6 +54,10 @@ function retryableEdgeError(error: unknown): boolean {
       "ECONNREFUSED",
       "EPIPE",
       "ETIMEDOUT",
+      "ECONNABORTED",
+      "EHOSTUNREACH",
+      "ENETUNREACH",
+      "EAI_AGAIN",
       "ERR_TLS",
       // A center write can be durable while the resident edge stream is between
       // reconnects. The command opId is idempotent, so retry the read-after-write
@@ -65,7 +69,7 @@ function retryableEdgeError(error: unknown): boolean {
     return true;
   return (
     error instanceof Error &&
-    /Fleet response timeout|Fleet connection closed|Fleet stream ended mid-frame|session ready expected|task result expected|daemon closed/u.test(
+    /Fleet response timeout|Fleet connection closed|Fleet stream ended mid-frame|session ready expected|task result expected|repository read result expected|repository metadata result expected|runtime archive result expected|daemon closed/u.test(
       error.message,
     )
   );
@@ -73,9 +77,12 @@ function retryableEdgeError(error: unknown): boolean {
 
 /** A rejected receipt the center can still accept on retry; any other rejection is its decision. */
 export function transientFleetReceipt(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  if ("receipt" in value && typeof (value as { receipt?: unknown }).receipt === "object") {
+    const nested = (value as { receipt?: unknown }).receipt;
+    if (nested !== null && transientFleetReceipt(nested)) return true;
+  }
   return (
-    typeof value === "object" &&
-    value !== null &&
     "outcome" in value &&
     (value as { outcome?: unknown }).outcome === "op_rejected" &&
     ["center_closing", "client_disconnected", "lease_state_unavailable", "op_in_flight", "repo_unavailable"].includes(
@@ -131,11 +138,15 @@ export const runFleetScheduleCommandClient = peerRunFleetScheduleCommandClient;
 export const runFleetTaskCommandClient = peerRunFleetTaskCommandClient;
 
 export async function runFleetEdgeRuntimeArchiveClient(
-  options: Parameters<typeof peerRunFleetRuntimeArchiveClient>[0],
+  options: Parameters<typeof peerRunFleetRuntimeArchiveClient>[0] & { readonly timeoutMs?: number },
 ): Promise<Awaited<ReturnType<typeof peerRunFleetRuntimeArchiveClient>>> {
-  // One attempt: a failed archive is recovered by runtime reconcile after the center returns,
-  // so retrying here would only delay the failure that triggers that recovery.
-  return peerRunFleetRuntimeArchiveClient({ ...options, opId: randomUUID() });
+  const opId = options.opId ?? randomUUID(),
+    timeoutMs = options.timeoutMs ?? daemonProtocolFleetPolicy.defaultValue.fleet.taskWaitTimeoutMs;
+  return runFleetEdgeRetry({
+    timeoutMs,
+    ...(options.signal ? { signal: options.signal } : {}),
+    write: () => peerRunFleetRuntimeArchiveClient({ ...options, opId }),
+  });
 }
 
 export async function runFleetEdgeTaskCommand<T>(options: {

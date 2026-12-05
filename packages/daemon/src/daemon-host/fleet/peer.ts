@@ -1070,9 +1070,10 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
         "request",
         "repoId" in frame && typeof frame.repoId === "string" ? frame.repoId : "transport",
         (repoId, bytes) =>
-          budget.reserve(
+          budget.acquire(
             { nodeId: options.nodeId, sessionId: prefix, repoId },
             { memoryBytes: bytes, bulkTransfers: 1 },
+            signal ?? options.signal,
           ),
       )) {
         if (!socket.write(`${JSON.stringify(encoded)}\n`)) await waitForSocketDrain(socket, signal ?? options.signal);
