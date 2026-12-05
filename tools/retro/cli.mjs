@@ -3,7 +3,7 @@
  * Unified offline CLI entrypoint for the HA retrospective system (`tools/retro/`).
  *
  * Implements dec_D8EECF29C93D0C300252060A10 §3:
- *   node tools/retro/cli.mjs <extract|eval|distill|audit|prune> [options]
+ *   node tools/retro/cli.mjs <extract|eval|distill|audit|waste|prune> [options]
  *
  * Unified exit codes:
  *   0 = success and all enabled gates passed
@@ -24,11 +24,11 @@ export const EXIT_CODES = Object.freeze({
   BUDGET_EXCEEDED: BUDGET_EXIT_CODE,
 });
 
-export const SUBCOMMANDS = Object.freeze(["extract", "eval", "kb-eval", "distill", "audit", "prune"]);
+export const SUBCOMMANDS = Object.freeze(["extract", "eval", "kb-eval", "distill", "audit", "waste", "prune"]);
 
 export function formatCliUsage() {
   return [
-    "Usage: node tools/retro/cli.mjs <extract|eval|kb-eval|distill|audit|prune> [options]",
+    "Usage: node tools/retro/cli.mjs <extract|eval|kb-eval|distill|audit|waste|prune> [options]",
     "",
     "Subcommands:",
     "  extract   Extract sanitized positive/negative cases from read-only projection & Git history",
@@ -36,6 +36,7 @@ export function formatCliUsage() {
     "  kb-eval   Run offline sanitized knowledge base retrieval benchmark (Recall@10, stale guard, synonym miss)",
     "  distill   Cluster failures and distill semantic rules or static gates (Slice S3)",
     "  audit     Run read-only offline governance audits and export rolling baselines (Slice S4)",
+    "  waste     Audit dispatch/review/report telemetry for repeated work and token waste",
     "  prune     Audit retired/stale rules and quarantine entries (Slice S4)",
     "",
     "Exit codes:",
@@ -84,6 +85,11 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
   if (command === "audit") {
     const { runAuditCli } = await import("./audit.mjs");
     return runAuditCli(rest, { stdout, stderr });
+  }
+
+  if (command === "waste") {
+    const { runWasteAuditCli } = await import("./waste-audit.mjs");
+    return runWasteAuditCli(rest, { stdout, stderr });
   }
 
   if (command === "prune") {
