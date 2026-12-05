@@ -116,6 +116,7 @@
     "retro:eval": "node tools/retro/cli.mjs eval",
     "retro:distill": "node tools/retro/cli.mjs distill",
     "retro:audit": "node tools/retro/cli.mjs audit",
+    "retro:waste": "node tools/retro/cli.mjs waste",
     "retro:prune": "node tools/retro/cli.mjs prune",
     "harness:check-writer-isolate": "node tools/check-writer-isolate.mjs"
   },
