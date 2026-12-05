@@ -9,6 +9,9 @@ import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
 import { eventAt } from "../store/task-event-store.fixtures.ts";
 import { pgliteIntegrationSuite } from "./pglite-runtime.fixture.ts";
 
+const SOURCE_EVENTS_SQL =
+  "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision";
+
 pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
   test("full replays do not rescan the source events for summary readiness", async () => {
     const repoId = "projection-rebuild-read-cost",
@@ -31,18 +34,18 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
           backend.pool,
           async (client) => {
             const raw = client.query.bind(client),
-              reads = new Map<string, number>();
+              reads = new Map<string, number>(),
+              statements: string[] = [];
             client.query = (async (sql: unknown, ...rest: unknown[]) => {
               const result = await (raw as (...args: unknown[]) => Promise<{ readonly rows?: readonly unknown[] }>)(
                   sql,
                   ...rest,
                 ),
                 query = typeof sql === "string" ? sql : (sql as { readonly text?: string }).text;
+              if (query !== undefined) statements.push(query.replace(/\s+/gu, " ").trim());
               if (
                 query !== undefined &&
-                /^\s*(?:SELECT|WITH)\b/iu.test(query) &&
-                query.includes("ha_events") &&
-                (query.includes("summary_json IS NULL") || query.includes("event_json,readers"))
+                /^\s*(?:SELECT|WITH)\b/iu.test(query)
               ) {
                 const explainSql = `EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) ${query}`,
                   explain = typeof sql === "string" ? [explainSql, ...rest] : [{ ...sql, text: explainSql }],
@@ -64,13 +67,14 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
                       )
                     );
                   };
-                reads.set(query.replace(/\s+/gu, " ").trim(), scanRows(plan));
+                const key = query.replace(/\s+/gu, " ").trim();
+                reads.set(key, (reads.get(key) ?? 0) + scanRows(plan));
               }
               return result;
             }) as typeof client.query;
             try {
               const source = await client.query<{ readonly event_json: string; readonly readers: readonly string[] }>(
-                  "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision",
+                  SOURCE_EVENTS_SQL,
                   [scope.tenantId, scope.projectId, repoId],
                 ),
                 events = source.rows.map(({ event_json }) => JSON.parse(event_json) as PersistedCanonicalEventV1),
@@ -84,17 +88,20 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
             } finally {
               client.query = raw as typeof client.query;
             }
-            const sourceEventRows = reads.get(
-                "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision",
-              ),
-              wholeTableSummaryCheck = [...reads].find(
-                ([query]) => query.includes("SELECT 1 FROM ha_events e") && query.includes("summary_json IS NULL"),
+            const sourceEventRows = reads.get(SOURCE_EVENTS_SQL),
+              wholeTableSummaryCheck = statements.find(
+                (query) => query.includes("ha_event_summary_state") && query.includes("summary_json IS NULL"),
               );
             assert.equal(sourceEventRows, 2_000);
             assert.equal(
               wholeTableSummaryCheck,
               undefined,
               "full replay should not scan all events again to determine summary readiness",
+            );
+            const sqlRowsRead = [...reads.values()].reduce((total, rows) => total + rows, 0);
+            assert.ok(
+              sqlRowsRead <= 4_422,
+              `full replay SQL row reads exceeded the unchanged G38 slope budget: ${sqlRowsRead}; ${JSON.stringify(Object.fromEntries(reads))}`,
             );
           },
           scope,
