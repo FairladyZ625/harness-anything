@@ -511,7 +511,7 @@ export async function rebuildPgProjectionStream(
       // A complete replay fills every default summary in its input batches. When the replay
       // reaches the canonical head, the pending-index scan would only revisit those same rows.
       selectSql:
-        !input.skipDefaultEventSummaries && sourceHeadRevision <= lastWatermark
+        !input.skipDefaultEventSummaries && sourceHeadRevision === lastWatermark
           ? `SELECT h.tenant_id,h.project_id,h.policy_epoch,h.repo_id,true AS ready
      FROM ha_repo_heads h WHERE h.tenant_id=$1 AND h.project_id=$2 AND h.policy_epoch=$3`
           : `SELECT h.tenant_id,h.project_id,h.policy_epoch,h.repo_id,

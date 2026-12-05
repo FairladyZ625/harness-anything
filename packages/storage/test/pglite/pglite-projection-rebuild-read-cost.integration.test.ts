@@ -29,7 +29,7 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
       });
       await backend.pool.query("ANALYZE");
 
-      for (let replay = 0; replay < 2; replay++) {
+      for (let replay = 0; replay < 3; replay++) {
         await withPostgresTransaction(
           backend.pool,
           async (client) => {
@@ -78,9 +78,10 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
                   [scope.tenantId, scope.projectId, repoId],
                 ),
                 events = source.rows.map(({ event_json }) => JSON.parse(event_json) as PersistedCanonicalEventV1),
+                replayEvents = replay === 2 ? events.slice(0, -1) : events,
                 readers = new Map(source.rows.map((row, index) => [events[index]!.opId, row.readers]));
               await rebuildPgProjection(client, scope, {
-                events,
+                events: replayEvents,
                 sourceRevision: events.at(-1)!.workspaceRevision,
                 readEventReaders: (event) => readers.get(event.opId) ?? [],
                 readContentBlob: async () => null,
@@ -94,15 +95,18 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
               );
             assert.equal(sourceEventRows, 2_000);
             assert.equal(
-              wholeTableSummaryCheck,
-              undefined,
-              "full replay should not scan all events again to determine summary readiness",
+              wholeTableSummaryCheck !== undefined,
+              replay === 2,
+              replay === 2
+                ? "partial replay must retain the pending-summary check"
+                : "full replay should not scan all events again to determine summary readiness",
             );
             const sqlRowsRead = [...reads.values()].reduce((total, rows) => total + rows, 0);
-            assert.ok(
-              sqlRowsRead <= 4_422,
-              `full replay SQL row reads exceeded the unchanged G38 slope budget: ${sqlRowsRead}; ${JSON.stringify(Object.fromEntries(reads))}`,
-            );
+            if (replay !== 2)
+              assert.ok(
+                sqlRowsRead <= 4_422,
+                `full replay SQL row reads exceeded the unchanged G38 slope budget: ${sqlRowsRead}; ${JSON.stringify(Object.fromEntries(reads))}`,
+              );
           },
           scope,
         );
