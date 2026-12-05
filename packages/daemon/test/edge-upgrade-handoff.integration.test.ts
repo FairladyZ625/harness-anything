@@ -1,8 +1,10 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { registerDaemonRepo } from "@harness-anything/storage";
@@ -84,7 +86,7 @@ function terminateWorker(worker: ChildProcess | undefined): void {
   }
 }
 
-function setupEdgeWorkspace(root: string, userRoot: string, repoId: string): string {
+async function setupEdgeWorkspace(root: string, userRoot: string, repoId: string): Promise<string> {
   const repoRoot = path.join(root, "edge-workspace");
   mkdirSync(path.join(repoRoot, "harness"), { recursive: true });
   git(repoRoot, ["init", "-b", "main"]);
@@ -98,12 +100,17 @@ function setupEdgeWorkspace(root: string, userRoot: string, repoId: string): str
   signInPolicyTestUser(userRoot, "operator", [repoId], "admin");
   registerDaemonRepo({ canonicalRoot: repoRoot, repoId, userRoot, mode: "remote-edge" });
   const caPath = path.join(userRoot, "fleet", "edge", repoId, "fleet-center-ca.pem");
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const address = probe.address();
+  assert.ok(address && typeof address === "object");
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
   mkdirSync(path.dirname(caPath), { recursive: true });
   writeFileSync(caPath, "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n");
   writeFleetEdgeConfig(userRoot, repoId, {
     repoId,
     host: "127.0.0.1",
-    port: 7545,
+    port: address.port,
     caPath,
     nodeId: "edge-vm-1",
     credential: "machine-cred-1",
@@ -122,7 +129,7 @@ test(
     const repoId = "edge-handoff";
     const daemonId = "edge-handoff-daemon";
     const checkout = createRealCheckout(parent);
-    const repoRoot = setupEdgeWorkspace(parent, userRoot, repoId);
+    const repoRoot = await setupEdgeWorkspace(parent, userRoot, repoId);
     const worker = spawnDetachedInFlightWorker();
     const adoptedInGenerations: string[] = [];
     const syncCalls: string[] = [];
@@ -236,7 +243,7 @@ test(
     const repoId = "edge-rollback";
     const daemonId = "edge-rollback-daemon";
     const checkout = createRealCheckout(parent);
-    const repoRoot = setupEdgeWorkspace(parent, userRoot, repoId);
+    const repoRoot = await setupEdgeWorkspace(parent, userRoot, repoId);
     const worker = spawnDetachedInFlightWorker();
     let activeDaemon: RunningDaemon | undefined;
     let generation = 0;
@@ -333,7 +340,7 @@ test(
     const daemonId = "edge-auto-e2e-daemon";
     const checkout = createRealCheckout(parent);
     git(checkout.installRoot, ["update-ref", "refs/remotes/origin/main", checkout.commitB]);
-    const repoRoot = setupEdgeWorkspace(parent, userRoot, repoId);
+    const repoRoot = await setupEdgeWorkspace(parent, userRoot, repoId);
     applyEdgeAutoUpgradeOperation(userRoot, "enable", { stabilizeDelayMs: 0 });
     let activeDaemon: RunningDaemon | undefined;
     let generation = 0;
