@@ -1,0 +1,64 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/doc-sync-candidate-scanner.ts#scanDocCandidates.scanOne:fa9d35969d4f16fb4103fd6f4aced3a3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 360
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/doc-sync-command-actions.ts#runDocAction:1ea150a3e9169db01ef6384ea99a32da",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 362
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/doc-sync-command-actions.ts#runDocAction:6ef31a5baa64b07e65e4c201a2fa5d88",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 361
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/doc-sync-details.ts#recycleClaims:006fcbc69a35b6efbfd9e12f1165999c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 363
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/doc-sync-publication.ts#publishDocIntent:e4f3644d444483efaec0b4fab0499d96",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
+        "order": 364
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/doc-sync-settlement.ts#scopeRequiredRejection:ddaa2f38e59af094a58309e49eb8b29a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 365
+      }
+    ],
+    "doc-materialize": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/doc-sync-materialize-action.ts#runDocMaterialize:7c03e74857c479aa3e6a14e60dc37d6e",
+        "route": "doc-materialize",
+        "role": "effect",
+        "order": 1
+      }
+    ],
+    "doc-submit": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/doc-sync-publication.ts#archiveRuntimeDispatch.opId:8d60cf376eb8e28aa476cfcf88934a6c",
+        "route": "doc-sync-submit",
+        "role": "support",
+        "order": 2
+      }
+    ]
+  }
+}

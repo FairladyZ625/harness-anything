@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/e2e-probe.mjs#main:122cb4fc0ae72442ebd731b20a5336e8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 51
+      },
+      {
+        "candidateId": "action:tools:tools/e2e-probe.mjs#runE2EProbeJourney:2b50da10a93f9f3f88ef4bbee749bb21",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 50
+      }
+    ]
+  }
+}

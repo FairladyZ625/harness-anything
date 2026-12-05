@@ -1,0 +1,192 @@
+{
+  "sources": {
+    "migrate-import": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-backfill.ts#prepareEntityBackfills:5dda57937e072c4fe7b8963e352e0c6d",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 0
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-backfill.ts#prepareEntityBackfills:5dda57937e072c4fe7b8963e352e0c6d:2",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-backfill.ts#prepareEntityBackfills:5dda57937e072c4fe7b8963e352e0c6d:3",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-backfill.ts#prepareEntityBackfills:ad0deab2d3df733fc2a4df64c3175fa7",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 3
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-backfill.ts#prepareEntityBackfills:e0d0dabe1c4ea53832ef977b654bffb9",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 4
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-backfill.ts#prepareEntityBackfills:feaf228c7243d59ca90a91f48a3f9176",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 5
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-dispositions.ts#scheduleArchivedEntity:60b66d3daba07dcaf52af13213508dfa",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 6
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-entities.ts#addDecision.build.documentClaim:0e7e3115d52451b30805f8c446759b95",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 7
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-legacy.ts#authoredNode.sha256:b46bd6134bb1a6e160a70fe1b0801eba",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 8
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts#createMigrationPlanningWorkspace:d76c6782e1fa06539620c15bc31170ca",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 9
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts#inspectMigrationSourceEvents:822c868439e35cb32b61d3696351ba1d",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 10
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts#removeAuthored:d3f80696c35ed76fe4e5cca8c63ae2be",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 11
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-oracle-rebuild.ts#stageAuthored:f68abf5f098fbd135b616c70ef93c661",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 12
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-projection-restatement.ts#addOracleDecision.build.documentClaim:0e7e3115d52451b30805f8c446759b95",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 13
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-projection-restatement.ts#addOracleFact.build.documentClaim:8bd5aef4dcb92ff92520d3cea0629910",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 14
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-relations.ts#dropMap:49134eb258440a7056f4e038bc56d53e",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 15
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-relations.ts#dropMap:5ab41f94a58c98de2855c64d8cd63b7b",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 16
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-relations.ts#dropMap:773418e722b4ef133c4a89a1fb8650fe",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 17
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-relations.ts#dropMap:cef9f57fb479780a68cbf9e6a3479dfb",
+        "route": "migrate-import",
+        "role": "support",
+        "order": 18
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-run.ts#runSingleMigrationImport.backfillMapPrepared.documentClaim:cb0d84bd9853eec33bd225c268814c75",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 19
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-run.ts#runSingleMigrationImport.mapPrepared.documentClaim:2c85533cea6ee5833ae7fe689a06bbc3",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 20
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-run.ts#runSingleMigrationImport:f538ef87b9d83fa7a04e2fd609a1d05f",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 21
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-tasks.ts#addOracleTask.documentClaim:6478aad45e65fc707758ef3d1e98951d",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 22
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-tasks.ts#addRepoDocuments.build.documentClaim:0cfefda688d4605da26b58e118d8d3ca",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 23
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-tasks.ts#addTask.build.documentClaim:a1518468500484678cd41d5fac7c91ea",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 24
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-tasks.ts#addTaskPackage.build.documentClaim:21d3f71019bd6711054f26cc2f3d48a7",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 25
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import-tasks.ts#addTaskPackage.build.documentClaim:6027fdd323dd4b3fb3f31ce7bb74d5cb",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 26
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import.ts#addFact.build.documentClaim:8bd5aef4dcb92ff92520d3cea0629910",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 27
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import.ts#matchesRestatedFact.expected.documentClaim:87c6fe90a713fc3ebb2c99fc3b53de3c",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 28
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import.ts#runMigrationImport:f62e63de0d5257051d2b5b71ac126b0d",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 29
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/migration-import.ts#stagedImportView.accept:3500e6e63ece3a47d56648275bf0d97f",
+        "route": "migrate-import",
+        "role": "effect",
+        "order": 30
+      }
+    ]
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-pr-body.mjs#<module>:316ecf1e4154bf9cdf80b23305f612e0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 21
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body.mjs#<module>:4247020c05c59ac99e0ecca6b786e0f5",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 22
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body.mjs#<module>:4c8d93b2975b45b3b3a8ac452763c29c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 23
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body.mjs#<module>:71f8c6de3db9cb84c44ee4fa879019b1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 24
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body.mjs#readBodyFromArgs:6593d20c4f2f1a870cbe8812cae97da8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 20
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-body.mjs#readBodyFromArgs:9e809b15efc64c226afe1ef0752d2fc9",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 19
+      }
+    ]
+  }
+}

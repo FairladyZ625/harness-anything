@@ -1,0 +1,238 @@
+{
+  "sources": {
+    "daemon-repo-register": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main.registered:a272e838a5b249fa571a619e477a663a",
+        "route": "daemon-repo-register",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 1
+      }
+    ],
+    "daemon-start": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main.started:1fa3bcbfbc489e5c06a932f575c7817b",
+        "route": "daemon-start",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 1
+      }
+    ],
+    "daemon-stop": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main.stopDaemonBestEffort.stopped:ef524378b53e97cfc080370cfd1bbf4d",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 6
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main.stopped:c776e6b115c065b3c83a5f757c928d83",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 7
+      }
+    ],
+    "doc-submit": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#createAndSubmitMediumEvidenceTask.synced:7ac2e765d495c4bf94fe62977e08f19d",
+        "route": "doc-sync-submit",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 3
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#boundedRm:9227427805b387434da7853ad43e6e6a",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 149
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#createAndSubmitMediumEvidenceTask:0dab8db34383c09e5e1e313bc9e8b326",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 146
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#createAndSubmitMediumEvidenceTask:da362abd90f73e7154abe5a9a5db3000",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 145
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main:2784b9cee945bfc8c546270eb0d18b9e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 152
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main:2d0a5bf015deb65a6d270db7b9500fb8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 151
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main:3ea9ce8e56123cb98469ce2ddb3c052a",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 153
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main:4866e00cf3d4556b77a08f1e2d6655a0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 154
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main:7eafd71d232e596d147c3f00d1ac5c1e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 150
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#run.child:23f0c14bedf2d467c1a9ee1bb86b9239",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 135
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#run.finish:7785398f95020e0e8b34a6be4cd74557",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 136
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#runDirectEvidence.result:43b796d1a34a98c8f822529b17330a9f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 148
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#runDirectEvidence:2d2e8e4156591ff8132e74e70f78867a",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 147
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#runText.result:e5ffa25e7109449f604fd129c09daba2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 137
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#snapshotCacheDatabase.recovered:26531f422a69210fe415f61ec152a3fc",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 141
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#snapshotCacheDatabase:08dc5c821c0456cd508382770fa457c5",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 144
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#snapshotCacheDatabase:6270d7e99b07c9aa0e52b5d821cf1c81",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 142
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#snapshotCacheDatabase:d3de6b938da52e6e47ab28c061b6d19c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 143
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#snapshotRepository:2925ea279735cc180d4b17e7cfd7de4e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 139
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#snapshotRepository:381b7be91c0eeb945a790406d77390d2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 140
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#snapshotRepository:8c0eefab0b750967a8b0ce7554f64937",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 138
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#createAndSubmitMediumEvidenceTask.createdPayload:7cd3f788e80077700bef36cee7396906",
+        "route": "task-show",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 137
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#createAndSubmitMediumEvidenceTask.shown:7cd3f788e80077700bef36cee7396906",
+        "route": "task-show",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 138
+      },
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#main.status:5fd3b6de4061720a0ac5374f35cde4f0",
+        "route": "daemon-status",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 139
+      }
+    ],
+    "task-create": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#createAndSubmitMediumEvidenceTask.created:04681e3d40f9865872c5ac30fe27a139",
+        "route": "task-create",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 7
+      }
+    ],
+    "task-start": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#createAndSubmitMediumEvidenceTask.started:8d53e1bfcfaac295cf9ef700f7dd7c75",
+        "route": "task-start",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 1
+      }
+    ],
+    "task-submit": [
+      {
+        "candidateId": "action:tools:tools/old-data-copy-evidence.mjs#createAndSubmitMediumEvidenceTask.submitted:1a15f2fee4b5e06834c2c94e5d792e15",
+        "route": "task-submit",
+        "role": "client",
+        "port": "tools/old-data-copy-evidence.mjs#run",
+        "order": 23
+      }
+    ]
+  }
+}

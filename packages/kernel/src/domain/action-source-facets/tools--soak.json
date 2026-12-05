@@ -1,0 +1,132 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#<module>:3fb4478f59ff221dcbeebb868948eed7",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 336
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#createSoakEvents:2710d74ba126373046388f61772b203f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/soak/daemon-soak.mjs#createSoakEvents.append",
+        "order": 322
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#createSoakEvents:40eb78cfcda5769d90259415494b0d7d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/soak/daemon-soak.mjs#createSoakEvents.append",
+        "order": 321
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#createSoakEvents:4acb9d175fec84193337582196937fdf",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/soak/daemon-soak.mjs#createSoakEvents.append",
+        "order": 323
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#createSoakEvents:5693a663a896acb1ba9b77dad90b6f3f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/soak/daemon-soak.mjs#createSoakEvents.append",
+        "order": 319
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#createSoakEvents:d1f4d726eca1ecb9b1fa2736ec5214e5",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/soak/daemon-soak.mjs#createSoakEvents.append",
+        "order": 320
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#initializeFixture:5ed55e013c17d1eb6de63bd16d26fdea",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 333
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#initializeFixture:8c90c8d53cfb75efb8e672d12ea6caa8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 334
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#initializeFixture:c28cd083e1b35161d778a9f8d9de77bd",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 332
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#initializeFixture:f36f7cde8d7137d8f966fb11f99b17a8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 335
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#runSoak:17c92066f6015095f80b4614b52ebdba",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 326
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#runSoak:42a5be8e2281a194c3e3dbcce43290f0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/conn-log.ts#DaemonConnLog.settle",
+        "order": 325
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#runSoak:5e03811139ef16ca3db2eece17fc39ce",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 324
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#runSoak:67b16d49bdcaa0c273c38d7babfd2630",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 329
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#runSoak:67b16d49bdcaa0c273c38d7babfd2630:2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 330
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#runSoak:b2906f592a15833c496c03dfbd03ddef",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 331
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#runSoak:c1be674379e977e48efcd3be069f5755",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 328
+      },
+      {
+        "candidateId": "action:tools:tools/soak/daemon-soak.mjs#runSoak:c93c7a73a75b13e8d55f0f8af8689e31",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 327
+      }
+    ]
+  }
+}

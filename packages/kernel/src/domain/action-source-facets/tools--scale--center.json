@@ -1,0 +1,176 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/scale/center-bench.mjs#main:2d5569ec4fe0a8ba870a97f7ea4119b0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 250
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-bench.mjs#main:3e7b23c48d727dc3e3f310b9a53c969e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 251
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-bench.mjs#main:a67cac63055d2f17aeb68f62ec504181",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 249
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-campaign.mjs#legacyFrameProbe.server:44eb466a5689e5e03eb9921afb9388e7",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 254
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-campaign.mjs#legacyFrameProbe.server:5f603286401b26e9de57d16ca1b02d1c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 255
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-campaign.mjs#legacyFrameProbe.server:6ac75a7abb2bf5f3db01f66de71054e4",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 253
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-campaign.mjs#measureCenter.monitor.running:fb5a8cb36cf54fc0a1b85776fa78c91f",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 252
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-fixture.mjs#createCenterFixture.close:cc102692919685eb964457792c38da5d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 257
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-fixture.mjs#createCenterFixture.launch:ca061c10138e56405ee3e9c6e06297bf",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 261
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-fixture.mjs#createCenterFixture.request:2cf782cc1b97d136fc50b1b0fd8a2934",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 256
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-fixture.mjs#createCenterFixture.subscribeEvents:128aedc69d348bc18477fce2225a9657",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 262
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-fixture.mjs#createCenterFixture:245bbb30f3f2250c0c1ec511d252ff73",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 260
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-fixture.mjs#createCenterFixture:3b1f678b9fffcb28ff18517d630f156a",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 258
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-fixture.mjs#createCenterFixture:5ed426654f22d10adbcac4edbd68c4fb",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 259
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-ledger.mjs#digest:98350a69023f5557ad3864aab246cd81",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 263
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-ledger.mjs#generateCenterLedger:3addde52e5bfbd09f570b12f8a6b5238",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 266
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-ledger.mjs#initializeSyntheticLedger:1b165c75fe73e7c8e9a93ed3dcf7a19c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 264
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-ledger.mjs#syntheticJson.state:bcc85d0412deb3b2689d7d1c8a9a8cdc",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 265
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-process.mjs#<module>:1bc6b6568f2352cceda51e1723993eea",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/process.d.ts#process.global.NodeJS.Process.on",
+        "order": 267
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-replay.mjs#replayTraffic.issue:67c7789e3eda722d6a1bfd81e6828121",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 269
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-replay.mjs#replayTraffic.operation:5b23202aa43322ac2c0e390731c1d45b",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 270
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-replay.mjs#replayTraffic.releaseFinished:6d575ddc12d6c41b86893c1b8d85345d",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 268
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-replica.mjs#openSyntheticReplica.send:21cf7da59a61bcbf636937eefdc7b21a",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 271
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-replica.mjs#openSyntheticReplica:91b1aa8846e34f96391d27650b173ce1",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 272
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-replica.mjs#openSyntheticReplica:91b1aa8846e34f96391d27650b173ce1:2",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 273
+      },
+      {
+        "candidateId": "action:tools:tools/scale/center-replica.mjs#openSyntheticReplica:eff5c594fe5a3a373f558e5808d82142",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 274
+      }
+    ]
+  }
+}

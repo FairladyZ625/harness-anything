@@ -1,0 +1,166 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/perf/baseline-cli-arm.mjs#runCliArm:5ec08fe02066ba52e8e37a6c3cb17867",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 159
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-cli-arm.mjs#runSubprocess.child:ad8ccb7df455eadc49e717a1d645a7ab",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 160
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-daemon-arm.mjs#runDaemonArm.child:f9afca215bf42c7701eab3b8e8f91d4e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 162
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-daemon-arm.mjs#runDaemonArm:5ec08fe02066ba52e8e37a6c3cb17867",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 163
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-daemon-arm.mjs#runDaemonArm:5ef95a4712eff64150443e1b41d4da24",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 161
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-fixture.mjs#withoutExecutionCredential:90d561d956b02f0d62f7368a46eb5fbc",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 164
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-suite.mjs#runSuite.logLine:93fdfe09d26ff49be7b5e47ae719a365",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 165
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-suite.mjs#runSuite:03bb6c506b2eadec178660288d840c56",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 167
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-suite.mjs#runSuite:c146283af1c1f0c987255a31b604d1a9",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 166
+      },
+      {
+        "candidateId": "action:tools:tools/perf/compare-baselines.mjs#main:bf901a7fc4ea2e78ac5eb9ab1c8e3181",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 169
+      },
+      {
+        "candidateId": "action:tools:tools/perf/compare-baselines.mjs#main:d90306c9363c7c89bc69743bdc8c6ed2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 168
+      },
+      {
+        "candidateId": "action:tools:tools/perf/daemon-eventloop-probe.mjs#timer:3b3fdd180e0cad207f536b7457a024d3",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/timers.d.ts#timers.global.setInterval",
+        "order": 170
+      },
+      {
+        "candidateId": "action:tools:tools/perf/daemon-eventloop-probe.mjs#timer:e3abd4e15b5813cae4d8b63b105ff114",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.appendFileSync",
+        "order": 171
+      },
+      {
+        "candidateId": "action:tools:tools/perf/measure-baseline.mjs#main:503334638e82baf789ee6f91cec5a4f4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 175
+      },
+      {
+        "candidateId": "action:tools:tools/perf/measure-baseline.mjs#main:753ffd74bf9ef96e01b0d17a0054b185",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 174
+      },
+      {
+        "candidateId": "action:tools:tools/perf/measure-baseline.mjs#replayRuntimeEvents:261cebc1e21b04320c714f73b90a2613",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 173
+      },
+      {
+        "candidateId": "action:tools:tools/perf/measure-baseline.mjs#replayRuntimeEvents:4a96e4be46ebb0b7fec90223c56fe5d0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 172
+      }
+    ],
+    "repo-bootstrap": [
+      {
+        "candidateId": "action:tools:tools/perf/baseline-fixture.mjs#initializeFixtureRepo.initialized:d9f3ab4b0a1683828dd05e76d5cb0373",
+        "route": "repo-bootstrap",
+        "role": "client",
+        "port": "tools/perf/baseline-fixture.mjs#invoke",
+        "order": 2
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:tools:tools/perf/baseline-cli-arm.mjs#runCliArm.coldRun:d44744ac6ba0063708a21dcd03b8d104",
+        "route": "task-list",
+        "role": "client",
+        "port": "tools/perf/baseline-fixture.mjs#invoke",
+        "order": 140
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-cli-arm.mjs#runCliArm.sample:0adc63ea417c8171625423dfc3fd4695",
+        "route": "doc-show",
+        "role": "client",
+        "port": "tools/perf/baseline-fixture.mjs#invoke",
+        "order": 142
+      },
+      {
+        "candidateId": "action:tools:tools/perf/baseline-cli-arm.mjs#runCliArm.warmRun:d44744ac6ba0063708a21dcd03b8d104",
+        "route": "task-list",
+        "role": "client",
+        "port": "tools/perf/baseline-fixture.mjs#invoke",
+        "order": 141
+      }
+    ],
+    "task-create": [
+      {
+        "candidateId": "action:tools:tools/perf/baseline-fixture.mjs#initializeFixtureRepo.created:ce7f1bd3ee5b4ebd5e0b02f71827ca0b",
+        "route": "task-create",
+        "role": "client",
+        "port": "tools/perf/baseline-fixture.mjs#invoke",
+        "order": 5
+      }
+    ]
+  }
+}

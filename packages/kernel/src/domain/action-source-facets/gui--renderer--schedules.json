@@ -1,0 +1,58 @@
+{
+  "sources": {
+    "schedule-create": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/schedules-client.ts#schedulesClient.create:2f54b11e951b6e049b115a6334e0bdbc",
+        "route": "schedule.create",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 3
+      }
+    ],
+    "schedule-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/schedules-client.ts#schedulesClient.delete:7b6632146e427f36fd5bb72bf8ec1329",
+        "route": "schedule.delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "schedule-disable": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/schedules-client.ts#schedulesClient.disable:8e5052cbafab1e9f85b0016b9eb91d8b",
+        "route": "schedule.disable",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "schedule-enable": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/schedules-client.ts#schedulesClient.enable:74c3dcef6277b240a5993fdf47b4103e",
+        "route": "schedule.enable",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "schedule-run-now": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/schedules-client.ts#schedulesClient.runNow:7090434777288a5ded1c7f21bdf9a9df",
+        "route": "schedule.runNow",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "schedule-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/schedules-client.ts#schedulesClient.update:9ffc269451cd7f1db3279260a7ce2162",
+        "route": "schedule.update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/session-transcript-model.ts#sessionTranscriptTurns.fillCompactedSegments:309de56e3c4571b64ed0dd5d37795ca4",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 975
+      }
+    ]
+  }
+}

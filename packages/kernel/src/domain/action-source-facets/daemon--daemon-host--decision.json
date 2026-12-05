@@ -1,0 +1,178 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.export:6e580c93b55d8d99f6d32f6a1063bd37",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.enqueue",
+        "order": 1152
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.fail:5fa44f0655969f0d059b6bcbf4d9413b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.enqueue",
+        "order": 1149
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.fail:a6124a8d797c870f5131cac9abc3e825",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.write",
+        "order": 1148
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.remove:a6124a8d797c870f5131cac9abc3e825",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.write",
+        "order": 1153
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.remove:d1bf17a0822b8c8f0a7a984ccbb3cad4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.enqueue",
+        "order": 1154
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.reserve:0fc405fd4daff7c0324fda4fb1317b59",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.write",
+        "order": 1144
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.reserve:a6124a8d797c870f5131cac9abc3e825",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.write",
+        "order": 1143
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.reserve:fffa5702bb7fa367a1730507f14c0d38",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.enqueue",
+        "order": 1145
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.settleAction:a6124a8d797c870f5131cac9abc3e825",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.write",
+        "order": 1150
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.settleAction:f7abf238a392ae2d130ad2e1fbfb994e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.enqueue",
+        "order": 1151
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.succeed:01487360e2024dabe9b9761bae9e8dfe",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.enqueue",
+        "order": 1147
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.succeed:a6124a8d797c870f5131cac9abc3e825",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-annotations.ts#openDecisionAnnotationStore.write",
+        "order": 1146
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-point-executor.ts#openDecisionPointExecutor.settle.apply:79a44954c303732a0c96fdbd6afe2c74",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-point-executor.ts#openDecisionPointExecutor.settle",
+        "order": 1235
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-point-executor.ts#openDecisionPointExecutor.settle.inputDigest:e90d44a8cd1f1fc39fd30303747b6ea2",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1155
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-point-executor.ts#openDecisionPointExecutor.settle.key:97436c042e77c0194103eca7deb6f10f",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1156
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-point-executor.ts#openDecisionPointExecutor.settle.key:fb35b33605368b54558239e167da085b",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1157
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.command:0a527407745556565571ad1df2f520ed",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.enqueue",
+        "order": 1159
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.command:b62e8f0640bcc28a9ad46d540b02b130",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.execute",
+        "order": 1158
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.execute:994b65748dd9045637279e8af28b3020",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#CredentialPort.remove",
+        "order": 1160
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.execute:994b65748dd9045637279e8af28b3020:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/agent-runtime-credential-port.ts#CredentialPort.remove",
+        "order": 1161
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.invokeAdapter:a33fe8c318ecac2e6a1c8ec0b5f077dd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-providers/types.ts#DecisionProviderAdapter.invoke",
+        "order": 1239
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.port.decide.selected:03fe5d6933166f00bef4f386531cd250",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.enqueue",
+        "order": 1236
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.port.decide:4cdc46ea19cbbf1d6faa213bf1c159be",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/decision-provider.ts#openDecisionProviderService.enqueue",
+        "order": 1237
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#providerError:aa94d91442a58c04667e9d8d423772af",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1162
+      }
+    ],
+    "provider-delete": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/decision-provider.ts#removeUnusedCredential:73f922d30e1da1a76b9b773eb21131be",
+        "route": "provider-delete",
+        "role": "effect",
+        "order": 1
+      }
+    ]
+  }
+}

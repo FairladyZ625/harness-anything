@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/refresh-integration-test-weights.mjs#<module>:87d827f8040135e4b989ffa0b534b642",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 200
+      }
+    ]
+  }
+}

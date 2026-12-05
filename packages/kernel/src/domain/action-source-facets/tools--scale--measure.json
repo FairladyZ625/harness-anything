@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/scale/measure.mjs#hotWrite:171cba36c93026a9595cb4655f37faa0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 308
+      },
+      {
+        "candidateId": "action:tools:tools/scale/measure.mjs#hotWrite:83fc8a97245f0cb349e7236fa72a8af3",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 307
+      },
+      {
+        "candidateId": "action:tools:tools/scale/measure.mjs#main:e663b9563e0ba854ecf1c72f0d54fb48",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 309
+      },
+      {
+        "candidateId": "action:tools:tools/scale/measure.mjs#main:faa570761d18e17756f01b3b4a8acbca",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 310
+      }
+    ]
+  }
+}

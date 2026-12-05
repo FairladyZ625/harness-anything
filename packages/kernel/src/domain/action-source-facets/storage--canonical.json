@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/canonical-tree-materialization.ts#applyCanonicalTree:15ec867d1267c955ca42db1fe630f80e",
+        "route": "repository-read",
+        "role": "support",
+        "order": 36
+      }
+    ]
+  }
+}

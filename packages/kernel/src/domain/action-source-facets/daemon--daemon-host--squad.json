@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/squad-action-runtime.ts#squadRequiredText:00c73171fdcba9142c95bd178df30343",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1206
+      }
+    ]
+  }
+}

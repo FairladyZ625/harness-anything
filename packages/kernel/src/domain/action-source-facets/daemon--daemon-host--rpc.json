@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/rpc-command-routing.ts#missing:450ee15918b65f8b535f4b5eb332bbf5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 701
+      }
+    ]
+  }
+}

@@ -1,0 +1,123 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup-node-modules.ts#nodeModulesSetupAdapter.cleanup:dd9124ddc18d7048b5eb645774bf63ed",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 448
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup-node-modules.ts#nodeModulesSetupAdapter.prepare:63fa1a001af4c06a956c193770de6f4d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 447
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#ensureRealDirectory:7bd87f69c9c03efe8f09856afd6e4073",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 463
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#linkWorktreeLedger:56cb59fd115c57c4b66cc47246195699",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 456
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#linkWorktreeLedger:5a160aa3e8f10038f81dbca3e07b0011",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 454
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#linkWorktreeLedger:9d190f568731bc21af9a1dc9fe9df35b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 453
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#linkWorktreeLedger:b0b0a4cca0d79023d3df75ba41775e3e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 455
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#linkWorktreeLedger:b0b0a4cca0d79023d3df75ba41775e3e:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 457
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#recoverTaskWorktreeDocumentBases:35242aa04eb957847e422355ff6aa085",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 459
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#removeMirrorEntry:006fcbc69a35b6efbfd9e12f1165999c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 452
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#runStep:6dc884291fb0d3cf6405cc57dae3b42e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.appendFileSync",
+        "order": 450
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#runWorktreeSetup:61281e14453f8ca854c046dcbe3e234b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 449
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#spawnShell:15b63065ed120072a5d56049a88d9ba1",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 451
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#unlinkWorktreeLedger:5a160aa3e8f10038f81dbca3e07b0011",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 461
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#unlinkWorktreeLedger:9d190f568731bc21af9a1dc9fe9df35b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 460
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#unlinkWorktreeLedger:b0b0a4cca0d79023d3df75ba41775e3e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 462
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#writeTaskWorktreeDocumentBase:db649643eaef855ae6fa043290fdf7c5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 458
+      }
+    ]
+  }
+}

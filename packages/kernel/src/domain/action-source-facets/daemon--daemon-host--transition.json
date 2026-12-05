@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/transition-document-access.ts#assertTaskTransitionDocumentReady:e1e8e098ecc1f3f7c9ce7f57124e16b4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 444
+      }
+    ]
+  }
+}

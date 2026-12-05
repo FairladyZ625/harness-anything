@@ -1,0 +1,104 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.one.response:bbf30453503c495eb6e44eecb1132ec7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run",
+        "order": 694
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.one:6efb26c434e6b7ca27af048572b65e6a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run",
+        "order": 693
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.one:e8ae03769054845cd51e5a5f75b3ec53",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run",
+        "order": 695
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.pump:eaec860134232601da0627257b15a9a4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 696
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run.receipt:6022bef7c8e45dd4c99c2dea8e04e70d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/daemon-host-types.ts#DaemonHost.run",
+        "order": 692
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run:1fba965929edd94a89482e8e0f622a1c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 690
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run:3a3eb6b98083d0d21abfe10774cae2b7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 687
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run:5ea3b7c716b1e15b4366193d89530c02",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 691
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run:8a68630f7282cfaa765843e44197de66",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 689
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run:972c21597b889c2e4fce1d8c669c7e9b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 688
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run:aa3eef058d5a0ad5dfd2b36ef2aedc15",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 685
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#createJsonRpcProtocolServer.run:c54f547ac2f3256d6137304fb21559c1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 686
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/json-rpc-server.ts#raceParkedWait.release:f51c9c98724bb58f2cdba824ea9c709e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 697
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/protocol/skill-eval-rpc.ts#dispatchSkillEvalCall.evaluation:58c3cba212769f326f89d9faefa0aef2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/daemon-host-types.ts#DaemonHost.skillEval.run",
+        "order": 698
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/oidc-center-selection.ts#oidcCenterSelections.binding:3012e6e4275c48e3441868f3f59915bf",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 683
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/oidc-center-selection.ts#oidcCenterSelections.write:db4b7adca08a5f42d83ee9ef8f225995",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 684
+      }
+    ]
+  }
+}

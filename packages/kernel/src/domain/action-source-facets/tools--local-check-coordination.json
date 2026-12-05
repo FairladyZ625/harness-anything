@@ -1,0 +1,61 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireLocalCheckLocks.worktreeId:3ecf283f1cac0f6cd9ab4fa1ddceb0c7",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 1000
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:579adfd9645997b81270ebfa3d430d69",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1002
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:bec84b0585caebf5d967d1fc7d1a2bdc",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1001
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:c54a3d319fa4084e3b274c61f3b6be7e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1003
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:c54a3d319fa4084e3b274c61f3b6be7e:2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1004
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:c54a3d319fa4084e3b274c61f3b6be7e:3",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1005
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#acquireOne:c54a3d319fa4084e3b274c61f3b6be7e:4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1006
+      },
+      {
+        "candidateId": "action:tools:tools/local-check-coordination.mjs#release:579adfd9645997b81270ebfa3d430d69",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1007
+      }
+    ]
+  }
+}

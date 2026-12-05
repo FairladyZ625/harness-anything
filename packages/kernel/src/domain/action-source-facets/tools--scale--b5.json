@@ -1,0 +1,63 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/scale/b5-real-baseline.mjs#projectExecutionEvidence.outputs.evidenceId:79aca20e9f4ef50ef2da1ba9bf211f4b",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 241
+      },
+      {
+        "candidateId": "action:tools:tools/scale/b5-real-baseline.mjs#projectExecutionEvidence.outputs.evidenceId:a7d9cc699b50fdbda858cdfb5a071bb0",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 240
+      },
+      {
+        "candidateId": "action:tools:tools/scale/b5-real.mjs#main:1f7d9b3103e2b1c793bd1469f69c9d37",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 248
+      },
+      {
+        "candidateId": "action:tools:tools/scale/b5-real.mjs#main:e663b9563e0ba854ecf1c72f0d54fb48",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 247
+      },
+      {
+        "candidateId": "action:tools:tools/scale/b5-real.mjs#measureB5RealSingle.digest:fe2fe527832e095248f4e0cb4ff9e94b",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 246
+      },
+      {
+        "candidateId": "action:tools:tools/scale/b5-real.mjs#measureB5RealSingle.draft.factId:98b811f2c1df063b7e45398ccd07919e",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 243
+      },
+      {
+        "candidateId": "action:tools:tools/scale/b5-real.mjs#measureB5RealSingle.eventStore.readHead.eventDigest:e3b7eeda684e94d49f1748f1a11de517",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 244
+      },
+      {
+        "candidateId": "action:tools:tools/scale/b5-real.mjs#measureB5RealSingle.resultDigests:b46bd6134bb1a6e160a70fe1b0801eba",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 245
+      },
+      {
+        "candidateId": "action:tools:tools/scale/b5-real.mjs#measureB5RealSingle:261cebc1e21b04320c714f73b90a2613",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 242
+      }
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/vertical-kind-client.ts#readVerticalDeclaration.value:1e8c0bd75638028d5690333330dbed89",
+        "route": "vertical.declaration.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 241
+      }
+    ],
+    "vertical-kind-publish-schema": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/vertical-kind-client.ts#publishVerticalKindSchema:de8bd3882a249de23e4426aaed1713aa",
+        "route": "vertical.kind.publishSchema",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "vertical-kind-retire": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/vertical-kind-client.ts#retireVerticalKind:4087be98141c5550124e134d6ea361f6",
+        "route": "vertical.kind.retire",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "vertical-kind-upsert": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/vertical-kind-client.ts#upsertVerticalKind:32818455362894ab723618d0561a612b",
+        "route": "vertical.kind.upsert",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 5
+      }
+    ]
+  }
+}

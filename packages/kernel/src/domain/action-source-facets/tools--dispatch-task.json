@@ -1,0 +1,75 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#main:233029e2ee267df3ec2cd36b93c24a74",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 40
+      },
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#main:71f8c6de3db9cb84c44ee4fa879019b1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 43
+      },
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#main:78589839219d4decf81acc7086dea6f5",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 41
+      },
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#main:b515caedeccf51a7a108959856f297d6",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 42
+      },
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#main:c5760c4b369f409df959784c5c9ef21a",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 39
+      },
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#runDispatch:2dda8ecc56927d74b87336bc5de0b57e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 38
+      }
+    ],
+    "runtime-run": [
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#runDispatch.dispatched:87fdb4d67496dcabe68fb5191092ec1a",
+        "route": "runtime-run",
+        "role": "client",
+        "port": "tools/dispatch-task.mjs#runDispatch.invoke",
+        "order": 4
+      }
+    ],
+    "task-create": [
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#runDispatch.created:af6e933980fd681782dea0c6c5b3378d",
+        "route": "task-create",
+        "role": "client",
+        "port": "tools/dispatch-task.mjs#runDispatch.invoke",
+        "order": 3
+      }
+    ],
+    "task-start": [
+      {
+        "candidateId": "action:tools:tools/dispatch-task.mjs#runDispatch.started:0093d222ea8f5c746b8628b32f79b4c2",
+        "route": "task-start",
+        "role": "client",
+        "port": "tools/dispatch-task.mjs#runDispatch.invoke",
+        "order": 0
+      }
+    ]
+  }
+}

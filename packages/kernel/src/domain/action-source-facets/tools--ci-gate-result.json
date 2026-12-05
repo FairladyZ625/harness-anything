@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/ci-gate-result.mjs#writeCiGateResult:05db8ec333b522c6f2ba7f338ea1cd4f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 33
+      }
+    ]
+  }
+}

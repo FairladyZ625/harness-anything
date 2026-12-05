@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/remote-proxy.ts#openRemoteProxyManager.stream.detach:6cf6de8d6396a06af8210f066de75892",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+        "order": 699
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/remote-proxy.ts#openRemoteProxyManager.stream.detach:dafe37a7091355262d1401194b58cbcd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/stream/web.d.ts#stream/web.ReadableStreamGenericReader.cancel",
+        "order": 1325
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/remote-proxy.ts#openRemoteProxyManager.stream.onValue:5500208054c0eaf22be28bc4ab3fe48b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/stream/web.d.ts#stream/web.WritableStreamDefaultWriter.write",
+        "order": 1326
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/remote-proxy.ts#remoteProxyError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 700
+      }
+    ]
+  }
+}

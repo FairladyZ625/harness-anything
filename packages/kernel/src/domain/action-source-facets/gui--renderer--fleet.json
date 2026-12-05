@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "fleet-overview-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/fleet-client.ts#fleetClient.overview.result:d3a89ca8a31fe180be9ee60839bb2956",
+        "route": "fleet.overview.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 2
+      }
+    ]
+  }
+}

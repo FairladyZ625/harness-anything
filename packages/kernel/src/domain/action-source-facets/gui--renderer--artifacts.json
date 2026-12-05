@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/artifacts-client.ts#artifactsClient.list.pages.value:c98e40361be451f807c7f6dda022f5ea",
+        "route": "artifacts.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 236
+      }
+    ]
+  }
+}

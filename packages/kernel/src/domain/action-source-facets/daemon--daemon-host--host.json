@@ -1,0 +1,62 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/host-action-authorization.ts#requireAuthorizedHostAction:308bc67730a816349f404a826f59c13f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 680
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/host-environment-io.ts#createHostScratchDirectory.close:73928a4a1ca47a7e4d7a178459b23b56",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/host-environment-io.ts#openCallerOutputLineWriter.cleanupTemp:c9fa86afc112c9fd8abc25963cee8369",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 5
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/host-environment-io.ts#openCallerOutputLineWriter.writeLine:7e4f160365b75c905b091553d20917fb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.FileHandle.write",
+        "order": 3
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/host-environment-io.ts#writeCallerOutputFile:5902309dd1eaac79e58628bc862e9e8d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.writeFile",
+        "order": 4
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/host-environment-io.ts#writeCallerOutputFile:c9fa86afc112c9fd8abc25963cee8369",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 6
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/host-environment-io.ts#writeHostEnvironmentFile:5aaa157fa2d3b319d38f729c5da71f4c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.writeFile",
+        "order": 0
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/host-environment-io.ts#writeHostEnvironmentFile:c9fa86afc112c9fd8abc25963cee8369",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1
+      }
+    ]
+  }
+}

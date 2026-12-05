@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/package-exports-lifecycle.mjs#preparePackageExports:d78b64d2a16220b94d0688d367b6bf80",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 155
+      },
+      {
+        "candidateId": "action:tools:tools/package-exports-lifecycle.mjs#recoverInterruptedPack:3fd04263d111381663911aa71727f3c1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 157
+      },
+      {
+        "candidateId": "action:tools:tools/package-exports-lifecycle.mjs#restorePackageExports:3fd04263d111381663911aa71727f3c1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 156
+      },
+      {
+        "candidateId": "action:tools:tools/package-exports-lifecycle.mjs#writeJsonAtomically:efc8e67d9150479d7e33871709c6da17",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 158
+      }
+    ]
+  }
+}

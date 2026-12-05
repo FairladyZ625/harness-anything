@@ -1,0 +1,26 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/person-action-runtime.ts#invalidPersonCommand:914517609d68bfa9d2ce5f4b20d47878",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1183
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/person-action-runtime.ts#makePersonActionRuntime:b3d5b63fac11be75b398bc1e07fdb28b",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1182
+      }
+    ],
+    "people-delegate": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/person-action-runtime.ts#makePersonActionRuntime:ef6ed4cd9cf801668581af3a2b5b8950",
+        "route": "people-delegate",
+        "role": "effect",
+        "order": 0
+      }
+    ]
+  }
+}

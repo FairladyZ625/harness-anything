@@ -1,0 +1,101 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-catalog.ts#catalogRereadReceipt.operationId:3e500c47330ee1e309b8f2144a8bccff",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1079
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-catalog.ts#openGuiCatalog.snapshot.catalogDigest:c21253f6b7530d1d8ce83f8961c060d4",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1080
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-catalog.ts#requiredCatalogText:d4351839cd8c7c84ef93a823f9325f2c",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1081
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeCatalogPreset:cf1c7e26b4fae7abe4df33f92057b57d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 672
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeCatalogRereadReceipt:05b2a9822014a0cd8a88229a4a87532e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 673
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeCatalogSnapshot:359d89511197e0f92d39d71f0e8abeb8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 671
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeDaemonControlReceipt:18f6b2e2230d8eae1f1ef25a08bd9727",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 670
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeSystemStatus:98936bae2ace6c2e991ad491fc87be11",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 669
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeTerminalAttach:49a5272ef4738d3d73ec6148e43d706b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 678
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeTerminalAttachEvent:de7245d0d71c3428839d16e3f57dca5d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 679
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeTerminalControlReceipt:4614aba5809b9190d29b218602eaf2af",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 675
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeTerminalDetachAck:74e3a6438b149517726dd74af6793e89",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 677
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeTerminalInputAck:7c6f94f10ced94205c497260cb3c3301",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 676
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#writeTerminalSessionList:8358b69fbe47a21a9aef2aaaeb7ee2df",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/gui-s3-control.ts#write",
+        "order": 674
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-package-tarball-exports.mjs#packPackage:2c4777e9a96b52698079ad08f5c11312",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 12
+      }
+    ]
+  }
+}

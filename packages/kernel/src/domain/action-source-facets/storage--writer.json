@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/writer-epoch.ts#openRepoEpochAuthority.acquire:184b9d5325b21b3a2581d54eae4eea17",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 194
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/writer-epoch.ts#openRepoEpochAuthority.acquire:f91003501ce0dc556b0912464ad66e0b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 195
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/writer-epoch.ts#openRepoEpochAuthority.retireCurrent:757461228dfd1b937bd389b7764d0760",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 196
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/writer-epoch.ts#openRepoEpochAuthority:09644971afced461ae584e6cf22760e8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 193
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/writer-epoch.ts#openRepoEpochAuthority:96300d4907276e9f6647ef5d3ceeac30",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 192
+      }
+    ]
+  }
+}

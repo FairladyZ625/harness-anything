@@ -1,0 +1,18 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/domain-judgment-authored-readiness.mjs#scanFile.fingerprint:60aa57caa6a6c3b8c35b654cb8621b8e",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 44
+      },
+      {
+        "candidateId": "action:tools:tools/domain-judgment-authored-readiness.mjs#scanFile.fingerprint:93e83b6a6420870d8c58701b8ad99869",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 45
+      }
+    ]
+  }
+}

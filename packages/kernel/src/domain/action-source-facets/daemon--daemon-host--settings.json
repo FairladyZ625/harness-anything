@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/settings-action-runtime.ts#assertCatalogSelection:2fdc5b56e759d7dbf449c671bef82fb3",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1205
+      }
+    ],
+    "settings-update": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/settings-action-runtime.ts#publishSettingsDraft.appended:27280392f0c307d2d9bd09af88c49ab7",
+        "route": "settings-update",
+        "role": "effect",
+        "order": 4
+      }
+    ]
+  }
+}

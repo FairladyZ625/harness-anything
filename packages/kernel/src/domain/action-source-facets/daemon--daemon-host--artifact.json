@@ -1,0 +1,50 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/artifact-entity-action.ts#executeArtifactEntityImport:a0569fc92d1f76ee6fac88caeb10b0ce",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1136
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/artifact-entity-action.ts#executeArtifactEntityMutation.appended:5ca10d09f5449f58673022183be08681",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
+        "order": 1139
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/artifact-entity-action.ts#executeArtifactEntityMutation:3421d9dc09d227e909bb791758ab63b0",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1138
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/artifact-entity-action.ts#executeArtifactEntityMutation:55d8f4f7107a6638d96a8b22f6ee42c8",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1137
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/artifact-entity-action.ts#foldArtifactEntityEvent:2a699220fb8e42f8e6a9f733600717b0",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1142
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/artifact-entity-action.ts#runArtifactEntityImport.appended:dd2788d58fd712c7496baa637039ac3d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
+        "order": 1140
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/artifact-entity-action.ts#sourceObject.sha256:98350a69023f5557ad3864aab246cd81",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1141
+      }
+    ]
+  }
+}

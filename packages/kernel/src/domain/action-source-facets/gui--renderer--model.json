@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/model/favorites.ts#useFavorites.toggleFavorite:07c9a606fdc37ae0457464009d48013f",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 973
+      }
+    ]
+  }
+}

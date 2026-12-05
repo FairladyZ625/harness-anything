@@ -94,7 +94,7 @@ test("checks every kernel facet JSON file inside the tarball", async () => {
       files: ["dist"],
     });
     writeFileSync(path.join(root, "packages/kernel/dist/index.js"), "export {};\n");
-    const action = "domain/action-source-facets/tools.json",
+    const action = "domain/action-source-facets/tools--pr-merge.json",
       contract = "domain/source-contract-facets/kernel.json";
     for (const file of [action, contract]) writeJson(root, `packages/kernel/src/${file}`, {});
     writeJson(root, `packages/kernel/dist/${action}`, {});

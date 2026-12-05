@@ -1,0 +1,46 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/measure-gui-read-baseline.mjs#<module>:1d523f6b2a6f45e2522614e27f886283",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 126
+      },
+      {
+        "candidateId": "action:tools:tools/measure-gui-read-baseline.mjs#<module>:8ab15ac0af919e4fd95fbef322fa401d",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.writeFile",
+        "order": 128
+      },
+      {
+        "candidateId": "action:tools:tools/measure-gui-read-baseline.mjs#<module>:c786f7d90c4541c9cf60e2a059312a1e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 129
+      },
+      {
+        "candidateId": "action:tools:tools/measure-gui-read-baseline.mjs#<module>:dfd94a46a4d3499e18f21da9de3978db",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.writeFile",
+        "order": 127
+      },
+      {
+        "candidateId": "action:tools:tools/measure-gui-read-baseline.mjs#InspectorClient:4a82824eafb85a18a5b4b3b7c6366b51",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 125
+      },
+      {
+        "candidateId": "action:tools:tools/measure-gui-read-baseline.mjs#pairDaemonRequests:601acbee567c6d6505f5187beb378d23",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 130
+      }
+    ]
+  }
+}

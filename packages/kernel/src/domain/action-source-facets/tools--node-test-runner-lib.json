@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/node-test-runner-lib.mjs#ensureFreshBuild:03ea1db88e94424b2363882862d93f66",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 131
+      },
+      {
+        "candidateId": "action:tools:tools/node-test-runner-lib.mjs#tryAcquireBuildLock:03ea1db88e94424b2363882862d93f66",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 134
+      },
+      {
+        "candidateId": "action:tools:tools/node-test-runner-lib.mjs#tryAcquireBuildLock:9a3f1ec2a01a5b786d53c0be73a73751",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 133
+      },
+      {
+        "candidateId": "action:tools:tools/node-test-runner-lib.mjs#tryAcquireBuildLock:9efce75e3fd83676868ff62f4d2123ba",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 132
+      }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/result-validation.ts#rendererReadError:604ae3cb0cfa2525378c105aa12ef6c9",
+        "route": "repository-read",
+        "role": "support",
+        "order": 158
+      }
+    ]
+  }
+}

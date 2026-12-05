@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/local-agent-store.ts#removeLocalAgentDeclaration:8dddadd7f5865f4e4543a70d65a59f6a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1301
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/local-agent-store.ts#writeLocalAgentDeclaration:12518b1ea2ff9a76d4fb0e9fef40e5e6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1302
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/local-kb-store.ts#closeLocalKbFtsIndex:6c7137cfa6132cdf0dcce73d35614483",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1305
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/local-kb-store.ts#removeLocalKbBundle:7014a92362be58754bbe654dbb58c947",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 1303
+      }
+    ]
+  }
+}

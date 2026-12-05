@@ -1,0 +1,264 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.close:fe9c42051a922789eac4dc6213f160d4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/writer-request-queue.ts#Request.cancel",
+        "order": 1106
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.pump:2952d612d18d7a65f47b48537c44b11a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1117
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.pump:4a63a334683adb3ac07d023e3552f4d0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/writer-request-queue.ts#Request.run",
+        "order": 1102
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.request.onAbort:687836ffef8dae4926d515d40b5786a5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/writer-request-queue.ts#Request.cancel",
+        "order": 1103
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.request.request.cancel:4a8319b7c29e90c97ad46139ce616c8a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1118
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.request.request.markDispatched:1d5dedb1c3951d5eae6ac7a9243edf63",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/writer-request-queue.ts#Request.cancel",
+        "order": 1104
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#createWriterRequestQueue.request.request.markDispatched:e236b84510cd543f5004f765a74dd2d7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",
+        "order": 1105
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-request-queue.ts#queueError:c6e3ef20ab1e44dd47021d577c3818c4",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1107
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#abortError:7dd7a0e3c8cf1f23a2c47fec8281182b",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 472
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.armIdle:06d19a2b25a2f246a2eb20c6cd5bc384",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 220
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.armIdle:bfbdc7e9953b081a0638bee0bec5c87a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",
+        "order": 221
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.capabilityValue:27b7c66a287139d6a23eeeeb91da1148",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 470
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.capabilityValue:2b660751bd6341d64a3ec971f636fa97",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 468
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.capabilityValue:50a1d1bf1d5353f70cad7a21fe007b87",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/runtime-spawn-types.ts#RuntimeProcess.terminate",
+        "order": 469
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.capabilityValue:bcae1ce2f389664bdbcd1bd01db73401",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 5
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.closeFleetBackupTrace:1f2e82bb84db5ba61a3de39092cfd80a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 236
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.closeFleetBackupTrace:29b9a53d5433ec4154329566fe05e806",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.fleetBackupTraces.publish",
+        "order": 237
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.closeFleetBackupTrace:2a3d41a1a7490baba69ef0c099cbacd8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 238
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.closeFleetBackupTrace:a88f035267e8b38f4c8e40fce8b61e78",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.fleetBackupTraces.publish",
+        "order": 235
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.finishClose:06d19a2b25a2f246a2eb20c6cd5bc384",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 1109
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.releaseSessionToken:cc097f038cceffe182542f8d0d62b720",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 471
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.sendControl.watchdog.error:349a552038702e0a2f7f2e6bf010fab9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 218
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.sendControl.watchdog:a533cdcf59bf5863ea1f81296726348a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 217
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.sendControl.watchdog:cc6d6302ecf90b7ec90b85cdf7295bdc",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/timers.d.ts#timers.global.setTimeout",
+        "order": 219
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.startWriterWorker.readyInactive:678c62736f3245cbebb1fe3d62ce934e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 465
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.startWriterWorker:13b70cecc0a56311c87f24ce3bccf0b1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.fleetBackupTraces.publish",
+        "order": 234
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.startWriterWorker:678c62736f3245cbebb1fe3d62ce934e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 467
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.startWriterWorker:678c62736f3245cbebb1fe3d62ce934e:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 10019
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.startWriterWorker:aa8df76bb0596b015428c0289d985936",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 466
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.supervisor.request.publishFleetBackupTrace:5eed2d8fa169b2eeff020ee72beff85e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 233
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.supervisor.request.publishFleetBackupTrace:7fa06943c9fef8a596361573b978d903",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/diagnostics_channel.d.ts#diagnostics_channel.Channel.publish",
+        "order": 232
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.supervisor.request.publishFleetBackupTrace:ab204b255ca0ec0fe00ab13fb8c27e3d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/diagnostics_channel.d.ts#diagnostics_channel.Channel.publish",
+        "order": 230
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.supervisor.request.publishFleetBackupTrace:f172a99fc1ee66012a9a22c227b6712c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/diagnostics_channel.d.ts#diagnostics_channel.Channel.publish",
+        "order": 231
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.supervisor.request:a533cdcf59bf5863ea1f81296726348a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 215
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.supervisor.request:cc097f038cceffe182542f8d0d62b720",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 216
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.supervisor.request:d5777d4f1648d1f914adb10e865d9e67",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.supervisor.request.cancel",
+        "order": 214
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#openWriterSupervisor.writes.terminateAborted:06d19a2b25a2f246a2eb20c6cd5bc384",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 1108
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/writer-supervisor.ts#resolveWriterReadyWatchdogMs:a48d1bee893fbde95c0e4dad2adaf506",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 464
+      }
+    ]
+  }
+}

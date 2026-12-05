@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/authorization-provider.ts#createIdentityManagement.managed.auditLegacyRoleMigration:afb6f0989afdd6207f9b9f4e0ab45c76",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/access-admin-state.ts#managedRbacReceiptJournal.append",
+        "order": 494
+      }
+    ]
+  }
+}

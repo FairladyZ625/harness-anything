@@ -1,0 +1,70 @@
+{
+  "sources": {
+    "entity-archive": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/entity-locator-client.ts#archiveEntity:1a733af9651f1d8c9b6c7a4402da6da1",
+        "route": "entity.archive",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "entity-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/entity-locator-client.ts#deleteEntity:b98fb74cc91840701ec8287a51f26a68",
+        "route": "entity.delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "entity-import": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/entity-locator-client.ts#importEntity:f2be252afed3609ef43cb514ae513f95",
+        "route": "entity.import",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "entity-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/entity-locator-client.ts#updateEntity:43c4d97618655bf59e06a0ccd6c8ab1f",
+        "route": "entity.update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/entity-content-client.ts#readEntityOwnedContent.value:339d2faa132f4855018a782e594325cf",
+        "route": "entity.content.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 237
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/entity-kind-catalog-client.ts#readEntityKindCatalog.value:c579f21f4383bce8915a958799eddda5",
+        "route": "entity.kinds.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 238
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/entity-kind-catalog-client.ts#readGovernedEntityRows.result:28cfd28765597a0160124d26600f3315",
+        "route": "entity.rows.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 239
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/entity-locator-client.ts#readEntityLocatorContent.value:e7d3f232520fb3e2fb5b96cb65545ec5",
+        "route": "entity.locator.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 240
+      }
+    ]
+  }
+}

@@ -1,0 +1,124 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#<module>:431987126ddd4c669ca5a483082da8ee",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/scripts/smoke-package.mjs#run",
+        "order": 1008
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#<module>:527d5bfa3caa8049753b6fe1e15aca08",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1006
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#<module>:5ec25d72b8debc67b2259ff79bce2f0d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/scripts/smoke-package.mjs#run",
+        "order": 1007
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#<module>:a10871453e91b1fc08af4718f95ec81d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 1009
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#<module>:a4e67a8ee42637d1670e725ef4efcf4c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/scripts/smoke-package.mjs#run",
+        "order": 1010
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#<module>:b2906f592a15833c496c03dfbd03ddef",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 1011
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#child:3ffb792d6bd8de22a3f60b6c688a6e0f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 1012
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#deferred:abc3899fce418faf0ee545d76d502191",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/scripts/smoke-package.mjs#run",
+        "order": 1013
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#run:4fd607b69452272fd390e7fd46ce1499",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 1014
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#run:7593775e7a406b845959c7eac15be560",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 1015
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#status:451a714507faec24b8e22191906ade95",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/scripts/smoke-package.mjs#run",
+        "order": 1016
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#tarballs:bd3d289064b8fe952748f0d7a528dc06",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/scripts/smoke-package.mjs#run",
+        "order": 1017
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#tarballs:f83572385197a8ee00871f152a3c7c53",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/scripts/smoke-package.mjs#run",
+        "order": 1018
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/smoke-package.mjs#worker:b7e8b7935a2662dd98c2bb1e0d8db476",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 1019
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/copy-assets.mjs#<module>:62ff03cf55eeff95d63ce904becdf527",
+        "route": "npm:daemon:build",
+        "role": "effect",
+        "order": 422
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/copy-assets.mjs#<module>:a29a2c80ef1eab5a485a50be07f1e322",
+        "route": "npm:daemon:build",
+        "role": "effect",
+        "order": 423
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/scripts/copy-assets.mjs#<module>:b8432ca7ff2bb89f77da5a3653b133e8",
+        "route": "npm:daemon:build",
+        "role": "effect",
+        "order": 424
+      }
+    ]
+  }
+}

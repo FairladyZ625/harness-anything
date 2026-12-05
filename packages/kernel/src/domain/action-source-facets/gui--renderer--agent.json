@@ -1,0 +1,135 @@
+{
+  "sources": {
+    "agent-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.deleteAgent:ec8b7e30e3b06ca496b0f17ebb52a50e",
+        "route": "agent.entity.delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "agent-install": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.saveAgent:6b00ca9b4954e49f41ff75cae6110854",
+        "route": "agent.entity.write",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 8
+      }
+    ],
+    "agent-retire": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.retireAgent:c8e993e8ccef02a2623431dc8a8d069d",
+        "route": "agent.entity.retire",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 5
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.listAgentSkills:afe218a66b0c70bed9c7186e89338215",
+        "route": "agent.skills.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 230
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.listAgents:24fa3480e89140cc952a12edb41d7e55",
+        "route": "agent.entities.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 229
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.listSquads:c3e340e99c5b4004f9d7b91d0028ab4c",
+        "route": "squad.entities.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 231
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.readAgentHistory:26684059d26cbe5259e8abef6259d965",
+        "route": "agent.history.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 234
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.readAgentVersion:79bf75cf3f4c621131a5bc01192c4bc9",
+        "route": "agent.version.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 235
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.showAgent:b78499fd31422c3cfc1941ad10c064f7",
+        "route": "agent.entity.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 232
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.showSquad:f52b3d260cd72c389874ead8e41d51e8",
+        "route": "squad.entity.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 233
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-runtime-client.ts#agentRuntimeClient.events:d61e8948687f030af2fd51a8a0cfc6b7",
+        "route": "agentRuntime.events.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 171
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-runtime-client.ts#agentRuntimeClient.overview.readPage:c2193ca7a4cb1fa81fa9e2f108cdf742",
+        "route": "runtime-status",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 169
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-runtime-client.ts#agentRuntimeClient.session:e34e6e8cd171afe8cb9bdbbbd875bb85",
+        "route": "agentRuntime.sessions.read",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 170
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-runtime-client.ts#agentRuntimeClient.tokenUsage:a7de768f950d7fdea2f2c02d6b38a4cc",
+        "route": "agentRuntime.tokenUsage",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 172
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-runtime-client.ts#agentRuntimeClient.tokenUsageDetail:05df3b77fc82111df12e167dc8ff67d4",
+        "route": "agentRuntime.tokenUsageDetail",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 173
+      }
+    ],
+    "squad-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.deleteSquad:214d53ccd420cfa8947aea1a7ef8075e",
+        "route": "squad.entity.delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "squad-install": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/agent-entity-client.ts#agentEntityClient.saveSquad:96c9b6d27c0d361e7a814c05b6677f4c",
+        "route": "squad.entity.write",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ]
+  }
+}

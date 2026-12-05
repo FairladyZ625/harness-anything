@@ -1,0 +1,130 @@
+{
+  "sources": {
+    "daemon-stop": [
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#main:cae8f770d49c4ccf092c3e830795e07a",
+        "route": "daemon-stop",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 1
+      }
+    ],
+    "fact-record": [
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#invokeMeasuredCommand:b5b92f5021b26fcb4cb78cd0d0aef328",
+        "route": "fact-record",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 1
+      }
+    ],
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#invokeMeasuredCommand:7843d79e5f6b09280e63569097ea0ff7",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 415
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#main:59e9c307b364e5cb03a025a95c70ca38",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 124
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#main:5ec08fe02066ba52e8e37a6c3cb17867",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 123
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#main:6b8bbd75d94268322c8d29781412d376",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 122
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#main:9771cdd0fbd4c3ba7d8126761b5b84d5",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 121
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#main:c5fd5bac60d8abe94db1a9a556b7874e",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 120
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#measure:f8ed63d331ab63bc3c99014aa14ae24f",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 119
+      }
+    ],
+    "rbac-bootstrap": [
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#prepareFixtureIdentity:8f53f68b4c6946ba533faba602d345a9",
+        "route": "rbac-bootstrap",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 53
+      }
+    ],
+    "repo-bootstrap": [
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#main.initialized:5b50ba71dc5a624a5efdbc94d92d665d",
+        "route": "repo-bootstrap",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 1
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#invokeMeasuredCommand:5b87f5e37522d022b7eaa8bd03f6ecab",
+        "route": "doc-status",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 135
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#invokeMeasuredCommand:bdc3d9fa90cd934059774cd05298a6c0",
+        "route": "agenda",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 136
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#invokeMeasuredCommand:e9c52ac3345c557e355d50a47985c6ae",
+        "route": "task-list",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 133
+      },
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#invokeMeasuredCommand:eeeeb0832dee52b869b94f554d539d13",
+        "route": "task-show",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 134
+      }
+    ],
+    "task-create": [
+      {
+        "candidateId": "action:tools:tools/measure-cli-command-timing.mjs#main.created:2681bc1b6378b86b94a3aaafcf8be651",
+        "route": "task-create",
+        "role": "client",
+        "port": "tools/measure-cli-command-timing.mjs#invoke",
+        "order": 4
+      }
+    ]
+  }
+}

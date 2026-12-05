@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/theme.tsx#applyTheme:461256ce4cac091c201d1129a2846ad7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.dom.d.ts#DOMTokenList.remove",
+        "order": 988
+      }
+    ]
+  }
+}

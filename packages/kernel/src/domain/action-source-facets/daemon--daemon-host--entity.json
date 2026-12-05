@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/entity-document-rematerialize.ts#runEntityDocumentRematerialize:3f59762dc7d2b18ec71a86a7dac3a222",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
+        "order": 366
+      }
+    ]
+  }
+}

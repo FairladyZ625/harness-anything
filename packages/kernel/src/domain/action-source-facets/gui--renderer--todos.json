@@ -1,0 +1,74 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/todos-client.ts#todosClient.list.receipt:314002e02917596bf58c0ef48ba743e4",
+        "route": "todo.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 213
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/todos-client.ts#todosClient.show:c8280b7b171bfb494d3a866ca9d164b6",
+        "route": "todo.show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 214
+      }
+    ],
+    "todo-add": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/todos-client.ts#todosClient.add:913c36730c22715a869786581f638123",
+        "route": "todo.add",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "todo-archive": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/todos-client.ts#todosClient.archive:b284ceb921cb40825746c8f61acad24f",
+        "route": "todo.archive",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "todo-done": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/todos-client.ts#todosClient.done:086e1713f3c4ea60d51eefa683a3fcd2",
+        "route": "todo.done",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "todo-promote": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/todos-client.ts#todosClient.promote:1cc855f95a3188e1cf8aff8f3b4c0fa0",
+        "route": "todo.promote",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "todo-relate": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/todos-client.ts#todosClient.relate:b09ae0f2040f5526b27c635d8270763d",
+        "route": "todo.relate",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "todo-reopen": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/todos-client.ts#todosClient.reopen:788b29398a5ed99a1338643a6652f533",
+        "route": "todo.reopen",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ]
+  }
+}

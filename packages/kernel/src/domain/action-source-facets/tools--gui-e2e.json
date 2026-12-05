@@ -1,0 +1,33 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/gui-e2e.mjs#main:4f0a13c67b8e4e1187d0f9e04a7a1022",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 99
+      },
+      {
+        "candidateId": "action:tools:tools/gui-e2e.mjs#runGuiE2E:28f49ba6e05091d8c0ff1d49243d1959",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 97
+      },
+      {
+        "candidateId": "action:tools:tools/gui-e2e.mjs#runGuiE2E:da23302b3fa8f6108f4e84d42c0e4341",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 96
+      },
+      {
+        "candidateId": "action:tools:tools/gui-e2e.mjs#signature:f458cc48c255103aa77a1ecf83a6389e",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 98
+      }
+    ]
+  }
+}

@@ -1,0 +1,186 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/probe-log-sink.ts#createProbeLogSink.writeLine:cdc7b47767d3574fa617c213b800bc4d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.FileHandle.write",
+        "order": 1088
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/probe-log-sink.ts#defaultProbeLogFailureReporter:3752be657e3d348d9e7685a83c197b22",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 1089
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/probe-log-sink.ts#pruneOldDays:7643d8e1508884688f321b6cf391e046",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
+        "order": 1090
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/probe-log-sink.ts#writeProbeFile:caf5e116a41c2369f830367dd0ee1f74",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.writeFile",
+        "order": 1091
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-imported-settlement.ts#importedRuntimeTerminalResult.sha256:07fb0719c0e380aa92e66e718e8f3691",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 749
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-permissions.ts#permissionError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 755
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-provider-health.ts#openRuntimeProviderHealthStore.persist:6c5106b666949a5b99ae6533a28fcb7d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 756
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-spawn-errors.ts#runtimeSpawnError:26338a5e62aa1d48e801bb1301ff804b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 789
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor.close:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.Worker.terminate",
+        "order": 10011
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor:9eba92c610890f438c6997a24698feb8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor.append",
+        "order": 846
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor:9edd2af998d5792a21707afd45d2c207",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor.append",
+        "order": 844
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor:d83da4ecd137088bf79dd6f2a7baca4c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor-thread.ts#openRuntimeWorkspaceMonitor.append",
+        "order": 845
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.fail:2f40599dd70fb5fd0a9d1c5c33d8ca98",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.append",
+        "order": 848
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.fail:c1a539f55429598872cb5ea1baea51e9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.append",
+        "order": 847
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.flush:717866d418a2896f08744fc69affa029",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.append",
+        "order": 850
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.flush:c1a539f55429598872cb5ea1baea51e9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.append",
+        "order": 849
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace:c1a539f55429598872cb5ea1baea51e9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.append",
+        "order": 851
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace:c1a539f55429598872cb5ea1baea51e9:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-monitor.ts#observeRuntimeWorkspace.append",
+        "order": 852
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-watch-linux.ts#attempt.value:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/runtime-workspace-watch-linux.ts#attempt.run",
+        "order": 853
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-watch-linux.ts#watchLinuxWorkspace.forget:16f8a046d438e4980ec330e0769857f7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 854
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/runtime-workspace-watch-linux.ts#watchLinuxWorkspace.forget:2d54ccf3bb9354bc580e111e27f0d4d4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 855
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/secret-scrub.ts#registerSecretValue:1ae32f8e330fa9159600cb467d8fb56b",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1096
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/secret-scrub.ts#registerSecretValue:223af365b6db2623669dbe45831355e3",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1097
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/skill-eval-runner.ts#SkillEvalRunner.runCase.observed:cbbd8951eb6f5d545ff8e23fc1367311",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/runtime-engine/skill-eval-runner.ts#SkillEvalRuntimePort.dispatch",
+        "order": 882
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/skill-eval-runner.ts#sha256:ed35f90e307750d3519268d2434125b0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
+        "order": 883
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/runtime-engine/skill-eval-runner.ts#skillEvalRunnerError:5e760bf72f2e4e84a5d8c4f6eddc5d65",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 884
+      }
+    ]
+  }
+}

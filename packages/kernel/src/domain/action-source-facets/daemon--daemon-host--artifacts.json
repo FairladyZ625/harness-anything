@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/artifacts-gui-read.ts#invalidCursor:e9ccb15dcdc0b83955f1816ca9133553",
+        "route": "repository-read",
+        "role": "support",
+        "order": 125
+      }
+    ]
+  }
+}

@@ -1,0 +1,225 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.checkReceipt:2f0e1858099fc55f5371259fe2071a03",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 963
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.checkReceipt:b185e0d9a9bc34b8a29cacfb48c64734",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 964
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.failure:6661c020d9234e5cb59170e4d23219f1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 956
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.judge.finish:e451c2ced8e11826939fb68b87b93f4b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 962
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.judge:85bd6b624dbd0ac21db516d52fcde3a8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 961
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.once.promise:314e696f7bad098d697eed2ce587cd0f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 957
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.propose.finish:8930f751f777d50a21c8da3678f84f4a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 960
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.propose.finish:c2ed8caea0413c4804360fe81bb450ca",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 959
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.propose:57e49631e2570bea16c7de230670dae6",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.publish",
+        "order": 958
+      }
+    ],
+    "decision-accept": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.judge.finish:72148b3823de481e0c1d7a2e98497c53",
+        "route": "decision.accept",
+        "role": "support",
+        "order": 1
+      }
+    ],
+    "decision-dispatch-review": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.dispatch:78c6abc72b5fc81ab2f9115b35484159",
+        "route": "decision.dispatchReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.run",
+        "order": 2
+      }
+    ],
+    "decision-override-review": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.override:08c8b65b4c96481f2db2464b6dfd32b9",
+        "route": "decision.overrideReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.run",
+        "order": 1
+      }
+    ],
+    "decision-propose": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.checkReceipt:109448d88c53825ae00530f498006958",
+        "route": "decision.propose",
+        "role": "support",
+        "order": 4
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.checkReceipt:109448d88c53825ae00530f498006958:2",
+        "route": "decision.propose",
+        "role": "support",
+        "order": 5
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.once.promise:109448d88c53825ae00530f498006958",
+        "route": "decision.propose",
+        "role": "support",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.once.promise:109448d88c53825ae00530f498006958:2",
+        "route": "decision.propose",
+        "role": "support",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.once.promise:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "decision.propose",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-actions.ts#useDecisionActions.once.run",
+        "order": 7
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-actions.ts#useDecisionActions.propose.finish:c29490bfec1f1a357013aaaa9e974a9c",
+        "route": "decision.propose",
+        "role": "support",
+        "order": 3
+      }
+    ],
+    "decision-respond-review": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.respond:2cff7710331cd19876052b0d0909800a",
+        "route": "decision.respondReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.run",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.run.receipt:d132352a9aa80621aa573b0a6935dc15",
+        "route": "decision.respondReview",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-review-actions.ts#useDecisionReviewActions.run.write",
+        "order": 3
+      }
+    ],
+    "provider-create": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.create:536780a432af671a3c2b22c07ea4493e",
+        "route": "provider-create",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-data.ts#useDecisionProviderMutations.create.mutationFn:b40fd0b06cdc4f3505a352982aa0f65e",
+        "route": "provider-create",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.create",
+        "order": 0
+      }
+    ],
+    "provider-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.delete.result:5cfbc61dc5cbe8488a2deb1492c7e2c3",
+        "route": "provider-delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 2
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-data.ts#useDecisionProviderMutations.remove.mutationFn:1fa036c82a4dd04b20928d2d46499608",
+        "route": "provider-delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.delete",
+        "order": 0
+      }
+    ],
+    "provider-list": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.list.result:2d6b00ee0f926beca1d76fbf744e34da",
+        "route": "provider-list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "provider-probe": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.probe:3e1d40ed07f1b3179d000639c795935d",
+        "route": "provider-probe",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "provider-show": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.show:237a179aa1e78164f2f96a90cfcd0bb6",
+        "route": "provider-show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "provider-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.update:704dc77d6cb453d4d6b67cf01f255ee2",
+        "route": "provider-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/decision-provider-data.ts#useDecisionProviderMutations.update.mutationFn:07cc0edcf8ffc310eb8df52da5ae26e1",
+        "route": "provider-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/decision-provider-client.ts#decisionProviderClient.update",
+        "order": 0
+      }
+    ]
+  }
+}

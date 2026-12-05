@@ -1,0 +1,33 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/ci/electron-runtime.mjs#downloadArchive:0ee7980a1eb591bcb3d4f22caf87756c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 35
+      },
+      {
+        "candidateId": "action:tools:tools/ci/electron-runtime.mjs#downloadArchive:29be47d1c7f7ca8fa45b89107a12c0c2",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 36
+      },
+      {
+        "candidateId": "action:tools:tools/ci/electron-runtime.mjs#electronCacheDirectory:bcc284a1fc36def479b6c3a553a4f5c6",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 34
+      },
+      {
+        "candidateId": "action:tools:tools/ci/electron-runtime.mjs#ensureElectronArchive:d20496d893f69afe66b755f053908a56",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 37
+      }
+    ]
+  }
+}

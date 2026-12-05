@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/task-risk-floor.mjs#<module>:71f8c6de3db9cb84c44ee4fa879019b1",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 406
+      },
+      {
+        "candidateId": "action:tools:tools/task-risk-floor.mjs#main:d6041af412b76b230008ba5685699b97",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 405
+      }
+    ]
+  }
+}

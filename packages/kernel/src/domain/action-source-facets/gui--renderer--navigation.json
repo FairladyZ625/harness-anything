@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/navigation/useViewHistory.ts#useViewHistory.setHistory.history:3f2274a794b5ce18d67dda9a37b53376",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/navigation/useViewHistory.ts#useViewHistory.setHistory.update",
+        "order": 974
+      }
+    ]
+  }
+}

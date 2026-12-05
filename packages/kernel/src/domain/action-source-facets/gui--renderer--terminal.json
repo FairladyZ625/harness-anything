@@ -1,0 +1,63 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/terminal-client.ts#terminalClient.detach.result:6c0f3109dbfb744a7ea6daa695404878",
+        "route": "terminal.detach",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 211
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/terminal-client.ts#terminalClient.list:2aa355afc91822f6e944ec940c16d59e",
+        "route": "terminal.sessions.list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 210
+      }
+    ],
+    "terminal-input": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/terminal-client.ts#terminalClient.input.result:85c66d526da36037da2996b1a5329de5",
+        "route": "terminal.input",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "terminal-resize": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/terminal-client.ts#terminalClient.resize:5591cd3670f5c5c64ad49ea7097eae08",
+        "route": "terminal.resize",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "terminal-spawn": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/terminal-client.ts#terminalClient.spawn:200347f5430abb7d4a48e3d65cc16a5a",
+        "route": "terminal.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ],
+    "terminal-terminate": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/terminal-client.ts#terminalClient.terminate:c30f144f1e3d0eb9dc63b6955c1b85aa",
+        "route": "terminal.terminate",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/terminal-model.ts#requestTerminalTermination:9d1e7841f388ee3a88e3b7790b3ef533",
+        "route": "terminal.terminate",
+        "role": "client",
+        "port": "packages/gui/src/renderer/terminal-model.ts#requestTerminalTermination.deps.terminate",
+        "order": 1
+      }
+    ]
+  }
+}

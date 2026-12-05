@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/public/early-theme.js#<module>:a5deea7d9cadf18ebc6894d1d4f71c9d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.dom.d.ts#DOMTokenList.remove",
+        "order": 893
+      }
+    ]
+  }
+}

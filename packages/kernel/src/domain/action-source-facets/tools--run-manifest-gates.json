@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/run-manifest-gates.mjs#runCommandAsync:35c6060f88bc3ffb33b62210e7afea15",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/run-manifest-gates.mjs#runCommandAsync.append",
+        "order": 225
+      },
+      {
+        "candidateId": "action:tools:tools/run-manifest-gates.mjs#runCommandAsync:a26697a44ab38e642d4b7437dbe5e9df",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 223
+      },
+      {
+        "candidateId": "action:tools:tools/run-manifest-gates.mjs#runCommandAsync:a4544bfb87261281fb75f58e49bed40b",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/run-manifest-gates.mjs#runCommandAsync.append",
+        "order": 224
+      },
+      {
+        "candidateId": "action:tools:tools/run-manifest-gates.mjs#runManifestGatePlan:81214e7b5c738ff90e9ad62fde6c03d4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/run-manifest-gates.mjs#runManifestGate",
+        "order": 226
+      },
+      {
+        "candidateId": "action:tools:tools/run-manifest-gates.mjs#runManifestGatePlanParallel.worker:81214e7b5c738ff90e9ad62fde6c03d4",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "tools/run-manifest-gates.mjs#runManifestGateAsync",
+        "order": 227
+      }
+    ]
+  }
+}

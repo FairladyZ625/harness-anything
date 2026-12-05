@@ -1,0 +1,54 @@
+{
+  "sources": {
+    "daemon-start": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/bin.ts#<module>:71f8c6de3db9cb84c44ee4fa879019b1",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 5
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/bin.ts#main:6cdbbf0ed8331c641b97209248d6d8f3",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 6
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/bin.ts#main:bc516d54284b5c97aee57079bf7491bd",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 7
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/bin.ts#main:cf6bf2bda1cc15d94caad48c4c316050",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 8
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/bin.ts#runResidentDaemon.startResident.onSupersededExit:95d7dc50495e9d103e70fa16c7682ad3",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 9
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/bin.ts#runResidentDaemon.startResident.onSupersededFailure:48523a6edb44f06257baa679476531f3",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 10
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/bin.ts#runResidentDaemon:6f1193fb6a426a2650ae13dd3d71c779",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 11
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/bin.ts#startAfterResidentExit.child:8eb052a84f28e1da6f9e4215e3236d3a",
+        "route": "daemon:bin",
+        "role": "effect",
+        "order": 12
+      }
+    ]
+  }
+}

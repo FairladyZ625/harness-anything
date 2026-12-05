@@ -1,0 +1,117 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs.hash:7153796eb0c14b5d0c4d535a5635af07",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 100
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs.hash:d79c21770c24d195b414cb3918dd4072",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 101
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs:3a380721baf89bfbd28e54adebb20f35",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 102
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs:5f196023a16b242ddb0d5af0f7594699",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 103
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareDependencies:43b94aa5758b70aa6e0f85fb028e6ff8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 115
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareDependencies:44b7188a4b9ab78dba0b6a8d7021ff90",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 113
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareDependencies:88a2b03376719f5a71c91161747d66bb",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 116
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareDependencies:ef6fc8160cddcf0cce0aee2c50879605",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 114
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareWorkspaceBuild.hash:fbebbbb358101117d936bc5a03cd5658",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 105
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareWorkspaceBuild:0728415a64ae69261f4f516fdfe8985d",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 106
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareWorkspaceBuild:4c46b23d6d701fe9edc6a2ec975c2651",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 108
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareWorkspaceBuild:abda85beb37cfe81a6f7343aaab86201",
+        "route": "package-assets-build",
+        "role": "support",
+        "order": 107
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareWorkspaceBuild:b47657682f93f4c0889176d37f760797",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 112
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareWorkspaceBuild:bacab5919a2e0e7ba0586ebdca5c40c6",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 111
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareWorkspaceBuild:d3b56e474f1c552475b04b6113158639",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 109
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#prepareWorkspaceBuild:ef6fc8160cddcf0cce0aee2c50879605",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 110
+      },
+      {
+        "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#rebaseWorkspaceLinks:5adfbe7651af3edd5fe8ddc5091dc533",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+        "order": 104
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/logs/cli-usage-audit.mjs#main:5d7b0e37a19e2866f0aa4bcebbafc634",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 117
+      },
+      {
+        "candidateId": "action:tools:tools/logs/cli-usage-audit.mjs#main:887f603897ba87f4be630fb428228166",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 118
+      }
+    ]
+  }
+}

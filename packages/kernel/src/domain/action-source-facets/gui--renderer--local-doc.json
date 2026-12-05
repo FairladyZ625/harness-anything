@@ -1,0 +1,13 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/local-doc/local-doc-client.ts#saveLocalDocument.value:172b59ca8770bf568c85f63193f6b308",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/gui/src/renderer/local-doc/local-doc-client.ts#LocalDocBridge.write",
+        "order": 972
+      }
+    ]
+  }
+}

@@ -1,0 +1,293 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-git-outbox-publisher.ts#attachPgGitFollower.prepareConfirmedFollower.requirePreviousPaths:250ce9f0b3f0ac046e6ed592a799bd39",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1291
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-relation-cycle-audit.ts#refreshPgRelationCycleAuditPage:074e64443e1e98ffd6fabadeda042050",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-relation-cycle-winners.ts#PgRelationCycleWinners.publish",
+        "order": 1005
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-relation-cycle-audit.ts#refreshPgRelationCycleAuditPage:21b4e7147726f599dcb8cf5d3565d803",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-relation-cycle-winners.ts#PgRelationCycleWinners.remove",
+        "order": 1003
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-relation-cycle-audit.ts#refreshPgRelationCycleAuditPage:7594e54414ae4d5ccae93b6910eb538c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-relation-cycle-winners.ts#PgRelationCycleWinners.insert",
+        "order": 1004
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#createPgTaskQueryReader.close:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgQueryEndpoint.terminate",
+        "order": 1299
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#createPgTaskQueryReader.request:aa823ba10d2665676a006c5f9e1f8ddf",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1111
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#createPgTaskQueryReader.request:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgQueryEndpoint.terminate",
+        "order": 43
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#createPgTaskQueryReader:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgQueryEndpoint.terminate",
+        "order": 42
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#waitForWorker:f4f67a0092ae65b768463d9ff4bc7057",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgQueryEndpoint.terminate",
+        "order": 44
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#waitForWorker:f4f67a0092ae65b768463d9ff4bc7057:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/pg/pg-task-query-reader.ts#PgQueryEndpoint.terminate",
+        "order": 45
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#withStorageWriteRequest:bc82a943f7cda6aa9fd609db7e06a903",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+        "order": 1110
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#withStorageWriteRequestSync:bc82a943f7cda6aa9fd609db7e06a903",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+        "order": 1292
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.handle.operation:53cf6ca3396ab48590213b8b0ed52d7e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-task-event-store.ts#makePostgresTaskEventStore.execute",
+        "order": 47
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.handle:adb9d65a6d21f06aede396f4178618b0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/postgres/pg-epoch-transaction.ts#pgEpochTransactions.execute",
+        "order": 46
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.operation:aa823ba10d2665676a006c5f9e1f8ddf",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1112
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker:cc2748994a9e4f383cb1b3a4ba4156a8",
+        "route": "daemon-local-state",
+        "role": "support",
+        "order": 1113
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-text-search.ts#filterLiteralTextRows:e4e69f9c9500eb5868671a82ab95f005",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 48
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-text-search.ts#unicode61Positions:ad195fbf0f01f2514b88f872d9ab39aa",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 49
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-artifact-timeline.ts#readPgArtifactTimeline:1facda6f8247ee37eb7fe4ebb3e5ea54",
+        "route": "repository-read",
+        "role": "support",
+        "order": 40
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-decision-read-status.ts#assertPgDecisionReadReady:f37fa454a4b3726015ec848d6b57ddcc",
+        "route": "repository-read",
+        "role": "support",
+        "order": 41
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-entity-declaration-catchup.ts#backfillPgEntityDeclarationPage:162ba1e0bfd754a91b4984ae41c21d62",
+        "route": "repository-read",
+        "role": "support",
+        "order": 43
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-entity-declaration-catchup.ts#backfillPgEntityDeclarationPage:acab9bbf652f49d0eec6f6a7b66e63dd",
+        "route": "repository-read",
+        "role": "support",
+        "order": 45
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-entity-declaration-catchup.ts#backfillPgEntityDeclarationPage:c82c2aee7d418ddf47012a49dbc0a607",
+        "route": "repository-read",
+        "role": "support",
+        "order": 42
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-entity-declaration-catchup.ts#backfillPgEntityDeclarationPage:d251907afe32d0ab571aa9ebc6274f20",
+        "route": "repository-read",
+        "role": "support",
+        "order": 44
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-entity-declarations.ts#readPgEntityDeclarations:1e48e00a40e329be15a6da4e14234553",
+        "route": "repository-read",
+        "role": "support",
+        "order": 46
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-entity-declarations.ts#readPgEntityDeclarations:de2bbb3092485a535a102ca69e41f132",
+        "route": "repository-read",
+        "role": "support",
+        "order": 223
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-event-queries.ts#readCutInTransaction:de2bbb3092485a535a102ca69e41f132",
+        "route": "repository-read",
+        "role": "support",
+        "order": 224
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-event-read-index-migration.ts#assertPgEventReadIndexReady:7a4b8665f412ce4158f2d97d1bf4b168",
+        "route": "repository-read",
+        "role": "support",
+        "order": 47
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-projection-schema.ts#assertPgProjectionSchemaVersion:c4083369d757aabe45dfe35a6eff6d32",
+        "route": "repository-read",
+        "role": "support",
+        "order": 48
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-read-index-migration.ts#assertPgReadIndexReady:95df72b6b8ac3f5942ccdd21dcd6e63d",
+        "route": "repository-read",
+        "role": "support",
+        "order": 49
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-relation-cycle-winners.ts#PgRelationCycleWinners.remove:d1ce1014bbc19446d5a0706412f7c4a6",
+        "route": "repository-read",
+        "role": "support",
+        "order": 216
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-parent-index.ts#assertPgTaskParentIndexReady:eb02c37d618203b2486866cd6bfe0f68",
+        "route": "repository-read",
+        "role": "support",
+        "order": 50
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#createPgTaskQueryReader:c5b67e4b80aa4d52b03fa69b06388cea",
+        "route": "repository-read",
+        "role": "support",
+        "order": 51
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#restoreError.restored:ae2fdfd25a4866822a429bdd94d23074",
+        "route": "repository-read",
+        "role": "support",
+        "order": 53
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#waitForWorker:065926b4dfa1105298a6a0465acf460a",
+        "route": "repository-read",
+        "role": "support",
+        "order": 225
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-reader.ts#waitForWorker:c11f5ea5081be39a5d50d9aeb4f2da03",
+        "route": "repository-read",
+        "role": "support",
+        "order": 52
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#<module>:c5b67e4b80aa4d52b03fa69b06388cea",
+        "route": "repository-read",
+        "role": "support",
+        "order": 54
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.guardCommit:59b20254c7f3a1c9537f68181a25c8a2",
+        "route": "repository-read",
+        "role": "support",
+        "order": 227
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.handle:e8e511384a523a2b49f1712626151ae1",
+        "route": "repository-read",
+        "role": "support",
+        "order": 56
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.initialize:30307a2562a2f8b00460cd102d70cd3e",
+        "route": "repository-read",
+        "role": "support",
+        "order": 55
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker.initialize:b3c74800a0b82d0f060460ad7517c4d0",
+        "route": "repository-read",
+        "role": "support",
+        "order": 226
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker:5b23202aa43322ac2c0e390731c1d45b",
+        "route": "repository-read",
+        "role": "support",
+        "order": 57
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-task-query-worker.ts#startWorker:5b23202aa43322ac2c0e390731c1d45b:2",
+        "route": "repository-read",
+        "role": "support",
+        "order": 58
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-value-queries.ts#pgValueQueries.documents:35517e3097fd4d36b1a45b3c70b1a3c4",
+        "route": "repository-read",
+        "role": "support",
+        "order": 59
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-value-queries.ts#pgValueQueries.ready:f99f861b2091e327a841f95670fd7636",
+        "route": "repository-read",
+        "role": "support",
+        "order": 60
+      }
+    ]
+  }
+}

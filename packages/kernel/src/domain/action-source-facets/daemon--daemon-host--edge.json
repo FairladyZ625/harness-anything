@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "daemon-fleet-edge-sync": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/edge-replica-doctor.ts#edgeReplicaDoctor:670825534fcc8700014b543f2b41d01b",
+        "route": "daemon-fleet-edge-sync",
+        "role": "support",
+        "order": 8
+      }
+    ]
+  }
+}

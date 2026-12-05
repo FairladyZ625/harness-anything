@@ -1045,13 +1045,21 @@ test("refuses a rebased task PR when whitespace changes reviewed content", (t) =
   assert.equal(existsSync(setup.annotateLogPath), false);
 });
 
-test("merges a rebase with an exact whitelisted generated lockfile difference", (t) => {
+test("merges a rebase with whitelisted lockfile and tooling facet differences", (t) => {
   const setup = fixture(t, { branch: TASK_BRANCH }),
     reviewedCommit = setup.headRefOid;
   git(setup.prWorktree, "fetch", "origin");
   git(setup.prWorktree, "rebase", "origin/main");
   writeFileSync(path.join(setup.prWorktree, "package-lock.json"), '{"lockfileVersion":3}\n');
-  git(setup.prWorktree, "add", "package-lock.json");
+  const facetPath = path.join(setup.prWorktree, "packages/kernel/src/domain/action-source-facets/tools--pr-merge.json");
+  mkdirSync(path.dirname(facetPath), { recursive: true });
+  writeFileSync(facetPath, '{"sources":{}}\n');
+  git(
+    setup.prWorktree,
+    "add",
+    "package-lock.json",
+    "packages/kernel/src/domain/action-source-facets/tools--pr-merge.json",
+  );
   git(setup.prWorktree, "commit", "--amend", "--no-edit");
   const rebasedHead = git(setup.prWorktree, "rev-parse", "HEAD");
   git(setup.prWorktree, "push", "--force", "origin", TASK_BRANCH);

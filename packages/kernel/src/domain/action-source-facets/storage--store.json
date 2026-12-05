@@ -1,0 +1,574 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/attach-migrations.ts#applyAttachMigrations:4aaa920159e53ce290ed7717ec66a3dd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/ports/task-event-store.ts#CanonicalEventStore.append",
+        "order": 139
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/audit-window-revisions.ts#auditWindowRevisionKey.start.append:51fba1f875c56498229366b593a009ac",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/durable-file.ts#openAuditRevisionScratch.write"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/audit-window-revisions.ts#collectAuditWindowRevisions.append:34ef2b333fa62b3b531b99e3062ea58a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/audit-window-revisions.ts#auditWindowRevisionKey.start.append"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/audit-window-revisions.ts#collectAuditWindowRevisions.append:895aafe7af185951fba2558df45a97a7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/audit-window-revisions.ts#auditWindowRevisionKey.start.append"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/completion-generation-conversion.ts#runCompletionGenerationConversion:49a371bfa421cd001893e3db7af6ce8e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove",
+        "order": 140
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.publish.receipt:bb0ae6d00d531e8549225b70b0b08dd7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.input.publish",
+        "order": 141
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.publishAsync.receipt:bb0ae6d00d531e8549225b70b0b08dd7",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.input.publish",
+        "order": 142
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.request:386acfac256b11365f3a27a84cfcc8a9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.publish",
+        "order": 143
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/event-shape-migration.ts#replayRewrites:bb67cb365351f86c73a76b9341595b57",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove",
+        "order": 144
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/generation-three-activation.ts#publishGenerationThreeActivation:1489cb1579b373a18ee12b986258f892",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove",
+        "order": 145
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup-retention.ts#applyLedgerBackupRetention.removeOne:8b9d0075d5cf9781e7d5a2e0fee60a30",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 146
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#copyVanishingTree:38630272cd3f8b359c0d0f78ea9eab52",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 153
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#copyVanishingTree:38630272cd3f8b359c0d0f78ea9eab52:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 154
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#copyVanishingTree:38630272cd3f8b359c0d0f78ea9eab52:3",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 155
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#createLedgerBackup:1497e662480d96fd8c30c2aa5208b0ea",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 150
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#createLedgerBackup:776b7e28a2138d4ee1ce94746af93d3e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 149
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#drillLedgerBackup:d44ff86881e3a9401d2f26eaba544568",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 151
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#removeVanishedStagedEntries:c85e592b22527726ab5d1feec03e06ee",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 152
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#stageLedgerBackup:1497e662480d96fd8c30c2aa5208b0ea",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localLedgerBackupFileSystem.remove",
+        "order": 148
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.abortMerge:58b2bc3f97c45a2a6e63b3fe2fedee06",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 170
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.add:bee1024e09024034f5a1bf11ed90fe8d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 157
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.changedFilesBetween:6cd83609e5eacf1661f2f8abb8ab2c31",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 173
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.checkout:caeb27f38b135051509253e0c49ad37a",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 166
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.commitExists:d08efc5238a9c59b81c411c0d1643898",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 164
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.commitsNotInTrunk:9a6f29f65c7d321f0c5c77ae45b19506",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 172
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.createBranch:6866fe065fa584dc696e2674a3da45cb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 167
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.currentBranch.name:94eea7c92fad4854a87b5e65e991a51f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 161
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.currentHead:5267d03726c161895fbfd35a802baee9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 160
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.deleteBranch:83a830f041c917d9452dd3fd81ed4463",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 169
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.isIgnored:a8697d13c6b480d652ab797daafec809",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 156
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.mergeNoFf:4ca13f972d2ff254b828b4e3bf03b35e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 168
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.originHeadBranch.ref:7673a9b4a1ef8a1fe5478c3f6e703e62",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 162
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.pathExistsAtCommit:6895ec44d358e3836b9410bef6a27676",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 165
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.refExists:fe27b3aded9b8d51334eafb3a3445bda",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 163
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.resetQuiet:f361b5ca1eea5019e6f2a962a8d45e2f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 174
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.sessionBranches:fd76c219a0ce3b90ac4e0d2831437496",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 171
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.stagedFiles:af0171eed59414922380f57914ff4169",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 159
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-commands.ts#makeLocalVersionControlCommands.workingTreeFiles:8b364d22b61026f5c50b5d291cf1ca22",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-commands.ts#LocalVersionControlCommandAdapter.execute",
+        "order": 158
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#installLedgerCommitGuard:dc1337a7e5b9551e3c08d08d56e0e5f2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 175
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#localGitWorktreeSettlement.deleteVisible:94abc94cda7165d2eec0d56330477bc5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-system.ts#localGitWorktreeSettlement.deleteVisible.remove",
+        "order": 181
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#localGitWorktreeSettlement.visible.pending:1beda17ac907c48ef1c0f8fe4a33e265",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+        "order": 179
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#localGitWorktreeSettlement.visible.pending:a67d3018b01d054daa7aadbd8dc91d9d",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-system.ts#localGitWorktreeSettlement.visible.pending.create",
+        "order": 178
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#localGitWorktreeSettlement.visible:386acfac256b11365f3a27a84cfcc8a9",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/local-version-control-system.ts#localGitWorktreeSettlement.visible.publish",
+        "order": 180
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#removeNode:006fcbc69a35b6efbfd9e12f1165999c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+        "order": 182
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#spawnGitBytesAsync.spawnChild:10224d4d45e910be7b4c3051628f8167",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn",
+        "order": 177
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#withStdinFile:73ad7d35111a3a360cf47800ecd6daaf",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove",
+        "order": 176
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#createSchema:c6c628b982a738f8e28750241dd6ee0c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 190
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.appendCommand:128ee81623a5f22188459d92f5b43408",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 188
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.appendCommand:1b17d07999fdb44a12bb75cc39b2665b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 187
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.appendCommand:e519d1593ad1dde55996bcd50a163782",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 186
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.applyReplicationCommit:614225523c8f5799c5aa68aae994cf3c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 189
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.persistWriterLease:8c0080aa2764f4c001b384e6965a19d0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
+        "order": 185
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.transaction.result:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.transaction.run",
+        "order": 184
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.transaction:973c6c969683351bc4fdb5c8534d57f0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.transaction.run",
+        "order": 183
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-window.ts#readSqliteEventWindow:2080a0dd225ea75f5d188f2d9c79b26e",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/audit-window-revisions.ts#collectAuditWindowRevisions.append"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.materialize:5d816a18cb88b2ffbb0adee0944a02fd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.publish",
+        "order": 1295
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.recordPublishedOutbox:d132352a9aa80621aa573b0a6935dc15",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.recordPublishedOutbox.write",
+        "order": 1294
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-task-event-store.ts#makeSqliteTaskEventStore.append.receipt:9d03d718aa1e037022c197ec32d2d0e4",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/storage/src/store/sqlite-task-event-store.ts#SqliteCanonicalEventStore.append",
+        "order": 1296
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-task-event-store.ts#makeSqliteTaskEventStore.append:5450f82fbb898d30dd532ba52c4cadfd",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 191
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-task-event-store.ts#makeSqliteTaskEventStore.append:5450f82fbb898d30dd532ba52c4cadfd:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 1297
+      }
+    ],
+    "repository-read": [
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/attach-migrations.ts#applyAttachMigrations:afb614158ac90b6317247b1b4dfb92ac",
+        "route": "repository-read",
+        "role": "support",
+        "order": 101
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/content-objects.ts#removeCachedVerifiedObject:bb0b4241689423de080f3befed654a02",
+        "route": "repository-read",
+        "role": "support",
+        "order": 228
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/entity-store.ts#entityEventCache:3eda5cadc79f027a0385d8a26af47bca",
+        "route": "repository-read",
+        "role": "support",
+        "order": 102
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/git-follower-index.ts#gitBlobOid:70dfa0cd572587a4158a30f122c96156",
+        "route": "repository-read",
+        "role": "support",
+        "order": 109
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/git-follower-index.ts#gitBlobOid:e4e835551478e2c37cc6041e347924ee",
+        "route": "repository-read",
+        "role": "support",
+        "order": 108
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup.ts#sha256File:160bd5fc7f631b02f0f8e5be36ad719f",
+        "route": "repository-read",
+        "role": "support",
+        "order": 103
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#snapshotSourceDigest:5fb10fb43c2eda6e2ca0b5475ebe9795",
+        "route": "repository-read",
+        "role": "support",
+        "order": 107
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#snapshotSourceDigest:aa2fef3b054064e6288ca694cc1cd2fa",
+        "route": "repository-read",
+        "role": "support",
+        "order": 104
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#snapshotSourceDigest:c89286791c605332401fa49e95ff8d77",
+        "route": "repository-read",
+        "role": "support",
+        "order": 105
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/legacy-generation-conversion.ts#snapshotSourceDigest:e8083bedb3307799f5f03bc34ebf0643",
+        "route": "repository-read",
+        "role": "support",
+        "order": 106
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/local-version-control-system.ts#hashVcsBytes:321a0039d61e19dae83463dc4d8c58f3",
+        "route": "repository-read",
+        "role": "support",
+        "order": 110
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-entity-declarations.ts#readSqliteEntityDeclarations:84a40361b6c09355310882bb2bfb94d2",
+        "route": "repository-read",
+        "role": "support",
+        "order": 111
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.finishWorktreeSettlement:d62f8d4b82b1ee00a9938f5f5c49ae49",
+        "route": "repository-read",
+        "role": "support",
+        "order": 123
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.finishWorktreeSettlement:d62f8d4b82b1ee00a9938f5f5c49ae49:2",
+        "route": "repository-read",
+        "role": "support",
+        "order": 124
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.settleFollowerWorktree:b6741bfe0f36cd4545557e2deb901005",
+        "route": "repository-read",
+        "role": "support",
+        "order": 120
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.settleFollowerWorktree:cb21f5c8ff5c3bb7de6b43dd99fd67ba",
+        "route": "repository-read",
+        "role": "support",
+        "order": 121
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.settleFollowerWorktree:cb21f5c8ff5c3bb7de6b43dd99fd67ba:2",
+        "route": "repository-read",
+        "role": "support",
+        "order": 122
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-ledger-connections.ts#closeSqliteEventStoresUnder:db8d1b35cc2d55a3a8aaffbbeaed333b",
+        "route": "repository-read",
+        "role": "support",
+        "order": 114
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-ledger-connections.ts#registerLedgerClose.close:7ee139f417adaac83f998672270d277a",
+        "route": "repository-read",
+        "role": "support",
+        "order": 113
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-ledger-connections.ts#registerLedgerClose.close:df8cad54a87232160272b0769f9b39c0",
+        "route": "repository-read",
+        "role": "support",
+        "order": 112
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-task-event-materialize.ts#restoreRequestedDocuments:2376534e94be8d526c788465d936d05c",
+        "route": "repository-read",
+        "role": "support",
+        "order": 116
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-task-event-materialize.ts#restoreRequestedDocuments:e332b96771302f621bc010beb233f51c",
+        "route": "repository-read",
+        "role": "support",
+        "order": 115
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-task-event-publication.ts#documentClosure:8b3767d6f2c63ffb4836ed548d7cf28a",
+        "route": "repository-read",
+        "role": "support",
+        "order": 119
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-task-event-publication.ts#documentClosure:ea7783b1267612a90b434144facb9690",
+        "route": "repository-read",
+        "role": "support",
+        "order": 118
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-task-event-publication.ts#retirementsFromIndexedAndTree:65f371515cb7a37b21f5ea4ed81a88d2",
+        "route": "repository-read",
+        "role": "support",
+        "order": 117
+      }
+    ]
+  }
+}

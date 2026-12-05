@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/account-login-request.ts#subscribeAccountLoginRequest:f1bc38fa56c8370d3616f2b68139bd99",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 922
+      }
+    ]
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/check-pr-governance.mjs#<module>:dfeac39321d57b64b58469f251a2e3c0",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 31
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-governance.mjs#printHelp:16e891ab995b53cd0addee93984f6cad",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 25
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-governance.mjs#printHelp:6593d20c4f2f1a870cbe8812cae97da8",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 26
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-governance.mjs#printResult:383fb7a5453704a9ef0278e40aa02014",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 28
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-governance.mjs#printResult:4c8d93b2975b45b3b3a8ac452763c29c",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 30
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-governance.mjs#printResult:985b66c24c0e19830cdce1b1a08241f9",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 27
+      },
+      {
+        "candidateId": "action:tools:tools/check-pr-governance.mjs#printResult:f7b27bd4059d07ab69892760aa216700",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write",
+        "order": 29
+      }
+    ]
+  }
+}

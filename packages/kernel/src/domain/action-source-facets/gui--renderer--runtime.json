@@ -1,0 +1,140 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.showReceipt:cc73b770022827cc999d214f53dacea8",
+        "route": "receipt.show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 206
+      }
+    ],
+    "runtime-cancel": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.cancel:4e95c330444cbd7fb8e0970306c18f06",
+        "route": "agentRuntime.cancel",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 4
+      }
+    ],
+    "runtime-handoff-claim": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.handoff:042d13ccac16f15169d4304f6c0236bb",
+        "route": "agentRuntime.handoff",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "runtime-instance-create": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.create:54a06aab87f271cbdc2902285edec641",
+        "route": "runtime-instance-create",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 3
+      }
+    ],
+    "runtime-instance-delete": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.delete:585826a14684fe4422056fc9793530d4",
+        "route": "runtime-instance-delete",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 3
+      }
+    ],
+    "runtime-instance-list": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.list:5a8611dafcf24d5d14bd19bda3ea16cd",
+        "route": "runtime-instance-list",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "runtime-instance-login": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.login:8876aeb79006d911c9594a9f5754aeb9",
+        "route": "runtime-instance-login",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 2
+      }
+    ],
+    "runtime-instance-logout": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.logout:ba34193dc94f31f2caeae0ab372f187f",
+        "route": "runtime-instance-logout",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 1
+      }
+    ],
+    "runtime-instance-show": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.probe:f855735cbbb01549b1ed3a2f76fa6d6d",
+        "route": "runtime-instance-show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 4
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.show:7c72242ec9b60a934ea7e21513cc507f",
+        "route": "runtime-instance-show",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 3
+      }
+    ],
+    "runtime-instance-update": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.setEnabled:30bddcc2e4bbb408803463aa0f265546",
+        "route": "runtime-instance-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.update",
+        "order": 6
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-instance-client.ts#runtimeInstanceClient.update:2dc299cbe607e82e7f0c962443888037",
+        "route": "runtime-instance-update",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 10
+      }
+    ],
+    "runtime-spawn": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.preview:ef8de2355dd4cdb06f1aecb166cf3c97",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 7
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.spawn:e236e2a9802831b8a48e447cc3c3c6ef",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 6
+      },
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-control.ts#submitRuntimeSpawn.initial:206f07d839186fbb579157f521e06d01",
+        "route": "agentRuntime.spawn",
+        "role": "client",
+        "port": "packages/gui/src/renderer/runtime-control.ts#submitRuntimeSpawn.deps.spawn",
+        "order": 8
+      }
+    ],
+    "runtime-steer": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/runtime-command-client.ts#runtimeCommandClient.steer:1520ef825afc204af347bd172eb210c9",
+        "route": "agentRuntime.steer",
+        "role": "client",
+        "port": "packages/gui/src/renderer/api-client-invoke.ts#invoke",
+        "order": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,42 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/reckoning-agenda-read.ts#deriveScheduleItems.clearSinceIfInactive:7b3d955ea4b0a05b704de9c4a3b48346",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1184
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/reckoning-agenda-read.ts#deriveScheduleItems:3a9bfee3943aeccd1af104ce63c60e4b",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1187
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/reckoning-agenda-read.ts#deriveScheduleItems:3a9bfee3943aeccd1af104ce63c60e4b:2",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1188
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/reckoning-agenda-read.ts#deriveScheduleItems:3a9bfee3943aeccd1af104ce63c60e4b:3",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1189
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/reckoning-agenda-read.ts#deriveScheduleItems:90dd72f076281ff90353396a09bb24df",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1185
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/reckoning-agenda-read.ts#deriveScheduleItems:d278feefa5a26968f1e3f086234e74e8",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 1186
+      }
+    ]
+  }
+}

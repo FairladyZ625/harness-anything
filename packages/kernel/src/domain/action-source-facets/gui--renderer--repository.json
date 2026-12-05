@@ -1,0 +1,12 @@
+{
+  "sources": {
+    "repository-read": [
+      {
+        "candidateId": "action:packages/gui:packages/gui/src/renderer/repository-read-frame.ts#repositoryReadFailure:f5c7d68eed521b2917cc9e314de834e8",
+        "route": "repository-read",
+        "role": "support",
+        "order": 157
+      }
+    ]
+  }
+}
