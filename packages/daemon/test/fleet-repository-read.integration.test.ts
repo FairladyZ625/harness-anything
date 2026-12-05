@@ -27,7 +27,7 @@ import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-comman
 import { FleetRemoteError, openPeer, readFleetOperationalClient } from "../src/daemon-host/fleet/peer.ts";
 import { makeOpaqueTaskAncestorReader } from "../src/daemon-host/host-action-authorization.ts";
 import { parseDaemonReadResult } from "../src/daemon-host/protocol/daemon-result-validation.ts";
-import { fleetFixture, localAuthFixture, waitForReceiptCommit } from "./fleet-tls-session.fixture.ts";
+import { fleetFixture, localAuthFixture } from "./fleet-tls-session.fixture.ts";
 
 test(
   "viewer GUI reads page from a replica cut and withhold it after the next sync reports revocation",
@@ -516,7 +516,7 @@ test(
     const createAndWait = async (action: Readonly<Record<string, unknown>>) => {
       const receipt = await fixture.host.run(repoId, action as never, fixture.auth);
       assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
-      await waitForReceiptCommit(fixture.host, repoId, receipt.opId, fixture.auth);
+      await waitForFleetPublication(fixture.host, repoId, receipt.opId, fixture.auth, 15_000);
       return receipt;
     };
 
@@ -564,7 +564,7 @@ test(
       arbiterAuth,
     );
     assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
-    await waitForReceiptCommit(fixture.host, repoId, accepted.opId, fixture.auth);
+    await waitForFleetPublication(fixture.host, repoId, accepted.opId, fixture.auth, 15_000);
 
     await createAndWait({
       kind: "task-create",
@@ -632,7 +632,7 @@ test(
     const addArtifact = async (action: Readonly<Record<string, unknown>>) => {
       const receipt = await fixture.host.run(repoId, action as never, localAuthFixture());
       assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
-      await waitForReceiptCommit(fixture.host, repoId, receipt.opId, fixture.auth);
+      await waitForFleetPublication(fixture.host, repoId, receipt.opId, fixture.auth, 15_000);
       return receipt;
     };
 

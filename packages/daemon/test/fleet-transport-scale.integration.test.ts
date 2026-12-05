@@ -76,7 +76,7 @@ test("production Fleet TLS entry sustains 3/10/32 Git-less edge processes across
     );
     await Promise.all(
       results.map((result, index) =>
-        waitForReceiptCommit(
+        waitForVisibleWorktree(
           fixture.host,
           result.repoId,
           result.center.opId,
@@ -330,7 +330,7 @@ async function scaleFixture(t: TestContext) {
     clients.push(value.client);
   }
   await Promise.all(
-    prepared.map((value) => waitForReceiptCommit(host, value.subject.repoId, value.opId, owners.auth(value.subject))),
+    prepared.map((value) => waitForVisibleWorktree(host, value.subject.repoId, value.opId, owners.auth(value.subject))),
   );
   const key = readFileSync(keyFile),
     cert = readFileSync(certFile);
@@ -472,7 +472,7 @@ function runChild(fixture: Awaited<ReturnType<typeof scaleFixture>>, port: numbe
   return { ready, release: () => release(), result };
 }
 
-async function waitForReceiptCommit(
+async function waitForVisibleWorktree(
   host: Awaited<ReturnType<typeof openDaemonHost>>,
   repoId: string,
   opId: string,
@@ -481,6 +481,6 @@ async function waitForReceiptCommit(
   const rootDir = host.status().repos.find((repo) => repo.repoId === repoId)?.rootDir;
   if (rootDir === undefined) throw new Error(`repository ${repoId} is not loaded`);
   await waitForDurableValue(async () =>
-    typeof (await host.run(repoId, { kind: "receipt-show", opId }, binding)).commitSha === "string" ? true : null,
+    (await host.run(repoId, { kind: "receipt-show", opId }, binding)).worktree?.state === "verified" ? true : null,
   );
 }

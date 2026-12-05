@@ -156,7 +156,7 @@ export async function fleetFixture(
       auth,
     );
     assert.equal(started.outcome, "applied", JSON.stringify(started));
-    await waitForReceiptCommit(host, subject.repoId, started.opId, auth);
+    await waitForFleetPublication(host, subject.repoId, started.opId, auth, 15_000);
   }
   return {
     root,
@@ -351,20 +351,6 @@ export function splitWrite(socket: TLSSocket, frame: FleetFrameV1, marker: strin
   socket.setNoDelay(true);
   socket.write(bytes.subarray(0, markerOffset + 1));
   setTimeout(() => socket.write(bytes.subarray(markerOffset + 1)), 100);
-}
-export async function waitForReceiptCommit(
-  host: Awaited<ReturnType<typeof openDaemonHost>>,
-  repoId: string,
-  opId: string,
-  binding: Parameters<Awaited<ReturnType<typeof openDaemonHost>>["run"]>[2],
-): Promise<void> {
-  const deadline = performance.now() + 15_000;
-  do {
-    const receipt = await host.run(repoId, { kind: "receipt-show", opId }, binding);
-    if (typeof receipt.commitSha === "string") return;
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  } while (performance.now() < deadline);
-  throw new Error(`Git materialization did not publish ${opId} within the bounded wait`);
 }
 export function runFaultChild(
   fixture: Awaited<ReturnType<typeof fleetFixture>>,

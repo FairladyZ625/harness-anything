@@ -41,10 +41,11 @@ export async function waitForFleetPublication(
   repoId: string,
   opId: string,
   auth: Parameters<DaemonHost["run"]>[2],
+  timeoutMs = 5_000,
 ): Promise<void> {
   const receipt = await host.run(
     repoId,
-    { kind: "receipt-show", opId, waitFor: ["git_verified", "worktree_visible"], timeoutMs: 5_000 },
+    { kind: "receipt-show", opId, waitFor: ["worktree_visible"], timeoutMs },
     auth,
   );
   assert.equal(receipt.wait?.state, "satisfied", JSON.stringify(receipt));

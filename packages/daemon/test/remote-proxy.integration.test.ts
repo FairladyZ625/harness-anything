@@ -182,6 +182,7 @@ test(
         payload: { taskId: "task_proxy_round_trip", title: "Proxy round trip" },
       });
       assert.equal(created.outcome, "applied", JSON.stringify(created));
+      assert.equal(Object.hasOwn(created, "git"), false);
       const listA = await rpcA("repo.tasks.list", { repo: { repoId }, payload: {} }),
         listB = await rpcB("repo.tasks.list", { repo: { repoId }, payload: {} });
       assert.equal(
@@ -195,12 +196,18 @@ test(
           action: {
             kind: "receipt-show",
             opId: created.opId,
-            waitFor: ["git_verified", "worktree_visible"],
+            waitFor: ["worktree_visible"],
             timeoutMs: 4000,
           },
         },
       });
       assert.equal((publication.wait as { state?: string })?.state, "satisfied", JSON.stringify(publication));
+      assert.equal(Object.hasOwn(publication, "git"), false);
+      const gitWait = await rpcA("repo.receipt.show", {
+        repo: { repoId },
+        payload: { opId: created.opId, waitFor: ["git_verified"], timeoutMs: 0 },
+      });
+      assert.equal(gitWait.code, "unsupported_wait_condition");
       const document = await rpcA("repo.tasks.document.read", {
         repo: { repoId },
         payload: { taskId: "task_proxy_round_trip", path: "INDEX.md" },

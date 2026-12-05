@@ -26,7 +26,8 @@ import {
 import { runtimeDispatchIdentity } from "../src/daemon-host/task-dispatch-recovery.ts";
 import { definition, installation } from "./fixtures/runtime-ingress.ts";
 import { lifecycleReadForSync } from "./dispatch-lifecycle-read.fixtures.ts";
-import { fleetFixture, git, initRepo, localAuthFixture, waitForReceiptCommit } from "./fleet-tls-session.fixture.ts";
+import { waitForFleetPublication } from "./fleet-store.fixture.ts";
+import { fleetFixture, git, initRepo, localAuthFixture } from "./fleet-tls-session.fixture.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 
 const ALL_BUSINESS_READS = [
@@ -60,7 +61,7 @@ test(
       fixture.auth,
     );
     assert.equal(secondTask.outcome, "applied", JSON.stringify(secondTask));
-    await waitForReceiptCommit(fixture.host, repoId, secondTask.opId, fixture.auth);
+    await waitForFleetPublication(fixture.host, repoId, secondTask.opId, fixture.auth, 15_000);
 
     writeFileSync(path.join(fixture.repo, "briefing.html"), "<h1>Fleet Briefing</h1>\n");
     const artifactAdded = await fixture.host.run(
@@ -74,7 +75,7 @@ test(
       fixture.auth,
     );
     assert.equal(artifactAdded.outcome, "applied", JSON.stringify(artifactAdded));
-    await waitForReceiptCommit(fixture.host, repoId, artifactAdded.opId, fixture.auth);
+    await waitForFleetPublication(fixture.host, repoId, artifactAdded.opId, fixture.auth, 15_000);
 
     // Seed a >96 KiB shared repository document to exercise real fleet.transfer.{begin,chunk,end}/v1 over TLS.
     const largeDocRel = "context/fleet-large-brief.md",
@@ -88,7 +89,7 @@ test(
       localAuthFixture(),
     );
     assert.equal(docSubmitted.outcome, "applied", JSON.stringify(docSubmitted));
-    await waitForReceiptCommit(fixture.host, repoId, docSubmitted.opId, fixture.auth);
+    await waitForFleetPublication(fixture.host, repoId, docSubmitted.opId, fixture.auth, 15_000);
 
     // Seed canonical runtime session events + a dispatch stream with token metrics.
     const artifact = runtimeDefinitionSnapshotArtifact(definition),
@@ -808,7 +809,7 @@ test(
       localAuthFixture(),
     );
     assert.equal(poisonedSubmitted.outcome, "applied", JSON.stringify(poisonedSubmitted));
-    await waitForReceiptCommit(fixture.host, repoId, poisonedSubmitted.opId, fixture.auth);
+    await waitForFleetPublication(fixture.host, repoId, poisonedSubmitted.opId, fixture.auth, 15_000);
 
     // Seed a center-local dispatch stream with sensitive provider thinking/tool bodies to verify F6:
     // local debugging still reads kind="dispatch", while Fleet TLS rejects it before host.read.
@@ -1041,7 +1042,7 @@ test(
       localAuthFixture(),
     );
     assert.equal(nonJsonSubmitted.outcome, "applied", JSON.stringify(nonJsonSubmitted));
-    await waitForReceiptCommit(fixture.host, repoId, nonJsonSubmitted.opId, fixture.auth);
+    await waitForFleetPublication(fixture.host, repoId, nonJsonSubmitted.opId, fixture.auth, 15_000);
     const detailAfterNonJson = parseDaemonReadResult(
       "repo.agentRuntime.tokenUsageDetail",
       await readFleetOperationalClient({

@@ -1,6 +1,6 @@
 # The shape of the system
 
-The active canonical generation accepts commands in SQLite. The canonical
+Standalone SQLite accepts commands in the active canonical generation. The canonical
 database and its required content objects are durable records; Git publication,
 the authored worktree, and the read projection all follow that record.
 
@@ -16,7 +16,7 @@ atomically. A Git commit is not an acceptance boundary.
 `packages/storage/src/store/sqlite-event-store.ts` implements that transaction.
 `packages/storage/src/store/task-event-store-factory.ts` resolves the active
 generation for readers and writers. `sqlite-task-event-store.ts` adapts the
-canonical event-store port and publishes accepted events' authored documents
+canonical event-store port. Standalone SQLite publishes accepted events' authored documents
 and `events/segments/manifest.json` to Git. Each run publishes only the events
 accepted since the cut Git's manifest names, on top of that commit, and the
 authored worktree settles the same events. A file with a concurrent edit keeps
@@ -40,13 +40,13 @@ SQLite event stream.
 
 A repository runs in one of four modes: `local`, `remote-proxy`,
 `remote-center`, or `remote-edge` (`packages/daemon/src/daemon-host/repo-mode.ts`). Edge
-nodes forward commands to the center; they do not gain a second writer.
+nodes forward commands to the center. Fleet nodes materialize the accepted view under `harness/`.
 
 A write receipt reports `status: accepted_durable` only after a committed
 outcome is read back by operation id. Its acceptance interval is separate from
-projection, Git, worktree, and replica facets. `ha receipt show <op-id> --wait
-git_verified` waits for the Git facet; timeout leaves accepted durability
-intact. Repository, generation, and revision identify each verified cut. An
+projection, worktree, and replica facets. Standalone Git followers also report
+the Git facet and support `ha receipt show <op-id> --wait git_verified`.
+Fleet receipts omit that facet and support `--wait worktree_visible` for materialization. Repository, generation, and revision identify each verified cut. An
 unconfigured replica is reported explicitly.
 
 ## Recovery and conversion
