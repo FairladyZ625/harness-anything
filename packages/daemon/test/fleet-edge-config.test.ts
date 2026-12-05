@@ -1,6 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,10 +10,12 @@ import {
   fleetEdgeConfigDir,
   fleetEdgeConfigPath,
   fleetEdgePendingRepointPath,
+  fleetEdgeReplicaViewPath,
   hasAnyFleetEdgeConfig,
   readFleetEdgeConfig,
   readFleetEdgeConfigForRoot,
   readFleetEdgePendingRepoint,
+  readFleetEdgeReplicaView,
   removeFleetEdgeConfig,
   removeFleetEdgePendingRepoint,
   resolveFleetEdgeRepoIdForRoot,
@@ -24,7 +26,6 @@ import { resolveFleetReplicaAuthority } from "../src/daemon-host/fleet/replica-t
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const valid = {
-  schema: "fleet-edge-config/v1",
   repoId: "plt-center-testbed",
   host: "center",
   port: 7443,
@@ -37,46 +38,108 @@ const valid = {
   quotaBytes: 268_435_456,
 };
 
-test("a fleet-edge config lives under userRoot by repoId and carries the machine credential the center issued", () => {
+test("writeFleetEdgeConfig separates 0o600 credential config from 0o644 non-secret replica view", () => {
   const userRoot = mkdtempSync(path.join(tmpdir(), "ha-fleet-edge-cfg-")),
     repoId = "plt-center-testbed";
   try {
     assert.equal(readFleetEdgeConfig(userRoot, repoId), null, "a repo without fleet-edge.json stays local");
+    assert.equal(readFleetEdgeReplicaView(userRoot, repoId), null);
     assert.equal(hasAnyFleetEdgeConfig(userRoot), false);
     assert.equal(fleetEdgeConfigDir(userRoot, repoId), path.join(path.resolve(userRoot), "fleet", "edge", repoId));
+    assert.equal(
+      fleetEdgeReplicaViewPath(userRoot, repoId),
+      path.join(path.resolve(userRoot), "fleet", "replica-views", `${repoId}.json`),
+    );
     assert.equal(
       fleetEdgeCaPath(userRoot, repoId),
       path.join(path.resolve(userRoot), "fleet", "edge", repoId, "fleet-center-ca.pem"),
     );
-    const configFile = fleetEdgeConfigPath(userRoot, repoId);
-    mkdirSync(path.dirname(configFile), { recursive: true });
-    writeFileSync(configFile, `${JSON.stringify(valid)}\n`);
+    const configFile = fleetEdgeConfigPath(userRoot, repoId),
+      replicaViewFile = fleetEdgeReplicaViewPath(userRoot, repoId);
+    writeFleetEdgeConfig(userRoot, repoId, valid);
+    const rawCredentialConfig = JSON.parse(readFileSync(configFile, "utf8")) as Record<string, unknown>,
+      rawReplicaView = JSON.parse(readFileSync(replicaViewFile, "utf8")) as Record<string, unknown>;
+    assert.equal(rawCredentialConfig.schema, "fleet-edge-config/v2");
+    assert.equal(Object.hasOwn(rawCredentialConfig, "viewRoot"), false);
+    assert.deepEqual(rawReplicaView, {
+      schema: "fleet-edge-replica-view/v1",
+      repoId,
+      nodeId: "edge-1",
+      viewRoot: "/data/view",
+    });
+    assert.equal(Object.hasOwn(rawReplicaView, "credential"), false);
+    if (process.platform !== "win32") {
+      assert.equal(statSync(configFile).mode & 0o777, 0o600);
+      assert.equal(statSync(replicaViewFile).mode & 0o777, 0o644);
+    }
+
     const config = readFleetEdgeConfig(userRoot, repoId)!;
     assert.equal(config.repoId, "plt-center-testbed");
     assert.equal(config.credential, "issued-at-registration");
     assert.equal(hasAnyFleetEdgeConfig(userRoot), true);
-    const { schema: _schema, ...expected } = valid;
-    assert.deepEqual(config, expected);
+    assert.deepEqual(config, valid);
+    assert.deepEqual(readFleetEdgeReplicaView(userRoot, repoId), {
+      repoId,
+      nodeId: "edge-1",
+      viewRoot: "/data/view",
+    });
+
+    const { viewRoot: _viewRoot, ...connectionOnly } = valid;
     for (const [detail, patch] of [
-      ["wrong schema", { schema: "fleet-edge/v0" }],
-      ["missing host", { host: "" }],
-      ["bad port", { port: 70000 }],
-      ["zero quota", { quotaBytes: 0 }],
-      ["no credential", { credential: undefined }],
-      ["bad wait", { waitTimeoutMs: -1 }],
-      ["retired assignment", { assignmentId: "old" }],
-      ["retired roster", { rosterPath: "/old.json" }],
+      ["wrong schema", { schema: "fleet-edge-config/v1" }],
+      ["inline viewRoot", { schema: "fleet-edge-config/v2", viewRoot: "/data/view" }],
+      ["missing host", { schema: "fleet-edge-config/v2", host: "" }],
+      ["bad port", { schema: "fleet-edge-config/v2", port: 70000 }],
+      ["zero quota", { schema: "fleet-edge-config/v2", quotaBytes: 0 }],
+      ["no credential", { schema: "fleet-edge-config/v2", credential: undefined }],
+      ["bad wait", { schema: "fleet-edge-config/v2", waitTimeoutMs: -1 }],
+      ["retired assignment", { schema: "fleet-edge-config/v2", assignmentId: "old" }],
+      ["retired roster", { schema: "fleet-edge-config/v2", rosterPath: "/old.json" }],
     ] as const) {
-      writeFileSync(configFile, JSON.stringify({ ...valid, ...patch }));
+      writeFileSync(configFile, JSON.stringify({ schema: "fleet-edge-config/v2", ...connectionOnly, ...patch }));
       assert.throws(() => readFleetEdgeConfig(userRoot, repoId), /fleet_edge_config_invalid|is invalid/u, detail);
     }
     writeFileSync(configFile, "{not json");
     assert.throws(() => readFleetEdgeConfig(userRoot, repoId), /not valid JSON/u);
+    assert.deepEqual(
+      readFleetEdgeReplicaView(userRoot, repoId),
+      { repoId, nodeId: "edge-1", viewRoot: "/data/view" },
+      "readFleetEdgeReplicaView never reads fleet-edge.json",
+    );
 
-    writeFleetEdgeConfig(userRoot, repoId, expected);
+    if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+      writeFleetEdgeConfig(userRoot, repoId, valid);
+      chmodSync(configFile, 0o000);
+      try {
+        assert.throws(() => readFleetEdgeConfig(userRoot, repoId), /EACCES|EPERM|not valid JSON/u);
+        assert.deepEqual(readFleetEdgeReplicaView(userRoot, repoId), {
+          repoId,
+          nodeId: "edge-1",
+          viewRoot: "/data/view",
+        });
+      } finally {
+        chmodSync(configFile, 0o600);
+      }
+    }
+
+    writeFileSync(replicaViewFile, JSON.stringify({ ...rawReplicaView, credential: "leaked-secret" }));
+    assert.throws(
+      () => readFleetEdgeReplicaView(userRoot, repoId),
+      /machine credentials must not be stored in the replica view/u,
+    );
+
+    writeFleetEdgeConfig(userRoot, repoId, valid);
+    writeFileSync(
+      replicaViewFile,
+      JSON.stringify({ schema: "fleet-edge-replica-view/v1", repoId, nodeId: "edge-mismatch", viewRoot: "/data/view" }),
+    );
+    assert.throws(() => readFleetEdgeConfig(userRoot, repoId), /does not match fleet-edge\.json/u);
+
+    writeFleetEdgeConfig(userRoot, repoId, valid);
     writeFileSync(fleetEdgeCaPath(userRoot, repoId), "pem");
     removeFleetEdgeConfig(userRoot, repoId);
     assert.equal(existsSync(configFile), false);
+    assert.equal(existsSync(replicaViewFile), false);
     assert.equal(existsSync(fleetEdgeCaPath(userRoot, repoId)), false);
   } finally {
     removeTempRepository(userRoot);
@@ -109,9 +172,8 @@ test("resolveFleetEdgeRepoIdForRoot and readFleetEdgeConfigForRoot map registere
       authoredBranch: "main",
       createConvenienceLinks: false,
     });
-    const { schema: _schema, ...base } = valid;
-    writeFleetEdgeConfig(userRoot, "repo-a", { ...base, repoId: "repo-a", nodeId: "node-a" });
-    writeFleetEdgeConfig(userRoot, "repo-b", { ...base, repoId: "repo-b", nodeId: "node-b" });
+    writeFleetEdgeConfig(userRoot, "repo-a", { ...valid, repoId: "repo-a", nodeId: "node-a" });
+    writeFleetEdgeConfig(userRoot, "repo-b", { ...valid, repoId: "repo-b", nodeId: "node-b" });
 
     assert.equal(resolveFleetEdgeRepoIdForRoot(userRoot, repoA), "repo-a");
     assert.equal(resolveFleetEdgeRepoIdForRoot(userRoot, repoB), "repo-b");
@@ -162,8 +224,7 @@ test("pending repoint journal round-trips, validates invariants, and is cleaned 
     assert.equal(readFleetEdgePendingRepoint(userRoot, repoId), null);
 
     writeFleetEdgePendingRepoint(userRoot, repoId, pending);
-    const { schema: _schema, ...base } = valid;
-    writeFleetEdgeConfig(userRoot, repoId, base);
+    writeFleetEdgeConfig(userRoot, repoId, valid);
     removeFleetEdgeConfig(userRoot, repoId);
     assert.equal(existsSync(fleetEdgePendingRepointPath(userRoot, repoId)), false);
 

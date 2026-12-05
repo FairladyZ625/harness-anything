@@ -128,7 +128,6 @@ test(
     assert.equal(existsSync(path.join(edgeUser, "rbac/center-client-secret")), false);
     f.owners.keycloak.interactiveSession("person-one", "node-one", f.owners.url);
     const config = {
-      schema: "fleet-edge-config/v1",
       repoId: "lease-repo",
       host: "127.0.0.1",
       port: f.center.port,

@@ -24,7 +24,11 @@ import { saveFleetCenterConfig } from "../src/daemon-host/fleet-center-config.ts
 import { resolveDaemonMetricsConfig, startDaemonMetricsServer } from "../src/daemon-host/metrics-http-server.ts";
 import { requestDaemonJsonRpcAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
 import { localUserDaemonEndpoint } from "../src/daemon-host/client/local-daemon-target.ts";
-import { fleetEdgeConfigPath } from "../src/daemon-host/client/fleet-edge-config.ts";
+import {
+  fleetEdgeConfigPath,
+  fleetEdgeReplicaViewPath,
+  writeFleetEdgeConfig,
+} from "../src/daemon-host/client/fleet-edge-config.ts";
 import { rawPeer } from "./fleet-tls-session.fixture.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { rosterRepo } from "./daemon-host-recovery.fixture.ts";
@@ -477,24 +481,18 @@ test(
     mkdirSync(repoRoot, { recursive: true });
     mkdirSync(viewRoot, { recursive: true });
 
-    // Seed a valid fleet-edge.json so openRepoCellProxy enters the real remote-edge replicaOnly branch
+    // Seed a valid fleet-edge config so openRepoCellProxy enters the real remote-edge replicaOnly branch
     // when its writer worker fails to open.
-    const edgeCfgPath = fleetEdgeConfigPath(userRoot, "edge-repo");
-    mkdirSync(path.dirname(edgeCfgPath), { recursive: true });
-    writeFileSync(
-      edgeCfgPath,
-      JSON.stringify({
-        schema: "fleet-edge-config/v1",
-        repoId: "edge-repo",
-        host: "127.0.0.1",
-        port: 7545,
-        nodeId: "edge-node-1",
-        credential: "dummy-cred",
-        caPath: path.join(sandbox, "ca.pem"),
-        viewRoot,
-        quotaBytes: 1024 * 1024,
-      }),
-    );
+    writeFleetEdgeConfig(userRoot, "edge-repo", {
+      repoId: "edge-repo",
+      host: "127.0.0.1",
+      port: 7545,
+      nodeId: "edge-node-1",
+      credential: "dummy-cred",
+      caPath: path.join(sandbox, "ca.pem"),
+      viewRoot,
+      quotaBytes: 1024 * 1024,
+    });
 
     const edgeCell = await openRepoCellProxy(
       {
@@ -512,9 +510,10 @@ test(
     );
 
     try {
-      // Corrupt fleet-edge.json on disk AFTER open: if observabilitySnapshot() touched disk (via replicaStatus),
-      // JSON.parse in readFleetEdgeConfig would throw!
-      writeFileSync(edgeCfgPath, "{invalid-json-must-not-be-read-on-scrape");
+      // Corrupt both fleet-edge.json and replica-views on disk AFTER open: if observabilitySnapshot()
+      // touched disk (via replicaStatus), JSON.parse in readFleetEdgeConfig/readFleetEdgeReplicaView would throw!
+      writeFileSync(fleetEdgeConfigPath(userRoot, "edge-repo"), "{invalid-json-must-not-be-read-on-scrape");
+      writeFileSync(fleetEdgeReplicaViewPath(userRoot, "edge-repo"), "{invalid-json-must-not-be-read-on-scrape");
 
       const tracked = createTrackedRepoMaps();
       const { cells, warming, unavailable, sortedRepoIds, publishRepoStatus } = tracked;

@@ -6,6 +6,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { isTaskEvent, upsertCloseoutSubmissionFacts } from "@harness-anything/kernel";
+import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
+import { serializeFleetAction } from "@harness-anything/cli/internal/daemon/fleet-payload-serializer";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { waitForDurableValue } from "../../../tools/fixtures/event-arrival.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -157,6 +159,55 @@ test(
     );
     mkdirSync(path.join(edgeRoot, "harness", packagePath, "artifacts"), { recursive: true });
     writeFileSync(path.join(edgeRoot, "harness", packagePath, "artifacts", "delivery.md"), "Edge delivery evidence.\n");
+    const firstFactParsed = parseThinCommand(
+      ["fact", "record", "--task", taskId, "--statement", "Initial edge observation.", "--source", "test:edge-initial"],
+      edgeRoot,
+    );
+    assert.equal(firstFactParsed.ok, true);
+    if (!firstFactParsed.ok) return;
+    const firstFact = await runFleetEdgeTask(
+      {
+        payload: {
+          ...channel,
+          executionCredential,
+          action: serializeFleetAction(firstFactParsed.command),
+        },
+      },
+      readAccessToken,
+    );
+    assert.equal(firstFact.outcome, "applied", JSON.stringify(firstFact));
+    const firstFactId = String(firstFact.factId);
+    assert.match(firstFactId, /^F-[0-9A-HJKMNP-TV-Z]{8}$/u);
+    const supersedeFactParsed = parseThinCommand(
+      [
+        "fact",
+        "record",
+        "--task",
+        taskId,
+        "--statement",
+        "Updated edge observation with superseding rationale.",
+        "--source",
+        "test:edge-supersede",
+        "--supersedes",
+        `fact/${firstFactId}`,
+        "--rationale",
+        "Replaces initial edge observation while task package prose is dirty.",
+      ],
+      edgeRoot,
+    );
+    assert.equal(supersedeFactParsed.ok, true);
+    if (!supersedeFactParsed.ok) return;
+    const supersededFact = await runFleetEdgeTask(
+      {
+        payload: {
+          ...channel,
+          executionCredential,
+          action: serializeFleetAction(supersedeFactParsed.command),
+        },
+      },
+      readAccessToken,
+    );
+    assert.equal(supersededFact.outcome, "applied", JSON.stringify(supersededFact));
     const submitted = await runFleetEdgeTask(
       { payload: { ...channel, executionCredential, action: { kind: "task-submit", taskId } } },
       readAccessToken,

@@ -4,6 +4,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -29,6 +30,10 @@ import { DOC_CODEC_ID, DOC_POLICY_ID } from "../packages/kernel/src/domain/doc-s
 import { parseLocalSettings } from "../packages/kernel/src/domain/settings.ts";
 import { REPLAY_TASK_GRAPH } from "../packages/kernel/src/domain/task-graph.ts";
 import { judgeOldDataCopyReceipt } from "../packages/daemon/src/daemon-host/submit-old-data-copy.ts";
+import {
+  fleetEdgeConfigPath,
+  writeFleetEdgeConfig,
+} from "../packages/daemon/src/daemon-host/client/fleet-edge-config.ts";
 import { seedSettingsEvent } from "../packages/daemon/test/repo-settings.fixture.ts";
 import { makeTaskProjection } from "../packages/storage/src/projection/rebuildable-task-projection-factory.ts";
 import { openSqliteEventStore } from "../packages/storage/src/store/sqlite-event-store.ts";
@@ -817,22 +822,16 @@ test("remote-edge workspace resolves fleet-basebackup/v3 replica store without l
         return true;
       },
     );
-    mkdirSync(edgeConfigDir, { recursive: true });
-    writeFileSync(
-      path.join(edgeConfigDir, "fleet-edge.json"),
-      JSON.stringify({
-        schema: "fleet-edge-config/v1",
-        repoId: "canonical",
-        host: "127.0.0.1",
-        port: 9443,
-        caPath: "ca.pem",
-        nodeId,
-        credential: "test-credential-must-not-be-copied",
-        viewRoot: "../edge-view",
-        quotaBytes: 1024 * 1024 * 1024,
-      }),
-      "utf8",
-    );
+    writeFleetEdgeConfig(edgeUser, "canonical", {
+      repoId: "canonical",
+      host: "127.0.0.1",
+      port: 9443,
+      caPath: "ca.pem",
+      nodeId,
+      credential: "test-credential-must-not-be-copied",
+      viewRoot: "../edge-view",
+      quotaBytes: 1024 * 1024 * 1024,
+    });
 
     // Negative control: before replica pointer exists, resolving the remote-edge store fails closed.
     assert.throws(() => resolveSourceDataRoot(edgeRoot, edgeLocal, edgeUser), /no published replica generation/u);
@@ -1144,23 +1143,16 @@ async function createRemoteEdgeScaffold(
     authoredBranch: "main",
     createConvenienceLinks: false,
   });
-  const edgeConfigDir = path.join(edgeUser, "fleet", "edge", repoId);
-  mkdirSync(edgeConfigDir, { recursive: true });
-  writeFileSync(
-    path.join(edgeConfigDir, "fleet-edge.json"),
-    JSON.stringify({
-      schema: "fleet-edge-config/v1",
-      repoId,
-      host: "127.0.0.1",
-      port: 9443,
-      caPath: "ca.pem",
-      nodeId,
-      credential: "test-v4-credential-must-not-be-copied",
-      viewRoot: "../edge-view",
-      quotaBytes: 1024 * 1024 * 1024,
-    }),
-    "utf8",
-  );
+  writeFleetEdgeConfig(edgeUser, repoId, {
+    repoId,
+    host: "127.0.0.1",
+    port: 9443,
+    caPath: "ca.pem",
+    nodeId,
+    credential: "test-v4-credential-must-not-be-copied",
+    viewRoot: "../edge-view",
+    quotaBytes: 1024 * 1024 * 1024,
+  });
   return { edgeRoot, edgeUser, edgeLocal, viewDir, replicaHarness, repoId, nodeId, genId };
 }
 
@@ -1354,7 +1346,7 @@ test("fleet-basebackup/v4 pointer validation fails closed on unknown schema, cor
     });
     assert.throws(
       () => resolveSourceDataRoot(edge.edgeRoot, edge.edgeLocal, edge.edgeUser),
-      /does not match fleet-edge\.json repoId/u,
+      /does not match replica view repoId/u,
     );
 
     writePointer({
@@ -1562,6 +1554,94 @@ test("fleet-basebackup/v4 remote-edge without activation.json and with deferred 
     assert.equal(hotMissingReceipt.ok, false);
     assert.match(JSON.stringify(hotMissingReceipt.failures), /missing or has size-mismatched hot object/u);
     assert.equal(existsSync(hotMissingReceipt.cleanup.tempRoot), false, "temp root cleaned up after fail-closed error");
+  } finally {
+    rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
+});
+
+test("remote-edge resolveSourceDataRoot and snapshotRepository succeed when fleet-edge.json is unreadable or EPERM-blocked", async () => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-oldcopy-edge-eperm-"));
+  try {
+    const seeded = await createSourceFixture(path.join(parent, "seeded"));
+    const edge = await createRemoteEdgeScaffold(parent, {
+      repoId: "canonical",
+      nodeId: "node-edge-sandbox",
+      genId: "gen-sandbox-1",
+    });
+    await copyTree(path.join(seeded, ".harness"), edge.replicaHarness, { platform: "win32" });
+    writeFileSync(
+      path.join(edge.viewDir, "current.json"),
+      JSON.stringify({
+        id: edge.genId,
+        metadata: {
+          schema: "fleet-basebackup/v4",
+          repoId: "canonical",
+          readerProfile: null,
+          position: { history: "hist-1", sequence: 1, revision: 1 },
+          ledgerGeneration: 3,
+          projectionSchema: 38,
+        },
+      }),
+      "utf8",
+    );
+
+    const credentialFile = fleetEdgeConfigPath(edge.edgeUser, "canonical");
+    const credentialDir = path.dirname(credentialFile);
+
+    // 1. Cross-platform/POSIX unreadable credential directory + file control:
+    // even when fleet-edge.json contains invalid bytes or 0o000 permissions, replica resolution never opens it.
+    writeFileSync(credentialFile, "{corrupted-secret-file-never-read", "utf8");
+    const resolvedFromCorruptSecret = resolveSourceDataRoot(edge.edgeRoot, edge.edgeLocal, edge.edgeUser);
+    assert.equal(realpathSync(resolvedFromCorruptSecret.dataLocalRoot), realpathSync(edge.replicaHarness));
+    assert.equal(copyRepoId(edge.edgeRoot, edge.edgeUser).repoId, "canonical");
+
+    if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+      chmodSync(credentialFile, 0o000);
+      chmodSync(credentialDir, 0o000);
+      try {
+        // Positive control: attempting to read fleet-edge.json fails with permission denied.
+        assert.throws(() => readFileSync(credentialFile, "utf8"), /EACCES|EPERM/u);
+        const resolved = resolveSourceDataRoot(edge.edgeRoot, edge.edgeLocal, edge.edgeUser);
+        assert.equal(realpathSync(resolved.dataLocalRoot), realpathSync(edge.replicaHarness));
+        const ws = path.join(parent, "ws-unreadable-cred");
+        const snap = await snapshotRepository(edge.edgeRoot, ws, { platform: "win32", userRoot: edge.edgeUser });
+        assert.equal(existsSync(path.join(ws, "fleet-edge.json")), false);
+        assert.ok(snap.steps.some((step) => step.item === "fleet-edge-replica"));
+      } finally {
+        chmodSync(credentialDir, 0o700);
+        chmodSync(credentialFile, 0o600);
+      }
+    }
+
+    // 2. macOS sandbox-exec EPERM positive & negative controls matching worker credential sandbox.
+    if (process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) {
+      const moduleUrl = new URL("./old-data-copy-evidence.mjs", import.meta.url).href;
+      const script = [
+        'import assert from "node:assert/strict";',
+        'import { readFileSync, realpathSync } from "node:fs";',
+        `import { copyRepoId, resolveSourceDataRoot } from ${JSON.stringify(moduleUrl)};`,
+        `const credPath = ${JSON.stringify(credentialFile)};`,
+        "assert.throws(() => readFileSync(credPath, 'utf8'), (err) => err && err.code === 'EPERM');",
+        `const out = resolveSourceDataRoot(${JSON.stringify(edge.edgeRoot)}, ${JSON.stringify(edge.edgeLocal)}, ${JSON.stringify(edge.edgeUser)});`,
+        `assert.equal(realpathSync(out.dataLocalRoot), realpathSync(${JSON.stringify(edge.replicaHarness)}));`,
+        `assert.equal(copyRepoId(${JSON.stringify(edge.edgeRoot)}, ${JSON.stringify(edge.edgeUser)}).repoId, "canonical");`,
+        'console.log("SANDBOX_EPERM_PROOF_OK");',
+      ].join("\n");
+      const sandboxed = spawnSync(
+        "/usr/bin/sandbox-exec",
+        [
+          "-p",
+          '(version 1)(allow default)(deny file-read-data (regex #"/fleet-edge\\.json$"))',
+          process.execPath,
+          "--input-type=module",
+          "-e",
+          script,
+        ],
+        { encoding: "utf8" },
+      );
+      assert.equal(sandboxed.status, 0, `${sandboxed.stdout}\n${sandboxed.stderr}`);
+      assert.match(sandboxed.stdout, /SANDBOX_EPERM_PROOF_OK/u);
+    }
   } finally {
     rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }

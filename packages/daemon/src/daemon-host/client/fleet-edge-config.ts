@@ -1,8 +1,11 @@
 // Marks a registered repository on an edge node as a remote-edge mirror and names the fleet
-// channel its write commands must take. Stored outside the business repository under
-// `<userRoot>/fleet/edge/<repoId>/fleet-edge.json`; it carries the machine credential the center
-// issued when the node was registered. The repository selects the canonical center namespace.
-// A successful `ha daemon fleet edge sync` writes it; the resident replica stream reads it.
+// channel its write commands must take. Connection and machine credentials live outside the
+// business repository under `<userRoot>/fleet/edge/<repoId>/fleet-edge.json` (`0o600`,
+// `fleet-edge-config/v2`); the non-secret replica view locator `(repoId, nodeId, viewRoot)` lives
+// separately at `<userRoot>/fleet/replica-views/<repoId>.json` (`0o644`,
+// `fleet-edge-replica-view/v1`) so read-only replica evidence and doctor checks never read the
+// machine credential. A successful `ha daemon fleet edge sync` writes both; the resident replica
+// stream composes them.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { readDaemonRegistry } from "@harness-anything/kernel";
@@ -40,6 +43,11 @@ export interface FleetEdgeConfig {
   readonly maxLagRevisions?: number;
   readonly deliveryBundle?: boolean;
 }
+export interface FleetEdgeReplicaView {
+  readonly repoId: string;
+  readonly nodeId: string;
+  readonly viewRoot: string;
+}
 export class FleetEdgeConfigError extends Error {
   readonly code: string;
   constructor(code: string, message: string) {
@@ -57,6 +65,11 @@ export function fleetEdgeConfigDir(userRoot: string, repoId: string): string {
 }
 export function fleetEdgeConfigPath(userRoot: string, repoId: string): string {
   return path.join(fleetEdgeConfigDir(userRoot, repoId), "fleet-edge.json");
+}
+export function fleetEdgeReplicaViewPath(userRoot: string, repoId: string): string {
+  if (!SAFE_REPO_ID.test(repoId))
+    throw new FleetEdgeConfigError("fleet_edge_config_invalid", `Invalid fleet edge repository id: ${repoId}.`);
+  return path.join(path.resolve(userRoot), "fleet", "replica-views", `${repoId}.json`);
 }
 export function fleetEdgeCaPath(userRoot: string, repoId: string): string {
   return path.join(fleetEdgeConfigDir(userRoot, repoId), "fleet-center-ca.pem");
@@ -85,7 +98,7 @@ export function fleetEdgeWorkspaceResidue(
   rootDir: string,
 ): FleetEdgeWorkspaceResidue | null {
   const destination = fleetEdgeConfigPath(userRoot, repoId);
-  if (existsSync(destination)) return null;
+  if (existsSync(destination) || existsSync(fleetEdgeReplicaViewPath(userRoot, repoId))) return null;
   const source = path.join(rootDir, "fleet-edge.json");
   if (lstatSync(source, { throwIfNoEntry: false }) === undefined) return null;
   const sourceCa = path.join(rootDir, "fleet-center-ca.pem"),
@@ -96,13 +109,56 @@ export function fleetEdgeWorkspaceResidue(
   };
 }
 
-export function locateFleetEdgeConfig(userRoot: string, repoId: string, rootDir?: string): string | null {
+function locateFleetEdgeConfig(userRoot: string, repoId: string, rootDir?: string): string | null {
   const destination = fleetEdgeConfigPath(userRoot, repoId);
   if (existsSync(destination)) return destination;
   if (rootDir === undefined) return null;
   const residue = fleetEdgeWorkspaceResidue(userRoot, repoId, rootDir);
   if (residue !== null) throw new FleetEdgeConfigError(residue.code, residue.message);
   return null;
+}
+
+export function readFleetEdgeReplicaView(
+  userRoot: string,
+  repoId: string,
+  remoteEdgeRoot?: string,
+): FleetEdgeReplicaView | null {
+  const file = fleetEdgeReplicaViewPath(userRoot, repoId);
+  if (!existsSync(file)) {
+    if (remoteEdgeRoot === undefined) return null;
+    const residue = fleetEdgeWorkspaceResidue(userRoot, repoId, remoteEdgeRoot);
+    if (residue !== null) throw new FleetEdgeConfigError(residue.code, residue.message);
+    return null;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(file, "utf8"));
+  } catch (error) {
+    throw new FleetEdgeConfigError(
+      "fleet_edge_config_unreadable",
+      `Fleet edge replica view at ${file} is not valid JSON: ${error instanceof Error ? error.message : String(error)}.`,
+    );
+  }
+  const fail = (detail: string): never => {
+    throw new FleetEdgeConfigError(
+      "fleet_edge_config_invalid",
+      `Fleet edge replica view at ${file} is invalid: ${detail}`,
+    );
+  };
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    fail("the replica view must be a JSON object");
+  const row = value as Record<string, unknown>;
+  if (row.schema !== "fleet-edge-replica-view/v1") fail("the top-level schema must be fleet-edge-replica-view/v1");
+  if (Object.hasOwn(row, "credential")) fail("machine credentials must not be stored in the replica view");
+  const text = (field: string): string | undefined =>
+    typeof row[field] === "string" && (row[field] as string).length > 0 ? (row[field] as string) : undefined;
+  for (const field of ["repoId", "nodeId", "viewRoot"]) if (!text(field)) fail(`${field} must be a non-empty string`);
+  if (text("repoId") !== repoId) fail(`repoId (${text("repoId")}) does not match requested repository (${repoId})`);
+  return {
+    repoId: text("repoId")!,
+    nodeId: text("nodeId")!,
+    viewRoot: text("viewRoot")!,
+  };
 }
 
 export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdgeRoot?: string): FleetEdgeConfig | null {
@@ -122,10 +178,11 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
   };
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail("the config must be a JSON object");
   const row = value as Record<string, unknown>;
-  if (row.schema !== "fleet-edge-config/v1") fail("the top-level schema must be fleet-edge-config/v1");
+  if (row.schema !== "fleet-edge-config/v2") fail("the top-level schema must be fleet-edge-config/v2");
+  if (Object.hasOwn(row, "viewRoot")) fail("viewRoot moved to fleet-edge-replica-view/v1");
   const text = (field: string): string | undefined =>
     typeof row[field] === "string" && (row[field] as string).length > 0 ? (row[field] as string) : undefined;
-  for (const field of ["repoId", "host", "caPath", "nodeId", "credential", "viewRoot"])
+  for (const field of ["repoId", "host", "caPath", "nodeId", "credential"])
     if (!text(field)) fail(`${field} must be a non-empty string`);
   if (Object.hasOwn(row, "assignmentId") || Object.hasOwn(row, "rosterPath"))
     fail("Static fleet assignments are retired.");
@@ -163,6 +220,10 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     if (!parsedAnchors.ok) return fail(parsedAnchors.detail);
     trustAnchors = parsedAnchors.value;
   }
+  const replicaView = readFleetEdgeReplicaView(userRoot, text("repoId")!, remoteEdgeRoot);
+  if (!replicaView) return fail(`missing replica view at ${fleetEdgeReplicaViewPath(userRoot, text("repoId")!)}`);
+  if (replicaView.repoId !== text("repoId") || replicaView.nodeId !== text("nodeId"))
+    fail("replica view repoId/nodeId does not match fleet-edge.json");
   return {
     repoId: text("repoId")!,
     host: text("host")!,
@@ -175,13 +236,13 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     ...(text("loginUrl") ? { loginUrl: text("loginUrl") } : {}),
     ...(text("loginRealm") ? { loginRealm: text("loginRealm") } : {}),
     ...(text("loginServername") ? { loginServername: text("loginServername") } : {}),
-    ...(text("loginBrowserUrl") ? { loginBrowserUrl: text("loginBrowserUrl") } : {}),
     ...(text("loginCertificate") ? { loginCertificate: text("loginCertificate") } : {}),
+    ...(text("loginBrowserUrl") ? { loginBrowserUrl: text("loginBrowserUrl") } : {}),
     nodeId: text("nodeId")!,
     credential: text("credential")!,
     ...(writerEpoch === undefined ? {} : { writerEpoch }),
     ...(row.resumeOnly === true ? { resumeOnly: true } : {}),
-    viewRoot: text("viewRoot")!,
+    viewRoot: replicaView.viewRoot,
     quotaBytes,
     ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
     ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
@@ -189,16 +250,32 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     ...(typeof row.deliveryBundle === "boolean" ? { deliveryBundle: row.deliveryBundle } : {}),
   };
 }
-/** Writes the config a successful edge sync admitted; the file carries the node's machine credential. */
+/** Writes the non-secret replica view locator (`0o644`) and machine credential config (`0o600`). */
 export function writeFleetEdgeConfig(userRoot: string, repoId: string, config: FleetEdgeConfig): void {
+  const { viewRoot, schema: _schema, ...connectionConfig } = config as FleetEdgeConfig & { readonly schema?: unknown };
+  writeFileDurably(
+    fleetEdgeReplicaViewPath(userRoot, repoId),
+    `${JSON.stringify(
+      {
+        schema: "fleet-edge-replica-view/v1",
+        repoId: config.repoId,
+        nodeId: config.nodeId,
+        viewRoot,
+      },
+      null,
+      2,
+    )}\n`,
+    0o644,
+  );
   writeFileDurably(
     fleetEdgeConfigPath(userRoot, repoId),
-    `${JSON.stringify({ schema: "fleet-edge-config/v1", ...config }, null, 2)}\n`,
+    `${JSON.stringify({ schema: "fleet-edge-config/v2", ...connectionConfig }, null, 2)}\n`,
     0o600,
   );
 }
 export function removeFleetEdgeConfig(userRoot: string, repoId: string): void {
   for (const file of [
+    fleetEdgeReplicaViewPath(userRoot, repoId),
     fleetEdgeConfigPath(userRoot, repoId),
     fleetEdgeCaPath(userRoot, repoId),
     fleetEdgePendingRepointPath(userRoot, repoId),

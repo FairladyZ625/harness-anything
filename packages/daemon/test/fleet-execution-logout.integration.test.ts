@@ -118,7 +118,6 @@ test(
     git(edgeRoot, "config", "user.name", "Fleet Test");
     git(edgeRoot, "config", "user.email", "fleet@example.invalid");
     const config = {
-      schema: "fleet-edge-config/v1",
       host: "127.0.0.1",
       port: center.port,
       caPath: f.certFile,

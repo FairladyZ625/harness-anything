@@ -280,3 +280,54 @@ test("long structured and prose inputs match center wire bounds while undeclared
     );
   }
 });
+
+test("fact record --supersedes preserves structured rationale across Fleet serialization and rejects incomplete pairs", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "fleet-payload-fact-supersedes-"));
+  t.after(() => removeTempRepository(root));
+  const parsed = parseThinCommand(
+    [
+      "fact",
+      "record",
+      "--task",
+      "task-one",
+      "--statement",
+      "Edge replica lives under viewRoot.",
+      "--source",
+      "sqlite3 -readonly canonical-view replica",
+      "--supersedes",
+      "fact/F-2EEFF204",
+      "--rationale",
+      "Corrects the earlier observation with replica viewRoot.",
+    ],
+    root,
+  );
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const action = serializeFleetAction(parsed.command);
+  assert.deepEqual(action.supersedes, {
+    factRef: "fact/F-2EEFF204",
+    rationale: "Corrects the earlier observation with replica viewRoot.",
+  });
+  assert.equal(Object.hasOwn(action, "rationale"), false);
+
+  for (const invalidAction of [
+    {
+      kind: "fact-record",
+      statement: "Observed",
+      evidenceSource: "test:probe",
+      supersedes: { factRef: "fact/F-2EEFF204" },
+    },
+    {
+      kind: "fact-record",
+      statement: "Observed",
+      evidenceSource: "test:probe",
+      supersedes: { factRef: "fact/F-2EEFF204", rationale: "x".repeat(200) },
+    },
+  ]) {
+    assert.throws(
+      () => serializeFleetAction(command(root, invalidAction)),
+      (error: unknown) => (error as { readonly code?: string }).code === "invalid_field",
+      JSON.stringify(invalidAction),
+    );
+  }
+});
