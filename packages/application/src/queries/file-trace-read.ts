@@ -483,7 +483,9 @@ function traceStandingPolicies(
       }
     }
   }
-  const topicHints = new Map([...topicHitsByDecisionId].map(([decisionId, topics]) => [decisionId, [...topics]] as const)),
+  const topicHints = new Map(
+      [...topicHitsByDecisionId].map(([decisionId, topics]) => [decisionId, [...topics]] as const),
+    ),
     matches = matchStandingPolicyDiff(buildStandingPolicyIndex([...rows.values()]), paths, {
       limit,
       topicHitsByDecisionId: topicHints,

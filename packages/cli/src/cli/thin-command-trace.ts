@@ -131,9 +131,7 @@ function renderTraceStandingPolicies(
   policies: NonNullable<TracePayload["standingPolicies"]>,
   supersededFiltered: boolean,
 ): string[] {
-  const lines = [
-    `  Standing policies (${policies.length}; superseded filtered: ${supersededFiltered ? "yes" : "no"})`,
-  ];
+  const lines = [`  Standing policies (${policies.length}; superseded filtered: ${supersededFiltered ? "yes" : "no"})`];
   for (const policy of policies) {
     const via = [
       ...(policy.matchedPaths?.length ? [`paths ${policy.matchedPaths.join(", ")}`] : []),

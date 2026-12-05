@@ -118,8 +118,7 @@ export function buildStandingPolicyIndex(rows: readonly StandingPolicyIndexRow[]
     supersededByTopic = new Map<string, IndexedPolicy[]>();
 
   for (const row of rows) {
-    if (row.decisionClass !== "standing_policy" || (row.state !== "in_effect" && row.state !== "superseded"))
-      continue;
+    if (row.decisionClass !== "standing_policy" || (row.state !== "in_effect" && row.state !== "superseded")) continue;
     const policy = { row },
       modules = normalizeModules(row.appliesTo.modules),
       topics = decisionTopics(row);
@@ -179,9 +178,7 @@ export function matchStandingPolicyDiff(
     for (const topic of matchedTopics) match.topics.add(topic);
   }
 
-  const allHits = [...activeMatches.values()]
-    .map(toStandingPolicyMatch)
-    .sort(compareStandingPolicyMatches);
+  const allHits = [...activeMatches.values()].map(toStandingPolicyMatch).sort(compareStandingPolicyMatches);
   return {
     hits: allHits.slice(0, limit),
     supersededFiltered: supersededMatches.size > 0,
@@ -203,8 +200,7 @@ export function standingPolicyTopicKeywords(paths: readonly string[]): readonly 
   }
   return [...frequencies]
     .sort(
-      ([leftWord, leftCount], [rightWord, rightCount]) =>
-        rightCount - leftCount || compareText(leftWord, rightWord),
+      ([leftWord, leftCount], [rightWord, rightCount]) => rightCount - leftCount || compareText(leftWord, rightWord),
     )
     .slice(0, MAX_STANDING_POLICY_TOPIC_KEYWORDS)
     .map(([word]) => word);
@@ -298,10 +294,14 @@ function compareStandingPolicyMatches(left: StandingPolicyMatch, right: Standing
 }
 
 function normalizeModules(modules: readonly string[]): readonly string[] {
-  return [...new Set(modules.flatMap((raw) => {
-    const normalized = normalizeTraceTargetPath(raw.replace(/[\\/]+$/u, ""));
-    return normalized.ok ? [normalized.path] : [];
-  }))].sort(compareText);
+  return [
+    ...new Set(
+      modules.flatMap((raw) => {
+        const normalized = normalizeTraceTargetPath(raw.replace(/[\\/]+$/u, ""));
+        return normalized.ok ? [normalized.path] : [];
+      }),
+    ),
+  ].sort(compareText);
 }
 
 function decisionTopics(row: StandingPolicyIndexRow): readonly string[] {
@@ -316,17 +316,23 @@ function decisionTopics(row: StandingPolicyIndexRow): readonly string[] {
 }
 
 function words(text: string): readonly string[] {
-  return text
-    .replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2")
-    .toLowerCase()
-    .match(/[\p{L}\p{N}]+/gu) ?? [];
+  return (
+    text
+      .replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2")
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) ?? []
+  );
 }
 
 function normalizeDiffPaths(paths: readonly string[]): readonly string[] {
-  return [...new Set(paths.flatMap((path) => {
-    const normalized = normalizeTraceTargetPath(path);
-    return normalized.ok ? [normalized.path] : [];
-  }))].sort(compareText);
+  return [
+    ...new Set(
+      paths.flatMap((path) => {
+        const normalized = normalizeTraceTargetPath(path);
+        return normalized.ok ? [normalized.path] : [];
+      }),
+    ),
+  ].sort(compareText);
 }
 
 function checkedMatchLimit(raw: number | undefined): number {

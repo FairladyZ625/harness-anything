@@ -52,7 +52,10 @@ test("standing-policy index excludes superseded and draft rows and reports match
     ]),
     result = matchStandingPolicyDiff(index, ["packages/application/src/index.ts"]);
 
-  assert.deepEqual(result.hits.map(({ decisionId }) => decisionId), ["dec_ACTIVE"]);
+  assert.deepEqual(
+    result.hits.map(({ decisionId }) => decisionId),
+    ["dec_ACTIVE"],
+  );
   assert.equal(result.supersededFiltered, true);
   assert.equal(result.filteredSupersededCount, 1);
 });

@@ -587,11 +587,14 @@ test("review trace connects bounded decision FTS probes to the standing-policy i
       changedPaths: ["packages/application/src/queries/merge-strategy.ts"],
     });
 
-  assert.deepEqual(result.standingPolicies.map(({ decisionId, matchReason, matchedTopics }) => [
-    decisionId,
-    matchReason,
-    matchedTopics,
-  ]), [["dec_THEME", "topic_keyword", ["merge", "strategy"]]]);
+  assert.deepEqual(
+    result.standingPolicies.map(({ decisionId, matchReason, matchedTopics }) => [
+      decisionId,
+      matchReason,
+      matchedTopics,
+    ]),
+    [["dec_THEME", "topic_keyword", ["merge", "strategy"]]],
+  );
   assert.equal(result.supersededPoliciesFiltered, true);
   const topicQueries = calls.filter((call) => (call.args as Record<string, unknown>).search !== undefined);
   assert.ok(topicQueries.length > 0 && topicQueries.length <= 16);
