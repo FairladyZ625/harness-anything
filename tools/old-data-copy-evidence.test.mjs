@@ -1498,13 +1498,45 @@ test("fleet-basebackup/v4 remote-edge without activation.json and with deferred 
 
     // 1. Warm attach + full cold rebuild on v4 replica with missing cold blob and no activation.json.
     const outWarm = path.join(parent, "out-v4-warm");
-    const warmResult = runCommand(
-      ["--tier", "full", "--source", edge.edgeRoot, "--out", outWarm, "--attach-timeout-ms", "120000"],
-      {
-        ...process.env,
-        HARNESS_DAEMON_USER_ROOT: edge.edgeUser,
-      },
-    );
+    const warmArgs = ["--tier", "full", "--source", edge.edgeRoot, "--out", outWarm, "--attach-timeout-ms", "120000"],
+      warmEnv = { ...process.env, HARNESS_DAEMON_USER_ROOT: edge.edgeUser },
+      credentialFile = fleetEdgeConfigPath(edge.edgeUser, "canonical");
+    let warmResult;
+    if (process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) {
+      const probe = [
+        'import assert from "node:assert/strict";',
+        'import { readFileSync } from "node:fs";',
+        'import { spawnSync } from "node:child_process";',
+        `assert.throws(() => readFileSync(${JSON.stringify(credentialFile)}, "utf8"), (error) => error?.code === "EPERM");`,
+        `const result = spawnSync(process.execPath, [${JSON.stringify(script)}, ...${JSON.stringify(warmArgs)}], { cwd: ${JSON.stringify(repoRoot)}, env: process.env, encoding: "utf8", timeout: 300_000 });`,
+        "if (result.error) throw result.error;",
+        'process.stdout.write(result.stdout ?? "");',
+        'process.stderr.write(result.stderr ?? "");',
+        "process.exitCode = result.status ?? 1;",
+      ].join("\n");
+      warmResult = spawnSync(
+        "/usr/bin/sandbox-exec",
+        [
+          "-p",
+          '(version 1)(allow default)(deny file-read-data (regex #"/fleet-edge\\.json$"))',
+          process.execPath,
+          "--input-type=module",
+          "-e",
+          probe,
+        ],
+        { encoding: "utf8", cwd: repoRoot, env: warmEnv, timeout: 300_000 },
+      );
+    } else if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+      chmodSync(credentialFile, 0o000);
+      try {
+        assert.throws(() => readFileSync(credentialFile, "utf8"), /EACCES|EPERM/u);
+        warmResult = runCommand(warmArgs, warmEnv);
+      } finally {
+        chmodSync(credentialFile, 0o600);
+      }
+    } else {
+      warmResult = runCommand(warmArgs, warmEnv);
+    }
     assert.equal(warmResult.status, 0, `${warmResult.stdout}\n${warmResult.stderr}`);
     const warmReceipt = JSON.parse(warmResult.stdout);
     assert.equal(warmReceipt.ok, true, JSON.stringify(warmReceipt.failures));

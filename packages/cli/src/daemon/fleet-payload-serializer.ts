@@ -159,11 +159,7 @@ function validateInputs(descriptor: ReturnType<typeof descriptorFor>, original: 
     }
     const hasInput = (name: string) => present(original, fieldForName(name), inputForName(name), descriptor);
     for (const required of input.requires ?? []) if (!hasInput(required)) invalid(`${input.name} requires ${required}`);
-    if (
-      input.requiresAny?.length &&
-      input.requiresAny.every((required) => required.startsWith("--")) &&
-      !input.requiresAny.some((required) => hasInput(required))
-    )
+    if (input.requiresAny?.length && !input.requiresAny.some((required) => hasInput(required)))
       invalid(`${input.name} requires one of ${input.requiresAny.join(", ")}`);
   }
   const constraints = ("actionConstraints" in descriptor ? descriptor.actionConstraints : []) as
