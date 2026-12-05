@@ -164,6 +164,7 @@ export interface PreparedTaskCreate {
   };
   readonly relation?: CanonicalWriteBundle;
   readonly fields: PreparedTaskCreateFields;
+  readonly overlapPlan: string | null;
 }
 
 export function prepareTaskCreateAt(
@@ -197,6 +198,9 @@ export function prepareTaskCreateAt(
       : null;
   if (idempotent) {
     const current = cell.projection.read(idempotent.taskId);
+    const overlapPlan = current.packagePath
+      ? cell.projection.readDocument(`${current.packagePath}/task_plan.md`)
+      : undefined;
     return {
       ...cell.readResult(
         opId,
@@ -217,7 +221,9 @@ export function prepareTaskCreateAt(
         : { workspacePackagePath: documentWorkspacePath(cell.rootDir, idempotent.packagePath, cell.layout) }),
       summary: `reused task ${idempotent.taskId} for the supplied idempotency key${
         current.snapshot.task
-          ? workReceiptLine(cell.projection, current.snapshot.task, Date.now(), { includeOverlapHints: true })
+          ? workReceiptLine(cell.projection, current.snapshot.task, Date.now(), {
+              overlapPlan: overlapPlan?.status === "ready" ? (overlapPlan.document?.body ?? null) : null,
+            })
           : ""
       }`,
     } as WriteReceipt;
@@ -322,7 +328,8 @@ export function prepareTaskCreateAt(
       completionGates: compiled.snapshot.profile.completionGateIds,
       dryRun,
     },
-    common = commonFields;
+    common = commonFields,
+    overlapPlan = typeof canonicalAction.plan === "string" && canonicalAction.plan.trim() ? canonicalAction.plan : null;
   if (dryRun) {
     const roots = receiptLayoutRoots(cell.store, cell.rootDir);
     const preview: TaskCreateReceipt = {
@@ -354,11 +361,11 @@ export function prepareTaskCreateAt(
       summary: `would create task ${taskId} at ${workspaceRelativePath(
         roots,
         compiled.packagePath,
-      )}${workReceiptLine(cell.projection, compiled.event.payload.task, Date.now(), { includeOverlapHints: true })}`,
+      )}${workReceiptLine(cell.projection, compiled.event.payload.task, Date.now(), { overlapPlan })}`,
     };
     return preview;
   }
-  return { compiled, ...(relation === undefined ? {} : { relation }), fields: common };
+  return { compiled, ...(relation === undefined ? {} : { relation }), fields: common, overlapPlan };
 }
 
 function compileTaskDecisionRelation(
@@ -406,7 +413,8 @@ export function preparedTaskCreateReceipt(
 ): TaskCreateReceipt {
   const proof = cell.receiptProof(prepared.compiled.event, publication),
     roots = receiptLayoutRoots(cell.store, cell.rootDir),
-    { fields, compiled } = prepared;
+    { fields, compiled, overlapPlan } = prepared,
+    placement = workReceiptLine(cell.projection, compiled.event.payload.task, Date.now(), { overlapPlan });
   const receipt: TaskCreateReceipt = {
     outcome: proof.canonicalVisible ? "applied" : "pending",
     opId: compiled.event.opId,
@@ -431,16 +439,8 @@ export function preparedTaskCreateReceipt(
     commitSha: publication.commitSha,
     cut: publication.cut,
     summary: proof.canonicalVisible
-      ? `created task ${fields.taskId} at ${workspaceRelativePath(
-          roots,
-          compiled.packagePath,
-        )}${workReceiptLine(cell.projection, compiled.event.payload.task, Date.now(), { includeOverlapHints: true })}`
-      : `task ${fields.taskId} is awaiting exact canonical settlement${workReceiptLine(
-          cell.projection,
-          compiled.event.payload.task,
-          Date.now(),
-          { includeOverlapHints: true },
-        )}`,
+      ? `created task ${fields.taskId} at ${workspaceRelativePath(roots, compiled.packagePath)}${placement}`
+      : `task ${fields.taskId} is awaiting exact canonical settlement${placement}`,
   };
   return receipt;
 }

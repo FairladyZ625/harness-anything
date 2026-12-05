@@ -77,14 +77,14 @@ export function workReceiptLine(
   projection: WorkReceiptProjection,
   task: Pick<TaskV2, "taskId" | "title" | "taskClass" | "metadata">,
   now = Date.now(),
-  options: { readonly includeOverlapHints?: boolean } = {},
+  options: { readonly overlapPlan?: string | null } = {},
 ): string {
   const parentTaskId = task.metadata?.parentTaskId ?? null,
     work = parentTaskId === null ? null : workRootOf(projection, parentTaskId),
     overlaps =
-      task.taskClass === "work" || options.includeOverlapHints !== true
+      task.taskClass === "work" || options.overlapPlan === undefined
         ? []
-        : receiptOverlapLines(projection, task, parentTaskId, now);
+        : receiptOverlapLines(projection, task, parentTaskId, options.overlapPlan, now);
   if (work !== null) {
     const goal = workGoal(projection, work.taskId),
       candidates = candidateWorkLines(projection, task.taskId, task.title, work.taskId, true);
@@ -243,8 +243,15 @@ function receiptOverlapLines(
   projection: WorkReceiptProjection,
   task: Pick<TaskV2, "taskId" | "title">,
   parentTaskId: string | null,
+  plan: string | null,
   now: number,
 ): string[] {
+  // A title that repeats the task identifier adds no description to compare.
+  const ownTitle = receiptTitleTokens(task);
+  const ownGoal = receiptOverlapTokens(planGoalSummary(plan ?? "") ?? "");
+  for (const token of ownTitle) ownGoal.delete(token);
+  if (ownTitle.size === 0 && ownGoal.size === 0) return [];
+
   const { candidates, reads } = readReceiptOverlapCandidates(
     projection,
     new Date(now - RECEIPT_PLANNED_WINDOW_MS).toISOString(),
@@ -260,23 +267,19 @@ function receiptOverlapLines(
   );
   if (leaves.length === 0) return [];
 
-  const subject = projection.read(task.taskId, false, false);
-  const plans = [{ taskId: task.taskId, packagePath: subject.packagePath }, ...leaves].flatMap(
-    ({ taskId, packagePath }) => (packagePath === null ? [] : [{ taskId, path: packagePath + "/task_plan.md" }]),
+  const plans = leaves.flatMap(({ taskId, packagePath }) =>
+    packagePath === null ? [] : [{ taskId, path: packagePath + "/task_plan.md" }],
   );
   const paths = plans.map(({ path }) => path);
   const planReads = projection.readDocumentBatch?.(paths) ?? paths.map((path) => projection.readDocument(path));
-  if (![...reads, subject, ...planReads].every((read) => matchesReceiptCut(subject, read))) return [];
+  const basis = reads[0]!;
+  if (![...reads, ...planReads].every((read) => matchesReceiptCut(basis, read))) return [];
   const goals = new Map(
     plans.map(({ taskId }, index) => [taskId, planGoalSummary(planReads[index]?.document?.body ?? "")]),
   );
-  const ownTitle = receiptOverlapTokens(task.title);
-  const ownGoal = new Set(
-    [...receiptOverlapTokens(goals.get(task.taskId) ?? "")].filter((token) => !ownTitle.has(token)),
-  );
   const lines = leaves
     .map((row) => {
-      const title = receiptOverlapTokens(row.title);
+      const title = receiptTitleTokens(row);
       const goal = receiptOverlapTokens(goals.get(row.taskId) ?? "");
       // Scaffold goals can be identical across tasks. Each shared token needs a title anchor.
       return {
@@ -289,6 +292,10 @@ function receiptOverlapLines(
     .slice(0, WORK_RECEIPT_CANDIDATE_LIMIT)
     .map(({ row }) => "- " + row.taskId + " [" + row.status + "] " + row.title);
   return lines.length === 0 ? [] : ["possible task overlaps:", ...lines];
+}
+
+function receiptTitleTokens({ taskId, title }: Pick<TaskV2, "taskId" | "title">): Set<string> {
+  return receiptOverlapTokens(title.trim().toLowerCase() === taskId.toLowerCase() ? "" : title);
 }
 
 function matchesReceiptCut(basis: ProjectionCut, observed: ProjectionCut): boolean {

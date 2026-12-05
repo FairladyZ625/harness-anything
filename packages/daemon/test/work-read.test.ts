@@ -477,19 +477,14 @@ test("a create receipt ranks three active or recent planned leaves by title and 
     row("stop", "Fix configuration"),
   ];
   const rendered = workReceiptLine(
-    receiptProjection(
-      candidates,
-      { new: "## Goal\n\nPreserve ledger integrity.", goal: "## Goal\n\nPreserve checksum replica migration." },
-      undefined,
-      [
-        ["new", "dependency", "active"],
-        ["dependent", "new", "active"],
-        ["new", "goal", "retired"],
-      ],
-    ),
+    receiptProjection(candidates, { goal: "## Goal\n\nPreserve checksum replica migration." }, undefined, [
+      ["new", "dependency", "active"],
+      ["dependent", "new", "active"],
+      ["new", "goal", "retired"],
+    ]),
     { ...subject, metadata: { parentTaskId: "container" } } as never,
     now,
-    { includeOverlapHints: true },
+    { overlapPlan: "## Goal\n\nPreserve ledger integrity." },
   );
   assert.deepEqual(
     rendered
@@ -504,23 +499,35 @@ test("a create receipt ranks three active or recent planned leaves by title and 
   );
 });
 
-test("receipt rendering skips overlap index reads unless task creation requests them", () => {
-  const queries: { updatedAfter?: string }[] = [];
+test("receipt rendering skips overlap index reads without descriptive title or goal tokens", () => {
+  const queries: { status?: string }[] = [];
   const base = receiptProjection();
   const projection = {
     ...base,
-    readTaskIndex: (query: { updatedAfter?: string } = {}) => {
+    readTaskIndex: (query: { status?: string } = {}) => {
       queries.push(query);
       return base.readTaskIndex(query);
     },
   } as never;
 
-  workReceiptLine(projection, { ...rows[6]!, metadata: { parentTaskId: null } } as never);
+  const subject = { ...rows[6]!, metadata: { parentTaskId: null } } as never;
+  workReceiptLine(projection, subject);
+  workReceiptLine(projection, { ...rows[6]!, title: rows[6]!.taskId } as never, Date.now(), { overlapPlan: null });
+  workReceiptLine(projection, { ...rows[6]!, title: "Fix" } as never, Date.now(), { overlapPlan: null });
 
-  assert.equal(
-    queries.some(({ updatedAfter }) => updatedAfter !== undefined),
-    false,
+  assert.ok(queries.every(({ status }) => status === undefined));
+});
+
+test("a submitted goal can match a peer title when the subject title only repeats its identifier", () => {
+  const subject = task("new", null, "planned");
+  const peer = { ...task("peer", null, "active"), title: "Checksum replica" };
+  const receipt = workReceiptLine(
+    receiptProjection([subject, peer]),
+    { ...subject, title: subject.taskId } as never,
+    Date.now(),
+    { overlapPlan: "## Goal\n\nPreserve checksum integrity." },
   );
+  assert.match(receipt, /possible task overlaps:\n- peer \[active\] Checksum replica/u);
 });
 
 test("a lone shared stop word does not add a create receipt overlap hint", () => {
@@ -533,7 +540,7 @@ test("a lone shared stop word does not add a create receipt overlap hint", () =>
     }),
     { ...subject, metadata: { parentTaskId: null } } as never,
     Date.now(),
-    { includeOverlapHints: true },
+    { overlapPlan: null },
   );
   assert.doesNotMatch(receipt, /possible task overlaps/u);
 });
