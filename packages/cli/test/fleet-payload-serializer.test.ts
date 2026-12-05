@@ -192,3 +192,91 @@ test("decision JSON arrays obey the same shape and row bound as center admission
     );
   }
 });
+
+test("long structured and prose inputs match center wire bounds while undeclared short scalars keep the 512 default", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "fleet-payload-long-inputs-"));
+  t.after(() => removeTempRepository(root));
+
+  const chosenItems = [
+    { id: "CH1", text: `Edge-to-center contract parity for structured amendments — ${"x".repeat(280)}` },
+    { id: "CH2", text: `Unmaterialized baseline resolution on remote-edge doc sync — ${"y".repeat(280)}` },
+    { id: "CH3", text: `Single live replica locator for offline retro readers — ${"z".repeat(260)}` },
+  ];
+  const longSet = `chosen:${JSON.stringify(chosenItems)}`;
+  assert.ok(longSet.length > 900);
+  const longProse = "Detailed prose exceeding the 512-character default short scalar bound. ".repeat(12);
+
+  writeFileSync(path.join(root, "summary.md"), longProse);
+  writeFileSync(
+    path.join(root, "decision-review.json"),
+    JSON.stringify({
+      reviewId: "review-1",
+      reviewContentDigest: `sha256:${"a".repeat(64)}`,
+      verdict: "approved",
+      reason: longProse,
+      findings: [],
+      evidenceChecked: ["fact/F-0001"],
+      reportRef: "task/task-one/artifacts/review.md",
+    }),
+  );
+  writeFileSync(
+    path.join(root, "decision-override.json"),
+    JSON.stringify({
+      reviewContentDigest: `sha256:${"a".repeat(64)}`,
+      reviewIds: ["review-1"],
+      reason: longProse,
+    }),
+  );
+
+  for (const argv of [
+    ["decision", "amend", "dec_1", "--reason", "Expand CH1-CH3", "--set", longSet],
+    ["decision", "amend", "dec_1", "--reason", "Append CH1", "--append", `chosen:${JSON.stringify(chosenItems[0])}`],
+    ["decision", "amend", "dec_1", "--reason", "Retitle", "--title", "T".repeat(650)],
+    ["decision", "amend", "dec_1", "--reason", "Update body", "--body", longProse],
+    ["decision", "claim", "add", "dec_1", "--id", "C1", "--text", longProse],
+    ["runtime", "report", "--task", "task-one", "--kind", "milestone", "--summary-file", "summary.md"],
+    ["runtime", "report", "--task", "task-one", "--kind", "milestone", "--summary", longProse],
+    ["decision", "review", "dec_1", "--from-file", "decision-review.json"],
+    ["decision", "override-review", "dec_1", "--from-file", "decision-override.json"],
+  ] as const) {
+    const parsed = parseThinCommand([...argv], root);
+    assert.equal(parsed.ok, true, `${argv.slice(0, 3).join(" ")} must parse`);
+    if (!parsed.ok) continue;
+    const action = serializeFleetAction(parsed.command);
+    assert.equal(typeof action.kind, "string");
+  }
+
+  for (const invalidAction of [
+    { kind: "decision-amend", decisionId: "d".repeat(513), reason: "Short", sets: ["title:ok"] },
+    {
+      kind: "decision-review",
+      decisionId: "dec_1",
+      reviewId: "r".repeat(513),
+      reviewContentDigest: `sha256:${"a".repeat(64)}`,
+      verdict: "approved",
+      reason: "ok",
+      findings: [],
+      evidenceChecked: ["fact/F-0001"],
+      reportRef: "task/task-one/artifacts/review.md",
+    },
+    {
+      kind: "decision-override-review",
+      decisionId: "dec_1",
+      reviewContentDigest: "r".repeat(513),
+      reviewIds: ["review-1"],
+      reason: "ok",
+    },
+    { kind: "task-start", taskId: "task-one", stackOn: "s".repeat(513) },
+    {
+      kind: "decision-amend",
+      decisionId: "dec_1",
+      reason: "Oversized set",
+      sets: [`chosen:${"x".repeat(64 * 1024 + 1)}`],
+    },
+  ]) {
+    assert.throws(
+      () => serializeFleetAction(command(root, invalidAction)),
+      (error: unknown) => (error as { readonly code?: string }).code === "invalid_field",
+    );
+  }
+});

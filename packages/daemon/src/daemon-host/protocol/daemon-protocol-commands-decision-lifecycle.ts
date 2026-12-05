@@ -403,7 +403,7 @@ export const decisionLifecycleProtocolCommands = Object.freeze([
       { field: "reviewId", type: "string", required: true },
       { field: "reviewContentDigest", type: "string", required: true },
       { field: "verdict", type: "string", required: true },
-      { field: "reason", type: "string", required: true },
+      { field: "reason", type: "string", required: true, wire: { maxLength: 32 * 1024 } },
       { field: "findings", type: "json-object-array", required: true },
       { field: "evidenceChecked", type: "string-array", required: true },
       { field: "reportRef", type: "string", required: true },
@@ -500,7 +500,7 @@ export const decisionLifecycleProtocolCommands = Object.freeze([
     payloadFields: [
       { field: "reviewContentDigest", type: "string", required: true },
       { field: "reviewIds", type: "string-array", required: true },
-      { field: "reason", type: "string", required: true },
+      { field: "reason", type: "string", required: true, wire: { maxLength: 32 * 1024 } },
     ],
     phase: "DecisionFact-B",
     path: ["decision", "override-review", "<id>"],
@@ -600,7 +600,7 @@ export const decisionLifecycleProtocolCommands = Object.freeze([
         {
           code: "invalid_field",
         },
-        { pathKind: "non-path" },
+        { pathKind: "non-path", maxLength: 32 * 1024 },
       ),
       cliInput("--standing-policy", "boolean", false, {
         code: "invalid_field",
@@ -636,8 +636,20 @@ export const decisionLifecycleProtocolCommands = Object.freeze([
         },
         { pathKind: "non-path" },
       ),
-      cliInput("--set", "repeated", false, { code: "invalid_field" }, { pathKind: "non-path", field: "sets" }),
-      cliInput("--append", "repeated", false, { code: "invalid_field" }, { pathKind: "non-path", field: "appends" }),
+      cliInput(
+        "--set",
+        "repeated",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", field: "sets", maxLength: 64 * 1024 },
+      ),
+      cliInput(
+        "--append",
+        "repeated",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", field: "appends", maxLength: 64 * 1024 },
+      ),
       cliInput(
         "--body",
         "single",
@@ -645,7 +657,7 @@ export const decisionLifecycleProtocolCommands = Object.freeze([
         {
           code: "invalid_field",
         },
-        { pathKind: "non-path" },
+        { pathKind: "non-path", maxLength: 32 * 1024 },
       ),
       cliInput(
         "--body-file",
