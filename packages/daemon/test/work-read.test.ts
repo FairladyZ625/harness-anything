@@ -324,16 +324,24 @@ function receiptProjection(
   rowsFor: typeof rows = rows,
   plans: Record<string, string> = {},
   observeRows: (selected: typeof rows) => void = () => {},
+  dependencies: readonly (readonly [string, string, "active" | "retired"])[] = [],
 ) {
   const byId = new Map(rowsFor.map((row) => [row.taskId, row]));
+  const cut = { status: "ready" as const, watermark: 7, sourceRevision: 7 };
+  const edges = dependencies.map(([source, target, state]) => ({
+    sourceRef: "task/" + source,
+    targetRef: "task/" + target,
+    state,
+  }));
   return {
     read: (taskId: string) =>
       byId.has(taskId)
         ? {
             packagePath: `tasks/${taskId}`,
+            ...cut,
             snapshot: { task: { ...byId.get(taskId), metadata: { parentTaskId: byId.get(taskId)!.parentTaskId } } },
           }
-        : { packagePath: null, snapshot: { task: null } },
+        : { ...cut, packagePath: null, snapshot: { task: null } },
     readTaskIndex: (
       query: {
         workRootsOnly?: boolean;
@@ -343,6 +351,9 @@ function receiptProjection(
         parentTaskId?: string;
         activePackagesOnly?: boolean;
         scopeRootTaskId?: string;
+        status?: string;
+        updatedAfter?: string;
+        taskIds?: readonly string[];
       } = {},
     ) => {
       // Kernel contract (task-query-projection.ts): the SQL filters run on the raw event status,
@@ -366,6 +377,9 @@ function receiptProjection(
         .filter(
           (row) =>
             (query.scopeRootTaskId === undefined || scope.has(row.taskId)) &&
+            (query.status === undefined || row.status === query.status) &&
+            (query.updatedAfter === undefined || row.updatedAt >= query.updatedAfter) &&
+            (query.taskIds === undefined || query.taskIds.includes(row.taskId)) &&
             (!query.activePackagesOnly || row.packageDisposition === "active") &&
             (!query.workRootsOnly ||
               row.taskClass === "work" ||
@@ -391,8 +405,23 @@ function receiptProjection(
     },
     readDocument: (documentPath: string) => {
       const taskId = /^tasks\/([^/]+)\/task_plan\.md$/u.exec(documentPath)?.[1] ?? "";
-      return { document: plans[taskId] === undefined ? null : { body: plans[taskId] } };
+      return { ...cut, document: plans[taskId] === undefined ? null : { body: plans[taskId] } };
     },
+    readTaskChildCounts: (ids: readonly string[]) =>
+      Object.fromEntries(
+        ids.map((id) => [
+          id,
+          rowsFor.filter((row) => row.parentTaskId === id && row.packageDisposition === "active").length,
+        ]),
+      ),
+    readTaskRelationsBySources: (refs: readonly string[]) => ({
+      ...cut,
+      rows: edges.filter((edge) => refs.includes(edge.sourceRef)),
+    }),
+    readTaskRelationsByTargets: (refs: readonly string[]) => ({
+      ...cut,
+      rows: edges.filter((edge) => refs.includes(edge.targetRef)),
+    }),
   } as never;
 }
 
@@ -423,6 +452,68 @@ test("a standalone create receipt lists the open work roots it could join", () =
       "next: ha work list",
     ].join("\n"),
   );
+});
+
+test("a create receipt ranks three active or recent planned leaves by title and goal", () => {
+  const recent = "2026-09-25T00:00:00.000Z";
+  const now = Date.parse("2026-09-30T00:00:00.000Z");
+  const row = (
+    id: string,
+    title: string,
+    options: { status?: "active" | "planned"; parent?: string; at?: string } = {},
+  ) => ({ ...task(id, options.parent ?? null, options.status ?? "active", "standard", options.at ?? recent), title });
+  const subject = row("new", "Fix checksum replica migration", { parent: "container" });
+  const candidates = [
+    subject,
+    row("container", subject.title),
+    row("child", subject.title, { parent: "new" }),
+    row("dependency", subject.title),
+    row("dependent", subject.title),
+    row("old", subject.title, { status: "planned", at: "2026-09-01T00:00:00.000Z" }),
+    row("planned", "Review checksum replica", { status: "planned" }),
+    row("active", "Checksum replica migration"),
+    row("goal", "Backfill table"),
+    row("weak", "Replica audit"),
+    row("stop", "Fix configuration"),
+  ];
+  const rendered = workReceiptLine(
+    receiptProjection(
+      candidates,
+      { new: "## Goal\n\nPreserve ledger integrity.", goal: "## Goal\n\nPreserve checksum replica migration." },
+      undefined,
+      [
+        ["new", "dependency", "active"],
+        ["dependent", "new", "active"],
+        ["new", "goal", "retired"],
+      ],
+    ),
+    { ...subject, metadata: { parentTaskId: "container" } } as never,
+    now,
+  );
+  assert.deepEqual(
+    rendered
+      .match(/possible task overlaps:\n((?:- .+\n?)+)/u)?.[1]
+      ?.trimEnd()
+      .split("\n"),
+    [
+      "- active [active] Checksum replica migration",
+      "- goal [active] Backfill table",
+      "- planned [planned] Review checksum replica",
+    ],
+  );
+});
+
+test("a lone shared stop word does not add a create receipt overlap hint", () => {
+  const subject = { ...task("new", null, "planned"), title: "Fix replica" };
+  const peer = { ...task("peer", null, "active"), title: "Fix storage" };
+  const receipt = workReceiptLine(
+    receiptProjection([subject, peer], {
+      new: "## Goal\n\nState the problem and the expected deliverable.",
+      peer: "## Goal\n\nState the problem and the expected deliverable.",
+    }),
+    { ...subject, metadata: { parentTaskId: null } } as never,
+  );
+  assert.doesNotMatch(receipt, /possible task overlaps/u);
 });
 
 test("a landed receipt states the work's goal and offers move commands to closer works", () => {
