@@ -21,6 +21,9 @@ import { makeRepo, writeRepoFile } from "./helpers.mjs";
 const repo = path.resolve(import.meta.dirname, "../../..");
 const domainPath = "packages/kernel/src/domain";
 const domain = path.join(repo, domainPath);
+const runtimeDataFiles = ["daemon", "gui", "storage", "tools", "shared"].map(
+  (group) => `action-source-facets/runtime-${group}.generated.json`,
+);
 
 test("each facet family covers every workspace package and refreshes deterministically", async () => {
   const packages = [...readWorkspacePackages(repo).map(({ directory }) => path.basename(directory)), "tools"].sort();
@@ -35,13 +38,19 @@ test("each facet family covers every workspace package and refreshes determinist
     assert.equal(formatOntologyFacetShard(file, text), text, file);
   }
   const loader = readFileSync(path.join(domain, "action-source-facets.generated.ts"), "utf8");
-  assert.equal((loader.match(/^import .* with \{ type: "json" \};$/gmu) ?? []).length, 1);
-  assert.match(loader, /action-source-facets\.generated\.json/u);
-  const runtimeShards = JSON.parse(readFileSync(path.join(domain, "action-source-facets.generated.json"), "utf8"));
+  assert.equal((loader.match(/^import .* with \{ type: "json" \};$/gmu) ?? []).length, runtimeDataFiles.length);
+  for (const file of runtimeDataFiles) assert.ok(loader.includes(file), file);
+  const runtimeShards = runtimeDataFiles.flatMap((file) =>
+    JSON.parse(readFileSync(path.join(domain, file), "utf8")),
+  );
   assert.equal(runtimeShards.length, files.filter((file) => file.startsWith("action-source-facets/")).length);
-  assert.equal(
-    JSON.stringify(runtimeShards.flatMap(({ sources }) => Object.values(sources).flat())),
-    JSON.stringify(
+  const sortBindings = (rows) =>
+    rows.toSorted((left, right) =>
+      left.candidateId < right.candidateId ? -1 : left.candidateId > right.candidateId ? 1 : 0,
+    );
+  assert.deepEqual(
+    sortBindings(runtimeShards.flatMap(({ sources }) => Object.values(sources).flat())),
+    sortBindings(
       files
         .filter((file) => file.startsWith("action-source-facets/"))
         .flatMap((file) => Object.values(JSON.parse(readFileSync(path.join(domain, file), "utf8")).sources).flat()),
@@ -77,7 +86,6 @@ test("closure rejects tampering with a source or contract loaded from disk shard
     "action-declaration.ts",
     "action-source-facets.ts",
     "action-source-facets.generated.ts",
-    "action-source-facets.generated.json",
     "action-source-facets",
     "ontology-facet-order.ts",
     "source-contract-facets.ts",
@@ -106,7 +114,13 @@ test("closure rejects tampering with a source or contract loaded from disk shard
   assert.deepEqual(analyze(action.candidateId), []);
   actionShard.sources["entity-delete"].shift();
   writeFileSync(actionFile, JSON.stringify(actionShard));
-  const runtimeDataFile = path.join(target, "action-source-facets.generated.json"),
+  const runtimeDataFile = runtimeDataFiles
+      .map((file) => path.join(target, file))
+      .find((file) =>
+        JSON.parse(readFileSync(file, "utf8")).some((shard) =>
+          Object.values(shard.sources ?? {}).some((rows) => rows.some(({ candidateId }) => candidateId === action.candidateId)),
+        ),
+      ),
     runtimeShards = JSON.parse(readFileSync(runtimeDataFile, "utf8")),
     runtimeActionShard = runtimeShards.find((shard) =>
       Object.values(shard.sources ?? {}).some((rows) => rows.some(({ candidateId }) => candidateId === action.candidateId)),
