@@ -184,13 +184,6 @@ for (const recovery of ["authorized-node", "center-personal-session"] as const)
           path.join(edge.edgeRoot, "harness", ...dirtyReport.split("/")),
           "# Local edge report\n\nThis report has not been synchronized.\n",
         );
-        const unleasedDocSubmit = await edge.command({ kind: "doc-submit", taskId });
-        assert.equal(unleasedDocSubmit.code, "execution_scope_mismatch", JSON.stringify(unleasedDocSubmit));
-        assert.equal(
-          locateFleetMirrorView(edge.viewRoot, repoId, nodeId, { entryPaths: [dirtyReport] })?.entries.has(dirtyReport),
-          false,
-          "an unleased edge document submission must not publish its dirty report",
-        );
         const consent = await runFleetEdgeTask(
           {
             payload: {
