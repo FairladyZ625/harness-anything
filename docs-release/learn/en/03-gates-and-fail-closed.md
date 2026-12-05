@@ -15,10 +15,11 @@ nothing went wrong; a fail-closed system assumes something might have, and makes
 you prove otherwise before the record changes.
 
 To make that enforceable, load-bearing writes don't go straight to disk. They go
-through the daemon’s **RepoCell single-writer queue**. Validated events and
-command outcomes commit in SQLite before Git publication. The acceptance
-boundary
-is implemented in `packages/storage/src/store/sqlite-event-store.ts`.
+through the daemon’s **RepoCell single-writer queue**. In standalone SQLite,
+validated events and command outcomes commit before Git publication. Fleet
+writes commit to the center database and materialize the accepted documents
+according to node policy. The SQLite acceptance boundary is implemented in
+`packages/storage/src/store/sqlite-event-store.ts`.
 
 ## Three gates
 

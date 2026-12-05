@@ -90,8 +90,10 @@ is not claimed by this release.
   to the task that produced it; delivery Evidence remains on the Execution
   (dec_mrg3z1we/CH2, CH4).
 
-The `ha` CLI writes plain Markdown into your git repo and keeps a rebuildable
-SQLite projection for fast queries. Grep it, diff it, review it in a PR.
+The `ha` CLI stores accepted records in the ledger and maintains a rebuildable
+projection for fast queries. Standalone SQLite publishes ledger Markdown to a
+private Git repository. Fleet stores the ledger in the center database and
+materializes documents on each node according to its policy.
 
 ---
 
