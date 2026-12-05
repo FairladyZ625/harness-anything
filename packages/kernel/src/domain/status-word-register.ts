@@ -10,6 +10,7 @@ import { inboxStatusWordRegister } from "./status-word-register-inbox.ts";
 import { centerSwitchoverPhases } from "./center-switchover.ts";
 import { channelDeliveryStatuses } from "./channel-adapter.ts";
 import { taskThreadStatuses } from "./task-thread.ts";
+import { reviewDecisionCheckStatuses } from "./review.ts";
 
 export const rbacBackupStatuses = ["verified", "unavailable", "unknown"] as const;
 export type RbacBackupStatus = (typeof rbacBackupStatuses)[number];
@@ -729,6 +730,16 @@ export const statusWordRegister: readonly StatusWordRegistration[] = [
   },
 
   // ---- Review.verdict ----
+  ...reviewDecisionCheckStatuses.map((word) => ({
+    word,
+    entity: "Review" as const,
+    field: "Decision clause check status",
+    meaning:
+      word === "satisfied"
+        ? "The reviewer confirms that the linked Decision clause is fulfilled by the submitted cut."
+        : "The reviewer records why the linked Decision clause does not apply to the submitted cut.",
+    divergence: "entity-scoped" as const,
+  })),
   {
     word: "approved",
     entity: "Review",
