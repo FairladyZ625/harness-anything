@@ -113,7 +113,9 @@ test("an edge backup role is node-local, uses a per-node directory, and validate
       fleetEdgeBackupDirectory(userRoot, repoId, "edge-1"),
       fleetEdgeBackupDirectory(userRoot, repoId, "EDGE-1"),
     );
-    assert.throws(() => fleetEdgeBackupDirectory(userRoot, repoId, "../edge"), /fleet_edge_config_invalid/u);
+    assert.throws(() => fleetEdgeBackupDirectory(userRoot, repoId, "../edge"), {
+      code: "fleet_edge_config_invalid",
+    });
     mkdirSync(path.dirname(configFile), { recursive: true });
     writeFileSync(configFile, JSON.stringify({ ...valid, backupRole }));
     assert.deepEqual(readFleetEdgeConfig(userRoot, repoId)?.backupRole, { ...backupRole, retentionCount: 3 });
