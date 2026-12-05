@@ -102,9 +102,9 @@ function readJson(filePath) {
 }
 
 /**
- * On Windows, npm-installed CLIs (ha, gh, colab-pool) are .cmd shims that
- * spawnSync cannot start directly. Commands and args here are fixed internal
- * read-only probes, so routing through cmd.exe with an argument list is safe.
+ * On Windows, npm-installed CLIs (ha, colab-pool) are .cmd shims that
+ * spawnSync cannot start directly. gh is an executable and receives arguments
+ * directly to avoid cmd.exe's second parsing layer around GraphQL-sized JSON.
  */
 export function probeInvocation(command, args, { platform = process.platform, env = process.env } = {}) {
   if (platform !== "win32") return { file: command, args };
