@@ -172,6 +172,7 @@ export async function fleetNodeClaimFixture(
     taskId: string | null = typeof action.taskId === "string" ? action.taskId : null,
     accessToken?: string,
   ) => {
+    const { planAppendix, ...protocolAction } = action;
     const result = await runFleetTaskCommandClient({
       port: center.port,
       ca: cert,
@@ -182,18 +183,32 @@ export async function fleetNodeClaimFixture(
       opId: randomUUID(),
       repoId: "lease-repo",
       taskId,
-      action: action as never,
+      action: protocolAction as never,
       waitMs,
       ...(accessToken ? { accessToken } : {}),
     });
     if (action.kind === "task-create" && result.outcome === "applied") {
       await waitForFleetPublication(host, "lease-repo", String(result.receipt?.opId), localAuthFixture());
-      await realizeTaskPlanFixture(
+      const planPath = await realizeTaskPlanFixture(
         repo,
         String((result.receipt as Record<string, unknown>).packagePath),
         (planPath) => host.run("lease-repo", { kind: "doc-submit", paths: [planPath] }, localAuthFixture()),
         typeof action.title === "string" ? action.title : undefined,
       );
+      if (typeof planAppendix === "string" && planAppendix.trim() !== "") {
+        const authoredPath = path.join(repo, "harness", planPath.replace(/^harness\//u, "")),
+          detail = planAppendix.trim(),
+          authoredPlan = readFileSync(authoredPath, "utf8").replace(/^(## [^\r\n]+\r?\n\r?\n)/gmu, `$1${detail}\n\n`);
+        writeFileSync(authoredPath, authoredPlan);
+        const planReceipt = await host.run(
+          "lease-repo",
+          { kind: "doc-submit", paths: [planPath.replace(/^harness\//u, "")] },
+          localAuthFixture(),
+        );
+        if (planReceipt.outcome !== "applied")
+          throw new Error(`task plan fixture update failed: ${JSON.stringify(planReceipt)}`);
+        await waitForFleetPublication(host, "lease-repo", String(planReceipt.opId), localAuthFixture());
+      }
     }
     return result;
   };

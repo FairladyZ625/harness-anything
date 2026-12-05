@@ -3,8 +3,14 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { performance } from "node:perf_hooks";
 import path from "node:path";
 import test from "node:test";
+import { startDaemon } from "../src/daemon-host/runtime.ts";
+import { openDaemonJsonRpcClientAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
+import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
+import { applyFleetMirrorCutInWorker } from "../src/daemon-host/fleet-mirror-materialization-worker.ts";
+import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { sha256Bytes } from "@harness-anything/kernel";
 import { installCostProbe, resetCostProbe, snapshotCostProbe } from "./fixtures/g1-cost-probe.mjs";
 import {
@@ -228,3 +234,83 @@ test("an unmarked worktree does not report unmaterialized center documents as de
   const scan = scanFleetMirrorWorktree(view, fixture.workspaceRoot);
   assert.deepEqual(scan.deletedPaths, []);
 });
+
+test(
+  "unrelated daemon control reads stay responsive during concurrent multi-repository mirror materialization",
+  { timeout: 180_000 },
+  async (t) => {
+    const root = mkdtempSync(path.join(tmpdir(), "ha-multi-repo-control-p99-")),
+      userRoot = path.join(root, "user"),
+      repositoryIds = ["control-a", "control-b", "control-c", "control-d", "control-e"];
+    mkdirSync(userRoot, { recursive: true });
+    for (const repoId of repositoryIds) {
+      const repositoryRoot = path.join(root, repoId);
+      mkdirSync(path.join(repositoryRoot, "harness"), { recursive: true });
+      writeFileSync(
+        path.join(repositoryRoot, "harness/harness.yaml"),
+        `schema: harness-anything/v1\nname: ${repoId}\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n`,
+      );
+      execFileSync("git", ["-C", repositoryRoot, "init", "-q"]);
+      execFileSync("git", ["-C", repositoryRoot, "config", "user.name", "Control latency test"]);
+      execFileSync("git", ["-C", repositoryRoot, "config", "user.email", "control-latency@example.invalid"]);
+      execFileSync("git", ["-C", repositoryRoot, "add", "harness"]);
+      execFileSync("git", ["-C", repositoryRoot, "commit", "-qm", "fixture repository"]);
+      registerBootstrappedDaemonRepo({
+        canonicalRoot: repositoryRoot,
+        repoId,
+        userRoot,
+        createConvenienceLinks: false,
+      });
+    }
+    const daemon = await startDaemon({ daemonId: "control-latency", userRoot });
+    t.after(async () => {
+      await daemon.stop();
+      removeTempRepository(root);
+    });
+    const client = await openDaemonJsonRpcClientAt(daemon.endpoint, 5_000, 20_000);
+    t.after(() => client.close());
+    const readSamples = async (sampleCount: number) => {
+      const hello: number[] = [],
+        status: number[] = [];
+      for (let sample = 0; sample < sampleCount; sample += 1) {
+        let startedAt = performance.now();
+        const handshake = await client.request("protocol.hello", { protocolVersion: currentDaemonProtocolVersion });
+        hello.push(performance.now() - startedAt);
+        assert.equal(handshake.ok, true);
+        startedAt = performance.now();
+        const snapshot = await client.request("daemon.status", {});
+        status.push(performance.now() - startedAt);
+        assert.equal((snapshot.repos as { repoId: string }[]).length, repositoryIds.length);
+      }
+      return { hello, status };
+    };
+    const baseline = await readSamples(30),
+      busyFixtures = await Promise.all([makeFixture(900), makeFixture(900), makeFixture(900)]);
+    t.after(() => busyFixtures.forEach((fixture) => removeTempRepository(fixture.root)));
+    const materialization = Promise.all(
+        busyFixtures.map((fixture) =>
+          applyFleetMirrorCutInWorker({
+            viewRoot: fixture.viewRoot,
+            repoId: fixture.repoId,
+            workspaceRoot: fixture.workspaceRoot,
+          }),
+        ),
+      ),
+      underLoad = await readSamples(50),
+      materialized = await materialization;
+    const p99 = (samples: readonly number[]) =>
+      [...samples].sort((left, right) => left - right)[Math.ceil(samples.length * 0.99) - 1]!;
+    const measurements = {
+      repositories: repositoryIds.length,
+      concurrentlyMaterializedRepositories: busyFixtures.length,
+      documentsPerBusyRepository: 900,
+      baselineP99Ms: { protocolHello: p99(baseline.hello), daemonStatus: p99(baseline.status) },
+      underLoadP99Ms: { protocolHello: p99(underLoad.hello), daemonStatus: p99(underLoad.status) },
+      materializationOutcomes: materialized.map(({ outcome }) => outcome),
+    };
+    t.diagnostic(JSON.stringify(measurements));
+    assert.deepEqual(measurements.materializationOutcomes, ["applied", "applied", "applied"]);
+    assert.ok(measurements.underLoadP99Ms.protocolHello < 1_000, JSON.stringify(measurements));
+    assert.ok(measurements.underLoadP99Ms.daemonStatus < 1_000, JSON.stringify(measurements));
+  },
+);

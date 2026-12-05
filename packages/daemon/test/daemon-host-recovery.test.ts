@@ -189,6 +189,58 @@ test("a request arriving while a registered repo warms parks until background at
   }
 });
 
+test("startup attachments are bounded and a warming request takes the next slot", async () => {
+  const parent = mkdtempSync(path.join(tmpdir(), "ha-host-attach-queue-")),
+    userRoot = path.join(parent, "user"),
+    repoIds = ["queue-a", "queue-b", "queue-c", "queue-d", "queue-e"],
+    started: string[] = [],
+    releaseByRepo = new Map<string, () => void>(),
+    startWaiters = new Map<string, () => void>();
+  for (const repoId of repoIds) {
+    const rootDir = path.join(parent, repoId);
+    rosterRepo(rootDir, repoId);
+    registerDaemonRepo({ canonicalRoot: rootDir, repoId, userRoot, createConvenienceLinks: false });
+  }
+  signInPolicyTestUser(userRoot, "writer", repoIds, "admin");
+  let active = 0,
+    maxActive = 0;
+  const openCell: typeof openRepoCell = async (cellInput) => {
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    const repoId = String(cellInput.repoId);
+    started.push(repoId);
+    startWaiters.get(repoId)?.();
+    await new Promise<void>((resolve) => releaseByRepo.set(repoId, resolve));
+    active -= 1;
+    return openRepoCell(cellInput);
+  };
+  const waitForStart = (repoId: string): Promise<void> =>
+    started.includes(repoId) ? Promise.resolve() : new Promise((resolve) => startWaiters.set(repoId, resolve));
+  const host = await openSignedInHost({ daemonId: "attach-queue", userRoot, openCell });
+  try {
+    const firstRequest = host.run("queue-a", { kind: "task-list" }, auth);
+    await Promise.all([waitForStart("queue-a"), waitForStart("queue-b")]);
+    for (const repoId of ["queue-c", "queue-d"]) {
+      const receipt = await host.admin({ kind: "unbind", repoId }, auth);
+      assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    }
+    const demandedRequest = host.run("queue-e", { kind: "task-list" }, auth);
+    releaseByRepo.get("queue-a")!();
+    await waitForStart("queue-e");
+    assert.deepEqual(started, ["queue-a", "queue-b", "queue-e"]);
+    assert.equal(maxActive, 2);
+    releaseByRepo.get("queue-b")!();
+    releaseByRepo.get("queue-e")!();
+    await Promise.all([firstRequest, demandedRequest, host.attachmentsSettled()]);
+    assert.equal(maxActive, 2);
+    assert.deepEqual(started, ["queue-a", "queue-b", "queue-e"]);
+  } finally {
+    for (const release of releaseByRepo.values()) release();
+    await host.close();
+    removeTempRepository(parent);
+  }
+});
+
 test("daemon status exposes the writer phase and progress while a repository attaches", async (context) => {
   const parent = mkdtempSync(path.join(tmpdir(), "ha-host-attach-progress-")),
     rootDir = path.join(parent, "repo"),

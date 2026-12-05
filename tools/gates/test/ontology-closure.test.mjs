@@ -1673,7 +1673,13 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
       authFileRemovalRetryDelayMs: 20,
     },
     acp: { cancelGraceMs: 2_000 },
-    daemon: { shutdownDeadlineMs: 30_000, drainRecheckMs: 1_000, fleetDrainDeadlineMs: 30 * 60_000 },
+    daemon: {
+      initialAttachConcurrency: 2,
+      mirrorMaterializationConcurrency: 2,
+      shutdownDeadlineMs: 30_000,
+      drainRecheckMs: 1_000,
+      fleetDrainDeadlineMs: 30 * 60_000,
+    },
     evidence: {
       snapshotLimitBytes: 4 * 1024 * 1024,
       promptLimitBytes: 128 * 1024,
@@ -1767,6 +1773,14 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
       ],
     ],
     ["packages/daemon/src/daemon-host/runtime.ts", ["daemonRuntimePolicy.defaultValue.daemon"]],
+    [
+      "packages/daemon/src/daemon-host/daemon-host-recovery.ts",
+      ["daemonRuntimePolicy.defaultValue.daemon.initialAttachConcurrency"],
+    ],
+    [
+      "packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts",
+      ["daemonRuntimePolicy.defaultValue.daemon.mirrorMaterializationConcurrency"],
+    ],
     ["packages/daemon/src/daemon-host/runtime-dispatch-evidence.ts", ["daemonRuntimePolicy.defaultValue.evidence"]],
     [
       "packages/daemon/src/runtime-engine/runtime-spawn-deepseek-session.ts",

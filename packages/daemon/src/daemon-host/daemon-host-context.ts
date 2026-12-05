@@ -135,6 +135,8 @@ export interface DaemonHostRegistryContext extends HostMaps, DaemonHostAdmission
   readonly now: () => string;
   readonly warmingSettlements: Map<string, ReturnType<typeof makeWarmingSettlement>>;
   readonly startInitialAttachments: () => Promise<void>;
+  initialAttachPriority: string | null;
+  prioritizeInitialAttachment: (repoId: string) => void;
   initialAttachments: Promise<void> | null;
   readonly attachInitial: () => Promise<void>;
   readonly repos: readonly (RegisteredRepoInput & { readonly registeredAt: string })[];

@@ -169,6 +169,8 @@ test(
           taskId,
           title: "Failed spawn",
           surfaces: ["artifacts"],
+          planAppendix:
+            "The test deliberately selects an installation that does not exist, verifies the center releases only the attempted claim, then keeps a later caller's lease unchanged.",
         })
       ).outcome,
       "applied",

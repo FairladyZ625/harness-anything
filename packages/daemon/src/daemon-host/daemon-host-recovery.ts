@@ -1,9 +1,12 @@
 import { consumeKnownError, readDaemonRegistry } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { makeRecoveryProbe } from "./recovery-state.ts";
 import { observeDaemonOperation } from "./daemon-operation.ts";
 import { latchReprobeThrottleMs } from "./repo-cell.ts";
 import type { DaemonHostRegistryContext } from "./daemon-host-context.ts";
 import type { RegisteredRepoInput } from "./daemon-host-context.ts";
+
+const initialAttachConcurrency = daemonRuntimePolicy.defaultValue.daemon.initialAttachConcurrency;
 
 // Host-level latch self-heal, mirroring RepoCell's attemptRecovery cadence: a repo parked in
 // `unavailable` is re-opened (openRegistered) when a command touches it, throttled to one probe
@@ -42,6 +45,8 @@ export async function waitForWarming(context: DaemonHostRegistryContext, repoId:
   // A stop request cannot make an attachment usable. Avoid starting the scheduler
   // behind a request that is already bounded to return `repo_warming`; the scheduler
   // refresh can otherwise consume that same request's deadline before the timer fires.
+  context.initialAttachPriority = repoId;
+  context.prioritizeInitialAttachment(repoId);
   if (!context.closing && !context.input.shutdownRequested?.()) void context.startInitialAttachments();
   await new Promise<void>((resolve) => {
     // A command may wait for an in-flight attach, but it must return before the attach
@@ -68,28 +73,40 @@ export function startInitialAttachments(context: DaemonHostRegistryContext): Pro
 }
 
 export async function attachInitial(context: DaemonHostRegistryContext): Promise<void> {
-  // Start repository attachments independently. A slow ledger replay must not keep later
-  // repositories warming behind it.
   const startedAt = performance.now();
-  const pruned = await Promise.all(
-    context.repos.map(async (repo, index) => {
-      if (context.closing || context.input.shutdownRequested?.() || !context.warming.has(repo.repoId)) return false;
-      if (context.pruneMissingRoot(repo)) return true;
-      try {
-        await context.openRegistered(repo, {
-          attachIndex: index + 1,
-          attachTotal: context.repos.length,
-        });
-      } catch (error) {
-        consumeKnownError(error);
-        context.latchUnavailable(
-          repo.repoId,
-          context.unavailableStatus(repo.repoId, repo.canonicalRoot, repo.mode, error),
-        );
+  const pending = [...context.repos];
+  const prioritize = (repoId: string): void => {
+    const index = pending.findIndex((repo) => repo.repoId === repoId);
+    if (index > 0) pending.unshift(...pending.splice(index, 1));
+  };
+  context.prioritizeInitialAttachment = prioritize;
+  if (context.initialAttachPriority !== null) prioritize(context.initialAttachPriority);
+
+  let pruned = 0;
+  const attachNext = async (): Promise<void> => {
+    for (;;) {
+      const repo = pending.shift();
+      if (!repo) return;
+      if (context.closing || context.input.shutdownRequested?.()) return;
+      if (!context.warming.has(repo.repoId)) continue;
+      if (context.pruneMissingRoot(repo)) {
+        pruned += 1;
+        continue;
       }
-      return false;
-    }),
-  ).then((results) => results.filter(Boolean).length);
+      await context
+        .openRegistered(repo, {
+          attachIndex: context.repos.indexOf(repo) + 1,
+          attachTotal: context.repos.length,
+        })
+        .catch((error: unknown) =>
+          context.latchUnavailable(
+            repo.repoId,
+            context.unavailableStatus(repo.repoId, repo.canonicalRoot, repo.mode, error),
+          ),
+        );
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(initialAttachConcurrency, pending.length) }, () => attachNext()));
   context.input.recordLifecycle?.({
     event: "attachments_settled",
     attachTotal: context.repos.length,

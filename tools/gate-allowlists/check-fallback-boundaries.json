@@ -151,6 +151,11 @@
       "decision": "dec_166C5D2EAB57F8BCA3F15107E2",
       "errors": "ENOENT for one node-local Agent record during a concurrent remove or before creation",
       "reason": "A missing per-Agent local record means that identity has no local declaration at this read cut. The reader returns null so list and resolution can continue, while malformed JSON, invalid schema, and other I/O failures remain visible."
+    },
+    "packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#<module>": {
+      "task": "task_11d9695a29f629190d161cbffc",
+      "errors": "Fleet mirror materialization worker failure name, message, code and dirty paths returned to the daemon caller",
+      "reason": "The worker boundary serializes the caught failure to its parent, which reconstructs and rejects it so the existing replica-confirmation failure path records it. No successful mirror result is substituted."
     }
   },
   "packages/daemon/src/daemon-host/task-worktree.ts#prepareTaskStartWorktree": {
@@ -219,7 +224,6 @@
       "packages/daemon/src/daemon-host/contained-path.ts#resolveContainedPath",
       "packages/daemon/src/daemon-host/daemon-host-edge-loops.ts#spawn",
       "packages/daemon/src/daemon-host/daemon-host-open.ts#attach",
-      "packages/daemon/src/daemon-host/daemon-host-recovery.ts#attachInitial",
       "packages/daemon/src/daemon-host/daemon-host-recovery.ts#attemptHostRecovery",
       "packages/daemon/src/daemon-host/daemon-host-registry.ts#pruneMissingRoot",
       "packages/daemon/src/daemon-host/daemon-host-registry.ts#refreshRegistry",
@@ -246,6 +250,7 @@
       "packages/daemon/src/daemon-host/fleet-edge-runtime.ts#readLocalAuthoredDocument",
       "packages/daemon/src/daemon-host/fleet-edge-task.ts#fleetExactTaskPackagePath",
       "packages/daemon/src/daemon-host/fleet-edge-task.ts#runFleetEdgeTask",
+      "packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#<module>",
       "packages/daemon/src/daemon-host/fleet/center-lease-claims.ts#discardOwnedClaims",
       "packages/daemon/src/daemon-host/fleet/center-transport.ts#dispatch",
       "packages/daemon/src/daemon-host/fleet/center-transport.ts#pump",
