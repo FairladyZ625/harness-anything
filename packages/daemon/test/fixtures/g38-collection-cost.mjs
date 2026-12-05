@@ -9,7 +9,7 @@ import { durableActionKinds, getExecutableEntityAction } from "@harness-anything
 import { measureWorktreeDocuments } from "./g38-worktree-document-cost.mjs";
 import { measureTaskDispatchAdmission } from "./g38-dispatch-recovery-cost.mjs";
 import { measureBackupCaptureCopies } from "./g38-backup-capture-cost.mjs";
-import { measureDisasterBackupPull } from "./g38-disaster-backup-cost.mjs";
+import { measureDisasterBackupPull, measureDisasterBackupRetention } from "./g38-disaster-backup-cost.mjs";
 import { DECISION_PROBES, measureDecisionCollection } from "./g38-decision-cost.mjs";
 import {
   measureTaskReviewConsent,
@@ -802,7 +802,7 @@ export const COLLECTION_PROBES = Object.freeze({
     action: "daemon-fleet-edge-backup-pull",
     dimension: "retained-backup-cuts",
     growth: "constant",
-    run: (root, size) => measureDisasterBackupPull(root, size, true),
+    run: measureDisasterBackupRetention,
   },
   // dec_4276A0CEACD4D402F122295925 CH2: advance a fixed delta after already synthesized history.
   "dossier-synthesize:accepted-history": {
