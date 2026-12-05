@@ -4,6 +4,7 @@ import { extractDeclaredWritePaths, isHotspotManifestPath } from "./file-trace-r
 import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.ts";
 
 export const MAX_OVERLAP_CANDIDATE_TASKS = 64;
+const MAX_RECEIPT_OVERLAP_CANDIDATE_TASKS = 12;
 const openWriteStates = replayTaskStatuses.filter(
   (state) => state === "active" || state === "submitted" || state === "in_review",
 );
@@ -38,23 +39,24 @@ function readCandidates(
   projection: RelatedTaskProjection,
   statuses: readonly TaskIndexProjectionRow["status"][],
   plannedAfter?: string,
+  candidateLimit = MAX_OVERLAP_CANDIDATE_TASKS,
 ) {
   const rows: TaskIndexProjectionRow[] = [];
   const reads: ProjectionCut[] = [];
   for (const status of statuses) {
-    if (rows.length > MAX_OVERLAP_CANDIDATE_TASKS) break;
+    if (rows.length > candidateLimit) break;
     const read = projection.readTaskIndex({
       status,
       activePackagesOnly: true,
-      limit: MAX_OVERLAP_CANDIDATE_TASKS + 1 - rows.length,
+      limit: candidateLimit + 1 - rows.length,
       ...(status === "planned" && plannedAfter !== undefined ? { updatedAfter: plannedAfter } : {}),
     });
     reads.push(read);
     rows.push(...read.rows);
   }
   return {
-    candidates: rows.slice(0, MAX_OVERLAP_CANDIDATE_TASKS),
-    truncated: rows.length > MAX_OVERLAP_CANDIDATE_TASKS,
+    candidates: rows.slice(0, candidateLimit),
+    truncated: rows.length > candidateLimit,
     reads,
   };
 }
@@ -214,5 +216,12 @@ function pathMatch(own: string, other: string) {
 }
 
 export function readReceiptOverlapCandidates(projection: RelatedTaskProjection, plannedAfter: string) {
-  return readCandidates(projection, [...openWriteStates, "planned"], plannedAfter);
+  // Receipts only render three advisory matches, so keep their index and document reads smaller
+  // than the public cross-task query's 64-item budget.
+  return readCandidates(
+    projection,
+    [...openWriteStates, "planned"],
+    plannedAfter,
+    MAX_RECEIPT_OVERLAP_CANDIDATE_TASKS,
+  );
 }

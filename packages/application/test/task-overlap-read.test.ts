@@ -7,6 +7,7 @@ import {
   MAX_OVERLAP_CANDIDATE_TASKS,
   type TaskOverlapProjection,
 } from "../src/queries/index.ts";
+import { readReceiptOverlapCandidates } from "../src/queries/task-overlap-read.ts";
 
 const cut = { status: "ready" as const, watermark: 7, sourceRevision: 7 };
 const plan = (...paths: string[]) => "## Execution Surface\n" + paths.join("\n");
@@ -128,6 +129,16 @@ test("the status reads share a 64 plus one budget and the sentinel plan is never
   ]);
   assert.equal(overLimit.batchPaths[0]?.length, limit);
   assert.equal(overLimit.batchPaths[0]?.at(-1), "tasks/submitted-0/task_plan.md");
+});
+
+test("receipt candidate reads use a smaller 12 plus one advisory budget", () => {
+  const rows = [task("self"), ...Array.from({ length: 14 }, (_, index) => task("peer-" + index))];
+  const { projection, statusReads } = fixture(rows);
+  const result = readReceiptOverlapCandidates(projection, "2026-09-01T00:00:00.000Z");
+
+  assert.equal(result.candidates.length, 12);
+  assert.equal(result.truncated, true);
+  assert.deepEqual(statusReads, [{ status: "active", activePackagesOnly: true, limit: 13 }]);
 });
 
 test("the digest cache reuses parsing across plan paths and observes a changed canonical plan", () => {
