@@ -243,6 +243,7 @@ test("peer collaboration: multi-window routing, Tier-A L0/L1/L2 fences, OIDC bin
     );
     assert.equal(l2Draft.outcome, "applied", JSON.stringify(l2Draft));
     await waitForFixturePublication(cell, l2Draft.opId, bobBinding);
+    await cell.settlePendingMaterialization("peer handoff checkpoint commit");
 
     // 3. End-to-end ha peer handoff -> git bundle blob + ContinuationPacket -> watch wakeup -> promote
     writeFileSync(path.join(rootDir, "wip-feature.txt"), "halfway through peer handoff\n", "utf8");
@@ -364,6 +365,7 @@ test("peer accept-handoff atomically transfers active Execution preserving execu
 
     const started = await cell.run({ kind: "task-start", taskId: "task_handoff_live" }, aliceBinding);
     assert.equal(started.outcome, "applied", JSON.stringify(started));
+    await waitForFixturePublication(cell, started.opId, aliceBinding);
     const beforeSnapshot = evidence(
       await cell.run({ kind: "task-show", taskId: "task_handoff_live" }, aliceBinding),
     ) as {
@@ -373,6 +375,9 @@ test("peer accept-handoff atomically transfers active Execution preserving execu
     assert.ok(originalExec && originalExec.schema === "execution/v1", "active execution exists");
     assert.ok(originalExec.deliveryBaseline, "delivery baseline frozen at execution start");
 
+    // Drain the cell's asynchronous Git follower before committing directly to rootDir so the two
+    // HEAD writers cannot race (`cannot lock ref 'HEAD'`).
+    await cell.settlePendingMaterialization("alice milestone wip commit");
     writeFileSync(path.join(rootDir, "handoff-wip.txt"), "alice milestone wip\n", "utf8");
     execFileSync("git", ["-C", rootDir, "add", "handoff-wip.txt"]);
     execFileSync("git", ["-C", rootDir, "commit", "-m", "wip: alice milestone"]);
@@ -712,6 +717,7 @@ test("peer-handoff releases active lease atomically through canonical lease_rele
     assert.equal(before.lease?.phase, "held");
     assert.equal(before.lease?.executionId, originalExec.executionId);
 
+    await cell.settlePendingMaterialization("atomic handoff wip commit");
     writeFileSync(path.join(rootDir, "atomic-wip.txt"), "atomic handoff wip\n", "utf8");
     execFileSync("git", ["-C", rootDir, "add", "atomic-wip.txt"]);
     execFileSync("git", ["-C", rootDir, "commit", "-m", "wip: atomic handoff"]);
