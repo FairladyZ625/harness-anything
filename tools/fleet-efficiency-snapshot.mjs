@@ -102,18 +102,23 @@ function readJson(filePath) {
 }
 
 /**
- * On Windows, npm-installed CLIs (ha, gh, colab-pool) are .cmd shims that
- * spawnSync cannot start directly. Commands and args here are fixed internal
- * read-only probes, so routing through cmd.exe with an argument list is safe.
+ * On Windows, npm-installed CLIs (ha, colab-pool) are .cmd shims that
+ * spawnSync cannot start directly. gh is an executable and receives arguments
+ * directly to avoid cmd.exe's second parsing layer around GraphQL arguments.
  */
 export function probeInvocation(command, args, { platform = process.platform, env = process.env } = {}) {
   if (platform !== "win32") return { file: command, args };
+  if (command === "gh") return { file: "gh.exe", args };
   return { file: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", command, ...args] };
 }
 
-function runJsonProbe(command, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env } = {}) {
+export function runJsonProbe(
+  command,
+  args,
+  { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env = process.env, platform = process.platform } = {},
+) {
   try {
-    const invocation = probeInvocation(command, args, { env });
+    const invocation = probeInvocation(command, args, { platform, env });
     const result = spawnSync(invocation.file, invocation.args, {
       cwd,
       env,
@@ -134,7 +139,116 @@ function runJsonProbe(command, args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS, env 
   }
 }
 
-export function defaultProbes({ cwd = process.cwd(), timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+const CHECK_CONTEXTS_FIELDS = `
+  pageInfo { hasNextPage endCursor }
+  nodes {
+    ... on CheckRun { name status conclusion }
+    ... on StatusContext { context state }
+  }`;
+
+const CHECK_CONTEXTS_QUERY = `
+  query($id: ID!, $cursor: String) {
+    node(id: $id) {
+      ... on Commit { statusCheckRollup { contexts(first: 100, after: $cursor) { ${CHECK_CONTEXTS_FIELDS} } } }
+    }
+  }`;
+
+function readGitHubConnection(query, fields, cursor, select, options) {
+  const args = ["api", "graphql", ...fields, "-f", `query=${query}`];
+  if (cursor !== undefined) args.push("-f", `cursor=${cursor}`);
+  const result = options.probe("gh", args, options);
+  if (result.status === "unavailable") return result;
+  if (!result.value?.data || result.value.errors?.length) return unavailable("github_graphql_error");
+  return available(select(result.value.data));
+}
+
+function readGitHubPages(readPage, pastWindow = () => false) {
+  const rows = [];
+  const cursors = new Set();
+  let cursor;
+  for (;;) {
+    const result = readPage(cursor);
+    if (result.status === "unavailable") return result;
+    const { nodes, pageInfo } = result.value ?? {};
+    if (!Array.isArray(nodes) || typeof pageInfo?.hasNextPage !== "boolean") return unavailable("invalid_github_page");
+    const boundary = nodes.findIndex(pastWindow);
+    if (boundary >= 0) return available([...rows, ...nodes.slice(0, boundary)]);
+    rows.push(...nodes);
+    if (!pageInfo.hasNextPage) return available(rows);
+    cursor = pageInfo.endCursor;
+    if (typeof cursor !== "string" || cursor.length === 0 || cursors.has(cursor))
+      return unavailable("invalid_github_cursor");
+    cursors.add(cursor);
+  }
+}
+
+function readPullRequests(states, pastWindow, options) {
+  // UPDATED_AT descending lets us stop the closed scan at the snapshot boundary.
+  const query = `
+    query($owner: String!, $name: String!, $cursor: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequests(first: 25, after: $cursor, states: [${states}], orderBy: {field: UPDATED_AT, direction: DESC}) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            number state createdAt updatedAt mergedAt
+            commits(last: 1) {
+              nodes { commit { id statusCheckRollup { contexts(first: 100) { ${CHECK_CONTEXTS_FIELDS} } } } }
+            }
+          }
+        }
+      }
+    }`;
+  return readGitHubPages(
+    (cursor) =>
+      readGitHubConnection(
+        query,
+        ["-F", "owner={owner}", "-F", "name={repo}"],
+        cursor,
+        (data) => data.repository?.pullRequests,
+        options,
+      ),
+    pastWindow,
+  );
+}
+
+function pullRequestRows(since, options) {
+  const open = readPullRequests("OPEN", undefined, options);
+  if (open.status === "unavailable") return open;
+  const closed = readPullRequests("CLOSED, MERGED", (pr) => Date.parse(pr.updatedAt) < since, options);
+  if (closed.status === "unavailable") return closed;
+  // A PR closed between the two reads counts once, with its closed state.
+  const rowsByNumber = new Map([...open.value, ...closed.value].map((pr) => [pr.number, pr]));
+  const rows = [];
+  for (const { commits, ...pr } of rowsByNumber.values()) {
+    const commit = commits.nodes[0]?.commit;
+    const contexts = commit?.statusCheckRollup?.contexts;
+    if (!contexts) {
+      rows.push({ ...pr, statusCheckRollup: [] });
+      continue;
+    }
+    const checks = readGitHubPages((cursor) =>
+      cursor === undefined
+        ? available(contexts)
+        : readGitHubConnection(
+            CHECK_CONTEXTS_QUERY,
+            ["-f", `id=${commit.id}`],
+            cursor,
+            (data) => data.node?.statusCheckRollup?.contexts,
+            options,
+          ),
+    );
+    if (checks.status === "unavailable") return checks;
+    rows.push({ ...pr, statusCheckRollup: checks.value });
+  }
+  return available(rows);
+}
+
+export function defaultProbes({
+  cwd = process.cwd(),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  now = new Date(),
+  probe = runJsonProbe,
+} = {}) {
   const taskList = (status) =>
     runJsonProbe("ha", ["task", "list", "--status", status, "--limit", "500", "--json"], { cwd, timeoutMs });
   return {
@@ -153,21 +267,7 @@ export function defaultProbes({ cwd = process.cwd(), timeoutMs = DEFAULT_TIMEOUT
           : [];
       return available([...activeRows, ...reviewRows]);
     },
-    prs: () =>
-      runJsonProbe(
-        "gh",
-        [
-          "pr",
-          "list",
-          "--state",
-          "all",
-          "--limit",
-          "100",
-          "--json",
-          "number,title,state,createdAt,mergedAt,updatedAt,reviews,statusCheckRollup",
-        ],
-        { cwd, timeoutMs },
-      ),
+    prs: () => pullRequestRows(new Date(now).getTime() - DEFAULT_WINDOW_HOURS * 3_600_000, { cwd, timeoutMs, probe }),
     colab: () => runJsonProbe("colab-pool", ["status", "--json"], { cwd, timeoutMs }),
   };
 }
@@ -272,7 +372,7 @@ function pullCiChecks(pr) {
   const checks = pr?.statusCheckRollup;
   if (!Array.isArray(checks)) return [];
   return checks.flatMap((check) => {
-    const conclusion = String(check?.conclusion ?? check?.status ?? "").toLowerCase();
+    const conclusion = String(check?.conclusion ?? check?.status ?? check?.state ?? "").toLowerCase();
     return conclusion ? [{ name: String(check?.name ?? check?.context ?? "unknown"), conclusion }] : [];
   });
 }
@@ -490,7 +590,7 @@ function loadDefaultHolds(repoRoot) {
 }
 
 export function collectSnapshot({ cwd = process.cwd(), now = new Date(), timeoutMs = DEFAULT_TIMEOUT_MS, holds } = {}) {
-  const probes = defaultProbes({ cwd, timeoutMs });
+  const probes = defaultProbes({ cwd, now, timeoutMs });
   return buildSnapshot({ probes, holds: holds ?? loadDefaultHolds(cwd), now });
 }
 

@@ -714,6 +714,32 @@ test("artifact task cwd stays in its package while permissions follow request, a
       binding,
     );
     assert.equal(installed.outcome, "applied", JSON.stringify(installed));
+    const readOnlyInstalled = await cell.run(
+      {
+        kind: "agent-install",
+        declaration: {
+          schema: "agent-declaration/v1",
+          id: "read-only-auditor",
+          name: "Read-only Auditor",
+          instructions: "Inspect and report without changing files.",
+          runtimes: [{ type: "codex" }],
+          permissionMode: "read-only",
+        },
+      },
+      binding,
+    );
+    assert.equal(readOnlyInstalled.outcome, "applied", JSON.stringify(readOnlyInstalled));
+    const auditReceipt = await cell.spawnRuntime(
+      {
+        runtimeInstanceId: definition.instanceId,
+        agentId: "read-only-auditor",
+        prompt: "Inspect the repository and report findings.",
+        dispatchKey: "read-only-auditor-on-bypass-instance",
+      },
+      binding,
+    );
+    assert.equal(auditReceipt.outcome, "applied", JSON.stringify(auditReceipt));
+    assert.equal(prepared?.permissionMode, "read-only");
     for (const [index, override] of [undefined, "bypass", "workspace-write", "read-only"].entries()) {
       const taskId = `task_package_${index}`;
       const packagePath = await createTask(cell, root, {
@@ -739,7 +765,7 @@ test("artifact task cwd stays in its package while permissions follow request, a
       else assert.match(prepared?.callbackRelayPath ?? "", /^\/tmp\/harness-anything-\d+\/r-[a-f0-9]{24}\.sock$/u);
       assert.ok(prepared?.prompt.includes(`Worker repository root: ${prepared.cwd}`));
     }
-    assert.equal(launches, 4);
+    assert.equal(launches, 5);
     const taskId = "task_package_code_control";
     await createTask(cell, root, { taskId, title: "Implement a code change" });
     const workerRoot = path.join(canonicalRoot(root), "worker-control");
@@ -826,7 +852,7 @@ test("artifact task cwd stays in its package while permissions follow request, a
       (error: unknown) =>
         error instanceof Error && "code" in error && error.code === "zcode_unattended_permission_mode_unsupported",
     );
-    assert.equal(launches, 8, "ZCode rejects unattended restricted modes before launch");
+    assert.equal(launches, 9, "ZCode rejects unattended restricted modes before launch");
   } finally {
     await cell?.close();
     removeTempRepository(root);
