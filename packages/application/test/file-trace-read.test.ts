@@ -286,7 +286,7 @@ test("ha trace resolves tasks by merge subject and by indexed submission SHA, wi
         assert.ok(filters.state === "in_effect" || filters.state === "superseded");
         assert.ok(filters.limit === 20 || filters.limit === 50);
       } else {
-        assert.equal(filters.state, undefined);
+        assert.ok(filters.state === "in_effect" || filters.state === "superseded");
         assert.equal(filters.withBody, false);
         assert.equal(filters.limit, 50);
       }
@@ -524,6 +524,22 @@ test("selectReviewTraceContext fails closed on mixed projection cuts", () => {
   );
 });
 
+test("review trace caps explicit decision limits at the stable maximum", () => {
+  const { projection, calls } = fixture(),
+    result = selectReviewTraceContext({
+      projection,
+      changedPaths: [PATH],
+      maxDecisions: Number.MAX_SAFE_INTEGER,
+    });
+
+  assert.ok(result.decisions.length <= 50);
+  const moduleRead = calls.find((call) => {
+    const filters = call.args as Record<string, unknown>;
+    return call.method === "listDecisions" && filters.modulePrefixes !== undefined && filters.state === "in_effect";
+  });
+  assert.equal((moduleRead?.args as Record<string, unknown> | undefined)?.limit, 200);
+});
+
 test("review trace connects bounded decision FTS probes to the standing-policy index", () => {
   const { projection, calls } = fixture(),
     activePolicy = {
@@ -541,17 +557,25 @@ test("review trace connects bounded decision FTS probes to the standing-policy i
         if (filters.state === "superseded")
           return {
             ...cut(),
-            decisions: [
-              {
-                ...decision("dec_THEME_OLD", "superseded", []),
-                decisionClass: "standing_policy",
-              } as StandingPolicyIndexRow,
-            ],
+            decisions:
+              filters.search === undefined
+                ? []
+                : [
+                    {
+                      ...decision("dec_THEME_OLD", "superseded", []),
+                      decisionClass: "standing_policy",
+                    } as StandingPolicyIndexRow,
+                  ],
           };
         if (filters.search !== undefined) {
           return {
             ...cut(),
-            decisions: filters.search === "merge" ? [activePolicy, ordinary] : [activePolicy],
+            decisions:
+              filters.search === "merge"
+                ? [activePolicy, ordinary]
+                : filters.search === "strategy"
+                  ? [activePolicy]
+                  : [],
           };
         }
         return { ...cut(), decisions: [] };
@@ -569,10 +593,11 @@ test("review trace connects bounded decision FTS probes to the standing-policy i
   ]), [["dec_THEME", "topic_keyword", ["merge", "strategy"]]]);
   assert.equal(result.supersededPoliciesFiltered, true);
   const topicQueries = calls.filter((call) => (call.args as Record<string, unknown>).search !== undefined);
-  assert.ok(topicQueries.length > 0 && topicQueries.length <= 8);
+  assert.ok(topicQueries.length > 0 && topicQueries.length <= 16);
   for (const query of topicQueries) {
-    assert.equal((query.args as Record<string, unknown>).state, undefined);
-    assert.equal((query.args as Record<string, unknown>).limit, 50);
+    const filters = query.args as Record<string, unknown>;
+    assert.ok(filters.state === "in_effect" || filters.state === "superseded");
+    assert.equal(filters.limit, 50);
   }
 });
 

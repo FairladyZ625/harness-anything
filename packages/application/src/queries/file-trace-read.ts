@@ -8,6 +8,7 @@ import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.t
 import {
   buildStandingPolicyIndex,
   matchStandingPolicyDiff,
+  MAX_STANDING_POLICY_MATCH_LIMIT,
   MAX_STANDING_POLICY_TOPIC_ROWS,
   normalizeTraceTargetPath,
   standingPolicyTopicKeywords,
@@ -464,18 +465,22 @@ function traceStandingPolicies(
     });
   reads.push(supersededRead);
   for (const row of supersededRead.decisions) rows.set(row.decisionId, row);
-  for (const topic of topicKeywords) {
-    const read = projection.listDecisions({
-      search: topic,
-      withBody: false,
-      limit: MAX_STANDING_POLICY_TOPIC_ROWS,
-    });
-    reads.push(read);
-    for (const row of read.decisions) {
-      if (!rows.has(row.decisionId)) rows.set(row.decisionId, row);
-      const matchedTopics = topicHitsByDecisionId.get(row.decisionId) ?? new Set<string>();
-      matchedTopics.add(topic);
-      topicHitsByDecisionId.set(row.decisionId, matchedTopics);
+  for (const state of ["in_effect", "superseded"] as const) {
+    for (const topic of topicKeywords) {
+      const read = projection.listDecisions({
+        state,
+        search: topic,
+        withBody: false,
+        limit: MAX_STANDING_POLICY_TOPIC_ROWS,
+      });
+      reads.push(read);
+      for (const row of read.decisions) {
+        if (!rows.has(row.decisionId)) rows.set(row.decisionId, row);
+        if (state !== "in_effect") continue;
+        const matchedTopics = topicHitsByDecisionId.get(row.decisionId) ?? new Set<string>();
+        matchedTopics.add(topic);
+        topicHitsByDecisionId.set(row.decisionId, matchedTopics);
+      }
     }
   }
   const topicHints = new Map([...topicHitsByDecisionId].map(([decisionId, topics]) => [decisionId, [...topics]] as const)),
@@ -760,7 +765,10 @@ export function selectReviewTraceContext(input: {
   readonly excludeDecisionIds?: readonly string[];
   readonly excludeFactRefs?: readonly string[];
 }): ReviewTraceSelection {
-  const maxDecisions = Math.max(0, Math.floor(input.maxDecisions ?? DEFAULT_REVIEW_MAX_DECISIONS));
+  const requestedMaxDecisions = input.maxDecisions ?? DEFAULT_REVIEW_MAX_DECISIONS,
+    maxDecisions = Number.isNaN(requestedMaxDecisions)
+      ? 0
+      : Math.max(0, Math.min(MAX_STANDING_POLICY_MATCH_LIMIT, Math.floor(requestedMaxDecisions)));
   const maxFacts = Math.max(0, Math.floor(input.maxFacts ?? DEFAULT_REVIEW_MAX_FACTS));
   const excludeDecisionIds = new Set(input.excludeDecisionIds ?? []);
   const excludeFactRefs = new Set(input.excludeFactRefs ?? []);
