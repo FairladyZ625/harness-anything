@@ -23,6 +23,18 @@ export * from "./ledger-audit-export.ts";
 export * from "./task-delivery-certificate.ts";
 export * from "./repo-cell-graph-view.ts";
 export * from "./file-trace-read.ts";
+export {
+  buildStandingPolicyIndex,
+  matchStandingPolicyDiff,
+  standingPolicyTopicKeywords,
+} from "./standing-policy-index.ts";
+export type {
+  StandingPolicyDiffMatches,
+  StandingPolicyIndex,
+  StandingPolicyIndexRow,
+  StandingPolicyMatch,
+  StandingPolicyMatchReason,
+} from "./standing-policy-index.ts";
 export * from "./repo-query-payload.ts";
 export * from "./repo-cell-read-payloads.ts";
 export * from "./evidence-payload.ts";
