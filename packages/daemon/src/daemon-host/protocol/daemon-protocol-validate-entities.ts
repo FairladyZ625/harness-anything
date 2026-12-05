@@ -1,10 +1,10 @@
-import { validateReviewDecisionChecks } from "@harness-anything/kernel/internal/domain/review.ts";
 import {
   executionStateWords,
   executionV1StateWords,
   leasePhaseWords,
   packageDispositionWords,
   reviewFindingCategoryWords,
+  reviewDecisionCheckStatusWords,
   reviewFindingDispositionWords,
   reviewFindingLabelWords,
   reviewReverifyModeWords,
@@ -540,6 +540,13 @@ export function review(value: unknown): boolean {
     nonEmpty(resolution.reviewId) &&
     nonEmpty(resolution.findingId) &&
     (resolution.resolution === "upheld" || resolution.resolution === "withdrawn");
+  const validDecisionCheck = (check: unknown): boolean =>
+    isJsonObject(check) &&
+    exactRecord(check, check.rationale === undefined ? ["ref", "status"] : ["ref", "status", "rationale"]) &&
+    nonEmpty(check.ref) &&
+    reviewDecisionCheckStatusWords.includes(check.status as (typeof reviewDecisionCheckStatusWords)[number]) &&
+    (check.status !== "not_applicable" || nonEmpty(check.rationale)) &&
+    (check.rationale === undefined || nonEmpty(check.rationale));
   return (
     recordWith(value, fields) &&
     Object.keys(value).every((field) => fields.includes(field) || optionalFields.includes(field)) &&
@@ -562,7 +569,8 @@ export function review(value: unknown): boolean {
     (value.findings === undefined || (Array.isArray(value.findings) && value.findings.every(validFinding))) &&
     (value.resolutions === undefined ||
       (Array.isArray(value.resolutions) && value.resolutions.every(validResolution))) &&
-    (value.decisionChecks === undefined || validateReviewDecisionChecks(value.decisionChecks).length === 0)
+    (value.decisionChecks === undefined ||
+      (Array.isArray(value.decisionChecks) && value.decisionChecks.every(validDecisionCheck)))
   );
 }
 

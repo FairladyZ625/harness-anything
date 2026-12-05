@@ -74,7 +74,7 @@ export {
   reviewsForExecution,
   reviewVerdicts,
 } from "./review.ts";
-export type { ReviewFindingV1, ReviewV1 } from "./review.ts";
+export type { ReviewDecisionCheckV1, ReviewFindingV1, ReviewV1 } from "./review.ts";
 
 export { reviewFindingLabels, reviewFindingCategories, reviewReverifyModes } from "./review.ts";
 export type { ReviewFindingCategory, ReviewFindingLabel, ReviewReverifyMode } from "./review.ts";
