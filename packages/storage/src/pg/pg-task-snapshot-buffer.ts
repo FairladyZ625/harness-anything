@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { dialectUpsertValuesSql, getClientDialectCapabilities } from "../postgres/dialect.ts";
+import type { TaskLifecycleSnapshot } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 
 export const PG_TASK_SNAPSHOT_BUFFER_MAX_ENTRIES = 20_000;
@@ -175,6 +176,13 @@ export class PgTaskSnapshotBuffer {
     return row
       ? { snapshot: JSON.parse(row.snapshot), rawLease: row.rawLease === null ? null : JSON.parse(row.rawLease) }
       : null;
+  }
+
+  /** Final in-memory task states for the rebuild digest, before the terminal flush clears rows. */
+  digestSnapshots(): TaskLifecycleSnapshot[] {
+    return [...this.rows.values()].map(
+      ({ snapshot }) => jsonbOrderedValue(JSON.parse(snapshot)) as TaskLifecycleSnapshot,
+    );
   }
 
   /** `reduceAndStoreTaskSnapshot` upsert: COALESCE keeps package path, creation and completion times. */
@@ -388,6 +396,18 @@ export class PgTaskSnapshotBuffer {
     this.rows.clear();
     this.flushed = true;
   }
+}
+
+/** PostgreSQL's jsonb object keys sort by UTF-8 byte length, then bytewise C collation. */
+function jsonbOrderedValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(jsonbOrderedValue);
+  if (value === null || typeof value !== "object") return value;
+  const entries = Object.entries(value).sort(([left], [right]) => {
+    const leftBytes = Buffer.from(left),
+      rightBytes = Buffer.from(right);
+    return leftBytes.byteLength - rightBytes.byteLength || Buffer.compare(leftBytes, rightBytes);
+  });
+  return Object.fromEntries(entries.map(([key, entry]) => [key, jsonbOrderedValue(entry)]));
 }
 
 const activeClientBuffers = new WeakMap<PoolClient, PgTaskSnapshotBuffer>();

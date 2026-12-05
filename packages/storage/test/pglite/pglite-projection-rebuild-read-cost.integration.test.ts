@@ -10,7 +10,9 @@ import { eventAt } from "../store/task-event-store.fixtures.ts";
 import { pgliteIntegrationSuite } from "./pglite-runtime.fixture.ts";
 
 const SOURCE_EVENTS_SQL =
-  "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision";
+    "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision",
+  TASK_SNAPSHOT_SCAN_SQL =
+    "SELECT snapshot FROM ha_task_snapshots WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 ORDER BY task_id";
 
 pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
   test("full replays do not rescan the source events for summary readiness", async () => {
@@ -87,10 +89,16 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
               client.query = raw as typeof client.query;
             }
             const sourceEventRows = reads.get(SOURCE_EVENTS_SQL),
+              fullTaskSnapshotScans = statements.filter((query) => query === TASK_SNAPSHOT_SCAN_SQL).length,
               wholeTableSummaryCheck = statements.find(
                 (query) => query.includes("ha_event_summary_state") && query.includes("summary_json IS NULL"),
               );
             assert.equal(sourceEventRows, 2_000);
+            assert.equal(
+              fullTaskSnapshotScans,
+              0,
+              `complete buffered replay must not read the full task snapshot table: ${JSON.stringify(Object.fromEntries(reads))}`,
+            );
             assert.equal(
               wholeTableSummaryCheck !== undefined,
               replay === 2,
@@ -101,7 +109,7 @@ pgliteIntegrationSuite("PGlite projection rebuild read cost", () => {
             const sqlRowsRead = [...reads.values()].reduce((total, rows) => total + rows, 0);
             if (replay !== 2)
               assert.ok(
-                sqlRowsRead <= 4_422,
+                sqlRowsRead <= 2_001,
                 `full replay SQL row reads exceeded the unchanged G38 slope budget: ${sqlRowsRead}; ${JSON.stringify(Object.fromEntries(reads))}`,
               );
           },

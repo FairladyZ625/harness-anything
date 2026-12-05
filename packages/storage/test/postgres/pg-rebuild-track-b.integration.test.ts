@@ -24,6 +24,7 @@ import { lifecycleFixture } from "../../../kernel/test/store/task-lifecycle-fixt
 import { eventAt } from "../store/task-event-store.fixtures.ts";
 import {
   materializePgProjectionEvent,
+  projectionStateDigest,
   rebuildPgProjection,
   rebuildPgProjectionStream,
 } from "../../src/pg/pg-task-event-materialize.ts";
@@ -397,6 +398,15 @@ test("Track B: buffered rebuild matches live materialization row for row with on
           client.query = raw as PoolClient["query"];
         }
         buffered = await snapshotAuditTables(client, bufferedScope);
+        const taskRows = buffered.tables.ha_task_snapshots as readonly {
+            readonly snapshot: Parameters<typeof projectionStateDigest>[0][number];
+          }[],
+          meta = await client.query<{ readonly state_digest: string }>(
+            `SELECT state_digest FROM ha_projection_meta
+             WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND projection_name='task/v1'`,
+            [bufferedScope.tenantId, bufferedScope.projectId, bufferedScope.policyEpoch],
+          );
+        assert.equal(meta.rows[0]?.state_digest, projectionStateDigest(taskRows.map(({ snapshot }) => snapshot)));
       },
       bufferedScope,
     );

@@ -417,6 +417,7 @@ export async function rebuildPgProjectionStream(
   attachPgProjectionValueBuffer(client, valueBuffer);
   attachPgTaskSnapshotBuffer(client, taskSnapshots);
   attachPgDocumentPointerBuffer(client, documents);
+  let bufferedStateDigest: `sha256:${string}` | undefined;
   try {
     for await (const batch of input.batches) {
       for (const event of batch.events) {
@@ -469,6 +470,9 @@ export async function rebuildPgProjectionStream(
     }
     await flushArtifacts();
     await valueBuffer.flush(client);
+    bufferedStateDigest =
+      input.stateDigest ??
+      (taskSnapshots.rowsWritten === 0 ? projectionStateDigest(taskSnapshots.digestSnapshots()) : undefined);
     await taskSnapshots.flush(client);
     await documents.flush(client);
   } finally {
@@ -490,14 +494,17 @@ export async function rebuildPgProjectionStream(
   // Refresh each surviving decision's search postings and review summary once at the final cut
   // instead of rewriting ha_decision_positions on every intermediate historical edit.
   await rebuildPgDecisionSearchAll(client, scope, { assumeEmpty: true, blobStore: input.blobStore });
-  const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? lastWatermark,
-    // Buffers were flushed above, so the table holds every final task row.
-    snapshots = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
+  const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? lastWatermark;
+  let stateDigest = bufferedStateDigest ?? input.stateDigest;
+  if (stateDigest === undefined) {
+    // Overflow flushes retain only the bounded in-memory remainder, so digest the authoritative rows in PG.
+    const snapshots = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
       `SELECT snapshot FROM ha_task_snapshots
        WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 ORDER BY task_id`,
       scopeValues,
-    ),
-    stateDigest = input.stateDigest ?? projectionStateDigest(snapshots.rows.map(({ snapshot }) => snapshot));
+    );
+    stateDigest = projectionStateDigest(snapshots.rows.map(({ snapshot }) => snapshot));
+  }
   await updateProjectionMeta(client, scope, lastWatermark, sourceHeadRevision, entityDeclarationWatermark);
   await client.query(
     `UPDATE ha_projection_meta SET state_digest = $1, source_revision = $2, schema_version = $3
