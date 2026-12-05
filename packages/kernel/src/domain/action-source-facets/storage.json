@@ -262,20 +262,6 @@
         "order": 41
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/store/task-event-store-factory.ts#attachSqliteWorktree.tree.retainRetiredPaths:e97785a1349ded226ebdaa0685609f50",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
-        "order": 1308
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/worktree-materialization.ts#createWorktreeSettlement.prepare.requirePreviousPaths:250ce9f0b3f0ac046e6ed592a799bd39",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
-        "order": 1291
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-relation-cycle-audit.ts#refreshPgRelationCycleAuditPage:074e64443e1e98ffd6fabadeda042050",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -1564,6 +1550,20 @@
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
         "order": 1297
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/task-event-store-factory.ts#attachSqliteWorktree.tree.retainRetiredPaths:e97785a1349ded226ebdaa0685609f50",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1308
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/worktree-materialization.ts#createWorktreeSettlement.prepare.requirePreviousPaths:250ce9f0b3f0ac046e6ed592a799bd39",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1291
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/writer-epoch.ts#openRepoEpochAuthority.acquire:184b9d5325b21b3a2581d54eae4eea17",

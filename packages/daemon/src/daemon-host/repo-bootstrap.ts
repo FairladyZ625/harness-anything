@@ -350,7 +350,9 @@ export function bootstrapRepo(
     plan = receiptPlan(input.repositoryPlan),
     next = verified
       ? initNext(rootDir, input.repoId, orphaned.length > 0, maintenanceDegraded)
-      : `Inspect published commit ${commit ?? "unknown"} before retrying init.`;
+      : boundBranch
+        ? `Inspect published commit ${commit ?? "unknown"} before retrying init.`
+        : "Inspect the materialized files before retrying init.";
   return {
     authoredBranch: boundBranch,
     outcome: verified ? (writtenDocuments.length || commit ? "applied" : "noop") : "indeterminate",
