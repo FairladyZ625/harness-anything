@@ -460,16 +460,17 @@ export async function proofFor(
     const node = typeof command.source === "object" && command.source.kind === "node" ? command.source.nodeId : null;
     if (binding.executionPrincipal || (node !== null && (!session?.azp || !session.scopes?.includes("consent")))) {
       const retry = `ha task review-consent ${command.taskId} --execution-id ${command.executionId} --review-id ${command.reviewId}`;
+      const remediation = binding.executionPrincipal
+        ? `Run ${retry} in a terminal on your edge node outside an agent runtime (sign in first with ha bootstrap --operation login if needed).`
+        : session?.azp?.startsWith("harness-node-")
+          ? `Sign in again on this edge node outside an agent runtime with ha bootstrap --operation login (or the edge GUI) so your personal session receives the node client's consent scope, then run: ${retry}.`
+          : `Sign in with your personal session on an edge node outside an agent runtime (ha bootstrap --operation login), then run: ${retry}. If signing in through a custom OAuth client, an identity administrator must grant it the consent client scope before you sign in again.`;
       throw cellCriterionError(
         "human_confirmation_required",
-        "Consent requires a personal session and a client granted the consent scope. " +
-          `On the center machine, open this repository's canonical checkout in a terminal outside an agent runtime, ` +
-          `sign in with your personal session, then run: ${retry}. ` +
-          "An edge GUI login uses the same node client; signing in again there does not grant consent scope. " +
-          "A remote client must be explicitly granted consent scope by the identity administrator.",
+        `Consent requires a personal session and a client granted the consent scope. ${remediation}`,
         "consent",
         "task-lifecycle-review-transitions/consent.validate",
-        [retry],
+        ["ha bootstrap --operation login", retry],
         {
           kind: "validation",
           entity: `task ${command.taskId} execution ${command.executionId}`,
@@ -477,7 +478,8 @@ export async function proofFor(
           actual: binding.executionPrincipal
             ? "runtime execution credential"
             : `source=node:${node}, ${session?.azp ? `client=${session.azp}, missing consent scope` : "no personal client"}`,
-          expectation: "a personal session from a client granted the consent scope",
+          expectation:
+            "a personal session from a client granted the consent scope (run ha bootstrap --operation login on your edge node outside an agent runtime, then rerun review-consent)",
         },
       );
     }
