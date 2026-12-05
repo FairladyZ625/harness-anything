@@ -662,6 +662,7 @@ test("NDJSON hydration keeps a bounded heap and does not read an existing blob",
     assert.equal(countRows(path.join(storeDir, "ledger.sqlite"), "event"), BULK_COUNT + 1);
     try {
       const retained = await runWorker(new URL("./fixtures/replica-seed-buffer-control.mjs", import.meta.url), {
+        execArgv: workerExecArgv(),
         resourceLimits: { maxOldGenerationSizeMb: 32, maxYoungGenerationSizeMb: 8 },
         workerData: { ndjsonPath, blobPath: blobFile },
       });

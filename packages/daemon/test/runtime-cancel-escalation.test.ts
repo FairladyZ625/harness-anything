@@ -1,6 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -27,6 +28,7 @@ test("a child that ignores SIGTERM is force-killed with its own group, and a sib
   const child = spawnHold(process.platform === "win32" ? holdScript() : ignoreTermScript());
   const sibling = spawnHold(holdScript());
   try {
+    await Promise.all([once(child.stdout!, "data"), once(sibling.stdout!, "data")]);
     openDispatchStream(rootDir, {
       dispatchId,
       taskId: null,
@@ -64,15 +66,19 @@ test("a child that ignores SIGTERM is force-killed with its own group, and a sib
 });
 
 function holdScript(): string {
-  return "setInterval(() => {}, 1000000);";
+  return 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000000);';
 }
 
 function ignoreTermScript(): string {
-  return "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000000);";
+  return 'process.on("SIGTERM", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000000);';
 }
 
 function spawnHold(script: string): ChildProcess {
-  const child = spawn(process.execPath, ["-e", script], { detached: true, stdio: "ignore", windowsHide: true });
+  const child = spawn(process.execPath, ["-e", script], {
+    detached: true,
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
+  });
   child.unref();
   if (!child.pid) throw new Error("The escalation fixture did not receive a pid.");
   return child;
