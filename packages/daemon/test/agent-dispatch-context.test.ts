@@ -765,7 +765,7 @@ test("artifact task cwd stays in its package while permissions follow request, a
       else assert.match(prepared?.callbackRelayPath ?? "", /^\/tmp\/harness-anything-\d+\/r-[a-f0-9]{24}\.sock$/u);
       assert.ok(prepared?.prompt.includes(`Worker repository root: ${prepared.cwd}`));
     }
-    assert.equal(launches, 4);
+    assert.equal(launches, 5);
     const taskId = "task_package_code_control";
     await createTask(cell, root, { taskId, title: "Implement a code change" });
     const workerRoot = path.join(canonicalRoot(root), "worker-control");
