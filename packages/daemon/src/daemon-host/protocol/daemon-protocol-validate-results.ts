@@ -480,6 +480,7 @@ export const writeReceiptFields = generatedWriteReceiptFields,
     "scheduleId",
     "schedule",
     "claimFence",
+    "versionWarning",
     // Task surface writes (release/amend/archive/supersede/delete/reopen/relate) already
     // return these on the CLI channel; repo.task.pin/unpin are named ingress onto the same
     // write, so the GUI envelope accepts exactly what that write path produces.
@@ -789,6 +790,21 @@ export function validateDaemonGuiCommandReceipt(value: unknown): readonly string
     errors.push(validationError(entityId, "controlRequestId", value.controlRequestId, "must be a non-empty string"));
   if (Object.hasOwn(value, "targetNodeId") && !nonEmpty(value.targetNodeId))
     errors.push(validationError(entityId, "targetNodeId", value.targetNodeId, "must be a non-empty string"));
+  if (
+    Object.hasOwn(value, "versionWarning") &&
+    (!exactRecord(value.versionWarning, ["centerBuildCommit", "localBuildCommit", "upgradeCommand"]) ||
+      !nonEmpty(value.versionWarning.centerBuildCommit) ||
+      !nonEmpty(value.versionWarning.localBuildCommit) ||
+      value.versionWarning.upgradeCommand !== "ha edge upgrade")
+  )
+    errors.push(
+      validationError(
+        entityId,
+        "versionWarning",
+        value.versionWarning,
+        "must contain centerBuildCommit, localBuildCommit, and upgradeCommand ha edge upgrade",
+      ),
+    );
   return errors;
 }
 
