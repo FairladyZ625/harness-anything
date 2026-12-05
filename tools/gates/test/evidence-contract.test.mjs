@@ -51,9 +51,9 @@ test("G18 rejects absolute thresholds and performance evidence without a compari
 });
 
 test("G17 returns N/A when an event makes no CI or performance claim", () => {
-  assert.deepEqual(evaluateEvidenceEvent({ pull_request: { body: "Documentation only." } }), {
-    status: "N/A",
-    claims: [],
-    errors: [],
-  });
+  const result = evaluateEvidenceEvent({ pull_request: { body: "Documentation only." } });
+  assert.equal(result.status, "N/A");
+  assert.deepEqual(result.claims, []);
+  assert.deepEqual(result.errors, []);
+  assert.deepEqual([result.e2eEvidence.level, result.e2eEvidence.source, result.warnings], [0, "none", []]);
 });
