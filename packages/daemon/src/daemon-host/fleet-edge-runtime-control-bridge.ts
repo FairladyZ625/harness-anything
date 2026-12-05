@@ -18,6 +18,7 @@ export function createFleetEdgeSteerReceiptPump(input: {
   readonly hasPending: () => boolean;
   readonly flushPending: () => Promise<void>;
   readonly retryDelayMs?: number;
+  readonly connectionRetryDelayMs?: (error: unknown) => number | undefined;
 }): FleetEdgeSteerReceiptPump {
   let inFlight: Promise<void> | null = null,
     dirty = false,
@@ -25,36 +26,37 @@ export function createFleetEdgeSteerReceiptPump(input: {
     retryTimer: NodeJS.Timeout | null = null;
   const retryDelayMs = input.retryDelayMs ?? 250;
 
-  const scheduleRetry = (): void => {
+  const scheduleRetry = (delayMs: number): void => {
     if (closed || retryTimer !== null) return;
     retryTimer = setTimeout(() => {
       retryTimer = null;
       trigger();
-    }, retryDelayMs);
+    }, delayMs);
     retryTimer.unref?.();
   };
 
-  const flushOnce = async (): Promise<{ readonly flushed: boolean }> => {
+  const flushOnce = async (): Promise<number | null> => {
     try {
       await input.flushPending();
-      return { flushed: true };
+      return null;
     } catch (error) {
-      console.error("[runtime-steer-receipts] background flush deferred:", error);
-      return { flushed: false };
+      const connectionDelay = input.connectionRetryDelayMs?.(error);
+      if (connectionDelay === undefined) console.error("[runtime-steer-receipts] background flush deferred:", error);
+      return Math.max(retryDelayMs, connectionDelay ?? 0);
     }
   };
 
   const trigger = (): void => {
     if (closed) return;
     dirty = true;
-    if (inFlight !== null) return;
+    if (inFlight !== null || retryTimer !== null) return;
     inFlight = (async () => {
       while (dirty && !closed) {
         dirty = false;
         if (!input.hasPending()) break;
-        const result = await flushOnce();
-        if (!result.flushed) {
-          if (input.hasPending()) scheduleRetry();
+        const retry = await flushOnce();
+        if (retry !== null) {
+          if (input.hasPending()) scheduleRetry(retry);
           break;
         }
       }

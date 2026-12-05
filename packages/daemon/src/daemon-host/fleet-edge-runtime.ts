@@ -1,4 +1,5 @@
 import type { DaemonRuntimePorts } from "./daemon-host-context.ts";
+import { createFleetEdgeConnectionBackoff, isFleetRuntimeConnectionFailure } from "./fleet-edge-runtime-backoff.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { enrichCausalContextWithLocalWorktrees } from "./repo-cell-trace-view.ts";
@@ -257,8 +258,22 @@ export function openFleetEdgeRuntime(input: {
       if (Date.parse(execution.expiresAt) <= nowMs) executionCredentials.delete(runtimeSessionId);
   };
   const trustedScheduleAgents = new Map<string, RuntimeAgent>();
+  let centerBackoff: { endpoint: string; gate: ReturnType<typeof createFleetEdgeConnectionBackoff> } | undefined;
+  const backoffForCenter = (request: FleetRuntimeLocation) => {
+    const endpoint = JSON.stringify([request.host, request.port]);
+    if (centerBackoff?.endpoint !== endpoint)
+      centerBackoff = {
+        endpoint,
+        gate: createFleetEdgeConnectionBackoff((error, delayMs) =>
+          console.error("[fleet-edge-runtime] Pending runtime work failed:", error, { retryInMs: delayMs }),
+        ),
+      };
+    return centerBackoff.gate;
+  };
   const workQueue = createFleetEdgeRuntimeWorkQueue((error) => {
-    console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
+    if (!isFleetRuntimeConnectionFailure(error) || centerBackoff?.gate.retryDelayMs() === undefined)
+      console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
+    else consumeKnownError(error);
     ready = null;
     adoptedOnce = false;
   });
@@ -491,13 +506,15 @@ export function openFleetEdgeRuntime(input: {
     async (query) => {
       const { runtimeReadPeer, request } = context();
       const connectionSignal = executionSignalContext.getStore()?.signal;
-      return (await readFleetOperationalClient({
-        ...runtimeReadPeer,
-        repoId: request.repoId,
-        method: "repo.agentRuntime.lifecycle.read",
-        payload: query,
-        ...(connectionSignal ? { connectionSignal } : {}),
-      })) as unknown as import("@harness-anything/kernel").DispatchLifecycleRead;
+      return (await backoffForCenter(request).run(() =>
+        readFleetOperationalClient({
+          ...runtimeReadPeer,
+          repoId: request.repoId,
+          method: "repo.agentRuntime.lifecycle.read",
+          payload: query,
+          ...(connectionSignal ? { connectionSignal } : {}),
+        }),
+      )) as unknown as import("@harness-anything/kernel").DispatchLifecycleRead;
     };
   const readTaskContext = async (taskId: string, purpose?: "settlement") => {
     const { runtimeReadPeer, request } = context();
@@ -941,15 +958,17 @@ export function openFleetEdgeRuntime(input: {
             nodeId: request.nodeId,
             timeoutMs: centerWriteWaitMs,
             write: () =>
-              runFleetRuntimeEventClient({
-                ...writePeer,
-                repoId: request.repoId,
-                opId: draft.opId,
-                eventType: draft.type,
-                payload: draft.payload,
-                ...(draft.resultBody === undefined ? {} : { resultBody: draft.resultBody }),
-                ...(draft.dispatchContext === undefined ? {} : { dispatchContext: draft.dispatchContext }),
-              }),
+              backoffForCenter(request).run(() =>
+                runFleetRuntimeEventClient({
+                  ...writePeer,
+                  repoId: request.repoId,
+                  opId: draft.opId,
+                  eventType: draft.type,
+                  payload: draft.payload,
+                  ...(draft.resultBody === undefined ? {} : { resultBody: draft.resultBody }),
+                  ...(draft.dispatchContext === undefined ? {} : { dispatchContext: draft.dispatchContext }),
+                }),
+              ),
           });
         } catch (error) {
           if (
@@ -1006,11 +1025,13 @@ export function openFleetEdgeRuntime(input: {
           nodeId: request.nodeId,
           timeoutMs: centerWriteWaitMs,
           write: () =>
-            runFleetEdgeRuntimeArchiveClient({
-              ...writePeer,
-              repoId: request.repoId,
-              archive: archive as unknown as Readonly<Record<string, unknown>>,
-            }),
+            backoffForCenter(request).run(() =>
+              runFleetEdgeRuntimeArchiveClient({
+                ...writePeer,
+                repoId: request.repoId,
+                archive: archive as unknown as Readonly<Record<string, unknown>>,
+              }),
+            ),
         });
         return response.receipt as { readonly outcome: string };
       },
@@ -1161,7 +1182,10 @@ export function openFleetEdgeRuntime(input: {
         repoId: request.repoId,
         nodeId: request.nodeId,
         timeoutMs: centerWriteWaitMs,
-        write: () => runFleetRuntimeEventClient({ ...writePeer, repoId: request.repoId, eventType, payload, opId }),
+        write: () =>
+          backoffForCenter(request).run(() =>
+            runFleetRuntimeEventClient({ ...writePeer, repoId: request.repoId, eventType, payload, opId }),
+          ),
       });
     },
     spawnLocalContinuation: async (payload, options) => {
@@ -1173,6 +1197,8 @@ export function openFleetEdgeRuntime(input: {
   const drainStoppedEdgeQueuedSteers = edgeQueuedSteer.drainStopped;
   const receiptPump = createFleetEdgeSteerReceiptPump({
     hasPending: () => hasPendingSteerReceipts(context().request.workspaceRoot),
+    connectionRetryDelayMs: (error) =>
+      isFleetRuntimeConnectionFailure(error) ? centerBackoff?.gate.retryDelayMs() : undefined,
     flushPending: async () => {
       const { request } = context();
       await spawner.flushPendingSteerReceipts(await controlBinding(request));
