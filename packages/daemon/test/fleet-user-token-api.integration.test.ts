@@ -171,7 +171,12 @@ for (const recovery of ["authorized-node", "center-personal-session"] as const)
       assert.equal(fixture.eventCount(), before, "the task stays open without a consent");
 
       if (recovery === "authorized-node") {
-        const edge = await fleetEdgeHostFixture(t, fixture, { centerPort: center.port, nodeId, repoId }),
+        const edge = await fleetEdgeHostFixture(t, fixture, {
+            centerPort: center.port,
+            nodeId,
+            repoId,
+            credential: "machine-secret",
+          }),
           dirtyReport = `${fixture.packagePath}/artifacts/reports/dispatch_edge_only.md`;
         await edge.command({ kind: "task-show", taskId });
         mkdirSync(path.dirname(path.join(edge.edgeRoot, "harness", ...dirtyReport.split("/"))), { recursive: true });

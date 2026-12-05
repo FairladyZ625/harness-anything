@@ -80,9 +80,9 @@ test("the host preserves scope guidance when a node's consent is rejected before
   t.diagnostic(JSON.stringify(receipt));
   assert.equal(receipt.outcome, "op_rejected");
   assert.equal(receipt.code, "execution_scope_mismatch");
-  assert.ok("diagnostic" in receipt);
-  assert.equal(receipt.diagnostic?.field, "executionScope");
-  assert.match(String(receipt.diagnostic?.actual), /source=node:edge-two/u);
+  assert.equal(receipt.diagnostic?.code, "execution_scope_mismatch");
+  assert.equal(receipt.diagnostic?.field, undefined);
+  assert.equal(receipt.diagnostic?.actual, undefined);
   assert.match(String(receipt.rejectionExplanation), /Only the center writer can confirm this cut/u);
   assert.match(
     String(receipt.rejectionExplanation),

@@ -79,12 +79,7 @@ import {
 import { readEdgeRepository } from "./fleet-edge-task-read.ts";
 import { runFleetEdgeDocSubmit } from "./fleet-edge-doc-submit.ts";
 
-const taskCommandsWithDocumentChanges = new Set([
-  "task-start",
-  "task-submit",
-  "task-complete",
-  "task-review-execution",
-]);
+const taskCommandsWithoutDocumentChanges = new Set(["task-review-consent", "task-rework", "task-annotate"]);
 
 export interface FleetEdgeTaskRequest {
   /** Daemon-close lifetime: aborting cancels in-flight center attempts and their retry budget. */
@@ -871,7 +866,7 @@ export async function runFleetEdgeTask(
     if (
       taskId === null ||
       workspaceRoot === null ||
-      !taskCommandsWithDocumentChanges.has(action.kind) ||
+      taskCommandsWithoutDocumentChanges.has(action.kind) ||
       isHistoricalTaskCleanupAction(action)
     )
       return null;
