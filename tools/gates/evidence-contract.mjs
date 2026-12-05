@@ -84,21 +84,12 @@ function readE2eEvidence(body) {
     for (const line of section.split(/\r?\n/u)) {
       const match = /^\s+- (`+)(.*)\1\s*$/u.exec(line);
       if (match === null) continue;
-      try {
-        const value = JSON.parse(match[2]);
-        if (typeof value === "string") changedFiles.push(value);
-      } catch (error) {
-        // The PR body renderer quotes paths as JSON. Malformed or legacy paths are ignored here.
-        consumeKnownError(error);
-      }
+      const value = JSON.parse(match[2]);
+      if (typeof value === "string") changedFiles.push(value);
     }
   }
   const verification = /^##[ \t]+Verification[ \t]*\r?\n([\s\S]*?)(?=^##[ \t]+|\s*$)/mu.exec(body);
   return { changedPaths: changedFiles, evidence: verification?.[1] ?? "" };
-}
-
-function consumeKnownError(error) {
-  if (!(error instanceof SyntaxError)) throw error;
 }
 
 function eventBody(event) {
