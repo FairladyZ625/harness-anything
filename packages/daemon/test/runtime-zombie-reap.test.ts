@@ -8,6 +8,7 @@ import {
   type DispatchLifecycleGroup,
   type DispatchLifecycleInput,
 } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { reduceRuntimeSession, type RuntimeSession } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { judgeRuntimeZombieReap } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { openRuntimeZombieReaper, reapLocalZombieSessions } from "../src/daemon-host/runtime-zombie-reaper.ts";
@@ -161,6 +162,7 @@ test("the center reaper publishes one abandonment and skips a live or cloud sess
 });
 
 test("an active local runtime beyond 120 minutes is retained, while a short silent slot is reclaimed", async () => {
+  assert.equal(daemonRuntimePolicy.defaultValue.runtime.nativePrintTimeout, "0");
   const admittedAt = "2026-12-03T02:13:00.000Z",
     nowIso = "2026-12-03T06:15:00.000Z",
     host = cell(sessionRow(admittedAt, null), admittedAt),
