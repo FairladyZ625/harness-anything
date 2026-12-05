@@ -627,7 +627,10 @@ export function invalidateTargetSwitchoverAttempt(input: {
         readonly repoId?: unknown;
         readonly nodeId?: unknown;
       };
-      if (parsed.schema === "fleet-edge-config/v2" && parsed.repoId === input.repoId) {
+      if (
+        (parsed.schema === "fleet-edge-config/v2" || parsed.schema === "fleet-edge-config/v1") &&
+        parsed.repoId === input.repoId
+      ) {
         if (input.expectedTargetNodeId !== undefined && parsed.nodeId !== input.expectedTargetNodeId) {
           return { targetNeverActivated: false, targetInvalidated: false, observedTargetEpoch };
         }

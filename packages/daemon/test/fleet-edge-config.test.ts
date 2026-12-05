@@ -86,8 +86,10 @@ test("writeFleetEdgeConfig separates 0o600 credential config from 0o644 non-secr
 
     const { viewRoot: _viewRoot, ...connectionOnly } = valid;
     for (const [detail, patch] of [
-      ["wrong schema", { schema: "fleet-edge-config/v1" }],
+      ["wrong schema", { schema: "fleet-edge-config/v0" }],
+      ["v1 missing viewRoot", { schema: "fleet-edge-config/v1" }],
       ["inline viewRoot", { schema: "fleet-edge-config/v2", viewRoot: "/data/view" }],
+      ["mismatched repoId", { schema: "fleet-edge-config/v2", repoId: "other-repo" }],
       ["missing host", { schema: "fleet-edge-config/v2", host: "" }],
       ["bad port", { schema: "fleet-edge-config/v2", port: 70000 }],
       ["zero quota", { schema: "fleet-edge-config/v2", quotaBytes: 0 }],
@@ -99,6 +101,28 @@ test("writeFleetEdgeConfig separates 0o600 credential config from 0o644 non-secr
       writeFileSync(configFile, JSON.stringify({ schema: "fleet-edge-config/v2", ...connectionOnly, ...patch }));
       assert.throws(() => readFleetEdgeConfig(userRoot, repoId), /fleet_edge_config_invalid|is invalid/u, detail);
     }
+    removeFleetEdgeConfig(userRoot, repoId);
+    mkdirSync(path.dirname(configFile), { recursive: true });
+    writeFileSync(
+      configFile,
+      JSON.stringify({ schema: "fleet-edge-config/v1", ...valid, viewRoot: "/data/migrated-view" }),
+    );
+    assert.equal(
+      readFleetEdgeReplicaView(userRoot, repoId),
+      null,
+      "replica locator has no v1 fallback and never reads fleet-edge.json",
+    );
+    const migrated = readFleetEdgeConfig(userRoot, repoId)!;
+    assert.deepEqual(migrated, { ...valid, viewRoot: "/data/migrated-view" });
+    const migratedCredentialConfig = JSON.parse(readFileSync(configFile, "utf8")) as Record<string, unknown>;
+    assert.equal(migratedCredentialConfig.schema, "fleet-edge-config/v2");
+    assert.equal(Object.hasOwn(migratedCredentialConfig, "viewRoot"), false);
+    assert.deepEqual(readFleetEdgeReplicaView(userRoot, repoId), {
+      repoId,
+      nodeId: "edge-1",
+      viewRoot: "/data/migrated-view",
+    });
+    writeFleetEdgeConfig(userRoot, repoId, valid);
     writeFileSync(configFile, "{not json");
     assert.throws(() => readFleetEdgeConfig(userRoot, repoId), /not valid JSON/u);
     assert.deepEqual(

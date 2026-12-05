@@ -177,13 +177,16 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     throw new FleetEdgeConfigError("fleet_edge_config_invalid", `Fleet edge config at ${file} is invalid: ${detail}`);
   };
   if (value === null || typeof value !== "object" || Array.isArray(value)) fail("the config must be a JSON object");
-  const row = value as Record<string, unknown>;
-  if (row.schema !== "fleet-edge-config/v2") fail("the top-level schema must be fleet-edge-config/v2");
-  if (Object.hasOwn(row, "viewRoot")) fail("viewRoot moved to fleet-edge-replica-view/v1");
+  const row = value as Record<string, unknown>,
+    legacySchema = row.schema === "fleet-edge-config/v1";
+  if (!legacySchema && row.schema !== "fleet-edge-config/v2") fail("the top-level schema must be fleet-edge-config/v2");
+  if (!legacySchema && Object.hasOwn(row, "viewRoot")) fail("viewRoot moved to fleet-edge-replica-view/v1");
   const text = (field: string): string | undefined =>
     typeof row[field] === "string" && (row[field] as string).length > 0 ? (row[field] as string) : undefined;
   for (const field of ["repoId", "host", "caPath", "nodeId", "credential"])
     if (!text(field)) fail(`${field} must be a non-empty string`);
+  if (text("repoId") !== repoId) fail(`repoId (${text("repoId")}) does not match requested repository (${repoId})`);
+  if (legacySchema && !text("viewRoot")) fail("viewRoot must be a non-empty string");
   if (Object.hasOwn(row, "assignmentId") || Object.hasOwn(row, "rosterPath"))
     fail("Static fleet assignments are retired.");
   if (row.spkiSha256 !== undefined && (typeof row.spkiSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(row.spkiSha256)))
@@ -220,11 +223,23 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     if (!parsedAnchors.ok) return fail(parsedAnchors.detail);
     trustAnchors = parsedAnchors.value;
   }
-  const replicaView = readFleetEdgeReplicaView(userRoot, text("repoId")!, remoteEdgeRoot);
-  if (!replicaView) return fail(`missing replica view at ${fleetEdgeReplicaViewPath(userRoot, text("repoId")!)}`);
-  if (replicaView.repoId !== text("repoId") || replicaView.nodeId !== text("nodeId"))
-    fail("replica view repoId/nodeId does not match fleet-edge.json");
-  return {
+  let viewRoot: string;
+  if (legacySchema) {
+    viewRoot = text("viewRoot")!;
+    const existingView = readFleetEdgeReplicaView(userRoot, repoId, remoteEdgeRoot);
+    if (
+      existingView &&
+      (existingView.repoId !== repoId || existingView.nodeId !== text("nodeId") || existingView.viewRoot !== viewRoot)
+    )
+      fail("replica view repoId/nodeId/viewRoot does not match fleet-edge.json");
+  } else {
+    const replicaView = readFleetEdgeReplicaView(userRoot, repoId, remoteEdgeRoot);
+    if (!replicaView) return fail(`missing replica view at ${fleetEdgeReplicaViewPath(userRoot, repoId)}`);
+    if (replicaView.repoId !== repoId || replicaView.nodeId !== text("nodeId"))
+      fail("replica view repoId/nodeId does not match fleet-edge.json");
+    viewRoot = replicaView.viewRoot;
+  }
+  const config: FleetEdgeConfig = {
     repoId: text("repoId")!,
     host: text("host")!,
     port,
@@ -242,13 +257,15 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     credential: text("credential")!,
     ...(writerEpoch === undefined ? {} : { writerEpoch }),
     ...(row.resumeOnly === true ? { resumeOnly: true } : {}),
-    viewRoot: replicaView.viewRoot,
+    viewRoot,
     quotaBytes,
     ...(waitTimeoutMs !== undefined ? { waitTimeoutMs } : {}),
     ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
     ...(maxLagRevisions !== undefined ? { maxLagRevisions } : {}),
     ...(typeof row.deliveryBundle === "boolean" ? { deliveryBundle: row.deliveryBundle } : {}),
   };
+  if (legacySchema) writeFleetEdgeConfig(userRoot, repoId, config);
+  return config;
 }
 /** Writes the non-secret replica view locator (`0o644`) and machine credential config (`0o600`). */
 export function writeFleetEdgeConfig(userRoot: string, repoId: string, config: FleetEdgeConfig): void {
