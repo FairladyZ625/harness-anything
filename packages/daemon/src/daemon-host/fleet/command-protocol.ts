@@ -246,7 +246,15 @@ export type FleetFrameV1 =
   | Msg<"fleet.disaster-backup.read/v1", { repoId: string; manifestSha256: string; sha256: string; offset: number }>
   | Msg<
       "fleet.disaster-backup.read.result/v1",
-      { inReplyTo: string; repoId: string; sha256: string; offset: number; size: number; dataBase64: string }
+      {
+        inReplyTo: string;
+        repoId: string;
+        sha256: string;
+        offset: number;
+        size: number;
+        encoding: "identity" | "gzip";
+        dataBase64: string;
+      }
     >
   | Msg<"fleet.blob.get/v1", { repoId: string; sha256: string; offset?: number; length?: number }>
   | Msg<
@@ -1293,6 +1301,7 @@ const schemas: Readonly<Record<string, FrameCheck>> = {
     sha256: sha64,
     offset: uint,
     size: uint,
+    encoding: one("identity", "gzip"),
     dataBase64: disasterBackupData,
   }),
   "fleet.blob.get/v1": optionalShape(

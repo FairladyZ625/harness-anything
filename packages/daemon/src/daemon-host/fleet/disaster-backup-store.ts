@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -7,7 +6,7 @@ import {
   type FleetBackupCut,
   type FleetBackupObject,
 } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
-import { consumeKnownError } from "@harness-anything/kernel";
+import { consumeKnownError, sha256Bytes, sha256Text } from "@harness-anything/kernel";
 import { removeFileDurably, writeFileDurablyStream } from "@harness-anything/storage";
 import { acquireDaemonProcessLock } from "../daemon-singleton.ts";
 import { openBackupBytes, sealBackupBytes, verifyBackupBytes } from "./disaster-backup-crypto.ts";
@@ -15,7 +14,7 @@ import { openBackupBytes, sealBackupBytes, verifyBackupBytes } from "./disaster-
 const maxManifestBytes = 128 * 1024 * 1024;
 const cutName = /^([0-9]{17})-([0-9a-f]{64})\.cut$/u;
 
-export interface FleetBackupStoreInput {
+interface FleetBackupStoreInput {
   readonly userRoot: string;
   readonly repoId: string;
   readonly nodeId: string;
@@ -23,7 +22,7 @@ export interface FleetBackupStoreInput {
   readonly signal?: AbortSignal;
 }
 
-export interface FleetBackupSource {
+interface FleetBackupSource {
   latest(): Promise<FleetBackupObject>;
   read(object: FleetBackupObject): AsyncIterable<Uint8Array>;
 }
@@ -65,10 +64,6 @@ async function manifestBytes(chunks: AsyncIterable<Uint8Array>): Promise<Buffer>
   return Buffer.concat(buffers, size);
 }
 
-function digestOf(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 function nameForCut(cut: FleetBackupCut, digest: string): string {
   return `${cut.completedAt.replace(/\D/gu, "")}-${digest}.cut`;
 }
@@ -79,12 +74,12 @@ async function withBackupStore<T>(
     root: string;
     cutsDir: string;
     names: string[];
-    readCut: (name: string) => Promise<FleetBackupCut>;
+    readCut: (name: string) => Promise<{ cut: FleetBackupCut; bytes: Buffer }>;
     aad: (digest: string, kind: "cut" | "object") => string;
   }) => Promise<T>,
 ): Promise<T> {
   const scope = JSON.stringify([input.repoId, input.nodeId]),
-    root = path.resolve(input.userRoot, "fleet", "disaster-backups", digestOf(Buffer.from(scope))),
+    root = path.resolve(input.userRoot, "fleet", "disaster-backups", sha256Text(scope)),
     cutsDir = path.join(root, "cuts"),
     aad = (digest: string, kind: "cut" | "object") => JSON.stringify(["fleet-backup/v1", scope, kind, digest]);
   const lock = await acquireDaemonProcessLock(path.join(root, "backup.lock"));
@@ -99,9 +94,9 @@ async function withBackupStore<T>(
       const digest = cutName.exec(name)![2]!,
         bytes = await manifestBytes(openBackupBytes(path.join(cutsDir, name), input.key, aad(digest, "cut"))),
         cut = decodeFleetBackupCut(JSON.parse(bytes.toString("utf8")), input.repoId);
-      if (digestOf(bytes) !== digest || nameForCut(cut, digest) !== name)
+      if (sha256Bytes(bytes) !== digest || nameForCut(cut, digest) !== name)
         throw new Error("Stored Fleet backup cut identity disagrees with its manifest.");
-      return cut;
+      return { cut, bytes };
     };
     return await act({ root, cutsDir, names, readCut, aad });
   } finally {
@@ -143,7 +138,7 @@ export async function pullDisasterBackup(
       verified = new Map<string, number>(),
       survivingNames = new Set(retained);
     for (const otherName of names) {
-      const previous = await readCut(otherName);
+      const { cut: previous } = await readCut(otherName);
       for (const file of previous.files) {
         verified.set(file.sha256, file.size);
         if (survivingNames.has(otherName)) live.add(file.sha256);
@@ -201,7 +196,7 @@ export async function stageDisasterBackupRestore(
       (entry) => input.manifestSha256 === undefined || cutName.exec(entry)![2] === input.manifestSha256,
     );
     if (!name) throw new Error("No matching Fleet disaster backup is retained for this node and repository.");
-    const cut = await readCut(name);
+    const { cut, bytes: manifest } = await readCut(name);
     const directory = await /* @gate-identity state-store/settings.fleet-disaster-backups */ mkdtemp(
       path.join(path.resolve(input.isolationRoot), "fleet-restore-"),
     );
@@ -214,6 +209,13 @@ export async function stageDisasterBackupRestore(
           verifyBackupBytes(bytes, file, input.signal),
         );
       }
+      const receipt = async function* () {
+        yield manifest;
+      };
+      await /* @gate-identity state-store/settings.fleet-disaster-backups */ writeFileDurablyStream(
+        path.join(directory, "manifest.json"),
+        receipt(),
+      );
       return { directory, manifestSha256: cutName.exec(name)![2]!, revision: cut.revision, headDigest: cut.headDigest };
     } catch (error) {
       await /* @gate-identity state-store/settings.fleet-disaster-backups */ rm(directory, {

@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import type { FleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
 import { fleetEdgeConfigDir, FleetEdgeConfigError, readFleetEdgeConfig } from "../client/fleet-edge-config.ts";
 import { readLocalState } from "../repo-cell-settings-state.ts";
@@ -15,6 +17,7 @@ export type EdgeDisasterBackupRequest = {
   | { readonly operation: "pull" }
   | { readonly operation: "restore"; readonly isolationRoot: string; readonly manifestSha256?: string }
 );
+const decompress = promisify(gunzip);
 
 function backupSource(session: FleetPeer, repoId: string) {
   let manifestSha256: string | undefined;
@@ -54,7 +57,8 @@ function backupSource(session: FleetPeer, repoId: string) {
           reply.size !== object.size
         )
           throw new Error("Fleet disaster backup range disagrees with the requested object.");
-        const data = Buffer.from(reply.dataBase64, "base64");
+        const encoded = Buffer.from(reply.dataBase64, "base64"),
+          data = reply.encoding === "gzip" ? await decompress(encoded, { maxOutputLength: expectedLength }) : encoded;
         if (data.length !== expectedLength) throw new Error("Fleet disaster backup range has an invalid length.");
         offset += data.length;
         yield data;

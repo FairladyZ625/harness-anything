@@ -212,6 +212,7 @@ export const settingsDefaultsPolicy = {
   sources: [
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_RESTORE_DRILL_RETENTION:f65d4c03fdb23816ffc6f1153afe26bb",
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_FLEET_BACKUP_RETENTION:8bb86bb78c7570a529df80eee34edf7e",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/disaster-backup-store.ts#pullDisasterBackup:7c11c5327959e3da0a4d879999b8148f",
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_DISPATCH_ARCHIVE_RETENTION_DAYS:99044643ea5103c4d70c595b2ab8312e",
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_PROVIDER_HANDSHAKE_TIMEOUT_MS:40d13c1ad89cc55da9a028bd8b3cb724",
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_GUI_CONNECT_TIMEOUT_MS:f10559f5268a3f8d142490901ca1b9d1",

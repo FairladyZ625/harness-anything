@@ -6,7 +6,7 @@ export interface FleetBackupObject {
   readonly size: number;
 }
 
-export interface FleetBackupFile extends FleetBackupObject {
+interface FleetBackupFile extends FleetBackupObject {
   readonly path: string;
 }
 

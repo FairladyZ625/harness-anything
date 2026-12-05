@@ -1,7 +1,8 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { open } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { createGunzip, createGzip } from "node:zlib";
+import { createBytesDigestAccumulator } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import type { FleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
 
 const ivSize = 12;
@@ -20,17 +21,17 @@ export async function* verifyBackupBytes(
   expected: FleetBackupObject,
   signal?: AbortSignal,
 ): AsyncGenerator<Uint8Array> {
-  const hash = createHash("sha256");
+  const hash = createBytesDigestAccumulator("sha256");
   let received = 0;
   for await (const chunk of input) {
     signal?.throwIfAborted();
     received += chunk.length;
     if (received > expected.size) throw new Error("Fleet backup exceeds the declared object size.");
-    hash.update(chunk);
+    hash.feed(chunk);
     yield chunk;
   }
   signal?.throwIfAborted();
-  if (received !== expected.size || hash.digest("hex") !== expected.sha256)
+  if (received !== expected.size || hash.digest() !== `sha256:${expected.sha256}`)
     throw new Error("Fleet backup object digest or length mismatch.");
 }
 

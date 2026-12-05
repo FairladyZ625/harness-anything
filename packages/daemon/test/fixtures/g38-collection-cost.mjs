@@ -798,6 +798,12 @@ export const COLLECTION_PROBES = Object.freeze({
     dimension: "backup-objects",
     run: measureDisasterBackupPull,
   },
+  "daemon-fleet-edge-backup-pull:retained-backup-cuts": {
+    action: "daemon-fleet-edge-backup-pull",
+    dimension: "retained-backup-cuts",
+    growth: "constant",
+    run: (root, size) => measureDisasterBackupPull(root, size, true),
+  },
   // dec_4276A0CEACD4D402F122295925 CH2: advance a fixed delta after already synthesized history.
   "dossier-synthesize:accepted-history": {
     action: "dossier-synthesize",

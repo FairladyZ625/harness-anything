@@ -1,6 +1,8 @@
-import { createHash } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
+import { sha256Text } from "@harness-anything/kernel";
 import { decodeFleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
 import { mid } from "./center-transport.ts";
 import { FleetFault, type SessionWindow } from "./center-types.ts";
@@ -10,6 +12,7 @@ type BackupRequest = Extract<
   FleetFrameV1,
   { schema: "fleet.disaster-backup.latest/v1" | "fleet.disaster-backup.read/v1" }
 >;
+const compress = promisify(gzip);
 
 /** Read from the operator's immutable publication directory after device admission. */
 export async function readCenterDisasterBackup(input: {
@@ -21,7 +24,7 @@ export async function readCenterDisasterBackup(input: {
   readonly signal: AbortSignal;
 }): Promise<FleetFrameV1> {
   const { frame, signal } = input,
-    repoKey = createHash("sha256").update(frame.repoId).digest("hex"),
+    repoKey = sha256Text(frame.repoId),
     root = path.join(input.stateRoot, "disaster-backups", repoKey);
   let grants: unknown;
   try {
@@ -65,13 +68,16 @@ export async function readCenterDisasterBackup(input: {
         { bytesRead } = await file.read(bytes, 0, length, frame.offset);
       if (bytesRead !== length)
         throw new FleetFault("backup_unavailable", "Fleet disaster backup object changed.", true);
+      const compressed = await compress(bytes),
+        useCompressed = compressed.length < bytes.length;
       return {
         schema: "fleet.disaster-backup.read.result/v1",
         ...reply,
         sha256: frame.sha256,
         offset: frame.offset,
         size: stat.size,
-        dataBase64: bytes.toString("base64"),
+        encoding: useCompressed ? "gzip" : "identity",
+        dataBase64: (useCompressed ? compressed : bytes).toString("base64"),
       };
     } finally {
       await file.close();

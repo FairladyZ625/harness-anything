@@ -19,7 +19,7 @@ const headDigest = `sha256:${"2".repeat(64)}`;
 const sha256 = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 function backup(revision: number, pg = Buffer.from(`postgres ${revision}`)) {
-  const document = Buffer.from("silo document from the completed cut\n"),
+  const document = Buffer.from("silo document from the completed cut\n".repeat(8)),
     rbac = Buffer.from("exported RBAC fixture\n"),
     contents = new Map<string, Buffer>();
   const add = (bytes: Buffer, logical?: string) => {
@@ -100,6 +100,7 @@ test("verified atomic pulls reuse objects, retain complete cuts and isolate edge
   const recovery = await restore(two.descriptor.sha256);
   assert.equal(recovery.revision, 2);
   assert.equal(recovery.headDigest, headDigest);
+  assert.equal(sha256(await readFile(path.join(recovery.directory, "manifest.json"))), two.descriptor.sha256);
   assert.deepEqual(await readFile(path.join(recovery.directory, two.files[1]!.path)), two.document);
   assert.equal((await restore(undefined, edgeB)).revision, 1);
 
@@ -197,6 +198,7 @@ test("a backup edge reads a completed cut over real Fleet TLS without entering t
     });
     assert.equal(restored.headDigest, headDigest);
     assert.deepEqual(await readFile(path.join(String(restored.directory), cut.files[0]!.path)), pg);
+    assert.deepEqual(await readFile(path.join(String(restored.directory), cut.files[1]!.path)), cut.document);
   } finally {
     await center.close();
   }

@@ -8,7 +8,7 @@ import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-rep
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-export async function measureDisasterBackupPull(rootDir, size) {
+export async function measureDisasterBackupPull(rootDir, size, retentionOnly = false) {
   const { pullDisasterBackup } = await import(
     pathToFileURL(path.join(rootDir, "packages/daemon/src/daemon-host/fleet/disaster-backup-store.ts")).href
   );
@@ -59,7 +59,12 @@ export async function measureDisasterBackupPull(rootDir, size) {
     assert.equal(incremental.pulledBytes, increment.size);
     assert.equal(repeated.pulledObjects, 0);
     assert.equal(retained.retainedCuts, 3);
-    return { size, counts: { pulledObjects, pulledBytes, retainedCuts: retained.retainedCuts } };
+    return {
+      size,
+      counts: retentionOnly
+        ? { retainedCuts: retained.retainedCuts, pulledObjects: retained.pulledObjects }
+        : { pulledObjects, pulledBytes },
+    };
   } finally {
     removeTempRepository(root);
   }
