@@ -99,7 +99,8 @@ export function readAgentDeclarationResolution(input: {
     input.userRoot !== undefined && input.repoId !== undefined
       ? readLocalAgentRecord(input.userRoot, input.repoId, input.agentId)
       : null;
-  const entityStore = input.entityStore ?? openEntityStore(input.rootDir);
+  const ownedEntityStore = input.entityStore === undefined ? openEntityStore(input.rootDir) : null,
+    entityStore = input.entityStore ?? ownedEntityStore!;
   let stored: ReturnType<AgentDeclarationReader["get"]>;
   try {
     stored = entityStore.get("agent", input.agentId);
@@ -108,6 +109,8 @@ export function readAgentDeclarationResolution(input: {
     // never a silent fallthrough to the bundled layer: installed shadows bundled by design.
     if ((error as { readonly code?: unknown }).code !== "invalid_entity_contract") throw error;
     throw agentDeclarationInvalidError(input.agentId, error);
+  } finally {
+    ownedEntityStore?.close();
   }
   if (
     localRecord &&
