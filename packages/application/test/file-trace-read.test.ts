@@ -13,6 +13,7 @@ import {
   type GitHistoryPort,
   type TraceProjection,
 } from "../src/queries/file-trace-read.ts";
+import type { StandingPolicyIndexRow } from "../src/queries/standing-policy-index.ts";
 
 const TASK_A = "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   TASK_B = "task_bbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -277,13 +278,19 @@ test("ha trace resolves tasks by merge subject and by indexed submission SHA, wi
       const query = call.args as { taskIds?: unknown[]; submissionCommitShas?: unknown[] };
       assert.ok(query.taskIds !== undefined || query.submissionCommitShas !== undefined, JSON.stringify(query));
     }
-    if (call.method === "listDecisions")
-      assert.deepEqual(call.args, {
-        state: "in_effect",
-        modulePrefixes: traceModulePrefixes(PATH),
-        withBody: false,
-        limit: 20,
-      });
+    if (call.method === "listDecisions") {
+      const filters = call.args as Record<string, unknown>;
+      if (filters.search === undefined) {
+        assert.deepEqual(filters.modulePrefixes, traceModulePrefixes(PATH));
+        assert.equal(filters.withBody, false);
+        assert.ok(filters.state === "in_effect" || filters.state === "superseded");
+        assert.ok(filters.limit === 20 || filters.limit === 50);
+      } else {
+        assert.equal(filters.state, undefined);
+        assert.equal(filters.withBody, false);
+        assert.equal(filters.limit, 50);
+      }
+    }
     if (call.method === "readDecisions") assert.equal((call.args as { withBody?: boolean }).withBody, false);
     if (call.method === "searchFacts") {
       const filters = call.args as Record<string, unknown>;
@@ -295,6 +302,39 @@ test("ha trace resolves tasks by merge subject and by indexed submission SHA, wi
     calls.find((call) => call.method === "readTaskIndex" && "submissionCommitShas" in (call.args as object))?.args,
     { submissionCommitShas: [SQUASH, PARENT] },
   );
+});
+
+test("ha trace returns indexed standing-policy matches and states the superseded filter", () => {
+  const { projection, calls } = fixture(),
+    activePolicy = {
+      ...decision("dec_STANDING", "in_effect", ["packages/daemon/src"]),
+      decisionClass: "standing_policy",
+    } as StandingPolicyIndexRow,
+    supersededPolicy = {
+      ...decision("dec_OLD", "superseded", ["packages/daemon/src"]),
+      decisionClass: "standing_policy",
+    } as StandingPolicyIndexRow,
+    reviewableProjection = {
+      ...projection,
+      listDecisions: (filters: Record<string, unknown>) => {
+        calls.push({ method: "listDecisions", args: filters });
+        return { ...cut(), decisions: filters.state === "superseded" ? [supersededPolicy] : [activePolicy] };
+      },
+    } as unknown as TraceProjection,
+    result = traceFileCausalHistory({
+      projection: reviewableProjection,
+      path: PATH,
+      gitHistory: { readPathHistory: () => ({ availability: "available", stdout: "" }) },
+    });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(
+    result.standingPolicies.map(({ decisionId, matchReason }) => [decisionId, matchReason]),
+    [["dec_STANDING", "module_prefix"]],
+  );
+  assert.equal(result.supersededPoliciesFiltered, true);
+  assert.ok(calls.some((call) => (call.args as Record<string, unknown>).search === "observed"));
 });
 
 test("git failures surface as structured unavailability while projection-only lookups still answer", () => {
@@ -482,4 +522,68 @@ test("selectReviewTraceContext fails closed on mixed projection cuts", () => {
       }),
     /multiple event projection cuts/u,
   );
+});
+
+test("review trace connects bounded decision FTS probes to the standing-policy index", () => {
+  const { projection, calls } = fixture(),
+    activePolicy = {
+      ...decision("dec_THEME", "in_effect", []),
+      decisionClass: "standing_policy",
+    } as StandingPolicyIndexRow,
+    ordinary = {
+      ...decision("dec_ORDINARY", "in_effect", []),
+      decisionClass: "ordinary",
+    } as StandingPolicyIndexRow,
+    reviewProjection = {
+      ...projection,
+      listDecisions: (filters: Record<string, unknown>) => {
+        calls.push({ method: "listDecisions", args: filters });
+        if (filters.state === "superseded")
+          return {
+            ...cut(),
+            decisions: [
+              {
+                ...decision("dec_THEME_OLD", "superseded", []),
+                decisionClass: "standing_policy",
+              } as StandingPolicyIndexRow,
+            ],
+          };
+        if (filters.search !== undefined) {
+          return {
+            ...cut(),
+            decisions: filters.search === "merge" ? [activePolicy, ordinary] : [activePolicy],
+          };
+        }
+        return { ...cut(), decisions: [] };
+      },
+    } as unknown as TraceProjection,
+    result = selectReviewTraceContext({
+      projection: reviewProjection,
+      changedPaths: ["packages/application/src/queries/merge-strategy.ts"],
+    });
+
+  assert.deepEqual(result.standingPolicies.map(({ decisionId, matchReason, matchedTopics }) => [
+    decisionId,
+    matchReason,
+    matchedTopics,
+  ]), [["dec_THEME", "topic_keyword", ["merge", "strategy"]]]);
+  assert.equal(result.supersededPoliciesFiltered, true);
+  const topicQueries = calls.filter((call) => (call.args as Record<string, unknown>).search !== undefined);
+  assert.ok(topicQueries.length > 0 && topicQueries.length <= 8);
+  for (const query of topicQueries) {
+    assert.equal((query.args as Record<string, unknown>).state, undefined);
+    assert.equal((query.args as Record<string, unknown>).limit, 50);
+  }
+});
+
+test("empty review diff returns before projection reads", () => {
+  const { projection, calls } = fixture();
+  for (const changedPaths of [[], ["../outside.ts", "C:\\outside.ts"]]) {
+    const result = selectReviewTraceContext({ projection, changedPaths });
+    assert.deepEqual(result.paths, []);
+    assert.deepEqual(result.reads, []);
+    assert.equal(result.projectionCut, undefined);
+    assert.deepEqual(result.standingPolicies, []);
+  }
+  assert.equal(calls.length, 0);
 });

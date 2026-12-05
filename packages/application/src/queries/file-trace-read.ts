@@ -4,8 +4,20 @@ import type {
   TaskIndexProjectionRow,
   TaskProjectionQueries,
 } from "@harness-anything/kernel";
-import { normalizeRepoPath } from "@harness-anything/kernel/internal/domain/production-delta.ts";
 import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.ts";
+import {
+  buildStandingPolicyIndex,
+  matchStandingPolicyDiff,
+  MAX_STANDING_POLICY_TOPIC_ROWS,
+  normalizeTraceTargetPath,
+  standingPolicyTopicKeywords,
+  traceModulePrefixes,
+  type NormalizedTracePathResult,
+  type StandingPolicyIndexRow,
+  type StandingPolicyMatch,
+} from "./standing-policy-index.ts";
+
+export { normalizeTraceTargetPath, traceModulePrefixes } from "./standing-policy-index.ts";
 
 /**
  * Reverse code-path provenance (dec_9979850C7CE87C17271D78E4D1): from one or more repository paths
@@ -76,9 +88,7 @@ export type TraceProjection = Pick<
   "readCut" | "readTaskIndex" | "readTaskRelationsByTargets" | "readDecisions" | "listDecisions" | "searchFacts"
 >;
 
-export type TracePathResult =
-  | { readonly ok: true; readonly path: string }
-  | { readonly ok: false; readonly code: "invalid_trace_path"; readonly message: string };
+export type TracePathResult = NormalizedTracePathResult;
 
 export interface TraceTouch {
   readonly commitSha: string;
@@ -136,39 +146,14 @@ export interface FileTraceReadResult {
   readonly git: TraceGitAvailability;
   readonly touchHistory: readonly TraceTouch[];
   readonly decisions: readonly TraceDecision[];
+  readonly standingPolicies: readonly StandingPolicyMatch[];
+  readonly supersededPoliciesFiltered: boolean;
   readonly facts: readonly TraceFact[];
   readonly activeTasks: readonly TraceCollision[];
   readonly worktreeScan: Pick<TraceWorktreeCollisionScan, "scannedWorktrees" | "notScannedWorktrees" | "truncated">;
 }
 
 /** Repository-relative POSIX path: `\` → `/`, leading `./` dropped, absolute / drive / `..` / empty segments rejected. */
-export function normalizeTraceTargetPath(raw: unknown): TracePathResult {
-  const invalid = (detail: string): TracePathResult => ({
-    ok: false,
-    code: "invalid_trace_path",
-    message: `Trace path must be a repository-relative path inside the workspace: ${detail}`,
-  });
-  if (typeof raw !== "string") return invalid("missing path");
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.includes("\0")) return invalid(JSON.stringify(raw));
-  let normalized = normalizeRepoPath(trimmed);
-  while (normalized?.startsWith("./")) normalized = normalized.slice(2);
-  if (
-    normalized === null ||
-    normalized === undefined ||
-    /^[A-Za-z]:/u.test(normalized) ||
-    normalized.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
-  )
-    return invalid(trimmed);
-  return { ok: true, path: normalized };
-}
-
-/** Ancestor prefixes a decision's `appliesTo.modules` entry may name for this path, path itself included. */
-export function traceModulePrefixes(path: string): readonly string[] {
-  const segments = path.split("/");
-  return segments.map((_, index) => segments.slice(0, index + 1).join("/"));
-}
-
 /** Up to `maxFiles` distinct repository code paths named in a task plan (backticked or bare). */
 export function extractReferencedCodePaths(markdown: string, maxFiles = MAX_TRACED_FILES): readonly string[] {
   if (!markdown || maxFiles <= 0) return [];
@@ -269,6 +254,7 @@ interface TraceGraph {
   readonly commitPaths: ReadonlyMap<string, readonly string[]>;
   readonly taskById: ReadonlyMap<string, TaskIndexProjectionRow>;
   readonly commitTask: ReadonlyMap<string, string>;
+  readonly decisionRows: readonly DecisionProjectionRow[];
   readonly decisions: readonly TraceDecision[];
   readonly facts: readonly TraceFact[];
 }
@@ -353,7 +339,17 @@ function traceGraph(input: {
     .map((row) => traceDecision(row, viaTasks.get(row.decisionId), paths, commitPaths, commitTask))
     .filter((decision) => decision.viaTaskIds.length > 0 || decision.viaModulePrefix !== null);
   const facts = traceFacts(projection, reads, paths, commits, commitPaths, sectionRows);
-  return { reads, git: gitAvailability(history), commits, commitPaths, taskById, commitTask, decisions, facts };
+  return {
+    reads,
+    git: gitAvailability(history),
+    commits,
+    commitPaths,
+    taskById,
+    commitTask,
+    decisionRows: [...rows.values()],
+    decisions,
+    facts,
+  };
 }
 
 function gitAvailability(history: GitHistoryOutcome): TraceGitAvailability {
@@ -443,6 +439,54 @@ function checkedCommitLimit(raw: unknown): number | null {
   return Number.isInteger(value) && value >= 1 && value <= MAX_TRACE_COMMITS ? value : null;
 }
 
+interface StandingPolicyTrace {
+  readonly matches: readonly StandingPolicyMatch[];
+  readonly supersededFiltered: boolean;
+}
+
+/** Indexed module and decision-FTS probes shared by the read-only trace and review selectors. */
+function traceStandingPolicies(
+  projection: TraceProjection,
+  reads: ProjectionCut[],
+  paths: readonly string[],
+  initialRows: readonly StandingPolicyIndexRow[],
+  limit: number,
+): StandingPolicyTrace {
+  if (paths.length === 0 || limit <= 0) return { matches: [], supersededFiltered: false };
+  const rows = new Map(initialRows.map((row) => [row.decisionId, row] as const)),
+    topicHitsByDecisionId = new Map<string, Set<string>>(),
+    topicKeywords = standingPolicyTopicKeywords(paths);
+  const prefixes = [...new Set(paths.flatMap(traceModulePrefixes))],
+    supersededRead = projection.listDecisions({
+      state: "superseded",
+      modulePrefixes: prefixes,
+      withBody: false,
+      limit: MAX_STANDING_POLICY_TOPIC_ROWS,
+    });
+  reads.push(supersededRead);
+  for (const row of supersededRead.decisions) rows.set(row.decisionId, row);
+  for (const topic of topicKeywords) {
+    const read = projection.listDecisions({
+      search: topic,
+      withBody: false,
+      limit: MAX_STANDING_POLICY_TOPIC_ROWS,
+    });
+    reads.push(read);
+    for (const row of read.decisions) {
+      if (!rows.has(row.decisionId)) rows.set(row.decisionId, row);
+      const matchedTopics = topicHitsByDecisionId.get(row.decisionId) ?? new Set<string>();
+      matchedTopics.add(topic);
+      topicHitsByDecisionId.set(row.decisionId, matchedTopics);
+    }
+  }
+  const topicHints = new Map([...topicHitsByDecisionId].map(([decisionId, topics]) => [decisionId, [...topics]] as const)),
+    matches = matchStandingPolicyDiff(buildStandingPolicyIndex([...rows.values()]), paths, {
+      limit,
+      topicHitsByDecisionId: topicHints,
+    });
+  return { matches: matches.hits, supersededFiltered: matches.supersededFiltered };
+}
+
 /** `ha trace <path>`: the full reverse trace of one path, plus unmerged task-branch collisions. */
 export function traceFileCausalHistory(input: {
   readonly projection: TraceProjection;
@@ -467,7 +511,8 @@ export function traceFileCausalHistory(input: {
       gitHistory: input.gitHistory,
       decisionStates: "any",
       sectionRows: TRACE_SECTION_ROWS,
-    });
+    }),
+    standingPolicies = traceStandingPolicies(input.projection, graph.reads, [path], graph.decisionRows, DEFAULT_REVIEW_MAX_DECISIONS);
   const { branches, dirty, rows, worktreeScan } = readCollisions(
     input.projection,
     graph.reads,
@@ -504,6 +549,8 @@ export function traceFileCausalHistory(input: {
       };
     }),
     decisions: rankDecisions(graph.decisions),
+    standingPolicies: standingPolicies.matches,
+    supersededPoliciesFiltered: standingPolicies.supersededFiltered,
     facts: graph.facts,
     activeTasks,
     worktreeScan,
@@ -633,9 +680,11 @@ export function selectPassiveTraceContext(input: {
 export interface ReviewTraceSelection {
   readonly schema: "review-trace-context/v1";
   readonly paths: readonly string[];
-  readonly projectionCut: ProjectionCut;
+  readonly projectionCut?: ProjectionCut;
   readonly reads: readonly ProjectionCut[];
   readonly decisions: readonly TraceDecision[];
+  readonly standingPolicies: readonly StandingPolicyMatch[];
+  readonly supersededPoliciesFiltered: boolean;
   readonly facts: readonly TraceFact[];
 }
 
@@ -719,19 +768,19 @@ export function selectReviewTraceContext(input: {
     seenPaths.add(normalized.path);
     paths.push(normalized.path);
   }
-
-  const reads: ProjectionCut[] = [input.projection.readCut()];
   if (paths.length === 0) {
     return {
       schema: "review-trace-context/v1",
       paths: [],
-      projectionCut: requireSameProjectionCut("review trace context", reads),
-      reads,
+      reads: [],
       decisions: [],
+      standingPolicies: [],
+      supersededPoliciesFiltered: false,
       facts: [],
     };
   }
 
+  const reads: ProjectionCut[] = [input.projection.readCut()];
   const prefixes = [...new Set(paths.flatMap(traceModulePrefixes))];
   const decisionLimit = Math.max(TRACE_SECTION_ROWS, maxDecisions * 4);
   const decisionRead =
@@ -744,6 +793,13 @@ export function selectReviewTraceContext(input: {
         })
       : null;
   if (decisionRead !== null) reads.push(decisionRead);
+  const standingPolicies = traceStandingPolicies(
+    input.projection,
+    reads,
+    paths,
+    decisionRead?.decisions ?? [],
+    maxDecisions,
+  );
 
   const decisions = rankReviewDecisions(
     (decisionRead?.decisions ?? [])
@@ -819,6 +875,8 @@ export function selectReviewTraceContext(input: {
     projectionCut: requireSameProjectionCut("review trace context", reads),
     reads,
     decisions,
+    standingPolicies: standingPolicies.matches,
+    supersededPoliciesFiltered: standingPolicies.supersededFiltered,
     facts,
   };
 }

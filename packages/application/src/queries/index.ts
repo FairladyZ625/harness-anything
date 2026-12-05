@@ -23,6 +23,22 @@ export * from "./ledger-audit-export.ts";
 export * from "./task-delivery-certificate.ts";
 export * from "./repo-cell-graph-view.ts";
 export * from "./file-trace-read.ts";
+export {
+  buildStandingPolicyIndex,
+  DEFAULT_STANDING_POLICY_MATCH_LIMIT,
+  matchStandingPolicyDiff,
+  MAX_STANDING_POLICY_MATCH_LIMIT,
+  MAX_STANDING_POLICY_TOPIC_KEYWORDS,
+  MAX_STANDING_POLICY_TOPIC_ROWS,
+  standingPolicyTopicKeywords,
+} from "./standing-policy-index.ts";
+export type {
+  StandingPolicyDiffMatches,
+  StandingPolicyIndex,
+  StandingPolicyIndexRow,
+  StandingPolicyMatch,
+  StandingPolicyMatchReason,
+} from "./standing-policy-index.ts";
 export * from "./repo-query-payload.ts";
 export * from "./repo-cell-read-payloads.ts";
 export * from "./evidence-payload.ts";
