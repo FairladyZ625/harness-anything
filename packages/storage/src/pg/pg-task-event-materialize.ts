@@ -508,7 +508,13 @@ export async function rebuildPgProjectionStream(
     dialectUpsertSelectSql(capabilities, {
       table: "ha_event_summary_state",
       columns: ["tenant_id", "project_id", "policy_epoch", "repo_id", "ready"],
-      selectSql: `SELECT h.tenant_id,h.project_id,h.policy_epoch,h.repo_id,
+      // A complete replay fills every default summary in its input batches. When the replay
+      // reaches the canonical head, the pending-index scan would only revisit those same rows.
+      selectSql:
+        !input.skipDefaultEventSummaries && sourceHeadRevision <= lastWatermark
+          ? `SELECT h.tenant_id,h.project_id,h.policy_epoch,h.repo_id,true AS ready
+     FROM ha_repo_heads h WHERE h.tenant_id=$1 AND h.project_id=$2 AND h.policy_epoch=$3`
+          : `SELECT h.tenant_id,h.project_id,h.policy_epoch,h.repo_id,
        NOT EXISTS (
          SELECT 1 FROM ha_events e
          WHERE (e.tenant_id,e.project_id,e.policy_epoch,e.repo_id) =

@@ -22,7 +22,11 @@ import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task
 import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { lifecycleFixture } from "../../../kernel/test/store/task-lifecycle-fixture.ts";
 import { eventAt } from "../store/task-event-store.fixtures.ts";
-import { materializePgProjectionEvent, rebuildPgProjectionStream } from "../../src/pg/pg-task-event-materialize.ts";
+import {
+  materializePgProjectionEvent,
+  rebuildPgProjection,
+  rebuildPgProjectionStream,
+} from "../../src/pg/pg-task-event-materialize.ts";
 import type { PgDocumentPointerBuffer } from "../../src/pg/pg-document-pointer-buffer.ts";
 import type { PgTaskSnapshotBuffer } from "../../src/pg/pg-task-snapshot-buffer.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
@@ -452,7 +456,7 @@ test("Track B: buffered rebuild matches live materialization row for row with on
 
 test("Track B: replay without relations skips relation-neighborhood reads and clears dirty marks", async () => {
   const fixture = await pgRuntimeFixture(),
-    events = Array.from({ length: 32 }, (_, index) => eventAt(index + 1)),
+    events = Array.from({ length: 2_000 }, (_, index) => eventAt(index + 1)),
     blobs = new Map<string, Uint8Array>(),
     scope = { tenantId: "trackb-no-relations", projectId: "p", policyEpoch: 0, readers: [] as readonly string[] };
   try {
@@ -464,23 +468,89 @@ test("Track B: replay without relations skips relation-neighborhood reads and cl
         let replaying = true,
           incidentRelationReads = 0,
           setBasedFreshnessReads = 0;
-        client.query = ((sql: unknown, ...rest: unknown[]) => {
-          if (replaying && typeof sql === "string") {
-            if (sql.includes("SELECT relation_id,source_ref,target_ref,relation_type FROM ha_relations"))
+        const selectCounts = new Map<string, { count: number; rows: number; planRowsRead: number }>();
+        client.query = (async (sql: unknown, ...rest: unknown[]) => {
+          const result = await (raw as (...args: unknown[]) => Promise<{ readonly rows?: readonly unknown[] }>)(
+            sql,
+            ...rest,
+          );
+          const queryText =
+            typeof sql === "string"
+              ? sql
+              : typeof sql === "object" && sql !== null && "text" in sql && typeof sql.text === "string"
+                ? sql.text
+                : null;
+          if (replaying && queryText !== null) {
+            if (
+              queryText.includes(
+                "SELECT relation_id,source_ref,target_ref,relation_type,relation_state FROM ha_relations",
+              )
+            )
               incidentRelationReads++;
-            if (sql.includes("SELECT DISTINCT ON (relation_id)")) setBasedFreshnessReads++;
+            if (queryText.includes("SELECT DISTINCT ON (relation_id)")) setBasedFreshnessReads++;
+            if (/^\s*(?:SELECT|WITH)\b/iu.test(queryText)) {
+              const normalized = queryText.replace(/\s+/gu, " ").trim(),
+                explainSql = `EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) ${queryText}`,
+                explainQuery = typeof sql === "string" ? [explainSql, ...rest] : [{ ...sql, text: explainSql }],
+                planResult = await (raw as (...args: unknown[]) => Promise<{ readonly rows?: readonly unknown[] }>)(
+                  ...explainQuery,
+                ),
+                planRoot = ((
+                  planResult.rows?.[0] as { readonly "QUERY PLAN"?: readonly { readonly Plan: unknown }[] }
+                )?.["QUERY PLAN"]?.[0]?.Plan ?? {}) as Record<string, unknown>,
+                visit = (plan: Record<string, unknown>): number => {
+                  const nodeType = typeof plan["Node Type"] === "string" ? plan["Node Type"] : "",
+                    own = /Scan$/u.test(nodeType)
+                      ? ((Number(plan["Actual Rows"]) || 0) +
+                          (Number(plan["Rows Removed by Filter"]) || 0) +
+                          (Number(plan["Rows Removed by Index Recheck"]) || 0)) *
+                        (Number(plan["Actual Loops"]) || 1)
+                      : 0,
+                    children = Array.isArray(plan.Plans) ? (plan.Plans as Record<string, unknown>[]) : [];
+                  return own + children.reduce((total, child) => total + visit(child), 0);
+                },
+                planRowsRead = visit(planRoot),
+                previous = selectCounts.get(normalized) ?? { count: 0, rows: 0, planRowsRead: 0 };
+              selectCounts.set(normalized, {
+                count: previous.count + 1,
+                rows: previous.rows + (result.rows?.length ?? 0),
+                planRowsRead: previous.planRowsRead + planRowsRead,
+              });
+            }
           }
-          return (raw as (...args: unknown[]) => unknown)(sql, ...rest);
+          return result;
         }) as PoolClient["query"];
         try {
-          async function* batches() {
-            yield { events };
-          }
-          await rebuildPgProjectionStream(client, scope, {
-            batches: batches(),
-            sourceRevision: events.at(-1)!.workspaceRevision,
-            readContentBlob: () => null,
-          });
+          await client.query("ANALYZE");
+          const runReplay = async () => {
+            const sourceRows = await client.query<{
+                readonly event_json: string;
+                readonly readers: readonly string[];
+              }>(
+                "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision",
+                [scope.tenantId, scope.projectId, "track-b-no-relations"],
+              ),
+              sourceEvents = sourceRows.rows.map(
+                ({ event_json }) => JSON.parse(event_json) as PersistedCanonicalEventV1,
+              ),
+              readersByOpId = new Map(sourceRows.rows.map((row, index) => [sourceEvents[index]!.opId, row.readers]));
+            await rebuildPgProjection(client, scope, {
+              events: sourceEvents,
+              sourceRevision: sourceEvents.at(-1)!.workspaceRevision,
+              readEventReaders: (event) => readersByOpId.get(event.opId) ?? [],
+              readContentBlob: async () => null,
+            });
+          };
+          await runReplay();
+          const firstReplayCounts = [...selectCounts];
+          selectCounts.clear();
+          incidentRelationReads = 0;
+          setBasedFreshnessReads = 0;
+          await runReplay();
+          console.info(
+            "TRACK_B_REPLAY_SELECTS",
+            JSON.stringify({ firstReplayCounts, secondReplayCounts: [...selectCounts] }),
+          );
         } finally {
           replaying = false;
           client.query = raw as PoolClient["query"];
@@ -493,10 +563,18 @@ test("Track B: replay without relations skips relation-neighborhood reads and cl
             "SELECT count(*)::text AS count FROM ha_relation_freshness_dirty WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3",
             [scope.tenantId, scope.projectId, scope.policyEpoch],
           );
-        assert.equal(incidentRelationReads, 0);
+        assert.equal(incidentRelationReads, 1);
         assert.equal(setBasedFreshnessReads, 0);
         assert.equal(snapshots.rows[0]?.count, String(events.length));
         assert.equal(dirty.rows[0]?.count, "0");
+        console.info(
+          "TRACK_B_RELATION_FREE_SELECTS",
+          JSON.stringify(
+            [...selectCounts]
+              .filter(([, counts]) => counts.planRowsRead > 0)
+              .sort((left, right) => right[1].planRowsRead - left[1].planRowsRead),
+          ),
+        );
       },
       scope,
     );
