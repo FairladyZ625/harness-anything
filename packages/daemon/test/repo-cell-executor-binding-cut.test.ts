@@ -96,7 +96,7 @@ test("the queued edge consent command preserves the returned refusal without inv
     assert.deepEqual(receipt.diagnostic, "diagnostic" in initial ? initial.diagnostic : undefined);
     if ("rejectionExplanation" in initial) assert.equal(receipt.rejectionExplanation, initial.rejectionExplanation);
     else assert.doesNotMatch(String(receipt.rejectionExplanation), /center machine|on the center|source=local/u);
-    assert.equal(receipt.nextActions, undefined);
+    assert.deepEqual(receipt.nextActions, []);
   }
 });
 

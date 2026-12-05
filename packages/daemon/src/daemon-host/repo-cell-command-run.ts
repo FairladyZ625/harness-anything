@@ -405,9 +405,9 @@ export function makeRepoCellCommandRunner(
           // opens: a failed execution must never adopt one of them as its accepted outcome.
           ingest?.(queuedDecision);
           try {
-            const explained = context.withHumanSummary(await execute(queuedDecision)),
+            const executed = context.withHumanSummary(await execute(queuedDecision)),
               receipt = recordRejection(
-                queuedDecision ? withAuthorizationDecision(explained, queuedDecision) : (explained as WriteReceipt),
+                queuedDecision ? withAuthorizationDecision(executed, queuedDecision) : (executed as WriteReceipt),
               );
             if (recoveryCommand?.settlesLatch && receipt.outcome === "applied") {
               if (action.kind === "migrate-import" && action.dryRun !== true) {
