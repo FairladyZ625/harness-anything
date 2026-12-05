@@ -173,11 +173,10 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
   if (row.backupRole !== undefined) {
     if (row.backupRole === null || typeof row.backupRole !== "object" || Array.isArray(row.backupRole))
       fail("backupRole must be a JSON object when present");
-    const backup = row.backupRole as Record<string, unknown>;
-    const enabled = backup.enabled;
+    const backup = row.backupRole as Record<string, unknown>,
+      enabled = typeof backup.enabled === "boolean" ? backup.enabled : fail("backupRole.enabled must be a boolean");
     if (Object.keys(backup).some((key) => !["enabled", "retentionCount", "encryptionKeyEnv"].includes(key)))
       fail("backupRole contains an unsupported field");
-    if (typeof enabled !== "boolean") fail("backupRole.enabled must be a boolean");
     const retentionCount =
       backup.retentionCount === undefined
         ? DEFAULT_FLEET_EDGE_BACKUP_RETENTION_COUNT
