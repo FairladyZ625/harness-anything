@@ -145,6 +145,7 @@ export function createMigrationBlobWriter(exportDirectory: string, blobDirectory
         const existing = localContentObjectFileSystem.readBytes(target);
         if (existing.byteLength === bytes.byteLength && sha256Bytes(existing) === sha256) return;
       }
+      if (pendingBytes + bytes.byteLength > MIGRATION_BLOB_BATCH_BYTES) flush();
       pending.push({ path: target, body: bytes });
       pendingBytes += bytes.byteLength;
       if (pending.length >= MIGRATION_BLOB_BATCH_COUNT || pendingBytes >= MIGRATION_BLOB_BATCH_BYTES) flush();
@@ -171,27 +172,47 @@ export function openNdjsonWriter(filePath: string, durable = true) {
   };
 }
 
-export async function* readNdjson<T>(filePath: string): AsyncGenerator<T> {
+async function* readNdjsonLines(filePath: string): AsyncGenerator<string> {
   if (!existsSync(filePath))
     throw new StorageMigrationError("storage_migration_mismatch", `missing exported file ${path.basename(filePath)}`);
   const stream = createReadStream(filePath, { encoding: "utf8", highWaterMark: 256 * 1024 }),
     lines = createInterface({ input: stream, crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
-      if (line.length === 0) continue;
-      try {
-        yield JSON.parse(line) as T;
-      } catch {
-        throw new StorageMigrationError(
-          "storage_migration_mismatch",
-          `corrupt NDJSON line in ${path.basename(filePath)}`,
-        );
-      }
-    }
+    for await (const line of lines) if (line.length > 0) yield line;
   } finally {
     lines.close();
     stream.destroy();
   }
+}
+
+function parseNdjsonLine<T>(line: string, filePath: string): T {
+  try {
+    return JSON.parse(line) as T;
+  } catch {
+    throw new StorageMigrationError("storage_migration_mismatch", `corrupt NDJSON line in ${path.basename(filePath)}`);
+  }
+}
+
+export async function* readNdjson<T>(filePath: string): AsyncGenerator<T> {
+  for await (const line of readNdjsonLines(filePath)) yield parseNdjsonLine<T>(line, filePath);
+}
+
+/** The byte budget admits one oversized row so existing large records remain importable. */
+export async function* readNdjsonBatches<T>(filePath: string, maxRows: number): AsyncGenerator<readonly T[]> {
+  const maxBytes = 4 * 1024 * 1024;
+  let batch: T[] = [],
+    bytes = 0;
+  for await (const line of readNdjsonLines(filePath)) {
+    const lineBytes = Buffer.byteLength(line);
+    if (batch.length > 0 && (batch.length === maxRows || bytes + lineBytes > maxBytes)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(parseNdjsonLine<T>(line, filePath));
+    bytes += lineBytes;
+  }
+  if (batch.length > 0) yield batch;
 }
 
 export interface NdjsonLineIndex {

@@ -116,6 +116,25 @@ pgliteIntegrationSuite("PGlite/PostgreSQL cold storage migration", () => {
       });
       await migrateStorage({ ...backwardInput, target: reopenedTarget, mode: "resume" });
       assert.deepEqual(await reopenedTarget.export("pg-pglite"), before);
+      const params = [scope.tenantId, scope.projectId],
+        comparisons = {
+          ha_events:
+            "SELECT event_json, event_digest, readers, entity_refs, default_summary_json FROM ha_events WHERE tenant_id=$1 AND project_id=$2 ORDER BY revision",
+          ha_content_blobs:
+            "SELECT sha256, size::text, encode(body, 'hex') AS body, storage_backend FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 ORDER BY sha256",
+          ha_projection_values:
+            "SELECT model, entity_id, owner_id, workspace_revision::text, value FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 ORDER BY model, entity_id, owner_id",
+          state_digest:
+            "SELECT state_digest FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2 AND projection_name='task/v1'",
+        };
+      for (const [name, sql] of Object.entries(comparisons)) {
+        const native = (await fixture.adminPool.query(sql, params)).rows,
+          embedded = (await b.pool.query(sql, params)).rows;
+        assert.ok(native.length > 0, name);
+        if (name === "state_digest") assert.match(String(native[0].state_digest), /^sha256:[0-9a-f]{64}$/u);
+        assert.deepEqual(embedded, native, name);
+        process.stdout.write(`MIGRATION_BACKEND_PARITY ${name} rows=${native.length}\n`);
+      }
       process.stdout.write(
         `PGLITE_MIGRATION_NODE ${process.versions.node} ROUNDTRIP ${JSON.stringify(before.map((tuple) => tuple.cut))}\n`,
       );

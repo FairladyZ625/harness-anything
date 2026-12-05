@@ -4,9 +4,12 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
+import type { PoolClient } from "pg";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { startManagedPostgresFixture } from "../postgres/managed-postgres.fixture.ts";
 import { POSTGRES_EVENT_LEDGER_SCHEMA_STATEMENTS } from "../../src/postgres/event-ledger-schema.ts";
+import { S3ContentBlobStore } from "../../src/postgres/s3-content-blob-store.ts";
+import { startLocalS3Fixture } from "../postgres/s3-mock-server.fixture.ts";
 import { ensurePgProjectionSchema } from "../../src/pg/pg-projection-schema.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
 import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
@@ -204,11 +207,14 @@ test("real PostgreSQL: SQLite roundtrip preserves event/blob bytes, outcomes, cu
       repoId: streamRepoId,
       scope: streamScope,
     });
+    const s3 = await startLocalS3Fixture(),
+      blobStore = new S3ContentBlobStore(s3.config());
     try {
       const streamPg = await openPgMigrationEndpoint({
           pool: fixture.adminPool,
           repoId: streamRepoId,
           scope: streamScope,
+          blobStore,
         }),
         streamBefore = await streamSource.export("stream-run");
       assert.equal(streamBefore[0]!.counts.events, totalEvents);
@@ -220,15 +226,71 @@ test("real PostgreSQL: SQLite roundtrip preserves event/blob bytes, outcomes, cu
         target: streamPg,
         exportDirectory: streamExportDir,
       };
-      await assert.rejects(
-        migrateStorage({
-          ...streamInput,
-          checkpoint(boundary) {
-            if (boundary === "target_imported") throw new Error("interrupt:target_imported");
-          },
-        }),
-        /interrupt:target_imported/,
-      );
+      const originalConnect = fixture.adminPool.connect.bind(fixture.adminPool);
+      const restoreQueries: (() => void)[] = [];
+      const wrapped = new WeakSet<PoolClient>();
+      let eventInsertStatements = 0,
+        outcomeInsertStatements = 0,
+        interruptImport = true;
+      fixture.adminPool.connect = ((...args: unknown[]) => {
+        if (typeof args[0] === "function") return (originalConnect as (...values: unknown[]) => unknown)(...args);
+        return (originalConnect as (...values: unknown[]) => Promise<PoolClient>)(...args).then((client) => {
+          if (wrapped.has(client)) return client;
+          wrapped.add(client);
+          const query = client.query;
+          restoreQueries.push(() => {
+            client.query = query;
+          });
+          client.query = (async (sql: unknown, ...values: unknown[]) => {
+            if (typeof sql === "string" && sql.includes("INSERT INTO ha_events")) eventInsertStatements++;
+            if (typeof sql === "string" && sql.includes("INSERT INTO ha_command_outcomes")) outcomeInsertStatements++;
+            if (
+              interruptImport &&
+              typeof sql === "string" &&
+              sql.startsWith("UPDATE ha_projection_meta SET state_digest")
+            )
+              throw new Error("interrupt:before_projection_digest");
+            return (query as (...queryValues: unknown[]) => Promise<unknown>).call(client, sql, ...values);
+          }) as PoolClient["query"];
+          return client;
+        });
+      }) as typeof fixture.adminPool.connect;
+      try {
+        await assert.rejects(migrateStorage(streamInput), /interrupt:before_projection_digest/);
+        const legacyStatements = Math.ceil(totalEvents / 100);
+        process.stdout.write(
+          `MIGRATION_BULK_SQL events=${totalEvents} legacy_100_row_statements=${legacyStatements} event_insert_statements=${eventInsertStatements} outcome_insert_statements=${outcomeInsertStatements}\n`,
+        );
+        const partial = await fixture.adminPool.query(
+          `SELECT
+              (SELECT count(*)::int FROM ha_events WHERE tenant_id=$1 AND project_id=$2) AS events,
+              (SELECT count(*)::int FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2) AS blobs,
+              (SELECT count(*)::int FROM ha_command_outcomes WHERE tenant_id=$1 AND project_id=$2) AS outcomes,
+              (SELECT count(*)::int FROM ha_document_heads WHERE tenant_id=$1 AND project_id=$2) AS heads,
+              (SELECT count(*)::int FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2) AS projections`,
+          [streamScope.tenantId, streamScope.projectId],
+        );
+        assert.deepEqual(partial.rows[0], { events: 0, blobs: 0, outcomes: 0, heads: 0, projections: 0 });
+        assert.equal(await streamPg.marker(streamInput.runId), false);
+        assert.equal(eventInsertStatements, 2);
+        assert.equal(outcomeInsertStatements, 2);
+        assert.ok(eventInsertStatements < legacyStatements);
+        process.stdout.write(`MIGRATION_IMPORT_ROLLBACK ${JSON.stringify(partial.rows[0])}\n`);
+        interruptImport = false;
+        await assert.rejects(
+          migrateStorage({
+            ...streamInput,
+            mode: "resume",
+            checkpoint(boundary) {
+              if (boundary === "target_imported") throw new Error("interrupt:target_imported");
+            },
+          }),
+          /interrupt:target_imported/,
+        );
+      } finally {
+        fixture.adminPool.connect = originalConnect;
+        for (const restore of restoreQueries) restore();
+      }
       const manifestText = readFileSync(path.join(streamExportDir, "manifest.json"), "utf8"),
         manifest = JSON.parse(manifestText) as StorageMigrationManifest;
       assert.equal(manifest.schema, "storage-migration/v2");
@@ -247,7 +309,15 @@ test("real PostgreSQL: SQLite roundtrip preserves event/blob bytes, outcomes, cu
       const streamResumed = await migrateStorage({ ...streamInput, mode: "resume" });
       assert.equal(streamResumed.phase, "target_activated");
       assert.deepEqual(await streamPg.export("stream-run"), streamBefore);
+      const { rows } = await fixture.adminPool.query(
+        "SELECT count(*)::int AS blobs, count(body)::int AS inline FROM ha_content_blobs WHERE tenant_id=$1 AND project_id=$2 AND storage_backend='s3'",
+        [streamScope.tenantId, streamScope.projectId],
+      );
+      assert.deepEqual(rows[0], { blobs: blobCount, inline: 0 });
+      process.stdout.write(`MIGRATION_EXTERNAL_BLOBS ${JSON.stringify(rows[0])}\n`);
     } finally {
+      await blobStore.close();
+      await s3.close();
       await streamSource.close();
     }
 

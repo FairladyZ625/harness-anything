@@ -21,7 +21,6 @@ import { auditMigrationProjection, migrationEventStream } from "./projection.ts"
 import {
   MIGRATION_BLOB_BATCH_BYTES,
   MIGRATION_BLOB_BATCH_COUNT,
-  MIGRATION_EVENT_BATCH_SIZE,
   MIGRATION_OUTCOME_BATCH_SIZE,
   createCanonicalStreamDigest,
   createMigrationBlobWriter,
@@ -113,10 +112,10 @@ export function openSqliteMigrationEndpoint(input: {
         eventsDigest = createCanonicalStreamDigest(),
         outcomesDigest = createCanonicalStreamDigest(),
         documentHeadsDigest = createCanonicalStreamDigest(),
-        blobSizes = new Map<string, number>(),
-        eventOpIds: string[] = [];
+        blobSizes = new Map<string, number>();
       let blobCount = 0,
         blobBytes = 0,
+        eventCount = 0,
         outcomeCount = 0,
         documentHeadCount = 0,
         lastEvent: MigrationEvent | null = null;
@@ -124,7 +123,7 @@ export function openSqliteMigrationEndpoint(input: {
       recordStorageScopeSummary(scopeSummary, scope);
 
       // 1. Stream blobs one by one in canonical sha256 order.
-      for (const sha256 of [...store.contentObjectDigests()].sort()) {
+      for (const sha256 of store.contentObjectDigests()) {
         const bytes = store.readContentObject(sha256);
         if (bytes === null || sha256Bytes(bytes) !== sha256)
           throw new StorageMigrationError("storage_migration_mismatch", `blob ${sha256} differs`);
@@ -143,40 +142,42 @@ export function openSqliteMigrationEndpoint(input: {
       }
       blobWriter?.flush();
 
-      // 2. Stream events in bounded pages by revision.
-      let afterRevision = 0;
-      for (;;) {
-        const page = store.eventRowPage(afterRevision, MIGRATION_EVENT_BATCH_SIZE);
-        for (const row of page.rows) {
-          const index = eventOpIds.length,
-            event = parseCanonicalEvent(row.eventJson);
-          if (
-            row.revision !== index + 1 ||
-            event.workspaceRevision !== row.revision ||
-            event.opId !== row.opId ||
-            event.occurredAt !== row.occurredAt ||
-            row.digest !== `sha256:${sha256Text(row.eventJson)}`
-          )
-            throw new StorageMigrationError(
-              "storage_migration_mismatch",
-              `event bytes, digest or revision differ at ${index + 1}`,
-            );
-          for (const claim of canonicalEventContentClaims(event as never)) {
-            if (blobSizes.get(claim.sha256) !== claim.size)
-              throw new StorageMigrationError("storage_migration_mismatch", `missing blob ${claim.sha256}`);
-          }
-          const migrationRow: MigrationEvent = {
-            ...row,
+      // Iterate the revision index without retaining an entire page of large event bodies.
+      const selectEvents =
+        /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db.prepare(
+          "SELECT revision, op_id, event_json, digest, occurred_at, recorded_at FROM event WHERE revision > 0 ORDER BY revision",
+        );
+      for (const source of selectEvents.iterate()) {
+        const row: MigrationEvent = {
+            revision: Number(source.revision),
+            opId: String(source.op_id),
+            eventJson: String(source.event_json),
+            digest: String(source.digest) as `sha256:${string}`,
+            occurredAt: String(source.occurred_at),
+            recordedAt: String(source.recorded_at),
             readers: scope.readers,
             policyEpoch: scope.policyEpoch,
-          };
-          eventOpIds.push(row.opId);
-          eventsDigest.push(migrationRow);
-          eventsWriter?.emit(migrationRow);
-          lastEvent = migrationRow;
+          },
+          event = parseCanonicalEvent(row.eventJson);
+        if (
+          row.revision !== eventCount + 1 ||
+          event.workspaceRevision !== row.revision ||
+          event.opId !== row.opId ||
+          event.occurredAt !== row.occurredAt ||
+          row.digest !== `sha256:${sha256Text(row.eventJson)}`
+        )
+          throw new StorageMigrationError(
+            "storage_migration_mismatch",
+            `event bytes, digest or revision differ at ${eventCount + 1}`,
+          );
+        for (const claim of canonicalEventContentClaims(event as never)) {
+          if (blobSizes.get(claim.sha256) !== claim.size)
+            throw new StorageMigrationError("storage_migration_mismatch", `missing blob ${claim.sha256}`);
         }
-        if (page.done || page.rows.length === 0) break;
-        afterRevision = page.rows.at(-1)!.revision;
+        eventCount++;
+        eventsDigest.push(row);
+        eventsWriter?.emit(row);
+        lastEvent = row;
       }
 
       const cut = canonicalLedgerCut(
@@ -186,7 +187,7 @@ export function openSqliteMigrationEndpoint(input: {
       assertMigrationValue(store.revision(), cut.revision, "SQLite persisted head differs from event sequence");
 
       // 3. Stream command outcomes in canonical op_id order.
-      const covered = new Uint8Array(eventOpIds.length),
+      const covered = new Uint8Array(eventCount),
         selectOutcomes =
           /* @gate-identity state-store/migration.source.storage.src.migration.sqlite-endpoint.sqlite-database */ db.prepare(
             "SELECT op_id, status, first_revision, last_revision, intent_digest, intent_summary, rejection_code, recorded_at FROM command_outcome WHERE op_id > ? ORDER BY op_id LIMIT ?",
@@ -247,19 +248,14 @@ export function openSqliteMigrationEndpoint(input: {
                 "storage_migration_invalid",
                 "rejected outcome has events or no rejection",
               );
-            if (
-              lastRevision === null ||
-              firstRevision < 1 ||
-              lastRevision < firstRevision ||
-              lastRevision > eventOpIds.length
-            )
+            if (lastRevision === null || firstRevision < 1 || lastRevision < firstRevision || lastRevision > eventCount)
               throw new StorageMigrationError(
                 "storage_migration_mismatch",
                 `command ${outcome.opId} membership differs`,
               );
             assertMigrationValue(
-              memberOpIds,
-              eventOpIds.slice(firstRevision - 1, lastRevision),
+              memberOpIds.length,
+              lastRevision - firstRevision + 1,
               `command ${outcome.opId} membership differs`,
             );
             for (let revision = firstRevision; revision <= lastRevision; revision++) {
@@ -276,7 +272,7 @@ export function openSqliteMigrationEndpoint(input: {
         }
         if (rows.length < MIGRATION_OUTCOME_BATCH_SIZE) break;
       }
-      if (coveredCount !== eventOpIds.length)
+      if (coveredCount !== eventCount)
         throw new StorageMigrationError("storage_migration_invalid", "events are missing command outcomes");
 
       // 4. Stream document heads in canonical path order.
@@ -320,7 +316,7 @@ export function openSqliteMigrationEndpoint(input: {
       documentHeadsWriter?.commit();
 
       const counts = {
-          events: eventOpIds.length,
+          events: eventCount,
           outcomes: outcomeCount,
           blobs: blobCount,
           blobBytes,
