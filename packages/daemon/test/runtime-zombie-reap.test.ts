@@ -14,14 +14,13 @@ import { openRuntimeZombieReaper, reapLocalZombieSessions } from "../src/daemon-
 import type { RepoCell, RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 
 const minute = 60_000;
-const thresholds = { hardLimitMs: 120 * minute, heartbeatStaleMs: 2 * minute, cancelUnackedMs: 2 * minute };
+const thresholds = { silentAfterMs: 2 * minute };
 const now = Date.parse("2026-12-03T06:15:00.000Z");
 
-test("flowing output past the hard ceiling is not a hard-limit reap, and a silent local process is not either", () => {
+test("flowing activity beyond the former 120-minute ceiling stays live, and a held local process is left to its owner", () => {
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      admittedAtMs: now - 121 * minute,
       lastObservedAtMs: now - 121 * minute,
       liveOutputAtMs: now - 5_000,
       cancelRequestedAtMs: null,
@@ -32,7 +31,6 @@ test("flowing output past the hard ceiling is not a hard-limit reap, and a silen
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      admittedAtMs: now - 121 * minute,
       lastObservedAtMs: now - 121 * minute,
       liveOutputAtMs: now - 121 * minute,
       locallyHeldLive: true,
@@ -43,11 +41,31 @@ test("flowing output past the hard ceiling is not a hard-limit reap, and a silen
   );
 });
 
-test("a fresh heartbeat is never a zombie, even past the hard ceiling", () => {
+test("a short silent interval is reaped without waiting for the former 120-minute ceiling", () => {
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      admittedAtMs: now - 121 * minute,
+      lastObservedAtMs: now - 3 * minute,
+      cancelRequestedAtMs: null,
+      ...thresholds,
+    }),
+    "watchdog_silent",
+  );
+  assert.equal(
+    judgeRuntimeZombieReap({
+      nowMs: now,
+      lastObservedAtMs: now - 2 * minute + 1,
+      cancelRequestedAtMs: null,
+      ...thresholds,
+    }),
+    null,
+  );
+});
+
+test("a fresh heartbeat is never a zombie, regardless of runtime age", () => {
+  assert.equal(
+    judgeRuntimeZombieReap({
+      nowMs: now,
       lastObservedAtMs: now - 30_000,
       cancelRequestedAtMs: now - 30 * minute,
       ...thresholds,
@@ -56,11 +74,10 @@ test("a fresh heartbeat is never a zombie, even past the hard ceiling", () => {
   );
 });
 
-test("an unacknowledged cancel is reaped before the hard ceiling, and a silent overrun is the watchdog", () => {
+test("an unacknowledged cancel and an idle runtime use the same silence threshold", () => {
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      admittedAtMs: now - 30 * minute,
       lastObservedAtMs: now - 20 * minute,
       cancelRequestedAtMs: now - 10 * minute,
       ...thresholds,
@@ -70,17 +87,15 @@ test("an unacknowledged cancel is reaped before the hard ceiling, and a silent o
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      admittedAtMs: now - 121 * minute,
-      lastObservedAtMs: now - 121 * minute,
+      lastObservedAtMs: now - 3 * minute,
       cancelRequestedAtMs: null,
       ...thresholds,
     }),
-    "watchdog_hard_limit",
+    "watchdog_silent",
   );
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      admittedAtMs: now - 121 * minute,
       lastObservedAtMs: now - 121 * minute,
       cancelRequestedAtMs: now - 10 * minute,
       ...thresholds,
@@ -108,6 +123,10 @@ test("the center can close an edge slot without claiming the process group stopp
   assert.equal(session?.liveness, "unknown");
   assert.equal(session?.attachable, false);
   assert.equal(session?.outcome, "cancelled");
+  const currentWatchdog = reduceRuntimeSession(liveSession(), outcome("local", "watchdog_silent") as never),
+    previousWatchdog = reduceRuntimeSession(liveSession(), outcome("local", "watchdog_hard_limit") as never);
+  assert.equal(currentWatchdog?.liveness, "unknown");
+  assert.equal(previousWatchdog?.liveness, "unknown");
 });
 
 test("the center reaper publishes one abandonment and skips a live or cloud session", async () => {
@@ -141,7 +160,7 @@ test("the center reaper publishes one abandonment and skips a live or cloud sess
   assert.deepEqual([...cloud], []);
 });
 
-test("a live process past the hard limit with output flowing and no canonical events is not reaped", async () => {
+test("an active local runtime beyond 120 minutes is retained, while a short silent slot is reclaimed", async () => {
   const admittedAt = "2026-12-03T02:13:00.000Z",
     nowIso = "2026-12-03T06:15:00.000Z",
     host = cell(sessionRow(admittedAt, null), admittedAt),
@@ -151,10 +170,11 @@ test("a live process past the hard limit with output flowing and no canonical ev
     }));
   assert.deepEqual([...reaped], []);
   assert.equal(host.actions.length, 0);
-  const silentHost = cell(sessionRow(admittedAt, null), admittedAt),
+  const silentAt = "2026-12-03T06:12:00.000Z",
+    silentHost = cell(sessionRow(silentAt, null), silentAt),
     silent = await reapLocalZombieSessions(silentHost, binding, nowIso);
   assert.deepEqual([...silent], ["runtime_7826aea6cacf6d7bdc311813"]);
-  assert.equal(silentHost.actions[0]?.payload.reasonCode, "watchdog_hard_limit");
+  assert.equal(silentHost.actions[0]?.payload.reasonCode, "watchdog_silent");
 });
 
 test("a pending lifecycle page is surfaced instead of being treated as an empty fleet", async () => {
@@ -226,8 +246,14 @@ function runningEdge(): DispatchLifecycleInput[] {
 
 function outcome(source: "local", reasonCode: string): DispatchLifecycleInput {
   return lifecycle("runtime_session_outcome_observed", "2026-12-03T06:15:00.000Z", 4, source, {
-    outcome: reasonCode === "cancel_unacked" || reasonCode === "watchdog_hard_limit" ? "cancelled" : "failed",
-    exitCode: reasonCode === "cancel_unacked" || reasonCode === "watchdog_hard_limit" ? null : 1,
+    outcome:
+      reasonCode === "cancel_unacked" || reasonCode === "watchdog_silent" || reasonCode === "watchdog_hard_limit"
+        ? "cancelled"
+        : "failed",
+    exitCode:
+      reasonCode === "cancel_unacked" || reasonCode === "watchdog_silent" || reasonCode === "watchdog_hard_limit"
+        ? null
+        : 1,
     reasonCode,
     resultRef: "artifact:runtime-result/sha256/" + "a".repeat(64),
     result: null,

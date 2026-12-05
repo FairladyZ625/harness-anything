@@ -1484,12 +1484,13 @@ function validRef(value: unknown): boolean {
  */
 export const ownerCancelForceKillReasonCode = "owner_cancel_force_kill";
 
-export const zombieReapReasonCodes = ["watchdog_hard_limit", "cancel_unacked"] as const;
+// Keep the former watchdog reason readable in stored outcomes while new reaps report silence.
+export const zombieReapReasonCodes = ["watchdog_silent", "watchdog_hard_limit", "cancel_unacked"] as const;
 
 export type ZombieReapReasonCode = (typeof zombieReapReasonCodes)[number];
 
 export function isZombieReapReasonCode(value: string | undefined): value is ZombieReapReasonCode {
-  return value === "watchdog_hard_limit" || value === "cancel_unacked";
+  return zombieReapReasonCodes.some((reasonCode) => reasonCode === value);
 }
 
 /** Outcome that closes a slot without inventing process-group stop proof. */
@@ -1523,41 +1524,35 @@ function outcomeFields(input: { readonly type: string }):
 
 export interface RuntimeZombieReapFacts {
   readonly nowMs: number;
-  readonly admittedAtMs: number;
   readonly lastObservedAtMs: number;
   /** Latest streamed output on a process this daemon still holds. Canonical events do not carry it. */
   readonly liveOutputAtMs?: number | null;
-  /** The process is still in this daemon's runtime table. Never a hard-limit reap. */
+  /** Local stall supervision owns a process this daemon still holds. */
   readonly locallyHeldLive?: boolean;
   readonly cancelRequestedAtMs: number | null;
-  readonly hardLimitMs: number;
-  readonly heartbeatStaleMs: number;
-  readonly cancelUnackedMs: number;
+  readonly silentAfterMs: number;
 }
 
 /**
- * `cancel_unacked` wins when a recorded cancel has aged out and nothing canonical was observed after it.
- * Flowing output, a fresh canonical observation, or a locally held live process is not `watchdog_hard_limit`.
+ * Reap an unheld session only after both canonical observations and local runtime activity go silent.
+ * A recorded cancel uses that same silence threshold, and local processes remain under their owner's
+ * stall supervision.
  */
 export function judgeRuntimeZombieReap(input: RuntimeZombieReapFacts): ZombieReapReasonCode | null {
   const liveOutputAtMs = finiteInstant(input.liveOutputAtMs);
-  if (!Number.isFinite(input.nowMs) || !Number.isFinite(input.admittedAtMs) || !Number.isFinite(input.lastObservedAtMs))
-    return null;
-  if (!usableSpan(input.hardLimitMs) || !usableSpan(input.heartbeatStaleMs) || !usableSpan(input.cancelUnackedMs))
-    return null;
-  const canonicalIdleMs = input.nowMs - input.lastObservedAtMs,
-    liveIdleMs = liveOutputAtMs === null ? Number.POSITIVE_INFINITY : input.nowMs - liveOutputAtMs;
-  if (canonicalIdleMs < input.heartbeatStaleMs || liveIdleMs < input.heartbeatStaleMs) return null;
+  if (!Number.isFinite(input.nowMs) || !Number.isFinite(input.lastObservedAtMs)) return null;
+  if (!usableSpan(input.silentAfterMs)) return null;
+  const latestActivityAtMs = Math.max(input.lastObservedAtMs, liveOutputAtMs ?? Number.NEGATIVE_INFINITY);
+  if (!spanElapsed(input.nowMs - latestActivityAtMs, input.silentAfterMs)) return null;
   if (
     input.cancelRequestedAtMs !== null &&
     Number.isFinite(input.cancelRequestedAtMs) &&
     input.lastObservedAtMs <= input.cancelRequestedAtMs &&
-    spanElapsed(input.nowMs - input.cancelRequestedAtMs, input.cancelUnackedMs)
+    spanElapsed(input.nowMs - input.cancelRequestedAtMs, input.silentAfterMs)
   )
     return "cancel_unacked";
   if (input.locallyHeldLive === true) return null;
-  if (spanElapsed(input.nowMs - input.admittedAtMs, input.hardLimitMs)) return "watchdog_hard_limit";
-  return null;
+  return "watchdog_silent";
 }
 
 function finiteInstant(value: number | null | undefined): number | null {
@@ -1570,15 +1565,4 @@ function usableSpan(value: number): boolean {
 
 function spanElapsed(elapsed: number, span: number): boolean {
   return elapsed >= span;
-}
-
-/** Reads the existing native print span (`120m`) without a second timeout declaration. */
-export function nativePrintSpanMs(value: string): number {
-  const match = /^(\d+)([smh])$/u.exec(value);
-  if (!match) throw new Error(`Cannot read native print span ${value}`);
-  const count = Number(match[1]);
-  const unit = match[2];
-  if (unit === "s") return count * 1000;
-  if (unit === "m") return count * 60_000;
-  return count * 3_600_000;
 }

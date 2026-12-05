@@ -805,7 +805,7 @@ test("agy consumes only its closed stream-json event protocol", { timeout: 300_0
           "--output-format",
           "stream-json",
           "--print-timeout",
-          "120m",
+          "0",
           "--model",
           "gemini-3.1-pro-low",
           "--dangerously-skip-permissions",
