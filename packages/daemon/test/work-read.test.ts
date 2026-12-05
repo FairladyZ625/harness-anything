@@ -517,7 +517,10 @@ test("receipt rendering skips overlap index reads unless task creation requests 
 
   workReceiptLine(projection, { ...rows[6]!, metadata: { parentTaskId: null } } as never);
 
-  assert.equal(queries.some(({ updatedAfter }) => updatedAfter !== undefined), false);
+  assert.equal(
+    queries.some(({ updatedAfter }) => updatedAfter !== undefined),
+    false,
+  );
 });
 
 test("a lone shared stop word does not add a create receipt overlap hint", () => {

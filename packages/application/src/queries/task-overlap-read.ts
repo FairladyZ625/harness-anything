@@ -218,10 +218,5 @@ function pathMatch(own: string, other: string) {
 export function readReceiptOverlapCandidates(projection: RelatedTaskProjection, plannedAfter: string) {
   // Receipts only render three advisory matches, so keep their index and document reads smaller
   // than the public cross-task query's 64-item budget.
-  return readCandidates(
-    projection,
-    [...openWriteStates, "planned"],
-    plannedAfter,
-    MAX_RECEIPT_OVERLAP_CANDIDATE_TASKS,
-  );
+  return readCandidates(projection, [...openWriteStates, "planned"], plannedAfter, MAX_RECEIPT_OVERLAP_CANDIDATE_TASKS);
 }
