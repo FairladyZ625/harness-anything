@@ -40,9 +40,7 @@ test("each facet family covers every workspace package and refreshes determinist
   const loader = readFileSync(path.join(domain, "action-source-facets.generated.ts"), "utf8");
   assert.equal((loader.match(/^import .* with \{ type: "json" \};$/gmu) ?? []).length, runtimeDataFiles.length);
   for (const file of runtimeDataFiles) assert.ok(loader.includes(file), file);
-  const runtimeShards = runtimeDataFiles.flatMap((file) =>
-    JSON.parse(readFileSync(path.join(domain, file), "utf8")),
-  );
+  const runtimeShards = runtimeDataFiles.flatMap((file) => JSON.parse(readFileSync(path.join(domain, file), "utf8")));
   assert.equal(runtimeShards.length, files.filter((file) => file.startsWith("action-source-facets/")).length);
   const sortBindings = (rows) =>
     rows.toSorted((left, right) =>
@@ -118,12 +116,16 @@ test("closure rejects tampering with a source or contract loaded from disk shard
       .map((file) => path.join(target, file))
       .find((file) =>
         JSON.parse(readFileSync(file, "utf8")).some((shard) =>
-          Object.values(shard.sources ?? {}).some((rows) => rows.some(({ candidateId }) => candidateId === action.candidateId)),
+          Object.values(shard.sources ?? {}).some((rows) =>
+            rows.some(({ candidateId }) => candidateId === action.candidateId),
+          ),
         ),
       ),
     runtimeShards = JSON.parse(readFileSync(runtimeDataFile, "utf8")),
     runtimeActionShard = runtimeShards.find((shard) =>
-      Object.values(shard.sources ?? {}).some((rows) => rows.some(({ candidateId }) => candidateId === action.candidateId)),
+      Object.values(shard.sources ?? {}).some((rows) =>
+        rows.some(({ candidateId }) => candidateId === action.candidateId),
+      ),
     );
   runtimeActionShard.sources["entity-delete"] = runtimeActionShard.sources["entity-delete"].filter(
     ({ candidateId }) => candidateId !== action.candidateId,
