@@ -1,7 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -28,7 +27,7 @@ test("a child that ignores SIGTERM is force-killed with its own group, and a sib
   const child = spawnHold(process.platform === "win32" ? holdScript() : ignoreTermScript());
   const sibling = spawnHold(holdScript());
   try {
-    await Promise.all([once(child.stdout!, "data"), once(sibling.stdout!, "data")]);
+    await Promise.all([awaitChildReady(child), awaitChildReady(sibling)]);
     openDispatchStream(rootDir, {
       dispatchId,
       taskId: null,
@@ -66,11 +65,57 @@ test("a child that ignores SIGTERM is force-killed with its own group, and a sib
 });
 
 function holdScript(): string {
-  return 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000000);';
+  return 'setInterval(() => {}, 1000000); process.stdout.write("ready\\n");';
 }
 
 function ignoreTermScript(): string {
-  return 'process.on("SIGTERM", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000000);';
+  return 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000000); process.stdout.write("ready\\n");';
+}
+
+const CHILD_READY_TIMEOUT_MS = 10_000;
+
+function awaitChildReady(child: ChildProcess): Promise<void> {
+  const stdout = child.stdout;
+  if (!stdout) throw new Error("The escalation fixture did not open a readiness pipe.");
+  return new Promise<void>((resolve, reject) => {
+    let buffered = "";
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(
+        new Error(`Escalation child ${String(child.pid)} did not report ready within ${CHILD_READY_TIMEOUT_MS}ms.`),
+      );
+    }, CHILD_READY_TIMEOUT_MS);
+    const onData = (chunk: Buffer | string) => {
+      buffered += String(chunk);
+      if (!buffered.includes("ready")) return;
+      cleanup();
+      resolve();
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      cleanup();
+      reject(
+        new Error(
+          `Escalation child ${String(child.pid)} exited before readiness (code=${String(code)}, signal=${String(signal)}).`,
+        ),
+      );
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      stdout.off("data", onData);
+      stdout.off("error", onError);
+      child.off("error", onError);
+      child.off("exit", onExit);
+      stdout.destroy();
+    };
+    stdout.on("data", onData);
+    stdout.once("error", onError);
+    child.once("error", onError);
+    child.once("exit", onExit);
+  });
 }
 
 function spawnHold(script: string): ChildProcess {

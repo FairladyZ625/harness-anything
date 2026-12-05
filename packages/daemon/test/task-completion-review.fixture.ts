@@ -5,7 +5,7 @@ import { readSubmissionArtifact } from "@harness-anything/application/commands";
 import { fixtureRuntimeProcess, recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { makeTaskEventReader, openSqliteEventStore } from "@harness-anything/storage";
@@ -119,23 +119,70 @@ function git(root: string, ...args: string[]): string {
   return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-let cachedReviewRepoTemplate: string | null = null;
-function getReviewRepoTemplate(): string {
+type ReviewRepoTemplateEntry =
+  | { readonly kind: "dir"; readonly relativePath: string }
+  | { readonly kind: "file"; readonly relativePath: string; readonly bytes: Buffer; readonly mode: number };
+
+let cachedReviewRepoTemplate: readonly ReviewRepoTemplateEntry[] | null = null;
+
+function snapshotDirectory(rootDir: string, relativeDir = ""): ReviewRepoTemplateEntry[] {
+  const currentDir = relativeDir ? path.join(rootDir, relativeDir) : rootDir;
+  const entries: ReviewRepoTemplateEntry[] = [];
+  for (const dirent of readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const relativePath = relativeDir ? path.join(relativeDir, dirent.name) : dirent.name;
+    const fullPath = path.join(rootDir, relativePath);
+    if (dirent.isDirectory()) {
+      entries.push({ kind: "dir", relativePath });
+      entries.push(...snapshotDirectory(rootDir, relativePath));
+    } else if (dirent.isFile()) {
+      entries.push({
+        kind: "file",
+        relativePath,
+        bytes: readFileSync(fullPath),
+        mode: statSync(fullPath).mode,
+      });
+    }
+  }
+  return entries;
+}
+
+function getReviewRepoTemplate(): readonly ReviewRepoTemplateEntry[] {
   if (cachedReviewRepoTemplate) return cachedReviewRepoTemplate;
   const templateRoot = mkdtempSync(path.join(tmpdir(), "ha-review-git-template-"));
-  git(templateRoot, "init", "-q", "-b", "main");
-  git(templateRoot, "config", "user.name", "Completion Review Test");
-  git(templateRoot, "config", "user.email", "review@example.invalid");
-  git(templateRoot, "commit", "--allow-empty", "-qm", "test: base");
-  git(templateRoot, "update-ref", "refs/remotes/origin/main", git(templateRoot, "rev-parse", "HEAD"));
-  writeFileSync(path.join(templateRoot, "README.md"), "# Reviewed delivery\n");
-  git(templateRoot, "add", "README.md");
-  git(templateRoot, "commit", "-qm", "docs: fixture delivery");
-  cachedReviewRepoTemplate = templateRoot;
-  process.once("exit", () => {
+  try {
+    git(templateRoot, "init", "-q", "--template=", "-b", "main");
+    git(templateRoot, "config", "user.name", "Completion Review Test");
+    git(templateRoot, "config", "user.email", "review@example.invalid");
+    git(templateRoot, "config", "gc.auto", "0");
+    git(templateRoot, "config", "maintenance.auto", "false");
+    git(templateRoot, "commit", "--allow-empty", "-qm", "test: base");
+    git(templateRoot, "update-ref", "refs/remotes/origin/main", git(templateRoot, "rev-parse", "HEAD"));
+    writeFileSync(path.join(templateRoot, "README.md"), "# Reviewed delivery\n");
+    git(templateRoot, "add", "README.md");
+    git(templateRoot, "commit", "-qm", "docs: fixture delivery");
+    const snapshot = Object.freeze(snapshotDirectory(templateRoot));
+    assert.ok(
+      snapshot.some((entry) => entry.kind === "dir" && entry.relativePath === path.join(".git", "objects")),
+      "review repo template snapshot must include .git/objects",
+    );
+    cachedReviewRepoTemplate = snapshot;
+    return snapshot;
+  } finally {
     removeTempRepository(templateRoot);
-  });
-  return templateRoot;
+  }
+}
+
+function materializeReviewRepoTemplate(rootDir: string): void {
+  mkdirSync(rootDir, { recursive: true });
+  for (const entry of getReviewRepoTemplate()) {
+    const targetPath = path.join(rootDir, entry.relativePath);
+    if (entry.kind === "dir") {
+      mkdirSync(targetPath, { recursive: true });
+    } else {
+      mkdirSync(path.dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, entry.bytes, { mode: entry.mode });
+    }
+  }
 }
 
 function boundWorktree(root: string): string {
@@ -220,7 +267,7 @@ export async function fixture(
       models: [row.model],
       defaultModel: row.model,
     }));
-  cpSync(getReviewRepoTemplate(), root, { recursive: true, force: true });
+  materializeReviewRepoTemplate(root);
   const launches: {
       prompt: string;
       instanceId: string;

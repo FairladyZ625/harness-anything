@@ -330,6 +330,7 @@ test("holding every action in Keycloak does not lift self-review, lease, or huma
     assert.notEqual(progressWithoutLease.code, "authorization_denied");
     context.diagnostic(`progress without lease code=${progressWithoutLease.code}`);
 
+    await cell.settlePendingMaterialization("bottom line delivery commit");
     writeFileSync(path.join(rootDir, "README.md"), "# Bottom line delivery\n");
     git(rootDir, "add", "README.md");
     git(rootDir, "commit", "-qm", "test: bottom line delivery");
