@@ -1,7 +1,7 @@
 import { taskRemoteEdgePolicy } from "./preset-execution-policy.ts";
 import { field, cli, objectField, input } from "./task-action-input.ts";
 import { SUBMISSION_V1_SCHEMA } from "./execution.ts";
-import { REVIEW_V1_SCHEMA } from "./review.ts";
+import { REVIEW_V1_SCHEMA, reviewDecisionCheckStatuses } from "./review.ts";
 import { WRITE_RECEIPT_SCHEMA } from "./receipt-domain-registry.ts";
 import { settingsLocales } from "./settings.ts";
 import { taskClasses } from "./task.ts";
@@ -57,6 +57,20 @@ const reviewPacketFields = Object.freeze([
   ...reviewFields,
   field("findings", "json-object-array", true),
   field("resolutions", "json-object-array", false),
+  {
+    ...field("decisionChecks", "json-object-array"),
+    value: {
+      kind: "array" as const,
+      items: {
+        kind: "object" as const,
+        fields: [
+          field("ref", "string", true),
+          field("status", "string", true, reviewDecisionCheckStatuses),
+          field("rationale"),
+        ],
+      },
+    },
+  },
 ]);
 const createPacketFields = Object.freeze([
   field("squadRunId", "string", false, undefined, "^squad_[a-f0-9]{24}$"),
@@ -536,7 +550,7 @@ export const declarations: readonly Declaration[] = Object.freeze([
         expectedVersion,
         wire(cli("executionId", "string", false, "--execution-id"), { pattern: "^[A-Za-z0-9_-]{1,96}$" }),
         wire(cli("reviewId", "string", true, "--review-id"), { pattern: "^[A-Za-z0-9_-]{1,96}$" }),
-        ...optionalPacketFields(reviewFields),
+        ...optionalPacketFields(reviewPacketFields),
         ...packetSources(REVIEW_V1_SCHEMA.id, reviewPacketFields),
       ],
       [["fromFile", "jsonInput"]],
@@ -558,7 +572,12 @@ export const declarations: readonly Declaration[] = Object.freeze([
       { authority: "task-lease/v1", mode: "must-be-released" },
       { authority: "operation-id", semanticKey: "reviewId" },
     ),
-    explain: "Record an independent, content-pinned review; changes_requested below the rework budget reopens rework.",
+    explain:
+      "Record an independent, content-pinned review. An approved review must cover each linked in_effect Decision " +
+      'clause in decisionChecks, for example {"ref":"decision/dec_example/CH1","status":"satisfied"}. ' +
+      "Use not_applicable with a non-empty rationale. A whole Decision link covers every chosen clause, " +
+      "or the Decision ref if it has no chosen clauses. " +
+      "changes_requested below the rework budget reopens rework.",
   }),
   lifecycle("respondReview", {
     input: input([
