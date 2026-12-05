@@ -333,7 +333,7 @@ export function scanFleetMirrorWorktree(
     //
     // The shared inspector owns route attribution, candidate membership, persisted-policy handling,
     // and the path-specific read cap for both the center and this edge.
-    const originalSha = hasMaterializationBaseline ? (marker.entries?.[logical] ?? null) : (base?.sha256 ?? null),
+    const originalSha = (hasMaterializationBaseline ? marker.entries?.[logical] : undefined) ?? base?.sha256 ?? null,
       unchanged =
         inspection.bytes !== null &&
         (sha256Bytes(inspection.bytes) === originalSha ||
