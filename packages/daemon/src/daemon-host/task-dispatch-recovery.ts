@@ -199,7 +199,7 @@ export function admitTaskDispatch(input: {
       executionId: execution?.executionId ?? null,
     };
   if (!task) refuse("entity_not_found", `Task ${taskId} does not exist.`, current);
-  if (task.status !== "active" && task.status !== "planned")
+  if (task.status !== "active")
     refuse("dispatch_recovery_task_changed", `Task ${taskId} is ${task.status}, not active.`, current);
   if (fence.expectedVersion !== null && fence.expectedVersion !== snapshot.revision)
     refuse(
@@ -246,8 +246,6 @@ export function admitTaskDispatch(input: {
       `Dispatch ${source.payload.dispatchId} is not recoverable according to the dispatch lifecycle.`,
       sourceState,
     );
-  if (task.status === "planned" && !lifecycle.policy.successorAdmissible)
-    refuse("dispatch_recovery_task_changed", `Task ${taskId} is planned and has no admitted successor.`, current);
   const latest = implementationDispatches(input.projection, taskId, fence.executionId).at(-1),
     successor = input.projection.readRuntimeDispatchByResumeSource(source.payload.dispatchId)?.event;
   if (latest?.payload.dispatchId !== source.payload.dispatchId || successor)

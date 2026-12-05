@@ -290,6 +290,8 @@ test(
     );
     assert.equal(afterRefusal.snapshot.task?.status, "blocked");
     assert.equal(afterRefusal.escalationContext, null);
+    const executionId = afterRefusal.snapshot.executions.find((entry) => entry.state === "active")?.executionId;
+    assert.ok(executionId);
 
     // Pin the edge's materialization policy before the answer exists so a background pull
     // can advance its replica cut without exposing the resolution on disk.
@@ -317,7 +319,6 @@ test(
       { taskId: fixture.subject.taskId },
       fixture.auth,
     );
-    assert.equal(served.snapshot.task?.status, "planned", "answering restores the blocked task for redispatch");
     assert.ok(
       served.escalationContext?.includes("Keep the boundary."),
       JSON.stringify({ context: served.escalationContext }),
@@ -354,7 +355,7 @@ test(
           dispatchKey: "immediately-after-owner-resolution",
           recovery: {
             dispatchId: String(spawned.dispatchId),
-            executionId: String(spawned.executionId),
+            executionId,
             expectedVersion: served.snapshot.revision,
           },
         },
@@ -362,8 +363,17 @@ test(
       localAuthFixture(),
     );
     assert.equal(fresh.outcome, "applied", JSON.stringify(fresh));
-    assert.equal(fresh.executionId, spawned.executionId);
-    assert.equal((fresh.recovery as { sourceDispatchId: string }).sourceDispatchId, spawned.dispatchId);
+    assert.equal(served.snapshot.task?.status, "active", "answering unblocks the original execution");
+    const recovery = fresh.recovery as { sourceDispatchId: string; executionId: string };
+    assert.equal(recovery.sourceDispatchId, spawned.dispatchId);
+    assert.equal(recovery.executionId, executionId);
+    const recovered = await fixture.host.read(
+      fixture.subject.repoId,
+      "repo.task.dispatches",
+      { taskIds: [fixture.subject.taskId] },
+      fixture.auth,
+    );
+    assert.equal(recovered.dispatches.find((row) => row.dispatchId === fresh.dispatchId)?.executionId, executionId);
     const prompt = launchedPrompts.at(-1)!;
     assert.ok(prompt.includes(question));
     assert.ok(prompt.includes("Keep the boundary."));

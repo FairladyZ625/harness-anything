@@ -791,8 +791,9 @@ async function resolveTaskEscalation(
         );
   if (resolved.outcome !== "applied") return resolved;
   // A later explicit Task transition supersedes restoration, and a Task that is already out of
-  // `blocked` (e.g. manually unblocked/started before answering an old escalation) must never be
-  // forced back to `planned`. Replaying an old answer must also not reopen a newer owner block;
+  // `blocked` (e.g. manually unblocked/started before answering an old escalation) needs no
+  // transition. Unblocking preserves the iteration and the stopped worker's recovery fence.
+  // Replaying an old answer must also not reopen a newer owner block;
   // the indexed latest transition is bounded to this Task.
   const transitionType = "task_transitioned",
     laterTransition =
@@ -807,7 +808,7 @@ async function resolveTaskEscalation(
       (laterTransition && laterTransition.workspaceRevision > accepted.workspaceRevision) || alreadyUnblocked
         ? resolved
         : await cell.lifecycleAction(
-            { kind: "task-transition", taskId, status: "planned", reason: `Owner answered escalation ${dispatchId}.` },
+            { kind: "task-transition", taskId, status: "active", reason: `Owner answered escalation ${dispatchId}.` },
             binding,
           ),
     // A nested task-transition rejection carries criteria from task.transition (such as

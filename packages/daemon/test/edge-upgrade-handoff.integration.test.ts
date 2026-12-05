@@ -165,8 +165,9 @@ test(
     // A source install outside edge upgrade must not authorize a daemon handoff.
     writeFileSync(checkout.buildIdPath, `${checkout.commitB}\n`);
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const status = await requestDaemonJsonRpcAt(daemon.endpoint, "daemon.status", {}, 1_000, 5_000);
+      const status = await requestDaemonJsonRpcAt(daemon.endpoint, "daemon.status", {}, 1_000, 5_000, undefined, true);
       assert.equal((status.build as { loadedBuildId: string }).loadedBuildId, checkout.commitA);
+      assert.equal(status.daemonBuild, undefined, "an unmanaged edge build must not announce a drain");
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     assert.equal(generation, 1, "unmanaged disk build must not replace a remote-edge daemon");
