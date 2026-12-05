@@ -20,6 +20,7 @@ import {
 import { runPresetAction } from "@harness-anything/preset";
 import { readAuthoredDocumentBytes } from "./authored-document-read-port.ts";
 import { SETTINGS_DECLARATION_RUNTIME, SettingsDeclarationError, type LocalSettingsV1 } from "@harness-anything/kernel";
+import { SETTINGS_FIELD_DECLARATIONS } from "@harness-anything/kernel/internal/domain/settings.ts";
 import {
   mergeRepositoryLocalSettings,
   settingsLastChanged,
@@ -37,6 +38,17 @@ import { resolveWriteSessionIdentity } from "./session-identity/index.ts";
 
 const repositoryEffect = "settings-event/settings_changed";
 const localEffect = "settings-local/locale_changed";
+const backupFields = SETTINGS_FIELD_DECLARATIONS.flatMap(({ path, action }) =>
+  path[0] === "fleetBackup" && action ? [action.field] : [],
+);
+const strictLocalFields = new Set([
+  "taskMaterializationPolicy",
+  "runtimeAllowedInstances",
+  "runtimeAgentBindings",
+  "decisionsProvider",
+  "residentCeoProfilesJson",
+  ...backupFields,
+]);
 
 export type SettingsActionCell = Pick<
   RepoCellRuntimeContext,
@@ -67,6 +79,15 @@ export function makeSettingsActionRuntime(
     // The rule lives in the settings state so the mint itself asks the same question.
     const refused = settingsPrincipalRefusal(binding.actor);
     if (refused !== null) throw cell.cellCodedError(refused.code, refused.message);
+    const fields = Object.keys(action),
+      backupChange = backupFields.some((field) => Object.hasOwn(action, field)),
+      localOnly = fields.every(
+        (field) =>
+          ["kind", "expectedVersion", "idempotencyKey"].includes(field) ||
+          contract.execution.localOnlyFields?.includes(field),
+      );
+    if (backupChange && (binding.source !== "local" || !localOnly))
+      throw cell.cellCodedError("invalid_field", "Update Fleet backup settings in a separate command on this node.");
     // A write is the one entry that can mint a missing Settings entity, because the authored
     // harness.yaml is the only declaration surface: a repository whose ledger never minted Settings
     // can otherwise never be repaired through the command that is supposed to repair it. The mint is
@@ -79,6 +100,11 @@ export function makeSettingsActionRuntime(
       targetRef = contract.target.refTemplate.replace("{id}", SETTINGS_ID),
       local = localSettingsFromAction(cell, action, binding, settingsState),
       existing = cell.store.readEvent(opId);
+    if (backupChange && local?.fleetBackup.enabled && local.fleetBackup.encryptionKeyEnv === undefined)
+      throw cell.cellCodedError(
+        "invalid_field",
+        "An enabled Fleet backup role requires an encryption key environment variable name.",
+      );
     if (existing) {
       if (!isSettingsEvent(existing))
         throw new DomainConflictError("revision_conflict", `Operation ${opId} belongs to a non-Settings event.`);
@@ -90,25 +116,7 @@ export function makeSettingsActionRuntime(
     // formatting drift or the repository has not yet minted its shared Settings entity. By contrast,
     // locale/GUI updates on an uninitialized repository still flow through the mint path so
     // `ha settings update --locale en-US` can initialize Settings from harness.yaml.
-    const strictLocalFields = new Set([
-      "taskMaterializationPolicy",
-      "runtimeAllowedInstances",
-      "runtimeAgentBindings",
-      "decisionsProvider",
-      "residentCeoProfilesJson",
-      "fleetBackupEnabled",
-      "fleetBackupRetentionCount",
-      "fleetBackupEncryptionKeyEnv",
-    ]);
-    if (
-      local !== null &&
-      Object.keys(action).some((field) => strictLocalFields.has(field)) &&
-      Object.keys(action).every(
-        (field) =>
-          ["kind", "expectedVersion", "idempotencyKey"].includes(field) ||
-          contract.execution.localOnlyFields?.includes(field),
-      )
-    )
+    if (local !== null && localOnly && fields.some((field) => strictLocalFields.has(field)))
       return localSettingsReceipt(settingsState, opId, revision, settingsState.writeLocal(local), true);
     // Resolved only after the replay check and the local-field parse: a replayed or syntactically
     // invalid request must not touch the authored document at all.
@@ -266,14 +274,7 @@ function localSettingsFromAction(
       settingsState.readLocal() as unknown as Readonly<Record<string, unknown>>,
       action as unknown as Readonly<Record<string, unknown>>,
     );
-    if (applied === undefined) return null;
-    const next = applied as unknown as LocalSettingsV1;
-    if (next.fleetBackup.enabled && next.fleetBackup.encryptionKeyEnv === undefined)
-      throw cell.cellCodedError(
-        "invalid_field",
-        "An enabled Fleet backup role requires an encryption key environment variable name.",
-      );
-    return next;
+    return applied === undefined ? null : (applied as unknown as LocalSettingsV1);
   } catch (error: unknown) {
     if (error instanceof SettingsDeclarationError) throw cell.cellCodedError("invalid_command", error.message);
     throw error;

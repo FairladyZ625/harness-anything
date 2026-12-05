@@ -121,6 +121,10 @@ test(
     const beforeBackup = readFileSync(backupSettingsFile, "utf8");
     const noKey = await one.command({ kind: "settings-update", fleetBackupEnabled: true });
     assert.equal(noKey.outcome, "op_rejected");
+    assert.equal(noKey.code, "invalid_field");
+    assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
+    const mixed = await one.command({ kind: "settings-update", fleetBackupEnabled: false, reviewReturnBudget: 3 });
+    assert.equal(mixed.outcome, "op_rejected");
     assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
     const backup = await one.command({
       kind: "settings-update",
