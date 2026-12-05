@@ -1,6 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -48,7 +48,7 @@ test("waste audit measures retry duration and tokens, classifies repeated themes
     const result = auditTaskWaste(root, options);
     assert.equal(result.schema, "retro-waste-audit/v1");
     assert.equal(result.source.scannedDispatches, 2);
-    assert.equal(result.rework.totalReworkRounds, 1);
+    assert.equal(result.rework.totalReworkRounds, 2, "both distinct changes-requested reviews count as rework rounds");
     assert.equal(result.rework.topTasks[0].reworkDurationShare, 0.3333);
     assert.equal(result.rework.topTasks[0].totalTokens, 100);
     assert.equal(result.rework.topTasks[0].reworkTokenShare, null, "unknown retry telemetry must not be reported as zero waste");
@@ -84,6 +84,14 @@ test("missing token fields degrade to missing_telemetry and CLI emits JSON and M
     assert.equal(JSON.parse(lines.join("\n")).schema, "retro-waste-audit/v1");
     const rejected = await runCli(["waste", "--tasks-root", ledgerRoot, "--out", path.join(ledgerRoot, "report.json")], { stdout: () => {}, stderr: (line) => assert.match(line, /outside --tasks-root/u) });
     assert.equal(rejected, 2, "output paths inside the source ledger must be rejected");
+    const trackedRepositoryTarget = path.resolve("tools/retro/waste-audit-report.json");
+    const trackedRepositoryMarkdown = path.resolve("tools/retro/waste-audit-report.md");
+    const rejectedTrackedOutput = await runCli(["waste", "--tasks-root", ledgerRoot, "--out", trackedRepositoryTarget], { stdout: () => {}, stderr: (line) => assert.match(line, /outside the repository/u) });
+    const rejectedTrackedMarkdown = await runCli(["waste", "--tasks-root", ledgerRoot, "--markdown", trackedRepositoryMarkdown], { stdout: () => {}, stderr: (line) => assert.match(line, /outside the repository/u) });
+    assert.equal(rejectedTrackedOutput, 2, "JSON outputs in tracked repository directories must be rejected");
+    assert.equal(rejectedTrackedMarkdown, 2, "Markdown outputs in tracked repository directories must be rejected");
+    assert.equal(existsSync(trackedRepositoryTarget), false, "rejected output paths must not be created");
+    assert.equal(existsSync(trackedRepositoryMarkdown), false, "rejected Markdown paths must not be created");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

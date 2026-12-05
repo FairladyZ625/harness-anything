@@ -10,7 +10,7 @@ npm run retro:waste -- --tasks-root "<ledger-root>/harness/tasks" --days 7 --out
 
 `--tasks-root` defaults to `harness/tasks` relative to the current directory. JSON is also emitted
 to standard output. The Markdown file is written only when `--markdown` is supplied. Output paths
-are caller-owned and must be outside tracked repository directories.
+are caller-owned and must be outside the repository.
 
 The report hashes task identifiers into stable short references. It attributes dispatch token
 usage only from top-level `runtime_metrics` events with a valid `totalTokens` counter and reports output-token

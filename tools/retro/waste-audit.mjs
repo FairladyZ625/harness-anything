@@ -3,9 +3,11 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { fileURLToPath } from "node:url";
 import { sanitizeText } from "./lib/sanitize.mjs";
 
 const DAY_MS = 86_400_000;
+const REPOSITORY_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const THEMES = Object.freeze([
   ["permission", /permission|authorization|credential|权限|授权/iu],
   ["format", /format|markdown|heading|section|格式|标题|章节/iu],
@@ -387,6 +389,15 @@ function assertOutputOutsideTasksRoot(outputPath, tasksRoot) {
   return target;
 }
 
+function assertOutputOutsideRepository(outputPath) {
+  const target = path.resolve(outputPath);
+  const relative = path.relative(REPOSITORY_ROOT, target);
+  if (relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative))) {
+    throw new Error("Report output must be outside the repository");
+  }
+  return target;
+}
+
 export function runWasteAuditCli(argv = [], io = {}) {
   const stdout = io.stdout ?? ((line) => console.log(line));
   const stderr = io.stderr ?? ((line) => console.error(line));
@@ -410,8 +421,8 @@ export function runWasteAuditCli(argv = [], io = {}) {
     const topN = Number(values["top-n"]);
     if (!Number.isSafeInteger(days) || days <= 0 || !Number.isSafeInteger(topN) || topN <= 0) throw new Error("--days and --top-n must be positive integers");
     const tasksRoot = values["tasks-root"] ?? path.resolve("harness", "tasks");
-    const jsonTarget = values.out ? assertOutputOutsideTasksRoot(values.out, tasksRoot) : null;
-    const markdownTarget = values.markdown ? assertOutputOutsideTasksRoot(values.markdown, tasksRoot) : null;
+    const jsonTarget = values.out ? assertOutputOutsideRepository(assertOutputOutsideTasksRoot(values.out, tasksRoot)) : null;
+    const markdownTarget = values.markdown ? assertOutputOutsideRepository(assertOutputOutsideTasksRoot(values.markdown, tasksRoot)) : null;
     const report = auditTaskWaste(tasksRoot, { days, topN, now: values.now });
     if (jsonTarget) {
       mkdirSync(path.dirname(jsonTarget), { recursive: true });
