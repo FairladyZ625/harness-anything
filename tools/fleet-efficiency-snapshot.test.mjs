@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_TIMEOUT_MS,
+  DEFAULT_BUDGET_THRESHOLDS,
   PROBE_MAX_BUFFER_BYTES,
   probeInvocation,
   KNOWN_HOLDS_V1_SCHEMA,
@@ -12,6 +13,7 @@ import {
   SNAPSHOT_SCHEMA,
   buildSnapshot,
   defaultProbes,
+  resolveBudgetThresholds,
   runJsonProbe,
 } from "./fleet-efficiency-snapshot.mjs";
 
@@ -379,7 +381,273 @@ test("offline probes degrade explicitly and never throw", () => {
     now: NOW,
   });
   assert.equal(snapshot.alertTriggered, false);
+  assert.equal(snapshot.taskTelemetryStatus, "unavailable");
+  assert.equal(snapshot.telemetryUnavailableCount, null);
   assert.deepEqual(snapshot.fleet, { status: "unavailable", reason: "execution_credential_rejected" });
   assert.deepEqual(snapshot.colab, { status: "unavailable", reason: "pool_offline" });
   assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < MAX_OUTPUT_BYTES);
+});
+
+test("task dispatch metrics aggregate without reporting missing token telemetry as zero", () => {
+  const snapshot = buildSnapshot({
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          {
+            taskId: "task-measured",
+            dispatches: {
+              status: "ok",
+              value: [
+                {
+                  dispatchId: "d1",
+                  executionId: "e1",
+                  role: "worker",
+                  startedAt: recent,
+                  endedAt: recent,
+                  outcome: "succeeded",
+                  metrics: { totalTokens: 120 },
+                },
+                {
+                  dispatchId: "d2",
+                  executionId: "e2",
+                  role: "worker",
+                  startedAt: recent,
+                  endedAt: recent,
+                  outcome: "succeeded",
+                  metrics: { totalTokens: 80 },
+                },
+              ],
+            },
+          },
+          {
+            taskId: "task-unavailable",
+            dispatches: { status: "ok", value: [{ dispatchId: "d3", executionId: "e3", role: "worker" }] },
+          },
+          {
+            taskId: "task-query-failed",
+            dispatches: { status: "unavailable", reason: "projection_unavailable" },
+          },
+        ],
+      },
+    },
+    now: NOW,
+  });
+
+  assert.deepEqual(snapshot.taskTelemetry, [
+    {
+      taskId: "task-measured",
+      dispatchCount: 2,
+      reworkCount: 1,
+      failedDispatchCount: 0,
+      consecutiveFailedDispatchCount: 0,
+      totalTokens: 200,
+      telemetryUnavailableCount: 0,
+      longestRunMinutes: 0,
+      reportCount: 0,
+      status: "available",
+    },
+    {
+      taskId: "task-query-failed",
+      dispatchCount: null,
+      reworkCount: null,
+      failedDispatchCount: null,
+      consecutiveFailedDispatchCount: null,
+      totalTokens: null,
+      telemetryUnavailableCount: 1,
+      longestRunMinutes: null,
+      reportCount: null,
+      status: "unavailable",
+    },
+    {
+      taskId: "task-unavailable",
+      dispatchCount: 1,
+      reworkCount: 0,
+      failedDispatchCount: 0,
+      consecutiveFailedDispatchCount: 0,
+      totalTokens: null,
+      telemetryUnavailableCount: 1,
+      longestRunMinutes: null,
+      reportCount: 0,
+      status: "available",
+    },
+  ]);
+});
+
+test("budget soft cap alerts only when task telemetry exceeds the configured token cap", () => {
+  const snapshot = buildSnapshot({
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          {
+            taskId: "task-normal",
+            dispatches: { status: "ok", value: [{ dispatchId: "d1", metrics: { totalTokens: 99 } }] },
+          },
+          {
+            taskId: "task-over",
+            dispatches: { status: "ok", value: [{ dispatchId: "d2", metrics: { totalTokens: 101 } }] },
+          },
+        ],
+      },
+    },
+    thresholds: { ...DEFAULT_BUDGET_THRESHOLDS, tokenSoftCap: 100 },
+    now: NOW,
+  });
+
+  assert.deepEqual(snapshot.budgetSoftCapAlerts, [
+    {
+      taskId: "task-over",
+      reason: "token_soft_cap_exceeded",
+      totalTokens: 101,
+      thresholdTokens: 100,
+      action: "暂停并请示，或切换更低成本模型并收敛任务范围",
+    },
+  ]);
+});
+
+test("rework and consecutive failed dispatches produce quantified token-waste alerts", () => {
+  const snapshot = buildSnapshot({
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          {
+            taskId: "task-rework",
+            dispatches: {
+              status: "ok",
+              value: [
+                {
+                  dispatchId: "d1",
+                  executionId: "e1",
+                  role: "worker",
+                  startedAt: "2026-12-03T20:00:00Z",
+                  endedAt: "2026-12-03T20:01:00Z",
+                  outcome: "succeeded",
+                  metrics: { totalTokens: 10 },
+                },
+                {
+                  dispatchId: "d2",
+                  executionId: "e2",
+                  role: "worker",
+                  startedAt: "2026-12-03T21:00:00Z",
+                  endedAt: "2026-12-03T21:01:00Z",
+                  outcome: "failed",
+                  metrics: { totalTokens: 10 },
+                },
+                {
+                  dispatchId: "d3",
+                  executionId: "e3",
+                  role: "worker",
+                  startedAt: "2026-12-03T22:00:00Z",
+                  endedAt: "2026-12-03T22:01:00Z",
+                  outcome: "failed",
+                  metrics: { totalTokens: 10 },
+                  reportPath: "reports/d3.md",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    now: NOW,
+  });
+
+  assert.deepEqual(snapshot.tokenWasteAlerts, [
+    {
+      taskId: "task-rework",
+      reasons: [
+        { code: "rework_threshold_reached", value: 2, threshold: 2 },
+        { code: "consecutive_failed_dispatch_threshold_reached", value: 2, threshold: 2 },
+      ],
+      action: "暂停并请示，检查失败报告后收敛下一轮范围",
+    },
+  ]);
+  assert.equal(snapshot.taskTelemetry[0].reportCount, 1);
+});
+
+test("a long single dispatch is flagged and custom environment thresholds override defaults", () => {
+  const thresholds = resolveBudgetThresholds({
+    env: { HA_FLEET_TOKEN_SOFT_CAP: "900", HA_FLEET_REWORK_THRESHOLD: "3", HA_FLEET_LONG_RUNNING_MINUTES: "15" },
+  });
+  assert.deepEqual(thresholds, {
+    ...DEFAULT_BUDGET_THRESHOLDS,
+    tokenSoftCap: 900,
+    reworkCount: 3,
+    longRunningMinutes: 15,
+  });
+
+  const snapshot = buildSnapshot({
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          {
+            taskId: "task-slow",
+            dispatches: {
+              status: "ok",
+              value: [
+                {
+                  dispatchId: "d1",
+                  executionId: "e1",
+                  role: "worker",
+                  startedAt: "2026-12-03T23:30:00Z",
+                  outcome: null,
+                  status: "running",
+                  metrics: { totalTokens: 10 },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    thresholds,
+    now: NOW,
+  });
+
+  assert.deepEqual(snapshot.tokenWasteAlerts[0].reasons, [
+    { code: "single_dispatch_long_running", value: 30, threshold: 15 },
+  ]);
+  assert.equal(
+    resolveBudgetThresholds({ args: ["--token-soft-cap", "700"], env: { HA_FLEET_TOKEN_SOFT_CAP: "900" } })
+      .tokenSoftCap,
+    700,
+  );
+});
+
+test("default task probes attach dispatch ledgers to active and in-review rows", () => {
+  const calls = [];
+  const probes = defaultProbes({
+    now: NOW,
+    probe(command, args) {
+      calls.push([command, args]);
+      if (args[0] === "task" && args[1] === "list")
+        return {
+          status: "ok",
+          value: { rows: args[3] === "active" ? [{ taskId: "task-a" }] : [{ taskId: "task-b" }] },
+        };
+      if (args[0] === "task" && args[1] === "dispatches")
+        return { status: "ok", value: { dispatches: [{ dispatchId: `${args[2]}-dispatch` }] } };
+      throw new Error(`unexpected probe ${command} ${args.join(" ")}`);
+    },
+  });
+
+  assert.deepEqual(probes.tasks(), {
+    status: "ok",
+    value: [
+      { taskId: "task-a", dispatches: { status: "ok", value: [{ dispatchId: "task-a-dispatch" }] } },
+      {
+        taskId: "task-b",
+        currentNode: "review",
+        dispatches: { status: "ok", value: [{ dispatchId: "task-b-dispatch" }] },
+      },
+    ],
+  });
+  assert.equal(calls.filter(([, args]) => args[1] === "dispatches").length, 2);
 });
