@@ -949,6 +949,7 @@ export class OidcSessionService {
         throw coded("bootstrap_admin_closed", "The first Harness administrator already exists.");
       const { provider } = await this.center();
       await provider.syncBasePolicy(token);
+      await provider.syncLoginClients(token);
       const userId = await this.#createUser(token, input, {
           password: input.password,
           temporaryPassword: false,
