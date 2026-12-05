@@ -17,16 +17,13 @@ export function createFleetEdgeConnectionBackoff(
   now: () => number = () => performance.now(),
 ) {
   let outage: { error: unknown; retryAt: number; delayMs: number } | undefined;
-  let inFlight: Promise<unknown> | undefined;
   return {
     run: async <T>(connect: () => Promise<T>): Promise<T> => {
       const previous = outage;
       if (previous && now() < previous.retryAt) throw previous.error;
-      if (inFlight) return inFlight as Promise<T>;
       // Reserve the half-open attempt before calling the transport.
       if (previous) previous.retryAt = Infinity;
       const attempt = connect();
-      inFlight = attempt;
       try {
         const result = await attempt;
         if (outage === previous) outage = undefined;
@@ -42,8 +39,6 @@ export function createFleetEdgeConnectionBackoff(
           }
         }
         throw error;
-      } finally {
-        if (inFlight === attempt) inFlight = undefined;
       }
     },
     retryDelayMs: () => {
