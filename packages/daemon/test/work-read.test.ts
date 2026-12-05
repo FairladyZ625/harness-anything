@@ -489,6 +489,7 @@ test("a create receipt ranks three active or recent planned leaves by title and 
     ),
     { ...subject, metadata: { parentTaskId: "container" } } as never,
     now,
+    { includeOverlapHints: true },
   );
   assert.deepEqual(
     rendered
@@ -503,6 +504,22 @@ test("a create receipt ranks three active or recent planned leaves by title and 
   );
 });
 
+test("receipt rendering skips overlap index reads unless task creation requests them", () => {
+  const queries: { updatedAfter?: string }[] = [];
+  const base = receiptProjection();
+  const projection = {
+    ...base,
+    readTaskIndex: (query: { updatedAfter?: string } = {}) => {
+      queries.push(query);
+      return base.readTaskIndex(query);
+    },
+  } as never;
+
+  workReceiptLine(projection, { ...rows[6]!, metadata: { parentTaskId: null } } as never);
+
+  assert.equal(queries.some(({ updatedAfter }) => updatedAfter !== undefined), false);
+});
+
 test("a lone shared stop word does not add a create receipt overlap hint", () => {
   const subject = { ...task("new", null, "planned"), title: "Fix replica" };
   const peer = { ...task("peer", null, "active"), title: "Fix storage" };
@@ -512,6 +529,8 @@ test("a lone shared stop word does not add a create receipt overlap hint", () =>
       peer: "## Goal\n\nState the problem and the expected deliverable.",
     }),
     { ...subject, metadata: { parentTaskId: null } } as never,
+    Date.now(),
+    { includeOverlapHints: true },
   );
   assert.doesNotMatch(receipt, /possible task overlaps/u);
 });

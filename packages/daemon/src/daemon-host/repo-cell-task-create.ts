@@ -216,7 +216,9 @@ export function prepareTaskCreateAt(
         ? {}
         : { workspacePackagePath: documentWorkspacePath(cell.rootDir, idempotent.packagePath, cell.layout) }),
       summary: `reused task ${idempotent.taskId} for the supplied idempotency key${
-        current.snapshot.task ? workReceiptLine(cell.projection, current.snapshot.task) : ""
+        current.snapshot.task
+          ? workReceiptLine(cell.projection, current.snapshot.task, Date.now(), { includeOverlapHints: true })
+          : ""
       }`,
     } as WriteReceipt;
   }
@@ -352,7 +354,7 @@ export function prepareTaskCreateAt(
       summary: `would create task ${taskId} at ${workspaceRelativePath(
         roots,
         compiled.packagePath,
-      )}${workReceiptLine(cell.projection, compiled.event.payload.task)}`,
+      )}${workReceiptLine(cell.projection, compiled.event.payload.task, Date.now(), { includeOverlapHints: true })}`,
     };
     return preview;
   }
@@ -432,10 +434,12 @@ export function preparedTaskCreateReceipt(
       ? `created task ${fields.taskId} at ${workspaceRelativePath(
           roots,
           compiled.packagePath,
-        )}${workReceiptLine(cell.projection, compiled.event.payload.task)}`
+        )}${workReceiptLine(cell.projection, compiled.event.payload.task, Date.now(), { includeOverlapHints: true })}`
       : `task ${fields.taskId} is awaiting exact canonical settlement${workReceiptLine(
           cell.projection,
           compiled.event.payload.task,
+          Date.now(),
+          { includeOverlapHints: true },
         )}`,
   };
   return receipt;

@@ -77,10 +77,14 @@ export function workReceiptLine(
   projection: WorkReceiptProjection,
   task: Pick<TaskV2, "taskId" | "title" | "taskClass" | "metadata">,
   now = Date.now(),
+  options: { readonly includeOverlapHints?: boolean } = {},
 ): string {
   const parentTaskId = task.metadata?.parentTaskId ?? null,
     work = parentTaskId === null ? null : workRootOf(projection, parentTaskId),
-    overlaps = task.taskClass === "work" ? [] : receiptOverlapLines(projection, task, parentTaskId, now);
+    overlaps =
+      task.taskClass === "work" || options.includeOverlapHints !== true
+        ? []
+        : receiptOverlapLines(projection, task, parentTaskId, now);
   if (work !== null) {
     const goal = workGoal(projection, work.taskId),
       candidates = candidateWorkLines(projection, task.taskId, task.title, work.taskId, true);
