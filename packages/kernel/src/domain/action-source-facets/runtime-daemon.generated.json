@@ -3270,19 +3270,6 @@
   },
   {
     "sources": {
-      "daemon-local-state": [
-        {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/keycloak-transport-failure.ts#keycloakUnavailableFailure:25f3d333e853cd1f33983c79692c5fda",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
-          "order": 682
-        }
-      ]
-    }
-  },
-  {
-    "sources": {
       "task-submit": [
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/ignored-ledger-delivery.ts#assertNoIgnoredLedgerDelivery:952cd8a423ce45648e49eff738a75fd8",
@@ -3316,6 +3303,19 @@
           "route": "kb-publish",
           "role": "effect",
           "order": 0
+        }
+      ]
+    }
+  },
+  {
+    "sources": {
+      "daemon-local-state": [
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/keycloak-transport-failure.ts#keycloakUnavailableFailure:25f3d333e853cd1f33983c79692c5fda",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+          "order": 682
         }
       ]
     }
