@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Harness：接受、投影与 Git 可见性</title>
+    <title>Harness：接受、投影与物化状态</title>
     <style>
       body {
         font:
@@ -77,8 +77,7 @@
     <main>
       <h1>一次命令，多个可独立观察的进度</h1>
       <p>
-        每个仓库当前 active generation 的 SQLite 台账是唯一接受点。命令持久接受后，投影、Git
-        文档和工作树分别推进；回执明确区分这些进度。
+        每个仓库当前 active generation 的台账是唯一接受点。命令持久接受后，投影和工作树分别推进。仅单机 SQLite 可配置 Git follower；Fleet 将台账文档按节点策略物化，不创建 ledger Git。回执明确区分适用的进度。
       </p>
       <div class="flow" aria-label="命令到可见结果的顺序">
         <div class="step">
@@ -90,12 +89,10 @@
           writer lease，并提交完整成员事件与 command outcome。
         </div>
         <div class="step">
-          <strong>3 · 消费已接受事件</strong>可重建投影读取台账。异步 Git publisher 从事件推导 authored
-          documents、退役路径和段清单。
+          <strong>3 · 消费已接受事件</strong>可重建投影读取台账。仅在单机 SQLite 配置 Git follower 时，异步 Git publisher 才从事件推导 authored documents、退役路径和段清单。Fleet 根据数据库投影和节点策略物化工作树。
         </div>
         <div class="step">
-          <strong>4 · 独立回读</strong>Git 内容、mode、退役路径和清单通过回读才获得
-          verified。工作树另行比较、写入和回读，并保留用户改动与 index。
+          <strong>4 · 独立回读</strong>启用的单机 Git follower 对 Git 内容、mode、退役路径和清单回读后报告 verified。Fleet 回执没有 Git facet，而报告投影和工作树物化进度。物化过程另行比较、写入和回读，并保留用户改动与 index。
         </div>
       </div>
       <h2>回执回答什么</h2>
@@ -121,8 +118,8 @@
             </td>
           </tr>
           <tr>
-            <td><code>projection / git / worktree</code></td>
-            <td>各消费者独立报告 verified cut 或 pending。一个消费者失败不会抹掉已经接受的事务。</td>
+            <td><code>projection / worktree</code> 与可选 <code>git</code></td>
+            <td>投影和工作树独立报告 verified cut 或 pending。仅配置 Git follower 的单机仓库包含 Git facet；Fleet 不包含该字段。一个消费者失败不会抹掉已经接受的事务。</td>
           </tr>
           <tr>
             <td><code>replica</code></td>
@@ -135,14 +132,12 @@
         </tbody>
       </table>
       <p>
-        <code>ha receipt show &lt;op-id&gt; --wait accepted_durable,git_verified --timeout-ms 60000</code>
-        可观察同一操作。Git pending 时使用原操作 ID 查询，避免把可见性延迟变成另一条命令。
+        单机 SQLite 可用 <code>ha receipt show &lt;op-id&gt; --wait accepted_durable,git_verified --timeout-ms 60000</code> 等待 Git follower。Fleet 使用 <code>--wait worktree_visible</code> 等待物化。两种模式都可用原操作 ID查询进度。
       </p>
       <h2>读取与重建</h2>
       <p>
         事件读取直接来自 <code>ledger.sqlite</code>，包括按操作 ID、revision 和批次读取。投影 SQLite
-        是可丢弃的派生索引；接受台账与其所需 objects 是必须备份的原始数据。Git 只保存 authored documents
-        和段清单，无法单独重建所有已接受事件。
+        是可丢弃的派生索引；接受台账与其所需 objects 是必须备份的原始数据。单机 SQLite 的 Git follower 只保存 authored documents 和段清单，无法单独重建所有已接受事件。Fleet 不使用该 follower。
       </p>
       <h2>历史转换与切换</h2>
       <p>
@@ -151,9 +146,7 @@
         转换 preflight 与激活证书落盘后，active generation 才切换为 2。生产中的历史原地重写命令已退役。
       </p>
       <p>
-        独立 reconcile 比较固定导入源、台账元数据、行摘要、命令结果、对象字节和实际 Git
-        回读。生产切换还需要备份、恢复演练、日常备份 Schedule、两个一致冷重建、canary 回执和 CEO
-        运维记录。备份后的新接受记录必须保留；恢复 Git tag 本身无法回滚 SQLite 接受。
+        独立 reconcile 比较固定导入源、台账元数据、行摘要、命令结果和对象字节；单机 SQLite 使用 Git follower 时还比较 Git 回读。生产切换还需要备份、恢复演练、日常备份 Schedule、两个一致冷重建、canary 回执和 CEO 运维记录。备份后的新接受记录必须保留；Git tag 本身无法回滚数据库接受。
       </p>
       <h2>可核查的实现入口</h2>
       <ul>
@@ -169,7 +162,7 @@
           generation。
         </li>
         <li>
-          <code>packages/storage/src/store/sqlite-task-event-store.ts</code>：事件驱动的 Git 和工作树消费者、独立回读。
+          <code>packages/storage/src/store/sqlite-task-event-store.ts</code>：单机 SQLite 的事件驱动 Git follower 与工作树消费者、独立回读。
         </li>
         <li>
           <code>packages/kernel/src/composition/receipt-acceptance.ts</code>：从持久结果与独立消费者组装回执。

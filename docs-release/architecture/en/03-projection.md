@@ -30,7 +30,7 @@ not completed.
 For a cutover check, perform two cold rebuilds against a fixed accepted cut and
 compare their outputs. Independent ledger reconciliation also checks the
 immutable import prefix, ledger metadata, row digests, command outcomes,
-required objects, and actual Git follower read-back. Comparing two readers of
+required objects, and, when standalone SQLite Git following is configured, actual Git follower read-back. Comparing two readers of
 the same database is not a proof that the import preserved its source.
 
 Implementation:

@@ -23,14 +23,14 @@ converted prefix, required objects, and zero pending historical rewrites. It rec
 the fixed prefix and allow subsequently accepted events. A nonempty generation
 without its source evidence is refused.
 
-After the Git document and segment-manifest follower has settled, run:
+For standalone SQLite, after its configured Git document and segment-manifest follower has settled, run:
 
 ```sh
 ha ledger reconcile --generation 1
 ```
 
 Reconciliation uses the immutable import source plus ledger metadata, row digests,
-command outcomes, objects, and actual Git read-back. Retain `matches=true` and two
+command outcomes, and objects. When standalone SQLite Git following is enabled, include its actual Git read-back. Retain `matches=true` and two
 matching cold rebuilds as cutover evidence. Follow the approved deployment runbook
 for backup, daemon changeover, canary receipt, and rollback; there is no live
 historical-rewrite recovery command.

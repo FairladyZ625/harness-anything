@@ -1172,8 +1172,8 @@
             <span lang="zh">读取投影从 canonical SQLite 事件及其必需对象追赶或重建。实现见 <code>packages/storage/src/projection/rebuildable-task-projection-reads.ts</code> 与 <code>packages/storage/src/projection/rebuildable-task-projection.ts</code>。</span>
           </p>
           <p>
-            <span lang="en">Only the read projection is disposable. Preserve <code>store/generations/&lt;generation&gt;/ledger.sqlite</code> and its matching <code>objects/sha256/</code> under the resolved local root. A Git clone may lack accepted commands that have not yet been published.</span>
-            <span lang="zh">只有读取投影可丢弃。必须保留解析后 local root 下的 <code>store/generations/&lt;generation&gt;/ledger.sqlite</code> 及配套 <code>objects/sha256/</code>。Git clone 可能缺少尚未发布的已接受命令。</span>
+            <span lang="en">Only the read projection is disposable. Preserve <code>store/generations/&lt;generation&gt;/ledger.sqlite</code> and its matching <code>objects/sha256/</code> under the resolved local root. In standalone SQLite mode, a Git clone may lack accepted commands that have not yet been published.</span>
+            <span lang="zh">只有读取投影可丢弃。必须保留解析后 local root 下的 <code>store/generations/&lt;generation&gt;/ledger.sqlite</code> 及配套 <code>objects/sha256/</code>。单机 SQLite 的 Git clone 可能缺少尚未发布的已接受命令。</span>
           </p>
         </section>
 

@@ -10,7 +10,7 @@ stateful workflow.
 
 | Command | What it does |
 |---|---|
-| `ha init` | Create the `harness/` ledger layout and its private nested git repository. |
+| `ha init` | Create the `harness/` ledger layout. Standalone SQLite initializes a private nested Git repository; Fleet materializes the ledger without one. |
 | `ha task create --title <title>` | Create a new task package. Add `--work <id>` to file it under a work. |
 | `ha task list` | List task packages, with status / search / parent filters. |
 | `ha task show <id>` | Show one task with projected status, metadata, hierarchy, relation edges, and fact anchors. |

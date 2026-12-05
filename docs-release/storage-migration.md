@@ -2,7 +2,7 @@
 
 `ha migrate storage` transfers a complete canonical ledger between SQLite, PostgreSQL and PGlite. It runs as a host-local administrator Action on the repository writer queue. PGlite requires Node.js 26 or newer; Node.js 24 returns `pglite_runtime_unsupported` before opening WASM.
 
-Prepare source and target JSON location files. Protect connection credentials with local file permissions. A PostgreSQL target must already have the event-ledger and projection schemas for this release. Use its primary endpoint and a management login able to install migration policies, create temporary logins, create a transaction-scoped replay schema and grant read access. Runtime credentials are insufficient. Git history remains in Git.
+Prepare source and target JSON location files. Protect connection credentials with local file permissions. A PostgreSQL target must already have the event-ledger and projection schemas for this release. Use its primary endpoint and a management login able to install migration policies, create temporary logins, create a transaction-scoped replay schema and grant read access. Runtime credentials are insufficient. Any standalone SQLite Git-follower history remains in Git; a fleet ledger has no Git history to migrate.
 
 ```json
 {
