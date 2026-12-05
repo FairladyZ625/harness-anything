@@ -25,6 +25,7 @@ import { registerFixtureRuntimeInstance } from "./repo-settings.fixture.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import { fleetNodeClaimFixture, localAuthFixture } from "./fleet-node-claim.fixtures.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
+import { locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
 
 function fixtureProbeExecutable(rootDir: string): string {
   if (process.platform !== "win32") return "/usr/bin/true";
@@ -191,6 +192,32 @@ test(
         (event) => event.type === "execution_submitted" && event.payload.execution.executionId === firstExecution,
       );
     assert.ok(firstCut?.type === "execution_submitted" && firstCut.payload.execution.submission);
+    const reportDir = path.join(edge.edgeRoot, "harness", packagePath, "artifacts", "reports");
+    mkdirSync(reportDir, { recursive: true });
+    const annotateReport = `${packagePath}/artifacts/reports/dispatch_annotate.md`;
+    writeFileSync(
+      path.join(edge.edgeRoot, "harness", ...annotateReport.split("/")),
+      "# Edge-only annotate report\n\nThis local report must stay on the edge.\n",
+    );
+    const annotated = await edge.command({
+      kind: "task-annotate",
+      taskId,
+      executionId: firstExecution,
+      note: "The owner confirmed the posted edge cut.",
+    });
+    assert.equal(annotated.outcome, "applied", JSON.stringify(annotated));
+    assert.equal(
+      locateFleetMirrorView(edge.viewRoot, "lease-repo", "node-one", { entryPaths: [annotateReport] })?.entries.has(
+        annotateReport,
+      ),
+      false,
+      "the edge-only report must not be written to the canonical task package",
+    );
+    const reworkReport = `${packagePath}/artifacts/reports/dispatch_rework.md`;
+    writeFileSync(
+      path.join(edge.edgeRoot, "harness", ...reworkReport.split("/")),
+      "# Edge-only rework report\n\nThis local report must stay on the edge.\n",
+    );
     const reserved = await edge.command({
       kind: "task-rework",
       taskId,
@@ -200,6 +227,13 @@ test(
       reason: "The owner requests another implementation pass.",
     });
     assert.equal(reserved.outcome, "applied", JSON.stringify(reserved));
+    assert.equal(
+      locateFleetMirrorView(edge.viewRoot, "lease-repo", "node-one", { entryPaths: [reworkReport] })?.entries.has(
+        reworkReport,
+      ),
+      false,
+      "the rework command must not publish the edge-only report",
+    );
     const returned = await edge.command({
       kind: "task-rework",
       taskId,

@@ -6,8 +6,10 @@ import test from "node:test";
 import { openSqliteEventStore } from "@harness-anything/storage";
 import { consent as validSnapshotConsent } from "../src/daemon-host/protocol/daemon-protocol-validate-entities.ts";
 import { runFleetEdgeTask } from "../src/daemon-host/fleet-edge-task.ts";
+import { locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { signInAt } from "./keycloak.fixtures.ts";
 import { fleetFixture, git, localAuthFixture, rawPeer } from "./fleet-tls-session.fixture.ts";
+import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import type { FleetFrameV1 } from "../src/daemon-host/fleet/command-protocol.ts";
 
 // dec_E610E1D99A39003886D1B5EE7C CH1: user consent through an authorized OAuth client.
@@ -169,10 +171,36 @@ for (const recovery of ["authorized-node", "center-personal-session"] as const)
       assert.equal(fixture.eventCount(), before, "the task stays open without a consent");
 
       if (recovery === "authorized-node") {
-        assert.deepEqual(await fromNode("consent-scoped", { kind: "task-review-consent", reviewId }, "web-consent"), {
-          outcome: "applied",
-          code: null,
-        });
+        const edge = await fleetEdgeHostFixture(t, fixture, {
+            centerPort: center.port,
+            nodeId,
+            repoId,
+            credential: "machine-secret",
+          }),
+          dirtyReport = `${fixture.packagePath}/artifacts/reports/dispatch_edge_only.md`;
+        await edge.command({ kind: "task-show", taskId });
+        mkdirSync(path.dirname(path.join(edge.edgeRoot, "harness", ...dirtyReport.split("/"))), { recursive: true });
+        writeFileSync(
+          path.join(edge.edgeRoot, "harness", ...dirtyReport.split("/")),
+          "# Local edge report\n\nThis report has not been synchronized.\n",
+        );
+        const consent = await runFleetEdgeTask(
+          {
+            payload: {
+              ...edge.config,
+              workspaceRoot: edge.edgeRoot,
+              action: { kind: "task-review-consent", taskId, executionId, reviewId },
+            },
+          },
+          async () => "web-consent",
+          "domain",
+        );
+        assert.equal(consent.outcome, "applied", JSON.stringify(consent));
+        assert.equal(
+          locateFleetMirrorView(edge.viewRoot, repoId, nodeId, { entryPaths: [dirtyReport] })?.entries.has(dirtyReport),
+          false,
+          "the edge-only report must not be published by review consent",
+        );
       } else {
         // The destination named by the refusal is a real center writer using the owner's personal session.
         await applied({ kind: "task-review-consent", taskId, executionId, reviewId }, localAuthFixture());
@@ -203,7 +231,7 @@ for (const recovery of ["authorized-node", "center-personal-session"] as const)
     },
   );
 
-test("fleet forwards a legacy center consent refusal with the authenticated edge scope", async (t) => {
+test("fleet preserves a consent refusal's center diagnostic without inventing a local scope", async (t) => {
   const fixture = await fleetFixture(t);
   t.after(() => fixture.close());
   const { nodeId, repoId, taskId, executionId } = fixture.subject,
@@ -236,18 +264,9 @@ test("fleet forwards a legacy center consent refusal with the authenticated edge
   t.diagnostic(JSON.stringify(receipt));
   assert.equal(receipt.outcome, "op_rejected");
   assert.equal(receipt.code, "execution_scope_mismatch");
-  assert.deepEqual(receipt.diagnostic, {
-    kind: "validation",
-    entity: `task ${taskId} execution ${executionId}`,
-    field: "executionScope",
-    actual: `source=node:${nodeId} (edge node)`,
-    expectation: "source=local (center canonical repository writer)",
-  });
-  assert.match(String(receipt.rejectionExplanation), /This review cut can only be confirmed by the center writer/u);
-  assert.match(String(receipt.rejectionExplanation), /on the center machine/u);
-  assert.deepEqual(receipt.nextActions, [
-    `ha task review-consent ${taskId} --execution-id ${executionId} --review-id ${reviewId}`,
-  ]);
+  assert.equal(receipt.diagnostic, undefined);
+  assert.equal(receipt.rejectionExplanation, cause);
+  assert.equal(receipt.nextActions, undefined);
 });
 
 test("one BFF connection uses each request person without changing the node owner; revocation rejects writes", async (t) => {

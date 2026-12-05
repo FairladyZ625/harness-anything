@@ -1126,7 +1126,7 @@ function git(rootDir: string, ...args: readonly string[]): string {
 }
 
 for (const action of ["annotate", "rework"]) {
-  test(`scope refusal keeps its cause and names the owner destination for ${action}`, () => {
+  test(`scope refusal keeps its cause without guessing a destination for ${action}`, () => {
     const receipt = failed(
       "op-owner-scope",
       Object.assign(new Error(`Cannot ${action} this execution.`), {
@@ -1135,9 +1135,7 @@ for (const action of ["annotate", "rework"]) {
     );
     assert.equal(receipt.code, "execution_scope_mismatch");
     assert.match(String(receipt.rejectionExplanation), new RegExp(`Cannot ${action} this execution`, "u"));
-    assert.match(String(receipt.rejectionExplanation), /center machine/u);
-    assert.match(String(receipt.rejectionExplanation), /personal session/u);
-    assert.match(String(receipt.rejectionExplanation), /assigned node and execution/u);
+    assert.equal(receipt.rejectionExplanation, `Cannot ${action} this execution.`);
     const host = rejectHostAction(
       { kind: `task-${action}` },
       "execution_scope_mismatch",
