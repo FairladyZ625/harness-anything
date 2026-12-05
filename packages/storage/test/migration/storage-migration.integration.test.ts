@@ -257,8 +257,9 @@ test("real PostgreSQL: SQLite roundtrip preserves event/blob bytes, outcomes, cu
       }) as typeof fixture.adminPool.connect;
       try {
         await assert.rejects(migrateStorage(streamInput), /interrupt:before_projection_digest/);
+        const legacyStatements = Math.ceil(totalEvents / 100);
         process.stdout.write(
-          `MIGRATION_BULK_SQL events=${totalEvents} event_insert_statements=${eventInsertStatements} outcome_insert_statements=${outcomeInsertStatements}\n`,
+          `MIGRATION_BULK_SQL events=${totalEvents} legacy_100_row_statements=${legacyStatements} event_insert_statements=${eventInsertStatements} outcome_insert_statements=${outcomeInsertStatements}\n`,
         );
         const partial = await fixture.adminPool.query(
           `SELECT
@@ -273,6 +274,7 @@ test("real PostgreSQL: SQLite roundtrip preserves event/blob bytes, outcomes, cu
         assert.equal(await streamPg.marker(streamInput.runId), false);
         assert.equal(eventInsertStatements, 2);
         assert.equal(outcomeInsertStatements, 2);
+        assert.ok(eventInsertStatements < legacyStatements);
         process.stdout.write(`MIGRATION_IMPORT_ROLLBACK ${JSON.stringify(partial.rows[0])}\n`);
         interruptImport = false;
         await assert.rejects(
