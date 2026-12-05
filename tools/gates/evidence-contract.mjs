@@ -71,14 +71,7 @@ export function validateEvidenceBody(body) {
       }
     }
   }
-  const e2eEvidence = classifyE2eEvidence(readE2eEvidence(body));
-  return {
-    status: errors.length === 0 ? (claims.length === 0 ? "N/A" : "verified") : "unknown",
-    claims,
-    errors,
-    e2eEvidence,
-    warnings: e2eEvidence.warning === null ? [] : [e2eEvidence.warning],
-  };
+  return { status: errors.length === 0 ? (claims.length === 0 ? "N/A" : "verified") : "unknown", claims, errors };
 }
 
 function readE2eEvidence(body) {
@@ -110,7 +103,10 @@ function eventBody(event) {
 }
 
 export function evaluateEvidenceEvent(event) {
-  return validateEvidenceBody(eventBody(event));
+  const body = eventBody(event),
+    evidence = validateEvidenceBody(body),
+    e2eEvidence = classifyE2eEvidence(readE2eEvidence(body));
+  return { ...evidence, e2eEvidence, warnings: e2eEvidence.warning === null ? [] : [e2eEvidence.warning] };
 }
 
 function parseArgs(argv) {
