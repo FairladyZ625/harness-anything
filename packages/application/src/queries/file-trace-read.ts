@@ -37,7 +37,16 @@ export const DEFAULT_TRACE_COMMITS = 20;
 export const MAX_TRACE_COMMITS = 200;
 const CODE_PATH_EXTENSIONS =
   /\.(?:[cm]?[jt]sx?|jsonc?|pyi?|rb|php|rs|go|java|kts?|scala|groovy|swift|cs|fsx?|[ch]|cc|cpp|cxx|hh|hpp|hxx|m|mm|sql|sh|bash|ps1|bat|cmd|vue|svelte|astro|css|scss|sass|less|html?|mdx?|ya?ml|toml|xml|ini|cfg|conf|properties|proto|gradle|tf|zig|lua|exs?|erl|dart)$/iu;
-const NON_CODE_PREFIXES = ["http://", "https://", "harness/", ".harness/", "tasks/", "decisions/", "facts/", "artifacts/"];
+const NON_CODE_PREFIXES = [
+  "http://",
+  "https://",
+  "harness/",
+  ".harness/",
+  "tasks/",
+  "decisions/",
+  "facts/",
+  "artifacts/",
+];
 const HOTSPOT_MANIFESTS = new Set([
   "agents.md",
   "cargo.lock",
