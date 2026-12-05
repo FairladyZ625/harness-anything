@@ -13,7 +13,11 @@ import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { pushTaskWorkerBranch } from "./runtime-worker-push.ts";
 import { scrubProviderValue } from "./dispatch-stream.ts";
 import { isJsonObject } from "./protocol/json-rpc-types.ts";
-import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import {
+  daemonProtocolFleetPolicy,
+  daemonRuntimePolicy,
+} from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { exponentialBackoffMs, retryableHttpStatus, runDaemonRetry, transientNetworkFailure } from "./daemon-retry.ts";
 import { writePortExternalObservation } from "./write-port-external-observation.ts";
 
 type PullRequestInput = {
@@ -72,6 +76,36 @@ export async function publishTaskWorkerBranch(
   });
 }
 
+function hostingHttpError(message: string, status: number): Error {
+  const error: Error & { httpStatus?: number } = new Error(message);
+  error.httpStatus = status;
+  return error;
+}
+
+function retryPullRequestRequest<T>(signal: AbortSignal, endAtMs: number, operation: () => Promise<T>): Promise<T> {
+  const {
+    reconnectAttemptLimit: retryAttemptLimit,
+    reconnectBaseDelayMs: retryBaseDelayMs,
+    reconnectMaxDelayMs: retryMaxDelayMs,
+  } = daemonProtocolFleetPolicy.defaultValue.client;
+  return runDaemonRetry({
+    signal,
+    retryDelay: (settled, attempt) => {
+      if (settled.ok || signal.aborted || attempt >= retryAttemptLimit) return null;
+      const status =
+          typeof settled.error === "object" && settled.error !== null && "httpStatus" in settled.error
+            ? (settled.error as { readonly httpStatus?: unknown }).httpStatus
+            : undefined,
+        transient = typeof status === "number" ? retryableHttpStatus(status) : transientNetworkFailure(settled.error),
+        remaining = endAtMs - Date.now();
+      return transient && remaining > 0
+        ? Math.min(exponentialBackoffMs({ attempt, baseMs: retryBaseDelayMs, maxMs: retryMaxDelayMs }), remaining)
+        : null;
+    },
+    run: operation,
+  });
+}
+
 /** Publish the hosted read surface after the owning node has pushed its fenced task branch. */
 export async function publishTaskPullRequest(
   branch: string,
@@ -90,8 +124,11 @@ export async function publishTaskPullRequest(
       hosting.kind === "github"
         ? `${hosting.host === "github.com" ? "https://api.github.com" : `https://${hosting.host}/api/v3`}/repos/${hosting.repository}`
         : `${hosting.apiBaseUrl}/projects/${encodeURIComponent(hosting.projectPath)}`,
-    // One budget covers the complete upsert, including duplicate-create reconciliation.
-    signal = AbortSignal.timeout(daemonRuntimePolicy.defaultValue.runtime.taskPublicationTimeoutMs),
+    // One budget covers the complete idempotent upsert, including transient network/5xx retries
+    // and duplicate-create reconciliation keyed by (hosting, repo, branch, submission.commitSha).
+    timeoutMs = daemonRuntimePolicy.defaultValue.runtime.taskPublicationTimeoutMs,
+    endAtMs = Date.now() + timeoutMs,
+    signal = AbortSignal.timeout(timeoutMs),
     headers = { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json" };
   const request = async (url: string, method = "GET", body?: Record<string, unknown>) => {
     writePortExternalObservation.noteNetworkRoundTrip();
@@ -103,69 +140,78 @@ export async function publishTaskPullRequest(
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     if (!response.ok && !(method === "POST" && (response.status === 409 || response.status === 422)))
-      throw new Error(`Hosting ${method} returned HTTP ${response.status} for task branch ${branch}.`);
+      throw hostingHttpError(
+        `Hosting ${method} returned HTTP ${response.status} for task branch ${branch}.`,
+        response.status,
+      );
     return { status: response.status, value: response.ok ? ((await response.json()) as unknown) : null };
   };
-  const repository = (await request(api)).value;
-  if (!isJsonObject(repository) || typeof repository.default_branch !== "string")
-    throw new Error("Hosting repository response has no default branch.");
-  const base = repository.default_branch,
-    collection = `${api}/${github ? "pulls" : "merge_requests"}`,
-    query = new URLSearchParams(
-      github
-        ? {
-            state: "open",
-            head: `${hosting.kind === "github" ? hosting.repository.split("/")[0] : ""}:${branch}`,
-            per_page: "1",
-          }
-        : { state: "opened", source_branch: branch, per_page: "1" },
-    );
-  const find = async () => {
-    const rows = (await request(`${collection}?${query}`)).value;
-    if (!Array.isArray(rows)) throw new Error("Hosting pull request list is not an array.");
-    return rows[0];
-  };
-  const update = async (existing: unknown) => {
-    const number = isJsonObject(existing) ? existing[github ? "number" : "iid"] : undefined;
-    if (typeof number !== "number") throw new Error("Hosting pull request has no number.");
-    const existingBody = isJsonObject(existing) ? existing[github ? "body" : "description"] : undefined,
-      // The machine facts region is framework-owned: a reworked cut must not leave the previous
-      // delivery's commit and production delta on the PR, while authored prose stays untouched.
-      body = publishedBody(existingBody, input),
-      patch = {
-        ...(input.title === undefined ? {} : { title: input.title }),
-        ...(body === undefined || body === existingBody ? {} : { [github ? "body" : "description"]: body }),
-      };
-    if (Object.keys(patch).length === 0) return existing;
-    return (await request(`${collection}/${number}`, github ? "PATCH" : "PUT", patch)).value;
-  };
-  let existing = await find(),
-    result: unknown;
-  if (existing) result = await update(existing);
-  else {
-    const created = await request(collection, "POST", {
-      title: input.title ?? input.taskTitle,
-      ...(github ? { head: branch, base } : { source_branch: branch, target_branch: base }),
-      [github ? "body" : "description"]: publishedBody(undefined, input) ?? submittedBody(input.submission),
-    });
-    // Concurrent edge settlements can both observe absence. The hosting conflict is a value;
-    // reconcile it against the branch identity, otherwise surface the original HTTP failure.
-    if (created.status === 409 || created.status === 422) {
-      existing = await find();
-      if (!existing) throw new Error(`Hosting POST returned HTTP ${created.status} for task branch ${branch}.`);
-      result = await update(existing);
-    } else result = created.value;
-  }
-  const url = isJsonObject(result) ? result[github ? "html_url" : "web_url"] : undefined;
-  if (typeof url !== "string") throw new Error("Hosting pull request response has no URL.");
-  const head = isJsonObject(result)
-    ? github
-      ? isJsonObject(result.head)
-        ? result.head.sha
-        : null
-      : result.sha
-    : null;
-  return { url, headSha: typeof head === "string" ? head : null };
+  return retryPullRequestRequest(signal, endAtMs, async () => {
+    const repository = (await request(api)).value;
+    if (!isJsonObject(repository) || typeof repository.default_branch !== "string")
+      throw new Error("Hosting repository response has no default branch.");
+    const base = repository.default_branch,
+      collection = `${api}/${github ? "pulls" : "merge_requests"}`,
+      query = new URLSearchParams(
+        github
+          ? {
+              state: "open",
+              head: `${hosting.kind === "github" ? hosting.repository.split("/")[0] : ""}:${branch}`,
+              per_page: "1",
+            }
+          : { state: "opened", source_branch: branch, per_page: "1" },
+      );
+    const find = async () => {
+      const rows = (await request(`${collection}?${query}`)).value;
+      if (!Array.isArray(rows)) throw new Error("Hosting pull request list is not an array.");
+      return rows[0];
+    };
+    const update = async (existing: unknown) => {
+      const number = isJsonObject(existing) ? existing[github ? "number" : "iid"] : undefined;
+      if (typeof number !== "number") throw new Error("Hosting pull request has no number.");
+      const existingBody = isJsonObject(existing) ? existing[github ? "body" : "description"] : undefined,
+        // The machine facts region is framework-owned: a reworked cut must not leave the previous
+        // delivery's commit and production delta on the PR, while authored prose stays untouched.
+        body = publishedBody(existingBody, input),
+        patch = {
+          ...(input.title === undefined ? {} : { title: input.title }),
+          ...(body === undefined || body === existingBody ? {} : { [github ? "body" : "description"]: body }),
+        };
+      if (Object.keys(patch).length === 0) return existing;
+      return (await request(`${collection}/${number}`, github ? "PATCH" : "PUT", patch)).value;
+    };
+    let existing = await find(),
+      result: unknown;
+    if (existing) result = await update(existing);
+    else {
+      const created = await request(collection, "POST", {
+        title: input.title ?? input.taskTitle,
+        ...(github ? { head: branch, base } : { source_branch: branch, target_branch: base }),
+        [github ? "body" : "description"]: publishedBody(undefined, input) ?? submittedBody(input.submission),
+      });
+      // Concurrent edge settlements or retried interrupted POSTs can observe conflict; reconcile
+      // against the branch identity, otherwise surface the original HTTP failure.
+      if (created.status === 409 || created.status === 422) {
+        existing = await find();
+        if (!existing)
+          throw hostingHttpError(
+            `Hosting POST returned HTTP ${created.status} for task branch ${branch}.`,
+            created.status,
+          );
+        result = await update(existing);
+      } else result = created.value;
+    }
+    const url = isJsonObject(result) ? result[github ? "html_url" : "web_url"] : undefined;
+    if (typeof url !== "string") throw new Error("Hosting pull request response has no URL.");
+    const head = isJsonObject(result)
+      ? github
+        ? isJsonObject(result.head)
+          ? result.head.sha
+          : null
+        : result.sha
+      : null;
+    return { url, headSha: typeof head === "string" ? head : null };
+  });
 }
 
 /** Refresh only the marked machine facts; an edited or marker-less body keeps its authored text. */

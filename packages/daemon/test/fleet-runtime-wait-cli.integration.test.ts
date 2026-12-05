@@ -90,6 +90,7 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
     assert.equal(installed.outcome, "applied", JSON.stringify(installed));
     await waitForFleetPublication(fixture.host, repoId, installed.opId, localAuthFixture());
     const waitStarted = Promise.withResolvers<void>();
+    const waitReconnected = Promise.withResolvers<void>();
     let awaitRequests = 0;
     const openCenter = (port?: number) =>
       fixture.hold(
@@ -100,6 +101,7 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
               awaitRequests += 1;
               const waiting = fixture.host.awaitRuntimeSessions(...args);
               waitStarted.resolve();
+              if (awaitRequests >= 2) waitReconnected.resolve();
               return waiting;
             },
           },
@@ -310,7 +312,7 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
           }),
       });
     await transport.start();
-    t.after(() => transport.stop());
+    fixture.track(() => transport.stop());
     const invoke = async (args: string[]) => {
       const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("HARNESS_")));
       const child = spawn(
@@ -452,12 +454,22 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
         assert.equal(awaitRequests, 1);
       }
       if (scenario === "reconnect") {
-        await center.close();
-        const disconnected = await waiting;
-        assert.equal(disconnected.code, 1, JSON.stringify(disconnected));
-        assert.equal(disconnected.receipt.ok, false);
-        await openCenter(center.port);
-        waiting = invoke(["runtime", "status", receipt.runtimeSessionId, "--wait", "--no-stream"]);
+        // dec_DD232DD28712672DE20E7D19DE CH2: transient Fleet connection drops while runtime is
+        // still running must automatically reconnect within the single `ha runtime status --wait`
+        // invocation rather than exiting with bootstrap_failed.
+        center.disconnectNode(fixture.subject.nodeId);
+        await Promise.race([
+          waitReconnected.promise,
+          waiting.then((early) => {
+            throw new Error(
+              `--wait exited on transient Fleet disconnect instead of reconnecting: ${JSON.stringify(early)}`,
+            );
+          }),
+        ]);
+        assert.ok(
+          awaitRequests >= 2,
+          `expected automatic reconnect onto center after drop, got ${String(awaitRequests)}`,
+        );
       }
       if (scenario !== "offline") finish!();
       const waited = await waiting;

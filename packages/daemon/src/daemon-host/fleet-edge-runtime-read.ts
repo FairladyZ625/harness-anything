@@ -13,11 +13,13 @@ import type { RuntimeSessionSelection } from "./runtime-spawn-types.ts";
 import { taskDispatchesPayloadFromCell } from "@harness-anything/application/internal/queries/repo-cell-read-payloads.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import { requiredCellText } from "./repo-cell-settlement.ts";
-import { readFleetOperationalClient } from "./fleet-edge-write.ts";
+import { runDaemonRetry } from "./daemon-retry.ts";
+import { fleetEdgeBackoffMs, readFleetOperationalClient, retryableEdgeError } from "./fleet-edge-write.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import type { FleetEdgeConfig } from "./client/fleet-edge-config.ts";
 
 const runtimeOverviewPageLimit = daemonProtocolFleetPolicy.defaultValue.fleet.overviewPageLimit;
+const sessionAwaitUnreachableLimit = daemonProtocolFleetPolicy.defaultValue.client.reconnectAttemptLimit;
 
 export async function readFleetRuntimeSessionsPaged(readPage: (payload: JsonObject) => Promise<unknown>): Promise<
   readonly {
@@ -166,64 +168,95 @@ export async function awaitRemoteFleetRuntimeSessions(input: {
   const attemptedTokens = new Set<string>();
   let rejectedToken: string | undefined;
   let consecutiveImmediateAuthFailures = 0;
+  let consecutiveUnreachableFailures = 0;
+  let reconnectStep = 0;
+  let lastSentToken: string | undefined;
+  let lastConnectStartedAt = 0;
+  let lastSessionReady = false;
+  let pendingTokenRefresh: { readonly failedToken: string; readonly authError: unknown } | null = null;
+  let terminalOverrideError: Error | null = null;
 
-  for (;;) {
-    input.connectionSignal?.throwIfAborted();
-    let sentToken: string | undefined;
-    const attemptStartedAt = Date.now();
-    const attempt:
-      | { readonly settled: true; readonly value: JsonObject }
-      | { readonly settled: false; readonly error: unknown } = await readOperational({
-      ...input.peer,
-      repoId: input.request.repoId,
-      method: "repo.agentRuntime.sessions.await",
-      payload: input.action,
-      connectionSignal: input.connectionSignal,
-      readAccessToken: async () => {
-        const token = await input.readAccessToken(input.request, rejectedToken);
-        sentToken = token;
-        return token;
+  try {
+    return await runDaemonRetry<JsonObject>({
+      ...(input.connectionSignal ? { signal: input.connectionSignal } : {}),
+      run: async () => {
+        if (pendingTokenRefresh !== null) {
+          const { failedToken, authError } = pendingTokenRefresh;
+          pendingTokenRefresh = null;
+          let nextToken: string | undefined;
+          try {
+            nextToken = await input.refreshRejectedToken(input.request, failedToken);
+          } catch (refreshError) {
+            const refreshCode = runtimeErrorCode(refreshError);
+            if (
+              refreshCode === "oidc_session_unavailable" ||
+              (refreshCode && refreshCode !== "authentication_required" && !refreshCode.startsWith("oidc_"))
+            )
+              throw refreshError;
+            throw humanConfirmationErrorFrom(authError, refreshError);
+          }
+          if (!nextToken || nextToken === failedToken || attemptedTokens.has(nextToken))
+            throw humanConfirmationErrorFrom(authError);
+          rejectedToken = failedToken;
+        }
+        lastSentToken = undefined;
+        lastConnectStartedAt = Date.now();
+        lastSessionReady = false;
+        return (await readOperational({
+          ...input.peer,
+          onFrame: (frame) => {
+            input.peer.onFrame?.(frame);
+            if (frame.schema === "fleet.session.ready/v1") lastSessionReady = true;
+          },
+          repoId: input.request.repoId,
+          method: "repo.agentRuntime.sessions.await",
+          payload: input.action,
+          connectionSignal: input.connectionSignal,
+          readAccessToken: async () => {
+            const token = await input.readAccessToken(input.request, rejectedToken);
+            lastSentToken = token;
+            return token;
+          },
+        })) as JsonObject;
       },
-    }).then(
-      (value) => ({ settled: true as const, value: value as JsonObject }),
-      (error: unknown) => ({ settled: false as const, error }),
-    );
-    if (attempt.settled) return attempt.value;
-
-    const { error } = attempt;
-    const code = runtimeErrorCode(error);
-    if (
-      (code !== "human_confirmation_required" && code !== "authentication_required") ||
-      input.connectionSignal?.aborted
-    )
-      throw error;
-
-    const failedToken = sentToken;
-    if (failedToken === undefined) throw error;
-    attemptedTokens.add(failedToken);
-
-    consecutiveImmediateAuthFailures =
-      Date.now() - attemptStartedAt >= SESSION_AWAIT_STABLE_CONNECTION_MS ? 0 : consecutiveImmediateAuthFailures + 1;
-    if (consecutiveImmediateAuthFailures > MAX_CONSECUTIVE_AWAIT_AUTH_RETRIES) {
-      throw humanConfirmationErrorFrom(error);
-    }
-
-    let nextToken: string | undefined;
-    try {
-      nextToken = await input.refreshRejectedToken(input.request, failedToken);
-    } catch (refreshError) {
-      const refreshCode = runtimeErrorCode(refreshError);
-      if (
-        refreshCode === "oidc_session_unavailable" ||
-        (refreshCode && refreshCode !== "authentication_required" && !refreshCode.startsWith("oidc_"))
-      )
-        throw refreshError;
-      throw humanConfirmationErrorFrom(error, refreshError);
-    }
-    if (!nextToken || nextToken === failedToken || attemptedTokens.has(nextToken)) {
-      throw humanConfirmationErrorFrom(error);
-    }
-    rejectedToken = failedToken;
+      retryDelay: (settled) => {
+        if (settled.ok || input.connectionSignal?.aborted) return null;
+        const { error } = settled;
+        const code = runtimeErrorCode(error);
+        if (code === "human_confirmation_required" || code === "authentication_required") {
+          consecutiveUnreachableFailures = 0;
+          reconnectStep = 0;
+          const failedToken = lastSentToken;
+          if (failedToken === undefined) return null;
+          attemptedTokens.add(failedToken);
+          consecutiveImmediateAuthFailures =
+            Date.now() - lastConnectStartedAt >= SESSION_AWAIT_STABLE_CONNECTION_MS
+              ? 0
+              : consecutiveImmediateAuthFailures + 1;
+          if (consecutiveImmediateAuthFailures > MAX_CONSECUTIVE_AWAIT_AUTH_RETRIES) {
+            terminalOverrideError = humanConfirmationErrorFrom(error);
+            return null;
+          }
+          pendingTokenRefresh = { failedToken, authError: error };
+          return 0;
+        }
+        if (!retryableEdgeError(error)) return null;
+        // A parked wait that already completed the Fleet session handshake (or survived a stable
+        // connection window under an injected mock reader) dropped mid-wait rather than failing to
+        // dial; reset unreachable budget so transient link drops never abort a live runtime wait.
+        if (lastSessionReady || Date.now() - lastConnectStartedAt >= SESSION_AWAIT_STABLE_CONNECTION_MS) {
+          consecutiveUnreachableFailures = 0;
+          reconnectStep = 0;
+          return fleetEdgeBackoffMs(reconnectStep++);
+        }
+        consecutiveUnreachableFailures += 1;
+        if (consecutiveUnreachableFailures > sessionAwaitUnreachableLimit) return null;
+        return fleetEdgeBackoffMs(reconnectStep++);
+      },
+    });
+  } catch (error) {
+    if (terminalOverrideError !== null) throw terminalOverrideError;
+    throw error;
   }
 }
 

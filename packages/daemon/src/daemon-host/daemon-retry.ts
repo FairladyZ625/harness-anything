@@ -43,6 +43,39 @@ function abortReason(signal: AbortSignal): unknown {
   return signal.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError");
 }
 
+const TRANSIENT_NETWORK_CODES = [
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "ECONNABORTED",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+  "ENOTFOUND",
+  "ERR_TLS",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+] as const;
+
+export function retryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+export function transientNetworkFailure(error: unknown): boolean {
+  let cursor: unknown = error;
+  for (let depth = 0; depth < 4 && cursor !== null && cursor !== undefined; depth += 1) {
+    if (cursor instanceof TypeError && /fetch failed|network/iu.test(cursor.message)) return true;
+    const code =
+      typeof cursor === "object" && "code" in cursor ? (cursor as { readonly code?: unknown }).code : undefined;
+    if (typeof code === "string" && TRANSIENT_NETWORK_CODES.some((token) => code.includes(token))) return true;
+    cursor = typeof cursor === "object" && "cause" in cursor ? (cursor as { readonly cause?: unknown }).cause : null;
+  }
+  return false;
+}
+
 /** A request that ignores cancellation cannot extend its caller's lifetime. */
 export function raceLifetime<T>(operation: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return operation;

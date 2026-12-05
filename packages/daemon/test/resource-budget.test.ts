@@ -164,3 +164,76 @@ test("invalid costs and limits fail at the reservation boundary; unspecified res
   assert.throws(() => budget.reserve(scope(), { sockets: 1 }), ResourceBudgetExceeded);
   budget.reserve(scope(), { bulkTransfers: 0 }).release();
 });
+
+test("acquire queues FIFO waiters when node bulkTransfers is saturated and wakes on release", async () => {
+  const budget = createResourceBudget(limits);
+  const first = await budget.acquire(scope("node-a", "session-1"), { bulkTransfers: 1 });
+  const second = await budget.acquire(scope("node-a", "session-2"), { bulkTransfers: 1 });
+  const order: string[] = [];
+  const thirdPromise = budget.acquire(scope("node-a", "session-3"), { bulkTransfers: 1 }).then((lease) => {
+    order.push("third");
+    return lease;
+  });
+  const fourthPromise = budget.acquire(scope("node-a", "session-4"), { bulkTransfers: 1 }).then((lease) => {
+    order.push("fourth");
+    return lease;
+  });
+  // Another node with free capacity is not blocked behind node-a's saturated queue.
+  const otherNode = await budget.acquire(scope("node-b", "session-1"), { bulkTransfers: 1 });
+  otherNode.release();
+  assert.deepEqual(order, []);
+  first.release();
+  const third = await thirdPromise;
+  assert.deepEqual(order, ["third"]);
+  second.release();
+  const fourth = await fourthPromise;
+  assert.deepEqual(order, ["third", "fourth"]);
+  third.release();
+  fourth.release();
+  assert.deepEqual(budget.usage(scope()), { global: {}, node: {}, session: {}, repository: {} });
+});
+
+test("acquire rejects impossible static ceiling violations immediately and cleans up aborted waiters", async () => {
+  const budget = createResourceBudget(limits);
+  await assert.rejects(
+    budget.acquire(scope(), { bulkTransfers: 3 }),
+    (error: unknown) => error instanceof ResourceBudgetExceeded && error.scope === "node" && error.limit === 2,
+  );
+  const first = await budget.acquire(scope("node-a", "s1"), { bulkTransfers: 1 });
+  const second = await budget.acquire(scope("node-a", "s2"), { bulkTransfers: 1 });
+  const abortController = new AbortController();
+  const abortedWaiter = budget.acquire(scope("node-a", "s3"), { bulkTransfers: 1 }, abortController.signal);
+  const survivingWaiter = budget.acquire(scope("node-a", "s4"), { bulkTransfers: 1 });
+  abortController.abort(new Error("transfer cancelled"));
+  await assert.rejects(abortedWaiter, /transfer cancelled/u);
+  first.release();
+  const survivor = await survivingWaiter;
+  second.release();
+  survivor.release();
+  assert.deepEqual(budget.usage(scope()), { global: {}, node: {}, session: {}, repository: {} });
+});
+
+test("acquire preserves FIFO behind a larger waiter on the same node without blocking other nodes", async () => {
+  const budget = createResourceBudget(limits);
+  const active = await budget.acquire(scope("node-a", "s1"), { bulkTransfers: 1 });
+  const order: string[] = [];
+  const larger = budget.acquire(scope("node-a", "s2"), { bulkTransfers: 2 }).then((lease) => {
+    order.push("larger");
+    return lease;
+  });
+  const smaller = budget.acquire(scope("node-a", "s3"), { bulkTransfers: 1 }).then((lease) => {
+    order.push("smaller");
+    return lease;
+  });
+  const unrelatedNode = await budget.acquire(scope("node-b", "s1"), { bulkTransfers: 1 });
+  unrelatedNode.release();
+  assert.deepEqual(order, []);
+  active.release();
+  const largerLease = await larger;
+  assert.deepEqual(order, ["larger"]);
+  largerLease.release();
+  const smallerLease = await smaller;
+  assert.deepEqual(order, ["larger", "smaller"]);
+  smallerLease.release();
+  assert.deepEqual(budget.usage(scope()), { global: {}, node: {}, session: {}, repository: {} });
+});

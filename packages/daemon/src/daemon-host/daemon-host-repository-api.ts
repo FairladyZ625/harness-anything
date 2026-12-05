@@ -2,6 +2,7 @@ import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { forward } from "./fleet/forwarding-port.ts";
 import { forwardingIntentForAction } from "./fleet/forwarding-intent.ts";
 import { materializeFleetEdgeDocuments, reconcileFleetNodeMaterialization } from "./fleet-edge-materialization.ts";
+import { runFleetEdgeTaskPush } from "./fleet-edge-task-push.ts";
 import { runFleetEdgeRepositoryRead } from "./fleet-edge-task.ts";
 import { runEdgeAgentScopeAction } from "./edge-agent-scope-adapter.ts";
 import { runEdgeLocalKbAction } from "./kb-action.ts";
@@ -1204,6 +1205,17 @@ export function createDaemonHostRepositoryApi(
             binding: serverBinding,
             action: resolvedAction,
             now: context.now(),
+          });
+        if (mode === "remote-edge" && resolvedAction.kind === "task-push")
+          return await runFleetEdgeTaskPush({
+            userRoot: context.input.userRoot,
+            rootDir,
+            repoId,
+            binding: serverBinding,
+            action: resolvedAction,
+            now: context.now(),
+            runtimeInstances: () => context.instances.list(),
+            prepareDaemonGitEnvironment: context.runtimePorts.prepareDaemonGitEnvironment,
           });
         let receipt = edgeRead
           ? ((await runFleetEdgeRepositoryRead(

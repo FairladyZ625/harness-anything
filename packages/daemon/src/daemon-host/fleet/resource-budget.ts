@@ -27,6 +27,8 @@ export interface ResourceReservation {
 export interface ResourceBudget {
   /** Synchronous all-or-nothing admission across every scope and resource, before starting work. */
   readonly reserve: (scope: ResourceScope, cost: ResourceAmounts) => ResourceReservation;
+  /** FIFO queued admission when transient active reservations saturate a valid static policy limit. */
+  readonly acquire: (scope: ResourceScope, cost: ResourceAmounts, signal?: AbortSignal) => Promise<ResourceReservation>;
   readonly usage: (scope: ResourceScope) => Readonly<Record<BudgetScope, ResourceAmounts>>;
 }
 
@@ -70,13 +72,57 @@ export function createResourceBudget(input: ResourceBudgetLimits): ResourceBudge
   const limits = structuredClone(input);
   for (const scope of scopes) for (const [, amount] of entries(limits[scope])) assertAmount(amount);
   const counters = new Map<string, Partial<Record<BudgetResource, number>>>();
+  const waiters: Array<{
+    readonly scope: ResourceScope;
+    readonly cost: ResourceAmounts;
+    readonly resolve: (reservation: ResourceReservation) => void;
+    readonly cleanup: () => void;
+  }> = [];
   const keys = (scope: ResourceScope): Record<BudgetScope, string> => ({
     global: "global",
     node: JSON.stringify(["node", scope.nodeId]),
     session: JSON.stringify(["session", scope.nodeId, scope.sessionId]),
     repository: JSON.stringify(["repository", scope.repoId]),
   });
-  return {
+  const fitsCurrentUsage = (owners: Record<BudgetScope, string>, charges: [BudgetResource, number][]): boolean =>
+    scopes.every((level) => {
+      const used = counters.get(owners[level]);
+      return charges.every(([resource, amount]) => amount <= (limits[level][resource] ?? 0) - (used?.[resource] ?? 0));
+    });
+  const contendedAhead = (
+    upto: number,
+    owners: Record<BudgetScope, string>,
+    charges: [BudgetResource, number][],
+  ): boolean =>
+    waiters.slice(0, upto).some((ahead) => {
+      const aheadOwners = keys(ahead.scope);
+      return scopes.some(
+        (level) =>
+          aheadOwners[level] === owners[level] &&
+          charges.some(
+            ([resource]) =>
+              (ahead.cost[resource] ?? 0) >
+              (limits[level][resource] ?? 0) - (counters.get(owners[level])?.[resource] ?? 0),
+          ),
+      );
+    });
+  const ref: { value?: ResourceBudget } = {};
+  const pump = (): void => {
+    for (let index = 0; index < waiters.length; ) {
+      const waiter = waiters[index]!;
+      const charges = entries(waiter.cost).filter(([, amount]) => amount !== 0);
+      const owners = keys(waiter.scope);
+      if (!fitsCurrentUsage(owners, charges) || contendedAhead(index, owners, charges)) {
+        index += 1;
+        continue;
+      }
+      const reservation = ref.value!.reserve(waiter.scope, waiter.cost);
+      waiters.splice(index, 1);
+      waiter.cleanup();
+      waiter.resolve(reservation);
+    }
+  };
+  ref.value = {
     reserve: (scope, cost) => {
       const charges = entries(cost).filter(([, amount]) => {
         assertAmount(amount);
@@ -111,8 +157,47 @@ export function createResourceBudget(input: ResourceBudgetLimits): ResourceBudge
             }
             if (Object.keys(used).length === 0) counters.delete(owners[level]);
           }
+          pump();
         },
       };
+    },
+    acquire: async (scope, cost, signal) => {
+      const charges = entries(cost).filter(([, amount]) => {
+        assertAmount(amount);
+        return amount !== 0;
+      });
+      const owners = keys(scope);
+      for (const level of scopes) {
+        for (const [resource, amount] of charges) {
+          const limit = limits[level][resource] ?? 0;
+          if (amount > limit) {
+            const available = limit - (counters.get(owners[level])?.[resource] ?? 0);
+            throw new ResourceBudgetExceeded(level, resource, amount, available, limit);
+          }
+        }
+      }
+      signal?.throwIfAborted();
+      if (fitsCurrentUsage(owners, charges) && !contendedAhead(waiters.length, owners, charges))
+        return ref.value!.reserve(scope, cost);
+      return new Promise<ResourceReservation>((resolve, reject) => {
+        const onAbort = () => {
+          const at = waiters.indexOf(waiter);
+          if (at >= 0) waiters.splice(at, 1);
+          cleanup();
+          reject(
+            signal?.reason instanceof Error
+              ? signal.reason
+              : new DOMException("The operation was aborted.", "AbortError"),
+          );
+          pump();
+        };
+        const cleanup = () => {
+          signal?.removeEventListener("abort", onAbort);
+        };
+        const waiter = { scope, cost, resolve, cleanup };
+        waiters.push(waiter);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
     },
     usage: (scope) => {
       const owners = keys(scope);
@@ -124,4 +209,5 @@ export function createResourceBudget(input: ResourceBudgetLimits): ResourceBudge
       };
     },
   };
+  return ref.value;
 }
