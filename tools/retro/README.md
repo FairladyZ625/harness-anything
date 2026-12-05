@@ -27,3 +27,16 @@ state is reported as unavailable when task-package metadata does not carry a can
 Review themes use fixed keyword categories and are frequency-ranked deterministically. Proposed
 targets divide recurring deterministic failures into static gates, repeated exploration into
 templates or skills, and retry patterns into inspection thresholds.
+
+`goodhart` audits Git patches in a bounded window for additions to gate exemption files, new
+skip markers, and removed test assertions. It groups revert commits and timestamped
+`changes_requested` review/execution records by their referenced module paths. The command emits
+JSON to stdout and can write JSON and Markdown reports outside both the repository and selected
+tasks root:
+
+```powershell
+npm run retro:goodhart -- --days 30 --out "$env:TEMP/goodhart.json" --markdown "$env:TEMP/goodhart.md"
+```
+
+Diff matching is heuristic and the report includes its limitations. A signal identifies a review
+target and does not classify a gate or test change as unjustified on its own.
