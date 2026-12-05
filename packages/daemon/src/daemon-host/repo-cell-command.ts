@@ -19,6 +19,10 @@ import {
   type TaskLifecycleCommand,
   type TaskProjectionQueries,
 } from "@harness-anything/kernel";
+import {
+  validateReviewDecisionChecks,
+  type ReviewDecisionCheckV1,
+} from "@harness-anything/kernel/internal/domain/review.ts";
 import { type DaemonGuiReadResultMap } from "./protocol/daemon-protocol.contract.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import {
@@ -227,6 +231,9 @@ export function buildCommand(
         submissionDigest: selection.submissionDigest,
         findings: reviewFindings(packet.value.findings, "findings"),
         resolutions: reviewResolutions(packet.value.resolutions),
+        ...(packet.value.decisionChecks === undefined
+          ? {}
+          : { decisionChecks: reviewDecisionChecks(packet.value.decisionChecks) }),
       };
     assertPhysicalReviewReport({
       rootDir,
@@ -374,6 +381,12 @@ export function buildCommand(
     "unsupported_command",
     "No domain contract exists for this write command; run the leaf --help and select a supported repair command.",
   );
+}
+
+function reviewDecisionChecks(value: unknown): readonly ReviewDecisionCheckV1[] {
+  const issues = validateReviewDecisionChecks(value);
+  if (issues.length > 0) throw cellCodedError("invalid_command", issues.map(({ message }) => message).join(". "));
+  return value as readonly ReviewDecisionCheckV1[];
 }
 
 function reviewFindings(value: unknown, field: string): readonly ReviewFindingV1[] {

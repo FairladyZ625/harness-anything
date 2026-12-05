@@ -1990,6 +1990,18 @@
         "order": 5
       },
       {
+        "id": "kernel/src/domain/review.ts#ReviewV1.validateReviewDecisionChecks",
+        "symbol": "packages/kernel/src/domain/review.ts#validateReviewDecisionChecks",
+        "explain": "ReviewV1: Decision checks bind unique refs and require a rationale for not_applicable.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/review.ts#validateReviewDecisionChecks:1cb694866c72cb02eb496fcfaf8328ad",
+            "route": "packages/kernel/src/domain/review.ts#validateReviewDecisionChecks"
+          }
+        ],
+        "order": 6
+      },
+      {
         "id": "kernel/src/domain/review.ts#ReviewV1.validateReviewDispositionV1",
         "symbol": "packages/kernel/src/domain/review.ts#validateReviewDispositionV1",
         "explain": "ReviewV1: Review, consent, finding, response and resolution document codecs.",
@@ -2031,7 +2043,7 @@
         "explain": "ReviewV1: Review, consent, finding, response and resolution document codecs.",
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/review.ts#validateReviewV1:d0dec9f916df59396ef081c13c6a6b62",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/review.ts#validateReviewV1:bdbd602e5094f46c91b6c76761f5e2a3",
             "route": "packages/kernel/src/domain/review.ts#validateReviewV1"
           }
         ],

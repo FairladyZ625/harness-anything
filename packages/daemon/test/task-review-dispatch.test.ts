@@ -765,6 +765,7 @@ test("review input accepts the dispatched field contract and rejects persisted-r
     evidenceChecked: ["closeout.md"],
     findings: [],
     resolutions: [],
+    decisionChecks: [{ ref: "decision/dec_example/CH1", status: "satisfied" }],
   };
   assert.deepEqual(
     reviewPacket("/unused", { kind: "task-review-execution", jsonInput: JSON.stringify(value) }).value,
@@ -783,6 +784,11 @@ test("review input accepts the dispatched field contract and rejects persisted-r
   assert.deepEqual(
     reviewPacket("/unused", { kind: "task-review-execution", jsonInput: JSON.stringify(withoutResolutions) }).value,
     withoutResolutions,
+  );
+  const { decisionChecks: _checks, ...withoutDecisionChecks } = value;
+  assert.deepEqual(
+    reviewPacket("/unused", { kind: "task-review-execution", jsonInput: JSON.stringify(withoutDecisionChecks) }).value,
+    withoutDecisionChecks,
   );
   for (const metadata of [{ schema: "review/v1" }, { taskId: "task_1" }, { executionId: "exe_1" }])
     assert.throws(

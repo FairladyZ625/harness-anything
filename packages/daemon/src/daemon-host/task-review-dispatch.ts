@@ -872,6 +872,11 @@ export function reviewDispatchPrompt(input: {
     "Read the task plan, closeout, and submitted delivery yourself. " +
       `${input.reverify?.kind === "re-review" ? scopedReReviewPrompt(input.reverify) : reviewFindingScopePrompt("first")} ` +
       `${reviewFindingCategoryPrompt} ${reviewFindingReverifyPrompt} ` +
+      "For an approved Task review, inspect its current derives relations. For every relation to an in_effect Decision, " +
+      "include a decisionChecks entry for each linked clause. A whole Decision link requires every chosen clause, " +
+      "or its Decision ref when it has no chosen clauses. Use status satisfied, or not_applicable with a rationale. " +
+      'Use { ref: "decision/<id>/CH1", status: "satisfied" } or ' +
+      '{ ref: "decision/<id>/CH1", status: "not_applicable", rationale: "..." }. ' +
       "Record approved or changes_requested through RecordReview; never infer approval from provider success.",
     `Write this execution's review report to ${reportFile} and review input to ${packetFile}. ` +
       "These dispatch-specific paths replace any shared report path in your declaration.",

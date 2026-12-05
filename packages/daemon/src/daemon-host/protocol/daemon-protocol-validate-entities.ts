@@ -1,3 +1,4 @@
+import { validateReviewDecisionChecks } from "@harness-anything/kernel/internal/domain/review.ts";
 import {
   executionStateWords,
   executionV1StateWords,
@@ -508,7 +509,7 @@ export function review(value: unknown): boolean {
     "contentDigest",
     "reviewedAt",
   ];
-  const optionalFields = ["submissionDigest", "findings", "resolutions"];
+  const optionalFields = ["submissionDigest", "findings", "resolutions", "decisionChecks"];
   const validFinding = (finding: unknown): boolean => {
     if (!isJsonObject(finding)) return false;
     const fields = ["findingId", "blocking", "text"],
@@ -559,7 +560,9 @@ export function review(value: unknown): boolean {
     digest(value.contentDigest) &&
     (value.submissionDigest === undefined || digest(value.submissionDigest)) &&
     (value.findings === undefined || (Array.isArray(value.findings) && value.findings.every(validFinding))) &&
-    (value.resolutions === undefined || (Array.isArray(value.resolutions) && value.resolutions.every(validResolution)))
+    (value.resolutions === undefined ||
+      (Array.isArray(value.resolutions) && value.resolutions.every(validResolution))) &&
+    (value.decisionChecks === undefined || validateReviewDecisionChecks(value.decisionChecks).length === 0)
   );
 }
 
