@@ -34,6 +34,7 @@ import { daemonFailure, daemonOption, resolveFleetEdgeSyncInputs } from "./contr
 import { assessDaemonStatus, status } from "./control-status.ts";
 import { dispatchClientLocalControl } from "./edge-upgrade-control.ts";
 import { fleetRepointControl } from "./fleet-repoint-control.ts";
+import { fleetBackupRoleControl } from "./fleet-backup-role-control.ts";
 const fleetNumber = { port: /^(?:0|[1-9][0-9]{0,4})$/u, quota: /^[1-9][0-9]{0,15}$/u };
 type ReceiptEmitter = (receipt: Record<string, unknown>, json: boolean) => void;
 type ControlFinisher = (receipt: Record<string, unknown>, exitCode: number) => number;
@@ -384,6 +385,8 @@ async function dispatchFleetControl(
   if (argv[at + 2] === "status") return await fleetStatusControl(argv, userRoot, daemonId, finish);
   if (argv[at + 2] === "edge" && argv[at + 3] === "repoint")
     return await fleetRepointControl(argv, userRoot, daemonId, finish);
+  if (argv[at + 2] === "edge" && argv[at + 3] === "backup-role")
+    return await fleetBackupRoleControl(argv, userRoot, daemonId, finish);
   if (argv[at + 2] === "edge" && argv[at + 3] === "prefetch") {
     const { fleetPrefetchControl } = await import("./fleet-prefetch-control.ts");
     return await fleetPrefetchControl(argv, userRoot, daemonId, finish);

@@ -4,6 +4,7 @@
 // issued when the node was registered. The repository selects the canonical center namespace.
 // A successful `ha daemon fleet edge sync` writes it; the resident replica stream reads it.
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { readDaemonRegistry } from "@harness-anything/kernel";
 import {
@@ -15,6 +16,11 @@ import {
 // storage graph (pglite, pg, projections) into that process for one synchronous write.
 import { removeFileDurably, writeFileDurably } from "../../../../storage/src/durable-file.ts";
 export type { FleetEdgeTrustAnchors };
+export interface FleetEdgeBackupRole {
+  readonly enabled: boolean;
+  readonly retentionCount?: number;
+  readonly encryptionKeyEnv?: string;
+}
 export interface FleetEdgeConfig {
   readonly repoId: string;
   readonly host: string;
@@ -39,6 +45,7 @@ export interface FleetEdgeConfig {
   readonly maxAgeMs?: number;
   readonly maxLagRevisions?: number;
   readonly deliveryBundle?: boolean;
+  readonly backupRole?: FleetEdgeBackupRole;
 }
 export class FleetEdgeConfigError extends Error {
   readonly code: string;
@@ -49,6 +56,7 @@ export class FleetEdgeConfigError extends Error {
   }
 }
 const SAFE_REPO_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+export const DEFAULT_FLEET_EDGE_BACKUP_RETENTION_COUNT = 3;
 
 export function fleetEdgeConfigDir(userRoot: string, repoId: string): string {
   if (!SAFE_REPO_ID.test(repoId))
@@ -60,6 +68,15 @@ export function fleetEdgeConfigPath(userRoot: string, repoId: string): string {
 }
 export function fleetEdgeCaPath(userRoot: string, repoId: string): string {
   return path.join(fleetEdgeConfigDir(userRoot, repoId), "fleet-center-ca.pem");
+}
+export function fleetEdgeBackupDirectory(userRoot: string, repoId: string, nodeId: string): string {
+  const safeRepositoryId = fleetEdgeConfigDir(userRoot, repoId);
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(nodeId))
+    throw new FleetEdgeConfigError("fleet_edge_config_invalid", `Invalid fleet edge node id: ${nodeId}.`);
+  const fleetDirectory = path.dirname(path.dirname(safeRepositoryId)),
+    repositoryKey = createHash("sha256").update(repoId).digest("hex"),
+    nodeKey = createHash("sha256").update(nodeId).digest("hex");
+  return path.join(fleetDirectory, "backups", repositoryKey, nodeKey);
 }
 export interface FleetEdgePendingRepoint {
   readonly repoId: string;
@@ -152,6 +169,33 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     fail("maxLagRevisions must be a non-negative integer when present");
   if (row.deliveryBundle !== undefined && typeof row.deliveryBundle !== "boolean")
     fail("deliveryBundle must be a boolean when present");
+  let backupRole: FleetEdgeBackupRole | undefined;
+  if (row.backupRole !== undefined) {
+    if (row.backupRole === null || typeof row.backupRole !== "object" || Array.isArray(row.backupRole))
+      fail("backupRole must be a JSON object when present");
+    const backup = row.backupRole as Record<string, unknown>;
+    if (Object.keys(backup).some((key) => !["enabled", "retentionCount", "encryptionKeyEnv"].includes(key)))
+      fail("backupRole contains an unsupported field");
+    if (typeof backup.enabled !== "boolean") fail("backupRole.enabled must be a boolean");
+    const retentionCount =
+      backup.retentionCount === undefined
+        ? DEFAULT_FLEET_EDGE_BACKUP_RETENTION_COUNT
+        : Number(backup.retentionCount);
+    if (!Number.isSafeInteger(retentionCount) || retentionCount < 1 || retentionCount > 30)
+      fail("backupRole.retentionCount must be an integer from 1 to 30");
+    if (
+      backup.encryptionKeyEnv !== undefined &&
+      (typeof backup.encryptionKeyEnv !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(backup.encryptionKeyEnv))
+    )
+      fail("backupRole.encryptionKeyEnv must name an environment variable");
+    if (backup.enabled && typeof backup.encryptionKeyEnv !== "string")
+      fail("enabled backup roles require encryptionKeyEnv");
+    backupRole = {
+      enabled: backup.enabled,
+      retentionCount,
+      ...(typeof backup.encryptionKeyEnv === "string" ? { encryptionKeyEnv: backup.encryptionKeyEnv } : {}),
+    };
+  }
   let trustAnchors: FleetEdgeTrustAnchors | undefined;
   if (row.trustAnchors !== undefined) {
     if (row.trustAnchors === null || typeof row.trustAnchors !== "object" || Array.isArray(row.trustAnchors))
@@ -187,15 +231,43 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
     ...(maxLagRevisions !== undefined ? { maxLagRevisions } : {}),
     ...(typeof row.deliveryBundle === "boolean" ? { deliveryBundle: row.deliveryBundle } : {}),
+    ...(backupRole ? { backupRole } : {}),
   };
 }
 /** Writes the config a successful edge sync admitted; the file carries the node's machine credential. */
 export function writeFleetEdgeConfig(userRoot: string, repoId: string, config: FleetEdgeConfig): void {
+  const backupRole = config.backupRole ?? readFleetEdgeConfig(userRoot, repoId)?.backupRole;
   writeFileDurably(
     fleetEdgeConfigPath(userRoot, repoId),
-    `${JSON.stringify({ schema: "fleet-edge-config/v1", ...config }, null, 2)}\n`,
+    `${JSON.stringify({ schema: "fleet-edge-config/v1", ...config, ...(backupRole ? { backupRole } : {}) }, null, 2)}\n`,
     0o600,
   );
+}
+export function updateFleetEdgeBackupRole(
+  userRoot: string,
+  repoId: string,
+  role: FleetEdgeBackupRole,
+): FleetEdgeBackupRole {
+  const config = readFleetEdgeConfig(userRoot, repoId);
+  if (!config) throw new FleetEdgeConfigError("fleet_edge_config_invalid", "A registered fleet edge is required.");
+  const retentionCount =
+    role.retentionCount === undefined
+      ? (config.backupRole?.retentionCount ?? DEFAULT_FLEET_EDGE_BACKUP_RETENTION_COUNT)
+      : Number(role.retentionCount);
+  if (!Number.isSafeInteger(retentionCount) || retentionCount < 1 || retentionCount > 30)
+    throw new FleetEdgeConfigError("fleet_edge_config_invalid", "Backup retention must be an integer from 1 to 30.");
+  const encryptionKeyEnv = role.encryptionKeyEnv ?? config.backupRole?.encryptionKeyEnv;
+  if (role.enabled && (!encryptionKeyEnv || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(encryptionKeyEnv)))
+    throw new FleetEdgeConfigError("fleet_edge_config_invalid", "Enabled backup roles require an encryption key environment variable name.");
+  if (encryptionKeyEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(encryptionKeyEnv))
+    throw new FleetEdgeConfigError("fleet_edge_config_invalid", "Encryption key must be named by an environment variable.");
+  const backupRole: FleetEdgeBackupRole = {
+    enabled: role.enabled,
+    retentionCount,
+    ...(encryptionKeyEnv === undefined ? {} : { encryptionKeyEnv }),
+  };
+  writeFleetEdgeConfig(userRoot, repoId, { ...config, backupRole });
+  return backupRole;
 }
 export function removeFleetEdgeConfig(userRoot: string, repoId: string): void {
   for (const file of [

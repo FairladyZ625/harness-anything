@@ -60,6 +60,18 @@ export const clientLocalCommands = [
     ].join("\n"),
   },
   {
+    id: "fleet-edge-backup-role",
+    path: ["daemon", "fleet", "edge", "backup-role"],
+    usage:
+      "ha daemon fleet edge backup-role (--enable|--disable) [--retention-count <1..30>] [--encryption-key-env <name>] [--repo <id>] [--root <path>] [--json]",
+    summary: "Set this registered edge node's local backup role and retention policy.",
+    help: [
+      "    Enabling requires an environment variable name whose value supplies the encryption key at runtime.",
+      "    The key value is never accepted as a CLI argument or stored in fleet-edge.json.",
+      "    Backup storage is isolated by repository and node under the user root. The default retention is three.",
+    ].join("\n"),
+  },
+  {
     id: "fleet-center-export",
     path: ["fleet", "center", "export"],
     usage:
