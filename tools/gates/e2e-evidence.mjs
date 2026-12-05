@@ -1,72 +1,86 @@
 const UI_PATH = /^packages\/gui\/src\/(?:renderer|main|preload)\//u;
-const CRUD_WRITE_PATH =
-  /^packages\/(?:application|daemon|storage|kernel)\/(?:.*\/)?(?:[^/]*(?:create|update|delete|archive|write|mutation|command|action|transition|crud)[^/]*\.(?:ts|tsx|mjs)|(?:actions?|commands?|mutations?|writes?|stores?|repositories?|crud)\/)/iu;
+const BACKEND_PATH = /^packages\/(?:application|daemon|storage|kernel)\/src\/.*\.(?:ts|tsx|mjs)$/u;
+const TEST_PATH = /\/(?:__tests__|tests?|testing|fixtures|__mocks__)\/|\.(?:test|spec|fixture|mock|d)\.[^/]+$/u;
+const READ_PATH = /\/(?:queries|read-models?)\/|-(?:read|reader|query|selection|types)\.[^/]+$/u;
+const WRITE_PATH =
+  /\/commands\/|(?:\/|-)(?:create|update|delete|archive|restore|mutation|action|actions|transition|transitions|write|append|publish|crud|store|repository)(?:-|\.)/u;
 
-function textOf(value) {
-  return typeof value === "string" ? value : "";
-}
-function hasMatch(text, patterns) {
-  return patterns.some((pattern) => pattern.test(text));
+const OUTCOME = /\b(?:passed|passing|asserted|verified|confirmed|exit(?: code)?\s*[:=]?\s*0)\b|通过|断言|核验/iu;
+const UNEXECUTED =
+  /\b(?:not (?:run|executed|tested)|pending|planned|cancelled)\b|(?<!\b0 )\b(?:skipped|failed)\b(?!\s*[:=]?\s*0\b)|未(?:跑|运行|执行|通过)|跳过|待(?:测|验证)|失败/iu;
+const MOCK = /\b(?:mocks?|mocked|mocking|stubs?|stubbed)\b|模拟|替身/iu;
+const MOCK_TARGET = /\b(?:api|ui|http|cli|ipc|gateway|server|route|store|repository|database|sql|unit)\b|数据库/iu;
+const GUI_SUITE = /\btest:gui:e2e\b/iu;
+const GUI_DRIVER = /\b(?:playwright|cdp|electron)\b|真实\s*UI/iu;
+const GUI_ACTION = /\b(?:click(?:ed|s)?|fill(?:ed|s)?|typed|submitted|navigated)\b|点击|填写|提交|打开/iu;
+const HTTP_OR_CLI = /\b(?:https?|rest|cli|command[ -]line|curl)\b|命令行/iu;
+const END_TO_END = /\b(?:e2e|end[ -]to[ -]end)\b|端到端/iu;
+const SMOKE = /\b(?:api smoke|smoke test|curl\s+https?:\/\/)\b|冒烟/iu;
+const DIRECT_STORE =
+  /\binsert\s+into\b|\bdirect(?:ly)?\b.{0,45}\b(?:database|db|store|sqlite|postgres(?:ql)?)\b|\b(?:database|sql)\s+(?:insert|seed)\b|\b(?:db|store|repository)\.(?:exec|insert|upsert|update|delete|save)\b|\b(?:unit test|store test)\b.{0,70}\b(?:store|repository|sqlite|database)\b|直(?:接|连).{0,24}(?:数据库|插库)|纯插库/iu;
+
+/** Reads the authored Verification records from rendered PR bodies. */
+export function readVerificationEvidence(body) {
+  const lines = [];
+  let verification = false;
+  let fence = null;
+  for (const line of body.replace(/<!--[\s\S]*?(?:-->|$)/gu, "").split(/\r?\n/u)) {
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (fence !== null) {
+      if (delimiter?.[1].startsWith(fence) && !delimiter[2].trim()) fence = null;
+      continue;
+    }
+    if (delimiter !== null) {
+      fence = delimiter[1];
+      continue;
+    }
+    const heading = /^ {0,3}(#{1,2})[ \t]+(.+?)[ \t]*#*[ \t]*$/u.exec(line);
+    if (heading !== null) verification = heading[1] === "##" && /^(?:verification|验证)$/iu.test(heading[2].trim());
+    else if (verification) lines.push(line);
+  }
+  return lines.join("\n");
 }
 
 function evidenceSources(evidence) {
-  const text = textOf(evidence).toLowerCase(),
-    ui = hasMatch(text, [
-      /test:gui:e2e/u,
-      /packages\/gui\/e2e\//u,
-      /playwright[\s\S]{0,120}(?:click|fill|locator|tohave|expect)/u,
-      /(?:click|fill|locator|tohave|expect)[\s\S]{0,120}playwright/u,
-      /electron[\s\S]{0,80}(?:interaction|e2e|end-to-end)/u,
-    ]),
-    apiE2e = hasMatch(text, [
-      /(?:http|https|rest|api)[\s\S]{0,80}(?:e2e|end.to.end|real server|real daemon)/u,
-      /(?:e2e|end.to.end)[\s\S]{0,80}(?:http|https|rest|api)/u,
-      /(?:cli|command.line)[\s\S]{0,80}(?:e2e|end.to.end|real command)/u,
-      /(?:e2e|end.to.end)[\s\S]{0,80}(?:cli|command.line)/u,
-    ]),
-    apiSmoke = hasMatch(text, [
-      /api smoke/u,
-      /smoke test.{0,40}api/u,
-      /curl\s+https?:\/\//u,
-      /(?:fetch|request)\s*\([^\n]*(?:localhost|127\.0\.0\.1)/u,
-    ]),
-    directStore = hasMatch(text, [
-      /(?:insert\s+into|direct(?:ly)?\s+(?:database|db|store)|database\s+(?:insert|seed)|db\.exec|sql\s+insert)/u,
-      /(?:assert|verify|check|test)[^\n]{0,80}(?:store|database|sqlite|sql row)/u,
-      /(?:store|database|sqlite|sql row)[^\n]{0,80}(?:assert|verify|check|test)/u,
-      /(?:mock|stub)[^\n]{0,80}(?:store|repository|database|sql)/u,
-      /(?:store|repository|database|sql)[^\n]{0,80}(?:mock|stub)/u,
-    ]);
-  return { ui, apiE2e, apiSmoke, directStore };
+  const records = typeof evidence === "string" ? evidence.split(/\r?\n/u) : [];
+  const executed = records.filter((line) => OUTCOME.test(line) && !UNEXECUTED.test(line) && !MOCK.test(line));
+  return {
+    ui: executed.some((line) => GUI_SUITE.test(line) || (GUI_DRIVER.test(line) && GUI_ACTION.test(line))),
+    apiE2e: executed.some((line) => HTTP_OR_CLI.test(line) && END_TO_END.test(line)),
+    apiSmoke: executed.some((line) => SMOKE.test(line)),
+    directStore: records.some((line) => DIRECT_STORE.test(line) || (MOCK.test(line) && MOCK_TARGET.test(line))),
+  };
 }
 
-/** Classifies the strongest execution route described by closeout evidence. */
+/** Classifies the strongest execution route reported in Verification for the selected diff. */
 export function classifyE2eEvidence({ changedPaths = [], evidence = "" } = {}) {
-  const paths = Array.isArray(changedPaths) ? changedPaths.filter((value) => typeof value === "string") : [],
-    uiChanged = paths.some((filePath) => UI_PATH.test(filePath)),
-    crudWriteChanged = paths.some((filePath) => CRUD_WRITE_PATH.test(filePath)),
-    sources = evidenceSources(evidence),
-    level = sources.ui ? 3 : sources.apiE2e ? 2 : sources.apiSmoke || sources.directStore ? 1 : 0,
-    source =
-      level === 3
-        ? "real-ui-e2e"
-        : level === 2
-          ? "api-http-cli-e2e"
-          : sources.apiSmoke
-            ? "api-smoke"
-            : sources.directStore
-              ? "direct-db-or-store-only"
-              : "none",
-    applies = uiChanged || crudWriteChanged,
-    warning =
-      applies && sources.directStore && !sources.ui && !sources.apiE2e
-        ? {
-            code: "direct_db_only_e2e_warning",
-            severity: "warning",
-            message:
-              "UI or CRUD write changes cite direct database/store evidence without a real UI or HTTP/CLI end-to-end path.",
-          }
-        : null;
+  const paths = Array.isArray(changedPaths)
+    ? changedPaths.filter((file) => typeof file === "string" && !TEST_PATH.test(file))
+    : [];
+  const uiChanged = paths.some((file) => UI_PATH.test(file));
+  const crudWriteChanged = paths.some(
+    (file) => BACKEND_PATH.test(file) && !READ_PATH.test(file) && WRITE_PATH.test(file),
+  );
+  const applies = uiChanged || crudWriteChanged;
+  const { ui, apiE2e, apiSmoke, directStore } = evidenceSources(evidence);
+  const [level, source] = ui
+    ? [3, "real-ui-e2e"]
+    : apiE2e
+      ? [2, "api-http-cli-e2e"]
+      : apiSmoke
+        ? [1, "api-smoke"]
+        : directStore
+          ? [1, "direct-db-or-store-only"]
+          : [0, "none"];
+  const warning =
+    applies && directStore && level < 2
+      ? {
+          code: "direct_db_only_e2e_warning",
+          severity: "warning",
+          message:
+            "UI or CRUD write changes cite direct database/store evidence without a real UI or HTTP/CLI end-to-end path.",
+        }
+      : null;
   return {
     schema: "e2e-evidence-classification/v1",
     level,

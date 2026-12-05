@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { classifyE2eEvidence } from "./e2e-evidence.mjs";
+import { classifyE2eEvidence, readVerificationEvidence } from "./e2e-evidence.mjs";
+import { changedFiles } from "./git.mjs";
 
 const COMMON_FIELDS = Object.freeze(["run-url", "commit-sha", "failed-test", "scope", "owner"]);
 const PERFORMANCE_FIELDS = Object.freeze(["fixture", "phase", "baseline"]);
@@ -74,34 +75,16 @@ export function validateEvidenceBody(body) {
   return { status: errors.length === 0 ? (claims.length === 0 ? "N/A" : "verified") : "unknown", claims, errors };
 }
 
-function readE2eEvidence(body) {
-  const changedFilesStart = /^- Changed files:\s*$/mu.exec(body),
-    changedFiles = [];
-  if (changedFilesStart !== null) {
-    const remainder = body.slice(changedFilesStart.index + changedFilesStart[0].length),
-      end = /^- [A-Z][^\n]*:\s*$/mu.exec(remainder),
-      section = end === null ? remainder : remainder.slice(0, end.index);
-    for (const line of section.split(/\r?\n/u)) {
-      const match = /^\s+- (`+)(.*)\1\s*$/u.exec(line);
-      if (match === null) continue;
-      const value = JSON.parse(match[2]);
-      if (typeof value === "string") changedFiles.push(value);
-    }
-  }
-  const verification = /^##[ \t]+Verification[ \t]*\r?\n([\s\S]*?)(?=^##[ \t]+|\s*$)/mu.exec(body);
-  return { changedPaths: changedFiles, evidence: verification?.[1] ?? "" };
-}
-
 function eventBody(event) {
   if (typeof event?.pull_request?.body === "string") return event.pull_request.body;
   if (typeof event?.issue?.body === "string") return event.issue.body;
   return "";
 }
 
-export function evaluateEvidenceEvent(event) {
+export function evaluateEvidenceEvent(event, changedPaths = []) {
   const body = eventBody(event),
     evidence = validateEvidenceBody(body),
-    e2eEvidence = classifyE2eEvidence(readE2eEvidence(body));
+    e2eEvidence = classifyE2eEvidence({ changedPaths, evidence: readVerificationEvidence(body) });
   return { ...evidence, e2eEvidence, warnings: e2eEvidence.warning === null ? [] : [e2eEvidence.warning] };
 }
 
@@ -115,10 +98,21 @@ function parseArgs(argv) {
 
 export function main(argv = process.argv.slice(2)) {
   const eventPath = parseArgs(argv);
-  const result = evaluateEvidenceEvent(JSON.parse(readFileSync(eventPath, "utf8")));
+  const event = JSON.parse(readFileSync(eventPath, "utf8"));
+  const base = event?.pull_request?.base?.sha;
+  const head = event?.pull_request?.head?.sha;
+  const paths =
+    typeof base === "string" && SHA.test(base) && typeof head === "string" && SHA.test(head)
+      ? changedFiles(process.cwd(), base, head)
+      : [];
+  const result = evaluateEvidenceEvent(event, paths);
   console.log(`evidence-contract: ${result.status}`);
-  console.log(`e2e-evidence: L${result.e2eEvidence.level} ${result.e2eEvidence.source}`);
-  if (result.e2eEvidence.warning !== null) console.log(JSON.stringify(result.e2eEvidence.warning));
+  if (result.e2eEvidence.scope.applies)
+    console.log(`e2e-evidence: L${result.e2eEvidence.level} ${result.e2eEvidence.source}`);
+  for (const warning of result.warnings) {
+    console.log(JSON.stringify(warning));
+    if (process.env.GITHUB_ACTIONS === "true") console.log(`::warning title=${warning.code}::${warning.message}`);
+  }
   if (result.errors.length > 0) {
     for (const error of result.errors) console.error(`G17 evidence-contract: ${error}`);
     return 1;
