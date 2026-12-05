@@ -637,8 +637,8 @@
           <span lang="zh">你的 agent 说做完了。让它<em>拿出证据</em>。</span>
         </h1>
         <p class="lede">
-          <span lang="en">Harness Anything is the accountability layer for AI agents: every decision, task, and fact your agent produces becomes auditable structure on git — and "done" has to get past a gate, with evidence.</span>
-          <span lang="zh">Harness Anything 是 AI agent 的问责层（accountability layer）：agent 产出的每一个决定、任务、事实，都变成 git 里可审计的结构——而"做完了"必须带着证据过门禁。</span>
+          <span lang="en">Harness Anything is the accountability layer for AI agents: every decision, task, and fact your agent produces becomes an auditable ledger record — and "done" has to get past a gate, with evidence.</span>
+          <span lang="zh">Harness Anything 是 AI agent 的问责层（accountability layer）：agent 产出的每一个决定、任务、事实，都成为可审计的台账记录——而"做完了"必须带着证据过门禁。</span>
         </p>
         <p class="sub">
           <span lang="en">The 0.1.0 CLI candidate installs from a local npm package archive; no registry publication is claimed yet. See <a href="../start/en/01-install.md">install and quickstart</a> for the current first-contact path; the accountability loop turns each session into evidence you can diff, not a claim you have to trust.</span>
@@ -793,8 +793,8 @@
           <span lang="zh">AI 代理很擅长做事——却极不擅长记住为什么。</span>
         </h2>
         <p class="lede">
-          <span lang="en">Give an agent a real task and it generates, in one session, a dense trail: why it chose this over that, how far it got, what it saw. Then the session ends and almost all of it evaporates. This tab is the argument for a fix — not better notes, but turning that trail into structure that lives in git.</span>
-          <span lang="zh">给代理一个真实任务，它会在单次会话里生成一条密集的轨迹：为什么选这个而不是那个、做到了哪一步、看到了什么。然后会话结束，几乎全部蒸发。这个标签页讲的是一个解法——不是"记更好的笔记"，而是把那条轨迹变成活在 git 里的结构。</span>
+          <span lang="en">Give an agent a real task and it generates, in one session, a dense trail: why it chose this over that, how far it got, what it saw. Then the session ends and almost all of it evaporates. This tab is the argument for a fix — not better notes, but turning that trail into records you can query across sessions.</span>
+          <span lang="zh">给代理一个真实任务，它会在单次会话里生成一条密集的轨迹：为什么选这个而不是那个、做到了哪一步、看到了什么。然后会话结束，几乎全部蒸发。这个标签页讲的是一个解法——不是"记更好的笔记"，而是把那条轨迹变成跨会话可查询的记录。</span>
         </p>
       </div>
 
@@ -819,10 +819,10 @@
 
         <section class="block" id="the-bet">
           <span class="sec-no">02</span>
-          <h3><span lang="en">The bet: make these first-class, in git</span><span lang="zh">我们的赌注：把它们做成一等公民，存进 git</span></h3>
+          <h3><span lang="en">Keep decisions, tasks, and facts as records</span><span lang="zh">把决定、任务和事实存为台账记录</span></h3>
           <p class="lead">
-            <span lang="en">The fix isn't better note-taking. It's promoting that trail into <strong>structured entities that live in git</strong> — SQLite as the accepted record, with readable Markdown published to Git (<code>packages/storage/src/store/sqlite-task-event-store.ts</code>).</span>
-            <span lang="zh">解法不是"做更好的笔记"，而是把那条轨迹提升为<strong>活在 git 里的结构化实体</strong>——SQLite 保存接受记录，Git 发布可读 Markdown（<code>packages/storage/src/store/sqlite-task-event-store.ts</code>）。</span>
+            <span lang="en">Each <strong>decision, task, and fact</strong> has an identity in the ledger. Standalone SQLite publishes readable Markdown to Git (<code>packages/storage/src/store/sqlite-task-event-store.ts</code>).</span>
+            <span lang="zh">每条<strong>决定、任务和事实</strong>在台账中都有自己的标识。单机 SQLite 将可读 Markdown 发布至 Git（<code>packages/storage/src/store/sqlite-task-event-store.ts</code>）。</span>
           </p>
           <p>
             <span lang="en">Not a scratchpad — entities with lifecycles, state machines, and typed relations between them. A choice becomes a decision that can be proposed, accepted, and later overturned, with a paper trail. Progress becomes a task that moves through defined states. An observation becomes a fact that is immutable and carries its own provenance. Because they're plain files under version control, they're diffable, reviewable, and permanent, and any agent can pick them up without a warm conversation to inherit.</span>
@@ -1053,8 +1053,8 @@
           <span lang="zh">撑起这个赌注的那台机器的形状。</span>
         </h2>
         <p class="lede">
-          <span lang="en">The Why tab made a bet: promote the agent's trail into structured entities in git, with SQLite acceptance and Markdown publication (<code>packages/storage/src/store/sqlite-task-event-store.ts</code>). This tab shows the machine — what the layers are, where the truth actually sits, and the single door every durable write goes through. Each section opens with a back-link to the claim it proves.</span>
-          <span lang="zh">"为什么"标签页押下了一个赌注：把代理的轨迹提升为 git 里的结构化实体，SQLite 接受后发布 Markdown（<code>packages/storage/src/store/sqlite-task-event-store.ts</code>）。这个标签页展示那台机器——有哪些层、真相到底落在哪里、以及每一次持久写入都要经过的那扇唯一的门。每一节开头都带一个回链，指向它所证明的那个主张。</span>
+          <span lang="en">The ledger holds the agent's structured records. Standalone SQLite also publishes them as Markdown to Git (<code>packages/storage/src/store/sqlite-task-event-store.ts</code>). This tab shows the machine — what the layers are, where the truth actually sits, and the single door every durable write goes through. Each section opens with a back-link to the claim it proves.</span>
+          <span lang="zh">台账保存代理的结构化记录。单机 SQLite 还会把记录以 Markdown 发布至 Git（<code>packages/storage/src/store/sqlite-task-event-store.ts</code>）。这个标签页展示那台机器——有哪些层、真相到底落在哪里、以及每一次持久写入都要经过的那扇唯一的门。每一节开头都带一个回链，指向它所证明的那个主张。</span>
         </p>
       </div>
 
@@ -1066,14 +1066,14 @@
             <span class="arrow" aria-hidden="true">←</span>
             <span lang="en">Why this matters</span><span lang="zh">为什么这很重要</span>
           </button>
-          <h3><span lang="en">SQLite accepts; Git publishes</span><span lang="zh">SQLite 接受，Git 发布</span></h3>
+          <h3><span lang="en">Where accepted commands live</span><span lang="zh">已接受的命令保存在哪里</span></h3>
           <p>
-            <span lang="en">The canonical SQLite database and its required content objects hold accepted commands. Git publishes readable documents; a separate read projection can be rebuilt.</span>
-            <span lang="zh">canonical SQLite 数据库与必需内容对象保存已接受命令。Git 发布可读文档；独立的读取投影可以重建。</span>
+            <span lang="en">The canonical database and required content objects hold accepted commands. Fleet nodes materialize documents under <code>harness/</code> according to node policy. The read projection can be rebuilt.</span>
+            <span lang="zh">权威数据库与必需内容对象保存已接受命令。Fleet 节点按策略将文档物化到 <code>harness/</code>。读取投影可以重建。</span>
           </p>
           <p>
-            <span lang="en">The daemon serializes writes through RepoCell. <code>packages/storage/src/store/sqlite-event-store.ts</code> commits events and command outcomes together. <code>packages/storage/src/store/sqlite-task-event-store.ts</code> publishes accepted events to Git and the authored worktree.</span>
-            <span lang="zh">daemon 经 RepoCell 串行化写入。<code>packages/storage/src/store/sqlite-event-store.ts</code> 一起提交事件与 command outcome；<code>packages/storage/src/store/sqlite-task-event-store.ts</code> 把已接受事件发布到 Git 与撰写工作区。</span>
+            <span lang="en">The daemon serializes writes through RepoCell. <code>packages/storage/src/store/sqlite-event-store.ts</code> commits events and command outcomes together. <code>packages/storage/src/store/sqlite-task-event-store.ts</code> publishes accepted events to Git and the authored worktree in standalone SQLite.</span>
+            <span lang="zh">daemon 经 RepoCell 串行化写入。<code>packages/storage/src/store/sqlite-event-store.ts</code> 一起提交事件与 command outcome；<code>packages/storage/src/store/sqlite-task-event-store.ts</code> 在单机 SQLite 模式下把已接受事件发布到 Git 与撰写工作区。</span>
           </p>
         </section>
 
@@ -1126,12 +1126,12 @@
             <span lang="zh">CLI 与 GUI 向 daemon 提交 typed command。<code>packages/daemon/src/daemon-host/repo-cell.ts</code> 提供 writer epoch fence；必需内容对象同步完成后，SQLite 事务接受事件区间与 command outcome。</span>
           </p>
           <p>
-            <span lang="en">SQLite uses its native transaction journal and <code>synchronous=FULL</code>. Acceptance is recorded before Git publication; Git or worktree progress can remain pending. See <code>packages/storage/src/store/sqlite-event-store.ts</code> and <code>packages/storage/src/store/sqlite-task-event-store.ts</code>.</span>
-            <span lang="zh">SQLite 使用自身的事务日志与 <code>synchronous=FULL</code>。接受先于 Git 发布；Git 或工作区进度可以保持 pending。实现见 <code>packages/storage/src/store/sqlite-event-store.ts</code> 与 <code>packages/storage/src/store/sqlite-task-event-store.ts</code>。</span>
+            <span lang="en">Standalone SQLite uses its native transaction journal and <code>synchronous=FULL</code>. Acceptance is recorded before Git publication; Git or worktree progress can remain pending. See <code>packages/storage/src/store/sqlite-event-store.ts</code> and <code>packages/storage/src/store/sqlite-task-event-store.ts</code>.</span>
+            <span lang="zh">单机 SQLite 使用自身的事务日志与 <code>synchronous=FULL</code>。接受先于 Git 发布；Git 或工作区进度可以保持 pending。实现见 <code>packages/storage/src/store/sqlite-event-store.ts</code> 与 <code>packages/storage/src/store/sqlite-task-event-store.ts</code>。</span>
           </p>
           <p>
-            <span lang="en">Use <code>ha receipt show &lt;op-id&gt; --wait git_verified</code> to wait for the Git facet. Concurrent worktree edits are preserved and reported as conflicts.</span>
-            <span lang="zh">用 <code>ha receipt show &lt;op-id&gt; --wait git_verified</code> 等待 Git facet；工作区并发编辑会保留并报告为冲突。</span>
+            <span lang="en">For standalone SQLite, use <code>ha receipt show &lt;op-id&gt; --wait git_verified</code> to wait for the Git facet. Fleet receipts omit that facet and use <code>worktree_visible</code> for materialization. Concurrent worktree edits are preserved and reported as conflicts.</span>
+            <span lang="zh">单机 SQLite 可用 <code>ha receipt show &lt;op-id&gt; --wait git_verified</code> 等待 Git facet。Fleet 回执省略 Git facet，并用 <code>worktree_visible</code> 等待物化；工作区并发编辑会保留并报告为冲突。</span>
           </p>
         </section>
 
@@ -1291,8 +1291,8 @@
       </a>
     </div>
     <p style="margin-top:20px">
-      <span lang="en">The <code>ha</code> CLI submits commands to the daemon; SQLite accepts them, Git publishes Markdown, and a separate projection serves queries. See <code>packages/storage/src/store/sqlite-task-event-store.ts</code>.</span>
-      <span lang="zh"><code>ha</code> CLI 向 daemon 提交命令；SQLite 接受记录，Git 发布 Markdown，独立投影提供查询。实现见 <code>packages/storage/src/store/sqlite-task-event-store.ts</code>。</span>
+      <span lang="en">The <code>ha</code> CLI submits commands to the daemon. The database accepts them and a separate projection serves queries. Standalone SQLite also publishes Markdown to Git. See <code>packages/storage/src/store/sqlite-task-event-store.ts</code>.</span>
+      <span lang="zh"><code>ha</code> CLI 向 daemon 提交命令。数据库接受记录，独立投影提供查询。单机 SQLite 还将 Markdown 发布至 Git。实现见 <code>packages/storage/src/store/sqlite-task-event-store.ts</code>。</span>
     </p>
   </div>
 </footer>
