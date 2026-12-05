@@ -64,7 +64,8 @@ export const clientLocalCommands = [
     path: ["fleet", "center", "export"],
     usage:
       "ha fleet center export --root <path> --bundle <path> --repo <id> --writer-epoch <n> [--slots <path>] [--user-root <path>] [--daemon-id <id>] [--json]",
-    summary: "Stage blobs outside CENTER_MIGRATING freeze, drain RepoCell/Git outbox, and write relocation-bundle/v1.",
+    summary:
+      "Stage blobs outside CENTER_MIGRATING freeze, drain the repository writer, and write relocation-bundle/v1.",
     help: "    The manifest contains only bundle-relative paths and SHA-256 digests.",
   },
   {
