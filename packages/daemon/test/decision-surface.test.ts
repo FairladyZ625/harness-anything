@@ -13,7 +13,10 @@ import {
   type TaskProjection,
 } from "@harness-anything/kernel";
 import { makeEntityActionCatalogExecutor } from "@harness-anything/application/commands";
+import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
+import { serializeFleetAction } from "@harness-anything/cli/internal/daemon/fleet-payload-serializer";
 import { assembleTaskCausalContext } from "../src/daemon-host/dispatch-causal-context.ts";
+import { parseFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { openBootstrappedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
@@ -595,6 +598,103 @@ test("decision accept preserves the proposal fulfillments and dry-run uses admis
       );
     assert.equal(rejectedPreview.outcome, "op_rejected", JSON.stringify(rejectedPreview));
     assert.equal(rejectedPreview.code, "invalid_transition");
+
+    const longChosen = [
+      { id: "CH1", text: `Edge propose and amend share one structured wire contract — ${"x".repeat(260)}` },
+      { id: "CH2", text: `Unmaterialized baseline resolution unblocks remote-edge doc sync — ${"y".repeat(260)}` },
+      { id: "CH3", text: `Offline retro tools read live replica generation and fail closed — ${"z".repeat(240)}` },
+    ];
+    writeFileSync(
+      path.join(rootDir, "long-propose.json"),
+      JSON.stringify({
+        title: "Long chosen parity",
+        question: "Does edge decision-amend produce the same chosen snapshot as decision-propose?",
+        riskTier: "medium",
+        urgency: "high",
+        vertical: "software/coding",
+        preset: "standard-task",
+        decisionClass: "ordinary",
+        appliesTo: { modules: ["daemon"], productLines: [] },
+        chosen: longChosen,
+        rejected: [{ id: "RJ1", text: "Truncate at 512 chars", whyNot: "Rejects multi-clause amendments." }],
+        claims: [],
+        fulfillments: [],
+      }),
+    );
+    const proposeParsed = parseThinCommand(
+      [
+        "decision",
+        "propose",
+        "--from-file",
+        "long-propose.json",
+        "--body",
+        "# Long chosen parity\n\n## 背景\n\nKnown facts.\n\n## 权衡\n\nCompared options.\n\n## 结论\n\nAdopt it.\n",
+      ],
+      rootDir,
+    );
+    assert.equal(proposeParsed.ok, true);
+    if (proposeParsed.ok) {
+      const proposeWire = serializeFleetAction(proposeParsed.command);
+      const proposeFrame = parseFleetFrame(
+        JSON.stringify({
+          schema: "fleet.task.command/v1",
+          messageId: "msg-propose-long",
+          writerEpoch: 1,
+          opId: "op-propose-long",
+          repoId: "decision-fulfillments",
+          taskId: null,
+          action: proposeWire,
+          docChanges: null,
+          mirrorBaseCut: null,
+        }),
+      ) as { readonly action: Record<string, unknown> };
+      const proposedLong = await cell.run(proposeFrame.action as never, proposer);
+      assert.equal(proposedLong.outcome, "applied", JSON.stringify(proposedLong));
+      const proposedLongId = String(receiptJson(proposedLong).decisionId);
+
+      const amendParsed = parseThinCommand(
+        [
+          "decision",
+          "amend",
+          unevidencedId,
+          "--reason",
+          "Match long chosen snapshot over Fleet",
+          "--set",
+          `chosen:${JSON.stringify(longChosen)}`,
+        ],
+        rootDir,
+      );
+      assert.equal(amendParsed.ok, true);
+      if (amendParsed.ok) {
+        const amendWire = serializeFleetAction(amendParsed.command);
+        const amendFrame = parseFleetFrame(
+          JSON.stringify({
+            schema: "fleet.task.command/v1",
+            messageId: "msg-amend-long",
+            writerEpoch: 1,
+            opId: "op-amend-long",
+            repoId: "decision-fulfillments",
+            taskId: null,
+            action: amendWire,
+            docChanges: null,
+            mirrorBaseCut: null,
+          }),
+        ) as { readonly action: Record<string, unknown> };
+        const amendedLong = await cell.run(amendFrame.action as never, proposer);
+        assert.equal(amendedLong.outcome, "applied", JSON.stringify(amendedLong));
+        const fromPropose = (
+          receiptJson(await cell.run({ kind: "decision-show", decisionId: proposedLongId }, proposer)).decision as {
+            readonly chosen: unknown;
+          }
+        ).chosen;
+        const fromAmend = (
+          receiptJson(await cell.run({ kind: "decision-show", decisionId: unevidencedId }, proposer)).decision as {
+            readonly chosen: unknown;
+          }
+        ).chosen;
+        assert.deepEqual(fromAmend, fromPropose);
+      }
+    }
   } finally {
     await cell.close();
     removeTempRepository(rootDir);

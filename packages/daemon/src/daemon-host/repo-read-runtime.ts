@@ -213,13 +213,24 @@ export function makeRepoReadRuntime(
   const edgeReplicaRun = (action: RepoTaskAction, binding: RepoCellBinding) => {
     if (action.kind === "kb-read" && typeof action.mode === "string" && action.mode.trim() === "image") {
       const prepared = edgeReplicaRead(binding, (projection, frame) => {
+        const verified = bindVerifiedExecutorClaim({
+          action,
+          binding,
+          projection,
+          now: readRuntime(projection).actionContext.now(),
+        });
         const stamp = (receipt: WriteReceiptDraft): WriteReceiptDraft => ({
           ...receipt,
           cut: { repoId: input.repoId, ...frame.cut, opId: receipt.opId },
           freshness: frame.freshness,
           ...(frame.warning === null ? {} : { warnings: [...(receipt.warnings ?? []), frame.warning] }),
         });
-        return prepareKbReadImageAction(readRuntime(projection).actionContext, action, binding, stamp);
+        return prepareKbReadImageAction(
+          readRuntime(projection).actionContext,
+          verified.action,
+          verified.binding,
+          stamp,
+        );
       });
       return (prepared.kind === "receipt" ? prepared.receipt : completeKbReadImageAction(prepared)) as Awaited<
         ReturnType<RepoCell["run"]>
@@ -228,17 +239,23 @@ export function makeRepoReadRuntime(
     return edgeReplicaRead(
       binding,
       (projection, frame, view) => {
+        const verified = bindVerifiedExecutorClaim({
+          action,
+          binding,
+          projection,
+          now: readRuntime(projection).actionContext.now(),
+        });
         const stamp = (receipt: WriteReceiptDraft): WriteReceiptDraft => ({
           ...receipt,
           cut: { repoId: input.repoId, ...frame.cut, opId: receipt.opId },
           freshness: frame.freshness,
           ...(frame.warning === null ? {} : { warnings: [...(receipt.warnings ?? []), frame.warning] }),
         });
-        if (action.kind === "doc-status" || action.kind === "doc-dry-run")
+        if (verified.action.kind === "doc-status" || verified.action.kind === "doc-dry-run")
           return readRuntime(projection).actionContext.withHumanSummary(
-            stamp(readEdgeDocWorkspace(input.rootDir, view, projection, action)),
+            stamp(readEdgeDocWorkspace(input.rootDir, view, projection, verified.action)),
           ) as Awaited<ReturnType<RepoCell["run"]>>;
-        return executeReadAtCut(projection, action, binding, stamp);
+        return executeReadAtCut(projection, verified.action, verified.binding, stamp);
       },
       { includeEntries: action.kind === "doc-status" || action.kind === "doc-dry-run" },
     );

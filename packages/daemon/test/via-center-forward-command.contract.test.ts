@@ -8,6 +8,10 @@ import { INITIAL_SETTINGS_V1, getExecutableEntityAction } from "@harness-anythin
 import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
 import { serializeFleetAction } from "@harness-anything/cli/internal/daemon/fleet-payload-serializer";
 import { daemonProtocolCommands } from "../src/daemon-host/protocol/daemon-protocol-commands.ts";
+import {
+  declaredFleetActionFields,
+  type FleetCommandFieldSource,
+} from "../src/daemon-host/protocol/daemon-protocol-fleet-validation.ts";
 import { parseFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
 import { parseDaemonRpcParams } from "../src/daemon-host/protocol/daemon-protocol-rpc-validation.ts";
 import { forwardingIntentForAction, forwardingIntentIssue } from "../src/daemon-host/fleet/forwarding-intent.ts";
@@ -664,4 +668,77 @@ test("a registry declaration without a CLI parser is reported as a matrix failur
   assert.equal(parsed.ok, false);
   if (!parsed.ok) t.diagnostic(`${added.id} is caught by the CLI leg: ${parsed.code}: ${parsed.nextAction}`);
   assert.throws(() => wireFrame({ kind: added.actionKind }), /not a via-center-forward command/u);
+});
+
+test("declaredFleetActionFields admits >512-char structured and prose fields across edge serializer and center frame parser", (t) => {
+  const { root } = setupRoot(t);
+  const chosen = [
+    {
+      id: "CH1",
+      text: `Edge action serializer and center frame admission derive from one contract — ${"a".repeat(260)}`,
+    },
+    { id: "CH2", text: `Remote-edge doc sync resolves center sha256 when omitted from marker — ${"b".repeat(260)}` },
+    { id: "CH3", text: `Offline retro tools read live replica generation and fail closed — ${"c".repeat(240)}` },
+  ];
+  const longProse = "Long markdown and review explanation crossing the edge-to-center Fleet wire. ".repeat(12);
+  writeFileSync(
+    path.join(root, "long-proposal.json"),
+    JSON.stringify({
+      title: "Long edge proposal",
+      question: "Do edge propose and amend accept identical structured chosen payloads?",
+      riskTier: "low",
+      urgency: "medium",
+      decisionClass: "ordinary",
+      chosen,
+      rejected: [{ id: "RJ1", text: "Truncate at 512 chars", whyNot: "Breaks multi-clause Decision amendments." }],
+      claims: [],
+    }),
+  );
+  writeFileSync(path.join(root, "long-summary.md"), longProse);
+  writeFileSync(
+    path.join(root, "long-decision-review.json"),
+    JSON.stringify({
+      reviewId: "review-long",
+      reviewContentDigest: digest,
+      verdict: "approved",
+      reason: longProse,
+      findings: [],
+      evidenceChecked: [],
+      reportRef: "task/task-one/artifacts/review.md",
+    }),
+  );
+
+  for (const argv of [
+    ["decision", "propose", "--from-file", "long-proposal.json"],
+    ["decision", "amend", decisionId, "--reason", "Sync chosen clauses", "--set", `chosen:${JSON.stringify(chosen)}`],
+    ["decision", "amend", decisionId, "--reason", "Append clause", "--append", `chosen:${JSON.stringify(chosen[0])}`],
+    ["decision", "amend", decisionId, "--reason", "Update body", "--body", longProse],
+    ["decision", "claim", "add", decisionId, "--id", "C1", "--text", longProse],
+    ["runtime", "report", "--task", taskId, "--kind", "milestone", "--summary-file", "long-summary.md"],
+    ["decision", "review", decisionId, "--from-file", "long-decision-review.json"],
+  ] as const) {
+    const parsed = parseThinCommand([...argv], root);
+    assert.equal(parsed.ok, true, `CLI rejected ${argv.slice(0, 3).join(" ")}`);
+    if (!parsed.ok) continue;
+    const serialized = serializeFleetAction(parsed.command) as Record<string, unknown>;
+    const frame = wireFrame(serialized) as { readonly action: Record<string, unknown> };
+    assert.deepEqual(frame.action, jsonWire(serialized));
+  }
+
+  for (const descriptor of daemonProtocolCommands) {
+    if (
+      descriptor.method !== "repo.task.run" ||
+      descriptor.admission["remote-edge"] !== "via-center-forward" ||
+      descriptor.path[0] === "schedule"
+    )
+      continue;
+    const entity = getExecutableEntityAction(descriptor.actionKind ?? descriptor.id);
+    const fields = declaredFleetActionFields(descriptor as unknown as FleetCommandFieldSource, {
+      ...(entity ? { entityFields: entity.input.fields, targetKind: entity.targetKind } : {}),
+    });
+    assert.ok(
+      fields.some((field) => field.field === "pathCoordinate"),
+      `${descriptor.id} lost pathCoordinate`,
+    );
+  }
 });

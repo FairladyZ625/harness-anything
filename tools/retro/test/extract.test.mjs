@@ -2,11 +2,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
+import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
+import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
+import { defaultLifecycleTaskProjectionPath, makeTaskProjection } from "@harness-anything/storage/projection";
+import { removeTempRepository } from "../../fixtures/remove-temp-repository.ts";
 import { EXIT_CODES, runCli } from "../cli.mjs";
 import {
   assignDeterministicSplit,
@@ -693,4 +698,150 @@ test("committed tools/retro/datasets/{tuning,holdout}.json are valid, leak-free,
   });
   assert.equal(parsed.status, 0, parsed.stderr);
   assert.ok(parsed.stdout.trim().split("\n").length >= allCases.length);
+});
+
+function seedExtractProjectionDb(rootDir, projectionPath, count) {
+  mkdirSync(path.dirname(projectionPath), { recursive: true });
+  const events = Array.from({ length: count }, (_, idx) => {
+    const rev = idx + 1;
+    const taskId = `task_${String(rev).padStart(26, "0")}`;
+    return {
+      schema: "task-event/v1",
+      eventId: `event-${rev}`,
+      workspaceRevision: rev,
+      opId: `op-${rev}`,
+      taskId,
+      type: "task_created",
+      actor: { principal: { personId: "person-1" }, executor: { kind: "agent", id: "codex" } },
+      source: "local",
+      occurredAt: "2026-11-24T12:00:00.000Z",
+      payload: {
+        task: {
+          schema: "task/v2",
+          taskId,
+          title: `Extract projection task ${rev}`,
+          taskClass: "standard",
+          status: "planned",
+          graph: REPLAY_TASK_GRAPH,
+          currentNode: "implementation",
+          iteration: 1,
+          createdBy: { principal: { personId: "person-1" }, executor: { kind: "agent", id: "codex" } },
+          completionGateIds: [],
+          presetSnapshotDigest: null,
+          pinned: false,
+        },
+      },
+    };
+  });
+  const head = { revision: count, eventDigest: `sha256:${String(count).padStart(64, "b")}` };
+  const projection = makeTaskProjection({
+    rootDir,
+    projectionPath,
+    eventStore: {
+      readHead: () => head,
+      readBatch: () => ({ events: [], nextCursor: null, hasMore: false, head }),
+      readEventsByRevisions: () => new Map(),
+    },
+  });
+  try {
+    for (const event of events) projection.apply(event);
+  } finally {
+    projection.close();
+  }
+}
+
+test("remote-edge extract reads live replica watermark instead of stale local cache and fails closed without replica", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "ha-retro-extract-edge-"));
+  const priorUserRoot = process.env.HARNESS_DAEMON_USER_ROOT;
+  try {
+    const parentRoot = path.join(dir, "parent-workspace");
+    mkdirSync(path.join(parentRoot, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(parentRoot, "harness/harness.yaml"),
+      "schema: harness-anything/v1\nname: parent\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    );
+    const repoRoot = path.join(parentRoot, "edge-repo");
+    mkdirSync(path.join(repoRoot, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(repoRoot, "harness/harness.yaml"),
+      "schema: harness-anything/v1\nname: edge\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    );
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: repoRoot }).status, 0);
+    assert.equal(spawnSync("git", ["config", "user.name", "Retro Test"], { cwd: repoRoot }).status, 0);
+    assert.equal(spawnSync("git", ["config", "user.email", "retro@example.test"], { cwd: repoRoot }).status, 0);
+    assert.equal(spawnSync("git", ["commit", "--allow-empty", "-qm", "base"], { cwd: repoRoot }).status, 0);
+
+    // Stale pre-migration local cache at watermark = 1
+    seedExtractProjectionDb(repoRoot, defaultLifecycleTaskProjectionPath(repoRoot), 1);
+
+    const userRoot = path.join(dir, "user-root");
+    process.env.HARNESS_DAEMON_USER_ROOT = userRoot;
+    writeDaemonRegistryRepo({
+      userRoot,
+      canonicalRoot: repoRoot,
+      repoId: "retro-extract-edge",
+      mode: "remote-edge",
+      authoredBranch: "main",
+      createConvenienceLinks: false,
+    });
+
+    const viewRoot = path.join(parentRoot, "canonical-view");
+    const edgeCfgDir = path.join(userRoot, "fleet", "edge", "retro-extract-edge");
+    mkdirSync(edgeCfgDir, { recursive: true });
+    writeFileSync(
+      path.join(edgeCfgDir, "fleet-edge.json"),
+      JSON.stringify({
+        schema: "fleet-edge-config/v1",
+        repoId: "retro-extract-edge",
+        host: "127.0.0.1",
+        port: 9443,
+        caPath: path.join(dir, "ca.pem"),
+        nodeId: "node-edge",
+        credential: "test-fixture-placeholder",
+        viewRoot,
+        quotaBytes: 64 * 1024 * 1024,
+      }),
+    );
+
+    // Live replica generation at watermark = 4
+    const viewDir = path.join(viewRoot, "repos", "retro-extract-edge", "views", "node-edge");
+    const generationRoot = path.join(viewDir, "generations", "gen-live-004");
+    seedExtractProjectionDb(
+      generationRoot,
+      path.join(generationRoot, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite"),
+      4,
+    );
+    const pointerPath = path.join(viewDir, "current.json");
+    writeFileSync(pointerPath, JSON.stringify({ id: "gen-live-004", metadata: { schema: "fleet-basebackup/v4" } }));
+
+    const outDir = path.join(dir, "datasets");
+    mkdirSync(outDir, { recursive: true });
+    const extracted = await runExtract({
+      repoRoot,
+      outDir,
+      dryRun: true,
+      includeSeeds: true,
+      seedsPath: SEEDS_PATH,
+    });
+    assert.equal(extracted.watermark, 4, "extract must read live replica watermark (4), not stale local cache (1)");
+    assert.equal(extracted.projectionSource, "projection-reader");
+
+    // Fail-closed negative control when replica pointer is missing on remote-edge
+    rmSync(pointerPath);
+    assert.throws(
+      () => runExtract({ repoRoot, outDir, dryRun: true, includeSeeds: true, seedsPath: SEEDS_PATH }),
+      (error) => error?.code === "projection_not_found",
+    );
+    assert.equal(
+      await runCli(["extract", "--repo-root", repoRoot, "--out-dir", outDir, "--dry-run"], {
+        stdout: () => {},
+        stderr: () => {},
+      }),
+      EXIT_CODES.INVALID_INPUT,
+    );
+  } finally {
+    if (priorUserRoot === undefined) delete process.env.HARNESS_DAEMON_USER_ROOT;
+    else process.env.HARNESS_DAEMON_USER_ROOT = priorUserRoot;
+    removeTempRepository(dir);
+  }
 });
