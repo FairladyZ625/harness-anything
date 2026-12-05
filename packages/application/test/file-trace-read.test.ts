@@ -284,11 +284,11 @@ test("ha trace resolves tasks by merge subject and by indexed submission SHA, wi
         assert.deepEqual(filters.modulePrefixes, traceModulePrefixes(PATH));
         assert.equal(filters.withBody, false);
         assert.ok(filters.state === "in_effect" || filters.state === "superseded");
-        assert.ok(filters.limit === 20 || filters.limit === 50);
+        assert.equal(filters.limit, 20);
       } else {
         assert.ok(filters.state === "in_effect" || filters.state === "superseded");
         assert.equal(filters.withBody, false);
-        assert.equal(filters.limit, 50);
+        assert.equal(filters.limit, 20);
       }
     }
     if (call.method === "readDecisions") assert.equal((call.args as { withBody?: boolean }).withBody, false);
@@ -524,20 +524,35 @@ test("selectReviewTraceContext fails closed on mixed projection cuts", () => {
   );
 });
 
-test("review trace caps explicit decision limits at the stable maximum", () => {
+test("review trace caps explicit decision limits at the trace section size", () => {
   const { projection, calls } = fixture(),
+    manyDecisions = Array.from({ length: 25 }, (_, i) => ({
+      ...decision(`dec_${i}`, "in_effect", [PATH]),
+      decisionClass: "standing_policy",
+    })),
+    reviewProjection = {
+      ...projection,
+      listDecisions: (filters: Record<string, unknown>) => {
+        calls.push({ method: "listDecisions", args: filters });
+        return {
+          ...cut(),
+          decisions: filters.state === "in_effect" && filters.search === undefined ? manyDecisions : [],
+        };
+      },
+    } as unknown as TraceProjection,
     result = selectReviewTraceContext({
-      projection,
+      projection: reviewProjection,
       changedPaths: [PATH],
       maxDecisions: Number.MAX_SAFE_INTEGER,
     });
 
-  assert.ok(result.decisions.length <= 50);
+  assert.equal(result.decisions.length, 20);
+  assert.equal(result.standingPolicies.length, 20);
   const moduleRead = calls.find((call) => {
     const filters = call.args as Record<string, unknown>;
     return call.method === "listDecisions" && filters.modulePrefixes !== undefined && filters.state === "in_effect";
   });
-  assert.equal((moduleRead?.args as Record<string, unknown> | undefined)?.limit, 200);
+  assert.equal((moduleRead?.args as Record<string, unknown> | undefined)?.limit, 80);
 });
 
 test("review trace connects bounded decision FTS probes to the standing-policy index", () => {
@@ -584,7 +599,10 @@ test("review trace connects bounded decision FTS probes to the standing-policy i
     } as unknown as TraceProjection,
     result = selectReviewTraceContext({
       projection: reviewProjection,
-      changedPaths: ["packages/application/src/queries/merge-strategy.ts"],
+      changedPaths: [
+        "packages/application/src/queries/merge-strategy.ts",
+        "packages/application/src/queries/merge-strategy-alpha-beta-delta-echo-foxtrot-golf-hotel-india-juliet-kilo.ts",
+      ],
     });
 
   assert.deepEqual(
@@ -597,22 +615,35 @@ test("review trace connects bounded decision FTS probes to the standing-policy i
   );
   assert.equal(result.supersededPoliciesFiltered, true);
   const topicQueries = calls.filter((call) => (call.args as Record<string, unknown>).search !== undefined);
-  assert.ok(topicQueries.length > 0 && topicQueries.length <= 16);
+  assert.equal(topicQueries.length, 20);
   for (const query of topicQueries) {
     const filters = query.args as Record<string, unknown>;
     assert.ok(filters.state === "in_effect" || filters.state === "superseded");
-    assert.equal(filters.limit, 50);
+    assert.equal(filters.limit, 20);
+    assert.equal(filters.withBody, false);
   }
 });
 
 test("empty review diff returns before projection reads", () => {
-  const { projection, calls } = fixture();
+  const { projection, calls } = fixture(),
+    reviewProjection = { ...projection, readCut: () => assert.fail("empty diff must not read the projection cut") };
   for (const changedPaths of [[], ["../outside.ts", "C:\\outside.ts"]]) {
-    const result = selectReviewTraceContext({ projection, changedPaths });
+    const result = selectReviewTraceContext({ projection: reviewProjection, changedPaths });
     assert.deepEqual(result.paths, []);
     assert.deepEqual(result.reads, []);
     assert.equal(result.projectionCut, null);
     assert.deepEqual(result.standingPolicies, []);
   }
   assert.equal(calls.length, 0);
+});
+
+test("review with a disabled Decision section performs no Decision reads", () => {
+  const { projection, calls } = fixture(),
+    result = selectReviewTraceContext({ projection, changedPaths: [PATH], maxDecisions: 0 });
+
+  assert.deepEqual(result.decisions, []);
+  assert.deepEqual(result.standingPolicies, []);
+  assert.equal(result.supersededPoliciesFiltered, false);
+  assert.ok(calls.some((call) => call.method === "searchFacts"));
+  assert.ok(calls.every((call) => call.method !== "listDecisions"));
 });

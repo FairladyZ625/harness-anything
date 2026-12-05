@@ -5,11 +5,10 @@ import type {
   TaskProjectionQueries,
 } from "@harness-anything/kernel";
 import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.ts";
+import { DEFAULT_REVIEW_MAX_DECISIONS, TRACE_SECTION_ROWS } from "./file-trace-budget.ts";
 import {
   buildStandingPolicyIndex,
   matchStandingPolicyDiff,
-  MAX_STANDING_POLICY_MATCH_LIMIT,
-  MAX_STANDING_POLICY_TOPIC_ROWS,
   normalizeTraceTargetPath,
   standingPolicyTopicKeywords,
   traceModulePrefixes,
@@ -19,6 +18,7 @@ import {
 } from "./standing-policy-index.ts";
 
 export { normalizeTraceTargetPath, traceModulePrefixes } from "./standing-policy-index.ts";
+export { DEFAULT_REVIEW_MAX_DECISIONS } from "./file-trace-budget.ts";
 
 /**
  * Reverse code-path provenance (dec_9979850C7CE87C17271D78E4D1): from one or more repository paths
@@ -32,12 +32,9 @@ export { normalizeTraceTargetPath, traceModulePrefixes } from "./standing-policy
 /** dec_9979850C7CE87C17271D78E4D1 CH3: one batched history read covers at most this many paths. */
 export const MAX_TRACED_FILES = 5;
 /** dec_D8EECF29C93D0C300252060A10 CH4: review-time on-demand causal activation caps (no 5-file limit). */
-export const DEFAULT_REVIEW_MAX_DECISIONS = 10;
 export const DEFAULT_REVIEW_MAX_FACTS = 5;
 export const DEFAULT_TRACE_COMMITS = 20;
 export const MAX_TRACE_COMMITS = 200;
-/** Per-section row count for `ha trace`; every projection read below is a bounded, indexed page. */
-const TRACE_SECTION_ROWS = 20;
 const CODE_PATH_EXTENSIONS = /\.(?:ts|tsx|js|mjs|cjs|json|py|rs|go|sql|sh|css|html|md|yaml|yml)$/iu;
 const CODE_PATH_ROOTS = new Set(["packages", "tools", "scripts", "src", "test", "docs", "apps"]);
 const NON_CODE_PREFIXES = ["http://", "https://", "harness/", ".harness/", "tasks/", "decisions/", "facts/"];
@@ -452,7 +449,6 @@ function traceStandingPolicies(
   initialRows: readonly StandingPolicyIndexRow[],
   limit: number,
 ): StandingPolicyTrace {
-  if (paths.length === 0 || limit <= 0) return { matches: [], supersededFiltered: false };
   const rows = new Map(initialRows.map((row) => [row.decisionId, row] as const)),
     topicHitsByDecisionId = new Map<string, Set<string>>(),
     topicKeywords = standingPolicyTopicKeywords(paths);
@@ -461,7 +457,7 @@ function traceStandingPolicies(
       state: "superseded",
       modulePrefixes: prefixes,
       withBody: false,
-      limit: MAX_STANDING_POLICY_TOPIC_ROWS,
+      limit: TRACE_SECTION_ROWS,
     });
   reads.push(supersededRead);
   for (const row of supersededRead.decisions) rows.set(row.decisionId, row);
@@ -471,7 +467,7 @@ function traceStandingPolicies(
         state,
         search: topic,
         withBody: false,
-        limit: MAX_STANDING_POLICY_TOPIC_ROWS,
+        limit: TRACE_SECTION_ROWS,
       });
       reads.push(read);
       for (const row of read.decisions) {
@@ -756,7 +752,7 @@ function rankReviewDecisions(decisions: readonly TraceDecision[]): readonly Trac
 /**
  * Pure read-only review-time causal activation (dec_D8EECF29C93D0C300252060A10 CH4):
  * accepts arbitrary PR diff path counts (no MAX_TRACED_FILES=5 cap), spawns zero Git processes,
- * activates up to `maxDecisions` (default 10, maximum 50) in-effect Decisions ranked by deepest module-prefix
+ * activates up to `maxDecisions` (default 10, maximum 20) in-effect Decisions ranked by deepest module-prefix
  * specificity, and returns up to `maxFacts` (default 5) finalized non-archived standing Facts.
  */
 export function selectReviewTraceContext(input: {
@@ -770,7 +766,7 @@ export function selectReviewTraceContext(input: {
   const requestedMaxDecisions = input.maxDecisions ?? DEFAULT_REVIEW_MAX_DECISIONS,
     maxDecisions = Number.isNaN(requestedMaxDecisions)
       ? 0
-      : Math.max(0, Math.min(MAX_STANDING_POLICY_MATCH_LIMIT, Math.floor(requestedMaxDecisions)));
+      : Math.max(0, Math.min(TRACE_SECTION_ROWS, Math.floor(requestedMaxDecisions)));
   const maxFacts = Math.max(0, Math.floor(input.maxFacts ?? DEFAULT_REVIEW_MAX_FACTS));
   const excludeDecisionIds = new Set(input.excludeDecisionIds ?? []);
   const excludeFactRefs = new Set(input.excludeFactRefs ?? []);
@@ -809,13 +805,10 @@ export function selectReviewTraceContext(input: {
         })
       : null;
   if (decisionRead !== null) reads.push(decisionRead);
-  const standingPolicies = traceStandingPolicies(
-    input.projection,
-    reads,
-    paths,
-    decisionRead?.decisions ?? [],
-    maxDecisions,
-  );
+  const standingPolicies =
+    decisionRead === null
+      ? { matches: [], supersededFiltered: false }
+      : traceStandingPolicies(input.projection, reads, paths, decisionRead.decisions, maxDecisions);
 
   const decisions = rankReviewDecisions(
     (decisionRead?.decisions ?? [])

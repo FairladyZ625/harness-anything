@@ -1,5 +1,6 @@
 import type { DecisionProjectionRow } from "@harness-anything/kernel";
 import { normalizeRepoPath } from "@harness-anything/kernel/internal/domain/production-delta.ts";
+import { DEFAULT_REVIEW_MAX_DECISIONS, TRACE_SECTION_ROWS } from "./file-trace-budget.ts";
 
 export type StandingPolicyIndexRow = Pick<
   DecisionProjectionRow,
@@ -50,11 +51,6 @@ export interface InvalidTracePathResult {
 }
 
 export type NormalizedTracePathResult = TracePathResult | InvalidTracePathResult;
-
-export const DEFAULT_STANDING_POLICY_MATCH_LIMIT = 10;
-export const MAX_STANDING_POLICY_MATCH_LIMIT = 50;
-export const MAX_STANDING_POLICY_TOPIC_KEYWORDS = 8;
-export const MAX_STANDING_POLICY_TOPIC_ROWS = 50;
 
 const PATH_TOPIC_STOP_WORDS = new Set([
   "application",
@@ -157,9 +153,10 @@ export function matchStandingPolicyDiff(
   } = {},
 ): StandingPolicyDiffMatches {
   if (changedPaths.length === 0) return EMPTY_DIFF_MATCHES;
-  const limit = checkedMatchLimit(options.limit),
-    paths = normalizeDiffPaths(changedPaths);
-  if (paths.length === 0 || limit === 0) return EMPTY_DIFF_MATCHES;
+  const limit = checkedMatchLimit(options.limit);
+  if (!limit) return EMPTY_DIFF_MATCHES;
+  const paths = normalizeDiffPaths(changedPaths);
+  if (paths.length === 0) return EMPTY_DIFF_MATCHES;
   const activeMatches = new Map<string, MutableStandingPolicyMatch>(),
     supersededMatches = new Set<string>();
   collectPathMatches(index.byPath, paths, activeMatches);
@@ -171,8 +168,9 @@ export function matchStandingPolicyDiff(
   const policiesById = new Map(index.policies.map((policy) => [policy.decisionId, policy] as const));
   for (const [decisionId, hintTopics] of options.topicHitsByDecisionId ?? []) {
     const policy = policiesById.get(decisionId);
+    if (policy === undefined) continue;
     const matchedTopics = hintTopics.filter((topic) => topics.includes(topic));
-    if (policy === undefined || matchedTopics.length === 0) continue;
+    if (matchedTopics.length === 0) continue;
     addMatchReason(activeMatches, policy, "topic_keyword");
     const match = activeMatches.get(decisionId)!;
     for (const topic of matchedTopics) match.topics.add(topic);
@@ -187,7 +185,7 @@ export function matchStandingPolicyDiff(
   };
 }
 
-/** Deterministic high-signal filename/path terms for indexed decision FTS probes. */
+/** Use the default review Decision count as the per-state topic probe budget. */
 export function standingPolicyTopicKeywords(paths: readonly string[]): readonly string[] {
   const frequencies = new Map<string, number>();
   for (const path of paths) {
@@ -202,7 +200,7 @@ export function standingPolicyTopicKeywords(paths: readonly string[]): readonly 
     .sort(
       ([leftWord, leftCount], [rightWord, rightCount]) => rightCount - leftCount || compareText(leftWord, rightWord),
     )
-    .slice(0, MAX_STANDING_POLICY_TOPIC_KEYWORDS)
+    .slice(0, DEFAULT_REVIEW_MAX_DECISIONS)
     .map(([word]) => word);
 }
 
@@ -336,8 +334,8 @@ function normalizeDiffPaths(paths: readonly string[]): readonly string[] {
 }
 
 function checkedMatchLimit(raw: number | undefined): number {
-  if (raw === undefined) return DEFAULT_STANDING_POLICY_MATCH_LIMIT;
-  return Number.isSafeInteger(raw) ? Math.max(0, Math.min(raw, MAX_STANDING_POLICY_MATCH_LIMIT)) : 0;
+  if (raw === undefined) return DEFAULT_REVIEW_MAX_DECISIONS;
+  return Number.isSafeInteger(raw) ? Math.max(0, Math.min(raw, TRACE_SECTION_ROWS)) : 0;
 }
 
 function addToIndex(index: Map<string, IndexedPolicy[]>, key: string, entry: IndexedPolicy): void {
