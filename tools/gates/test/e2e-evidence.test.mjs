@@ -5,7 +5,11 @@ import { classifyE2eEvidence } from "../e2e-evidence.mjs";
 import { evaluateEvidenceEvent } from "../evidence-contract.mjs";
 
 const uiPath = "packages/gui/src/renderer/views/TaskDetailView.tsx",
-  crudPath = "packages/application/src/task-write-service.ts";
+  crudPaths = [
+    "packages/application/src/task-write-service.ts",
+    "packages/application/src/task-transition-service.ts",
+    "packages/storage/src/store/sqlite-event-store.ts",
+  ];
 
 test("UI changes with a real GUI E2E source classify as L3 without a warning", () => {
   const result = classifyE2eEvidence({
@@ -18,7 +22,7 @@ test("UI changes with a real GUI E2E source classify as L3 without a warning", (
 });
 
 test("UI and CRUD write changes with only direct store assertions emit the structured warning", () => {
-  for (const changedPath of [uiPath, crudPath]) {
+  for (const changedPath of [uiPath, ...crudPaths]) {
     const result = classifyE2eEvidence({
       changedPaths: [changedPath],
       evidence: "Unit test inserted the row directly into SQLite and asserted the store contents.",
@@ -36,11 +40,11 @@ test("UI and CRUD write changes with only direct store assertions emit the struc
 
 test("HTTP/CLI end-to-end and API smoke evidence retain distinct levels", () => {
   const api = classifyE2eEvidence({
-      changedPaths: [crudPath],
+      changedPaths: [crudPaths[0]],
       evidence: "HTTP API end-to-end test against the real daemon passed.",
     }),
     smoke = classifyE2eEvidence({
-      changedPaths: [crudPath],
+      changedPaths: [crudPaths[0]],
       evidence: "API smoke via curl https://localhost/tasks passed.",
     });
   assert.deepEqual([api.level, api.source, api.warning], [2, "api-http-cli-e2e", null]);

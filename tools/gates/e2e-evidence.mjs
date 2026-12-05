@@ -1,6 +1,6 @@
 const UI_PATH = /^packages\/gui\/src\/(?:renderer|main|preload)\//u;
 const CRUD_WRITE_PATH =
-  /^packages\/(?:application|daemon|storage|kernel)\/(?:.*\/)?(?:[^/]*(?:create|update|delete|archive|write|mutation|command|action|crud)[^/]*\.(?:ts|tsx|mjs)|(?:actions?|commands?|mutations?|writes?|crud)\/)/iu;
+  /^packages\/(?:application|daemon|storage|kernel)\/(?:.*\/)?(?:[^/]*(?:create|update|delete|archive|write|mutation|command|action|transition|crud)[^/]*\.(?:ts|tsx|mjs)|(?:actions?|commands?|mutations?|writes?|stores?|repositories?|crud)\/)/iu;
 
 function textOf(value) {
   return typeof value === "string" ? value : "";
