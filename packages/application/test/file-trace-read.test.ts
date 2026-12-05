@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  extractDeclaredWritePaths,
   extractReferencedCodePaths,
   GIT_HISTORY_FORMAT,
   normalizeTraceTargetPath,
+  parseBranchCollisions,
   parseGitHistory,
   selectPassiveTraceContext,
   selectReviewTraceContext,
@@ -213,6 +215,75 @@ test("parseGitHistory keeps full SHAs, PR numbers, task ids and touched files", 
   assert.deepEqual(merge?.files, [PATH]);
   assert.equal(squash?.prNumber, 3805);
   assert.equal(squash?.taskId, null);
+});
+
+test("declared paths follow write sections, skip prohibitions and normalize multilingual repository paths", () => {
+  const plan = [
+    "## Brief",
+    "Mention `legacy/brief.py`.",
+    "## Context",
+    "Read `legacy/context.py`.",
+    "## Required Reading",
+    "Read `legacy/required.py`.",
+    "## Execution Surface",
+    "- 允许写入 `service\\main\\Worker.java`, `pom.xml` and web/components/Panel.vue; do not modify `web/frozen.vue`.",
+    "- **禁区**：`legacy/frozen.py`",
+    "  - `legacy/continued.py`",
+    "- Forbidden: `legacy/other.py`",
+    "- `legacy/reversed.py` 不得修改；写入 `native/include/main.hpp`。",
+    "- Edit `packages/storage/src/migration/**`, service/generated/* and `service/generated/`.",
+    "- Edit `artifacts/report.md`, `./harness/task.md` and `https://example.org/path.rs`.",
+    "### Forbidden paths",
+    "- `legacy/subsection.py`",
+    "## Implementation Plan",
+    "- Edit crates/worker/src/lib.rs and `cmd/worker/main.go:7`.",
+    "## Constraints",
+    "- `legacy/constraint.py`",
+    "## Evidence Protocol",
+    "- `legacy/evidence.py`",
+  ].join("\n");
+  assert.deepEqual(extractDeclaredWritePaths(plan), [
+    "service/main/Worker.java",
+    "web/components/Panel.vue",
+    "native/include/main.hpp",
+    "packages/storage/src/migration/",
+    "service/generated/",
+    "crates/worker/src/lib.rs",
+    "cmd/worker/main.go",
+    "pom.xml",
+  ]);
+  assert.deepEqual(extractDeclaredWritePaths(plan, 2), ["service/main/Worker.java", "web/components/Panel.vue"]);
+  assert.deepEqual(extractReferencedCodePaths("Read service/main/Worker.java and web/components/Panel.vue."), [
+    "service/main/Worker.java",
+    "web/components/Panel.vue",
+  ]);
+});
+
+test("a lightweight plan uses Brief and Context and places manifest paths after business paths", () => {
+  const plan = [
+    "## Brief",
+    "Edit `package.json`, `Cargo.toml` and backend/src/main.c.",
+    "## Context",
+    "Also `ops/config/app.properties`, `go.mod` and `backend/index.ts`.",
+    "## Implementation Plan",
+    "Ignore `other/plan.py`.",
+  ].join("\n");
+  assert.deepEqual(extractDeclaredWritePaths(plan), [
+    "backend/src/main.c",
+    "ops/config/app.properties",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    "backend/index.ts",
+  ]);
+});
+
+test("branch collisions attribute canonical submit refs to their task", () => {
+  const ref = `refs/harness/delivery/submit/${TASK_C}`;
+  assert.deepEqual(
+    [...parseBranchCollisions(`\x1e${SQUASH}\x1f${ref}\0\n${PATH}\0`, [PATH, "other/file.ts"])],
+    [[TASK_C, { branch: ref, commits: 1, tracePaths: new Set([PATH]) }]],
+  );
 });
 
 test("ha trace resolves tasks by merge subject and by indexed submission SHA, with redlines, facts and collisions", () => {
