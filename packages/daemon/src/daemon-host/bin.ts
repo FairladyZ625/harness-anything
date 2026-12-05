@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
+import { readDaemonRegistry } from "@harness-anything/kernel";
 
 let exitAfterSupersession = false;
 
@@ -108,6 +109,9 @@ async function runResidentDaemon(
   // swallowed by synchronous work. stop() is idempotent, so a second signal
   // cannot cut the drain short.
   const ownerPid = daemonOwnerPid(process.env.HARNESS_DAEMON_OWNER_PID);
+  const registeredRemoteEdge = readDaemonRegistry({ userRoot }).repos.some(
+    (repo) => repo.state === "enabled" && repo.mode === "remote-edge",
+  );
   let daemon: Awaited<ReturnType<typeof startDaemon>>,
     stopping: Promise<void> | null = null,
     superseded = false,
@@ -129,8 +133,9 @@ async function runResidentDaemon(
   process.once("SIGTERM", requestStop);
   process.once("SIGINT", requestStop);
   try {
-    const startResident = async (buildSupersessionEnabled: boolean) =>
-      startDaemon({
+    const startResident = async (requestedBuildSupersession: boolean) => {
+      const buildSupersessionEnabled = requestedBuildSupersession && !registeredRemoteEdge;
+      return startDaemon({
         userRoot,
         daemonId,
         metrics: metricsConfig,
@@ -186,6 +191,7 @@ async function runResidentDaemon(
             }
           : undefined,
       });
+    };
     daemon = await startResident(true);
     if (!("stop" in daemon)) return finish(deferredServeReceipt(daemon, userRoot), 0);
     if (!process.env.NODE_TEST_CONTEXT && process.env.HARNESS_DISABLE_MODEL_PRICING_REFRESH !== "1") {

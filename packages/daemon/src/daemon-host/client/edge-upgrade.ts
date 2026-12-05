@@ -1031,10 +1031,11 @@ async function discoverCenterBuildCommit(input: {
       if (parsed) return { commit: parsed, source: "fleet_overview_exception" };
     }
   }
-  for (const warning of input.daemonWarnings) {
-    const parsed = parseCenterBuildCommitFromText(warning);
-    if (parsed) return { commit: parsed, source: "daemon_status_warning" };
-  }
+  if (input.repoId === null)
+    for (const warning of input.daemonWarnings) {
+      const parsed = parseCenterBuildCommitFromText(warning);
+      if (parsed) return { commit: parsed, source: "daemon_status_warning" };
+    }
   return { commit: null, source: null };
 }
 

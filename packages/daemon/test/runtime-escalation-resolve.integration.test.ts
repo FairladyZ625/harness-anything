@@ -249,6 +249,7 @@ for (const interrupted of [false, true])
       if (lifecycle.status === "ready") {
         assert.equal(lifecycle.rows[0]?.groupPhase, "closed");
         assert.equal(lifecycle.rows[0]?.policy.canResolveRuling, false);
+        assert.equal(lifecycle.rows[0]?.policy.canRecover, true);
       }
       const reblocked = await cell.run(
         { kind: "task-transition", taskId, status: "blocked", reason: "A later independent owner decision." },
