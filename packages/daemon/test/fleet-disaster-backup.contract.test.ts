@@ -161,6 +161,7 @@ test("a backup edge reads a completed cut over real Fleet TLS without entering t
   const host = {
     status: () => ({ repos: [{ repoId, state: "attached", rootDir: workspaceRoot }] }),
     run: () => assert.fail("Disaster backup entered the center writer."),
+    settleMaterialization: async () => undefined,
   } as unknown as Parameters<typeof listenFleetTls>[0]["host"];
   const center = await listenFleetTls({
     host,
