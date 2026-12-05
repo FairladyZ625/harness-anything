@@ -1,5 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -91,13 +92,18 @@ test("an edge backup role is node-local, uses a per-node directory, and validate
     configFile = fleetEdgeConfigPath(userRoot, repoId),
     backupRole = {
       enabled: true,
-      retentionCount: 3,
       encryptionKeyEnv: "HA_EDGE_BACKUP_KEY",
     };
   try {
     assert.equal(
       fleetEdgeBackupDirectory(userRoot, repoId, "edge-1"),
-      path.join(path.resolve(userRoot), "fleet", "backups", repoId, "edge-1"),
+      path.join(
+        path.resolve(userRoot),
+        "fleet",
+        "backups",
+        createHash("sha256").update(repoId).digest("hex"),
+        createHash("sha256").update("edge-1").digest("hex"),
+      ),
     );
     assert.notEqual(
       fleetEdgeBackupDirectory(userRoot, repoId, "edge-1"),
@@ -110,13 +116,16 @@ test("an edge backup role is node-local, uses a per-node directory, and validate
     assert.throws(() => fleetEdgeBackupDirectory(userRoot, repoId, "../edge"), /fleet_edge_config_invalid/u);
     mkdirSync(path.dirname(configFile), { recursive: true });
     writeFileSync(configFile, JSON.stringify({ ...valid, backupRole }));
-    assert.deepEqual(readFleetEdgeConfig(userRoot, repoId)?.backupRole, backupRole);
+    assert.deepEqual(readFleetEdgeConfig(userRoot, repoId)?.backupRole, { ...backupRole, retentionCount: 3 });
     assert.deepEqual(
       updateFleetEdgeBackupRole(userRoot, repoId, { enabled: true, retentionCount: 5 }),
       { enabled: true, retentionCount: 5, encryptionKeyEnv: "HA_EDGE_BACKUP_KEY" },
     );
     const { schema: _schema, ...registeredConfig } = valid;
-    writeFleetEdgeConfig(userRoot, repoId, registeredConfig);
+    writeFleetEdgeConfig(userRoot, repoId, {
+      ...registeredConfig,
+      backupRole: readFleetEdgeConfig(userRoot, repoId)?.backupRole,
+    });
     assert.equal(readFleetEdgeConfig(userRoot, repoId)?.credential, valid.credential);
     assert.deepEqual(readFleetEdgeConfig(userRoot, repoId)?.backupRole, {
       enabled: true,

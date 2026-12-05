@@ -236,10 +236,9 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
 }
 /** Writes the config a successful edge sync admitted; the file carries the node's machine credential. */
 export function writeFleetEdgeConfig(userRoot: string, repoId: string, config: FleetEdgeConfig): void {
-  const backupRole = config.backupRole ?? readFleetEdgeConfig(userRoot, repoId)?.backupRole;
   writeFileDurably(
     fleetEdgeConfigPath(userRoot, repoId),
-    `${JSON.stringify({ schema: "fleet-edge-config/v1", ...config, ...(backupRole ? { backupRole } : {}) }, null, 2)}\n`,
+    `${JSON.stringify({ schema: "fleet-edge-config/v1", ...config }, null, 2)}\n`,
     0o600,
   );
 }

@@ -36,6 +36,8 @@ export async function fleetBackupRoleControl(
     config = readFleetEdgeConfig(userRoot, target.repoId);
   if (!config)
     return reject("fleet_edge_config_invalid", "Run `ha daemon fleet edge sync` once to register this edge before setting its backup role.");
+  if (enabled && keyEnv === undefined && config.backupRole?.encryptionKeyEnv === undefined)
+    return reject("invalid_field", "Pass --encryption-key-env when enabling a backup role for the first time.");
   const backupRole = updateFleetEdgeBackupRole(userRoot, target.repoId, {
     enabled,
     ...(retentionFlag === undefined ? {} : { retentionCount: Number(retentionFlag) }),
