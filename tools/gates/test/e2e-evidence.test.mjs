@@ -47,7 +47,7 @@ test("HTTP/CLI end-to-end and API smoke evidence retain distinct levels", () => 
     }),
     smoke = classifyE2eEvidence({
       changedPaths: [crudPaths[0]],
-      evidence: "API smoke via curl https://localhost/tasks passed.",
+      evidence: "HTTP E2E smoke via curl https://localhost/tasks passed.",
     });
   assert.deepEqual([api.level, api.source, api.warning], [2, "api-http-cli-e2e", null]);
   assert.deepEqual([smoke.level, smoke.source, smoke.warning], [1, "api-smoke", null]);
@@ -86,9 +86,11 @@ test("skipped, failed, and mocked entry paths do not outrank direct store eviden
 });
 
 test("mock-only evidence and store writes alongside a smoke check still warn", () => {
-  const mocked = classifyE2eEvidence({ changedPaths: [uiPath], evidence: "Unit test used a mock gateway and passed." });
-  assert.equal(mocked.source, "direct-db-or-store-only");
-  assert.equal(mocked.warning?.code, "direct_db_only_e2e_warning");
+  for (const evidence of ["Unit test used a mock gateway and passed.", "Asserted in-memory store state after save."]) {
+    const result = classifyE2eEvidence({ changedPaths: [uiPath], evidence });
+    assert.equal(result.source, "direct-db-or-store-only");
+    assert.equal(result.warning?.code, "direct_db_only_e2e_warning");
+  }
   const smoke = classifyE2eEvidence({
     changedPaths: [crudPaths[0]],
     evidence:

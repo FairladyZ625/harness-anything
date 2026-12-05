@@ -7,7 +7,7 @@ const WRITE_PATH =
 
 const OUTCOME = /\b(?:passed|passing|asserted|verified|confirmed|exit(?: code)?\s*[:=]?\s*0)\b|通过|断言|核验/iu;
 const UNEXECUTED =
-  /\b(?:not (?:run|executed|tested)|pending|planned|cancelled)\b|(?<!\b0 )\b(?:skipped|failed)\b(?!\s*[:=]?\s*0\b)|未(?:跑|运行|执行|通过)|跳过|待(?:测|验证)|失败/iu;
+  /\b(?:not (?:run|executed|tested|passing|verified)|did not (?:run|pass)|pending|planned|cancelled)\b|(?<!\b0 )\b(?:skipped|failed|fail)\b(?!\s*[:=]?\s*0\b)|未(?:跑|运行|执行|通过)|跳过|待(?:测|验证)|失败/iu;
 const MOCK = /\b(?:mocks?|mocked|mocking|stubs?|stubbed)\b|模拟|替身/iu;
 const MOCK_TARGET = /\b(?:api|ui|http|cli|ipc|gateway|server|route|store|repository|database|sql|unit)\b|数据库/iu;
 const GUI_SUITE = /\btest:gui:e2e\b/iu;
@@ -15,9 +15,10 @@ const GUI_DRIVER = /\b(?:playwright|cdp|electron)\b|真实\s*UI/iu;
 const GUI_ACTION = /\b(?:click(?:ed|s)?|fill(?:ed|s)?|typed|submitted|navigated)\b|点击|填写|提交|打开/iu;
 const HTTP_OR_CLI = /\b(?:https?|rest|cli|command[ -]line|curl)\b|命令行/iu;
 const END_TO_END = /\b(?:e2e|end[ -]to[ -]end)\b|端到端/iu;
-const SMOKE = /\b(?:api smoke|smoke test|curl\s+https?:\/\/)\b|冒烟/iu;
+const SMOKE = /\bsmoke\b|冒烟/iu;
+const CURL = /\bcurl\s+https?:\/\//iu;
 const DIRECT_STORE =
-  /\binsert\s+into\b|\bdirect(?:ly)?\b.{0,45}\b(?:database|db|store|sqlite|postgres(?:ql)?)\b|\b(?:database|sql)\s+(?:insert|seed)\b|\b(?:db|store|repository)\.(?:exec|insert|upsert|update|delete|save)\b|\b(?:unit test|store test)\b.{0,70}\b(?:store|repository|sqlite|database)\b|直(?:接|连).{0,24}(?:数据库|插库)|纯插库/iu;
+  /\binsert\s+into\b|\bdirect(?:ly)?\b.{0,45}\b(?:database|db|store|sqlite|postgres(?:ql)?)\b|\b(?:database|sql)\s+(?:insert|seed)\b|\b(?:db|store|repository)\.(?:exec|insert|upsert|update|delete|save)\b|\b(?:in[ -]memory store|unit test.{0,70}\b(?:store|repository|sqlite|database))\b|直(?:接|连).{0,24}(?:数据库|插库)|纯插库|内存\s*store/iu;
 
 /** Reads the authored Verification records from rendered PR bodies. */
 export function readVerificationEvidence(body) {
@@ -46,8 +47,8 @@ function evidenceSources(evidence) {
   const executed = records.filter((line) => OUTCOME.test(line) && !UNEXECUTED.test(line) && !MOCK.test(line));
   return {
     ui: executed.some((line) => GUI_SUITE.test(line) || (GUI_DRIVER.test(line) && GUI_ACTION.test(line))),
-    apiE2e: executed.some((line) => HTTP_OR_CLI.test(line) && END_TO_END.test(line)),
-    apiSmoke: executed.some((line) => SMOKE.test(line)),
+    apiE2e: executed.some((line) => HTTP_OR_CLI.test(line) && END_TO_END.test(line) && !SMOKE.test(line)),
+    apiSmoke: executed.some((line) => SMOKE.test(line) || CURL.test(line)),
     directStore: records.some((line) => DIRECT_STORE.test(line) || (MOCK.test(line) && MOCK_TARGET.test(line))),
   };
 }
