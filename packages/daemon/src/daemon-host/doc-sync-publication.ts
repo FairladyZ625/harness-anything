@@ -147,8 +147,24 @@ export function archiveRuntimeDispatch(
       "runtime_archive_occurrence_mismatch",
       `Runtime archive ${value.dispatchId} does not match its canonical dispatch occurrence`,
     );
-  const existingMissionRef = runtimeArchiveMissionRef(input, packagePath, value),
-    missionRef = existingMissionRef ?? `${packagePath}/artifacts/missions/${value.dispatchId}.md`,
+  const opId = `runtime-archive-${createHash("sha256")
+      .update(`${input.workspaceId}\0${value.dispatchId}\0${value.runtimeSessionId}`)
+      .digest("hex")}`,
+    existing = input.store.readEvent(opId),
+    recordedPaths =
+      existing !== null && isDocEvent(existing)
+        ? new Set(existing.payload.changes.map(({ path }) => path))
+        : null,
+    projectedMissionRef = runtimeArchiveMissionRef(input, packagePath, value),
+    defaultMissionRef = `${packagePath}/artifacts/missions/${value.dispatchId}.md`,
+    recordedMissionRef =
+      recordedPaths === null
+        ? null
+        : [...recordedPaths].find((target) => target.startsWith(`${packagePath}/artifacts/missions/`)) ?? null,
+    existingMissionRef = projectedMissionRef,
+    missionRef = recordedMissionRef ?? existingMissionRef ?? defaultMissionRef,
+    publishMission =
+      recordedPaths === null ? existingMissionRef === null : recordedPaths.has(documentPath(missionRef)),
     reportRef = documentPath(`${packagePath}/artifacts/reports/${value.dispatchId}.md`),
     // A package-bound dispatch works inside the canonical package itself, so its ruling file is
     // already at the authored path settlement would publish to. That file is this archive's own
@@ -219,7 +235,7 @@ export function archiveRuntimeDispatch(
       reason: value.reason,
     },
     documents = [
-      ...(existingMissionRef === null
+      ...(publishMission
         ? [
             {
               path: missionRef,
@@ -262,7 +278,7 @@ export function archiveRuntimeDispatch(
       // A cancelled run never authored its dispatch report: archiving the interrupted final
       // text as one leaves a daemon-managed fragment the worker cannot retire. The dispatch
       // record keeps outcome/resultRef/eventStreamRef, so that partial output stays reachable.
-      ...(reportAuthored || value.outcome === "cancelled"
+      ...((recordedPaths === null ? reportAuthored || value.outcome === "cancelled" : !recordedPaths.has(reportRef))
         ? []
         : [
             {
@@ -297,16 +313,14 @@ export function archiveRuntimeDispatch(
       path: documentPath(document.path),
       bytes: Buffer.from(document.body),
     })),
-    reads = documents.map((document) => input.projection.readDocument(document.path)),
-    opId = `runtime-archive-${createHash("sha256")
-      .update(`${input.workspaceId}\0${value.dispatchId}\0${value.runtimeSessionId}`)
-      .digest("hex")}`,
-    existing = input.store.readEvent(opId);
-  // A reviewer registers its review (which publishes the report documents itself) before its runtime
-  // settles. For reviewer dispatches an archive document that is already published with identical
-  // content is already archived, not a collision; only divergent pre-existing content still fails.
+    reads = documents.map((document) => input.projection.readDocument(document.path));
+  // Review reports and ruling artifacts can be published before runtime settlement. A replay can
+  // also arrive after its authored documents were materialized but before the archive event is
+  // visible. Exact bytes are necessary, but a regular dispatch needs its dispatch record as an
+  // identity anchor before an existing artifact set can count as this archive.
   const reviewer =
       (occurrence?.payload.role ?? readDispatchStreamHeader(input.rootDir, value.dispatchId)?.role) === "reviewer",
+    dispatchDocumentPath = `${packagePath}/artifacts/dispatches/${value.dispatchId}.json`,
     classified = documents.map((document, index) => {
       const authored = path.join(layout.authoredRoot, ...document.path.split("/")),
         authoredBody = existsSync(authored) ? readAuthoredDocumentBytes(layout.authoredRoot, document.path) : null,
@@ -323,11 +337,9 @@ export function archiveRuntimeDispatch(
         const digest = sha256Bytes(document.bytes),
           matchesProjection = read.status === "ready" && read.document?.blobSha256 === digest;
         // A CLI escalation may already be in SQLite while its worktree has yet to settle.
-        identical =
-          ((reviewer || isRuling) && matchesProjection) ||
-          (reviewer && authoredBody !== null && sha256Bytes(authoredBody) === digest);
+        identical = matchesProjection || (authoredBody !== null && sha256Bytes(authoredBody) === digest);
       }
-      return { document, fresh, identical };
+      return { document, fresh, identical, isRuling };
     });
   if (existing === null) {
     const unrouted =
@@ -335,8 +347,13 @@ export function archiveRuntimeDispatch(
           input.rootDir,
           documents.map(({ path: target }) => target),
         ) || documents.some(({ path: target }) => !resolveDocRoute(target).allowed),
-      conflict = classified.find((entry) => !entry.fresh && !entry.identical);
-    if (unrouted || conflict)
+      conflict = classified.find((entry) => !entry.fresh && !entry.identical),
+      matchingDispatchRecord = classified.some(
+        (entry) => entry.document.path === dispatchDocumentPath && entry.identical,
+      ),
+      matchingRuling = classified.some((entry) => entry.isRuling && entry.identical),
+      hasPriorDocuments = classified.some((entry) => !entry.fresh);
+    if (unrouted || conflict || (hasPriorDocuments && !reviewer && !matchingDispatchRecord && !matchingRuling))
       throw docSyncError(
         "runtime_archive_collision",
         `Runtime archive ${value.dispatchId} is not a fresh artifact set` +
