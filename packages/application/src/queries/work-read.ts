@@ -248,8 +248,8 @@ function receiptOverlapLines(
 ): string[] {
   // A title that repeats the task identifier adds no description to compare.
   const ownTitle = receiptTitleTokens(task);
-  const ownGoal = receiptOverlapTokens(planGoalSummary(plan ?? "") ?? "");
-  for (const token of ownTitle) ownGoal.delete(token);
+  const goalTokens = receiptOverlapTokens(planGoalSummary(plan ?? "") ?? "");
+  const ownGoal = new Set([...goalTokens].filter((token) => !ownTitle.has(token)));
   if (ownTitle.size === 0 && ownGoal.size === 0) return [];
 
   const { candidates, reads } = readReceiptOverlapCandidates(
