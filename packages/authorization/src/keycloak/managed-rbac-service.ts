@@ -305,6 +305,7 @@ export class ManagedRbacService {
             : "domain",
       });
       this.#ports.restoreAccessAdminJournal?.(result.edgeJoinJournal);
+      await this.#syncRealm();
       return result;
     }
     const started = Date.now();
