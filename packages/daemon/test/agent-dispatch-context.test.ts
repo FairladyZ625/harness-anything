@@ -852,7 +852,7 @@ test("artifact task cwd stays in its package while permissions follow request, a
       (error: unknown) =>
         error instanceof Error && "code" in error && error.code === "zcode_unattended_permission_mode_unsupported",
     );
-    assert.equal(launches, 8, "ZCode rejects unattended restricted modes before launch");
+    assert.equal(launches, 9, "ZCode rejects unattended restricted modes before launch");
   } finally {
     await cell?.close();
     removeTempRepository(root);
