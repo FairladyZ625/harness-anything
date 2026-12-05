@@ -580,6 +580,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         return store.replicationCommits(after, 64);
       },
       acknowledged: async (ackSeq?: number) => {
+        // The persisted slot ACK is already visible to overview readers while retention advances.
+        if (!signal.aborted) replicaStatus.clearFailure(replicaKeyForNode);
         await retention.advance(store.replicationPosition());
         if (
           activeBackup &&
@@ -811,9 +813,6 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             control?.setPhase(phase);
             replicaStatus.recordActivity(replicaKeyForNode, phase, transfer);
           }
-        },
-        onAcknowledged: () => {
-          if (!signal.aborted) replicaStatus.clearFailure(replicaKeyForNode);
         },
       });
     } finally {
