@@ -5734,6 +5734,70 @@
       }
     },
     {
+      "id": "migration-boundary",
+      "command": "node tools/gates/migration-boundary.mjs",
+      "category": "boundary",
+      "tier": "pr-required",
+      "tierReason": null,
+      "localPathGlobs": [
+        "packages/storage/src/**",
+        "packages/kernel/src/**",
+        "packages/application/src/**",
+        "tools/gates/migration-boundary.mjs",
+        "tools/gates/test/migration-boundary.test.mjs"
+      ],
+      "authoritySource": [
+        "task_4526bb9c57f452c1facc705cd9",
+        "packages/storage/src/migration/"
+      ],
+      "consumerScope": [
+        "historical event/document format readers and converters in storage, kernel, and application production sources",
+        "registered storage entrypoints that expose migration operations"
+      ],
+      "githubContext": {
+        "requiredContexts": ["quick-gates"],
+        "workflowJobs": ["quick-gates"],
+        "nodeVersions": [24]
+      },
+      "allowlistPolicy": {
+        "allowed": true,
+        "location": "tools/gates/migration-boundary.mjs:IMPORT_ALLOWLIST,IMPLEMENTATION_ALLOWLIST",
+        "adrOrDecisionRequired": true,
+        "notes": "Exact exceptions are storage API exports, backup/reconciliation entrypoints, generation-0/event-shape converters, the legacy document source reader, and writer-epoch migration/read checks. New parser implementations and callers fail until moved into packages/storage/src/migration or explicitly listed here with a test. Generation-0 remains needed by backup, reconciliation, and offline conversion. Writer-epoch source detection remains active until all repositories have migrated off writer-epochs.sqlite and that file is retired. Event-shape source/action records and legacy document DDD/fallback consumer records pin their current files, so relocation requires those gate contracts to move in an authorized follow-up. The legacy relation normalization and edge adapters were moved into migration in this change."
+      },
+      "changeControl": {
+        "ordinaryImplementationMayModify": false,
+        "requiresGovernanceEvidence": true,
+        "protectedSurfaces": [
+          "tools/gates/migration-boundary.mjs",
+          "tools/gates/test/migration-boundary.test.mjs",
+          "tools/gate-manifest.json"
+        ]
+      },
+      "bypassFixtureRequired": true,
+      "executionSurfaces": {
+        "packageJson": {
+          "check": false,
+          "checkPr": false,
+          "script": null
+        },
+        "rewriteCi": {
+          "pullRequestJobs": ["quick-gates"],
+          "nonPullRequestJobs": ["quick-gates"]
+        },
+        "branchProtection": {
+          "required": true,
+          "contexts": ["quick-gates"]
+        },
+        "classes": ["pr", "main"]
+      },
+      "deterministic": true,
+      "positiveControl": {
+        "status": "covered",
+        "evidence": ["tools/gates/test/migration-boundary.test.mjs"]
+      }
+    },
+    {
       "id": "fleet-transfer-boundary",
       "command": "node tools/gates/fleet-transfer-boundary.mjs --check",
       "category": "boundary",

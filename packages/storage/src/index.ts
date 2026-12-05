@@ -41,7 +41,7 @@ export { readLegacyMigrationSource } from "./projection/cold-rebuild-source.ts";
 export {
   legacyRelationManualReason,
   normalizeLegacyRelationMigrationEvent,
-} from "./projection/relation-migration-normalization.ts";
+} from "./migration/legacy-relation-normalization.ts";
 export { readMarkdownSource, taskEntryToRow } from "./projection/sqlite-task-source.ts";
 export type { TaskSourceEntry } from "./projection/sqlite-task-source.ts";
 export { projectDecisionReadiness } from "./projection/decision-readiness-projection.ts";

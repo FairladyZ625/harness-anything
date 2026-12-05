@@ -45,13 +45,13 @@ import {
   legacyRelationManualReason,
   normalizeLegacyRelationMigrationEvent,
   normalizeLegacyRelationRecord,
-} from "./relation-migration-normalization.ts";
+} from "../migration/legacy-relation-normalization.ts";
 import { sourcePath } from "./sqlite-task-source.ts";
 import { readDirIfPresent, readTextFileIfPresent, statPathIfPresent } from "./toctou-safe-fs.ts";
 import { factInvalidated, factLiveness } from "@harness-anything/kernel/internal/domain/fact-liveness.ts";
 import type { FactEventV1 } from "@harness-anything/kernel/internal/domain/fact-event.ts";
 import { normalizePersistedTimestamp } from "@harness-anything/kernel/internal/domain/timestamp.ts";
-import { readMigrationRelationEdges } from "./relation-migration-edges.ts";
+import { readMigrationRelationEdges } from "../migration/legacy-relation-edges.ts";
 
 export interface ColdDecisionProjectionRow {
   readonly decisionId: string;
