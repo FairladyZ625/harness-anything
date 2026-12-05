@@ -320,9 +320,27 @@ for (const { gitFollower, materialize } of [
   );
 
 test("SQLite fleet writes materialize without advancing project or ledger Git", async (t) => {
-  const fixture = await fleetReplicationFixture(t, { mode: "remote-center" });
+  const fixture = await fleetReplicationFixture(t, {
+    mode: "remote-center",
+    storage: { backend: "sqlite", nodeTaskMaterializationPolicy: "include_done" },
+  });
   const head = () => execFileSync("git", ["-C", fixture.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const before = head();
+  const ledgerRoot = path.join(fixture.repo, "harness");
+  const legacyGit = (...args: string[]) =>
+    execFileSync("git", ["-C", ledgerRoot, ...args], { encoding: "utf8" }).trim();
+  legacyGit("init", "-q", "-b", "legacy");
+  legacyGit(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-qm",
+    "archived ledger",
+  );
+  const legacyHead = legacyGit("rev-parse", "HEAD");
   const receipt = await fixture.centerRun({
     kind: "task-create",
     taskId: "task-sqlite-fleet",
@@ -333,7 +351,10 @@ test("SQLite fleet writes materialize without advancing project or ledger Git", 
   assert.equal(receipt.status, "accepted_durable", JSON.stringify(receipt));
   assert.equal(Object.hasOwn(receipt, "git"), false);
   await fixture.host.settleMaterialization(replicationRepoId, "SQLite fleet acceptance");
-  assert.equal(existsSync(path.join(fixture.repo, "harness", ".git")), false);
+  assert.equal(existsSync(path.join(ledgerRoot, String(receipt.packagePath), "task_plan.md")), true);
+  assert.equal(legacyGit("rev-parse", "HEAD"), legacyHead);
   assert.equal(head(), before);
-  console.log("SQLITE_FLEET acceptance=accepted_durable projectHEAD=unchanged ledgerGitDirs=0 gitReceiptField=absent");
+  console.log(
+    "SQLITE_FLEET acceptance=accepted_durable projectHEAD=unchanged oldLedgerHEAD=unchanged taskPlan=visible gitReceiptField=absent",
+  );
 });
