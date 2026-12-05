@@ -695,6 +695,25 @@ function riskTierRank(value: unknown): number {
   return value === "high" ? 2 : value === "medium" ? 1 : value === "low" ? 0 : -1;
 }
 
+function fleetVersionWarningErrors(entityId: string, value: unknown): readonly string[] {
+  if (value === undefined) return [];
+  if (
+    !exactRecord(value, ["centerBuildCommit", "localBuildCommit", "upgradeCommand"]) ||
+    !nonEmpty(value.centerBuildCommit) ||
+    !nonEmpty(value.localBuildCommit) ||
+    value.upgradeCommand !== "ha edge upgrade"
+  )
+    return [
+      validationError(
+        entityId,
+        "versionWarning",
+        value,
+        "must contain centerBuildCommit, localBuildCommit, and upgradeCommand ha edge upgrade",
+      ),
+    ];
+  return [];
+}
+
 export function validateDaemonGuiCommandReceipt(value: unknown): readonly string[] {
   const entityId = validationEntityId(
     value,
@@ -790,21 +809,7 @@ export function validateDaemonGuiCommandReceipt(value: unknown): readonly string
     errors.push(validationError(entityId, "controlRequestId", value.controlRequestId, "must be a non-empty string"));
   if (Object.hasOwn(value, "targetNodeId") && !nonEmpty(value.targetNodeId))
     errors.push(validationError(entityId, "targetNodeId", value.targetNodeId, "must be a non-empty string"));
-  if (
-    Object.hasOwn(value, "versionWarning") &&
-    (!exactRecord(value.versionWarning, ["centerBuildCommit", "localBuildCommit", "upgradeCommand"]) ||
-      !nonEmpty(value.versionWarning.centerBuildCommit) ||
-      !nonEmpty(value.versionWarning.localBuildCommit) ||
-      value.versionWarning.upgradeCommand !== "ha edge upgrade")
-  )
-    errors.push(
-      validationError(
-        entityId,
-        "versionWarning",
-        value.versionWarning,
-        "must contain centerBuildCommit, localBuildCommit, and upgradeCommand ha edge upgrade",
-      ),
-    );
+  errors.push(...fleetVersionWarningErrors(entityId, value.versionWarning));
   return errors;
 }
 
