@@ -394,7 +394,7 @@ test("F12: two-step expand-and-contract keeps canonical events baseline 6-key + 
     // Publish normal RuntimeDispatchArchive for edgeItemized and verify archive contains NO runtimeMetrics.
     const resultText = `archive result ${edgeItemized.dispatchId}\n`,
       resultSha = createHash("sha256").update(resultText).digest("hex"),
-      archiveReceipt = archiveRuntimeDispatch({
+      archiveInput = {
         workspaceId: "ha13-compat",
         rootDir: repo.rootDir,
         store: repo.store,
@@ -446,13 +446,83 @@ test("F12: two-step expand-and-contract keeps canonical events baseline 6-key + 
           classification: "worker_stop",
           reason: "Worker completed the attempt successfully.",
         },
-      });
+      },
+      archiveReceipt = archiveRuntimeDispatch(archiveInput),
+      eventsAfterArchive = repo.store.read().events.length,
+      replayReceipt = archiveRuntimeDispatch(archiveInput);
     assert.equal(archiveReceipt.outcome, "applied", JSON.stringify(archiveReceipt));
+    assert.equal(replayReceipt.opId, archiveReceipt.opId);
+    assert.equal(repo.store.read().events.length, eventsAfterArchive, "replay must not append a second archive event");
     const packagePath = repo.projection.readTaskIndex({ taskIds: [taskId] }).rows[0]!.packagePath,
       archivedDoc = repo.projection.readDocument(
         `${packagePath}/artifacts/dispatches/${edgeItemized.dispatchId}.json`,
       ).document!;
     assert.equal(Object.hasOwn(JSON.parse(archivedDoc.body), "runtimeMetrics"), false);
+
+    const replayRepo = makeRepoRoot("ha-f12-archive-replay-");
+    try {
+      appendTaskCreated(replayRepo, taskId, executionId);
+      appendDispatch(replayRepo, {
+        dispatchId: edgeItemized.dispatchId,
+        runtimeSessionId: edgeItemized.sessionId,
+        agentId: "agent-edge-f12",
+        startedAt,
+        taskId,
+        executionId,
+        settle: {
+          endedAt,
+          inputTokens: 10_000,
+          cacheReadTokens: 2_000,
+          cacheWriteTokens: 4_000,
+          outputTokens: 1_000,
+          toolCallCount: 4,
+        },
+      });
+      const archiveEvent = repo.store.read().events.find((event) => event.opId === archiveReceipt.opId);
+      assert.ok(archiveEvent?.type === "documents_written");
+      for (const change of archiveEvent.payload.changes) {
+        const source = repo.projection.readDocument(change.path).document,
+          target = path.join(replayRepo.rootDir, "harness", ...change.path.split("/"));
+        assert.ok(source, `published document ${change.path} must be readable`);
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, source.body);
+      }
+      const replayInput = {
+          ...archiveInput,
+          rootDir: replayRepo.rootDir,
+          store: replayRepo.store,
+          projection: replayRepo.projection,
+          binding: {
+            ...archiveInput.binding,
+            authorizationDecision: {
+              ...archiveInput.binding.authorizationDecision,
+              evaluatedAtCut: `canonical:${replayRepo.projection.readCut().watermark}`,
+            },
+          },
+        },
+        repeated = archiveRuntimeDispatch(replayInput);
+      assert.equal(repeated.outcome, "no_changes", JSON.stringify(repeated));
+      assert.equal(repeated.code, "already_published");
+
+      const dispatchRecordPath = path.join(
+        replayRepo.rootDir,
+        "harness",
+        ...`${packagePath}/artifacts/dispatches/${edgeItemized.dispatchId}.json`.split("/"),
+      );
+      writeFileSync(dispatchRecordPath, '{"dispatchId":"different-content"}\n');
+      assert.throws(
+        () => archiveRuntimeDispatch(replayInput),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal((error as { readonly code?: unknown }).code, "runtime_archive_collision");
+          assert.match(error.message, new RegExp(`${edgeItemized.dispatchId}.*artifacts/dispatches`));
+          return true;
+        },
+      );
+    } finally {
+      replayRepo.projection.close();
+      removeTempRepository(replayRepo.rootDir);
+    }
 
     // 3) Verify EVERY persisted canonical event keeps 6-key runtimeMetrics AND cold rebuild has 0 issues!
     const persistedEvents = repo.store.read().events;
