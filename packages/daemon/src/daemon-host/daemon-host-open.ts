@@ -13,6 +13,7 @@ import { readHomeOverview } from "./home/home-overview-read.ts";
 import {
   readFleetCenterCertificatePaths,
   readFleetCenterConfig,
+  ledgerRepoMode,
   resolveFleetCursorSecret,
 } from "./fleet-center-config.ts";
 import { restoreSavedFleetCenter } from "./daemon-host-fleet-center-restore.ts";
@@ -794,13 +795,16 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       storage: input.storage?.[id],
       hostCodedError,
     });
-    const registered = registerDaemonRepo({
-      canonicalRoot: root,
-      repoId,
-      mode,
-      userRoot: input.userRoot,
-      createConvenienceLinks: false,
-    });
+    const registered = registerDaemonRepo(
+      {
+        canonicalRoot: root,
+        repoId,
+        mode,
+        userRoot: input.userRoot,
+        createConvenienceLinks: false,
+      },
+      ledgerRepoMode(input.userRoot, input.daemonId, mode),
+    );
     const loaded = cells.get(repoId);
     if (loaded && loaded.status().mode !== registered.repo.mode) await closeCell(repoId);
     if (registered.repo.canonicalRoot === null)

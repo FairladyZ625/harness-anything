@@ -233,11 +233,11 @@ export const WRITE_RECEIPT_SCHEMA = Object.freeze({
     "status",
     "acceptance",
     "projection",
-    "git",
     "worktree",
     "replica",
   ]),
   optional: Object.freeze([
+    "git",
     "wait",
     "revision",
     "expectedVersion",

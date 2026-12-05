@@ -17,7 +17,6 @@ import { runtimeErrorCode, runtimeErrorMessage } from "../../runtime-engine/runt
 import { readFleetCenterGitMetadata } from "../fleet-edge-git-preflight.ts";
 import { assertFleetDeliveryHolder, type FleetDeliveryTask } from "../fleet-task-delivery.ts";
 import { readCenterRepointLineage } from "./center-listener-repoint.ts";
-import { hasDaemonGitFollower } from "@harness-anything/storage";
 import { resolveTaskReadTargetFromMethod } from "../host-action-authorization.ts";
 import { handleFleetBlobGetFrame } from "./blob-fetch.ts";
 import { immediate, mid } from "./center-transport.ts";
@@ -158,7 +157,6 @@ export async function handleCenterReadFrame(
     const centerGit = frame.includeGitMetadata
       ? await readFleetCenterGitMetadata(
           options.host.status().repos.find((repo) => repo.repoId === a.repoId)?.rootDir ?? "",
-          hasDaemonGitFollower(options.storage?.[a.repoId]),
         )
       : { originUrl: null, originAddress: null, originPushUrls: [], defaultBranch: null, defaultBranchCommit: null };
     const owned = ownedEpochFor(a.repoId),

@@ -49,22 +49,23 @@ Install the configuration before registering or opening the repository. Reposito
 registration records a null authored branch when Git following is unconfigured.
 An invalid explicit scope or incomplete connection configuration refuses startup.
 Opening a newer daemon writer acquires a higher PG epoch and fences the previous
-writer, including its filesystem and Git follower effects. Nodes continue to claim
+writer and its filesystem effects. Nodes continue to claim
 tasks through the center queue and the existing task occupancy/lease contract.
 
-## Files and optional Git following
+## Fleet worktrees and standalone Git following
 
-Every agent node retains the complete authored `harness/` tree. The existing fleet
-base-backup, generation, WAL receiver and mirror machinery supplies it; agents can
-grep it and submit changes through RPC. PostgreSQL stores canonical events, content
-objects and cuts. It does not store Git history or provide a filesystem mount.
+In Fleet, the center database holds the ledger and the content store holds document
+bodies. Each node materializes its configured working set under `harness/`. Edge
+nodes receive their view through Fleet replication and submit edits through RPC.
+Fleet write receipts report acceptance and projection progress. Repository-diff
+tasks publish delivery commits to the project repository.
 
 The center can set `materialize: false` when it only serves RPC and fleet replicas.
 Keep materialization enabled (the default) when agents run at the center or when
 center-side filesystem operations need the authored tree. Agent execution requires
 a real workspace on its execution node.
 
-Git following is an independent option on the same configuration:
+A standalone PostgreSQL repository can enable a local Git follower:
 
 ```json
 "gitFollower": { "branch": "main" }
@@ -73,7 +74,7 @@ Git following is an independent option on the same configuration:
 Provide an initialized ledger Git repository and its normal VCS configuration when
 enabling it. Publication uses the existing VCS port. Without this option, canonical
 events, authored paths, replication and submission routes remain the same; Git
-receipts have no commit SHA. Artifact tasks can submit and complete without Git.
+publication has no commit SHA. Artifact tasks can submit and complete without Git.
 Repository-diff tasks still require their ordinary Git delivery commit. There is
 no separate PG-only task lifecycle and no `openPgRepoCell` entrypoint.
 

@@ -49,9 +49,8 @@ export function findCanonicalLedgerGitLayout(
   // runtime capability into a TypeError.
   if (typeof store.followerStatus !== "function" || typeof store.currentCommit !== "function")
     return findLedgerGitLayout(input);
-  return store.followerStatus().git.commitSha !== null || store.currentCommit() !== null
-    ? findLedgerGitLayout(input)
-    : null;
+  const { git } = store.followerStatus();
+  return git && (git.commitSha !== null || store.currentCommit() !== null) ? findLedgerGitLayout(input) : null;
 }
 export function ledgerGitPath(layout: LedgerGitLayout, authoredRelativePath: string): string {
   return layout.authoredPrefix ? `${layout.authoredPrefix}/${authoredRelativePath}` : authoredRelativePath;

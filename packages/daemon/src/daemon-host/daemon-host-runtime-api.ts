@@ -929,6 +929,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           await context.waitForWarming(authorityRepoId);
           if (!context.input?.userRoot || centerMovedError(context.input.userRoot, authorityRepoId) === null)
             context.requiredCell(context.cells, context.warming, context.unavailable, authorityRepoId);
+          const activatingCenter = readFleetCenterConfig(context.input.userRoot, context.input.daemonId) === null;
           const replaced = context.fleetCenter !== null;
           if (context.fleetCenter) {
             const previous = context.fleetCenter;
@@ -949,6 +950,12 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
                 quotaBytes: request.quotaBytes,
                 stateRoot: path.resolve(started.stateRoot),
               });
+              if (activatingCenter) {
+                await Promise.all(context.openings.values());
+                const localCells = [...context.cells].filter(([, cell]) => cell.status().mode === "local");
+                await Promise.all(localCells.map(([repoId]) => context.closeCell(repoId)));
+                if (localCells.length > 0) await context.refreshRegistry();
+              }
               releaseCertificates();
               releaseCertificates = undefined;
             } catch (error) {

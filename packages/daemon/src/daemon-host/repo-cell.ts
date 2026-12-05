@@ -119,6 +119,7 @@ function deliveryReadsAtCut(projection: TaskProjectionQueries): TaskProjectionQu
 export interface RepoCellCoreInput {
   readonly input: {
     readonly repoId: string;
+    readonly ledgerMode?: DaemonRepoMode;
     readonly storage?: import("./repo-cell-types.ts").RepoCellOpenInput["storage"];
     readonly canonicalWriter?: import("./repo-cell-types.ts").RepoCellOpenInput["canonicalWriter"];
     readonly killpoint?: Parameters<typeof makeTaskEventStore>[0]["killpoint"];
@@ -154,6 +155,15 @@ export interface RepoCellCore {
 export async function initializeRepoCell(context: RepoCellCoreInput): Promise<RepoCellCore> {
   let projection: ReturnType<typeof makeTaskProjection> | null = null,
     materializationReader: TaskProjectionReader | null = null;
+  const withMaterializationProjection: TaskProjectionReader["withSession"] = (read) => {
+    if (!projection) throw new Error("Materialization projection is not open");
+    materializationReader ??= makeTaskProjectionReader({
+      rootDir: context.rootDir,
+      projectionPath: projection.path,
+      now: context.now,
+    });
+    return materializationReader.withSession(read);
+  };
   const readMaterializationDocuments = (
     includePolicySkippedPaths: readonly string[] = [],
     afterRevision?: number,
@@ -162,12 +172,7 @@ export async function initializeRepoCell(context: RepoCellCoreInput): Promise<Re
     reconcileNodePolicy?: boolean,
   ) => {
     if (!projection) return null;
-    materializationReader ??= makeTaskProjectionReader({
-      rootDir: context.rootDir,
-      projectionPath: projection.path,
-      now: context.now,
-    });
-    return materializationReader.withSession((q) => {
+    return withMaterializationProjection((q) => {
       const cut = q.readCut();
       if (cut.status !== "ready" || cut.watermark !== (expectedRevision ?? cut.sourceRevision)) return null;
       return readNodeMaterializationDocuments(
@@ -184,7 +189,7 @@ export async function initializeRepoCell(context: RepoCellCoreInput): Promise<Re
   prepareDaemonRepoStorage({
     rootDir: context.rootDir,
     repoId: context.input.repoId,
-    mode: context.mode,
+    mode: context.input.ledgerMode ?? context.mode,
     storage: context.input.storage,
   });
   let openProgressSequence = 0;
@@ -200,6 +205,8 @@ export async function initializeRepoCell(context: RepoCellCoreInput): Promise<Re
     return fence;
   };
   const store = makeTaskEventStore({
+    mode: context.input.ledgerMode ?? context.mode,
+    withMaterializationProjection,
     canonicalWriter: context.input.canonicalWriter?.({ writerFence }),
     storage: context.input.storage,
     repoId: context.input.repoId,

@@ -270,7 +270,7 @@ export const nodeTaskMaterializationPolicy = {
     "policy:packages/daemon:packages/daemon/src/daemon-host/doc-sync-candidate-scanner.ts#scanDocCandidates.scanOne:27054bed81347e56f9081d7397c65e4a",
     "policy:packages/application:packages/application/src/queries/doc-sync-reads.ts#readDocAction.materializationState:71a3d721091e8253a10a63913edca6d1",
     "policy:packages/application:packages/application/src/commands/entity-action-catalog-executor.ts#withNodeMaterializationState:daf168a4166c963e3e6de1d64c76c6fb",
-    "policy:packages/storage:packages/storage/src/pg/pg-git-outbox-publisher.ts#attachPgGitFollower.prepareConfirmedFollower:407c341920002a2adc2e1081acbee44c",
+    "policy:packages/storage:packages/storage/src/worktree-materialization.ts#createWorktreeSettlement.prepare:7da3632e46f1b8f025a12a58dbbeae7c",
     "policy:packages/storage:packages/storage/src/storage-backend.ts#readNodeMaterializationDocuments:59b7feaa84105f89678bfd0d34ff74c6",
     "policy:packages/storage:packages/storage/src/storage-backend.ts#readNodeMaterializationDocuments:556bd90fc717033e0511b5a53b769ad9",
     "policy:packages/storage:packages/storage/src/store/sqlite-task-event-materialize.ts#closureFiles:89aa5d86146431326c9455e6a628d353",
