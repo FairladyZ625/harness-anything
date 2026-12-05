@@ -8,7 +8,7 @@ import { projectPgDecisionReads, rebuildPgDecisionSearchAll } from "./pg-decisio
 import { readEntityVersionWitnesses } from "./pg-relation-queries.ts";
 import {
   pgOwnDirtyRelationRefsCte,
-  recomputeAllPgRelationFreshness,
+  refreshPgDirtyRelationFreshness,
   refreshPgRelationFreshnessForRefs,
 } from "./pg-relation-freshness.ts";
 import {
@@ -23,6 +23,21 @@ import {
   attachPgProjectionValueBuffer,
   detachPgProjectionValueBuffer,
 } from "./pg-projection-value-buffer.ts";
+import {
+  PG_TASK_SNAPSHOT_BUFFER_MAX_ENTRIES,
+  PgTaskSnapshotBuffer,
+  attachPgTaskSnapshotBuffer,
+  detachPgTaskSnapshotBuffer,
+  getActivePgTaskSnapshotBuffer,
+} from "./pg-task-snapshot-buffer.ts";
+import {
+  PG_DOCUMENT_POINTER_BUFFER_MAX_ENTRIES,
+  PgDocumentPointerBuffer,
+  attachPgDocumentPointerBuffer,
+  batchedContentReader,
+  detachPgDocumentPointerBuffer,
+  type PgReadContentBlobs,
+} from "./pg-document-pointer-buffer.ts";
 import { projectPgDispatchLifecycle } from "./pg-dispatch-lifecycle.ts";
 import { DISPATCH_LIFECYCLE_MODEL_VERSION } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
 import { projectPgInbox } from "./pg-inbox.ts";
@@ -90,7 +105,8 @@ import { isValidCloseoutOverrides } from "@harness-anything/kernel/internal/doma
 import { isRecord } from "@harness-anything/kernel/internal/domain/write-chain.contract.ts";
 import { isEntityPinEvent } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
 import { isEntityEvent, isEntityDeclarationEvent } from "@harness-anything/kernel/internal/domain/entity-event.ts";
-import type { EntityVersion } from "@harness-anything/kernel/internal/domain/entity-freshness.ts";
+import type { EntityVersion, EntityVersionWitness } from "@harness-anything/kernel/internal/domain/entity-freshness.ts";
+import { parseEntityRef } from "@harness-anything/kernel/internal/domain/entity-ref.ts";
 import { requireEntityStoreKindContract } from "@harness-anything/kernel/internal/domain/entity-kind-registry.ts";
 import { interpretEntityValue } from "@harness-anything/kernel/internal/domain/entity-kind-projection.ts";
 import { interpretReplayDeclaration } from "../projection/entity-declaration-replay.ts";
@@ -135,6 +151,7 @@ export interface PgProjectionRebuildInput {
   readonly sourceHeadRevision?: number;
   readonly stateDigest?: `sha256:${string}`;
   readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
+  readonly readContentBlobs?: PgReadContentBlobs;
   readonly blobStore?: ContentBlobStore;
   /** Restore each event's authorization metadata from the replay source when the scope contains several reader sets. */
   readonly readEventReaders?: (event: PersistedCanonicalEventV1) => readonly string[];
@@ -151,9 +168,20 @@ export interface PgProjectionRebuildStreamInput {
   readonly sourceHeadRevision?: number;
   readonly stateDigest?: `sha256:${string}`;
   readonly readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>;
+  /** Batched content read used when buffered document rows are written; falls back to `readContentBlob`. */
+  readonly readContentBlobs?: PgReadContentBlobs;
   readonly blobStore?: ContentBlobStore;
   /** Override the bounded write-back coalescing buffer flush threshold (default 50,000 entries). */
   readonly valueBufferMaxEntries?: number;
+  /** Override the task snapshot buffer flush threshold (default 20,000 rows). */
+  readonly taskSnapshotBufferMaxEntries?: number;
+  /** Override the document pointer buffer flush threshold (default 100,000 rows). */
+  readonly documentBufferMaxEntries?: number;
+  /** Receives the buffers after the final flush (write and blob-read counters). */
+  readonly onBuffersFlushed?: (buffers: {
+    readonly documents: PgDocumentPointerBuffer;
+    readonly taskSnapshots: PgTaskSnapshotBuffer;
+  }) => void;
   /** Skip redundant `fillPgDefaultEventSummaries` updates when callers already populated `ha_events.default_summary_json`. */
   readonly skipDefaultEventSummaries?: boolean;
 }
@@ -210,20 +238,20 @@ async function materializeProjectionEvent(
     taskId = event.taskId;
     snapshot = await reduceAndStoreTaskSnapshot(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables);
+      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
     }
   } else if (isFactEvent(event)) {
     await storeFact(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables);
+      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
     }
   } else if (isDecisionEvent(event)) {
     await storeDecision(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables);
+      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
     }
   } else if (isRelationEvent(event)) {
-    await storeRelation(client, scope, event, tables);
+    await storeRelation(client, scope, event, tables, input.rebuildMaterialization);
   } else if (isTaskBootstrapEvent(event)) {
     taskId = event.taskId;
     snapshot = await storeTaskBootstrap(client, scope, event, tables);
@@ -231,7 +259,7 @@ async function materializeProjectionEvent(
     taskId = event.taskId;
     snapshot = await storePresetSnapshotUpgrade(client, scope, event, tables, input.readContentBlob);
   } else if (isMigrationImportEvent(event)) {
-    ({ taskId, snapshot } = await storeMigrationImport(client, scope, event, tables));
+    ({ taskId, snapshot } = await storeMigrationImport(client, scope, event, tables, input.rebuildMaterialization));
   } else if (isEntityPinEvent(event) && event.actor.principal.personId) {
     await storeEntityPin(client, scope, event, tables);
   } else if (isEntityEvent(event)) {
@@ -241,7 +269,7 @@ async function materializeProjectionEvent(
   await projectPgInbox(client, scope, event);
   await projectPgPeerRequest(client, scope, event);
   await projectPgKbDocument(client, scope, event, input.readContentBlob);
-  await storeEmbeddedRelations(client, scope, event, tables);
+  await storeEmbeddedRelations(client, scope, event, tables, input.rebuildMaterialization);
   if (!options.terminalMembershipReady)
     await initializePgTerminalMaterialization(client, scope, revision, input.rebuildMaterialization, input.blobStore);
   await materializePgQueryModels(client, scope, { ...input, event }, snapshot);
@@ -326,6 +354,7 @@ export async function rebuildPgProjection(
     sourceHeadRevision: input.sourceHeadRevision,
     stateDigest: input.stateDigest,
     readContentBlob: input.readContentBlob,
+    readContentBlobs: input.readContentBlobs,
     blobStore: input.blobStore,
   });
 }
@@ -341,7 +370,8 @@ export async function rebuildPgProjectionStream(
   scope: PgProjectionScope,
   input: PgProjectionRebuildStreamInput,
 ): Promise<PgProjectionMaterializationReceipt> {
-  const scopeValues = [scope.tenantId, scope.projectId, scope.policyEpoch];
+  const capabilities = getClientDialectCapabilities(client),
+    scopeValues = [scope.tenantId, scope.projectId, scope.policyEpoch];
   for (const table of PG_REBUILDABLE_PROJECTION_TABLES)
     await client.query(
       `DELETE FROM ${table} WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3`,
@@ -365,6 +395,15 @@ export async function rebuildPgProjectionStream(
     valueBuffer = new PgProjectionValueBuffer(
       scope,
       input.valueBufferMaxEntries ?? PG_PROJECTION_VALUE_BUFFER_MAX_ENTRIES,
+    ),
+    taskSnapshots = new PgTaskSnapshotBuffer(
+      scope,
+      input.taskSnapshotBufferMaxEntries ?? PG_TASK_SNAPSHOT_BUFFER_MAX_ENTRIES,
+    ),
+    documents = new PgDocumentPointerBuffer(
+      scope,
+      batchedContentReader(input.readContentBlobs, input.readContentBlob),
+      input.documentBufferMaxEntries ?? PG_DOCUMENT_POINTER_BUFFER_MAX_ENTRIES,
     );
   const flushArtifacts = async () => {
     if (artifacts.size === 0) return;
@@ -376,6 +415,9 @@ export async function rebuildPgProjectionStream(
     artifacts.clear();
   };
   attachPgProjectionValueBuffer(client, valueBuffer);
+  attachPgTaskSnapshotBuffer(client, taskSnapshots);
+  attachPgDocumentPointerBuffer(client, documents);
+  let bufferedStateDigest: `sha256:${string}` | undefined;
   try {
     for await (const batch of input.batches) {
       for (const event of batch.events) {
@@ -412,6 +454,8 @@ export async function rebuildPgProjectionStream(
         }
         if (artifacts.size >= 1000) await flushArtifacts();
         await valueBuffer.flushIfNeeded(client);
+        await taskSnapshots.flushIfNeeded(client);
+        await documents.flushIfNeeded(client);
         processed++;
         if (processed === 2_000 || processed === 20_000) await analyzeRebuildTables(client);
       }
@@ -426,27 +470,41 @@ export async function rebuildPgProjectionStream(
     }
     await flushArtifacts();
     await valueBuffer.flush(client);
+    bufferedStateDigest =
+      input.stateDigest ??
+      (taskSnapshots.rowsWritten === 0 ? projectionStateDigest(taskSnapshots.digestSnapshots()) : undefined);
+    await taskSnapshots.flush(client);
+    await documents.flush(client);
   } finally {
     detachPgProjectionValueBuffer(client);
+    detachPgTaskSnapshotBuffer(client);
+    detachPgDocumentPointerBuffer(client);
   }
-  const capabilities = getClientDialectCapabilities(client),
-    currentXact = capabilities.supportsXid8 ? "pg_current_xact_id()" : "txid_current()";
-  await client.query(
-    `DELETE FROM ha_relation_freshness_dirty
-     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND xact = ${currentXact}`,
-    scopeValues,
-  );
-  await recomputeAllPgRelationFreshness(client, scope);
+  input.onBuffersFlushed?.({ documents, taskSnapshots });
+  if (rebuildMaterialization.hasRelationData()) {
+    await refreshPgDirtyRelationFreshness(client, scope);
+  } else {
+    const currentXact = capabilities.supportsXid8 ? "pg_current_xact_id()" : "txid_current()";
+    await client.query(
+      `DELETE FROM ha_relation_freshness_dirty
+       WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND xact = ${currentXact}`,
+      scopeValues,
+    );
+  }
   // Refresh each surviving decision's search postings and review summary once at the final cut
   // instead of rewriting ha_decision_positions on every intermediate historical edit.
   await rebuildPgDecisionSearchAll(client, scope, { assumeEmpty: true, blobStore: input.blobStore });
-  const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? lastWatermark,
-    snapshots = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
+  const sourceHeadRevision = input.sourceHeadRevision ?? input.sourceRevision ?? lastWatermark;
+  let stateDigest = bufferedStateDigest ?? input.stateDigest;
+  if (stateDigest === undefined) {
+    // Overflow flushes retain only the bounded in-memory remainder, so digest the authoritative rows in PG.
+    const snapshots = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
       `SELECT snapshot FROM ha_task_snapshots
        WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 ORDER BY task_id`,
       scopeValues,
-    ),
-    stateDigest = input.stateDigest ?? projectionStateDigest(snapshots.rows.map(({ snapshot }) => snapshot));
+    );
+    stateDigest = projectionStateDigest(snapshots.rows.map(({ snapshot }) => snapshot));
+  }
   await updateProjectionMeta(client, scope, lastWatermark, sourceHeadRevision, entityDeclarationWatermark);
   await client.query(
     `UPDATE ha_projection_meta SET state_digest = $1, source_revision = $2, schema_version = $3
@@ -457,7 +515,13 @@ export async function rebuildPgProjectionStream(
     dialectUpsertSelectSql(capabilities, {
       table: "ha_event_summary_state",
       columns: ["tenant_id", "project_id", "policy_epoch", "repo_id", "ready"],
-      selectSql: `SELECT h.tenant_id,h.project_id,h.policy_epoch,h.repo_id,
+      // A complete replay fills every default summary in its input batches. When the replay
+      // reaches the canonical head, the pending-index scan would only revisit those same rows.
+      selectSql:
+        !input.skipDefaultEventSummaries && sourceHeadRevision === lastWatermark
+          ? `SELECT h.tenant_id,h.project_id,h.policy_epoch,h.repo_id,true AS ready
+     FROM ha_repo_heads h WHERE h.tenant_id=$1 AND h.project_id=$2 AND h.policy_epoch=$3`
+          : `SELECT h.tenant_id,h.project_id,h.policy_epoch,h.repo_id,
        NOT EXISTS (
          SELECT 1 FROM ha_events e
          WHERE (e.tenant_id,e.project_id,e.policy_epoch,e.repo_id) =
@@ -478,18 +542,39 @@ async function reduceAndStoreTaskSnapshot(
   event: Extract<PersistedCanonicalEventV1, { readonly schema: "task-event/v1" }>,
   tables: Set<string>,
 ): Promise<TaskLifecycleSnapshot> {
-  const existing = await client.query<{
-    readonly snapshot: TaskLifecycleSnapshot;
-    readonly raw_lease: TaskLifecycleSnapshot["lease"];
-  }>(
-    `SELECT snapshot, raw_lease FROM ha_task_snapshots
+  const buffer = getActivePgTaskSnapshotBuffer(client, scope),
+    existing = buffer
+      ? await buffer.readSnapshot(client, event.taskId)
+      : (
+          await client.query<{
+            readonly snapshot: TaskLifecycleSnapshot;
+            readonly raw_lease: TaskLifecycleSnapshot["lease"];
+          }>(
+            `SELECT snapshot, raw_lease FROM ha_task_snapshots
      WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 AND task_id = $4`,
-    [scope.tenantId, scope.projectId, scope.policyEpoch, event.taskId],
-  );
-  const previous = existing.rows[0]?.snapshot ?? emptyTaskLifecycleSnapshot(0),
+            [scope.tenantId, scope.projectId, scope.policyEpoch, event.taskId],
+          )
+        ).rows.map((row) => ({ snapshot: row.snapshot, rawLease: row.raw_lease }))[0];
+  const previous = (existing?.snapshot as TaskLifecycleSnapshot | undefined) ?? emptyTaskLifecycleSnapshot(0),
     snapshot = reduceTaskEvent(previous, event);
   // The domain snapshot clears released leases; the raw query projection retains their CAS version.
-  const rawLease = decideRawTaskLease(existing.rows[0]?.raw_lease ?? null, event);
+  const rawLease = decideRawTaskLease((existing?.rawLease as TaskLifecycleSnapshot["lease"]) ?? null, event),
+    packagePath =
+      event.type === "task_created" ? `tasks/${event.taskId}-${slugifyTaskTitle(event.payload.task.title)}` : null;
+  tables.add("ha_task_snapshots");
+  if (buffer) {
+    await buffer.applyTaskEvent(client, {
+      taskId: event.taskId,
+      readers: scope.readers ?? [],
+      workspaceRevision: snapshot.revision,
+      snapshot: JSON.stringify(snapshot),
+      rawLease: rawLease === null ? null : JSON.stringify(rawLease),
+      packagePath,
+      completed: event.type === "task_completed",
+      occurredAt: event.occurredAt,
+    });
+    return snapshot;
+  }
 
   await client.query(
     dialectUpsertValuesSql(getClientDialectCapabilities(client), {
@@ -540,13 +625,12 @@ async function reduceAndStoreTaskSnapshot(
       event.taskId,
       snapshot.revision,
       JSON.stringify(snapshot),
-      event.type === "task_created" ? `tasks/${event.taskId}-${slugifyTaskTitle(event.payload.task.title)}` : null,
+      packagePath,
       event.occurredAt,
       event.type,
       rawLease === null ? null : JSON.stringify(rawLease),
     ],
   );
-  tables.add("ha_task_snapshots");
   return snapshot;
 }
 
@@ -695,6 +779,7 @@ async function storeRelation(
   scope: PgProjectionScope,
   originalEvent: RelationEventV1 | Extract<PersistedCanonicalEventV1, { readonly schema: "migration-import-event/v1" }>,
   tables: Set<string>,
+  tracker?: PgRebuildMaterializationTracker,
 ): Promise<void> {
   const event = await relationEventWithTargetWitness(client, scope, originalEvent),
     relationId =
@@ -721,7 +806,7 @@ async function storeRelation(
     relationFreshnessAnchorForType(relation.type) === "source"
       ? [...new Set([relation.target, relation.source])]
       : [relation.target];
-  const witnesses = new Map(await readEntityVersionWitnesses(client, scope, [], witnessRefs));
+  const witnesses = new Map(await readReplayWitnesses(client, scope, witnessRefs));
   const selfRef = `relation/${relationId}`;
   if (relation.target === selfRef)
     witnesses.set(selfRef, { entityRef: selfRef, freshness: "current", currentVersion: workspaceRevision });
@@ -788,6 +873,7 @@ async function storeRelation(
       freshnessColumns.currentTargetVersion === null ? null : JSON.stringify(freshnessColumns.currentTargetVersion),
     ],
   );
+  tracker?.markRelationDataPresent();
   const {
     sourcePath: _sourcePath,
     recordIndex: _recordIndex,
@@ -811,6 +897,21 @@ async function storeTaskBootstrap(
 ): Promise<TaskLifecycleSnapshot> {
   const snapshot = initializeTaskLifecycleSnapshot(event);
   const packagePath = taskBootstrapPackagePath(event);
+  tables.add("ha_task_snapshots");
+  const buffer = getActivePgTaskSnapshotBuffer(client, scope);
+  if (buffer) {
+    await buffer.applyInitialization(client, {
+      taskId: event.taskId,
+      readers: scope.readers ?? [],
+      workspaceRevision: event.workspaceRevision,
+      snapshot: JSON.stringify(snapshot),
+      packagePath,
+      createdAt: event.occurredAt,
+      occurredAt: event.occurredAt,
+      generation: "v1",
+    });
+    return snapshot;
+  }
   await client.query(
     dialectUpsertValuesSql(getClientDialectCapabilities(client), {
       table: "ha_task_snapshots",
@@ -852,7 +953,6 @@ async function storeTaskBootstrap(
       event.occurredAt,
     ],
   );
-  tables.add("ha_task_snapshots");
   return snapshot;
 }
 
@@ -863,14 +963,8 @@ async function storePresetSnapshotUpgrade(
   tables: Set<string>,
   readContentBlob?: (sha256: string) => Uint8Array | null | Promise<Uint8Array | null>,
 ): Promise<TaskLifecycleSnapshot> {
-  const existing = await client.query<{
-    readonly snapshot: TaskLifecycleSnapshot;
-  }>(
-    `SELECT snapshot FROM ha_task_snapshots
-     WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 AND task_id = $4`,
-    [scope.tenantId, scope.projectId, scope.policyEpoch, event.taskId],
-  );
-  const current = existing.rows[0]?.snapshot ?? emptyTaskLifecycleSnapshot(0),
+  const buffer = getActivePgTaskSnapshotBuffer(client, scope);
+  const current = (await readTaskSnapshot(client, scope, event.taskId)) ?? emptyTaskLifecycleSnapshot(0),
     snapshotBytes = await readContentBlob?.(event.payload.presetSnapshotClaim.sha256),
     contractBytes = await readContentBlob?.(event.payload.taskContractClaim.sha256);
   if (
@@ -929,6 +1023,17 @@ async function storePresetSnapshotUpgrade(
     revision: event.workspaceRevision,
     task: currentTaskForWrite(upgradedTask),
   };
+  tables.add("ha_task_snapshots");
+  if (buffer) {
+    await buffer.applySnapshotUpdate(client, {
+      taskId: event.taskId,
+      readers: scope.readers ?? [],
+      workspaceRevision: event.workspaceRevision,
+      snapshot: JSON.stringify(nextSnapshot),
+      occurredAt: event.occurredAt,
+    });
+    return nextSnapshot;
+  }
   await client.query(
     `UPDATE ha_task_snapshots
         SET readers = $1::text[],
@@ -951,8 +1056,22 @@ async function storePresetSnapshotUpgrade(
       event.taskId,
     ],
   );
-  tables.add("ha_task_snapshots");
   return nextSnapshot;
+}
+
+async function readTaskSnapshot(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  taskId: string,
+): Promise<TaskLifecycleSnapshot | null> {
+  const buffer = getActivePgTaskSnapshotBuffer(client, scope);
+  if (buffer) return ((await buffer.readSnapshot(client, taskId))?.snapshot as TaskLifecycleSnapshot) ?? null;
+  const existing = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
+    `SELECT snapshot FROM ha_task_snapshots
+     WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 AND task_id = $4`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch, taskId],
+  );
+  return existing.rows[0]?.snapshot ?? null;
 }
 
 function replayShapeMatches(expected: unknown, actual: unknown): boolean {
@@ -977,11 +1096,27 @@ async function storeMigrationImport(
   scope: PgProjectionScope,
   event: Extract<PersistedCanonicalEventV1, { readonly schema: "migration-import-event/v1" }>,
   tables: Set<string>,
+  tracker?: PgRebuildMaterializationTracker,
 ): Promise<{ readonly taskId: string | null; readonly snapshot: TaskLifecycleSnapshot | null }> {
   const capabilities = getClientDialectCapabilities(client),
     entity = event.payload.entity;
   if (entity.kind === "task") {
-    const snapshot = initializeTaskLifecycleSnapshot(event);
+    const snapshot = initializeTaskLifecycleSnapshot(event),
+      buffer = getActivePgTaskSnapshotBuffer(client, scope);
+    tables.add("ha_task_snapshots");
+    if (buffer) {
+      await buffer.applyInitialization(client, {
+        taskId: entity.task.taskId,
+        readers: scope.readers ?? [],
+        workspaceRevision: event.workspaceRevision,
+        snapshot: JSON.stringify(snapshot),
+        packagePath: entity.packagePath,
+        createdAt: migrationCreatedAt(event),
+        occurredAt: event.occurredAt,
+        generation: "v0",
+      });
+      return { taskId: entity.task.taskId, snapshot };
+    }
     await client.query(
       dialectUpsertValuesSql(capabilities, {
         table: "ha_task_snapshots",
@@ -1022,7 +1157,6 @@ async function storeMigrationImport(
         event.occurredAt,
       ],
     );
-    tables.add("ha_task_snapshots");
     return { taskId: entity.task.taskId, snapshot };
   }
   if (entity.kind === "fact") {
@@ -1117,12 +1251,7 @@ async function storeMigrationImport(
   }
   if (entity.kind === "execution") {
     const value = entity.execution;
-    const existing = await client.query<{ readonly snapshot: TaskLifecycleSnapshot }>(
-      `SELECT snapshot FROM ha_task_snapshots
-       WHERE tenant_id = $1 AND project_id = $2 AND policy_epoch = $3 AND task_id = $4`,
-      [scope.tenantId, scope.projectId, scope.policyEpoch, value.taskId],
-    );
-    const current = existing.rows[0]?.snapshot ?? emptyTaskLifecycleSnapshot(0);
+    const current = (await readTaskSnapshot(client, scope, value.taskId)) ?? emptyTaskLifecycleSnapshot(0);
     if (!current.task || current.executions.some(({ executionId }) => executionId === value.executionId))
       throw new Error(`migration execution owner or identity mismatch for ${value.executionId}`);
     const snapshot: TaskLifecycleSnapshot = {
@@ -1130,6 +1259,18 @@ async function storeMigrationImport(
       revision: event.workspaceRevision,
       executions: [...current.executions, value],
     };
+    tables.add("ha_task_snapshots");
+    const buffer = getActivePgTaskSnapshotBuffer(client, scope);
+    if (buffer) {
+      await buffer.applySnapshotUpdate(client, {
+        taskId: value.taskId,
+        readers: scope.readers ?? [],
+        workspaceRevision: event.workspaceRevision,
+        snapshot: JSON.stringify(snapshot),
+        occurredAt: event.occurredAt,
+      });
+      return { taskId: value.taskId, snapshot };
+    }
     await client.query(
       `UPDATE ha_task_snapshots
           SET readers = $1::text[],
@@ -1152,11 +1293,10 @@ async function storeMigrationImport(
         value.taskId,
       ],
     );
-    tables.add("ha_task_snapshots");
     return { taskId: value.taskId, snapshot };
   }
   if (entity.kind === "relation") {
-    await storeRelation(client, scope, event, tables);
+    await storeRelation(client, scope, event, tables, tracker);
     return { taskId: null, snapshot: null };
   }
   return { taskId: null, snapshot: null };
@@ -1170,8 +1310,11 @@ async function storeEntityPin(
 ): Promise<void> {
   const match = /^task\/(.+)$/u.exec(event.payload.entityRef);
   if (!match) return;
-  const pinned = event.type === "entity_pinned";
-  if (getClientDialectCapabilities(client).supportsExtendedJsonb) {
+  const pinned = event.type === "entity_pinned",
+    buffer = getActivePgTaskSnapshotBuffer(client, scope);
+  if (buffer) {
+    await buffer.applyPin(client, match[1]!, pinned, getClientDialectCapabilities(client).supportsExtendedJsonb);
+  } else if (getClientDialectCapabilities(client).supportsExtendedJsonb) {
     await client.query(
       `UPDATE ha_task_snapshots
          SET snapshot = jsonb_set(snapshot, '{task,pinned}', to_jsonb($1::boolean), true)
@@ -1350,6 +1493,7 @@ async function storeEmbeddedRelations(
   scope: PgProjectionScope,
   event: PersistedCanonicalEventV1,
   tables: Set<string>,
+  tracker?: PgRebuildMaterializationTracker,
 ): Promise<void> {
   const executionSourceVersions: { readonly relationId: string; readonly workspaceRevision: number }[] = [];
   for (const record of derivedRelationRecordsForReplay(event)) {
@@ -1376,7 +1520,7 @@ async function storeEmbeddedRelations(
         ...relation,
         targetObservedVersion: await relationTargetVersion(client, scope, record.target),
       });
-      await storeRelation(client, scope, derived, tables);
+      await storeRelation(client, scope, derived, tables, tracker);
     }
     if (record.source.startsWith("execution/"))
       executionSourceVersions.push({ relationId, workspaceRevision: event.workspaceRevision });
@@ -1467,8 +1611,44 @@ async function relationTargetVersion(
 ): Promise<EntityVersion | null> {
   // The observed version is part of the relation's global freshness (dec_E34C4284B48AFAF152D7BF1980):
   // the writer's reader set never filters the target witness.
-  const witnesses = await readEntityVersionWitnesses(client, scope, [], [target]);
+  const witnesses = await readReplayWitnesses(client, scope, [target]);
   return witnesses.get(target)?.currentVersion ?? null;
+}
+
+/** Global (unfiltered) witnesses; during rebuild the task rows come from the snapshot buffer. */
+async function readReplayWitnesses(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  refs: readonly string[],
+): Promise<ReadonlyMap<string, EntityVersionWitness>> {
+  const buffer = getActivePgTaskSnapshotBuffer(client, scope),
+    taskIds = new Map<string, string>();
+  if (buffer)
+    for (const ref of refs) {
+      const parsed = parseEntityRef(ref);
+      if (parsed?.kind === "task" && !parsed.externalHarness) taskIds.set(ref, parsed.id);
+    }
+  const witnesses = new Map(
+    await readEntityVersionWitnesses(
+      client,
+      scope,
+      [],
+      refs.filter((ref) => !taskIds.has(ref)),
+    ),
+  );
+  if (buffer && taskIds.size > 0) {
+    const revisions = await buffer.witnessRevisions(client, [...new Set(taskIds.values())], []);
+    for (const [ref, id] of taskIds) {
+      const revision = revisions.get(id);
+      witnesses.set(
+        ref,
+        revision === undefined
+          ? { entityRef: ref, freshness: "unknown", currentVersion: null }
+          : { entityRef: ref, freshness: "current", currentVersion: revision },
+      );
+    }
+  }
+  return witnesses;
 }
 
 function migrationCreatedAt(
