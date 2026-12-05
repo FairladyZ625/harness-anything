@@ -50,9 +50,10 @@ export function reclaimer() {
       return center;
     },
     reclaim: async () => {
-      // Tracked daemons must finish draining before the fixture removes their shared root.
-      for (const close of closers.splice(0)) await close();
-      for (const center of centers.splice(0)) await center.close();
+      // Tracked loops, runtimes, and daemons must finish draining in reverse registration order
+      // before the centers close and the fixture removes their shared root.
+      for (const close of closers.splice(0).reverse()) await close();
+      for (const center of centers.splice(0).reverse()) await center.close();
     },
   };
 }

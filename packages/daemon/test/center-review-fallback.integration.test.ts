@@ -44,7 +44,6 @@ const centerReviewTimeoutMs = process.platform === "win32" ? 180_000 : 90_000;
 
 async function submitFromEdge(t: TestContext, delivery: "git" | "ledger", edgeReviewerUnavailable = false) {
   const probeRoot = mkdtempSync(path.join(tmpdir(), "ha-center-review-probe-"));
-  t.after(() => removeTempRepository(probeRoot));
   const launches: { cwd: string; credential: string | undefined }[] = [],
     installation = {
       installationId: definition.installationId,
@@ -74,6 +73,7 @@ async function submitFromEdge(t: TestContext, delivery: "git" | "ledger", edgeRe
     edgeRoot = path.join(f.root, "edge"),
     viewRoot = path.join(f.root, "edge-view"),
     code = delivery === "git";
+  f.track(() => removeTempRepository(probeRoot));
   git(f.repo, "branch", "-M", "main");
   writeFileSync(path.join(f.repo, ".gitignore"), "/harness/\n/.harness/\n/.worktrees/\n");
   git(f.repo, "rm", "-r", "--cached", "--", "harness");
@@ -159,7 +159,7 @@ async function submitFromEdge(t: TestContext, delivery: "git" | "ledger", edgeRe
   await catchUpReplica(replica);
   assert.equal(applyFleetMirrorCut(viewRoot, repoId, edgeRoot, "pull").outcome, "applied");
   const sync = startResidentReplicaSync(replica);
-  t.after(() => sync.close());
+  f.track(() => sync.close());
   let credential: string | undefined;
   let edgeLaunchCount = 0;
   const runtime = openFleetEdgeRuntime({
@@ -182,7 +182,7 @@ async function submitFromEdge(t: TestContext, delivery: "git" | "ledger", edgeRe
       return runtimeProcess();
     },
   });
-  t.after(() => runtime.close());
+  f.track(() => runtime.close());
   const worker = await runtime.run("repo.agentRuntime.spawn", {
     taskId,
     runtimeInstanceId: definition.instanceId,
@@ -215,7 +215,7 @@ async function submitFromEdge(t: TestContext, delivery: "git" | "ledger", edgeRe
   );
   assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
   const reader = makeTaskEventReader({ repoId, rootDir: f.repo });
-  t.after(() => reader.drain());
+  f.track(() => reader.drain());
   const events = () => reader.read().events,
     frozen = events().findLast((event) => event.type === "execution_submitted" && event.taskId === taskId);
   assert.ok(frozen?.type === "execution_submitted" && frozen.payload.execution.submission);
