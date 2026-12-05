@@ -582,7 +582,7 @@ test("empty review diff returns before projection reads", () => {
     const result = selectReviewTraceContext({ projection, changedPaths });
     assert.deepEqual(result.paths, []);
     assert.deepEqual(result.reads, []);
-    assert.equal(result.projectionCut, undefined);
+    assert.equal(result.projectionCut, null);
     assert.deepEqual(result.standingPolicies, []);
   }
   assert.equal(calls.length, 0);

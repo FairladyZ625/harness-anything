@@ -81,7 +81,7 @@ const EMPTY_DIFF_MATCHES: StandingPolicyDiffMatches = Object.freeze({
   truncated: false,
 });
 
-/** Repository-relative POSIX path: `\\` → `/`, leading `./` dropped, absolute / drive / `..` / empty segments rejected. */
+/** Repository-relative POSIX path. Reject absolute, drive, and parent-relative paths. */
 export function normalizeTraceTargetPath(raw: unknown): NormalizedTracePathResult {
   const invalid = (detail: string): InvalidTracePathResult => ({
     ok: false,
@@ -109,7 +109,7 @@ export function traceModulePrefixes(path: string): readonly string[] {
   return segments.map((_, index) => segments.slice(0, index + 1).join("/"));
 }
 
-/** Build an immutable-by-contract lookup from active standing policies and track superseded exclusions. */
+/** Build lookup tables for current standing policies and matching superseded exclusions. */
 export function buildStandingPolicyIndex(rows: readonly StandingPolicyIndexRow[]): StandingPolicyIndex {
   const policies: IndexedPolicy[] = [],
     byPath = new Map<string, IndexedPolicy[]>(),
@@ -133,7 +133,8 @@ export function buildStandingPolicyIndex(rows: readonly StandingPolicyIndexRow[]
     for (const topic of topics) addToIndex(topicIndex, topic, policy);
   }
 
-  const sortPolicies = (left: IndexedPolicy, right: IndexedPolicy) => compareText(left.row.decisionId, right.row.decisionId);
+  const sortPolicies = (left: IndexedPolicy, right: IndexedPolicy) =>
+    compareText(left.row.decisionId, right.row.decisionId);
   for (const index of [byPath, byTopic, supersededByPath, supersededByTopic]) {
     for (const [key, entries] of index) index.set(key, entries.sort(sortPolicies));
   }
@@ -168,11 +169,14 @@ export function matchStandingPolicyDiff(
   const topics = standingPolicyTopicKeywords(paths);
   collectTopicMatches(index.byTopic, topics, activeMatches);
   collectTopicMatches(index.supersededByTopic, topics, supersededMatches);
+  const policiesById = new Map(index.policies.map((policy) => [policy.decisionId, policy] as const));
   for (const [decisionId, hintTopics] of options.topicHitsByDecisionId ?? []) {
-    if (!index.policies.some((policy) => policy.decisionId === decisionId)) continue;
-    addMatchReason(activeMatches, index.policies.find((policy) => policy.decisionId === decisionId)!, "topic_keyword");
+    const policy = policiesById.get(decisionId);
+    const matchedTopics = hintTopics.filter((topic) => topics.includes(topic));
+    if (policy === undefined || matchedTopics.length === 0) continue;
+    addMatchReason(activeMatches, policy, "topic_keyword");
     const match = activeMatches.get(decisionId)!;
-    for (const topic of hintTopics) if (topics.includes(topic)) match.topics.add(topic);
+    for (const topic of matchedTopics) match.topics.add(topic);
   }
 
   const allHits = [...activeMatches.values()]
@@ -198,7 +202,10 @@ export function standingPolicyTopicKeywords(paths: readonly string[]): readonly 
     }
   }
   return [...frequencies]
-    .sort(([leftWord, leftCount], [rightWord, rightCount]) => rightCount - leftCount || compareText(leftWord, rightWord))
+    .sort(
+      ([leftWord, leftCount], [rightWord, rightCount]) =>
+        rightCount - leftCount || compareText(leftWord, rightWord),
+    )
     .slice(0, MAX_STANDING_POLICY_TOPIC_KEYWORDS)
     .map(([word]) => word);
 }
@@ -278,7 +285,8 @@ function toStandingPolicyMatch(match: MutableStandingPolicyMatch): StandingPolic
 }
 
 function compareStandingPolicyMatches(left: StandingPolicyMatch, right: StandingPolicyMatch): number {
-  const reasonRank = (reason: StandingPolicyMatchReason) => MATCH_REASON_ORDER.length - MATCH_REASON_ORDER.indexOf(reason),
+  const reasonRank = (reason: StandingPolicyMatchReason) =>
+      MATCH_REASON_ORDER.length - MATCH_REASON_ORDER.indexOf(reason),
     moduleSpecificity = (match: StandingPolicyMatch) =>
       Math.max(0, ...match.matchedModules.map((module) => module.split("/").length));
   return (

@@ -153,7 +153,6 @@ export interface FileTraceReadResult {
   readonly worktreeScan: Pick<TraceWorktreeCollisionScan, "scannedWorktrees" | "notScannedWorktrees" | "truncated">;
 }
 
-/** Repository-relative POSIX path: `\` → `/`, leading `./` dropped, absolute / drive / `..` / empty segments rejected. */
 /** Up to `maxFiles` distinct repository code paths named in a task plan (backticked or bare). */
 export function extractReferencedCodePaths(markdown: string, maxFiles = MAX_TRACED_FILES): readonly string[] {
   if (!markdown || maxFiles <= 0) return [];
@@ -512,7 +511,13 @@ export function traceFileCausalHistory(input: {
       decisionStates: "any",
       sectionRows: TRACE_SECTION_ROWS,
     }),
-    standingPolicies = traceStandingPolicies(input.projection, graph.reads, [path], graph.decisionRows, DEFAULT_REVIEW_MAX_DECISIONS);
+    standingPolicies = traceStandingPolicies(
+      input.projection,
+      graph.reads,
+      [path],
+      graph.decisionRows,
+      DEFAULT_REVIEW_MAX_DECISIONS,
+    );
   const { branches, dirty, rows, worktreeScan } = readCollisions(
     input.projection,
     graph.reads,
@@ -680,7 +685,7 @@ export function selectPassiveTraceContext(input: {
 export interface ReviewTraceSelection {
   readonly schema: "review-trace-context/v1";
   readonly paths: readonly string[];
-  readonly projectionCut?: ProjectionCut;
+  readonly projectionCut: ProjectionCut | null;
   readonly reads: readonly ProjectionCut[];
   readonly decisions: readonly TraceDecision[];
   readonly standingPolicies: readonly StandingPolicyMatch[];
@@ -772,6 +777,7 @@ export function selectReviewTraceContext(input: {
     return {
       schema: "review-trace-context/v1",
       paths: [],
+      projectionCut: null,
       reads: [],
       decisions: [],
       standingPolicies: [],
