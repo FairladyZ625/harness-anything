@@ -45,10 +45,7 @@ export interface DecisionProjectionRow {
   readonly vertical: string;
   readonly preset: string;
   readonly decisionClass: "ordinary" | "standing_policy";
-  readonly appliesTo: {
-    readonly modules: readonly string[];
-    readonly productLines: readonly string[];
-  };
+  readonly appliesTo: DecisionDocumentState["appliesTo"];
   readonly proposer: ActorIdentity;
   readonly arbiter: ActorIdentity | null;
   readonly proposedAt: string;
@@ -126,6 +123,7 @@ export interface DecisionListFilters {
   readonly legacyId?: string;
   readonly legacyRange?: { readonly start: number; readonly end: number };
   readonly state?: DecisionState;
+  readonly decisionClass?: DecisionProjectionRow["decisionClass"];
   readonly module?: string;
   /** Any-of match on normalized `appliesTo.modules` entries (no trailing slash); index-backed. */
   readonly modulePrefixes?: readonly string[];

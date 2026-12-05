@@ -49,6 +49,7 @@ export async function listPgDecisionRows(
     return `$${values.length}`;
   };
   if (filters.state) where.push(`decision_state=${bind(filters.state)}`);
+  if (filters.decisionClass) where.push(`value->>'decisionClass'=${bind(filters.decisionClass)}`);
   // Older rows may still use the prior full-row filter during the additive backfill.
   // Summary readers require the new cut before returning any result.
   const filterValue = summary ? "COALESCE(list_summary,value)" : "value";

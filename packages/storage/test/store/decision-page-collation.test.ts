@@ -7,7 +7,55 @@ import { compileDecisionWrite } from "@harness-anything/kernel";
 import { compareDecisionIds, decisionLegacyId } from "../../src/projection/decision-projection-reads.ts";
 import { listDecisionRowsPage, reduceDecisionEvent } from "../../src/projection/decision-event-projection.ts";
 import { encodePageCursor } from "../../src/projection/task-query-projection.ts";
-import { decisionProjectionDatabase, proposal } from "./relation-graph-projection.fixtures.ts";
+import { accepted, decisionProjectionDatabase, proposal } from "./relation-graph-projection.fixtures.ts";
+
+test("action-only standing policies survive acceptance and are filtered before pagination", () => {
+  const db = decisionProjectionDatabase();
+  db.exec(
+    "CREATE TABLE pinned_entities (entity_ref TEXT PRIMARY KEY, pinned_at TEXT NOT NULL, pinned_by TEXT NOT NULL)",
+  );
+  try {
+    const appliesTo = { modules: [], productLines: [], actions: ["pr-merge", "*", "task-submit"] };
+    for (const [decisionId, standingPolicy] of [
+      ["dec_E1", false],
+      ["dec_ACTION", true],
+    ] as const) {
+      const revision = standingPolicy ? 3 : 1;
+      const draft = proposal(revision, decisionId);
+      const proposed = compileDecisionWrite({
+        decisionReviewRequirement: "off",
+        event: standingPolicy ? { ...draft, payload: { ...draft.payload, appliesTo } } : draft,
+        currentDecision: null,
+        currentRelations: [],
+        currentDocument: null,
+      });
+      reduceDecisionEvent(db, proposed.event);
+      const accept = accepted(revision + 1, decisionId);
+      const applied = compileDecisionWrite({
+        decisionReviewRequirement: "off",
+        event: { ...accept, payload: { ...accept.payload, standingPolicy } },
+        currentDecision: readDecisionDocumentState(db, decisionId),
+        currentRelations: [],
+        currentDocument: { blobSha256: proposed.event.payload.decisionDocumentClaim.sha256, body: proposed.body },
+      });
+      reduceDecisionEvent(db, applied.event);
+      if (standingPolicy) assert.match(applied.body, /"actions":\["pr-merge","\*","task-submit"\]/u);
+    }
+    const { rows, page } = listDecisionRowsPage(db, {
+      state: "in_effect",
+      decisionClass: "standing_policy",
+      withBody: false,
+      limit: 1,
+    });
+    assert.deepEqual(
+      rows.map(({ decisionId, appliesTo }) => [decisionId, appliesTo]),
+      [["dec_ACTION", appliesTo]],
+    );
+    assert.equal(page?.nextCursor, null);
+  } finally {
+    db.close();
+  }
+});
 
 test("decision pages preserve localeCompare order for mixed ids across cursor boundaries", () => {
   const db = decisionProjectionDatabase(),

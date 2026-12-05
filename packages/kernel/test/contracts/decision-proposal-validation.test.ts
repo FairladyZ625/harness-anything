@@ -88,7 +88,7 @@ test("Decision proposal validation reports every independent packet violation in
         "riskTier must be low, medium, or high",
         "urgency must be low, medium, or high",
         "decisionClass must be ordinary or standing_policy",
-        "appliesTo must carry exactly modules and productLines",
+        "appliesTo must carry modules, productLines, and optional actions",
         "chosen\\[0\\]\\.id must be a CH id",
         "rejected\\[0\\]\\.whyNot must be 1\\.\\.199 code points",
         "claims\\[0\\]\\.id must be a C id",
