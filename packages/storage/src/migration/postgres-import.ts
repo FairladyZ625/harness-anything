@@ -32,8 +32,15 @@ import {
 } from "./types.ts";
 
 const PG_BLOB_CHECK_CHUNK = 1_000;
-const SCOPE_COLUMNS = { tenant_id: "text", project_id: "text" };
-const REPO_COLUMNS = { ...SCOPE_COLUMNS, repo_id: "text" };
+const SCOPED_TYPES = {
+  ...Object.fromEntries(
+    Object.values(POSTGRES_SCOPE_SCHEMA_CONTRACT.columns)
+      .filter((column) => column !== POSTGRES_SCOPE_SCHEMA_CONTRACT.columns.policyEpoch)
+      .map((column) => [column, "text"]),
+  ),
+  [POSTGRES_SCOPE_SCHEMA_CONTRACT.columns.policyEpoch]: "bigint",
+};
+const REPO_COLUMNS = { ...SCOPED_TYPES, repo_id: "text" };
 const REPO_KEY = Object.keys(REPO_COLUMNS);
 
 interface MigrationBatchSpec {
@@ -113,7 +120,6 @@ const EVENT_BATCH: MigrationBatchSpec = {
     actor_refs: "text[]",
     entity_refs: "text[]",
     readers: "text[]",
-    policy_epoch: "bigint",
     recorded_at: "timestamptz",
     recorded_at_text: "text",
     default_summary_json: "text",
@@ -130,7 +136,6 @@ const DOCUMENT_BATCH: MigrationBatchSpec = {
     node_kind: "text",
     revision: "bigint",
     readers: "text[]",
-    policy_epoch: "bigint",
   },
   conflictColumns: [...REPO_KEY, "path"],
   updateColumns: ["sha256", "size", "node_kind", "revision", "readers", "policy_epoch"],
@@ -149,7 +154,6 @@ const OUTCOME_BATCH: MigrationBatchSpec = {
     recorded_at: "timestamptz",
     member_op_ids: "text[]",
     readers: "text[]",
-    policy_epoch: "bigint",
     recorded_at_text: "text",
     replication_sequence: "bigint",
   },
@@ -239,12 +243,11 @@ async function importTuple(
     blobSpec: MigrationBatchSpec = {
       table: "ha_content_blobs",
       types: {
-        ...SCOPE_COLUMNS,
+        ...SCOPED_TYPES,
         sha256: "text",
         size: "bigint",
         body: "bytea",
         readers: "text[]",
-        policy_epoch: "bigint",
         storage_backend: "text",
       },
       conflictColumns: [...Object.keys(SCOPE_COLUMNS), "sha256"],
