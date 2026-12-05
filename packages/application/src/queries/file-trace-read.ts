@@ -35,8 +35,6 @@ export const MAX_TRACED_FILES = 5;
 export const DEFAULT_REVIEW_MAX_FACTS = 5;
 export const DEFAULT_TRACE_COMMITS = 20;
 export const MAX_TRACE_COMMITS = 200;
-/** Per-section row count for `ha trace`; every projection read below is a bounded, indexed page. */
-const TRACE_SECTION_ROWS = 20;
 const CODE_PATH_EXTENSIONS =
   /\.(?:[cm]?[jt]sx?|jsonc?|pyi?|rb|php|rs|go|java|kts?|scala|groovy|swift|cs|fsx?|[ch]|cc|cpp|cxx|hh|hpp|hxx|m|mm|sql|sh|bash|ps1|bat|cmd|vue|svelte|astro|css|scss|sass|less|html?|mdx?|ya?ml|toml|xml|ini|cfg|conf|properties|proto|gradle|tf|zig|lua|exs?|erl|dart)$/iu;
 const NON_CODE_PREFIXES = ["http://", "https://", "harness/", ".harness/", "tasks/", "decisions/", "facts/", "artifacts/"];
