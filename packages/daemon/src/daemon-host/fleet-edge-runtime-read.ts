@@ -95,7 +95,7 @@ interface FleetEdgeRuntimeWorkQueueOptions {
 }
 
 const connectionFailureCode =
-  /\b(?:ECONNRESET|ECONNABORTED|ETIMEDOUT|ECONNREFUSED|EPIPE|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|ERR_SOCKET_CLOSED|fleet_transport_closed|fleet_timeout)\b/u;
+  /\b(?:ECONNRESET|ECONNABORTED|ETIMEDOUT|ECONNREFUSED|EPIPE|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|ERR_TLS|ERR_SOCKET_CLOSED|fleet_peer_unavailable|fleet_transport_closed|fleet_timeout|replica_stream_down|replica_lag_timeout)\b/u;
 
 function isCenterConnectionFailure(error: unknown): boolean {
   const code = runtimeErrorCode(error);

@@ -1728,12 +1728,14 @@ export function openFleetEdgeRuntime(input: {
     const { writePeer, request } = context();
 
     const actionKind = requiredScheduleText(action.kind, "kind"),
-      assigned = await readFleetRepositoryMetadataClient(writePeer),
+      assigned = await withCenterConnection(readFleetRepositoryMetadataClient(writePeer)),
       scheduleId = typeof action.scheduleId === "string" ? action.scheduleId : request.repoId;
     if (actionKind === "schedule-run-now")
       await assertFleetEdgeRepositoryGit({
         rootDir: request.workspaceRoot,
-        center: await readFleetRepositoryMetadataClient({ ...writePeer, includeGitMetadata: true }),
+        center: await withCenterConnection(
+          readFleetRepositoryMetadataClient({ ...writePeer, includeGitMetadata: true }),
+        ),
         operation: "runtime dispatch",
       });
     const operationKey =
@@ -1875,7 +1877,9 @@ export function openFleetEdgeRuntime(input: {
   async function preflightRuntimeWorkspace(): Promise<void> {
     const { writePeer, request } = context();
 
-    const centerGit = await readFleetRepositoryMetadataClient({ ...writePeer, includeGitMetadata: true });
+    const centerGit = await withCenterConnection(
+      readFleetRepositoryMetadataClient({ ...writePeer, includeGitMetadata: true }),
+    );
     await assertFleetEdgeRepositoryGit({
       rootDir: request.workspaceRoot,
       center: centerGit,
