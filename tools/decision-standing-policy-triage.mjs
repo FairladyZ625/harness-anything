@@ -10,7 +10,7 @@ import { readFrontmatter, readScalar } from "../packages/kernel/src/markdown/fro
 const repoRoot = realpathSync(resolve(import.meta.dirname, ".."));
 const manifestSchema = "decision-standing-policy-triage/v1";
 const scopeFields = ["modules", "productLines", "actions"];
-const reasonLimit = 199;
+const maximumReasonLength = 199;
 const trackedPrefixes = new Set();
 
 function defaultDecisionRoot() {
@@ -141,7 +141,7 @@ function sameScope(left, right) {
   return JSON.stringify(scopeRecord(left)) === JSON.stringify(scopeRecord(right));
 }
 
-function validateEntry(entry, live) {
+function entryIssues(entry, live) {
   if (!live || entry.proposer !== live.proposer || entry.decisionClass !== live.decisionClass)
     return "Decision, proposer or class does not match the source cut";
   if (
@@ -160,7 +160,7 @@ function validateEntry(entry, live) {
   if (invalidModule !== undefined) return `invalid repository module path ${JSON.stringify(invalidModule)}`;
   if (target.actions?.some((action) => action !== action.toLowerCase() || /[\s\0]/u.test(action)))
     return "action bindings must use the lowercase action index key";
-  if (typeof entry.reason !== "string" || !entry.reason.trim() || [...entry.reason].length > reasonLimit)
+  if (typeof entry.reason !== "string" || !entry.reason.trim() || [...entry.reason].length > maximumReasonLength)
     return "reason must be 1..199 characters";
   const changedScope = !sameScope(target, live.appliesTo);
   switch (entry.classification) {
@@ -183,7 +183,7 @@ function validateEntry(entry, live) {
   return `invalid ${JSON.stringify(entry.classification)} proposal for ${live.decisionClass}`;
 }
 
-function validateManifest(manifest, records) {
+function manifestIssues(manifest, records) {
   if (manifest?.schema !== manifestSchema || !Array.isArray(manifest.entries))
     throw new Error(`Expected a ${manifestSchema} JSON object with entries.`);
   const missing = new Map([...records].filter(([, row]) => row.state === "in_effect"));
@@ -194,7 +194,7 @@ function validateManifest(manifest, records) {
       errors.push(`Unexpected or duplicate in_effect Decision: ${JSON.stringify(id)}.`);
       continue;
     }
-    const error = validateEntry(entry, missing.get(id));
+    const error = entryIssues(entry, missing.get(id));
     if (error) errors.push(`${id}: ${error}.`);
     missing.delete(id);
   }
@@ -342,7 +342,7 @@ function main() {
     return;
   }
   const manifest = JSON.parse(readFileSync(validation ?? emit, "utf8"));
-  const result = validateManifest(manifest, records);
+  const result = manifestIssues(manifest, records);
   if (validation || result.errors.length) console.log(JSON.stringify(result, null, 2));
   if (result.errors.length) {
     process.exitCode = 1;
@@ -351,7 +351,7 @@ function main() {
   if (emit) {
     if (!manifest.entries.some((row) => row.proposer === proposer))
       throw new Error(`Unknown manifest proposer: ${proposer}.`);
-    process.stdout.write(emitCommands(manifest.entries, proposer));
+    console.log(emitCommands(manifest.entries, proposer));
   }
 }
 
