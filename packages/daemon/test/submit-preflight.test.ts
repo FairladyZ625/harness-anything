@@ -80,6 +80,50 @@ test("a minimal repository fixture without local Prettier degrades without runni
   assert.match(warnings.join("\n"), /local Prettier is unavailable/u);
 });
 
+test("remote commit delivery checks committed deliverables even when absent from the center working tree", async (t) => {
+  const root = fixture(t),
+    tools = path.join(root, "tools");
+  mkdirSync(tools);
+  installPrettierFixture(root);
+  writeFileSync(
+    path.join(tools, "check-format.mjs"),
+    "const argv = process.argv.slice(2);\n" +
+      'if (argv[0] !== "--commit" || argv[1] !== "a".repeat(40) || argv[2] !== "--files" || argv[3] !== "src/edge-only.ts") process.exitCode = 2;\n' +
+      'else { console.error("Format check failed [FORMAT_CHECK_FAILED]: src/edge-only.ts"); process.exitCode = 1; }\n',
+  );
+  const remoteDelivery = {
+    repositoryRoot: root,
+    facts: {
+      commitSha: "a".repeat(40),
+      deliverables: ["src/edge-only.ts"],
+      changedFiles: ["src/edge-only.ts", "src/deleted.ts"],
+    },
+  } as Parameters<typeof runSubmitPreflight>[0];
+
+  await assert.rejects(runSubmitPreflight(remoteDelivery, codedError), /npx prettier --write "src\/edge-only\.ts"/u);
+});
+
+test("configured repository without worktree Prettier falls back to the host Prettier binary", async (t) => {
+  const root = fixture(t),
+    hostRoot = fixture(t),
+    tools = path.join(root, "tools");
+  mkdirSync(tools);
+  installPrettierFixture(hostRoot);
+  writeFileSync(path.join(root, "package.json"), '{"name":"repo-under-test"}\n');
+  writeFileSync(path.join(root, "prettier.config.mjs"), "export default {};\n");
+  writeFileSync(path.join(root, "main.ts"), "export const value = 1;\n");
+  writeFileSync(
+    path.join(tools, "check-format.mjs"),
+    "const argv = process.argv.slice(2);\n" +
+      'if (argv[0] !== "--prettier-bin" || !argv[1]?.endsWith("prettier.cjs") || argv[2] !== "--files" || argv[3] !== "main.ts") process.exitCode = 2;\n',
+  );
+
+  assert.deepEqual(
+    await runSubmitPreflight(delivery(root, ["main.ts"]), codedError, path.join(hostRoot, "package.json")),
+    [],
+  );
+});
+
 test("submit hints at deterministic projections only when their source or output paths changed", () => {
   assert.deepEqual(submitGenerationHints(["packages/preset/src/preset-command-contract.ts"]), [
     "Deterministic projection check may be needed: node tools/generate-task-action-protocol.mjs --check",

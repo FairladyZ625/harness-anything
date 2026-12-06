@@ -147,7 +147,8 @@ test("task submit refreshes worker artifacts and carries new worktree artifacts"
     git(worker, "add", "src/delivery.ts");
     git(worker, "commit", "-qm", "test: repository delivery");
     const rejectedFormat = await cell.run({ kind: "task-submit", taskId, executionId }, holder);
-    assert.equal(rejectedFormat.outcome, "rejected", JSON.stringify(rejectedFormat));
+    assert.equal(rejectedFormat.outcome, "op_rejected", JSON.stringify(rejectedFormat));
+    assert.equal(rejectedFormat.code, "invalid_submission", JSON.stringify(rejectedFormat));
     assert.match(String(rejectedFormat.rejectionExplanation), /FORMAT_CHECK_FAILED/u);
     assert.match(String(rejectedFormat.rejectionExplanation), /npx prettier --write/u);
 

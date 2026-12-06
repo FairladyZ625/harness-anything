@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Repository-wide Prettier gate.
+ * Repository-wide and incremental Prettier gate.
  *
  * Until this existed, `prettier` was only reachable through the lint-staged pre-commit
  * hook, which formats just the files a contributor happened to stage. Files nobody
@@ -25,19 +25,85 @@ import { pathToFileURL } from "node:url";
 
 // Same extensions as package.json `lint-staged`, across the whole tree instead of only staged paths.
 export const FORMAT_GLOB = "**/*.{ts,tsx,js,mjs}";
+const FORMAT_FILE = /\.(?:ts|tsx|js|mjs)$/u;
+
+function readCommitBlobs(rootDir, commit, candidates) {
+  const tree = spawnSync("git", ["ls-tree", "-z", commit, "--", ...candidates], {
+    cwd: rootDir,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (tree.status !== 0) return null;
+  const entries = [];
+  for (const record of tree.stdout.split("\0")) {
+    if (!record) continue;
+    const tabAt = record.indexOf("\t");
+    if (tabAt < 0) continue;
+    const [, type, oid] = record.slice(0, tabAt).split(" "),
+      filePath = record.slice(tabAt + 1);
+    if (type === "blob" && oid && filePath) entries.push({ oid, filePath });
+  }
+  if (entries.length === 0) return [];
+  const batch = spawnSync("git", ["cat-file", "--batch"], {
+    cwd: rootDir,
+    input: Buffer.from(`${entries.map((entry) => entry.oid).join("\n")}\n`, "utf8"),
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (batch.status !== 0) return null;
+  const blobs = [];
+  let offset = 0;
+  for (const { filePath } of entries) {
+    const headerEnd = batch.stdout.indexOf(0x0a, offset);
+    if (headerEnd < 0) return null;
+    const size = Number(batch.stdout.subarray(offset, headerEnd).toString("utf8").split(" ")[2]),
+      bodyStart = headerEnd + 1,
+      bodyEnd = bodyStart + size;
+    blobs.push({ filePath, body: batch.stdout.subarray(bodyStart, bodyEnd) });
+    offset = bodyEnd + 1;
+  }
+  return blobs;
+}
+
+function checkCommitBlobs(rootDir, prettierBin, blobs) {
+  const dirty = [];
+  for (const { filePath, body } of blobs) {
+    const result = spawnSync(
+      process.execPath,
+      [prettierBin, "--check", "--end-of-line", "auto", "--stdin-filepath", filePath],
+      {
+        cwd: rootDir,
+        input: body,
+        maxBuffer: 16 * 1024 * 1024,
+        windowsHide: true,
+      },
+    );
+    if (result.status !== 0) dirty.push(`[warn] ${filePath}`);
+  }
+  return dirty.length === 0
+    ? {
+        ok: true,
+        status: 0,
+        skipped: false,
+        output: "Checking formatting...\nAll matched files use Prettier code style!",
+      }
+    : { ok: false, status: 1, skipped: false, output: `Checking formatting...\n${dirty.join("\n")}` };
+}
 
 export function checkFormat({
   rootDir = process.cwd(),
   glob = FORMAT_GLOB,
   files,
+  commit,
   prettierBin: suppliedPrettierBin,
 } = {}) {
-  const selectedFiles = files?.filter(
-    (file) => /\.(?:ts|tsx|js|mjs)$/u.test(file) && existsSync(path.join(rootDir, file)),
+  const allowSkip = files !== undefined;
+  let selectedFiles = files?.filter(
+    (file) => FORMAT_FILE.test(file) && (commit || existsSync(path.join(rootDir, file))),
   );
   if (selectedFiles?.length === 0)
     return { ok: true, skipped: true, status: 0, output: "No existing JavaScript or TypeScript files to check." };
-  const allowSkip = files !== undefined;
   let prettierBin = suppliedPrettierBin;
   if (prettierBin === undefined) {
     try {
@@ -51,12 +117,32 @@ export function checkFormat({
   }
   if (prettierBin === null)
     return { ok: true, skipped: true, status: 0, output: "Preflight skipped: local Prettier is unavailable." };
+  if (commit && selectedFiles) {
+    const cleanWorktree =
+      selectedFiles.every((file) => existsSync(path.join(rootDir, file))) &&
+      spawnSync("git", ["diff", "--quiet", commit, "--", ...selectedFiles], {
+        cwd: rootDir,
+        windowsHide: true,
+      }).status === 0;
+    if (!cleanWorktree) {
+      const blobs = readCommitBlobs(rootDir, commit, selectedFiles);
+      if (blobs !== null) {
+        if (blobs.length === 0)
+          return { ok: true, skipped: true, status: 0, output: "No existing JavaScript or TypeScript files to check." };
+        return checkCommitBlobs(rootDir, prettierBin, blobs);
+      }
+      selectedFiles = selectedFiles.filter((file) => existsSync(path.join(rootDir, file)));
+      if (selectedFiles.length === 0)
+        return { ok: true, skipped: true, status: 0, output: "No existing JavaScript or TypeScript files to check." };
+    }
+  }
   const result = spawnSync(
     process.execPath,
     [prettierBin, "--check", "--end-of-line", "auto", "--", ...(selectedFiles ?? [glob])],
     {
       cwd: rootDir,
       encoding: "utf8",
+      windowsHide: true,
     },
   );
   return {
@@ -67,14 +153,44 @@ export function checkFormat({
   };
 }
 
+function parseCliArgs(argv) {
+  let commit, prettierBin, files;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--commit") {
+      const next = argv[index + 1];
+      if (!next || next.startsWith("--")) return { error: "Format check failed: --commit requires a revision." };
+      commit = next;
+      index += 1;
+    } else if (arg === "--prettier-bin") {
+      const next = argv[index + 1];
+      if (!next || next.startsWith("--")) return { error: "Format check failed: --prettier-bin requires a path." };
+      prettierBin = next;
+      index += 1;
+    } else if (arg === "--files") {
+      files = argv.slice(index + 1);
+      if (files.some((file) => file.startsWith("--")))
+        return { error: "Format check failed: --files requires paths and does not accept additional flags." };
+      break;
+    } else if (arg.startsWith("--")) {
+      return { error: `Format check failed: unknown option ${arg}.` };
+    }
+  }
+  return { commit, prettierBin, files };
+}
+
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const filesAt = process.argv.indexOf("--files"),
-    files = filesAt >= 0 ? process.argv.slice(filesAt + 1) : undefined;
-  if (filesAt >= 0 && files?.some((file) => file.startsWith("--"))) {
-    console.error("Format check failed: --files requires paths and does not accept additional flags.");
+  const parsed = parseCliArgs(process.argv.slice(2));
+  if (parsed.error) {
+    console.error(parsed.error);
     process.exitCode = 2;
   } else {
-    const result = checkFormat({ ...(files === undefined ? {} : { files }) });
+    const { commit, prettierBin, files } = parsed,
+      result = checkFormat({
+        ...(commit === undefined ? {} : { commit }),
+        ...(prettierBin === undefined ? {} : { prettierBin }),
+        ...(files === undefined ? {} : { files }),
+      });
     if (result.skipped) console.warn(result.output);
     else if (result.ok)
       console.log(`Format check passed (${files ? `${files.length} changed file(s)` : FORMAT_GLOB}).`);

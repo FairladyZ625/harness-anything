@@ -29,16 +29,24 @@ function fixture(t) {
     "node_modules/prettier/bin/prettier.cjs",
     `const { readFileSync, readdirSync, statSync } = require("node:fs");
 const path = require("node:path");
-const files = process.argv.slice(process.argv.indexOf("--") + 1);
-const sourceFiles = (directory) => readdirSync(directory).flatMap((name) => {
-  const target = path.join(directory, name);
-  if (["node_modules", "dist"].includes(name)) return [];
-  return statSync(target).isDirectory() ? sourceFiles(target) : /\\.(ts|tsx|js|mjs)$/.test(name) ? [target] : [];
-});
-const targets = files[0] === "**/*.{ts,tsx,js,mjs}" ? sourceFiles(process.cwd()) : files;
-const dirty = targets.filter((file) => /const value=\\{a:1,b:2\\}/.test(readFileSync(file, "utf8")));
-if (dirty.length) { console.error("Checking formatting...\\n" + dirty.map((file) => "[warn] " + file).join("\\n")); process.exitCode = 1; }
-else console.log("Checking formatting...\\nAll matched files use Prettier code style!");
+const stdinAt = process.argv.indexOf("--stdin-filepath");
+if (stdinAt >= 0) {
+  if (/const value=\\{a:1,b:2\\}/.test(readFileSync(0, "utf8"))) {
+    console.error("(stdin)");
+    process.exitCode = 1;
+  }
+} else {
+  const files = process.argv.slice(process.argv.indexOf("--") + 1);
+  const sourceFiles = (directory) => readdirSync(directory).flatMap((name) => {
+    const target = path.join(directory, name);
+    if (["node_modules", "dist"].includes(name)) return [];
+    return statSync(target).isDirectory() ? sourceFiles(target) : /\\.(ts|tsx|js|mjs)$/.test(name) ? [target] : [];
+  });
+  const targets = files[0] === "**/*.{ts,tsx,js,mjs}" ? sourceFiles(process.cwd()) : files;
+  const dirty = targets.filter((file) => /const value=\\{a:1,b:2\\}/.test(readFileSync(file, "utf8")));
+  if (dirty.length) { console.error("Checking formatting...\\n" + dirty.map((file) => "[warn] " + file).join("\\n")); process.exitCode = 1; }
+  else console.log("Checking formatting...\\nAll matched files use Prettier code style!");
+}
 `,
   );
   const run = (args = []) => {
@@ -144,4 +152,49 @@ test("gitignored build output and dependencies stay out of the gate", (t) => {
   const result = f.run();
 
   assert.equal(result.status, 0, result.output);
+});
+
+test("commit mode checks committed blobs even when the checkout remains on main", (t) => {
+  const f = fixture(t),
+    git = (...args) =>
+      spawnSync("git", args, {
+        cwd: f.root,
+        encoding: "utf8",
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+  assert.equal(git("init", "-q").status, 0);
+  git("branch", "-M", "main");
+  f.write("src/existing.ts", CLEAN);
+  assert.equal(git("add", "prettier.config.mjs", "package.json", "src/existing.ts").status, 0);
+  assert.equal(git("commit", "-qm", "chore: baseline").status, 0);
+
+  assert.equal(git("checkout", "-qb", "edge-delivery").status, 0);
+  f.write("src/existing.ts", DIRTY);
+  f.write("src/edge-added.ts", DIRTY);
+  assert.equal(git("add", "src/existing.ts", "src/edge-added.ts").status, 0);
+  assert.equal(git("commit", "-qm", "feat: unformatted edge commit").status, 0);
+  const dirtyCommit = git("rev-parse", "HEAD").stdout.trim();
+
+  f.write("src/existing.ts", CLEAN);
+  f.write("src/edge-added.ts", CLEAN);
+  assert.equal(git("add", "src/existing.ts", "src/edge-added.ts").status, 0);
+  assert.equal(git("commit", "-qm", "style: format edge commit").status, 0);
+  const cleanCommit = git("rev-parse", "HEAD").stdout.trim();
+
+  assert.equal(git("checkout", "-q", "main").status, 0);
+
+  const rejected = f.run(["--commit", dirtyCommit, "--files", "src/existing.ts", "src/edge-added.ts"]);
+  assert.equal(rejected.status, 1, rejected.output);
+  assert.match(rejected.output, /src[\\/]edge-added\.ts/u);
+
+  const accepted = f.run(["--commit", cleanCommit, "--files", "src/existing.ts", "src/edge-added.ts"]);
+  assert.equal(accepted.status, 0, accepted.output);
+  assert.match(accepted.output, /2 changed file/u);
 });
