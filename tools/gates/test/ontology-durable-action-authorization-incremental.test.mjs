@@ -487,7 +487,9 @@ test("CI shards preserve the serial verdict when a multiplexed GUI client is mut
   const parallel = async () => {
     const proofs = mkdtempSync(path.join(tmpdir(), "authorization-shards-"));
     t.after(() => rmSync(proofs, { recursive: true, force: true }));
-    const stamp = { today, count: AUTHORIZATION_CI_SHARD_COUNT };
+    // The 4-shard CI collector contract is verified above; two partitions here cross shard
+    // boundaries for the multiplexed client without doubling full-repo AST builds in CI.
+    const stamp = { today, count: 2 };
     const rowsPerPartition = [];
     for (let index = 0; index < stamp.count; index++) {
       const partition = { index, count: stamp.count };
