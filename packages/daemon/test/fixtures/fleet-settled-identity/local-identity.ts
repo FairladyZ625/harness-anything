@@ -42,12 +42,16 @@ export function waitForLocalIdentityRetirement(
   observe: (state: ReturnType<typeof readLocalIdentity>) => void,
 ) {
   let previous: string | undefined;
-  return waitForArrival(() => {
-    const state = readLocalIdentity(input),
-      encoded = JSON.stringify(state);
-    if (encoded !== previous) observe(state);
-    previous = encoded;
-    assert.equal(state.unexpired, true, "identity retirement must precede credential expiry");
-    return !state.liveExists && state.archiveExists && !state.principalReadable ? state : null;
-  }, watchDirectoryArrival(input.rootDir));
+  const runtimeDir = path.join(resolveHarnessLayout(input.rootDir).localRoot, "runtime");
+  return waitForArrival(
+    () => {
+      const state = readLocalIdentity(input),
+        encoded = JSON.stringify(state);
+      if (encoded !== previous) observe(state);
+      previous = encoded;
+      assert.equal(state.unexpired, true, "identity retirement must precede credential expiry");
+      return !state.liveExists && state.archiveExists && !state.principalReadable ? state : null;
+    },
+    watchDirectoryArrival(existsSync(runtimeDir) ? runtimeDir : input.rootDir),
+  );
 }

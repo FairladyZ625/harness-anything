@@ -48,12 +48,56 @@ const waiters = new Map<string, Set<Waiter>>();
 const revisionWaiters = new Map<string, Set<RevisionWaiter>>();
 const readyWaiters = new Map<string, Set<ReadyWaiter>>();
 /** Running streams by key; `down` holds the last failure until the next connection attempt. */
-const streams = new Map<
-  string,
-  { down: unknown; handedOff: boolean; connection: AbortController; superseded: AbortController }
->();
+type StreamState = {
+  down: unknown;
+  handedOff: boolean;
+  connection: AbortController;
+  superseded: AbortController;
+  wakeBackoff: (() => void) | null;
+  nudgedSequence: number;
+  nudgedRevision: number;
+};
+const streams = new Map<string, StreamState>();
 const syncKey = (options: Pick<ReplicaSyncOptions, "viewRoot" | "repoId" | "nodeId">): string =>
   `${options.viewRoot}\u0000${options.repoId}\u0000${options.nodeId}`;
+
+/** Wakes resident streams parked in reconnect backoff after explicit re-login or edge sync admission. */
+export function wakeFleetReplicaSync(options?: Pick<ReplicaSyncOptions, "viewRoot" | "repoId" | "nodeId">): void {
+  if (options) {
+    const stream = streams.get(syncKey(options));
+    if (stream && !stream.handedOff) {
+      stream.down = null;
+      stream.nudgedSequence = -1;
+      stream.nudgedRevision = -1;
+      stream.wakeBackoff?.();
+    }
+    return;
+  }
+  for (const stream of streams.values()) {
+    if (!stream.handedOff && stream.wakeBackoff !== null) {
+      stream.down = null;
+      stream.nudgedSequence = -1;
+      stream.nudgedRevision = -1;
+      stream.wakeBackoff();
+    }
+  }
+}
+
+function nudgeSleepingStreamForSequence(stream: StreamState, sequence: number): void {
+  if (stream.wakeBackoff !== null && sequence > stream.nudgedSequence) {
+    stream.nudgedSequence = sequence;
+    stream.down = null;
+    stream.wakeBackoff();
+  }
+}
+
+function nudgeSleepingStreamForRevision(stream: StreamState, revision: number): void {
+  if (stream.wakeBackoff !== null && revision > stream.nudgedRevision) {
+    stream.nudgedRevision = revision;
+    stream.down = null;
+    stream.wakeBackoff();
+  }
+}
 
 /** Withdrawal also ends the connection holding the withdrawn generation. */
 export function failFleetReplicaSync(
@@ -88,6 +132,19 @@ const streamDown = (cause: unknown): FleetReplicaStreamDownError =>
     `replica stream is down: ${cause instanceof Error ? cause.message : String(cause)}`,
     cause,
   );
+const claimUnnudgedWaiter = (key: string, stream: StreamState): boolean => {
+  let maxSequence = -1,
+    maxRevision = -1;
+  const pending = waiters.get(key);
+  if (pending) for (const waiter of pending) if (waiter.sequence > maxSequence) maxSequence = waiter.sequence;
+  const pendingRevisions = revisionWaiters.get(key);
+  if (pendingRevisions)
+    for (const waiter of pendingRevisions) if (waiter.revision > maxRevision) maxRevision = waiter.revision;
+  if (maxSequence <= stream.nudgedSequence && maxRevision <= stream.nudgedRevision) return false;
+  if (maxSequence > stream.nudgedSequence) stream.nudgedSequence = maxSequence;
+  if (maxRevision > stream.nudgedRevision) stream.nudgedRevision = maxRevision;
+  return true;
+};
 const settle = (key: string, sequence: number | null, revision: number | null, failure?: unknown): void => {
   const pending = waiters.get(key);
   if (pending) {
@@ -139,6 +196,7 @@ export function waitForFleetReplicaSequence(
     const current = readReplicaGeneration(`${options.viewRoot}/repos/${options.repoId}/views/${options.nodeId}`);
     if (current && current.metadata.position.sequence >= sequence) return Promise.resolve();
   }
+  nudgeSleepingStreamForSequence(stream, sequence);
   return new Promise<void>((resolve, reject) => {
     const pending = waiters.get(key) ?? new Set<Waiter>();
     const waiter: Waiter = {
@@ -177,6 +235,7 @@ export function waitForFleetReplicaRevision(
     stream = streams.get(key);
   if (!stream) return Promise.reject(new FleetReplicaStreamDownError("replica stream is not running"));
   if (current && current.metadata.position.revision >= revision) return Promise.resolve();
+  nudgeSleepingStreamForRevision(stream, revision);
   return new Promise<void>((resolve, reject) => {
     const pending = revisionWaiters.get(key) ?? new Set<RevisionWaiter>();
     const waiter: RevisionWaiter = {
@@ -240,11 +299,14 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
   const daemonInstanceId = options.daemonInstanceId ?? randomUUID();
   const key = syncKey(options),
     previous = streams.get(key),
-    stream = {
+    stream: StreamState = {
       down: null as unknown,
       handedOff: false,
       connection: new AbortController(),
       superseded: new AbortController(),
+      wakeBackoff: null,
+      nudgedSequence: -1,
+      nudgedRevision: -1,
     },
     stopSignal = options.signal
       ? AbortSignal.any([options.signal, stream.superseded.signal])
@@ -432,6 +494,8 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
             if (`${position.history}:${position.sequence}` !== lastPosition) {
               failures = 0;
               deterministicFailures = 0;
+              stream.nudgedSequence = -1;
+              stream.nudgedRevision = -1;
             }
             lastPosition = `${position.history}:${position.sequence}`;
             if (!changedPaths) pendingChangedPaths = null;
@@ -471,10 +535,8 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
         options.onCenterMoved(centerMoved);
         return;
       }
-      const retryDelay = replicaRetryDelay(
-        error,
-        isDeterministicReplicaFailure(error) ? deterministicFailures++ : failures++,
-      );
+      const deterministicFailure = isDeterministicReplicaFailure(error),
+        retryDelay = replicaRetryDelay(error, deterministicFailure ? deterministicFailures++ : failures++);
       if (attempt.failed) {
         if (retryDelay === null && attempt.error instanceof Error)
           attempt.error.message +=
@@ -487,17 +549,22 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
       }
       // Preserve the health failure. Reconfiguration or daemon restart grants a new budget.
       if (retryDelay === null) return;
+      if (!deterministicFailure && claimUnnudgedWaiter(key, stream)) continue;
       await new Promise<void>((resolve) => {
-        const done = () => {
+        const settleSleep = (clearTimerFirst: boolean) => {
+            if (clearTimerFirst) clearTimeout(timer);
+            stream.wakeBackoff = null;
             stopSignal.removeEventListener("abort", onAbort);
             resolve();
           },
+          done = () => {
+            stream.nudgedSequence = -1;
+            stream.nudgedRevision = -1;
+            settleSleep(false);
+          },
           timer = setTimeout(done, retryDelay),
-          onAbort = () => {
-            clearTimeout(timer);
-            stopSignal.removeEventListener("abort", onAbort);
-            resolve();
-          };
+          onAbort = () => settleSleep(true);
+        if (!deterministicFailure) stream.wakeBackoff = () => settleSleep(true);
         stopSignal.addEventListener("abort", onAbort, { once: true });
       });
     }

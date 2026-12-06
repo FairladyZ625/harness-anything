@@ -20,7 +20,7 @@ import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rp
 import { createUnixSocketTransportServer } from "../src/daemon-host/transport/unix-socket.ts";
 import { readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { fleetFixture, git, initRepo, localAuthFixture } from "./fleet-runtime-recovery.fixtures.ts";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { waitForFleetPublication } from "./fleet-store.fixture.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
@@ -207,15 +207,16 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
         runtimeLaunch: (prepared, persistence) => {
           launchedIn.push(prepared.cwd);
           let output: ((chunk: string) => void) | null = null;
+          const pid = syntheticStoppedPid(launchedIn.length);
           return {
-            pid: 90310,
+            pid,
             onOutput: (listener) => {
               output = listener;
             },
             onErrorOutput: () => undefined,
             onExit: (exit) => {
               cancel = () => {
-                recordStoppedFixtureContainment(persistence, 90310);
+                recordStoppedFixtureContainment(persistence, pid);
                 exit(0);
               };
               finish = () => {
@@ -226,7 +227,7 @@ for (const scenario of ["status", "foreground", "failed", "cancelled", "reconnec
                 output?.(
                   `${JSON.stringify({ type: "thread.started", thread_id: "edge-worker-session" })}\n${JSON.stringify({ type: "item.completed", item: { id: "message", type: "agent_message", text: "edge worker done" } })}\n${JSON.stringify({ type: "turn.completed" })}\n`,
                 );
-                recordStoppedFixtureContainment(persistence, 90310);
+                recordStoppedFixtureContainment(persistence, pid);
                 exit(scenario === "failed" ? 1 : 0);
               };
             },

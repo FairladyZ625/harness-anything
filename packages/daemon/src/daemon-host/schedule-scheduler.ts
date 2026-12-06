@@ -109,10 +109,11 @@ export function makeScheduleScheduler(input: {
     return pending;
   };
 
-  const close = (): void => {
+  const close = (): Promise<void> => {
     closed = true;
     if (timer) clearTimer(timer);
     timer = null;
+    return tail;
   };
 
   async function reconcile(): Promise<void> {

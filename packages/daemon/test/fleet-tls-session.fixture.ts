@@ -118,18 +118,21 @@ export async function fleetFixture(
       repoIds: ["fleet-repo"],
     }),
     host = await openDaemonHost({ daemonId: "fleet-center", userRoot });
-  t.after(async () => {
-    try {
-      await owned.reclaim();
-    } finally {
+  let closePromise: Promise<void> | null = null;
+  const close = (): Promise<void> =>
+    (closePromise ??= (async () => {
       try {
-        await host.close();
+        await owned.reclaim();
       } finally {
-        await owners.close();
-        removeTempRepository(root);
+        try {
+          await host.close();
+        } finally {
+          await owners.close();
+          removeTempRepository(root);
+        }
       }
-    }
-  });
+    })());
+  t.after(close);
   owners.keycloak.accessAdmin("person-owner");
   signInAt(userRoot, "person-owner");
   await host.attachmentsSettled();
@@ -330,11 +333,7 @@ export async function fleetFixture(
           },
         }),
       ),
-    close: async () => {
-      await owned.reclaim();
-      await host.close();
-      removeTempRepository(root);
-    },
+    close,
   };
 }
 export function initRepo(rootDir: string): void {

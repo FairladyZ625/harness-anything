@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import type { PeerRequestV1 } from "@harness-anything/kernel/internal/domain/peer-collaboration.ts";
 import { resolveHarnessLayout, updateDaemonRepo } from "@harness-anything/kernel";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
@@ -98,7 +99,7 @@ function makeCodexLauncher(launchedArgs: (readonly string[])[]) {
     launchedArgs.push([...prepared.args]);
     let output: ((chunk: string) => void) | null = null;
     return {
-      pid: 94100 + currentTurn,
+      pid: syntheticStoppedPid(currentTurn),
       onOutput: (listener: (chunk: string) => void) => {
         output = listener;
       },
@@ -447,7 +448,7 @@ test(
       const currentTurn = turn;
       let output: ((chunk: string) => void) | null = null;
       return {
-        pid: 95100 + currentTurn,
+        pid: syntheticStoppedPid(1000 + currentTurn),
         onOutput: (listener: (chunk: string) => void) => {
           output = listener;
         },

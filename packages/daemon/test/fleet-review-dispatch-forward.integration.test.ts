@@ -14,6 +14,7 @@ import {
 } from "@harness-anything/kernel";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import type { FleetDescriptor } from "../src/daemon-host/fleet/command-protocol.ts";
@@ -127,10 +128,12 @@ test(
       runtimeDiscover: () => [installation()],
       personId: "person-one",
       runtimeLaunch: (prepared, persistence) => {
-        const launched = { dispatchId: persistence.dispatchId, env: prepared.env };
+        const launched = { dispatchId: persistence.dispatchId, env: prepared.env },
+          pid = syntheticStoppedPid(launches.length);
         launches.push(launched);
+        recordStoppedFixtureContainment(persistence, pid);
         return {
-          pid: 93000 + launches.length,
+          pid,
           onOutput: () => undefined,
           onErrorOutput: () => undefined,
           onExit: (listener) => {

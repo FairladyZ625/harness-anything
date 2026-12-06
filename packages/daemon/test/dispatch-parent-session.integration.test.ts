@@ -17,7 +17,11 @@ import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } f
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 
 import { grantTestPolicyGroups } from "./keycloak-policy.fixtures.ts";
-import { recordStoppedFixtureContainment, type FixtureDispatchPersistence } from "./fixtures/runtime-process.ts";
+import {
+  recordStoppedFixtureContainment,
+  syntheticStoppedPid,
+  type FixtureDispatchPersistence,
+} from "./fixtures/runtime-process.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const bindingSessionId = "runtime_89abcdef0123456789abcdef",
@@ -72,7 +76,7 @@ test(
         cwd: request.cwd,
         prompt: request.prompt,
       }),
-      runtimeLaunch: (_prepared, persistence) => fakeProcess(7102, "success", persistence),
+      runtimeLaunch: (_prepared, persistence) => fakeProcess(syntheticStoppedPid(0), "success", persistence),
     });
     try {
       await installSquad(cell);
@@ -139,7 +143,11 @@ test(
       runtimeLaunch: (_prepared, persistence) => {
         const attempt = launches;
         launches += 1;
-        return fakeProcess(7103 + attempt, attempt === 0 ? "converged" : "failed-converged", persistence);
+        return fakeProcess(
+          syntheticStoppedPid(1 + attempt),
+          attempt === 0 ? "converged" : "failed-converged",
+          persistence,
+        );
       },
     });
     try {

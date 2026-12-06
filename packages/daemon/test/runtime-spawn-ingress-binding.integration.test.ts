@@ -16,6 +16,7 @@ import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rp
 import { createUnixSocketTransportServer } from "../src/daemon-host/transport/unix-socket.ts";
 import { cellCodedError } from "../src/daemon-host/repo-cell-errors.ts";
 import { projectedTaskIds } from "../src/daemon-host/repo-cell-receipts.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import {
   allowFixtureRuntimeInstances,
@@ -103,8 +104,10 @@ test("daemon ingress preserves executor-scoped task-bound runtime spawn", { time
       launchedPrompt = prepared.prompt;
       launchedPersistence = persistence;
       launchCount += 1;
+      const pid = syntheticStoppedPid(launchCount);
+      recordStoppedFixtureContainment(persistence, pid);
       return {
-        pid: 4310,
+        pid,
         onOutput: (listener) => {
           queueMicrotask(() =>
             listener(`${JSON.stringify({ type: "thread.started", thread_id: "provider-task-session" })}\n`),
