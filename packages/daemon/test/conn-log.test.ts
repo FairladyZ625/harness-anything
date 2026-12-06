@@ -237,10 +237,7 @@ test("conn log preserves protocol hello frames and aggregates repeated lifecycle
       { method: "repo.task.read", count: 2, maxDurationMs: 2 },
     ],
   );
-  assert.equal(
-    records.filter((record) => record.event === "request" && record.method === "protocol.hello").length,
-    2,
-  );
+  assert.equal(records.filter((record) => record.event === "request" && record.method === "protocol.hello").length, 2);
 });
 
 test("conn log never aggregates writes, failures, or slow routine probes", async (t) => {
