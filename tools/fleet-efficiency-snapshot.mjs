@@ -704,14 +704,12 @@ function taskTelemetry(tasks, nowMs, cwd) {
       const telemetryUnavailableCount = dispatchTelemetry.filter((entry) => tokenTotal(entry) === null).length;
       const workerExecutions = new Set(
         dispatches
-          .filter((dispatch) => dispatch.role === "worker" && typeof dispatch.executionId === "string")
+          .filter((dispatch) => dispatch.role !== "reviewer" && typeof dispatch.executionId === "string")
           .map((dispatch) => dispatch.executionId),
       );
       const reworkCount = Number.isSafeInteger(task.reworkCount)
         ? task.reworkCount
-        : dispatches.some((dispatch) => dispatch.role === undefined)
-          ? null
-          : Math.max(0, workerExecutions.size - 1);
+        : Math.max(0, workerExecutions.size - 1);
       const failedDispatches = dispatches.filter((dispatch) => dispatch.outcome === "failed");
       let consecutiveFailedDispatchCount = 0;
       for (const dispatch of [...dispatches].reverse()) {
@@ -822,7 +820,7 @@ function taskEarlyInterventionAlerts(tasks, telemetry, thresholds, nowMs) {
         const startedAtMs = parseIso(dispatch.startedAt);
         if (startedAtMs === null) return [];
         const elapsedMinutes = Math.max(0, (nowMs - startedAtMs) / 60_000);
-        const isRework = taskTelemetryRow.reworkCount > 0 || task.iteration > 1 || dispatch.attemptIndex > 0;
+        const isRework = taskTelemetryRow.reworkCount > 0 || task.iteration >= 1 || dispatch.attemptIndex > 0;
         const thresholdMinutes = isRework ? thresholds.reworkMinutes : thresholds.implementationMinutes;
         if (elapsedMinutes <= thresholdMinutes) return [];
         const observedAt = parseIso(dispatch.activityObservedAt ?? dispatch.lastObservedAt);

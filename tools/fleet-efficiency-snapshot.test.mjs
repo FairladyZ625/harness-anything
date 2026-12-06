@@ -733,6 +733,64 @@ test("early intervention alerts cover only running implementation and rework thr
   assert.equal(snapshot.alertTriggered, true);
 });
 
+test("production-shaped worker dispatches classify a new execution as rework", () => {
+  const snapshot = buildSnapshot({
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          {
+            taskId: "production-rework",
+            status: "active",
+            dispatches: {
+              status: "ok",
+              value: [
+                {
+                  dispatchId: "first-worker",
+                  executionId: "execution-a",
+                  status: "succeeded",
+                  startedAt: "2026-12-03T20:00:00.000Z",
+                  endedAt: "2026-12-03T20:10:00.000Z",
+                },
+                {
+                  dispatchId: "reviewer",
+                  executionId: "execution-a",
+                  role: "reviewer",
+                  status: "succeeded",
+                  startedAt: "2026-12-03T20:10:00.000Z",
+                  endedAt: "2026-12-03T20:12:00.000Z",
+                },
+                {
+                  dispatchId: "rework-worker",
+                  executionId: "execution-b",
+                  status: "running",
+                  startedAt: "2026-12-03T23:34:00.000Z",
+                  activityObservedAt: "2026-12-03T23:59:00.000Z",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    now: NOW,
+  });
+
+  assert.equal(snapshot.taskTelemetry[0].reworkCount, 1);
+  assert.deepEqual(snapshot.earlyInterventionAlerts, [
+    {
+      taskId: "production-rework",
+      dispatchId: "rework-worker",
+      kind: "rework_over_threshold",
+      elapsedMinutes: 26,
+      thresholdMinutes: 25,
+      idleMinutes: 1,
+      action: "及时检查阻塞，收敛当前执行并准备提交",
+    },
+  ]);
+});
+
 test("early intervention thresholds can be overridden without changing the legacy budget thresholds", () => {
   const thresholds = resolveEarlyInterventionThresholds({
     args: ["--implementation-early-intervention-minutes", "90", "--rework-early-intervention-minutes", "35"],
