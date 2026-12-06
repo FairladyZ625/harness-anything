@@ -48,7 +48,7 @@ function isScope(value) {
   );
 }
 
-function isRepoPrefix(path) {
+function trackedPathExists(path) {
   if (!trackedPrefixes.has(path)) return false;
   let normalized;
   try {
@@ -105,7 +105,7 @@ function scopeCounts(decisions) {
   const standing = decisions.filter((row) => row.decisionClass === "standing_policy");
   const ordinary = decisions.filter((row) => row.decisionClass === "ordinary");
   const modules = (row) => row.appliesTo.modules;
-  const bare = (path) => !path.includes("/") && !isRepoPrefix(path);
+  const bare = (path) => !path.includes("/") && !trackedPathExists(path);
   const withModule = (predicate) => standing.filter((row) => modules(row).some(predicate)).length;
   return {
     inEffect: decisions.length,
@@ -118,8 +118,8 @@ function scopeCounts(decisions) {
     standingPolicyWithNestedModules: withModule((path) => path.includes("/")),
     standingPolicyWithBareModules: withModule(bare),
     standingPolicyBareModuleValues: standing.flatMap(modules).filter(bare).length,
-    standingPolicyWithRepositoryPaths: withModule(isRepoPrefix),
-    standingPolicyWithMissingPaths: withModule((path) => path.includes("/") && !isRepoPrefix(path)),
+    standingPolicyWithRepositoryPaths: withModule(trackedPathExists),
+    standingPolicyWithMissingPaths: withModule((path) => path.includes("/") && !trackedPathExists(path)),
     standingPolicyWithActions: standing.filter((row) => row.appliesTo.actions.length > 0).length,
     ordinaryUnscoped: ordinary.filter((row) => !decisionScopeHasBindings(row.appliesTo)).length,
   };
@@ -156,7 +156,7 @@ function entryIssues(entry, live) {
   if (!isScope(target)) return "targetAppliesTo must contain modules, productLines and optional actions";
   if (scopeFields.some((field) => new Set(target[field]).size !== (target[field]?.length ?? 0)))
     return "targetAppliesTo contains duplicate bindings";
-  const invalidModule = target.modules.find((path) => !isRepoPrefix(path));
+  const invalidModule = target.modules.find((path) => !trackedPathExists(path));
   if (invalidModule !== undefined) return `invalid repository module path ${JSON.stringify(invalidModule)}`;
   if (target.actions?.some((action) => action !== action.toLowerCase() || /[\s\0]/u.test(action)))
     return "action bindings must use the lowercase action index key";
@@ -186,7 +186,7 @@ function entryIssues(entry, live) {
 function manifestIssues(manifest, records) {
   if (manifest?.schema !== manifestSchema || !Array.isArray(manifest.entries))
     throw new Error(`Expected a ${manifestSchema} JSON object with entries.`);
-  const missing = new Map([...records].filter(([, row]) => row.state === "in_effect"));
+  let missing = new Map([...records].filter(([, row]) => row.state === "in_effect"));
   const errors = [];
   for (const entry of manifest.entries) {
     const id = entry?.decisionId;
@@ -196,7 +196,7 @@ function manifestIssues(manifest, records) {
     }
     const error = entryIssues(entry, missing.get(id));
     if (error) errors.push(`${id}: ${error}.`);
-    missing.delete(id);
+    missing = new Map([...missing].filter(([missingId]) => missingId !== id));
   }
   for (const id of [...missing.keys()].sort()) errors.push(`Missing in_effect Decision: ${id}.`);
   return { schema: "decision-standing-policy-manifest-validation/v1", checked: manifest.entries.length, errors };
