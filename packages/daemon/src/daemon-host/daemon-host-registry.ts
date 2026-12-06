@@ -211,11 +211,13 @@ export async function performOpenRegistered(
                 { readonly type: "runtime_session_outcome_observed" }
               >,
             ) => {
+              if (context.closing) return;
               const cell = context.cells.get(repo.repoId);
               if (!cell) {
-                pendingDecisionOutcomes.push(event);
+                if (context.openings.has(repo.repoId)) pendingDecisionOutcomes.push(event);
                 return;
               }
+              if (publishedState === "closed") return;
               settleDecision(event, cell);
             },
           }
