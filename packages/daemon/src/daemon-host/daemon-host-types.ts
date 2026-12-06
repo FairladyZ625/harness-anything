@@ -376,6 +376,7 @@ export interface DaemonHostOpenInput {
     credential: string,
   ) => Promise<import("./runtime-execution-credential.ts").RuntimeExecutionPrincipal>;
   readonly runtimeFile?: string;
+  readonly buildObserver?: import("./build-identity.ts").DaemonBuildObserver;
   /** Enables O(1) in-memory tracked repo metrics instrumentation (disabled by default when metrics are off). */
   readonly metricsEnabled?: boolean;
   /** When true, /readyz requires external/managed identity configuration to be present before advertising ready. */

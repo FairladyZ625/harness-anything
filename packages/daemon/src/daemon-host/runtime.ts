@@ -352,6 +352,7 @@ export async function startDaemon(input: {
     host = await observation.withDaemonObservation(diagnostics.observer, () =>
       openDaemonHost({
         ...input,
+        buildObserver,
         runtimeAuthWarmup: input.runtimeAuthWarmup ?? !process.env.NODE_TEST_CONTEXT,
         endpoint,
         authenticateExecutionPrincipal,

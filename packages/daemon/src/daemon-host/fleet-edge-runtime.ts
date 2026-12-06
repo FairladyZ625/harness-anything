@@ -98,8 +98,9 @@ import {
   forwardFleetEdgeRemoteRuntimeControl,
 } from "./fleet-edge-runtime-control-bridge.ts";
 import type { ReviewerReviewRecoveryInput, RuntimeAgent } from "./runtime-spawn-types.ts";
-import type { JsonObject } from "./protocol/json-rpc-types.ts";
+import { isJsonObject, type JsonObject } from "./protocol/json-rpc-types.ts";
 import { readReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
+import { waitForFleetReplicaRevision } from "./fleet/replica-sync.ts";
 import { runFleetEdgeWrite, transientFleetReceipt } from "./fleet-edge-write.ts";
 import { readScheduleAction, dispatchClaimedSchedule } from "./schedule-action-runtime.ts";
 import { orchestrateRuntimeSessionsAwait } from "./runtime-orchestration.ts";
@@ -1560,7 +1561,8 @@ export function openFleetEdgeRuntime(input: {
               ),
           });
         if (method === "repo.agentRuntime.spawn") {
-          const prepared = action.recovery === undefined ? null : await prepareEdgeRecoverySpawn(action);
+          const prepared =
+            action.recovery === undefined ? null : await prepareEdgeRecoverySpawn(action, connectionSignal);
           if (prepared?.replay) return prepared.replay;
           const spawnPayload = prepared?.payload ?? action;
           const receipt = await withExecutionSignal(connectionSignal, (connectionSignal) =>
@@ -1617,7 +1619,10 @@ export function openFleetEdgeRuntime(input: {
     activeRuntimeCount: () => spawner.activeRuntimeCount(),
   };
 
-  async function prepareEdgeRecoverySpawn(action: JsonObject): Promise<
+  async function prepareEdgeRecoverySpawn(
+    action: JsonObject,
+    connectionSignal?: AbortSignal,
+  ): Promise<
     | { readonly replay: JsonObject; readonly payload?: undefined; readonly recovery?: undefined }
     | {
         readonly replay?: undefined;
@@ -1625,7 +1630,19 @@ export function openFleetEdgeRuntime(input: {
         readonly recovery: Exclude<ReturnType<typeof admitTaskDispatch>, { kind: "replay" }>["recovery"];
       }
   > {
-    const { request } = context();
+    const { request, centerWriteWaitMs } = context(),
+      expectedVersion = isJsonObject(action.recovery) ? action.recovery.expectedVersion : undefined;
+    // The owner can read the resolved task on the center before the resident stream applies it here.
+    if (typeof expectedVersion === "number" && Number.isSafeInteger(expectedVersion) && expectedVersion > 0) {
+      const timeout = AbortSignal.timeout(centerWriteWaitMs);
+      await timeDispatchStage("replica_wait", () =>
+        waitForFleetReplicaRevision(
+          request,
+          expectedVersion,
+          connectionSignal ? AbortSignal.any([connectionSignal, timeout]) : timeout,
+        ),
+      );
+    }
     await pullRuntimeReplica();
     const admitted = await readRuntimeProjection(request, (projection) =>
       admitTaskDispatch({

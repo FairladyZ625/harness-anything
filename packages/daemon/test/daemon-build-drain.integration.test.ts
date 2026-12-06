@@ -717,7 +717,7 @@ test("a stop whose repository drain stalls still exceeds its shutdown deadline",
 });
 
 test(
-  "an immediately exiting successor leaves the incumbent pid serving the unavailable disk build",
+  "an immediately exiting successor leaves the daemon alive without announcing an unmanaged drain",
   { timeout: 300_000 },
   async () => {
     const parent = mkdtempSync(path.join(tmpdir(), "ha-daemon-successor-exits-")),
@@ -761,17 +761,13 @@ test(
       await waitUntil(() => recovered !== undefined && readDaemonPid(userRoot, daemonId) === originalPid);
 
       const status = await requestDaemonJsonRpcAt(endpoint, "daemon.status", {}, 2_000, 2_000, undefined, true);
-      console.log(JSON.stringify({ recoveredDaemonStatus: status }));
       assert.equal(status.ok, true, JSON.stringify(status));
       assert.equal(status.pid, originalPid, JSON.stringify(status));
-      assert.deepEqual(
-        {
-          code: (status.daemonBuild as Record<string, unknown>).code,
-          loadedBuildId: (status.daemonBuild as Record<string, unknown>).loadedBuildId,
-          diskBuildId: (status.daemonBuild as Record<string, unknown>).diskBuildId,
-        },
-        { code: "daemon_build_stale", loadedBuildId: "build-a", diskBuildId: "build-b" },
-      );
+      const build = status.build as Record<string, unknown>;
+      assert.equal(build.loadedBuildId, "build-a");
+      assert.equal(build.diskBuildId, "build-b");
+      assert.equal(build.drifted, true);
+      assert.equal(status.daemonBuild, undefined, "disabled supersession must not announce an active drain");
     } finally {
       await recovered?.stop();
       await daemon?.stop();
