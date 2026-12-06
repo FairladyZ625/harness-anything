@@ -29,6 +29,7 @@ import {
   readEdgeRuntimeRepository,
   readEdgeRuntimeSessions,
   readFleetRuntimeSessionsPaged,
+  waitForLocalReplicaChange,
 } from "./fleet-edge-runtime-read.ts";
 import { repositoryRuntimeReads } from "./repository-runtime-reads.ts";
 export { createFleetEdgeRuntimeWorkQueue, readEdgeRuntimeSessions, readFleetRuntimeSessionsPaged };
@@ -57,7 +58,7 @@ import {
 import { executionCredentialRejected } from "./runtime-execution-credential.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, watch } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   assertTransitionDocumentReady,
@@ -76,14 +77,14 @@ import { resolveSquadDispatch } from "./agent-entities.ts";
 import { readProjectedAgentDeclaration } from "./agent-declaration-resolution.ts";
 import { mergeRepositoryLocalSettings, readLocalState } from "./repo-cell-settings-state.ts";
 import {
-  readFleetRepositoryMetadataClient,
+  readFleetRepositoryMetadataClient as peerReadFleetRepositoryMetadataClient,
   runFleetEdgeRetry,
   runFleetEdgeRuntimeArchiveClient,
   runFleetRuntimeEventClient,
-  readFleetOperationalClient,
+  readFleetOperationalClient as peerReadFleetOperationalClient,
   runFleetScheduleCommandClient,
   runFleetTaskCommandClient,
-  runFleetEdgeUploadClient,
+  runFleetEdgeUploadClient as peerRunFleetEdgeUploadClient,
   runFleetEdgeTaskCommand,
 } from "./fleet-edge-write.ts";
 import { applyFleetMirrorCut, locateFleetMirrorView } from "./fleet-edge-mirror.ts";
@@ -105,7 +106,7 @@ import type { ReviewerReviewRecoveryInput, RuntimeAgent } from "./runtime-spawn-
 import { isJsonObject, type JsonObject } from "./protocol/json-rpc-types.ts";
 import { readReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
 import { waitForFleetReplicaRevision } from "./fleet/replica-sync.ts";
-import { runFleetEdgeWrite, transientFleetReceipt } from "./fleet-edge-write.ts";
+import { runFleetEdgeWrite as peerRunFleetEdgeWrite, transientFleetReceipt } from "./fleet-edge-write.ts";
 import { readScheduleAction, dispatchClaimedSchedule } from "./schedule-action-runtime.ts";
 import { orchestrateRuntimeSessionsAwait } from "./runtime-orchestration.ts";
 import { prepareScheduleOccurrenceWorkspace, scheduleSettlementDetail } from "./schedule-occurrence-workspace.ts";
@@ -144,53 +145,6 @@ export interface FleetEdgeRuntimeRequest {
 type FleetRuntimeLocation = Omit<FleetEdgeRuntimeRequest["payload"], "method" | "action">;
 type RuntimePorts = Omit<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds"> &
   Partial<Pick<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds">>;
-const localReplicaWaitBackstopMs = daemonProtocolFleetPolicy.defaultValue.fleet.localReplicaWaitBackstopMs;
-
-/**
- * Replica changes are a wake hint; each wake re-reads settlement from the edge view.
- */
-function waitForLocalReplicaChange(
-  viewRoot: string,
-  repoId: string,
-  nodeId: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (signal?.aborted)
-    return Promise.reject(signal.reason ?? new Error("The connection that parked this wait closed."));
-  const viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let watcher: ReturnType<typeof watch> | undefined;
-    const cleanup = (): void => {
-      clearTimeout(timer);
-      watcher?.close();
-      signal?.removeEventListener("abort", onAbort);
-    };
-    const finish = (error?: unknown): void => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (error === undefined) resolve();
-      else reject(error);
-    };
-    const onAbort = (): void => finish(signal?.reason ?? new Error("The connection that parked this wait closed."));
-    const timer = setTimeout(() => finish(), localReplicaWaitBackstopMs);
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    if (existsSync(viewDir)) {
-      try {
-        watcher = watch(viewDir, { persistent: false }, (_event, filename) => {
-          if (filename === undefined || String(filename) === "current.json") finish();
-        });
-        watcher.on("error", () => finish());
-      } catch (error) {
-        cleanup();
-        throw error;
-      }
-    }
-  });
-}
-
 export function openFleetEdgeRuntime(input: {
   readonly resolveLocation: () => FleetRuntimeLocation;
   readonly readAccessToken: (
@@ -263,12 +217,26 @@ export function openFleetEdgeRuntime(input: {
       if (Date.parse(execution.expiresAt) <= nowMs) executionCredentials.delete(runtimeSessionId);
   };
   const trustedScheduleAgents = new Map<string, RuntimeAgent>();
-  const workQueue = createFleetEdgeRuntimeWorkQueue((error) => {
-    console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
-    ready = null;
-    adoptedOnce = false;
-  });
-  const schedule = workQueue.schedule;
+  const workQueue = createFleetEdgeRuntimeWorkQueue(
+    (error, report) => {
+      if (report) console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
+      ready = null;
+      adoptedOnce = false;
+    },
+    {
+      onRecovered: (failures) => {
+        console.info(`[fleet-edge-runtime] Pending runtime work recovered after ${failures} failure(s).`);
+      },
+    },
+  );
+  const { schedule, centerCall } = workQueue;
+  const runFleetEdgeWrite: typeof peerRunFleetEdgeWrite = (options) => centerCall(peerRunFleetEdgeWrite(options));
+  const readFleetOperationalClient: typeof peerReadFleetOperationalClient = (options) =>
+    centerCall(peerReadFleetOperationalClient(options));
+  const readFleetRepositoryMetadataClient: typeof peerReadFleetRepositoryMetadataClient = (options) =>
+    centerCall(peerReadFleetRepositoryMetadataClient(options));
+  const runFleetEdgeUploadClient: typeof peerRunFleetEdgeUploadClient = (options) =>
+    centerCall(peerRunFleetEdgeUploadClient(options));
   const runScheduleCommand: typeof runFleetScheduleCommandClient = async (options) => {
     const { request, centerWriteWaitMs } = context();
 
@@ -456,7 +424,7 @@ export function openFleetEdgeRuntime(input: {
     const result = await runFleetEdgeTaskCommand({
       timeoutMs: centerWriteWaitMs + daemonProtocolFleetPolicy.defaultValue.fleet.taskContentTimeoutMs,
       readOnly: false,
-      write: taskCommand,
+      write: () => centerCall(taskCommand()),
       settle: () =>
         runFleetEdgeWrite({
           viewRoot: request.viewRoot,
@@ -1612,6 +1580,7 @@ export function openFleetEdgeRuntime(input: {
             connectionSignal,
             readAccessToken: input.readAccessToken,
             refreshRejectedToken,
+            readOperational: readFleetOperationalClient,
           });
         }
         return (await readFleetOperationalClient({
