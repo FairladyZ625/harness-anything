@@ -2465,7 +2465,33 @@
         "order": 0
       }
     ],
-    "judgments": []
+    "judgments": [
+      {
+        "id": "daemon/task-progress#validateFactStillHoldsAttestations",
+        "symbol": "packages/daemon/src/daemon-host/repo-cell-task-progress.ts#validateFactStillHoldsAttestations",
+        "declaration": "function",
+        "inputs": [
+          "cell: Pick<RepoCellOperationalContext, cellCodedError>",
+          "value: unknown"
+        ],
+        "output": "readonly FactStillHoldsAttestation[]",
+        "failureCodes": [
+          "invalid_command"
+        ],
+        "explain": "Validate complete fact-holds input before automatic submission so malformed owner evidence cannot cause writes.",
+        "consumers": [
+          "packages/daemon/src/daemon-host/repo-cell-command-run.ts",
+          "packages/daemon/src/daemon-host/repo-cell-task-progress.ts"
+        ],
+        "sources": [
+          {
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/repo-cell-task-progress.ts#validateFactStillHoldsAttestations:4a568d9caedb90433f3d57591e43f53f",
+            "route": "task-complete"
+          }
+        ],
+        "order": 0
+      }
+    ]
   },
   "vertical-declaration": {
     "contracts": [
