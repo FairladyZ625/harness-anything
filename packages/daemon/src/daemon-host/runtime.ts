@@ -154,13 +154,14 @@ export async function startDaemon(input: {
   let buildDrainRecheck: ReturnType<typeof setInterval> | undefined;
   let fleetDrainExpired = false;
   const runtimeProcessPids = new Map<string, number>();
+  const hasRemoteEdge = (): boolean =>
+    readDaemonRegistry({ userRoot: input.userRoot }).repos.some(
+      (repo) => repo.state === "enabled" && repo.mode === "remote-edge",
+    );
   const canSupersedeBuild = (): boolean => {
     const build = buildObserver.status();
     if (!build.drifted || input.buildSupersessionEnabled === false) return false;
-    const remoteEdge = readDaemonRegistry({ userRoot: input.userRoot }).repos.some(
-      (repo) => repo.state === "enabled" && repo.mode === "remote-edge",
-    );
-    if (!remoteEdge) return true;
+    if (!hasRemoteEdge()) return true;
     const state = readEdgeUpgradeState(input.userRoot);
     const pid = readLockPid(edgeAutoUpgradeLockPath(input.userRoot));
     return (
@@ -458,6 +459,7 @@ export async function startDaemon(input: {
           recordTraffic,
           buildDrainStatus,
           buildDraining,
+          reportInactiveBuildDrift: () => input.buildSupersessionEnabled === false && !hasRemoteEdge(),
           stopping: () => stopping,
           onRequestStarted: () => {
             activeRequests += 1;
