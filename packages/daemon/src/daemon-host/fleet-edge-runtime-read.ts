@@ -13,7 +13,7 @@ import type { RuntimeSessionSelection } from "./runtime-spawn-types.ts";
 import { taskDispatchesPayloadFromCell } from "@harness-anything/application/internal/queries/repo-cell-read-payloads.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import { requiredCellText } from "./repo-cell-settlement.ts";
-import { runDaemonRetry } from "./daemon-retry.ts";
+import { runDaemonRetry, transientNetworkFailure } from "./daemon-retry.ts";
 import { fleetEdgeBackoffMs, readFleetOperationalClient, retryableEdgeError } from "./fleet-edge-write.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import type { FleetEdgeConfig } from "./client/fleet-edge-config.ts";
@@ -97,6 +97,7 @@ const connectionFailureCode =
 function isCenterConnectionFailure(error: unknown): boolean {
   const code = runtimeErrorCode(error);
   return (
+    transientNetworkFailure(error) ||
     connectionFailureCode.test(code ?? "") ||
     (error instanceof Error &&
       (connectionFailureCode.test(error.message) ||
@@ -152,7 +153,6 @@ export function createFleetEdgeRuntimeWorkQueue(
     const scheduled = tail.then(async () => {
       if (closed) return;
       await work();
-      centerReached();
     });
     tail = scheduled.then(
       () => undefined,
@@ -174,7 +174,6 @@ export function createFleetEdgeRuntimeWorkQueue(
   };
   return {
     schedule,
-    centerReached,
     centerCall: async <Result>(request: Promise<Result>): Promise<Result> => {
       const result = await request;
       centerReached();

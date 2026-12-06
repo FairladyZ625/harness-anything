@@ -93,7 +93,12 @@ test("fleet-edge work queue throttles repeated errors and resets backoff after r
   assert.equal(controlled.delays[0]!.delayMs, 2_000);
   assert.equal(logged.length, 1);
 
-  controlled.queue.centerReached();
+  const localWork = controlled.queue.schedule(() => undefined);
+  controlled.advance();
+  await localWork;
+  assert.deepEqual(recovered, [], "local work success does not prove Center recovery");
+
+  await controlled.queue.centerCall(Promise.resolve(undefined));
   await controlled.queue.drain();
   assert.deepEqual(recovered, [1], "an observed Center success cancels the active backoff immediately");
 
@@ -109,9 +114,7 @@ test("fleet-edge work queue throttles repeated errors and resets backoff after r
   }
   assert.equal(logged.length, 2, "same-kind failures inside the cooldown do not repeat the log");
 
-  const successfulWork = controlled.queue.schedule(() => undefined);
-  controlled.advance();
-  await successfulWork;
+  await controlled.queue.centerCall(Promise.resolve(undefined));
   assert.deepEqual(recovered, [1, 5]);
 
   const afterRecovery = controlled.queue.schedule(() => {
@@ -136,11 +139,25 @@ test("fleet-edge work queue leaves non-network failures immediate", async () => 
   controlled.queue.close();
 });
 
-test("fleet-edge work queue classifies a wrapped network error by its underlying code", async (context) => {
+test("fleet-edge work queue backs off timeout, refusal, and unreachable network errors", async (context) => {
+  for (const code of ["ETIMEDOUT", "ECONNREFUSED", "ENETUNREACH"]) {
+    const controlled = controlledQueue(() => undefined);
+    context.after(() => controlled.queue.close());
+    const failure = controlled.queue.schedule(() => {
+      throw codedError(code);
+    });
+    await assert.rejects(failure, new RegExp(code, "u"));
+    await waitForDelays(controlled.delays, 1);
+    assert.equal(controlled.delays[0]!.delayMs, 2_000, code);
+    controlled.queue.close();
+  }
+});
+
+test("fleet-edge work queue classifies a wrapped network error by its cause", async (context) => {
   const controlled = controlledQueue(() => undefined);
   context.after(() => controlled.queue.close());
   const failure = controlled.queue.schedule(() => {
-    throw new Error("Runtime recovery failed: [ECONNREFUSED] center is offline");
+    throw new Error("Runtime recovery failed while reaching the Center.", { cause: codedError("ECONNREFUSED") });
   });
   await assert.rejects(failure, /ECONNREFUSED/u);
   await waitForDelays(controlled.delays, 1);
