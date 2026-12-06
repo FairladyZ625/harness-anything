@@ -663,7 +663,7 @@ export function makeTaskQueryReadModel(input: {
         hasMoreOverlapCandidates &&
         overlapCandidates.length < MAX_OVERLAP_CANDIDATE_TASKS,
       surfaceOverlapRead =
-        (overlapCandidates.length > 1 || hasMoreOverlapCandidates)
+        overlapCandidates.length > 1 || hasMoreOverlapCandidates
           ? rescanOverlapCandidates
             ? findConcurrentTaskSurfaceOverlaps(projection)
             : findConcurrentTaskSurfaceOverlaps(projection, {

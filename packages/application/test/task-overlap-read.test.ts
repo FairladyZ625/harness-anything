@@ -11,7 +11,6 @@ import {
   findConcurrentTaskSurfaceOverlaps,
   MAX_COMMITTED_BUNDLE_PATHS,
   readReceiptOverlapCandidates,
-  type ConcurrentTaskSurfaceOverlapCandidate,
 } from "../src/queries/task-overlap-read.ts";
 
 const cut = { status: "ready" as const, watermark: 7, sourceRevision: 7 };
