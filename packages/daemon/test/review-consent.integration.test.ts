@@ -15,7 +15,7 @@ import {
 import { makeTaskEventReader } from "@harness-anything/storage";
 
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
-import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
+import { policyTestRealm, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
@@ -576,6 +576,157 @@ test("review-consent reads a ledger report when authored-tree materialization is
         .outcome,
       "applied",
     );
+  } finally {
+    await cell?.close();
+    removeTempRepository(rootDir);
+  }
+});
+
+// dec_DD232DD28712672DE20E7D19DE CH1: authenticated remote-edge personal sessions complete owner
+// review-consent; agent sessions and unscoped clients are refused with edge-executable guidance.
+test("remote-edge personal session completes review-consent while agent and unscoped sessions are refused without center-machine hints", async () => {
+  const rootDir = workspace("edge-owner-consent"),
+    repoId = workspaceId("edge-owner-consent"),
+    taskId = "task_801b0591c46c00d5d54d48756a",
+    executionId = "exe_12b8886808a85a3bde2e77d149",
+    reviewId = "review-dispatch_fbb0b0ed411da78331970d5d",
+    nodeId = "abfb4d23",
+    localWorker = binding("edge-consent-worker"),
+    reviewer = withPolicyGroup(
+      {
+        actor: { principal: { personId: "person-reviewer" }, executor: { kind: "agent" as const, id: "arbiter" } },
+        source: "local" as const,
+      },
+      "maintainer",
+    ),
+    edgeOwnerBase = withPolicyGroup(
+      {
+        actor: { principal: { personId: "person-owner" }, executor: null },
+        source: { kind: "node" as const, nodeId },
+      },
+      "admin",
+    );
+  policyTestRealm.keycloak.node(nodeId, "person-owner");
+  policyTestRealm.keycloak.interactiveSession(
+    "person-owner",
+    nodeId,
+    policyTestRealm.url,
+    edgeOwnerBase.keycloakAuthorization.session.accessToken,
+    `harness-node-${nodeId}`,
+    "openid profile email offline_access consent",
+  );
+  const edgeSession = (azp: string | undefined, scopes: readonly string[]) => ({
+    ...edgeOwnerBase,
+    keycloakAuthorization: {
+      ...edgeOwnerBase.keycloakAuthorization,
+      session: {
+        ...edgeOwnerBase.keycloakAuthorization.session,
+        ...(azp ? { azp } : {}),
+        scopes,
+      },
+    },
+  });
+  let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+  try {
+    cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "edge-owner-consent" });
+    const created = await cell.run({ kind: "task-create", taskId, title: "Edge owner review consent" }, localWorker);
+    await waitForFixturePublication(cell, created.opId, localWorker);
+    const packagePath = String((created as Record<string, unknown>).packagePath);
+    await realizeTaskPlanFixture(rootDir, packagePath, (planPath) =>
+      cell!.run({ kind: "doc-submit", paths: [planPath] }, localWorker),
+    );
+    await cell.run({ kind: "task-start", taskId, executionId }, localWorker);
+    writeCloseout(rootDir, packagePath);
+    assert.equal((await cell.run({ kind: "task-submit", taskId, executionId }, localWorker)).outcome, "applied");
+    writeFileSync(
+      path.join(rootDir, "review.json"),
+      JSON.stringify({
+        verdict: "approved",
+        reason: "Independent review passed.",
+        evidenceChecked: ["tests"],
+        findings: [],
+        resolutions: [],
+      }),
+    );
+    writeReviewReport(rootDir, packagePath, reviewId);
+    assert.equal(
+      (
+        await cell.run(
+          { kind: "task-review-execution", taskId, executionId, reviewId, fromFile: "review.json" },
+          reviewer,
+        )
+      ).outcome,
+      "applied",
+    );
+
+    const consentAction = { kind: "task-review-consent", taskId, executionId, reviewId } as const;
+
+    // 1. Negative case: stale edge personal session (before consent scope was attached) is refused
+    //    with edge-executable re-login guidance and never tells the owner to use the center machine.
+    const staleEdge = await cell.run(
+      consentAction,
+      edgeSession(`harness-node-${nodeId}`, ["openid", "profile", "email", "offline_access"]),
+    );
+    assert.equal(staleEdge.outcome, "op_rejected", JSON.stringify(staleEdge));
+    assert.equal(staleEdge.code, "human_confirmation_required", JSON.stringify(staleEdge));
+    assert.doesNotMatch(String(staleEdge.rejectionExplanation), /center machine|on the center|canonical checkout/iu);
+    assert.doesNotMatch(String(staleEdge.rejectionExplanation), /does not grant consent scope/iu);
+    assert.match(String(staleEdge.rejectionExplanation), /ha bootstrap --operation login/u);
+    assert.deepEqual(staleEdge.nextActions, [
+      "ha bootstrap --operation login",
+      `ha task review-consent ${taskId} --execution-id ${executionId} --review-id ${reviewId}`,
+    ]);
+    assert.doesNotMatch(String(staleEdge.diagnostic?.expectation), /center machine|on the center|canonical checkout/iu);
+    assert.match(String(staleEdge.diagnostic?.expectation), /ha bootstrap --operation login/u);
+
+    // 2. Negative case: agent runtime execution credential cannot consent on behalf of the owner.
+    const agentPrincipal = {
+      personId: "person-owner",
+      repoId,
+      runtimeSessionId: "runtime_agent_edge",
+      dispatchId: "dispatch_agent_edge",
+      taskId,
+      executionId,
+      role: "implementation" as const,
+      source: { kind: "node" as const, nodeId },
+      expiresAt: "2099-01-01T00:00:00.000Z",
+    };
+    await policyTestRealm.keycloak.fetch(`${policyTestRealm.url}/admin/realms/harness/clients`, {
+      method: "POST",
+      headers: { authorization: "Bearer center-token", "content-type": "application/json" },
+      body: JSON.stringify({
+        clientId: `harness-execution-${agentPrincipal.dispatchId}`,
+        enabled: true,
+        serviceAccountsEnabled: true,
+        fullScopeAllowed: false,
+        attributes: { harness_execution_principal: JSON.stringify(agentPrincipal) },
+      }),
+    });
+    const agentRefused = await cell.run(consentAction, {
+      ...edgeSession(`harness-node-${nodeId}`, ["openid", "profile", "email", "offline_access", "consent"]),
+      actor: { principal: { personId: "person-owner" }, executor: null },
+      executionPrincipal: agentPrincipal,
+    });
+    assert.equal(agentRefused.outcome, "op_rejected", JSON.stringify(agentRefused));
+    assert.equal(agentRefused.code, "execution_credential_rejected", JSON.stringify(agentRefused));
+    assert.doesNotMatch(String(agentRefused.rejectionExplanation), /center machine|on the center|canonical checkout/iu);
+
+    // 3. Positive case: authenticated remote-edge personal session with consent scope completes consent.
+    const consented = await cell.run(
+      consentAction,
+      edgeSession(`harness-node-${nodeId}`, ["openid", "profile", "email", "offline_access", "consent"]),
+    );
+    assert.equal(consented.outcome, "applied", JSON.stringify(consented));
+    const consentEvent = makeTaskEventReader({ repoId, rootDir }).readEvent(String(consented.opId));
+    assert.equal(consentEvent?.type, "review_consent_recorded");
+    if (consentEvent?.type === "review_consent_recorded") {
+      assert.deepEqual(consentEvent.payload.consent.source, { kind: "node", nodeId });
+      assert.deepEqual(consentEvent.payload.consent.actor, {
+        principal: { personId: "person-owner" },
+        executor: null,
+      });
+      assert.equal(consentEvent.payload.azp, `harness-node-${nodeId}`);
+    }
   } finally {
     await cell?.close();
     removeTempRepository(rootDir);

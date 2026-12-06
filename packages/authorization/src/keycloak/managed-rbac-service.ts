@@ -305,6 +305,8 @@ export class ManagedRbacService {
             : "domain",
       });
       this.#ports.restoreAccessAdminJournal?.(result.edgeJoinJournal);
+      const { accessToken, adapter } = await this.#centerAdminContext(this.#readManagedConfig());
+      await adapter.syncLoginClients(accessToken);
       return result;
     }
     const started = Date.now();

@@ -12,10 +12,11 @@ import { fleetFixture, git, localAuthFixture, rawPeer } from "./fleet-tls-sessio
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import type { FleetFrameV1 } from "../src/daemon-host/fleet/command-protocol.ts";
 
-// dec_E610E1D99A39003886D1B5EE7C CH1: user consent through an authorized OAuth client.
-for (const recovery of ["authorized-node", "center-personal-session"] as const)
+// dec_E610E1D99A39003886D1B5EE7C CH1 / dec_DD232DD28712672DE20E7D19DE CH1: user consent through
+// an authorized OAuth client or an authenticated edge personal session; refusals point to edge login.
+for (const recovery of ["authorized-node", "edge-personal-session"] as const)
   test(
-    `only a consent-scoped client can consent remotely; recovery via ${recovery}`,
+    `only a consent-scoped personal session can consent remotely; recovery via ${recovery}`,
     { timeout: 30_000 },
     async (t) => {
       const fixture = await fleetFixture(t, undefined, "strict", true, "high");
@@ -127,17 +128,24 @@ for (const recovery of ["authorized-node", "center-personal-session"] as const)
           if (opId === "consent-from-node" || opId === "gui-consent-from-node") {
             assert.equal(result.schema, "fleet.task.result/v1");
             if (result.schema === "fleet.task.result/v1") {
-              assert.match(String(result.receipt?.rejectionExplanation), /center machine/u);
+              assert.doesNotMatch(
+                String(result.receipt?.rejectionExplanation),
+                /center machine|on the center|canonical checkout|does not grant consent scope/iu,
+              );
+              assert.match(String(result.receipt?.rejectionExplanation), /ha bootstrap --operation login/u);
               assert.match(
                 String(result.receipt?.rejectionExplanation),
                 new RegExp(`ha task review-consent ${taskId}`, "u"),
               );
               assert.deepEqual(result.receipt?.nextActions, [
+                "ha bootstrap --operation login",
                 `ha task review-consent ${taskId} --execution-id ${executionId} --review-id ${reviewId}`,
               ]);
               const diagnostic = result.receipt?.diagnostic as Record<string, unknown>;
               assert.equal(diagnostic?.field, "consentScope");
               assert.match(String(diagnostic?.expectation), /consent scope/u);
+              assert.doesNotMatch(String(diagnostic?.expectation), /center machine|on the center|canonical checkout/iu);
+              assert.match(String(diagnostic?.expectation), /ha bootstrap --operation login/u);
               assert.match(String(diagnostic?.actual), new RegExp(nodeId, "u"));
               assert.match(String(diagnostic?.actual), /missing consent scope/u);
             }
@@ -170,20 +178,21 @@ for (const recovery of ["authorized-node", "center-personal-session"] as const)
       });
       assert.equal(fixture.eventCount(), before, "the task stays open without a consent");
 
+      const edge = await fleetEdgeHostFixture(t, fixture, {
+          centerPort: center.port,
+          nodeId,
+          repoId,
+          personId: "person-owner",
+          credential: "machine-secret",
+        }),
+        dirtyReport = `${fixture.packagePath}/artifacts/reports/dispatch_edge_only.md`;
+      await edge.command({ kind: "task-show", taskId });
+      mkdirSync(path.dirname(path.join(edge.edgeRoot, "harness", ...dirtyReport.split("/"))), { recursive: true });
+      writeFileSync(
+        path.join(edge.edgeRoot, "harness", ...dirtyReport.split("/")),
+        "# Local edge report\n\nThis report has not been synchronized.\n",
+      );
       if (recovery === "authorized-node") {
-        const edge = await fleetEdgeHostFixture(t, fixture, {
-            centerPort: center.port,
-            nodeId,
-            repoId,
-            credential: "machine-secret",
-          }),
-          dirtyReport = `${fixture.packagePath}/artifacts/reports/dispatch_edge_only.md`;
-        await edge.command({ kind: "task-show", taskId });
-        mkdirSync(path.dirname(path.join(edge.edgeRoot, "harness", ...dirtyReport.split("/"))), { recursive: true });
-        writeFileSync(
-          path.join(edge.edgeRoot, "harness", ...dirtyReport.split("/")),
-          "# Local edge report\n\nThis report has not been synchronized.\n",
-        );
         const consent = await runFleetEdgeTask(
           {
             payload: {
@@ -196,15 +205,36 @@ for (const recovery of ["authorized-node", "center-personal-session"] as const)
           "domain",
         );
         assert.equal(consent.outcome, "applied", JSON.stringify(consent));
-        assert.equal(
-          locateFleetMirrorView(edge.viewRoot, repoId, nodeId, { entryPaths: [dirtyReport] })?.entries.has(dirtyReport),
-          false,
-          "the edge-only report must not be published by review consent",
-        );
       } else {
-        // The destination named by the refusal is a real center writer using the owner's personal session.
-        await applied({ kind: "task-review-consent", taskId, executionId, reviewId }, localAuthFixture());
+        // The destination named by the refusal is re-signing in on the edge node so the personal
+        // session carries the active node client's default consent scope.
+        fixture.owners.keycloak.interactiveSession(
+          "person-owner",
+          nodeId,
+          fixture.owners.url,
+          `device-token-${nodeId}`,
+          `harness-node-${nodeId}`,
+          "openid profile email offline_access consent",
+        );
+        edge.signIn("person-owner");
+        const consent = await edge.command({ kind: "task-review-consent", taskId, executionId, reviewId });
+        assert.equal(consent.outcome, "applied", JSON.stringify(consent));
+        const edgeFact = await edge.command({
+          kind: "fact-record",
+          taskId,
+          statement: "Edge fact record skips dirty unleased task-package docs.",
+          evidenceSource: "harness/harness.yaml",
+          confidence: "high",
+          memoryClass: "episodic",
+          memoryTags: [],
+        });
+        assert.equal(edgeFact.outcome, "applied", JSON.stringify(edgeFact));
       }
+      assert.equal(
+        locateFleetMirrorView(edge.viewRoot, repoId, nodeId, { entryPaths: [dirtyReport] })?.entries.has(dirtyReport),
+        false,
+        "the edge-only report must not be published by review consent",
+      );
       const store = openSqliteEventStore({ rootInput: fixture.repo, repoId, readOnly: true });
       try {
         const consent = store.events().findLast((event) => event.type === "review_consent_recorded");
@@ -212,10 +242,10 @@ for (const recovery of ["authorized-node", "center-personal-session"] as const)
         const payload = consent.payload as { azp: string; consent: { actor: unknown; source: unknown } },
           value = payload.consent;
         assert.deepEqual(value.actor, { principal: { personId: "person-owner" }, executor: null });
-        if (recovery === "authorized-node") assert.equal(payload.azp, "web-bff");
+        assert.equal(payload.azp, recovery === "authorized-node" ? "web-bff" : `harness-node-${nodeId}`);
         assert.equal(validSnapshotConsent(value), true, "the public v1 consent DTO retains its previous shape");
         assert.equal(Object.hasOwn(value, "azp"), false);
-        assert.deepEqual(value.source, recovery === "authorized-node" ? { kind: "node", nodeId } : "local");
+        assert.deepEqual(value.source, { kind: "node", nodeId });
       } finally {
         store.close();
       }
