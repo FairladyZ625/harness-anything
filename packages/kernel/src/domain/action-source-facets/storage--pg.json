@@ -2,13 +2,6 @@
   "sources": {
     "daemon-local-state": [
       {
-        "candidateId": "action:packages/storage:packages/storage/src/pg/pg-git-outbox-publisher.ts#attachPgGitFollower.prepareConfirmedFollower.requirePreviousPaths:250ce9f0b3f0ac046e6ed592a799bd39",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
-        "order": 1291
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/pg/pg-relation-cycle-audit.ts#refreshPgRelationCycleAuditPage:074e64443e1e98ffd6fabadeda042050",
         "route": "daemon-local-state",
         "role": "technical-port",

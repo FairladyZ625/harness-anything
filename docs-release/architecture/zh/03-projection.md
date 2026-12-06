@@ -17,7 +17,7 @@ watermark，cold rebuild 重放同一段已接受历史。读取者观察已安�
 `objects/sha256/`；只从 Markdown 或 Git 重建会遗漏尚未完成 Git 发布的已接受命令。
 
 切换验收对固定接受 cut 做两次 cold rebuild 并比较结果。独立台账对账还要验证不可变导入前缀、
-metadata、行 digest、command outcomes、必需对象和真实 Git follower 回读。
+metadata、行 digest、command outcomes 与必需对象。单机 SQLite 配置 Git follower 时还检查真实 Git 回读。
 两个读取器互相比较同一个数据库，不能证明导入保留了原始来源。
 
 实现依据：`packages/storage/src/projection/rebuildable-task-projection-factory.ts` 与

@@ -46,7 +46,7 @@ export interface ReceiptAcceptanceFields {
   readonly status: (typeof receiptAcceptanceStatuses)[number];
   readonly acceptance: ReceiptAcceptance | null;
   readonly projection: ReceiptFacet;
-  readonly git: ReceiptGitFacet;
+  readonly git?: ReceiptGitFacet;
   readonly worktree: ReceiptFacet;
   readonly replica: ReceiptFacet;
   readonly wait?: {
@@ -69,7 +69,8 @@ export function unsatisfiedReceiptPredicates(
   predicates: readonly ReceiptWaitPredicate[],
 ): readonly ReceiptWaitPredicate[] {
   const target = receipt.acceptance?.cut;
-  const covers = (facet: ReceiptFacet): boolean =>
+  const covers = (facet: ReceiptFacet | undefined): boolean =>
+    !!facet &&
     !!target &&
     facet.state === "verified" &&
     !!facet.cut &&
@@ -132,6 +133,7 @@ export function validateReceiptAcceptance(value: Readonly<Record<string, unknown
       errors.push("accepted_durable requires a committed acceptance interval");
   } else if (value.acceptance !== null) errors.push("unaccepted receipt requires acceptance:null");
   for (const name of ["projection", "git", "worktree", "replica"] as const) {
+    if (name === "git" && !(name in value)) continue;
     const facet = value[name],
       fields = ["state", "cut", ...(name === "git" ? ["commitSha"] : [])];
     if (

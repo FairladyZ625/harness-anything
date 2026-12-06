@@ -69,6 +69,7 @@ export function makeRepoReadRuntime(
     | "userRoot"
     | "storage"
     | "mode"
+    | "ledgerMode"
     | "authoredBranch"
     | "now"
     | "runtimeInstances"
@@ -83,6 +84,7 @@ export function makeRepoReadRuntime(
   input = { ...input, storage: nodeMaterializationStorage(input) };
   type LedgerReader = ReturnType<typeof makeTaskEventReader>;
   const ledgerOptions = {
+    mode: input.ledgerMode ?? input.mode,
     repoId: input.repoId,
     rootDir: input.rootDir,
     authoredBranch: input.authoredBranch,

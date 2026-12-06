@@ -964,6 +964,7 @@ function bootstrapMessage(
       ownerId: input.ownerId,
       writerGeneration,
       ...(input.mode ? { mode: input.mode } : {}),
+      ...(input.ledgerMode ? { ledgerMode: input.ledgerMode } : {}),
       ...(input.authoredBranch ? { authoredBranch: input.authoredBranch } : {}),
       ...(input.runtimeDaemonRoute ? { runtimeDaemonRoute: input.runtimeDaemonRoute } : {}),
       ...(input.cloudRuntime ? { cloudRuntimeTargets: input.cloudRuntime.instanceTargets } : {}),

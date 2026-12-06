@@ -1,3 +1,4 @@
+import { ledgerRepoMode } from "./fleet-center-config.ts";
 import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { forward } from "./fleet/forwarding-port.ts";
 import { forwardingIntentForAction } from "./fleet/forwarding-intent.ts";
@@ -362,10 +363,11 @@ export function createDaemonHostRepositoryApi(
       context.localOnly(auth);
       const requestedRoot = canonicalRoot(request.rootDir, true),
         registeredRoot = readDaemonRegistry({ userRoot: context.input.userRoot }).repos.find(
-          (repo) =>
-            repo.state === "enabled" && repo.mode === "local" && sameRegisteredRoot(repo.canonicalRoot, requestedRoot),
+          (repo) => repo.state === "enabled" && sameRegisteredRoot(repo.canonicalRoot, requestedRoot),
         ),
         reusedRegistration = request.repoId === undefined && registeredRoot !== undefined;
+      if (registeredRoot?.mode === "remote-edge")
+        throw context.hostCodedError("repo_mode_read_only", "Initialize the repository on its fleet center.");
       if (request.repoId !== undefined && registeredRoot && registeredRoot.repoId !== request.repoId)
         throw context.hostCodedError(
           "repository_already_registered",
@@ -411,11 +413,13 @@ export function createDaemonHostRepositoryApi(
           "repository_already_registered",
           `Repository id ${bootstrap.repoId} is already registered; init cannot claim another workspace with it.`,
         );
+      const mode = claimedRegistration?.mode ?? "local",
+        ledgerMode = ledgerRepoMode(context.input.userRoot, context.input.daemonId, mode);
       const bootstrapStorage = context.input.storage?.[bootstrap.repoId];
       enforceRepoStorageBackend({
         requiredBackend: resolveRequiredStorageBackend(context.input.requiredStorageBackend),
         repoId: bootstrap.repoId,
-        mode: "local",
+        mode,
         storage: bootstrapStorage,
         hostCodedError: context.hostCodedError,
       });
@@ -437,7 +441,7 @@ export function createDaemonHostRepositoryApi(
         context.warmingStatus({
           repoId: bootstrap.repoId,
           canonicalRoot: bootstrap.rootDir,
-          mode: "local",
+          mode,
         }),
       );
       try {
@@ -449,7 +453,8 @@ export function createDaemonHostRepositoryApi(
           cell = await context.openCell({
             repoId: bootstrap.repoId,
             rootDir: bootstrap.rootDir,
-            mode: "local",
+            mode,
+            ledgerMode,
             ownerId: context.input.daemonId,
             storage: bootstrapStorage,
             defaultWriterEpochFence: context.writerEpochFence(prepared.repoId, prepared.rootDir),
@@ -479,7 +484,7 @@ export function createDaemonHostRepositoryApi(
           if (!published?.publication.ok) throw error;
           context.latchUnavailable(
             prepared.repoId,
-            context.unavailableStatus(prepared.repoId, prepared.rootDir, "local", error),
+            context.unavailableStatus(prepared.repoId, prepared.rootDir, mode, error),
           );
           return context.failedConfigureVerify(
             published,
@@ -493,13 +498,16 @@ export function createDaemonHostRepositoryApi(
         }
         let registered;
         try {
-          registered = registerDaemonRepo({
-            canonicalRoot: prepared.rootDir,
-            repoId: prepared.repoId,
-            mode: "local",
-            userRoot: context.input.userRoot,
-            createConvenienceLinks: false,
-          });
+          registered = registerDaemonRepo(
+            {
+              canonicalRoot: prepared.rootDir,
+              repoId: prepared.repoId,
+              mode,
+              userRoot: context.input.userRoot,
+              createConvenienceLinks: false,
+            },
+            ledgerMode,
+          );
           context.cells.set(prepared.repoId, cell);
           context.unavailable.delete(prepared.repoId);
           await context.scheduleScheduler.refresh();
@@ -591,7 +599,7 @@ export function createDaemonHostRepositoryApi(
       } catch (error) {
         context.latchUnavailable(
           prepared.repoId,
-          context.unavailableStatus(prepared.repoId, prepared.rootDir, "local", error),
+          context.unavailableStatus(prepared.repoId, prepared.rootDir, mode, error),
         );
         throw error;
       } finally {

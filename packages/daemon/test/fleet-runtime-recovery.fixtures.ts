@@ -161,7 +161,7 @@ export async function fleetFixture(
       auth,
     );
     assert.equal(started.outcome, "applied", JSON.stringify(started));
-    await waitForReceiptCommit(host, subject.repoId, started.opId, auth);
+    await waitForFleetPublication(host, subject.repoId, started.opId, auth, 15_000);
   } else {
     await waitForReceiptCommit(host, subject.repoId, planOpId, localAuthFixture());
   }

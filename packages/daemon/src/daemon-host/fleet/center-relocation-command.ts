@@ -12,7 +12,6 @@ import {
   exportCenterRelocation,
   importCenterRelocation,
   openSqliteEventStore,
-  publishPendingSqliteGitOutbox,
   promoteFromEdge,
   promoteFromEdgeAuditPath,
   retireCenter,
@@ -628,16 +627,7 @@ async function exportBundle(
           await hooks.freezeAndDrain({ repoId, rootDir: resolvedRoot, userRoot, daemonId });
           return;
         }
-        const drainedLiveDaemon = await drainLocalDaemonRepoQueue(userRoot, daemonId, repoId);
-        if (
-          !drainedLiveDaemon &&
-          localRuntimeStateFileSystem.exists(path.join(resolvedRoot, ".git")) &&
-          localRuntimeStateFileSystem.exists(
-            path.join(resolvedRoot, ".harness", "store", "generations", "3", "ledger.sqlite"),
-          )
-        ) {
-          await publishPendingSqliteGitOutbox({ rootDir: resolvedRoot, repoId });
-        }
+        await drainLocalDaemonRepoQueue(userRoot, daemonId, repoId);
       },
     });
   return appliedOutcome({

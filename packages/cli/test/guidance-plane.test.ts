@@ -282,6 +282,18 @@ test("accepted_durable receipts affirm success, attribute the git outbox, and se
   );
 });
 
+test("fleet acceptance reports projection progress without a ledger Git facet", () => {
+  const rendered = renderCliReceipt({
+    ok: true,
+    command: "task-submit",
+    status: "accepted_durable",
+    outcome: "applied",
+    summary: "task-submit: submitted",
+    projection: { state: "verified", cut: null },
+  });
+  assert.equal(rendered.text, "task-submit: submitted\nacceptance: accepted_durable; projection: verified");
+});
+
 test("guidance plane renders all eight descriptor-derived task-create messages exactly", () => {
   const physicalRoot = mkdtempSync(path.join(realpathSync(tmpdir()), "ha-guidance-golden-"));
   try {

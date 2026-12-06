@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fleetNodeOwners } from "./fleet-store.fixture.ts";
+import { fleetNodeOwners, waitForFleetPublication } from "./fleet-store.fixture.ts";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { openPersistentWriterEpoch } from "@harness-anything/storage";
@@ -220,15 +220,7 @@ export async function dualSyncFixture(
   // outcome waits here instead of sampling the center ledger until the append happens to land.
   const awaitRuntimeSessions = (runtimeSessionIds: readonly string[]): Promise<Record<string, unknown>> =>
     host.awaitRuntimeSessions("dual-repo", { runtimeSessionIds }, localAuth) as Promise<Record<string, unknown>>;
-  const waitPublished = async (opId: string): Promise<void> => {
-    const deadline = performance.now() + 15_000;
-    for (;;) {
-      const shown = await centerRun({ kind: "receipt-show", opId });
-      if (typeof shown.commitSha === "string") return;
-      if (performance.now() >= deadline) throw new Error(`Git materialization did not publish ${opId}`);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  };
+  const waitPublished = (opId: string) => waitForFleetPublication(host, "dual-repo", opId, localAuth, 15_000);
   const createTask = async (
     nodeId: NodeId,
     taskId: string,
@@ -242,17 +234,7 @@ export async function dualSyncFixture(
       ...(presetId ? { presetId } : {}),
     });
     assert.equal(receipt.ok, true, `task create failed: ${JSON.stringify(receipt).slice(0, 400)}`);
-    const publication = await host.run(
-      "dual-repo",
-      {
-        kind: "receipt-show",
-        opId: String(receipt.opId),
-        waitFor: ["git_verified", "worktree_visible"],
-        timeoutMs: 5000,
-      },
-      localAuth,
-    );
-    assert.equal(publication.wait?.state, "satisfied", JSON.stringify(publication));
+    await waitForFleetPublication(host, "dual-repo", String(receipt.opId), localAuth);
     const packagePath = String(receipt.packagePath),
       planPath = `${packagePath}/task_plan.md`;
     writeFileSync(path.join(repo, "harness", planPath), realizedTaskPlan(title));

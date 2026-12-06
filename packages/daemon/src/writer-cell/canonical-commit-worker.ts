@@ -13,6 +13,8 @@ export interface CanonicalCommitBootstrap {
   readonly repoId: string;
   readonly rootDir: string;
   readonly authoredBranch?: string;
+  readonly mode?: import("@harness-anything/kernel/daemon-registry").DaemonRepoMode;
+  readonly ledgerMode?: import("@harness-anything/kernel/daemon-registry").DaemonRepoMode;
   readonly storage?: import("@harness-anything/storage/sqlite").DaemonStorageConfig;
   readonly defaultWriterEpochFence?: WriterEpochFenceDescriptor;
 }

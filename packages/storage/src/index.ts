@@ -71,7 +71,6 @@ export {
   fleetBackupRequiresWriter,
   daemonWriterSupportsCommitPhase,
   daemonWriterEntryName,
-  hasDaemonGitFollower,
   readDaemonHarnessConfig,
 } from "./storage-daemon-composition.ts";
 export { createReplicationRetention, openReplicationSlots, replicationSlotKey } from "./fleet-replication-slot.ts";

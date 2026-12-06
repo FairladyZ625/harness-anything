@@ -729,5 +729,4 @@ async function prepareWorkspace(root: string, harnessYaml: string, defaultBranch
   if (hasGitMarker(root)) return;
   const git = (...args: readonly string[]) => runProcessTextAsync("git", ["-C", root, ...args]);
   await git("init", "-q", "-b", defaultBranch);
-  await git("add", "harness/harness.yaml");
 }

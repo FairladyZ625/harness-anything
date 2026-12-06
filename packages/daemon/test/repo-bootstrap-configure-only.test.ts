@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -249,5 +249,21 @@ test("init ignores the task worktrees directory and undoing it removes only the 
     assert.equal(readFileSync(ignorePath, "utf8"), "user-rule\n");
   } finally {
     removeTempRepository(rootDir);
+  }
+});
+
+test("fleet bootstrap and configure-only verify the materialized tree without a ledger Git directory", (t) => {
+  const rootDir = realpathSync(mkdtempSync(path.join(tmpdir(), "ha-bootstrap-fleet-")));
+  t.after(() => removeTempRepository(rootDir));
+  for (const configureOnly of [false, true]) {
+    const input = resolveRepoBootstrap(
+      { rootDir, repoId, personId: "owner", displayName: "Owner", configureOnly },
+      auth,
+    );
+    const receipt = bootstrapRepo(input, writer, bindWriterGenerationToken(writer), null);
+    assert.equal(receipt.publication.ok, true);
+    assert.equal(receipt.commit, null);
+    assert.equal(receipt.authoredBranch, null);
+    assert.equal(existsSync(path.join(rootDir, "harness", ".git")), false);
   }
 });

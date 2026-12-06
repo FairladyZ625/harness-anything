@@ -32,19 +32,20 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
   projection: TaskProjection,
 ): R & ReceiptAcceptanceFields {
   const outcome = readAcceptedCommandOutcome(store, receipt.opId);
+  const follower = store.followerStatus?.();
   const pending = { state: "pending", cut: null } as const;
   const empty = {
     ...("worktreeVisible" in receipt ? { worktreeVisible: false } : {}),
     ...("canonicalVisible" in receipt ? { canonicalVisible: false } : {}),
     acceptance: null,
     projection: pending,
-    git: { ...pending, commitSha: null },
+    ...(follower?.git ? { git: { ...pending, commitSha: null } } : {}),
     worktree: pending,
     replica: { state: "not_configured", cut: null },
   } as const;
   // A rejected invocation may reuse an operation id belonging to an older accepted intent.
   // Observing that older outcome must not turn this rejection into a successful write.
-  const { cut: _cut, commitSha: _commitSha, proof: _proof, ...unprovenReceipt } = receipt;
+  const { git: _draftGit, cut: _cut, commitSha: _commitSha, proof: _proof, ...unprovenReceipt } = receipt;
   if (receipt.outcome === "op_rejected")
     return { ...unprovenReceipt, ...empty, status: "rejected" } as R & ReceiptAcceptanceFields;
   if (!outcome) {
@@ -77,14 +78,13 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
     storage = resolveAcceptanceStorage(store, metadata.storage);
   if (generation !== 1 && generation !== 2 && generation !== 3) throw new Error("store generation is invalid");
   const acceptedCut: ReceiptConsumerCut = { repoId, revision, headDigest, generation };
-  const follower = store.followerStatus();
   const facet = (value: typeof follower.worktree, coversAcceptance: boolean): ReceiptFacet => ({
     state: value.status === "verified" && !coversAcceptance ? "pending" : value.status,
     cut: coversAcceptance && value.cut ? { ...value.cut, generation } : null,
     ...(value.reason ? { reason: value.reason } : {}),
   });
   const gitCoversAcceptance =
-    follower.git.status === "verified" &&
+    follower.git?.status === "verified" &&
     follower.git.cut !== null &&
     follower.git.cut.repoId === acceptedCut.repoId &&
     follower.git.cut.revision >= acceptedCut.revision;
@@ -101,7 +101,7 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
     event.schema === "task-event/v1" &&
     event.type === "execution_submitted" &&
     event.payload.execution.submission?.commitSha === null;
-  const { rejectionExplanation: _rejectionExplanation, ...acceptedReceipt } = receipt;
+  const { git: _git, rejectionExplanation: _rejectionExplanation, ...acceptedReceipt } = receipt;
   return {
     ...acceptedReceipt,
     ...("worktreeVisible" in receipt ? { worktreeVisible: worktreeCoversAcceptance } : {}),
@@ -117,10 +117,7 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
       cut: acceptedCut,
     },
     projection: { state: visible ? "verified" : "pending", cut: visible ? acceptedCut : null },
-    git: {
-      ...facet(follower.git, gitCoversAcceptance),
-      commitSha: gitCommitSha,
-    },
+    ...(follower.git ? { git: { ...facet(follower.git, gitCoversAcceptance), commitSha: gitCommitSha } } : {}),
     worktree: facet(follower.worktree, worktreeCoversAcceptance),
     replica: empty.replica,
     outcome:
@@ -172,8 +169,13 @@ export async function waitForReceiptAcceptance<R extends WriteReceiptDraft>(
     throw Object.assign(new Error("Receipt wait timeout must be 0–60000 ms."), { code: "invalid_command" });
   const requested = predicates as ReceiptWaitPredicate[],
     evaluate = (receipt: R & ReceiptAcceptanceFields) => {
-      if (requested.includes("replica_verified") && receipt.replica.state === "not_configured")
-        throw Object.assign(new Error("Replica verification is not configured for this receipt."), {
+      const unavailable = requested.find((predicate) =>
+        predicate === "git_verified"
+          ? !receipt.git
+          : predicate === "replica_verified" && receipt.replica.state === "not_configured",
+      );
+      if (unavailable)
+        throw Object.assign(new Error(`${unavailable} is not configured for this receipt.`), {
           code: "unsupported_wait_condition",
         });
       return unsatisfiedReceiptPredicates(receipt, requested);

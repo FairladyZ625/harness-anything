@@ -80,8 +80,9 @@ ha --help
 - **fact** ——长期观察。它是可选的、只增不改的显式晋升，锚定到产生它的 task；交付
   Evidence 留在 Execution 上（依据 `dec_mrg3z1we/CH2`、`CH4`）。
 
-`ha` CLI 把纯 Markdown 写入你的 git 仓库，并维护可重建的 SQLite 投影以快速
-查询。可以 grep，可以 diff，也可以在 PR 里 review。
+`ha` CLI 将已接受记录写入台账，并维护可重建的投影以快速查询。单机 SQLite
+会把台账 Markdown 发布到私有 Git 仓；Fleet 将台账存储在中心数据库，并按节点策略
+物化文档。
 
 ---
 

@@ -742,6 +742,7 @@ export interface RepoCellApiContext {
   readonly extracted: RepoCellOperationalContext;
   readonly mode: DaemonRepoMode;
   readonly input: {
+    readonly ledgerMode?: DaemonRepoMode;
     readonly repoId: string;
     readonly userRoot?: string;
     readonly runtimeDaemonRoute?: import("./runtime-spawn.ts").RuntimeDaemonRoute;
@@ -824,6 +825,7 @@ export interface RepoCellOpenInput {
   /** Supervisor-owned generation for physical isolate replacement, independent of wall-clock steps. */
   readonly writerGeneration?: number;
   readonly mode?: DaemonRepoMode;
+  readonly ledgerMode?: DaemonRepoMode;
   readonly authoredBranch?: string;
   readonly cloudRuntime?: import("./runtime-spawn-types.ts").RuntimeSpawnerInput["cloudRuntime"];
   readonly runtimeLaunch?: RuntimeLauncher;

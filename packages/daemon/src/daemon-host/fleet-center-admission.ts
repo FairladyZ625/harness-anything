@@ -25,7 +25,7 @@ import { readReplicaHealth } from "../fleet-sync/fleet/replica-health.ts";
 import { applyFleetMirrorCut, revokeFleetMirrorTree, withFleetMirrorLock } from "./fleet-edge-mirror.ts";
 import { reclaimEdgeTaskWorktrees } from "./fleet-edge-worktree-reclaim.ts";
 import type { ReplicationPosition, WriterEpochLease } from "@harness-anything/storage";
-import { hasDaemonGitFollower, readDaemonHarnessConfig } from "@harness-anything/storage";
+import { readDaemonHarnessConfig } from "@harness-anything/storage";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
 import {
   FleetEdgeConfigError,
@@ -194,10 +194,7 @@ function edgeJoinFor(
               repo.canonicalRoot !== null,
           );
           if (!repository?.canonicalRoot) throw new Error(`Fleet center repository ${repoId} is not registered.`);
-          const git = await readFleetCenterGitMetadata(
-            repository.canonicalRoot,
-            hasDaemonGitFollower(input.storage?.[repoId]),
-          );
+          const git = await readFleetCenterGitMetadata(repository.canonicalRoot);
           return {
             repoId,
             harnessYaml: readDaemonHarnessConfig({

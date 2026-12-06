@@ -29,7 +29,8 @@ import {
   serializeFleetFrame,
   type FleetFrameV1,
 } from "../src/daemon-host/fleet/command-protocol.ts";
-import { fleetFixture, rawPeer, replicaQuota, splitWrite, waitForReceiptCommit } from "./fleet-tls-session.fixture.ts";
+import { waitForFleetPublication } from "./fleet-store.fixture.ts";
+import { fleetFixture, rawPeer, replicaQuota, splitWrite } from "./fleet-tls-session.fixture.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { fleetMirrorCutFile, locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
@@ -1087,7 +1088,7 @@ test(
       fixture.auth,
     );
     assert.equal(probe.outcome, "applied");
-    await waitForReceiptCommit(fixture.host, fixture.subject.repoId, probe.opId, fixture.auth);
+    await waitForFleetPublication(fixture.host, fixture.subject.repoId, probe.opId, fixture.auth, 15_000);
     assert.equal((await status).outcome, "applied");
     assert.equal(center.status().replicas.find((row) => row.viewId === fixture.subject.viewId)?.ackRevision, firstCut);
     const afterProbe = fixture.eventCount();

@@ -71,7 +71,8 @@ export interface SqliteGitFollowerHandle {
   readonly materialize: CanonicalEventStore["materialize"];
   readonly materializationHealth: CanonicalEventStore["materializationHealth"];
   readonly settlePendingMaterialization: NonNullable<CanonicalEventStore["settlePendingMaterialization"]>;
-  readonly onAppend: (acceptedBaseline: ReadonlyMap<string, SqliteOutboxBaseline>, revision?: number) => void;
+  readonly onAccepted?: (bundle: CanonicalWriteBundle) => void;
+  readonly onAppend?: (acceptedBaseline: ReadonlyMap<string, SqliteOutboxBaseline>, revision?: number) => void;
   readonly request: () => void;
   readonly drain: () => Promise<void>;
 }
@@ -87,6 +88,8 @@ export interface SqliteGitFollowerMountContext {
 }
 
 export interface SqliteTaskEventStoreOptions {
+  readonly mode?: import("@harness-anything/kernel/daemon-registry").DaemonRepoMode;
+  readonly withMaterializationProjection?: import("@harness-anything/kernel").TaskProjectionReader["withSession"];
   readonly storage?: SqliteStorageBackendConfig;
   /** Host adapter: canonical mutations are accepted only by its dedicated Writer Isolate. */
   readonly canonicalWriter?: Required<Pick<SqliteCanonicalEventStore, "append" | "appendRejection">> & {
@@ -169,7 +172,10 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
       // Transaction-internal rollback hooks remain on the direct storage contract under test.
       options.killpoint?.("before_event_write");
       options.killpoint?.("after_event_write");
+      const previousRevision = gitFollower?.onAccepted ? sqlite.revision() : null;
       const receipt = options.canonicalWriter.append(bundle, { authoredRoot: latestAppendLayout.authoredRoot });
+      if (previousRevision !== null && bundle.event.workspaceRevision > previousRevision)
+        gitFollower?.onAccepted?.(bundle);
       const committedBlobs = [...(bundle.preceding ?? []), bundle].flatMap((member) => member.blobs);
       if (committedBlobs.length > 0) sqlite.rememberContentObjects(committedBlobs);
       try {
@@ -207,41 +213,45 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
       },
       members,
     );
-    for (const event of appended) {
-      const task = isTaskEvent(event),
-        settings = isSettingsEvent(event);
-      for (const claim of canonicalDocumentClaims(event)) {
-        const prose =
-          !task &&
-          event.schema === "doc-event/v1" &&
-          event.payload.changes.some(
-            (change) => change.path === claim.path && change.policyId === "markdown-body-replaceable/v1",
-          );
-        if (!task && event.schema !== "doc-event/v1" && !settings) continue;
-        const node = readAuthoredNode(`${authoredRoot}/${claim.path}`);
-        if (!node || node.mode !== "100644") continue;
-        const matches =
-          task ||
-          node.sha256 === claim.sha256 ||
-          (prose && node.body.includes("\r\n") && sha256Text(node.body.replace(/\r\n/gu, "\n")) === claim.sha256) ||
-          (settings && node.sha256 === event.payload.baseDocumentSha256);
-        if (matches) acceptedBaseline.set(claim.path, { fingerprint: authoredNodeFingerprint(node), preserve: task });
+    if (!options.mode || options.mode === "local")
+      for (const event of appended) {
+        const task = isTaskEvent(event),
+          settings = isSettingsEvent(event);
+        for (const claim of canonicalDocumentClaims(event)) {
+          const prose =
+            !task &&
+            event.schema === "doc-event/v1" &&
+            event.payload.changes.some(
+              (change) => change.path === claim.path && change.policyId === "markdown-body-replaceable/v1",
+            );
+          if (!task && event.schema !== "doc-event/v1" && !settings) continue;
+          const node = readAuthoredNode(`${authoredRoot}/${claim.path}`);
+          if (!node || node.mode !== "100644") continue;
+          const matches =
+            task ||
+            node.sha256 === claim.sha256 ||
+            (prose && node.body.includes("\r\n") && sha256Text(node.body.replace(/\r\n/gu, "\n")) === claim.sha256) ||
+            (settings && node.sha256 === event.payload.baseDocumentSha256);
+          if (matches) acceptedBaseline.set(claim.path, { fingerprint: authoredNodeFingerprint(node), preserve: task });
+        }
       }
-    }
     const fence = options.writerFence?.() ?? { repoId: options.repoId, holderId: "direct-store", epoch: 1 },
       accept = () =>
         sqlite.appendValidatedBundle({
           fence: { repoId: fence.repoId, holder: fence.holderId, epoch: fence.epoch },
           events: appended,
           blobs,
+          recordGitOutbox: !options.mode || options.mode === "local",
           outboxBaselines: acceptedBaseline,
           beforeOutcome: () => options.killpoint?.("after_event_write"),
         });
     if (options.withAppendFence) options.withAppendFence(accept);
     else accept();
     const committedRevision = appended.at(-1)?.workspaceRevision ?? 0;
-    if (gitFollower && committedRevision > revisionBeforeAcceptance)
-      gitFollower.onAppend(acceptedBaseline, committedRevision);
+    if (gitFollower && committedRevision > revisionBeforeAcceptance) {
+      gitFollower.onAppend?.(acceptedBaseline, committedRevision);
+      gitFollower.onAccepted?.(bundle);
+    }
     try {
       options.killpoint?.("after_store_commit");
       gitFollower?.request();
@@ -253,7 +263,7 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
         revision: bundle.event.workspaceRevision,
         commitSha:
           currentFollower &&
-          currentFollower.git.status === "verified" &&
+          currentFollower.git?.status === "verified" &&
           currentFollower.git.cut !== null &&
           currentFollower.git.cut.revision >= bundle.event.workspaceRevision &&
           currentFollower.git.commitSha
@@ -287,6 +297,8 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
   };
 
   const outboxFallbackStatus = () => {
+    if (options.mode && options.mode !== "local")
+      return { worktree: { status: "pending" as const, cut: null, commitSha: null } };
     const outbox = sqlite.gitOutboxState();
     const pendingReason =
       outbox.pendingRevision > outbox.publishedRevision
@@ -296,6 +308,8 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
   };
 
   const emptyHealth = (): MaterializationHealth => {
+    if (options.mode && options.mode !== "local")
+      return { state: "ok", lastCheckpointRevision: sqlite.revision(), lastCheckpointAt: null, pendingWalEvents: 0 };
     const outbox = sqlite.gitOutboxState(),
       revision = sqlite.revision(),
       pending = Math.max(0, revision - outbox.publishedRevision);
@@ -314,6 +328,7 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
     currentCut: cut,
     currentCommit: () => {
       if (gitFollower) return gitFollower.currentCommit();
+      if (options.mode && options.mode !== "local") return null;
       const sha = sqlite.gitOutboxState().publishedCommitSha;
       return sha ? ledgerCommitSha(options.repoId, sha) : null;
     },
@@ -371,7 +386,7 @@ export function makeSqliteTaskEventStore(options: SqliteTaskEventStoreOptions): 
   };
 }
 
-export function pendingFollower(reason: string): ReturnType<CanonicalEventStore["followerStatus"]> {
+export function pendingFollower(reason: string): Required<ReturnType<CanonicalEventStore["followerStatus"]>> {
   return {
     git: { status: "pending", cut: null, commitSha: null, reason },
     worktree: { status: "pending", cut: null, commitSha: null, reason },

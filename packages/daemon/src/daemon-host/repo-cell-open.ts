@@ -128,8 +128,13 @@ export async function openRepoWriterCell(
   let authoredBranch = input.authoredBranch,
     bootstrapReceipt: RepoBootstrapReceipt | undefined;
   if (input.bootstrap) {
-    bootstrapReceipt = bootstrapRepo(input.bootstrap, activeWriter, writerToken, authoredBranch);
-    authoredBranch = bootstrapReceipt.authoredBranch;
+    bootstrapReceipt = bootstrapRepo(
+      input.bootstrap,
+      activeWriter,
+      writerToken,
+      (input.ledgerMode ?? mode) === "local" ? authoredBranch : null,
+    );
+    authoredBranch = bootstrapReceipt.authoredBranch ?? undefined;
     input.onBootstrap?.(bootstrapReceipt);
   }
   const presetProcess = createPresetProcessService({

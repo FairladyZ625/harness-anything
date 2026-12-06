@@ -138,6 +138,7 @@ export interface SqliteEventStore {
       readonly blobs?: readonly CanonicalContentBlob[];
       readonly rejectionCode?: string;
       readonly beforeOutcome?: () => void;
+      readonly recordGitOutbox?: boolean;
       readonly outboxBaselines?: ReadonlyMap<string, SqliteOutboxBaseline>;
       readonly historicalRecord?: {
         readonly recordedAt: string;
@@ -169,6 +170,7 @@ export interface SqliteEventStore {
       readonly events: readonly CanonicalEventV1[];
       readonly blobs: readonly CanonicalContentBlob[];
       readonly beforeOutcome?: () => void;
+      readonly recordGitOutbox?: boolean;
       readonly outboxBaselines?: ReadonlyMap<string, SqliteOutboxBaseline>;
     },
     eventBytes?: readonly string[],

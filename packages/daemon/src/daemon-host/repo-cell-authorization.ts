@@ -1326,7 +1326,6 @@ export function withAuthorizationDecision(
   return {
     acceptance: null,
     projection: { state: "pending", cut: null },
-    git: { state: "pending", cut: null, commitSha: null },
     worktree: { state: "pending", cut: null },
     replica: { state: "not_configured", cut: null },
     ...receipt,

@@ -66,7 +66,7 @@ export interface RepoBootstrapInput {
   readonly configureOnly?: boolean;
 }
 export interface RepoBootstrapReceipt {
-  readonly authoredBranch: string;
+  readonly authoredBranch: string | null;
   readonly outcome: OperationalStatus.RepoBootstrapOutcome;
   readonly summary: string;
   readonly created: readonly string[];
@@ -244,7 +244,7 @@ export function bootstrapRepo(
   input: RepoBootstrapInput,
   activeWriter: WriterGeneration,
   writerToken: WriterGenerationToken,
-  authoredBranch?: string,
+  authoredBranch?: string | null,
 ): RepoBootstrapReceipt {
   assertCurrentWriter(activeWriter, writerToken, input.repoId);
   if (input.configureOnly) return configureLedgerOnly(input, authoredBranch);
@@ -258,19 +258,23 @@ export function bootstrapRepo(
     layout.localRoot,
     input.outputShape === "repository-diff",
   );
-  const boundBranch = authoredBranch ?? resolveBootstrapAuthoredBranch(rootDir),
+  const boundBranch = authoredBranch === null ? null : (authoredBranch ?? resolveBootstrapAuthoredBranch(rootDir)),
     ledgerRoot = layout.authoredRoot;
   /* @gate-identity non-state/environment-io.f91d4dbc214c0e3c */ mkdirSync(ledgerRoot, { recursive: true });
-  git(ledgerRoot, ["init", "--quiet"]);
-  const maintenance = configureLedgerMaintenance(ledgerRoot),
-    guard = installLedgerCommitGuard(ledgerRoot),
+  let maintenanceDegraded: string | null = null;
+  let before: string | null = null;
+  if (boundBranch !== null) {
+    git(ledgerRoot, ["init", "--quiet"]);
+    const maintenance = configureLedgerMaintenance(ledgerRoot),
+      guard = installLedgerCommitGuard(ledgerRoot);
     maintenanceDegraded = [maintenance.degraded, guard.degraded].filter((note) => note !== null).join(" ") || null;
-  checkoutAuthoredBranch(ledgerRoot, boundBranch);
-  const before = optionalGit(ledgerRoot, ["rev-parse", "--verify", "HEAD"]);
+    checkoutAuthoredBranch(ledgerRoot, boundBranch);
+    before = optionalGit(ledgerRoot, ["rev-parse", "--verify", "HEAD"]);
+  }
   const repositoryDocuments = input.repositoryPlan.documents,
     currentPaths = repositoryDocuments.map(({ path: target }) => target),
     current = new Set(currentPaths),
-    orphaned = previousRepositoryPaths(ledgerRoot).filter(
+    orphaned = (boundBranch ? previousRepositoryPaths(ledgerRoot) : []).filter(
       (target) => !current.has(target) && existingSafePath(rootDir, target),
     ),
     createdDocuments = [...input.machineDocuments, ...repositoryDocuments].filter(
@@ -306,7 +310,7 @@ export function bootstrapRepo(
     published = authoredDocuments.map(({ publicPath }) => publicPath),
     trackedPaths = [...new Set([...currentPaths, ...orphaned])];
   let commit: string | null = null;
-  if (authoredDocuments.length) {
+  if (boundBranch && authoredDocuments.length) {
     git(ledgerRoot, ["add", "-A", "--", ...authoredDocuments.map(({ ledgerPath }) => ledgerPath)]);
     // The ledger commit guard (installed by installLedgerCommitGuard above)
     // refuses every commit without the daemon's writer env marker.
@@ -337,7 +341,7 @@ export function bootstrapRepo(
   const visibleCommit = commit ?? before,
     verified = writtenDocuments.every((document) => {
       const authored = authoredDocument(layout.authoredRoot, rootDir, document)[0];
-      return authored
+      return authored && boundBranch
         ? visibleCommit !== null &&
             optionalGitText(ledgerRoot, ["show", `${visibleCommit}:${authored.ledgerPath}`]) === document.contentSha256
         : bootstrapContentHash(readFileSync(path.join(rootDir, ...document.path.split("/")), "utf8")) ===
@@ -346,7 +350,9 @@ export function bootstrapRepo(
     plan = receiptPlan(input.repositoryPlan),
     next = verified
       ? initNext(rootDir, input.repoId, orphaned.length > 0, maintenanceDegraded)
-      : `Inspect published commit ${commit ?? "unknown"} before retrying init.`;
+      : boundBranch
+        ? `Inspect published commit ${commit ?? "unknown"} before retrying init.`
+        : "Inspect the materialized files before retrying init.";
   return {
     authoredBranch: boundBranch,
     outcome: verified ? (writtenDocuments.length || commit ? "applied" : "noop") : "indeterminate",
@@ -396,11 +402,11 @@ function worktreeSetupNote(input: RepoBootstrapInput): readonly string[] {
 }
 
 /** Reapplies the ledger's machine-level Git configuration to an already-initialized workspace. Everything the full bootstrap does past that point — scaffold documents, the identity commit — is skipped, so the receipt reports no writes and no commit. */
-function configureLedgerOnly(input: RepoBootstrapInput, authoredBranch?: string): RepoBootstrapReceipt {
+function configureLedgerOnly(input: RepoBootstrapInput, authoredBranch?: string | null): RepoBootstrapReceipt {
   const ledgerRoot = resolveHarnessLayout(input.rootDir).authoredRoot,
-    boundBranch = authoredBranch ?? resolveBootstrapAuthoredBranch(input.rootDir),
-    maintenance = configureLedgerMaintenance(ledgerRoot),
-    guard = installLedgerCommitGuard(ledgerRoot),
+    boundBranch = authoredBranch === null ? null : (authoredBranch ?? resolveBootstrapAuthoredBranch(input.rootDir)),
+    maintenance = boundBranch ? configureLedgerMaintenance(ledgerRoot) : { applied: [], degraded: null },
+    guard = boundBranch ? installLedgerCommitGuard(ledgerRoot) : { applied: [], degraded: null },
     applied = [...maintenance.applied, ...guard.applied],
     degraded = [maintenance.degraded, guard.degraded].filter((note) => note !== null).join(" ") || null;
   return {
@@ -408,7 +414,9 @@ function configureLedgerOnly(input: RepoBootstrapInput, authoredBranch?: string)
     outcome: applied.length ? "applied" : "noop",
     summary: applied.length
       ? `configured ledger maintenance: ${applied.join(", ")}`
-      : "ledger maintenance already current",
+      : boundBranch
+        ? "ledger maintenance already current"
+        : "fleet worktree configured",
     created: [],
     updated: [],
     preserved: [],

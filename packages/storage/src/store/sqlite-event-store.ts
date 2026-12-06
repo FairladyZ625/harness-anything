@@ -485,11 +485,12 @@ function openSqliteEventStoreInternal(
         /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.prepare(
           "UPDATE ledger_meta SET revision=? WHERE singleton=1",
         ).run(lastRevision);
-        query(
-          "INSERT INTO git_outbox(singleton, pending_revision, pending_epoch, pending_holder, updated_at) VALUES (1, ?, ?, ?, ?) " +
-            "ON CONFLICT(singleton) DO UPDATE SET pending_revision=excluded.pending_revision, pending_epoch=excluded.pending_epoch, pending_holder=excluded.pending_holder, updated_at=excluded.updated_at",
-          [lastRevision, input.fence.epoch, input.fence.holder, recordedAt],
-        );
+        if (input.recordGitOutbox !== false)
+          query(
+            "INSERT INTO git_outbox(singleton, pending_revision, pending_epoch, pending_holder, updated_at) VALUES (1, ?, ?, ?, ?) " +
+              "ON CONFLICT(singleton) DO UPDATE SET pending_revision=excluded.pending_revision, pending_epoch=excluded.pending_epoch, pending_holder=excluded.pending_holder, updated_at=excluded.updated_at",
+            [lastRevision, input.fence.epoch, input.fence.holder, recordedAt],
+          );
         if (input.outboxBaselines) {
           for (const [logicalPath, baseline] of input.outboxBaselines)
             query(
