@@ -29,6 +29,7 @@ import {
   readEdgeRuntimeRepository,
   readEdgeRuntimeSessions,
   readFleetRuntimeSessionsPaged,
+  waitForLocalReplicaChange,
 } from "./fleet-edge-runtime-read.ts";
 import { repositoryRuntimeReads } from "./repository-runtime-reads.ts";
 export { createFleetEdgeRuntimeWorkQueue, readEdgeRuntimeSessions, readFleetRuntimeSessionsPaged };
@@ -57,7 +58,7 @@ import {
 import { executionCredentialRejected } from "./runtime-execution-credential.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, watch } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   assertTransitionDocumentReady,
@@ -144,53 +145,6 @@ export interface FleetEdgeRuntimeRequest {
 type FleetRuntimeLocation = Omit<FleetEdgeRuntimeRequest["payload"], "method" | "action">;
 type RuntimePorts = Omit<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds"> &
   Partial<Pick<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds">>;
-const localReplicaWaitBackstopMs = daemonProtocolFleetPolicy.defaultValue.fleet.localReplicaWaitBackstopMs;
-
-/**
- * Replica changes are a wake hint; each wake re-reads settlement from the edge view.
- */
-function waitForLocalReplicaChange(
-  viewRoot: string,
-  repoId: string,
-  nodeId: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (signal?.aborted)
-    return Promise.reject(signal.reason ?? new Error("The connection that parked this wait closed."));
-  const viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let watcher: ReturnType<typeof watch> | undefined;
-    const cleanup = (): void => {
-      clearTimeout(timer);
-      watcher?.close();
-      signal?.removeEventListener("abort", onAbort);
-    };
-    const finish = (error?: unknown): void => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (error === undefined) resolve();
-      else reject(error);
-    };
-    const onAbort = (): void => finish(signal?.reason ?? new Error("The connection that parked this wait closed."));
-    const timer = setTimeout(() => finish(), localReplicaWaitBackstopMs);
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    if (existsSync(viewDir)) {
-      try {
-        watcher = watch(viewDir, { persistent: false }, (_event, filename) => {
-          if (filename === undefined || String(filename) === "current.json") finish();
-        });
-        watcher.on("error", () => finish());
-      } catch (error) {
-        cleanup();
-        throw error;
-      }
-    }
-  });
-}
-
 export function openFleetEdgeRuntime(input: {
   readonly resolveLocation: () => FleetRuntimeLocation;
   readonly readAccessToken: (

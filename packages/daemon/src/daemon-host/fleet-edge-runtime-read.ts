@@ -1,3 +1,5 @@
+import { existsSync, watch } from "node:fs";
+import path from "node:path";
 import type * as RuntimeStatus from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { type RuntimeProviderUnreachable, type TaskProjection } from "@harness-anything/kernel";
@@ -20,6 +22,53 @@ import type { FleetEdgeConfig } from "./client/fleet-edge-config.ts";
 
 const runtimeOverviewPageLimit = daemonProtocolFleetPolicy.defaultValue.fleet.overviewPageLimit;
 const sessionAwaitUnreachableLimit = daemonProtocolFleetPolicy.defaultValue.client.reconnectAttemptLimit;
+
+const localReplicaWaitBackstopMs = daemonProtocolFleetPolicy.defaultValue.fleet.localReplicaWaitBackstopMs;
+
+/**
+ * Replica changes are a wake hint; each wake re-reads settlement from the edge view.
+ */
+export function waitForLocalReplicaChange(
+  viewRoot: string,
+  repoId: string,
+  nodeId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted)
+    return Promise.reject(signal.reason ?? new Error("The connection that parked this wait closed."));
+  const viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let watcher: ReturnType<typeof watch> | undefined;
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      watcher?.close();
+      signal?.removeEventListener("abort", onAbort);
+    };
+    const finish = (error?: unknown): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error === undefined) resolve();
+      else reject(error);
+    };
+    const onAbort = (): void => finish(signal?.reason ?? new Error("The connection that parked this wait closed."));
+    const timer = setTimeout(() => finish(), localReplicaWaitBackstopMs);
+    timer.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (existsSync(viewDir)) {
+      try {
+        watcher = watch(viewDir, { persistent: false }, (_event, filename) => {
+          if (filename === undefined || String(filename) === "current.json") finish();
+        });
+        watcher.on("error", () => finish());
+      } catch (error) {
+        cleanup();
+        throw error;
+      }
+    }
+  });
+}
 
 export async function readFleetRuntimeSessionsPaged(readPage: (payload: JsonObject) => Promise<unknown>): Promise<
   readonly {
