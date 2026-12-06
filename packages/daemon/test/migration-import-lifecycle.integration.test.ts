@@ -139,6 +139,17 @@ test("legacy copy -> initialized repository -> migration import -> reconciliatio
     assert.match(String(applied.idMapPath), /^migrations\//u);
     assert.match(String(applied.summary), /Authored directory audit \(informational\): complete/u);
     assert.deepEqual(snapshot(source), sourceBefore);
+    const migratedDecision = makeTaskEventReader({ repoId: "migration-target", rootDir: destination })
+      .read()
+      .events.find(
+        (event) =>
+          event.schema === "migration-import-event/v1" &&
+          event.payload.entity.kind === "decision" &&
+          event.payload.entity.decision.decisionId === "dec_LEGACY",
+      );
+    assert.ok(migratedDecision?.schema === "migration-import-event/v1");
+    assert.ok(migratedDecision.payload.entity.kind === "decision");
+    assert.deepEqual(migratedDecision.payload.entity.decision.appliesTo.actions, ["task-submit"]);
     assert.ok(
       makeTaskEventReader({
         repoId: "migration-target",

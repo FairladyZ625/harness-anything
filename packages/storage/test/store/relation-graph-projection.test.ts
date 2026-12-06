@@ -7,6 +7,39 @@ import { readLegacyMigrationSource } from "../../src/index.ts";
 import { withTempStore } from "./helpers.ts";
 import { fact, relation, writeColdHistory, writeLegacyFactEvent } from "./relation-graph-projection.fixtures.ts";
 
+test("cold Decision migration reads action bindings in inline and block scopes", () => {
+  withTempStore((rootDir) => {
+    for (const [id, scope] of [
+      ["dec_INLINE", '{modules: ["kernel"], productLines: ["core"], actions: ["pr-merge","*"]}'],
+      ["dec_BLOCK", null],
+      ["dec_CANONICAL", '{"actions":["runtime-run"],"modules":["kernel"],"productLines":["core"]}'],
+      ["dec_LEGACY", '{modules: ["cli"], productLines: []}'],
+    ] as const) {
+      const dir = path.join(rootDir, "harness", "decisions", `decision-${id}`);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        path.join(dir, "decision.md"),
+        `---\nschema: decision-package/v1\ndecision_id: ${id}\nstate: in_effect\n${scope === null ? 'applies_to:\n  modules: ["storage"]\n  productLines: []\n  actionScopes: ["task-submit"]\n' : `applies_to: ${scope}\n`}---\n# Policy\n`,
+      );
+    }
+    const rows = readLegacyMigrationSource(rootDir).decisions;
+    assert.deepEqual(
+      rows.map(({ decisionId, moduleKeys, productLineKeys, actionKeys }) => [
+        decisionId,
+        moduleKeys,
+        productLineKeys,
+        actionKeys,
+      ]),
+      [
+        ["dec_BLOCK", ["storage"], [], ["task-submit"]],
+        ["dec_CANONICAL", ["kernel"], ["core"], ["runtime-run"]],
+        ["dec_INLINE", ["kernel"], ["core"], ["pr-merge", "*"]],
+        ["dec_LEGACY", ["cli"], [], undefined],
+      ],
+    );
+  });
+});
+
 test("equal legacy Fact ids in documents and events both reach deterministic migration re-keying", () => {
   withTempStore((rootDir) => {
     const factRef = "fact/F-DEADBEEF",

@@ -1,4 +1,4 @@
-import type { DecisionDocumentState } from "./decision-event-types.ts";
+import { decisionScopeHasBindings, type DecisionDocumentState } from "./decision-event-types.ts";
 import {
   assertDecisionContentPin,
   assertDecisionJudgmentConsent,
@@ -63,10 +63,7 @@ export function assertDecisionAdmissionAtCut(state: DecisionAdmissionState, even
               `cannot change it to ${fulfillment.mode}.`,
           );
       }
-      if (
-        event.payload.standingPolicy &&
-        current.appliesTo.modules.length + current.appliesTo.productLines.length === 0
-      )
+      if (event.payload.standingPolicy === true && !decisionScopeHasBindings(current.appliesTo))
         fail("invalid_transition", "Standing policy acceptance requires a non-empty applies_to scope.");
     }
     return;
@@ -233,14 +230,14 @@ export const decisionAdmissionPolicy = {
   id: "decision-admission",
   ownerRef: "decision",
   unit: "Decision acceptance scope",
-  bounds: "Standing policy acceptance requires a non-empty applies_to scope.",
+  bounds: "Standing policy acceptance requires at least one module, product line, or action binding.",
   defaultValue: null,
   version: 1,
   scope: "Decision acceptance at the current canonical cut",
   reason: "Preserve standing-policy scope admission together with its canonical Decision judgment.",
   fixtures: ["packages/storage/test/postgres/pg-decision-management.integration.test.ts"],
   sources: [
-    "policy:packages/kernel:packages/kernel/src/domain/decision-admission.ts#assertDecisionAdmissionAtCut:8e977063238352e3d2ae4431900f862c",
+    "policy:packages/kernel:packages/kernel/src/domain/decision-admission.ts#assertDecisionAdmissionAtCut:bdf556e387b334771e66f2e11cd0a27e",
   ].map((candidateId) => ({ candidateId, route: "decisionAdmissionPolicy" })),
 } as const satisfies OntologyPolicyDeclaration;
 // dec_7E44897ECDCAEF2B92EC66A260/CH1: standing-policy classification read by projections and coverage.
@@ -275,7 +272,7 @@ export const decisionAdmissionJudgments = [
     sources: [
       {
         candidateId:
-          "judgment:packages/kernel:packages/kernel/src/domain/decision-admission.ts#assertDecisionAdmissionAtCut:1bcb04ec58f7775b7d31e4f1abad54b0",
+          "judgment:packages/kernel:packages/kernel/src/domain/decision-admission.ts#assertDecisionAdmissionAtCut:de4865256d4682557808694858d162a2",
         route: "Decision admission",
       },
     ],

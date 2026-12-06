@@ -62,6 +62,7 @@ export interface DecisionProposalPayload {
   readonly appliesTo: {
     readonly modules: readonly string[];
     readonly productLines: readonly string[];
+    readonly actions?: readonly string[];
   };
   readonly decisionClass: "ordinary" | "standing_policy";
   readonly chosen: readonly {
@@ -100,6 +101,14 @@ export interface DecisionAmendableSnapshot {
     readonly loadBearing: boolean;
     readonly fulfillment: DecisionFulfillmentMode | null;
   }[];
+}
+
+export function decisionScopeHasBindings({
+  modules,
+  productLines,
+  actions,
+}: DecisionProposalPayload["appliesTo"]): boolean {
+  return modules.length + productLines.length + (actions?.length ?? 0) > 0;
 }
 export interface DecisionAmendmentV1 {
   readonly schema: "decision-amendment/v1";
@@ -312,6 +321,7 @@ export interface DecisionDocumentState {
   readonly appliesTo: {
     readonly modules: readonly string[];
     readonly productLines: readonly string[];
+    readonly actions?: readonly string[];
   };
   readonly proposer: ActorIdentity;
   readonly arbiter: ActorIdentity | null;

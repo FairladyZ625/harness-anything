@@ -75,11 +75,8 @@ export function proposalIssues(
     "decisionClass must be ordinary or standing_policy",
   );
   check(
-    isRecord(value.appliesTo) &&
-      matchesFields(value.appliesTo, ["modules", "productLines"], allowUnknownFields) &&
-      uniqueFactStrings(value.appliesTo.modules) &&
-      uniqueFactStrings(value.appliesTo.productLines),
-    "appliesTo must carry exactly modules and productLines as arrays of unique non-empty strings",
+    validDecisionScope(value.appliesTo, allowUnknownFields),
+    "appliesTo must carry modules, productLines, and optional actions as arrays of unique non-empty strings",
   );
   check(typeof value.body === "string", "body must be a string");
   for (const field of ["chosen", "rejected"] as const)
@@ -371,14 +368,7 @@ export function amendableSnapshot(value: unknown, allowUnknownFields: boolean): 
     !Array.isArray(value.claims)
   )
     return false;
-  if (
-    value.appliesTo !== undefined &&
-    (!isRecord(value.appliesTo) ||
-      !matchesFields(value.appliesTo, ["modules", "productLines"], allowUnknownFields) ||
-      !uniqueFactStrings(value.appliesTo.modules) ||
-      !uniqueFactStrings(value.appliesTo.productLines))
-  )
-    return false;
+  if (value.appliesTo !== undefined && !validDecisionScope(value.appliesTo, allowUnknownFields)) return false;
   const chosen = value.chosen.every(
       (entry) =>
         isRecord(entry) &&
@@ -405,6 +395,16 @@ export function amendableSnapshot(value: unknown, allowUnknownFields: boolean): 
     ),
     ids = [...value.chosen, ...value.rejected, ...value.claims].map((entry) => (isRecord(entry) ? entry.id : null));
   return chosen && rejected && claims && new Set(ids).size === ids.length;
+}
+
+function validDecisionScope(value: unknown, allowUnknownFields: boolean): boolean {
+  return (
+    isRecord(value) &&
+    requiredWithOptional(value, ["modules", "productLines"], ["actions"], allowUnknownFields) &&
+    uniqueFactStrings(value.modules) &&
+    uniqueFactStrings(value.productLines) &&
+    (value.actions === undefined || uniqueFactStrings(value.actions))
+  );
 }
 
 export function fulfillments(value: unknown, allowUnknownFields: boolean): boolean {

@@ -164,6 +164,53 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
     }
   });
 
+  test("cold oracle reconstruction preserves a legacy Decision action scope", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "migration-oracle-action-scope-"));
+    try {
+      writeHarnessRoot(root);
+      const decisionRoot = path.join(root, "harness/decisions/decision-dec_ACTION");
+      mkdirSync(decisionRoot, { recursive: true });
+      writeFileSync(
+        path.join(decisionRoot, "decision.md"),
+        [
+          "---",
+          "schema: decision-package/v1",
+          "decision_id: dec_ACTION",
+          'title: "Action policy"',
+          "state: in_effect",
+          "riskTier: medium",
+          "urgency: medium",
+          'vertical: "software/coding"',
+          'preset: "standard-task"',
+          "decisionClass: standing_policy",
+          'applies_to: {"modules":[],"productLines":[],"actions":["task-submit"]}',
+          "proposedAt: 2026-08-15T00:00:00.000Z",
+          "decidedAt: 2026-08-15T00:00:01.000Z",
+          'question: "What governs task submission?"',
+          'chosen: [{"id":"CH1","text":"Preserve action scope"}]',
+          'rejected: [{"id":"RJ1","text":"Drop scope","whyNot":"It loses the binding"}]',
+          'claims: [{"id":"C1","text":"Action binding survives","loadBearing":true}]',
+          "relations: []",
+          "---",
+          "",
+          "# Action policy",
+          "",
+        ].join("\n"),
+      );
+
+      const oracle = readMigrationProjectionOracle(root),
+        decision = oracle.decisions.get("dec_ACTION");
+      assert.ok(decision);
+      assert.deepEqual(JSON.parse(decision.fields.applies_json), {
+        modules: [],
+        productLines: [],
+        actions: ["task-submit"],
+      });
+    } finally {
+      removeTempRepository(root);
+    }
+  });
+
   function writeHarnessRoot(root: string): void {
     mkdirSync(path.join(root, "harness"), { recursive: true });
     writeFileSync(

@@ -67,7 +67,9 @@ function compile(withScope: boolean, consent = true) {
         previous,
         next: {
           ...previous,
-          ...(withScope ? { appliesTo: { modules: ["storage"], productLines: [] } } : { title: "Revised title" }),
+          ...(withScope
+            ? { appliesTo: { modules: ["storage"], productLines: [], actions: ["doc-sync"] } }
+            : { title: "Revised title" }),
         },
         fields: withScope ? ["appliesTo"] : ["title"],
         reason: "Correct the scope",
@@ -118,7 +120,7 @@ test("scope amendment records digests and enforces in_effect owner consent", () 
   assert.deepEqual(validateCurrentDecisionEvent(bundle.event), []);
   assert.doesNotThrow(() => admission(bundle.event));
   assert.throws(() => admission(compile(true, false).event), /requires recorded owner consent/u);
-  assert.match(bundle.body, /applies_to: \{"modules":\["storage"\],"productLines":\[\]\}/u);
+  assert.match(bundle.body, /applies_to: \{"actions":\["doc-sync"\],"modules":\["storage"\],"productLines":\[\]\}/u);
   assert.equal(bundle.event.type, "decision_amended");
   if (bundle.event.type === "decision_amended") {
     assert.equal(bundle.event.payload.amendment.changes?.[0]?.field, "appliesTo");
@@ -139,6 +141,8 @@ test("malformed appliesTo is rejected by current admission and historical replay
     { modules: ["", ""], productLines: [] },
     { modules: ["kernel", "kernel"], productLines: [] },
     { modules: [], productLines: [false] },
+    { modules: [], productLines: [], actions: ["task-submit", "task-submit"] },
+    { modules: [], productLines: [], actions: [42] },
     { modules: [], productLines: [], extra: true },
   ]) {
     const invalid = structuredClone(bundle.event);

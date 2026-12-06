@@ -1,7 +1,13 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildStandingPolicyIndex, matchStandingPolicyDiff } from "../src/queries/standing-policy-index.ts";
+import {
+  buildConstitutionDigest,
+  buildStandingPolicyIndex,
+  matchStandingPoliciesByAction,
+  matchStandingPolicyDiff,
+  readConstitutionDigest,
+} from "../src/queries/standing-policy-index.ts";
 import type { StandingPolicyIndexRow } from "../src/queries/standing-policy-index.ts";
 
 function policy(
@@ -89,4 +95,111 @@ test("empty diff returns a shared zero-result without inspecting policy rows", (
     filteredSupersededCount: 0,
     truncated: false,
   });
+});
+
+test("action lookup matches exact and wildcard bindings deterministically and filters inactive rows", () => {
+  const rows = [
+    policy("dec_WILDCARD", [], { appliesTo: { modules: [], productLines: [], actions: ["*"] } }),
+    policy("dec_EXACT", [], {
+      appliesTo: { modules: [], productLines: [], actionScopes: ["pr-merge", "task-submit"] },
+    }),
+    policy("dec_OTHER", [], { appliesTo: { modules: [], productLines: [], actions: ["doc-sync"] } }),
+    policy("dec_DRAFT", [], { state: "draft", appliesTo: { modules: [], productLines: [], actions: ["pr-merge"] } }),
+  ];
+  assert.deepEqual(
+    matchStandingPoliciesByAction("PR-MERGE", buildStandingPolicyIndex(rows)).map(({ decisionId }) => decisionId),
+    ["dec_EXACT", "dec_WILDCARD"],
+  );
+  assert.deepEqual(matchStandingPoliciesByAction("runtime-run", buildStandingPolicyIndex([])), []);
+});
+
+test("constitution digest groups effective policies, filters inactive rows, and stays within its byte budget", () => {
+  const rows = [
+    policy("dec_B", [], {
+      appliesTo: { modules: [], productLines: [], actions: ["runtime-run"] },
+      chosen: [{ id: "CH1", text: "B" }],
+    }),
+    policy("dec_A", [], {
+      appliesTo: { modules: [], productLines: [], actions: ["pr-merge"] },
+      chosen: [{ id: "CH1", text: "A" }],
+    }),
+    policy("dec_DRAFT", [], { state: "draft", appliesTo: { modules: [], productLines: [], actions: ["pr-merge"] } }),
+    policy("dec_SUPERSEDED", [], {
+      state: "superseded",
+      appliesTo: { modules: [], productLines: [], actions: ["pr-merge"] },
+    }),
+  ];
+  const full = buildConstitutionDigest(rows);
+  assert.deepEqual(
+    full.groups.map(({ scope }) => scope),
+    ["action:pr-merge", "action:runtime-run"],
+  );
+  assert.deepEqual(
+    full.groups.flatMap(({ entries }) => entries.map(({ decisionId }) => decisionId)),
+    ["dec_A", "dec_B"],
+  );
+  const bounded = buildConstitutionDigest(rows, { maxBytes: 180 });
+  assert.ok(new TextEncoder().encode(JSON.stringify(bounded)).byteLength <= 180);
+  assert.equal(bounded.truncated, true);
+  assert.deepEqual(buildConstitutionDigest([], { maxBytes: 180 }), {
+    schema: "constitution-digest/v1",
+    groups: [],
+    truncated: false,
+  });
+  assert.throws(() => buildConstitutionDigest([], { maxBytes: 1 }), RangeError);
+});
+
+test("a digest groups action and product-line scopes and reports omitted Unicode summaries", () => {
+  const rows = [
+    policy("dec_MODULE", ["packages/kernel"]),
+    policy("dec_PRODUCT", [], { appliesTo: { modules: [], productLines: ["storage"] } }),
+    policy("dec_ACTION", [], {
+      appliesTo: { modules: [], productLines: [], actions: ["task-submit", "pr-merge"] },
+      chosen: [{ id: "CH1", text: "Action policy" }],
+    }),
+  ];
+  const full = buildConstitutionDigest(rows);
+  assert.deepEqual(full, buildConstitutionDigest([...rows].reverse()));
+  assert.deepEqual(
+    full.groups.map(({ category, scope }) => [category, scope]),
+    [
+      ["standing_policy", "action:pr-merge"],
+      ["standing_policy", "action:task-submit"],
+      ["standing_policy", "module:packages/kernel"],
+      ["standing_policy", "product-line:storage"],
+    ],
+  );
+  const longSummary = buildConstitutionDigest(
+    [
+      policy("dec_LONG", [], {
+        appliesTo: { modules: [], productLines: [], actions: ["pr-merge"] },
+        chosen: [{ id: "CH1", text: "合".repeat(1000) }],
+      }),
+    ],
+    { maxBytes: 300 },
+  );
+  assert.ok(new TextEncoder().encode(JSON.stringify(longSummary)).byteLength <= 300);
+  assert.ok(longSummary.groups[0]!.entries[0]!.summary.length < 1000);
+  assert.equal(longSummary.truncated, true);
+  assert.throws(() => buildConstitutionDigest(rows, { maxBytes: 1 }), RangeError);
+});
+
+test("digest read performs one bounded projection read and skips it for an empty limit", () => {
+  const rows = [policy("dec_ACTION", [], { appliesTo: { modules: [], productLines: [], actions: ["task-submit"] } })];
+  let calls = 0;
+  const projection = {
+    listDecisions: (filters: Record<string, unknown>) => {
+      calls += 1;
+      assert.deepEqual(filters, { state: "in_effect", decisionClass: "standing_policy", limit: 10, withBody: false });
+      return { decisions: rows };
+    },
+  } as never;
+  assert.deepEqual(readConstitutionDigest(projection, { limit: 10 }), buildConstitutionDigest(rows));
+  assert.equal(calls, 1);
+  assert.deepEqual(readConstitutionDigest(projection, { limit: 0 }), {
+    schema: "constitution-digest/v1",
+    groups: [],
+    truncated: false,
+  });
+  assert.equal(calls, 1);
 });

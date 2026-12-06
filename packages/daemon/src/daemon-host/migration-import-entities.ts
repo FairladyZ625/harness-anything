@@ -55,6 +55,7 @@ export function addDecision(context: MigrationImportContext, row: ColdDecisionPr
           appliesTo: {
             modules: row.moduleKeys,
             productLines: row.productLineKeys,
+            ...(row.actionKeys === undefined ? {} : { actions: row.actionKeys }),
           },
           proposer: context.actor,
           arbiter: row.state === "proposed" ? null : context.actor,
