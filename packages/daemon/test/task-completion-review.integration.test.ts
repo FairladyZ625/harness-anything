@@ -318,7 +318,12 @@ test("complete keeps the lightweight path free of review and consent", async () 
       encoding: "utf8",
     }).trim();
     execFileSync("git", ["-C", f.root, "update-ref", "refs/remotes/origin/main", head]);
-    const annotation = (await f.run({ kind: "task-annotate", taskId, executionId, note: `merge_commit_sha:${head}` })) as Receipt;
+    const annotation = (await f.run({
+      kind: "task-annotate",
+      taskId,
+      executionId,
+      note: `merge_commit_sha:${head}`,
+    })) as Receipt;
     assert.equal(annotation.outcome, "applied", JSON.stringify(annotation));
     // Once merged, the lifted profile completes straight off submitted; no verdict is owed.
     const completed = (await f.complete()) as Receipt;
