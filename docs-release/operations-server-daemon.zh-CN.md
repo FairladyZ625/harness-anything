@@ -156,11 +156,11 @@ ha gui
 ## 任务分支发布与 direct-push 保护
 
 产出为仓库变更的任务在 Harness 管理的工作树中运行，分支以任务标识命名。被派工的
-worker 在其中提交并运行 task submit，再用 `ha task push` 经 daemon 代持凭据发布
-分支与 PR；结算复用同一发布端口：
+worker 在其中提交，再用 `ha task complete` 准备并冻结交付，随后用 `ha task push`
+经 daemon 代持凭据发布分支与 PR：
 
 ```bash
-ha task submit <task-id>      # 发布前冻结交付 cut
+ha task complete <task-id>    # 准备并冻结交付
 ha task push <task-id> --body-file <path> # 经 daemon 创建或更新 PR，并提交仓库正文
 gh pr checks <task-id> --watch  # 阻塞到 PR head 的检查出结论
 ```
@@ -239,13 +239,13 @@ NODE_EXTRA_CA_CERTS=/path/to/ca.pem ha daemon service install
 
 | 错误码                                | 条件                                                   | 恢复方式                                                                                                                                                |
 | ------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_submission`                  | closeout 文档无法生成有效 submission                   | 修正回执点名的 `closeout.md` 小节，再运行 `ha task submit <task-id>`。                                                                       |
+| `invalid_submission`                  | closeout 文档无法生成有效 submission                   | 修正回执点名的 `closeout.md` 小节，再运行 `ha task complete <task-id>`。                                                                     |
 | `invalid_runtime_mission`             | `--mission` 收到路径或非法 id                          | 使用小写裸 id；先用 `ha task artifact add <task-id> --source <file> --destination artifacts/missions/<name>.md` 发布，任务包里已有的 mission 文件用 `ha doc sync --submit --path <task-package>/artifacts/missions/<name>.md` 更新，再运行 `ha agent run <agent> --task <task-id> --mission <name>`。 |
 | `declare-executor` 的 `invalid_proof` | execution 不满足 `submitted/review` 且 `executor=none` | 已分配的 submitted execution 运行 `ha task review-execution`；仅未分配的 execution 使用 `ha task declare-executor`。                                    |
 | `executor_binding_invalid`            | 声明的 executor 与 task binding 或 held lease 不同     | 从 diagnostic 点名的 expected executor 执行回执里的重试命令。                                                                                           |
 | `task start` 的 `invalid_transition`  | 当前 round 已有 active execution                       | 不传 `--execution-id`，运行 `ha task start <task-id>` 复用它。                                                                                          |
-| `lease_required`                      | submit 调用者不持有 execution lease                    | 运行 `ha task start <task-id>`，再由 holder 重试 submit。                                                                                               |
-| `lease_not_found`                     | runtime 结算已释放 lease                               | 不传新的 execution id 运行 `ha task start <task-id>`，再重试 submit。                                                                                   |
+| `lease_required`                      | 调用者不持有 execution lease                           | 等当前 holder 完成或释放 execution，然后重试 `ha task complete <task-id>`。                                                                         |
+| `lease_not_found`                     | runtime 结算已释放 lease                               | 重试 `ha task complete <task-id>`，从当前 execution 状态继续。                                                                                     |
 | provider key 命令的 `runtime_credential_unavailable` | 原生凭据库不可用（例如 Linux keyring 未解锁） | 按 [Provider API keys](provider-credentials.md#linux-without-a-desktop) 的无桌面 keyring 设置处理。 |
 | `ha task push` 的 `delivery_publish_failed` | 任务分支推送被拒绝或被远端拒绝（检出在别的分支、git 身份缺失或非本仓身份、CAS 切点丢失、网络） | 读回执里的原因，在本地修正点名的问题后重试 `ha task push <task-id>`。 |
 | 点名 `task push` 的 `unsupported_command` | 该机器的 CLI 或 daemon 版本早于这些命令 | 升级 CLI 与 daemon 后重试。 |

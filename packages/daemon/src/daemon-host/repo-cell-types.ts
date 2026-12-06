@@ -226,6 +226,8 @@ export interface RepoCellBinding {
   readonly delegatedExecutionToken?: DelegatedExecutionToken;
   /** Center-issued decision for the one Action currently executing; transport never supplies this. */
   readonly authorizationDecision?: AuthorizationDecision;
+  /** Separately authorized owner-consent capability carried by task complete's explicit --consent. */
+  readonly taskConsentAuthorizationDecision?: AuthorizationDecision;
   /** Keycloak-resolved Person identity and per-action decisions prepared before a synchronous read cut. */
   readonly personExplanation?: {
     readonly existsIds: ReadonlySet<string>;

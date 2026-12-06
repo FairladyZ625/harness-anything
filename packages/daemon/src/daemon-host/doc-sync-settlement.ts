@@ -248,7 +248,7 @@ export function scannerSettlement(
   };
 }
 
-/** A synced closeout is the hand-back; its task's open execution becomes a delivery only on `ha task submit`. */
+/** A synced closeout is the hand-back; `ha task complete` turns its open execution into a delivery. */
 function closeoutSubmitNext(
   projection: TaskProjection,
   receiptDetail: { readonly paths: readonly { readonly path: string }[] } | undefined,
@@ -267,8 +267,8 @@ function closeoutSubmitNext(
         .snapshot.executions.some((execution) => isNativeExecution(execution) && execution.state === "active"),
     )
     .map((taskId) => ({
-      command: `ha task submit ${taskId}`,
-      reason: "the closeout is synced; submitting the open execution makes it the delivery",
+      command: `ha task complete ${taskId}`,
+      reason: "the closeout is synced; completing advances the open execution into its delivery",
     }));
 }
 

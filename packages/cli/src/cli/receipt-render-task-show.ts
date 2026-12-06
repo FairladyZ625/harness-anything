@@ -76,7 +76,7 @@ function executionLines(payload: Record<string, unknown>): readonly string[] {
       : [],
   );
   return [
-    `execution: ${rows.length ? rows.join(", ") : "none"} (pass as --execution-id to review/review-consent/complete)`,
+    `execution: ${rows.length ? rows.join(", ") : "none"} (pass as --execution-id to review/complete)`,
   ];
 }
 

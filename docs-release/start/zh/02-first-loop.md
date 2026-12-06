@@ -119,19 +119,14 @@ None known.
 Use the same Fact → Decision → Task → Fact cycle for the next handoff.
 ```
 
-```bash
-ha task submit task_...
-```
-
-预期：`ok=true command=task-submit transition.from=active/implementation transition.to=in_review/review`。
-`submit` 会发布符合条件的 task 文档，包括 closeout；不要再手工提交私有 ledger Git。需要评审的提交
-会自动派发冻结的评审员及配置命中的 pathReviewers：
+用唯一销账命令推进任务。它会发布符合条件的 task 文档（包括 closeout）、准备提交，并在需要时派发
+冻结的评审员及配置命中的 pathReviewers。不要再手工提交私有 ledger Git：
 
 ```bash
-ha task dispatches task_...
+ha task complete task_...
 ```
 
-预期：submit 已自动派发所需评审员；派工列表将每位评审员绑定到冻结的执行切面。打回使用 `--return --worker-mode resume --message <反馈> --note <原因>`，续跑实现 worker 的 provider 会话；选择 `--worker-mode fresh` 则启动新会话，自动附上上一轮 submission 的结论、验证与风险。两者都会让任务回到 `active` 并启动新 execution。不需要派 worker 时（例如 owner 已自行修好、只需打回重提），选择 `--worker-mode none`：打回照常落盘、不派任何 worker，回执的 `next` 行会给出 `ha task start` 与 `ha task submit` 两条手工续跑路径；该模式不带 `--message`。模式必须明确选择；无可续跑派工时，在打回前拒绝。打回后的启动错误会在回执失败步骤中显示，已落盘的打回仍然有效；
+回执会标明 reviewer 与 dispatch id。可用 `ha task dispatches task_...` 查看派工列表，每位 reviewer 都绑定到冻结的 execution 切面。打回使用 `--return --worker-mode resume --message <反馈> --note <原因>`，续跑实现 worker 的 provider 会话；选择 `--worker-mode fresh` 则启动新会话，自动附上上一轮 submission 的结论、验证与风险。两者都会让任务回到 `active` 并启动新 execution。不需要派 worker 时（例如 owner 已自行修好、只需打回重提），选择 `--worker-mode none`：打回照常落盘、不派任何 worker，回执的 `next` 行会给出 `ha task complete` 续跑路径；该模式不带 `--message`。模式必须明确选择；无可续跑派工时，在打回前拒绝。打回后的启动错误会在回执失败步骤中显示，已落盘的打回仍然有效；
 reviewer 不得直接向 worker 派工。
 
 ## 6. 评审、owner 终审与机械结项
@@ -144,15 +139,15 @@ HARNESS_ACTOR=agent:loop-reviewer ha task review-execution task_... --review-id 
 
 预期：`ok=true command=task-review-execution reviewId=review-docs-loop`。reviewer 不能与
 execution 的 agent 相同。
-approved 只是回流给 owner 的报告，不会自行批准完成。owner 显式记录终审批准：
+approved 只是回流给 owner 的报告，不会自行批准完成。owner 继续单入口销账状态机，并显式提交同意：
 
 ```bash
-ha task review-consent task_... --review-id review-docs-loop
+ha task complete task_... --consent
 ```
 
 若结论是 `changes_requested`，任务在未超过仓库返工上限（`reviewReturnBudget`，默认 2）时自动回到
 `active` 重开返工轮，提交它的 worker 会话被自动续跑并带上评审报告；超过上限则停在 `in_review` 等
-owner 处置（用 `ha task review-consent ... --dispose <id>` 处置该结论，或 supersede 任务）。owner 可用
+owner 通过任务返工或 supersede 路径处理。owner 可用
 `ha task rework` 再退回一次；此后 `ha task rework` 会拒绝再次退回，直到 owner 在最近一次退回之后记下一条前提复核：
 `ha fact record --task task_... --source review:premise --statement "restart: ... alternative: ... sunk-cost: ... conclusion: continue|narrow|stop"`；
 结论为 `stop` 时退回仍被拒绝。
@@ -169,8 +164,9 @@ ha task complete task_... --fact-holds "F-3C9EB45C:The handoff-loss observation 
 ```
 
 预期：`ok=true command=task-complete transition.to=done/review status=accepted_durable`。
-`complete` 不派 reviewer、不等待或代选评审，也不合并 Git 分支；它只机械校验已经登记的评审、
-owner consent、witness 与文档，然后关闭台账任务。`--fact-holds` 记录开头那条证据为何仍然成立。
+`complete` 会推进提交、派审、显式 owner consent、witness 与文档核验，直到当前状态要求等待或判断；
+派审时回执会给出 reviewer 与 dispatch id，独立 reviewer 未完成时命令会停下等待。它不合并 Git 分支。
+`--fact-holds` 记录开头那条证据为何仍然成立。
 
 多个边缘节点的命令都进入中心单写队列。任务事件的 compare-and-swap fence 只允许两个冲突裁决
 中的一个成功；败者收到 invalid-transition 回执后重读。两个并发 complete 对同一已就绪 cut
@@ -181,8 +177,8 @@ review runtime，已终结 attempt 后 owner 才能确定性地开启下一次�
 ## 7. 人在 Harness 外完成的工作
 
 工作已在本地终端完成——一条设置改动、另一个仓库里的一次修复——收口走同一条链。
-不存在单独的 `done` 转换：还没有 execution 时，`ha task complete` 报
-`not_in_review`；`start` 加 `submit` 创造的正是这条 execution。
+不存在单独的 `done` 转换。`ha task complete` 会按当前状态创建 execution、同步文档、提交并派审，直到
+遇到需要判断或等待的停点。
 
 先把核验证据落成 Fact，台账才能审计核验过什么：
 
@@ -190,15 +186,15 @@ review runtime，已终结 attempt 后 owner 才能确定性地开启下一次�
 ha fact record --task task_... --statement "settings_changed opId read:... 已生效,核验通过" --source "settings" --confidence high
 ```
 
-在任务的 `closeout.md` 里总结完成内容与证据，然后一条命令串起 start、文档同步与提交：
+在任务的 `closeout.md` 里总结完成内容与证据，然后由一个命令串起 start、文档同步、提交与派审：
 
 ```bash
-ha task settle task_...
+ha task complete task_...
 ```
 
 没有代码 diff 的任务以 closeout-only cut 提交（`commitSha=null`）；submit 照常自动派
-独立评审，owner consent 加 `ha task complete` 之后按第 6 节同样收口。从未 start 的任务，
-`not_in_review` 回执会点名这条「证据 + settle」路径。
+独立评审。评审写入后继续运行 `ha task complete`，需要 owner consent 时加 `--consent`。从未 start 的任务，
+回执会点名下一条 completion 操作。
 
 现在得到的是可查询的完整闭环，而不是 task 形状的聊天记录。下一步可读
 [三原语内核](../../learn/zh/01-three-primitive-kernel.md)，或把[日常命令速记表](03-daily-commands.md)

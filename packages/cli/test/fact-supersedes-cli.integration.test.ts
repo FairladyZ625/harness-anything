@@ -268,18 +268,6 @@ test("semantic sources and agent execution cross the daemon before transport-bou
     "review.json",
   ]);
   assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
-  assert.equal(
-    run(fixture.root, fixture.userRoot, [
-      "task",
-      "review-consent",
-      taskId,
-      "--execution-id",
-      executionId,
-      "--review-id",
-      reviewId,
-    ]).outcome,
-    "applied",
-  );
   git(fixture.root, "update-ref", "refs/remotes/origin/main", deliveryCommit);
   assert.equal(
     run(fixture.root, fixture.userRoot, [
@@ -293,7 +281,7 @@ test("semantic sources and agent execution cross the daemon before transport-bou
     ]).outcome,
     "applied",
   );
-  assert.equal(run(fixture.root, fixture.userRoot, ["task", "complete", taskId]).outcome, "applied");
+  assert.equal(run(fixture.root, fixture.userRoot, ["task", "complete", taskId, "--consent"]).outcome, "applied");
 
   const shown = run(fixture.root, fixture.userRoot, ["task", "show", taskId]),
     snapshot = JSON.parse(String(shown.evidence)) as {

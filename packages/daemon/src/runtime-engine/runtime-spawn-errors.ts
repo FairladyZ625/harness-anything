@@ -22,7 +22,7 @@ export function runtimeTaskExecutionFrozenError(taskId: string, status: string):
             `automatic rework budget is exhausted, the owner must run ha task rework ${taskId} --reason <why>; ` +
             `a cut the owner already consented whose pre-merge checks fail (for example CI red) also returns ` +
             `with the same command, while an approved review still awaiting consent uses ` +
-            `ha task review-consent ${taskId}. ` +
+            `ha task complete ${taskId} --consent. ` +
             `A read-only Agent may inspect the frozen cut with ha agent run <read-only-agent-id> --task ${taskId}.`
           : `Expected a task in implementation; wait for the cut's review verdict or attach a read-only Agent ` +
             `(permissionMode read-only in its declaration) with ha agent run <read-only-agent-id> --task ${taskId}`,

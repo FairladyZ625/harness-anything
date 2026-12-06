@@ -318,9 +318,8 @@ export async function continueReviewRework(
           ...((receipt as { readonly warnings?: readonly string[] }).warnings ?? []),
           `Review ${reviewId} requested changes and the repository rework budget is exhausted; the cut stays at the ` +
             `review gate. The owner can return it with ha task rework ${taskId} --reason <why>, ` +
-            `dispose the verdict with ha task review-consent ${taskId} ` +
-            `--execution-id ${execution.executionId} --review-id ${reviewId} --dispose ${reviewId} ` +
-            "--rationale <why>, or supersede the task.",
+            `dispose the verdict with ha task complete ${taskId} --consent --rationale <why>, or ` +
+            "supersede the task.",
         ],
       } as WriteReceiptDraft;
     return {
@@ -341,9 +340,8 @@ export async function continueReviewRework(
       ...((receipt as { readonly warnings?: readonly string[] }).warnings ?? []),
       `Review ${reviewId} requested changes and the repository rework budget is exhausted; the task stays at the ` +
         `review gate. The owner can return it with ha task rework ${taskId} --reason <why>, ` +
-        `or dispose the verdict with ha task review-consent ${taskId} ` +
-        `--execution-id ${execution.executionId} --review-id ${reviewId} --dispose ${reviewId} ` +
-        "--rationale <why>, or supersede the task.",
+        `or dispose the verdict with ha task complete ${taskId} --consent --rationale <why>, or ` +
+        "supersede the task.",
     ],
   } as WriteReceiptDraft;
 }

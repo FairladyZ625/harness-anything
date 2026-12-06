@@ -220,8 +220,8 @@ async function staleDeliveredCheck(
       : "No submitted cuts are waiting on review or completion.",
     count: items.length,
     next: items.length
-      ? "Continue each task with ha task review-execution / ha task review-consent / ha task complete, " +
-        "or rerun ha task settle <task-id> for a rejected step."
+      ? "Continue each task with ha task complete; pass --consent when an approved review is ready. " +
+        "Retry the same command after correcting a rejected step."
       : "Nothing to do.",
   };
 }
@@ -446,7 +446,7 @@ async function docDebtCheck(cell: RepoCellOperationalContext, binding: RepoCellB
         : "No caller-visible eligible documents are waiting to be submitted.",
       count: eligible.length,
       next: eligible.length
-        ? "Run ha doc sync --submit --task <task-id>, or ha task settle <task-id> for task-bound documents."
+        ? "Run ha doc sync --submit --task <task-id>, or ha task complete <task-id> for task-bound closeout documents."
         : "Nothing to do.",
     };
   } catch (error) {

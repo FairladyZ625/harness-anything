@@ -98,7 +98,12 @@ export function completionStopped(
       to: `${snapshot.task?.status ?? "missing"}/${snapshot.task?.currentNode ?? "missing"}`,
     },
     gateChecks: gateChecks(snapshot, executionId),
-    next: [blocker.next],
+    next:
+      blocker.code === "consent_missing"
+        ? [
+            { ...blocker.next, action: `ha task complete ${String(snapshot.task?.taskId ?? "<task-id>")} --consent` },
+          ]
+        : [blocker.next],
     steps,
     stoppedAt: blocker.code,
   } as WriteReceipt;
