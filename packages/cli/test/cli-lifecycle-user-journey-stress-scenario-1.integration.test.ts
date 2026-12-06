@@ -233,18 +233,9 @@ test("CLI changes-requested recovery releases and re-enters a new execution", as
     );
     await expectApplied(
       fixture,
-      [
-        "task",
-        "review-consent",
-        taskId,
-        "--execution-id",
-        secondExecutionId,
-        "--review-id",
-        "review-cli-recovery-approved",
-      ],
+      ["task", "complete", taskId, "--execution-id", secondExecutionId, "--consent"],
       workerEnvironment,
     );
-    await expectApplied(fixture, ["task", "complete", taskId, "--execution-id", secondExecutionId], workerEnvironment);
     const final = await expectApplied(fixture, ["task", "show", taskId], workerEnvironment),
       finalEvidence = JSON.parse(String(final.evidence)) as { readonly task?: { readonly status?: string } };
     assert.equal(finalEvidence.task?.status, "done");

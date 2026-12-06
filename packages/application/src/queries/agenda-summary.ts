@@ -206,7 +206,7 @@ export function renderAgendaSummary(
     ),
     section(
       "评审中",
-      "status=in_review 且有未被 approved 覆盖的 submitted execution；评审报告就绪后 ha task review-consent，评审未出只需等",
+      "status=in_review 且有未被 approved 覆盖的 submitted execution；评审报告就绪后 ha task complete <id> --consent，评审未出只需等待",
       groups.underReview.map(executionLine),
     ),
     section(

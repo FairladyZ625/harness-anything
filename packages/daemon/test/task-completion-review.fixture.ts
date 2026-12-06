@@ -683,7 +683,8 @@ export async function fixture(
     submit,
     amendSubmit,
     consent,
-    complete: () => run({ kind: "task-complete", taskId, executionId }),
+    complete: (consent = false) =>
+      run({ kind: "task-complete", taskId, executionId, ...(consent ? { consent: true } : {}) }),
     install: async (instanceId: string | null = "review-first") => {
       setFixtureAgentBinding(root, "closeout-reviewer", instanceId);
       const installed = await run({

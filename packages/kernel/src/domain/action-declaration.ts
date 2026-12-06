@@ -303,7 +303,7 @@ export const actionPresentation = {
   "task-archive": { domain: "task", name: "归档任务", description: "将任务移入归档。" },
   "task-artifact-add": { domain: "task", name: "发布任务交付物", description: "将任务文件登记为交付物。" },
   "task-attest": { domain: "task", name: "确认任务证据", description: "记录任务证据的确认。" },
-  "task-complete": { domain: "task", name: "完成任务", description: "在合同已满足后关闭任务。" },
+  "task-complete": { domain: "task", name: "完成任务", description: "推进销账状态机并在门齐备后关闭任务。" },
   "task-witness-claim": { domain: "task", name: "认领门运行", description: "认领当前提交的一次完成门运行。" },
   "task-witness-run": { domain: "task", name: "请求完成门检查", description: "请求中心执行已声明的完成源。" },
   "task-witness-settle": { domain: "task", name: "提交门结果", description: "登记已认领门运行的结果。" },

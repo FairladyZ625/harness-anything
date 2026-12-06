@@ -674,7 +674,7 @@ test("remote-edge personal session completes review-consent while agent and unsc
     assert.match(String(staleEdge.rejectionExplanation), /ha bootstrap --operation login/u);
     assert.deepEqual(staleEdge.nextActions, [
       "ha bootstrap --operation login",
-      `ha task review-consent ${taskId} --execution-id ${executionId} --review-id ${reviewId}`,
+      `ha task complete ${taskId} --consent`,
     ]);
     assert.doesNotMatch(String(staleEdge.diagnostic?.expectation), /center machine|on the center|canonical checkout/iu);
     assert.match(String(staleEdge.diagnostic?.expectation), /ha bootstrap --operation login/u);

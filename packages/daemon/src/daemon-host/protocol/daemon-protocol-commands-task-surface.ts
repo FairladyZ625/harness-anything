@@ -65,18 +65,6 @@ export const taskSurfaceProtocolCommands = Object.freeze([
     inputs: [],
   }),
   defineCenterForwardWriteCommand({
-    id: "task-settle",
-    helpTier: "advanced",
-    payloadFields: [{ field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" }],
-    phase: "W3",
-    path: ["task", "settle", "<task-id>"],
-    summary:
-      "Assemble the deterministic post-delivery chain once: lease admission, document " +
-      "synchronization, submission, and evidence preparation; stops wherever judgment is required.",
-    method: "repo.task.run",
-    inputs: [],
-  }),
-  defineCenterForwardWriteCommand({
     id: "task-release",
     helpTier: "advanced",
     phase: "W3",

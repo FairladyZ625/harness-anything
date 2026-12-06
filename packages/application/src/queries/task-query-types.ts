@@ -418,7 +418,7 @@ export type DaemonAgendaResult = {
   readonly awaitingRework: readonly AgendaTaskRow[];
   /** 无自动评审要求或历史待转交的 submitted execution；按冻结契约处理。 */
   readonly awaitingAdjudication: readonly AgendaExecutionRow[];
-  /** 评审中/等 consent:task 状态 in_review、未被 approved 评审了结的 execution 行;报告就绪后 `ha task review-consent`。 */
+  /** 评审中/等 consent:task 状态 in_review、未被 approved 评审了结的 execution 行;报告就绪后 `ha task complete <id> --consent`。 */
   readonly underReview: readonly AgendaExecutionRow[];
   /** 当前切面已有在飞 reviewer；下一步等待或查看 runtime。 */
   readonly decisionReviewInProgress: readonly AgendaDecisionReviewRow[];

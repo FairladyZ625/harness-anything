@@ -24,13 +24,13 @@ daemon 协议(`packages/cli/src/cli/thin-command-task.ts`)。
 
 ```text
 active Execution(持有 lease)
-    │  写实 closeout.md → ha task submit <id>
+    │  ha task complete <id> 编排文档同步、提交与派审
     ▼
 [ doc sync + 从 closeout.md 派生 Submission packet ] ─ 拒绝 ─▶ (状态不变)
     │ submitted → in_review
     │  ha task declare-executor <id>
     │  ha task review-execution <id> ...
-    │  ha task review-consent <id>
+    │  ha task complete <id> --consent
     ▼
 [ approved Review · consent · 声明的 completionGates · closeout readiness ] ─ 拒绝 ─▶ (状态不变)
     │  ha task complete <id>
@@ -38,7 +38,7 @@ done  (终态——写入经由唯一写路径)
 ```
 
 像 `done` 这样的终态,永远不是你可以直接设置的状态:`ha task transition` 的目标集合只有
-`planned`/`active`/`blocked`/`cancelled`,进入 `in_review` 只能经 `ha task submit`,
+`planned`/`active`/`blocked`/`cancelled`,进入 `in_review` 只能经 `ha task complete` 编排的提交步骤,
 进入 `done` 只能经 `ha task complete`。门栈无法靠"直接改字段"绕过。
 
 ## Fact 是显式证据
@@ -72,7 +72,7 @@ submit 必须持有并原子释放该 Execution 的 active lease——lease 与�
 `verdict`(`approved`/`changes_requested`/`dismissed`)、非空 `reason`、
 `evidenceChecked[]`,并按 `submissionDigest` 绑定到那一轮提交
 (`packages/kernel/src/domain/review.ts`)。评审独立性由 `settings.review-*` 与
-`task-completion-review.ts` 把关;随后 `ha task review-consent` 以
+`task-completion-review.ts` 把关;随后 owner 通过 `ha task complete <id> --consent` 以
 `review-consent/v1` 把同意钉在同一份 review 与 submission digest 上。
 
 consent 是「这一刀的所有评审都已收尾」的确认,不是「存在一条 approved」的确认。

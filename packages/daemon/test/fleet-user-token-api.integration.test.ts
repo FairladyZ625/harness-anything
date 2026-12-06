@@ -137,11 +137,11 @@ for (const recovery of ["authorized-node", "edge-personal-session"] as const)
               assert.match(String(result.receipt?.rejectionExplanation), /ha bootstrap --operation login/u);
               assert.match(
                 String(result.receipt?.rejectionExplanation),
-                new RegExp(`ha task review-consent ${taskId}`, "u"),
+                new RegExp(`ha task complete ${taskId} --consent`, "u"),
               );
               assert.deepEqual(result.receipt?.nextActions, [
                 "ha bootstrap --operation login",
-                `ha task review-consent ${taskId} --execution-id ${executionId} --review-id ${reviewId}`,
+                `ha task complete ${taskId} --consent`,
               ]);
               const diagnostic = result.receipt?.diagnostic as Record<string, unknown>;
               assert.equal(diagnostic?.field, "consentScope");

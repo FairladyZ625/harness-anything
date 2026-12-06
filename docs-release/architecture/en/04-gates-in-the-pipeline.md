@@ -37,13 +37,13 @@ earns its way through by producing an empty blocker list.
 
 ```text
 active Execution (holding the lease)
-    │  realize closeout.md -> ha task submit <id>
+    │  ha task complete <id> orchestrates doc sync, submission, and review dispatch
     ▼
 [ doc sync + Submission packet derived from closeout.md ] ─ reject ─▶ (status unchanged)
     │ submitted -> in_review
     │  ha task declare-executor <id>
     │  ha task review-execution <id> ...
-    │  ha task review-consent <id>
+    │  ha task complete <id> --consent
     ▼
 [ approved Review · consent · declared completionGates · closeout readiness ] ─ reject ─▶ (status unchanged)
     │  ha task complete <id>
@@ -52,8 +52,8 @@ done  (terminal — write goes through the single write path)
 
 A terminal status like `done` is never a status you can set directly:
 `ha task transition` only targets `planned`/`active`/`blocked`/`cancelled`;
-`in_review` is reached only through `ha task submit`, and `done` only through
-`ha task complete`. The gate stack cannot be bypassed by "just setting the
+`in_review` is reached only through the submission step orchestrated by `ha task complete`,
+and `done` only through `ha task complete`. The gate stack cannot be bypassed by "just setting the
 field."
 
 ## Facts are explicit evidence
@@ -96,7 +96,7 @@ On the Execution path, `ha task review-execution` writes an immutable
 `evidenceChecked[]`, bound to that submission round by `submissionDigest`
 (`packages/kernel/src/domain/review.ts`). Reviewer independence is enforced by
 the `settings.review-*` configuration and `task-completion-review.ts`;
-`ha task review-consent` then pins consent to the same review and submission
+`ha task complete <id> --consent` pins owner consent to the same review and submission
 digests via `review-consent/v1`.
 
 Consent confirms that every review of this cut concluded, not that an approved

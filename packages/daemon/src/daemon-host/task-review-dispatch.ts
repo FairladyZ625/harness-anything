@@ -1359,11 +1359,10 @@ export async function dispatchInReviewCutReview(
   // owner-verify and adopted waits on the owner's verification; only an explicit reviewer selection
   // dispatches one.
   if (reverify.kind === "owner-verify" && typeof action.reviewer !== "string") {
-    const cited = reverify.reviews.at(-1)!.reviewId,
-      warning =
+    const warning =
         `Task ${taskId}'s previous blocking findings are all owner-verify and adopted; no reviewer was dispatched. ` +
-        `The task owner verifies the fixes and consents with ha task review-consent ${taskId} ` +
-        `--execution-id ${execution.executionId} --review-id ${cited} --dispose ${cited} --rationale <what was verified>.`;
+        `The task owner verifies the fixes and continues with ha task complete ${taskId} --consent ` +
+        `--rationale <what was verified>.`;
     return {
       step: {
         ...receipt,
@@ -1483,6 +1482,7 @@ export async function dispatchInReviewCutReview(
           )
         : ({
             ...receipt,
+            agentId: reviewerId,
             dispatchId: dispatch.ids.dispatchId,
             runtimeSessionId: dispatch.ids.runtimeSessionId,
           } as WriteReceiptDraft);
