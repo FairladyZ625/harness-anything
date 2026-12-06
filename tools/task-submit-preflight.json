@@ -1,0 +1,27 @@
+{
+  "schema": "task-submit-preflight/v1",
+  "format": {
+    "script": "tools/check-format.mjs",
+    "files": ["**/*.{ts,tsx,js,mjs}"]
+  },
+  "hints": [
+    {
+      "script": "tools/generate-task-action-protocol.mjs",
+      "files": [
+        "tools/generate-task-action-protocol.mjs",
+        "packages/kernel/src/domain/{entity-kind-registry,settings,task-action-contract,task-action-input}.ts",
+        "packages/preset/src/{preset-command-contract,task-action-projection.generated,task-create-projection.generated,settings-field-projection.generated}.ts"
+      ],
+      "message": "Deterministic projection check may be needed: node tools/generate-task-action-protocol.mjs --check"
+    },
+    {
+      "script": "tools/refresh-ontology-facets.mjs",
+      "files": [
+        "tools/refresh-ontology-facets.mjs",
+        "packages/kernel/src/domain/action-source-facets.generated.ts",
+        "packages/kernel/src/domain/{action-source-facets,source-contract-facets}/**"
+      ],
+      "message": "Ontology facet consistency check may be needed: npm run harness:check-ontology-facets"
+    }
+  ]
+}

@@ -1,15 +1,18 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -41,8 +44,23 @@ test("task submit refreshes worker artifacts and carries new worktree artifacts"
     );
   initRepo(rootDir);
   git(rootDir, "branch", "-M", "main");
-  writeFileSync(path.join(rootDir, ".gitignore"), "harness/\nledger-data/\n.harness/\n.worktrees/\n");
-  git(rootDir, "add", ".gitignore");
+  writeFileSync(path.join(rootDir, ".gitignore"), "harness/\nledger-data/\n.harness/\n.worktrees/\nnode_modules/\n");
+  mkdirSync(path.join(rootDir, "tools"), { recursive: true });
+  mkdirSync(path.join(rootDir, "node_modules"));
+  const prettierBin = createRequire(import.meta.url).resolve("prettier/bin/prettier.cjs");
+  symlinkSync(path.dirname(path.dirname(prettierBin)), path.join(rootDir, "node_modules", "prettier"), "junction");
+  writeFileSync(
+    path.join(rootDir, "tools", "task-submit-preflight.json"),
+    JSON.stringify({
+      schema: "task-submit-preflight/v1",
+      format: { script: "tools/check-format.mjs", files: ["src/**/*.ts"] },
+    }),
+  );
+  copyFileSync(
+    new URL("../../../tools/check-format.mjs", import.meta.url),
+    path.join(rootDir, "tools", "check-format.mjs"),
+  );
+  git(rootDir, "add", ".gitignore", "tools/check-format.mjs", "tools/task-submit-preflight.json");
   git(rootDir, "commit", "-qm", "test: fixture exclusions");
   mkdirSync(ledger);
   initRepo(ledger);
@@ -128,9 +146,18 @@ test("task submit refreshes worker artifacts and carries new worktree artifacts"
     assert.equal(existsSync(canonicalNewArtifact), false, "new files are not hard-linked into the canonical ledger");
     assert.doesNotMatch(readFileSync(canonicalCloseout, "utf8"), /revised closeout/u);
     mkdirSync(path.join(worker, "src"), { recursive: true });
-    writeFileSync(path.join(worker, "src", "delivery.ts"), "export const delivered = true;\n");
+    writeFileSync(path.join(worker, "src", "delivery.ts"), "export const delivered=true;\n");
     git(worker, "add", "src/delivery.ts");
     git(worker, "commit", "-qm", "test: repository delivery");
+    const rejectedFormat = await cell.run({ kind: "task-submit", taskId, executionId }, holder);
+    assert.equal(rejectedFormat.outcome, "op_rejected", JSON.stringify(rejectedFormat));
+    assert.equal(rejectedFormat.code, "invalid_submission", JSON.stringify(rejectedFormat));
+    assert.match(String(rejectedFormat.rejectionExplanation), /FORMAT_CHECK_FAILED/u);
+    assert.match(String(rejectedFormat.rejectionExplanation), /npx prettier --write/u);
+
+    writeFileSync(path.join(worker, "src", "delivery.ts"), "export const delivered = true;\n");
+    git(worker, "add", "src/delivery.ts");
+    git(worker, "commit", "-qm", "test: format repository delivery");
     const deliveryHead = git(worker, "rev-parse", "HEAD");
 
     let submitted = await cell.run({ kind: "task-submit", taskId, executionId }, holder);

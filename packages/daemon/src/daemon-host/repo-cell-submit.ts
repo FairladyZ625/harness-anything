@@ -769,6 +769,7 @@ export async function submitTask(
     unsynchronized = syncDetail ? [...syncDetail.unresolvedTouches, ...syncDetail.deletions] : [],
     anchorDriftWarnings = [
       ...derived.warnings,
+      ...((action as PreparedSubmissionAction)[preparedSubmission]?.preflightWarnings ?? []),
       ...(unsynchronized.length
         ? [
             `Task package has unsynchronized changes: ${unsynchronized.map(({ path }) => path).join(", ")}. ` +
