@@ -1,12 +1,15 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { runSubmitPreflight } from "../src/daemon-host/submission-preflight.ts";
 
+const repositoryRoot = path.resolve(import.meta.dirname, "../../..");
 const commit = "a".repeat(40);
 const format = { script: "checks/style.mjs", files: ["src/**/*.{ts,tsx}"] };
 
@@ -27,8 +30,8 @@ function fixture(t: test.TestContext) {
   };
 }
 
-function delivery(root: string, deliverables: readonly string[], changedFiles = deliverables) {
-  return { repositoryRoot: root, facts: { commitSha: commit, changedFiles, deliverables, outputs: [] } };
+function delivery(root: string, deliverables: readonly string[], changedFiles = deliverables, commitSha = commit) {
+  return { repositoryRoot: root, facts: { commitSha, changedFiles, deliverables, outputs: [] } };
 }
 
 function codedError(code: string, message: string) {
@@ -38,6 +41,7 @@ function codedError(code: string, message: string) {
 test("a same-named checker does not opt an undeclared repository into submit preflight", async (t) => {
   const f = fixture(t);
   f.write("tools/check-format.mjs", 'throw new Error("implicit checker ran");\n');
+  f.write("tools/check-ts-syntax.mjs", 'throw new Error("implicit syntax checker ran");\n');
 
   assert.deepEqual(await runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), []);
 });
@@ -147,4 +151,138 @@ test("an invalid manifest has a coded diagnostic", async (t) => {
     code: "invalid_submission",
     message: /Cannot use tools\/task-submit-preflight\.json/u,
   });
+});
+
+test("an invalid checks list entry has a coded diagnostic", async (t) => {
+  const f = fixture(t);
+  f.configure({ checks: [{ script: "checks/ok.mjs", files: [] }] });
+
+  await assert.rejects(runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), {
+    code: "invalid_submission",
+    message: /Cannot use tools\/task-submit-preflight\.json/u,
+  });
+});
+
+test("multiple declared checks run in sequence and reject on the failing checker", async (t) => {
+  const f = fixture(t);
+  f.configure({
+    checks: [
+      { script: "checks/first.mjs", files: ["src/**/*.{ts,js}"] },
+      { script: "checks/second.mjs", files: ["src/**/*.ts"] },
+    ],
+  });
+  f.write("checks/first.mjs", 'console.warn("first check advisory warning");\n');
+  f.write(
+    "checks/second.mjs",
+    'console.error("src/main.ts:2:10 - error TS1308: await outside async"); process.exitCode = 1;\n',
+  );
+
+  await assert.rejects(runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), {
+    code: "invalid_submission",
+    message: /checks\/second\.mjs.*src\/main\.ts:2:10 - error TS1308/u,
+  });
+
+  // A .js file matches only checks/first.mjs and preserves its warning without running checks/second.mjs.
+  assert.deepEqual(await runSubmitPreflight(f.root, delivery(f.root, ["src/only-js.js"]), codedError), [
+    "first check advisory warning",
+  ]);
+});
+
+test("repository preflight manifest rejects committed TS1308 syntax errors and accepts valid async TypeScript", async (t) => {
+  const deliveryRepo = fixture(t),
+    git = (...args: readonly string[]) =>
+      spawnSync("git", args, {
+        cwd: deliveryRepo.root,
+        encoding: "utf8",
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+  copyFileSync(path.join(repositoryRoot, "prettier.config.mjs"), path.join(deliveryRepo.root, "prettier.config.mjs"));
+  deliveryRepo.write("package.json", '{"type":"module"}\n');
+  assert.equal(git("init", "-q").status, 0);
+  git("branch", "-M", "main");
+  deliveryRepo.write("src/handler.ts", "export const ok = true;\n");
+  assert.equal(git("add", "prettier.config.mjs", "package.json", "src/handler.ts").status, 0);
+  assert.equal(git("commit", "-qm", "chore: baseline").status, 0);
+
+  assert.equal(git("checkout", "-qb", "worktree-cut").status, 0);
+  // Formatted per Prettier, so check-format passes, while check-ts-syntax catches TS1308!
+  deliveryRepo.write(
+    "src/handler.ts",
+    "export function handleReady(work: Promise<number>) {\n" +
+      "  return work.then((value) => {\n" +
+      "    const next = await Promise.resolve(value);\n" +
+      "    return next;\n" +
+      "  });\n" +
+      "}\n",
+  );
+  assert.equal(git("add", "src/handler.ts").status, 0);
+  assert.equal(git("commit", "-qm", "feat: missing async on then callback").status, 0);
+  const ts1308Commit = git("rev-parse", "HEAD").stdout.trim();
+
+  deliveryRepo.write(
+    "src/handler.ts",
+    "export function handleReady(work: Promise<number>) {\n" +
+      "  return work.then(async (value) => {\n" +
+      "    const next = await Promise.resolve(value);\n" +
+      "    return next;\n" +
+      "  });\n" +
+      "}\n",
+  );
+  assert.equal(git("add", "src/handler.ts").status, 0);
+  assert.equal(git("commit", "-qm", "fix: mark callback async").status, 0);
+  const validCommit = git("rev-parse", "HEAD").stdout.trim();
+
+  // Keep checkout on baseline main to prove preflight reads committed git blobs without temp files.
+  assert.equal(git("checkout", "-q", "main").status, 0);
+
+  await assert.rejects(
+    runSubmitPreflight(
+      repositoryRoot,
+      delivery(deliveryRepo.root, ["src/handler.ts"], ["src/handler.ts"], ts1308Commit),
+      codedError,
+    ),
+    {
+      code: "invalid_submission",
+      message: /src\/handler\.ts:3:18 - error TS1308:.*\[TS_SYNTAX_CHECK_FAILED\]/su,
+    },
+  );
+
+  const warnings = await runSubmitPreflight(
+    repositoryRoot,
+    delivery(deliveryRepo.root, ["src/handler.ts"], ["src/handler.ts"], validCommit),
+    codedError,
+  );
+  assert.deepEqual(warnings, []);
+
+  // Also verify missing-TypeScript degradation through runSubmitPreflight when isolated from workspace node_modules.
+  const isolatedRepo = fixture(t);
+  isolatedRepo.configure({
+    checks: [{ script: "tools/check-ts-syntax.mjs", files: ["**/*.{ts,tsx}"] }],
+  });
+  mkdirSync(path.join(isolatedRepo.root, "tools"), { recursive: true });
+  copyFileSync(
+    path.join(repositoryRoot, "tools/check-ts-syntax.mjs"),
+    path.join(isolatedRepo.root, "tools/check-ts-syntax.mjs"),
+  );
+  // Link prettier only (not typescript) to prove missing typescript degrades cleanly to a warning.
+  const req = createRequire(import.meta.url);
+  const prettierDir = path.dirname(path.dirname(req.resolve("prettier/bin/prettier.cjs")));
+  mkdirSync(path.join(isolatedRepo.root, "node_modules"), { recursive: true });
+  symlinkSync(prettierDir, path.join(isolatedRepo.root, "node_modules", "prettier"), "junction");
+
+  assert.deepEqual(
+    await runSubmitPreflight(
+      isolatedRepo.root,
+      delivery(deliveryRepo.root, ["src/handler.ts"], ["src/handler.ts"], ts1308Commit),
+      codedError,
+    ),
+    ["Preflight skipped: Local TypeScript is unavailable."],
+  );
 });

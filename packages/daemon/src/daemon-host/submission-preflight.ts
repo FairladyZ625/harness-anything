@@ -11,8 +11,9 @@ const manifestPath = "tools/task-submit-preflight.json";
 const schema = "task-submit-preflight/v1";
 
 type Watch = { readonly files: readonly string[]; readonly script: string };
+type Check = Watch & { readonly legacyFormat?: true };
 type Hint = Watch & { readonly message: string };
-type Manifest = { readonly format?: Watch; readonly hints: readonly Hint[] };
+type Manifest = { readonly checks: readonly Check[]; readonly hints: readonly Hint[] };
 
 function watch(value: unknown): Watch | null {
   if (
@@ -35,10 +36,21 @@ async function readManifest(root: string): Promise<Manifest | { readonly kind: "
     throw error;
   }
   const value: unknown = JSON.parse(body);
-  if (!isRecord(value) || value.schema !== schema || (value.hints !== undefined && !Array.isArray(value.hints)))
+  if (
+    !isRecord(value) ||
+    value.schema !== schema ||
+    (value.checks !== undefined && !Array.isArray(value.checks)) ||
+    (value.hints !== undefined && !Array.isArray(value.hints))
+  )
     throw new Error(`Expected ${schema}.`);
   const format = value.format === undefined ? undefined : watch(value.format);
   if (format === null) throw new Error("format requires a repository-relative script and nonempty file globs.");
+  const checks: Check[] = format ? [{ ...format, legacyFormat: true }] : [];
+  for (const entry of value.checks ?? []) {
+    const rule = watch(entry);
+    if (!rule) throw new Error("Each check requires a repository-relative script and nonempty file globs.");
+    checks.push(rule);
+  }
   const hints: Hint[] = [];
   for (const entry of value.hints ?? []) {
     const rule = watch(entry);
@@ -46,7 +58,7 @@ async function readManifest(root: string): Promise<Manifest | { readonly kind: "
       throw new Error("Each hint requires a repository-relative script, nonempty file globs and a message.");
     hints.push({ ...rule, message: entry.message });
   }
-  return { ...(format ? { format } : {}), hints };
+  return { checks, hints };
 }
 
 function matches(file: string, rule: Watch): boolean {
@@ -73,36 +85,53 @@ export async function runSubmitPreflight(
   const warnings = manifest.hints
     .filter((rule) => changed.some((file) => matches(file, rule)) && existsSync(path.join(repositoryRoot, rule.script)))
     .map((rule) => rule.message);
-  const format = manifest.format;
-  if (!format) return warnings;
-  const files = facts.deliverables.filter((file) => matches(file, format));
-  if (!files.length) return warnings;
+  const scheduled = manifest.checks
+    .map((rule) => ({ rule, files: facts.deliverables.filter((file) => matches(file, rule)) }))
+    .filter((entry) => entry.files.length > 0);
+  if (!scheduled.length) return warnings;
 
-  // Checker contract: exit 1 rejects the cut with its repair command; stderr on success
-  // reports a skip or warning. Other exits report checker errors without a format verdict.
-  const checker = path.join(repositoryRoot, format.script);
-  if (!existsSync(checker)) return [...warnings, `Format preflight skipped: ${format.script} is unavailable.`];
+  // Checker contract: exit 1 rejects the cut with its diagnostic; stderr on success
+  // reports a skip or warning. Other exits report checker errors without a verdict.
+  // All scheduled checks share one 5-second ceiling so submit stays bounded.
   const deadline = AbortSignal.timeout(5_000);
-  let result;
-  try {
-    result = await runProcessExitAsync(
-      process.execPath,
-      [checker, "--commit", facts.commitSha, "--files", ...files],
-      deliveryRoot,
-      undefined,
-      undefined,
-      deadline,
-      { maxBuffer: 256 * 1024 },
-    );
-  } catch (error) {
-    if (!deadline.aborted) throw error;
-    return [...warnings, "Format preflight skipped: the checker exceeded the 5 second limit."];
+  for (const { rule, files } of scheduled) {
+    const label = rule.legacyFormat ? "Format preflight" : "Submit preflight";
+    const checker = path.join(repositoryRoot, rule.script);
+    if (!existsSync(checker)) {
+      warnings.push(`${label} skipped: ${rule.script} is unavailable.`);
+      continue;
+    }
+    if (deadline.aborted) {
+      warnings.push(`${label} skipped: the checker exceeded the 5 second limit.`);
+      break;
+    }
+    let result;
+    try {
+      result = await runProcessExitAsync(
+        process.execPath,
+        [checker, "--commit", facts.commitSha, "--files", ...files],
+        deliveryRoot,
+        undefined,
+        undefined,
+        deadline,
+        { maxBuffer: 256 * 1024 },
+      );
+    } catch (error) {
+      if (!deadline.aborted) throw error;
+      return [...warnings, `${label} skipped: the checker exceeded the 5 second limit.`];
+    }
+    const output = `${result.stdout}${result.stderr}`.trim();
+    if (result.exitCode === 1) {
+      const reason = rule.legacyFormat
+        ? "Changed files failed the submit format preflight."
+        : `Changed files failed the submit preflight (${rule.script}).`;
+      throw cellCodedError("invalid_submission", `${reason} ${output}`);
+    }
+    if (result.exitCode !== 0) {
+      warnings.push(`${label} skipped: ${rule.script} exited ${String(result.exitCode)}. ${output}`);
+      continue;
+    }
+    if (result.stderr.trim()) warnings.push(result.stderr.trim());
   }
-  const output = `${result.stdout}${result.stderr}`.trim();
-  if (result.exitCode === 1) {
-    throw cellCodedError("invalid_submission", `Changed files failed the submit format preflight. ${output}`);
-  }
-  if (result.exitCode !== 0)
-    return [...warnings, `Format preflight skipped: ${format.script} exited ${String(result.exitCode)}. ${output}`];
-  return result.stderr.trim() ? [...warnings, result.stderr.trim()] : warnings;
+  return warnings;
 }
