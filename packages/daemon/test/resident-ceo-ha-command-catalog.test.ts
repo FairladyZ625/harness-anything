@@ -298,6 +298,12 @@ test("single-source broker route coverage: 100% of non-internal non-forbidden co
     },
     read: async (repoId, method, payload) => {
       calls.push({ surface: "read", detail: { repoId, method, payload } });
+      if (method === "repo.agenda.read")
+        return {
+          summary: "Agenda rows ".repeat(200),
+          surfaceOverlaps: [{ taskId: "task_left", targetTaskId: "task_right", paths: ["src/shared.ts"] }],
+          surfaceOverlapsTruncated: true,
+        } as never;
       return { ok: true, method } as never;
     },
     spawnRuntime: async (repoId, payload) => {
@@ -445,4 +451,9 @@ test("single-source broker route coverage: 100% of non-internal non-forbidden co
   assert.equal((calls[11]!.detail.action as { kind: string }).kind, "template-list");
   assert.equal((calls[12]!.detail.action as { kind: string }).kind, "script-list");
   assert.equal((calls[13]!.detail.action as { kind: string; taskClass?: string }).taskClass, "work");
+  const agenda = await broker.execute({ command: "agenda", args: {}, idempotencyKey: "k15" });
+  assert.equal(calls[14]!.detail.method, "repo.agenda.read");
+  assert.match(agenda.detail, /"surfaceOverlapsTruncated":true/u);
+  assert.match(agenda.detail, /task_left.*task_right.*src\/shared\.ts/u);
+  assert.equal(agenda.detail.length, 1500);
 });

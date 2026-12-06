@@ -7,7 +7,11 @@ import {
   MAX_OVERLAP_CANDIDATE_TASKS,
   type TaskOverlapProjection,
 } from "../src/queries/index.ts";
-import { MAX_COMMITTED_BUNDLE_PATHS, readReceiptOverlapCandidates } from "../src/queries/task-overlap-read.ts";
+import {
+  findConcurrentTaskSurfaceOverlaps,
+  MAX_COMMITTED_BUNDLE_PATHS,
+  readReceiptOverlapCandidates,
+} from "../src/queries/task-overlap-read.ts";
 
 const cut = { status: "ready" as const, watermark: 7, sourceRevision: 7 };
 const plan = (...paths: string[]) => "## Execution Surface\n" + paths.join("\n");
@@ -41,6 +45,7 @@ function fixture(
   } = {},
 ) {
   const statusReads: TaskProjectionListQuery[] = [];
+  const relationReads: string[] = [];
   const batchPaths: string[][] = [];
   const documentReads: string[] = [];
   const snapshotReads: string[][] = [];
@@ -68,10 +73,12 @@ function fixture(
     },
     readTaskRelationsBySources: (refs: readonly string[], type: string) => {
       assert.equal(type, "depends-on");
+      relationReads.push("sources");
       return { ...cut, rows: options.edges?.filter((edge) => refs.includes(edge.sourceRef)) ?? [] };
     },
     readTaskRelationsByTargets: (refs: readonly string[], type: string) => {
       assert.equal(type, "depends-on");
+      relationReads.push("targets");
       return { ...cut, rows: options.edges?.filter((edge) => refs.includes(edge.targetRef)) ?? [] };
     },
     readDocument: (path: string) => {
@@ -87,7 +94,7 @@ function fixture(
           },
         }),
   } as unknown as TaskOverlapProjection;
-  return { projection, statusReads, batchPaths, documentReads, snapshotReads, snapshotQueries };
+  return { projection, statusReads, relationReads, batchPaths, documentReads, snapshotReads, snapshotQueries };
 }
 
 test("surface overlap reads canonical plans when the projection only exposes readDocument", () => {
@@ -112,6 +119,181 @@ test("surface overlap reads canonical plans when the projection only exposes rea
   ]);
   assert.deepEqual(documentReads, ["tasks/self/task_plan.md", "tasks/peer/task_plan.md"]);
   assert.deepEqual(batchPaths, []);
+});
+
+test("concurrent active surface overlap is symmetric and shares bounded reads", () => {
+  const { projection, batchPaths, statusReads, snapshotReads, relationReads } = fixture(
+    [task("left"), task("right"), task("clear")],
+    {
+      plans: {
+        left: { blobSha256: "concurrent-left", body: plan("src/shared.ts") },
+        right: { blobSha256: "concurrent-right", body: plan("src/shared.ts") },
+        clear: { blobSha256: "concurrent-clear", body: plan("src/other.ts") },
+      },
+    },
+  );
+
+  const result = findConcurrentTaskSurfaceOverlaps(projection);
+
+  assert.deepEqual(
+    result.overlaps.map(({ taskId, targetTaskId, paths, confidence }) => [taskId, targetTaskId, paths, confidence]),
+    [
+      ["left", "right", ["src/shared.ts"], "high"],
+      ["right", "left", ["src/shared.ts"], "high"],
+    ],
+  );
+  assert.equal(result.truncated, false);
+  assert.equal(statusReads.length, 3);
+  assert.deepEqual(relationReads, ["sources", "targets"]);
+  assert.equal(batchPaths.length, 1);
+  assert.deepEqual(snapshotReads, []);
+});
+
+test("concurrent overlap reuses agenda candidates and committed snapshots", () => {
+  const { projection, batchPaths, statusReads, snapshotQueries, relationReads } = fixture(
+    [task("left"), task("right")],
+    {
+      plans: {
+        right: { blobSha256: "agenda-right", body: plan("src/shared.ts") },
+      },
+    },
+  );
+
+  const result = findConcurrentTaskSurfaceOverlaps(projection, {
+    candidates: [
+      {
+        ...task("left"),
+        status: "submitted",
+        snapshot: {
+          task: { iteration: 2 },
+          executions: [
+            {
+              schema: "execution/v1",
+              iteration: 2,
+              state: "submitted",
+              submission: { changedFiles: ["src/shared.ts"] },
+            },
+          ],
+        } as never,
+      },
+      { ...task("right"), status: "active" },
+    ],
+    truncated: false,
+    reads: [cut],
+  });
+
+  assert.deepEqual(
+    result.overlaps.map(({ taskId, targetTaskId }) => [taskId, targetTaskId]),
+    [
+      ["left", "right"],
+      ["right", "left"],
+    ],
+  );
+  assert.equal(statusReads.length, 0);
+  assert.deepEqual(snapshotQueries, []);
+  assert.deepEqual(relationReads, ["sources", "targets"]);
+  assert.deepEqual(batchPaths, [["tasks/left/task_plan.md", "tasks/right/task_plan.md"]]);
+});
+
+test("concurrent overlap adds no reads for a single agenda candidate", () => {
+  const { projection, statusReads, relationReads, batchPaths, snapshotQueries } = fixture([task("only")]);
+
+  const result = findConcurrentTaskSurfaceOverlaps(projection, {
+    candidates: [task("only")],
+    truncated: false,
+    reads: [cut],
+  });
+
+  assert.deepEqual(result.overlaps, []);
+  assert.deepEqual(result.reads, []);
+  assert.equal(statusReads.length, 0);
+  assert.deepEqual(relationReads, []);
+  assert.deepEqual(batchPaths, []);
+  assert.deepEqual(snapshotQueries, []);
+});
+
+test("concurrent overlap includes submitted bundle paths and in-review task plans", () => {
+  const { projection, snapshotQueries } = fixture(
+    [task("active"), task("submitted", "submitted"), task("review", "in_review")],
+    {
+      plans: {
+        active: { blobSha256: "mixed-active", body: plan("packages/active.ts") },
+        submitted: { blobSha256: "mixed-submitted", body: plan("packages/submitted.ts") },
+        review: { blobSha256: "mixed-review", body: plan("packages/shared.ts") },
+      },
+      executions: {
+        submitted: [
+          {
+            schema: "execution/v1",
+            iteration: 2,
+            state: "submitted",
+            submission: { changedFiles: ["packages/shared.ts"] },
+          },
+        ],
+      },
+    },
+  );
+
+  const result = findConcurrentTaskSurfaceOverlaps(projection);
+
+  assert.deepEqual(
+    result.overlaps.map(({ taskId, targetTaskId, status, paths }) => [taskId, targetTaskId, status, paths]),
+    [
+      ["submitted", "review", "submitted", ["packages/shared.ts"]],
+      ["review", "submitted", "in_review", ["packages/shared.ts"]],
+    ],
+  );
+  assert.deepEqual(snapshotQueries, [{ taskIds: ["submitted", "review"], decisionRelationsOnly: true, limit: 2 }]);
+});
+
+test("concurrent surface overlap skips relation and document reads without two active candidates", () => {
+  const { projection, batchPaths, documentReads, relationReads, statusReads } = fixture([task("only")]);
+
+  const result = findConcurrentTaskSurfaceOverlaps(projection);
+
+  assert.deepEqual(result.overlaps, []);
+  assert.equal(result.truncated, false);
+  assert.equal(statusReads.length, 3);
+  assert.deepEqual(relationReads, []);
+  assert.deepEqual(batchPaths, []);
+  assert.deepEqual(documentReads, []);
+  assert.equal(result.reads.length, 3);
+});
+
+test("concurrent surface overlap caps symmetric alerts and reports truncation", () => {
+  const tasks = Array.from({ length: 9 }, (_, index) => task(`pair-${index}`));
+  const plans = Object.fromEntries(
+    tasks.map(({ taskId }) => [taskId, { blobSha256: `digest-${taskId}`, body: plan("src/shared.ts") }]),
+  );
+  const { projection } = fixture(tasks, { plans });
+
+  const result = findConcurrentTaskSurfaceOverlaps(projection);
+
+  assert.equal(result.overlaps.length, 64);
+  assert.equal(result.truncated, true);
+  for (const overlap of result.overlaps) {
+    assert.ok(
+      result.overlaps.some(
+        ({ taskId, targetTaskId }) => taskId === overlap.targetTaskId && targetTaskId === overlap.taskId,
+      ),
+    );
+  }
+});
+
+test("concurrent surface overlap caps paths per pair and reports truncation", () => {
+  const paths = Array.from({ length: 10 }, (_, index) => `src/shared-${index}.ts`);
+  const { projection } = fixture([task("left"), task("right")], {
+    plans: {
+      left: { blobSha256: "concurrent-paths-left", body: plan(...paths) },
+      right: { blobSha256: "concurrent-paths-right", body: plan(...paths) },
+    },
+  });
+
+  const result = findConcurrentTaskSurfaceOverlaps(projection);
+
+  assert.equal(result.overlaps.length, 2);
+  assert.equal(result.overlaps[0]?.paths.length, 8);
+  assert.equal(result.truncated, true);
 });
 
 test("surface overlap reports exact files, containing directories and hotspot matches in confidence order", () => {

@@ -264,6 +264,21 @@ async function readSingleRepoOverviewWithTimeout(
       taskId,
     });
   }
+  const surfacedOverlapPairs = new Set<string>();
+  for (const overlap of agenda?.surfaceOverlaps ?? []) {
+    if (matters.length >= 3) break;
+    const pair = [overlap.taskId, overlap.targetTaskId].sort(),
+      pairKey = pair.join("\0");
+    if (surfacedOverlapPairs.has(pairKey)) continue;
+    surfacedOverlapPairs.add(pairKey);
+    matters.push({
+      key: `surface-overlap-${pair[0]}-${pair[1]}`,
+      tag: "写面重叠",
+      text: `${overlap.title} ↔ ${overlap.targetTitle} · ${overlap.paths.join(", ")}（${overlap.confidence}）`,
+      tone: "warning",
+      taskId: overlap.taskId,
+    });
+  }
   for (const rework of awaitingReworkList) {
     if (matters.length >= 2) break;
     matters.push({
