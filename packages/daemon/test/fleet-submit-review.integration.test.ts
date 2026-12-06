@@ -11,6 +11,7 @@ import { serializeFleetAction } from "@harness-anything/cli/internal/daemon/flee
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { waitForDurableValue } from "../../../tools/fixtures/event-arrival.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { probeSuccessExecutable } from "./fixtures/runtime-stub.ts";
 import { RuntimeProcessStartRejected } from "../src/daemon-host/runtime-spawn-process.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
@@ -386,7 +387,7 @@ test(
           reviewerLaunched();
         }
         return {
-          pid: 94000 + launches.length,
+          pid: syntheticStoppedPid(launches.length),
           onOutput: () => undefined,
           onErrorOutput: () => undefined,
           onExit: () => undefined,

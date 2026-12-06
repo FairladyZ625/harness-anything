@@ -84,7 +84,8 @@ async function fixture(t: TestContext, options: { readonly pathReviewers: boolea
   const cut = git(workRoot, "rev-parse", "HEAD");
   writeCloseout(rootDir, packagePath);
   const submit = () => cell.run({ kind: "task-submit", taskId, executionId, commitSha: cut }, owner);
-  const writeReceipt = (headCommit: string, overrides: Record<string, unknown> = {}) => {
+  const writeReceipt = async (headCommit: string, overrides: Record<string, unknown> = {}) => {
+    await cell.settlePendingMaterialization("old-data-copy receipt git commit");
     const target = path.join(rootDir, "harness", receiptTarget(packagePath));
     mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(
@@ -119,11 +120,11 @@ test("a migration-surface cut submits only with an old-data-copy receipt bound t
   assert.ok(missing.includes(`harness/${receiptTarget(packagePath)}`), missing);
   assert.ok(missing.includes(commandFor(packagePath)), "the refusal carries the exact command to run");
 
-  writeReceipt(baseline);
+  await writeReceipt(baseline);
   const stale = refusal(await submit());
   assert.match(stale, new RegExp(`is bound to cut ${baseline}, not the submitted cut ${cut}`, "u"));
 
-  writeReceipt(cut, { tier: "golden" });
+  await writeReceipt(cut, { tier: "golden" });
   const applied = await submit();
   assert.equal(applied.outcome, "applied", JSON.stringify(applied));
   const shown = await cell.run({ kind: "task-show", taskId }, owner),
@@ -169,12 +170,12 @@ test("a schema-format-changing cut refuses a golden receipt and accepts a full r
   const missing = refusal(await submit());
   assert.ok(missing.includes(commandFor(packagePath, "full")), missing);
 
-  writeReceipt(cut, { tier: "golden" });
+  await writeReceipt(cut, { tier: "golden" });
   const tooWeak = refusal(await submit());
   assert.match(tooWeak, /is tier "golden".*requires tier "full"/u);
   assert.ok(tooWeak.includes(commandFor(packagePath, "full")), tooWeak);
 
-  writeReceipt(cut, { tier: "full" });
+  await writeReceipt(cut, { tier: "full" });
   const applied = await submit();
   assert.equal(applied.outcome, "applied", JSON.stringify(applied));
 });

@@ -15,7 +15,7 @@ import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { createUnixSocketTransportServer } from "../src/daemon-host/transport/unix-socket.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { createRealizedTaskPlanFixture, realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { definition, installation, initIngressRepo, rpc, spawnCli } from "./fixtures/runtime-ingress.ts";
@@ -89,9 +89,10 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
       launchedPrompt = request.prompt;
       launchedCwd = request.cwd;
       launchedPermissionMode = request.permissionMode;
-      recordStoppedFixtureContainment(persistence, 4310);
+      const pid = syntheticStoppedPid(launchCount);
+      recordStoppedFixtureContainment(persistence, pid);
       return {
-        pid: 4310,
+        pid,
         onOutput: (listener) => {
           queueMicrotask(() =>
             listener(`${JSON.stringify({ type: "thread.started", thread_id: "provider-task-session" })}\n`),
@@ -122,7 +123,8 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
       appendix,
     );
   };
-  const writeCloseout = (taskId: string, summary: string): string => {
+  const writeCloseout = async (taskId: string, summary: string): Promise<string> => {
+    await host.settleMaterialization(repoId, "closeout git commit");
     const projection = makeTaskProjection({
       rootDir: root,
       eventStore: makeTaskEventReader({ repoId, rootDir: root }),
@@ -217,7 +219,7 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
         (await host.run(repoId, { kind: "task-start", taskId, executionId: firstExecutionId }, auth)).outcome,
         "applied",
       );
-      writeCloseout(taskId, "The runtime execution is ready for review.");
+      await writeCloseout(taskId, "The runtime execution is ready for review.");
       assert.equal(
         (
           await host.run(
@@ -390,7 +392,7 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
       );
       assert.equal(implementationBinding?.type, "runtime_session_task_bound");
       if (implementationBinding?.type !== "runtime_session_task_bound") throw new Error("missing task binding");
-      writeCloseout(taskId, "The second runtime execution is ready for review.");
+      await writeCloseout(taskId, "The second runtime execution is ready for review.");
       const secondExecutionId = implementationBinding.payload.executionId,
         runtimeExecutor = {
           kind: "agent" as const,
@@ -542,7 +544,7 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
       assert.equal(rebound.type, "runtime_session_task_bound");
       if (rebound.type !== "runtime_session_task_bound") throw new Error("missing owner-return worker binding");
       assert.equal(rebound.payload.taskId, taskId);
-      const ownerCloseoutPath = writeCloseout(
+      const ownerCloseoutPath = await writeCloseout(
         taskId,
         "The owner-returned runtime execution is ready for independent review.",
       );
@@ -690,7 +692,7 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
         (await host.run(repoId, { kind: "task-start", taskId, executionId: firstExecutionId }, auth)).outcome,
         "applied",
       );
-      writeCloseout(taskId, "The first ordering round is ready for review.");
+      await writeCloseout(taskId, "The first ordering round is ready for review.");
       assert.equal(
         (await host.run(repoId, { kind: "task-submit", taskId, executionId: firstExecutionId }, auth)).outcome,
         "applied",
@@ -800,7 +802,7 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
         ).outcome,
         "applied",
       );
-      writeCloseout(taskId, "The second ordering round is ready for review.");
+      await writeCloseout(taskId, "The second ordering round is ready for review.");
       assert.equal(
         (
           await host.run(
@@ -869,7 +871,7 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
         executionId = "exec-runtime-frozen-cut";
       await createReadyTask(taskId, "Runtime frozen cut");
       assert.equal((await host.run(repoId, { kind: "task-start", taskId, executionId }, auth)).outcome, "applied");
-      writeCloseout(taskId, "The runtime execution is ready for review.");
+      await writeCloseout(taskId, "The runtime execution is ready for review.");
       assert.equal((await host.run(repoId, { kind: "task-submit", taskId, executionId }, auth)).outcome, "applied");
       const dispatch = (status: string) =>
         rpc(host, auth, "repo.agentRuntime.spawn", {
@@ -930,7 +932,7 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
         }
         await createReadyTask(taskId, "Runtime read-only attach");
         assert.equal((await host.run(repoId, { kind: "task-start", taskId, executionId }, auth)).outcome, "applied");
-        writeCloseout(taskId, "The read-only attach round is ready for inspection.");
+        await writeCloseout(taskId, "The read-only attach round is ready for inspection.");
         assert.equal((await host.run(repoId, { kind: "task-submit", taskId, executionId }, auth)).outcome, "applied");
         const dispatch = (agentId: string, dispatchKey: string) =>
           rpc(host, auth, "repo.agentRuntime.spawn", {
@@ -1541,7 +1543,7 @@ test("daemon ingress preserves executor-scoped task-bound runtime execution", as
         const crossTaskDoc = await host.run(repoId, { kind: "doc-submit", paths: [otherPath], executor: worker }, auth);
         assert.equal(crossTaskDoc.outcome, "op_rejected");
         assert.equal(crossTaskDoc.code, "lease_conflict");
-        writeCloseout(taskId, "Runtime worker submits its own dispatched execution.");
+        await writeCloseout(taskId, "Runtime worker submits its own dispatched execution.");
         const closeoutPath = "tasks/task-runtime-artifact-runtime-artifact/closeout.md";
         const taskProse = await host.run(repoId, { kind: "doc-submit", paths: [closeoutPath], executor: worker }, auth);
         assert.equal(taskProse.outcome, "applied", JSON.stringify(taskProse));

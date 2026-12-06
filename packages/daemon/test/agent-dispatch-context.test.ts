@@ -11,6 +11,7 @@ import { requireExecutionRequestScope } from "../src/daemon-host/runtime-executi
 import { CAUSAL_CONTEXT_MAX_BYTES } from "../src/daemon-host/dispatch-causal-context.ts";
 import { localUserDaemonEndpoint } from "../src/daemon-host/client/local-daemon-target.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 import {
   acceptedWorkDecision,
@@ -193,7 +194,7 @@ test("task-bound dispatch injects the work, deriving decision, and evidence fact
         };
       },
       runtimeLaunch: () => ({
-        pid: 4242,
+        pid: syntheticStoppedPid(),
         onOutput: () => undefined,
         onErrorOutput: () => undefined,
         onExit: () => undefined,
@@ -558,7 +559,7 @@ test("a portable Agent dispatches in a repository whose skills live in repositor
       runtimeLaunch: () => {
         launches += 1;
         return {
-          pid: 4242,
+          pid: syntheticStoppedPid(launches),
           onOutput: () => undefined,
           onErrorOutput: () => undefined,
           onExit: () => undefined,
@@ -691,7 +692,7 @@ test("artifact task cwd stays in its package while permissions follow request, a
       runtimeLaunch: () => {
         launches += 1;
         return {
-          pid: 4242,
+          pid: syntheticStoppedPid(launches),
           onOutput: () => undefined,
           onErrorOutput: () => undefined,
           onExit: () => undefined,
@@ -890,7 +891,7 @@ test("dry-run preview returns the injected prompt byte-for-byte with zero dispat
         };
       },
       runtimeLaunch: () => ({
-        pid: 4244,
+        pid: syntheticStoppedPid(1),
         onOutput: () => undefined,
         onErrorOutput: () => undefined,
         onExit: () => undefined,
@@ -1046,7 +1047,7 @@ test("oversized CJK causal context stays inside the byte budget on a real dispat
         };
       },
       runtimeLaunch: () => ({
-        pid: 4243,
+        pid: syntheticStoppedPid(2),
         onOutput: () => undefined,
         onErrorOutput: () => undefined,
         onExit: () => undefined,
@@ -1157,7 +1158,7 @@ test("a dispatch whose declaration mounts self-iteration carries the closeout st
         throw new Error("dry-run must not reach prepareLaunch");
       },
       runtimeLaunch: () => ({
-        pid: 4245,
+        pid: syntheticStoppedPid(3),
         onOutput: () => undefined,
         onErrorOutput: () => undefined,
         onExit: () => undefined,

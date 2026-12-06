@@ -748,7 +748,7 @@ export function createDaemonHostLifecycleApi(
       // settled into a value instead of unwinding past the cell close.
       const preamble = await Promise.allSettled([
         (async () => {
-          context.scheduleScheduler.close();
+          await context.scheduleScheduler.close();
           markDaemonOperationPhase("initial-attachments");
           if (context.initialAttachments) await context.initialAttachments;
           markDaemonOperationPhase("openings-and-replica-syncs");

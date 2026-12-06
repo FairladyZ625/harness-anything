@@ -11,7 +11,7 @@ import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
 import { readFleetOperationalClient } from "../src/daemon-host/fleet/peer.ts";
 import { openNodeAutoDispatchLoop, parseNodeAutoDispatchSnapshot } from "../src/daemon-host/node-auto-dispatch.ts";
 import { dualSyncFixture, ledgerRevision } from "./fleet-dual-sync.fixture.ts";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { scheduleRuntimePorts, definition } from "./schedule-actions.fixtures.ts";
 
 test(
@@ -72,9 +72,10 @@ test(
           exit: (code: number | null) => exit?.(code),
         };
         launched.push(launchedProcess);
-        recordStoppedFixtureContainment(persistence, 91420);
+        const pid = syntheticStoppedPid(launched.length);
+        recordStoppedFixtureContainment(persistence, pid);
         return {
-          pid: 91420,
+          pid,
           onOutput: (listener: (chunk: string) => void) => {
             output = listener;
           },
@@ -281,7 +282,7 @@ test(
           launch: (_prepared, persistence) => {
             if (nodeId === "node-one") launchesOne += 1;
             else launchesTwo += 1;
-            const pid = 92000 + launchesOne + launchesTwo;
+            const pid = syntheticStoppedPid(launchesOne + launchesTwo);
             recordStoppedFixtureContainment(persistence, pid);
             return {
               pid,
@@ -503,7 +504,7 @@ test(
       launch: (prepared, persistence) => {
         launches += 1;
         launchedPrompts.push(prepared.prompt);
-        const pid = 91200 + launches;
+        const pid = syntheticStoppedPid(launches);
         recordStoppedFixtureContainment(persistence, pid);
         return {
           pid,

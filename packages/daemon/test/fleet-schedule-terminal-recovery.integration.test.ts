@@ -6,6 +6,7 @@ import { makeTaskEventReader } from "@harness-anything/storage";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { appendRuntimeWorkerRecord, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
@@ -127,7 +128,7 @@ for (const restart of [false, true])
         launch: () => {
           let output: ((chunk: string, persisted?: boolean) => void) | undefined;
           return {
-            pid: 81235,
+            pid: syntheticStoppedPid(),
             onOutput: (listener) => {
               output = listener;
             },
@@ -219,7 +220,7 @@ for (const restart of [false, true])
     appendRuntimeWorkerRecord(workspaceRoot, String(launched.dispatchId), {
       kind: "process_started",
       occurredAt: new Date().toISOString(),
-      pid: 81235,
+      pid: syntheticStoppedPid(),
     });
     await replicaSync.close();
     await center.close();

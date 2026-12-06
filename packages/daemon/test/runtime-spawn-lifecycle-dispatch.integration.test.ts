@@ -28,7 +28,7 @@ import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { TASK_WIP_LIMIT_ENV } from "../src/daemon-host/task-wip-settings.ts";
 
 import { grantTestPolicyGroups, revokeTestPolicyActions } from "./keycloak-policy.fixtures.ts";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const baseUrl = "https://api.example.test/",
@@ -150,14 +150,15 @@ test("runtime spawn publishes a canonical session and makes it visible in overvi
         observerPreservedAcceptedLiveness ||= observer
           .readRuntimeSessions()
           .some((candidate) => candidate.liveness === "live");
+        const pid = syntheticStoppedPid(thisLaunch);
         appendRuntimeWorkerRecord(root, persistence.dispatchId, {
           kind: "process_started",
           occurredAt: "2026-08-30T05:42:44.000Z",
-          pid: 123,
+          pid,
         });
-        recordStoppedFixtureContainment(persistence, 123);
+        recordStoppedFixtureContainment(persistence, pid);
         return {
-          pid: 123,
+          pid,
           onOutput: () => undefined,
           onErrorOutput: () => undefined,
           onExit: (listener) => {

@@ -11,6 +11,7 @@ import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { initIngressRepo, rpc, writeProviderStub } from "./fixtures/runtime-ingress.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 // A parked sessions.await re-reads the lifecycle projection on exit signals and outcomes, not on
@@ -47,7 +48,7 @@ test("a parked sessions.await does not re-read settlement for provider activity 
       },
     ],
     runtimeLaunch: () => ({
-      pid: 4312,
+      pid: syntheticStoppedPid(),
       onOutput: (listener) => {
         emit = (frame) => listener(`${JSON.stringify(frame)}\n`);
         emit({ type: "system", subtype: "init", session_id: providerSessionId });

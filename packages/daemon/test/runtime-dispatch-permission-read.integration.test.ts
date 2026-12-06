@@ -12,6 +12,7 @@ import {
   type AgentRuntimeEventV1,
 } from "@harness-anything/kernel";
 import { makeTaskEventStore } from "@harness-anything/storage";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { validateAgentRuntimeSession } from "../src/daemon-host/agent-runtime-contract.ts";
 import type { RuntimeInstallationWitness, RuntimeInstanceSummary } from "../src/daemon-host/agent-runtime-instances.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
@@ -225,7 +226,7 @@ test("effective permission mode and source are snapshotted at admission across a
         prompt: request.prompt,
       }),
       runtimeLaunch: () => ({
-        pid: 124,
+        pid: syntheticStoppedPid(0),
         onOutput: () => undefined,
         onErrorOutput: () => undefined,
         onExit: () => undefined,
@@ -624,7 +625,7 @@ test("dispatch overrides and scheduled Squads never exceed declared Agent permis
         };
       },
       runtimeLaunch: () => ({
-        pid: 125,
+        pid: syntheticStoppedPid(1),
         onOutput: () => undefined,
         onErrorOutput: () => undefined,
         onExit: () => undefined,

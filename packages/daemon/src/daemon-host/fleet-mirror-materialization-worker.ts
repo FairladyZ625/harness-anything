@@ -71,9 +71,13 @@ function runFleetMirrorMaterializationWorker(
     const finish = (error?: Error, result?: FleetMirrorApplyResult) => {
       if (settled) return;
       settled = true;
-      void worker.terminate().catch(consumeKnownError);
-      if (error) reject(error);
-      else resolve(result!);
+      void worker
+        .terminate()
+        .catch(consumeKnownError)
+        .then(() => {
+          if (error) reject(error);
+          else resolve(result!);
+        });
     };
     worker.once("message", (message: WorkerResponse) => {
       if (message.kind === "result") finish(undefined, message.result);

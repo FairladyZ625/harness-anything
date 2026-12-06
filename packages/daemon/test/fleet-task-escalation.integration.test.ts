@@ -14,7 +14,7 @@ import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rp
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import { readRuntimeExecutionPrincipal } from "../src/daemon-host/runtime-execution-principal-store.ts";
 import { fleetFixture, initRepo, localAuthFixture, git } from "./fleet-runtime-recovery.fixtures.ts";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 
 const replicaQuota = 64 * 1024 * 1024;
 
@@ -109,9 +109,10 @@ test(
           launchedPrompts.push(prepared.prompt);
           launchedCredential = prepared.env.HARNESS_EXECUTION_CREDENTIAL ?? null;
         }
-        recordStoppedFixtureContainment(persistence, 91234);
+        const pid = syntheticStoppedPid();
+        recordStoppedFixtureContainment(persistence, pid);
         return {
-          pid: 91234,
+          pid,
           onOutput: () => undefined,
           onErrorOutput: () => undefined,
           onExit: () => undefined,
