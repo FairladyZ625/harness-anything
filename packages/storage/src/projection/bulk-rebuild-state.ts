@@ -142,6 +142,15 @@ export function recordRuntimeSessionExecutionNode(
  * On steady-state incremental writes, probes document and document_history via their
  * covering metadata indexes.
  */
+export function readActiveDocumentBaseMetadata(
+  db: DatabaseSync,
+  documentPath: string,
+): DocumentBaseMetadata | undefined {
+  const ctx = bulkRebuildContexts.get(db);
+  if (ctx !== undefined) return ctx.documentBase.get(documentPath)?.active;
+  return prepareQuery(db, DOCUMENT_BASE_ACTIVE_SQL).get(documentPath) as DocumentBaseMetadata | undefined;
+}
+
 export function readDocumentBaseMetadata(db: DatabaseSync, documentPath: string): DocumentBaseMetadata | undefined {
   const ctx = bulkRebuildContexts.get(db);
   if (ctx !== undefined) {

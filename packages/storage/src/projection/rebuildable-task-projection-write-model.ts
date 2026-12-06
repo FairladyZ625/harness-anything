@@ -55,6 +55,7 @@ import {
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import {
   insertEventIndexRow,
+  readActiveDocumentBaseMetadata,
   readDocumentBaseMetadata,
   recordDocumentArchive,
   recordDocumentDelete,
@@ -128,13 +129,19 @@ export function projectProgress(
     snapshot = readSnapshot(db, taskId),
     packagePath = queryRows(db, "SELECT package_path FROM task_package WHERE task_id = ?", taskId)[0]?.package_path,
     claim = event.payload.resultDocumentClaim,
-    base = readDocumentBaseMetadata(db, claim.path),
+    activeBase = readActiveDocumentBaseMetadata(db, claim.path),
+    base = activeBase ?? readDocumentBaseMetadata(db, claim.path),
     resultSize = blobByteLength(claim.sha256, readBlob, readBlobSize),
     runtimeSessionIdValue = event.payload.runtimeSessionId,
     runtime = runtimeSessionIdValue ? readRuntimeSession(db, runtimeSessionIdValue) : null;
   // Admission checks the current lease. Replay checks accepted fact references, not today's authority.
   assertTaskProgressReferences(snapshot, event, packagePath, runtime);
-  if (event.payload.baseDocumentSha256 !== (base?.blobSha256 ?? null) || resultSize !== claim.size)
+  // Owner backfills written before readDocumentHistory fallback recorded baseDocumentSha256: null
+  // once the completed task's progress.md moved from active document into document_history.
+  const baseMatches =
+    event.payload.baseDocumentSha256 === (base?.blobSha256 ?? null) ||
+    (event.payload.backfilled === true && activeBase === undefined && event.payload.baseDocumentSha256 === null);
+  if (!baseMatches || resultSize !== claim.size)
     throw new Error(`progress document base or blob mismatch for task ${taskId}`);
   const document: ProjectedDocumentMetadata = {
     path: claim.path as DocumentState["path"],
@@ -153,7 +160,8 @@ export function projectProgress(
     event.payload.executionId,
     eventJson,
   );
-  upsertDocument(db, claim.path, event.workspaceRevision, document);
+  if (activeBase === undefined && base !== undefined) storeHistoricalDocument(db, document);
+  else upsertDocument(db, claim.path, event.workspaceRevision, document);
   for (const change of event.payload.carriedDocumentClaims ?? []) {
     const carriedBase = readDocumentBaseMetadata(db, change.path),
       needsSearchBody = change.policyId === DECISION_DOCUMENT_POLICY_ID || decisionDocumentPattern.test(change.path);
