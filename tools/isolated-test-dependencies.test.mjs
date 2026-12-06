@@ -1,10 +1,11 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   realpathSync,
   readFileSync,
   rmSync,
@@ -357,3 +358,317 @@ test("public test-isolation surfaces omit retired test server target and positiv
 function reproducedIds(hits) {
   return new Set(hits.map((line) => /\((retired-[a-z-]+)\):/u.exec(line)?.[1]).filter((value) => value !== undefined));
 }
+
+export function extractLocalModuleReferences(source) {
+  const imports = [];
+  const assets = [];
+  let index = 0;
+  let braceDepth = 0;
+  let parenDepth = 0;
+
+  const skipWhitespaceAndComments = (pos) => {
+    let cursor = pos;
+    while (cursor < source.length) {
+      const ch = source[cursor];
+      if (/\s/u.test(ch)) {
+        cursor += 1;
+        continue;
+      }
+      if (ch === "/" && source[cursor + 1] === "/") {
+        cursor += 2;
+        while (cursor < source.length && source[cursor] !== "\n") cursor += 1;
+        continue;
+      }
+      if (ch === "/" && source[cursor + 1] === "*") {
+        const end = source.indexOf("*/", cursor + 2);
+        cursor = end === -1 ? source.length : end + 2;
+        continue;
+      }
+      break;
+    }
+    return cursor;
+  };
+
+  const skipStringLiteral = (pos) => {
+    const quote = source[pos];
+    let cursor = pos + 1;
+    while (cursor < source.length) {
+      if (source[cursor] === "\\") {
+        cursor += 2;
+        continue;
+      }
+      if (quote === "`" && source[cursor] === "$" && source[cursor + 1] === "{") {
+        cursor += 2;
+        let exprDepth = 1;
+        while (cursor < source.length && exprDepth > 0) {
+          cursor = skipWhitespaceAndComments(cursor);
+          if (cursor >= source.length) break;
+          const inner = source[cursor];
+          if (inner === "'" || inner === '"' || inner === "`") {
+            cursor = skipStringLiteral(cursor);
+            continue;
+          }
+          if (inner === "{") exprDepth += 1;
+          else if (inner === "}") exprDepth -= 1;
+          cursor += 1;
+        }
+        continue;
+      }
+      if (source[cursor] === quote) return cursor + 1;
+      cursor += 1;
+    }
+    return cursor;
+  };
+
+  while (index < source.length) {
+    index = skipWhitespaceAndComments(index);
+    if (index >= source.length) break;
+    const ch = source[index];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      index = skipStringLiteral(index);
+      continue;
+    }
+    if (braceDepth === 0 && parenDepth === 0) {
+      const topSlice = source.slice(index);
+      const declMatch =
+        /^(?:import|export)\s*\{([^}]*)\}\s*from\s*["'](\.\/[^"']+)["']/u.exec(topSlice) ??
+        /^(?:import|export)\s+\*\s+(?:as\s+[A-Za-z0-9_$]+\s+)?from\s*["'](\.\/[^"']+)["']/u.exec(topSlice);
+      if (declMatch !== null) {
+        if (declMatch.length === 3) {
+          const importedNames = declMatch[1]
+            .split(",")
+            .map((part) => part.trim())
+            .filter((part) => part.length > 0 && !part.startsWith("type "))
+            .map((part) => part.split(/\s+as\s+/u)[0].trim());
+          imports.push({ specifier: declMatch[2], importedNames });
+        } else {
+          imports.push({ specifier: declMatch[1], importedNames: [] });
+        }
+        index += declMatch[0].length;
+        continue;
+      }
+    }
+    const urlMatch = /^new\s+URL\(\s*["'](\.\/[^"']+)["']\s*,\s*import\.meta\.url\s*\)/u.exec(source.slice(index));
+    if (urlMatch !== null) {
+      assets.push(urlMatch[1]);
+      index += urlMatch[0].length;
+      continue;
+    }
+    if (ch === "{") braceDepth += 1;
+    else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+    index += 1;
+  }
+  return { imports, assets };
+}
+
+export function verifyIsolationModuleGraph(skillDir, repoRoot) {
+  const errors = [];
+  const entries = readdirSync(skillDir).sort();
+  const mjsFiles = entries.filter((name) => name.endsWith(".mjs"));
+  const runtimeModules = mjsFiles.filter((name) => !name.endsWith(".test.mjs"));
+  const probeEnv = { ...process.env, HARNESS_CANONICAL_ROOT: repoRoot };
+
+  const loaderCode = [
+    'import path from "node:path";',
+    'import { pathToFileURL } from "node:url";',
+    "const [dir, ...files] = process.argv.slice(1);",
+    "const exportsMap = {};",
+    "for (const name of files) {",
+    "  const ns = await import(pathToFileURL(path.join(dir, name)).href);",
+    "  exportsMap[name] = Object.keys(ns).sort();",
+    "}",
+    "process.stdout.write(JSON.stringify(exportsMap));",
+  ].join(" ");
+  const loadArgs = ["--input-type=module", "-e", loaderCode, skillDir, ...runtimeModules];
+  const loadResult = spawnSync(process.execPath, loadArgs, {
+    cwd: repoRoot,
+    env: probeEnv,
+    encoding: "utf8",
+  });
+  let exportsByModule = null;
+  if (loadResult.status !== 0) {
+    const detail = (loadResult.stderr || loadResult.stdout).trim();
+    errors.push(`ESM runtime instantiation failed (exit=${loadResult.status}): ${detail}`);
+  } else {
+    exportsByModule = JSON.parse(loadResult.stdout);
+  }
+
+  const dispatchEntry = path.join(skillDir, "dispatch-isolated-test.mjs");
+  if (existsSync(dispatchEntry)) {
+    const helpResult = spawnSync(process.execPath, [dispatchEntry, "--help"], {
+      cwd: repoRoot,
+      env: probeEnv,
+      encoding: "utf8",
+    });
+    if (helpResult.status !== 0) {
+      const detail = (helpResult.stderr || helpResult.stdout).trim();
+      errors.push(`dispatch-isolated-test.mjs --help failed (exit=${helpResult.status}): ${detail}`);
+    }
+  }
+
+  for (const fileName of mjsFiles) {
+    const source = readFileSync(path.join(skillDir, fileName), "utf8");
+    const { imports, assets } = extractLocalModuleReferences(source);
+    for (const assetRel of assets) {
+      const resolvedAsset = path.resolve(skillDir, assetRel);
+      if (!existsSync(resolvedAsset)) {
+        errors.push(`${fileName}: missing local URL asset ${assetRel}`);
+      }
+    }
+    for (const { specifier, importedNames } of imports) {
+      const targetName = path.posix.normalize(specifier.slice(2));
+      const targetPath = path.resolve(skillDir, specifier);
+      if (!existsSync(targetPath)) {
+        errors.push(`${fileName}: missing relative module ${specifier}`);
+        continue;
+      }
+      if (exportsByModule !== null && Object.hasOwn(exportsByModule, targetName)) {
+        const available = new Set(exportsByModule[targetName]);
+        for (const symbol of importedNames) {
+          if (!available.has(symbol)) {
+            errors.push(`${fileName}: '${specifier}' does not provide an export named '${symbol}'`);
+          }
+        }
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, errors };
+}
+
+function resolveLiveTestIsolationSkillDir(repoRoot, env = process.env) {
+  const canonicalSkillDir = env.HARNESS_CANONICAL_ROOT
+    ? path.join(env.HARNESS_CANONICAL_ROOT, "harness", "skills", "test-isolation")
+    : undefined;
+  const candidates = [
+    env.HARNESS_TEST_ISOLATION_SKILL_DIR,
+    path.join(repoRoot, "harness", "skills", "test-isolation"),
+    path.join(repoRoot, ".harness", "ledger-files", "skills", "test-isolation"),
+    canonicalSkillDir,
+  ].filter(Boolean);
+  return candidates.find((dir) => existsSync(path.join(dir, "dispatch-isolated-test.mjs")));
+}
+
+test("isolation ESM module graph verifies exports and catches runServer / re-export / asset drift", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+  // 1. Public tools referenced by test-isolation.config.json and dispatcher sharding must instantiate cleanly.
+  const publicToolsCheck = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      [
+        'import "./tools/isolated-test-dependencies.mjs";',
+        'import "./tools/test-tier-manifest.mjs";',
+        'import "./tools/integration-test-shards.mjs";',
+        'import "./tools/tool-command-contract.mjs";',
+      ].join(" "),
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.equal(publicToolsCheck.status, 0, publicToolsCheck.stderr);
+
+  // 2. Hermetic baseline + positive controls for named import, re-export, test import, and URL asset drift.
+  const sandbox = mkdtempSync(path.join(tmpdir(), "ha-esm-export-contract-"));
+  try {
+    writeFileSync(path.join(sandbox, "isolated-test-colab.json"), '{"remoteRoot":"/tmp/colab"}\n');
+    writeFileSync(
+      path.join(sandbox, "queue-execution.mjs"),
+      "export async function runColab() { return 0; }\nexport async function runLocal() { return 0; }\n",
+    );
+    writeFileSync(
+      path.join(sandbox, "test-resources.mjs"),
+      [
+        'import { readFileSync } from "node:fs";',
+        'const cfg = JSON.parse(readFileSync(new URL("./isolated-test-colab.json", import.meta.url), "utf8"));',
+        "export function colabRunMetrics() { return { root: cfg.remoteRoot }; }",
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      path.join(sandbox, "dispatch-isolated-test.mjs"),
+      [
+        'import { runColab, runLocal } from "./queue-execution.mjs";',
+        'export { runLocal } from "./queue-execution.mjs";',
+        'import { colabRunMetrics } from "./test-resources.mjs";',
+        'if (process.argv.includes("--help")) { console.log(typeof runColab, typeof colabRunMetrics); }',
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      path.join(sandbox, "dispatch-isolated-test.test.mjs"),
+      [
+        'import { runLocal } from "./dispatch-isolated-test.mjs";',
+        "const sampleLiteral = `export { ghost } from './nonexistent.mjs';`;",
+        "void runLocal; void sampleLiteral;",
+      ].join("\n") + "\n",
+    );
+
+    const cleanResult = verifyIsolationModuleGraph(sandbox, repoRoot);
+    assert.equal(cleanResult.ok, true, cleanResult.errors.join("\n"));
+
+    // Positive control A: importing removed `runServer` from `./queue-execution.mjs` fails with SyntaxError.
+    writeFileSync(
+      path.join(sandbox, "dispatch-isolated-test.mjs"),
+      [
+        'import { runColab, runLocal, runServer } from "./queue-execution.mjs";',
+        'export { runLocal } from "./queue-execution.mjs";',
+        "void runColab; void runServer;",
+      ].join("\n") + "\n",
+    );
+    const missingRunServer = verifyIsolationModuleGraph(sandbox, repoRoot);
+    assert.equal(missingRunServer.ok, false);
+    assert.ok(
+      missingRunServer.errors.some((line) => line.includes("SyntaxError") && line.includes("runServer")),
+      `expected SyntaxError naming runServer, got: ${missingRunServer.errors.join("; ")}`,
+    );
+
+    // Positive control B: re-exporting removed `serverQueueCommand` fails closed.
+    writeFileSync(
+      path.join(sandbox, "dispatch-isolated-test.mjs"),
+      [
+        'import { runColab, runLocal } from "./queue-execution.mjs";',
+        'export { runLocal, serverQueueCommand } from "./queue-execution.mjs";',
+        "void runColab;",
+      ].join("\n") + "\n",
+    );
+    const missingReexport = verifyIsolationModuleGraph(sandbox, repoRoot);
+    assert.equal(missingReexport.ok, false);
+    assert.ok(
+      missingReexport.errors.some((line) => line.includes("serverQueueCommand")),
+      `expected missing serverQueueCommand error, got: ${missingReexport.errors.join("; ")}`,
+    );
+
+    // Positive control C: restore clean dispatcher, then introduce stale test-file import + missing JSON asset.
+    writeFileSync(
+      path.join(sandbox, "dispatch-isolated-test.mjs"),
+      [
+        'import { runColab, runLocal } from "./queue-execution.mjs";',
+        'export { runLocal } from "./queue-execution.mjs";',
+        'if (process.argv.includes("--help")) { console.log(typeof runColab); process.exit(0); }',
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      path.join(sandbox, "dispatch-isolated-test.test.mjs"),
+      [
+        'import { runLocal, staleExport } from "./dispatch-isolated-test.mjs";',
+        'const missingUrl = new URL("./deleted-config.json", import.meta.url);',
+        "void runLocal; void staleExport; void missingUrl;",
+      ].join("\n") + "\n",
+    );
+    const brokenTestRefs = verifyIsolationModuleGraph(sandbox, repoRoot);
+    assert.equal(brokenTestRefs.ok, false);
+    assert.ok(brokenTestRefs.errors.some((line) => line.includes("staleExport")));
+    assert.ok(brokenTestRefs.errors.some((line) => line.includes("./deleted-config.json")));
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+
+  // 3. When the live test-isolation skill directory is materialized locally, verify its full module graph too.
+  const liveSkillDir = resolveLiveTestIsolationSkillDir(repoRoot);
+  if (liveSkillDir !== undefined) {
+    const liveResult = verifyIsolationModuleGraph(liveSkillDir, repoRoot);
+    assert.equal(liveResult.ok, true, liveResult.errors.join("\n"));
+  }
+});
