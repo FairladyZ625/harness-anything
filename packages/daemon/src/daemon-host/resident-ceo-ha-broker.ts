@@ -16,6 +16,7 @@ import type { DaemonHost } from "./daemon-host-types.ts";
 import { actionForDaemonMethod, daemonMethodNameSets } from "./protocol/daemon-protocol-commands.ts";
 import { isDaemonReadRoute } from "./protocol/daemon-protocol.contract.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
+import type { DaemonAgendaResult } from "./protocol/daemon-protocol-results.ts";
 import {
   residentCeoHaCommandCatalog,
   residentCeoHaCommandCatalogEntry,
@@ -336,7 +337,16 @@ export function makeResidentCeoHaBroker(
       }
       case "repo_read": {
         const read = await bridge.host.read(repoId, entry.method as Parameters<DaemonHost["read"]>[1], args, auth);
-        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(read)}`) };
+        const agenda = entry.method === "repo.agenda.read" ? (read as DaemonAgendaResult) : null;
+        // Put the advisory first so the detail cap cannot hide it behind agenda rows.
+        const detail = agenda
+          ? {
+              surfaceOverlapsTruncated: agenda.surfaceOverlapsTruncated,
+              surfaceOverlaps: agenda.surfaceOverlaps,
+              ...read,
+            }
+          : read;
+        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(detail)}`) };
       }
       case "runtime_spawn": {
         const spawned = await bridge.host.spawnRuntime(
