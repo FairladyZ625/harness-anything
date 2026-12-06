@@ -81,6 +81,75 @@ test("agenda projects an empty ledger without synthetic state", async () => {
   });
 });
 
+test("agenda reports active write-surface overlaps on both task sides", async () => {
+  await withCell("agenda-surface-overlap", async (cell, rootDir) => {
+    const createActiveTask = async (taskId: string, writePath: string) => {
+      const created = await cell.run({ kind: "task-create", taskId, title: taskId }, binding);
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      await waitForFixturePublication(cell, created.opId, binding);
+      await realizeTaskPlanFixture(
+        rootDir,
+        String(created.packagePath),
+        (planPath) => cell.run({ kind: "doc-submit", paths: [planPath] }, binding),
+        taskId,
+      );
+      await setTaskExecutionSurface(rootDir, cell, String(created.packagePath), writePath);
+      assert.equal(
+        (await cell.run({ kind: "task-start", taskId, executionId: `exe_${taskId}` }, binding)).outcome,
+        "applied",
+      );
+    };
+    await createActiveTask("task_overlap_left", "packages/shared.ts");
+    await createActiveTask("task_overlap_right", "packages/shared.ts");
+    await createActiveTask("task_overlap_clear", "packages/other.ts");
+
+    const agenda = await cell.read("repo.agenda.read", { limit: 50 });
+    assert.deepEqual(
+      agenda.surfaceOverlaps?.map(({ taskId, targetTaskId, paths, confidence }) => [
+        taskId,
+        targetTaskId,
+        paths,
+        confidence,
+      ]),
+      [
+        ["task_overlap_left", "task_overlap_right", ["packages/shared.ts"], "high"],
+        ["task_overlap_right", "task_overlap_left", ["packages/shared.ts"], "high"],
+      ],
+    );
+    assert.match(agenda.summary, /task_overlap_left ↔ task_overlap_right/u);
+    assert.match(agenda.summary, /task_overlap_right ↔ task_overlap_left/u);
+  });
+});
+
+test("agenda omits empty overlap data and text when active plans are disjoint", async () => {
+  await withCell("agenda-no-surface-overlap", async (cell, rootDir) => {
+    for (const [taskId, writePath] of [
+      ["task_overlap_first", "packages/first.ts"],
+      ["task_overlap_second", "packages/second.ts"],
+    ]) {
+      const created = await cell.run({ kind: "task-create", taskId, title: taskId }, binding);
+      assert.equal(created.outcome, "applied", JSON.stringify(created));
+      await waitForFixturePublication(cell, created.opId, binding);
+      await realizeTaskPlanFixture(
+        rootDir,
+        String(created.packagePath),
+        (planPath) => cell.run({ kind: "doc-submit", paths: [planPath] }, binding),
+        taskId,
+      );
+      await setTaskExecutionSurface(rootDir, cell, String(created.packagePath), writePath);
+      assert.equal(
+        (await cell.run({ kind: "task-start", taskId, executionId: `exe_${taskId}` }, binding)).outcome,
+        "applied",
+      );
+    }
+
+    const agenda = await cell.read("repo.agenda.read", { limit: 50 });
+    assert.equal(Object.hasOwn(agenda, "surfaceOverlaps"), false);
+    assert.equal(Object.hasOwn(agenda, "surfaceOverlapsTruncated"), false);
+    assert.doesNotMatch(agenda.summary, /在制写面重叠/u);
+  });
+});
+
 test("agenda and task list keep a pinned submitted task visible for owner adjudication", async () => {
   await withCell("agenda-submitted", async (cell, rootDir) => {
     const taskId = "task_submitted_pinned",
@@ -1387,6 +1456,21 @@ async function withCell(
     await cell?.close();
     removeTempRepository(rootDir);
   }
+}
+async function setTaskExecutionSurface(
+  rootDir: string,
+  cell: Awaited<ReturnType<typeof openRepoCell>>,
+  packagePath: string,
+  writePath: string,
+): Promise<void> {
+  const logicalPackagePath = packagePath.replace(/^harness\//u, ""),
+    authoredPath = path.join(rootDir, "harness", logicalPackagePath, "task_plan.md"),
+    plan = readFileSync(authoredPath, "utf8"),
+    defaultSurface = "## Execution Surface\n\nKeep every write inside the fixture repository and its task package.";
+  assert.ok(plan.includes(defaultSurface), "fixture plan must retain its Execution Surface section");
+  writeFileSync(authoredPath, plan.replace(defaultSurface, "## Execution Surface\n\n" + writePath));
+  const submitted = await cell.run({ kind: "doc-submit", paths: [logicalPackagePath + "/task_plan.md"] }, binding);
+  assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
 }
 function decisionProposal() {
   return {

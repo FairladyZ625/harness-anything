@@ -279,10 +279,12 @@ test("a surface fails closed instead of stitching mismatched projection cuts", (
 
 test("agenda reads one narrow lifecycle page per status and no wide-assembly reads", () => {
   const listCalls: TaskProjectionListQuery[] = [],
+    indexCalls: TaskProjectionListQuery[] = [],
     decisionCalls: string[][] = [],
     projection = projectionStub({
       taskRows: [protocolTaskRow("task_event", [], { status: "active" })],
       listCalls,
+      indexCalls,
       decisionCalls,
     });
 
@@ -330,6 +332,10 @@ test("agenda reads one narrow lifecycle page per status and no wide-assembly rea
       decisionRelationsOnly: true,
     },
   ]);
+  assert.equal(
+    indexCalls.some(({ status, limit }) => status === "active" && limit === 65),
+    false,
+  );
   assert.deepEqual(decisionCalls, []);
   assert.deepEqual(
     result.waitingOnOthers.map(({ taskId }) => taskId),

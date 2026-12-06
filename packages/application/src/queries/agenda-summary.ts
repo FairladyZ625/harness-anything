@@ -60,6 +60,8 @@ export function renderAgendaSummary(
     | "answeredForYou"
     | "attentionItems"
     | "inFlight"
+    | "surfaceOverlaps"
+    | "surfaceOverlapsTruncated"
     | "awaitingRestart"
     | "awaitingRework"
     | "awaitingAdjudication"
@@ -184,6 +186,19 @@ export function renderAgendaSummary(
       "无人值守派工的提问需要裁决；守卫升级不是提问，按 reason 里的 Next 命令重派或换身份",
       (groups.awaitingRuling ?? []).map(rulingLine),
     ),
+    ...((groups.surfaceOverlaps?.length ?? 0) > 0
+      ? [
+          section(
+            "在制写面重叠",
+            "active 任务的 task_plan 写面相交；路径与置信度来自有界只读摘要",
+            groups.surfaceOverlaps!.map(
+              (row) =>
+                `- ${row.taskId} ${row.title} ↔ ${row.targetTaskId} ${row.targetTitle}（${row.confidence}: ${row.paths.join(", ")}）`,
+            ),
+          ),
+        ]
+      : []),
+    ...(groups.surfaceOverlapsTruncated ? ["在制写面重叠已截断：仅显示有界候选与结果。"] : []),
     section(
       "在飞线",
       "status=active 且（有 lease，或 active execution 上仍有存活 dispatch/runtime）；只需等",
