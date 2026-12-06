@@ -130,9 +130,9 @@ export function createJsonRpcProtocolServer(options: {
     helloReservationHeld = false,
     helloContinuationAdmitted = false;
   const drainActive = (): boolean => options.stopping?.() === true || options.buildDraining?.() === true;
-  const staleBuildNotice = () => {
+  const staleBuildNotice = (includeInactive = false) => {
     const draining = options.buildDraining?.() !== false;
-    return draining || options.reportInactiveBuildDrift?.()
+    return draining || (includeInactive && options.reportInactiveBuildDrift?.())
       ? daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus, draining)
       : null;
   };
@@ -286,7 +286,7 @@ export function createJsonRpcProtocolServer(options: {
       executionCredential = params.executionCredential;
       Reflect.deleteProperty(options.authContext, "executionPrincipal");
       Reflect.deleteProperty(options.authContext, "executionCredential");
-      const warning = staleBuildNotice();
+      const warning = staleBuildNotice(true);
       recoverableStreamsEnabled = supportsRecoverableStreams(params.protocolVersion);
       handshaken = true;
       return reply(method, {

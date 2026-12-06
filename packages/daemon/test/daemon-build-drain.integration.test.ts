@@ -773,6 +773,8 @@ test(
       assert.equal(warning.loadedBuildId, "build-a");
       assert.equal(warning.diskBuildId, "build-b");
       assert.match(String(warning.message), /continues serving the loaded build/u);
+      assert.match(String(status.summary), /build drift/u);
+      assert.doesNotMatch(String(status.summary), /Drain status/u);
     } finally {
       await recovered?.stop();
       await daemon?.stop();
