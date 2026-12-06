@@ -80,6 +80,11 @@ import type {
 } from "./task-query-types.ts";
 import { workRootOf, workspaceStructureFromProjection } from "./workspace-scope-read.ts";
 import { attentionRegionWeights } from "./agenda-attention.ts";
+import {
+  findConcurrentTaskSurfaceOverlaps,
+  MAX_OVERLAP_CANDIDATE_TASKS,
+  type ConcurrentTaskSurfaceOverlapCandidate,
+} from "./task-overlap-read.ts";
 import { assignmentMatchesViewer, type AssignmentRelationLike } from "@harness-anything/kernel";
 import { assignmentFromRelation } from "./task-assignment-read.ts";
 import { buildAttentionItems } from "./agenda-attention-projection.ts";
@@ -635,6 +640,87 @@ export function makeTaskQueryReadModel(input: {
       planned = readTaskPage("planned", "planned"),
       submitted = readTaskPage("submitted", "submitted"),
       inReview = readTaskPage("in_review", "inReview"),
+      overlapCandidates = [active, submitted, inReview].flatMap((read) =>
+        (read?.rows ?? []).flatMap((row) => {
+          const task = row.snapshot.task;
+          return task === null ||
+            task.taskClass === "work" ||
+            (task.status !== "active" && task.status !== "submitted" && task.status !== "in_review")
+            ? []
+            : [
+                {
+                  taskId: row.taskId,
+                  title: task.title,
+                  status: task.status,
+                  taskClass: task.taskClass,
+                  parentTaskId: task.metadata?.parentTaskId ?? null,
+                  packagePath: row.packagePath,
+                  snapshot: row.snapshot,
+                },
+              ];
+        }),
+      ),
+      hasMoreOverlapCandidates = [active, submitted, inReview].some((read) => read?.page?.nextCursor != null),
+      hasOverlapCursor = cursor?.active != null || cursor?.submitted != null || cursor?.inReview != null,
+      scopedOverlapRead =
+        query.work !== undefined && (hasMoreOverlapCandidates || hasOverlapCursor)
+          ? (() => {
+              const candidates: ConcurrentTaskSurfaceOverlapCandidate[] = [];
+              const reads: ProjectionCut[] = [...scope.reads];
+              let remaining = MAX_OVERLAP_CANDIDATE_TASKS + 1;
+              let truncated = false;
+              for (const status of ["active", "submitted", "in_review"] as const) {
+                if (remaining === 0 || scope.members === null) break;
+                const read = projection.readTaskIndex({
+                  status,
+                  activePackagesOnly: true,
+                  limit: remaining,
+                  decisionRelationsOnly: true,
+                  taskIds: [...scope.members],
+                });
+                reads.push(read);
+                remaining -= read.rows.length;
+                truncated ||= read.page?.nextCursor != null;
+                candidates.push(
+                  ...read.rows.map((row) => ({
+                    taskId: row.taskId,
+                    title: row.title,
+                    status: row.status as "active" | "submitted" | "in_review",
+                    taskClass: row.taskClass,
+                    parentTaskId: row.parentTaskId,
+                    packagePath: row.packagePath,
+                  })),
+                );
+              }
+              truncated ||= candidates.length > MAX_OVERLAP_CANDIDATE_TASKS || remaining === 0;
+              return {
+                candidates: candidates.slice(0, MAX_OVERLAP_CANDIDATE_TASKS),
+                truncated,
+                reads,
+              };
+            })()
+          : null,
+      rescanOverlapCandidates =
+        personal === null &&
+        (query.work === undefined || scopedOverlapRead !== null) &&
+        (hasMoreOverlapCandidates || scopedOverlapRead !== null) &&
+        overlapCandidates.length < MAX_OVERLAP_CANDIDATE_TASKS,
+      surfaceOverlapRead =
+        overlapCandidates.length > 1 || hasMoreOverlapCandidates || scopedOverlapRead !== null
+          ? rescanOverlapCandidates
+            ? scopedOverlapRead === null
+              ? findConcurrentTaskSurfaceOverlaps(projection)
+              : findConcurrentTaskSurfaceOverlaps(projection, {
+                  candidates: scopedOverlapRead.candidates,
+                  truncated: scopedOverlapRead.truncated,
+                  reads: scopedOverlapRead.reads,
+                })
+            : findConcurrentTaskSurfaceOverlaps(projection, {
+                candidates: overlapCandidates,
+                truncated: hasMoreOverlapCandidates,
+                reads: [...(active?.reads ?? []), ...(submitted?.reads ?? []), ...(inReview?.reads ?? [])],
+              })
+          : null,
       decisions =
         attentionOnly || cursor?.decisions === null
           ? null
@@ -701,6 +787,7 @@ export function makeTaskQueryReadModel(input: {
         .map(({ taskId, title }) => ({ taskId, title })),
       reads = [
         ...(active?.reads ?? []),
+        ...(surfaceOverlapRead?.reads ?? []),
         ...(blocked?.reads ?? []),
         ...(planned?.reads ?? []),
         ...(submitted?.reads ?? []),
@@ -1214,6 +1301,10 @@ export function makeTaskQueryReadModel(input: {
       attentionItems,
       regionWeights,
       inFlight,
+      ...(surfaceOverlapRead && surfaceOverlapRead.overlaps.length > 0
+        ? { surfaceOverlaps: surfaceOverlapRead.overlaps }
+        : {}),
+      ...(surfaceOverlapRead?.truncated ? { surfaceOverlapsTruncated: true } : {}),
       stalled,
       awaitingRestart,
       awaitingRework,
@@ -1235,6 +1326,10 @@ export function makeTaskQueryReadModel(input: {
         answeredForYou,
         attentionItems,
         inFlight,
+        ...(surfaceOverlapRead && surfaceOverlapRead.overlaps.length > 0
+          ? { surfaceOverlaps: surfaceOverlapRead.overlaps }
+          : {}),
+        ...(surfaceOverlapRead?.truncated ? { surfaceOverlapsTruncated: true } : {}),
         awaitingRestart,
         awaitingRework,
         awaitingAdjudication,

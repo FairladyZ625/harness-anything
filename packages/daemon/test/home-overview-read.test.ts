@@ -73,8 +73,29 @@ test("home overview: aggregates repos, calculates 3 numbers, top matters and han
             },
           ],
           awaitingRework: [],
-          awaitingAdjudication: [],
+          awaitingAdjudication: [{ taskId: "task_owner_adjudication", title: "待业主签发事项" }],
           underReview: [],
+          surfaceOverlapsTruncated: true,
+          surfaceOverlaps: [0, 1, 2].flatMap((index) => [
+            {
+              taskId: `task_overlap_${index}_left`,
+              title: index === 0 ? "左任务" : `左任务 ${index}`,
+              status: "active",
+              targetTaskId: `task_overlap_${index}_right`,
+              targetTitle: index === 0 ? "右任务" : `右任务 ${index}`,
+              paths: [index === 0 ? "packages/shared.ts" : `packages/shared-${index}.ts`],
+              confidence: "high",
+            },
+            {
+              taskId: `task_overlap_${index}_right`,
+              title: index === 0 ? "右任务" : `右任务 ${index}`,
+              status: "active",
+              targetTaskId: `task_overlap_${index}_left`,
+              targetTitle: index === 0 ? "左任务" : `左任务 ${index}`,
+              paths: [index === 0 ? "packages/shared.ts" : `packages/shared-${index}.ts`],
+              confidence: "high",
+            },
+          ]),
         } as any;
       }
       if (method === "repo.projection.read") {
@@ -193,15 +214,19 @@ test("home overview: aggregates repos, calculates 3 numbers, top matters and han
     const activeOverview = result.repos.find((r) => r.repoId === "repo-active")!;
     assert.equal(activeOverview.status, "online");
     assert.equal(activeOverview.cellState, "attached");
-    assert.equal(activeOverview.waitingCount, 1);
+    assert.equal(activeOverview.waitingCount, 2);
     assert.equal(activeOverview.runningCount, 1);
     assert.equal(activeOverview.deliveredCount, 1);
     assert.equal(activeOverview.isQuiet, false);
     assert.equal(activeOverview.topMatters.length, 3);
     assert.equal(activeOverview.topMatters[0].tag, "等你");
     assert.match(activeOverview.topMatters[0].text, /需要你确认主页布局/);
-    assert.equal(activeOverview.topMatters[1].tag, "在跑");
-    assert.equal(activeOverview.topMatters[2].tag, "刚交付");
+    assert.equal(activeOverview.topMatters[1].tag, "待签发");
+    assert.equal(activeOverview.topMatters[1].taskId, "task_owner_adjudication");
+    assert.equal(activeOverview.topMatters[2].tag, "写面重叠");
+    assert.match(activeOverview.topMatters[2].text, /左任务 ↔ 右任务 · packages\/shared\.ts/u);
+    assert.equal(activeOverview.surfaceOverlaps?.length, 3);
+    assert.equal(activeOverview.surfaceOverlapsTruncated, true);
 
     // 读面契约:投影走 runtime-session-groups(词表名),交付走服务端 updatedAfter 窄化。
     const projectionPayload = readPayloads.find((call) => call.method === "repo.projection.read");

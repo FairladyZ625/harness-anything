@@ -42,8 +42,11 @@ export type {
   StandingPolicyMatchReason,
 } from "./standing-policy-index.ts";
 export {
+  findConcurrentTaskSurfaceOverlaps,
   findCrossTaskSurfaceOverlaps,
   MAX_OVERLAP_CANDIDATE_TASKS,
+  type ConcurrentTaskSurfaceOverlap,
+  type ConcurrentTaskSurfaceOverlapRead,
   type CrossTaskSurfaceOverlap,
   type CrossTaskSurfaceOverlapRead,
   type TaskOverlapProjection,
