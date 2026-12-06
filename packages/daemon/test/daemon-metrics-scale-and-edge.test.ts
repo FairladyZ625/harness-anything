@@ -9,7 +9,7 @@ import {
   createDaemonHostLifecycleApi,
   instrumentTrackedRepoMaps,
 } from "../src/daemon-host/daemon-host-lifecycle-api.ts";
-import { fleetEdgeConfigPath } from "../src/daemon-host/client/fleet-edge-config.ts";
+import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { localUserDaemonEndpoint } from "../src/daemon-host/client/local-daemon-target.ts";
 import { openRepoCellProxy } from "../src/daemon-host/repo-cell-proxy.ts";
 import { resolveDaemonMetricsConfig } from "../src/daemon-host/metrics-http-server.ts";
@@ -212,22 +212,16 @@ test("F-G7-47: replica-only Edge publishes bidirectional unavailable <-> ready t
   mkdirSync(repoRoot, { recursive: true });
   mkdirSync(viewDir, { recursive: true });
 
-  const edgeCfgPath = fleetEdgeConfigPath(userRoot, repoId);
-  mkdirSync(path.dirname(edgeCfgPath), { recursive: true });
-  writeFileSync(
-    edgeCfgPath,
-    JSON.stringify({
-      schema: "fleet-edge-config/v1",
-      repoId,
-      host: "127.0.0.1",
-      port: 7545,
-      nodeId,
-      credential: "dummy-cred",
-      caPath: path.join(sandbox, "ca.pem"),
-      viewRoot,
-      quotaBytes: 1024 * 1024,
-    }),
-  );
+  writeFleetEdgeConfig(userRoot, repoId, {
+    repoId,
+    host: "127.0.0.1",
+    port: 7545,
+    nodeId,
+    credential: "dummy-cred",
+    caPath: path.join(sandbox, "ca.pem"),
+    viewRoot,
+    quotaBytes: 1024 * 1024,
+  });
 
   const cells = new Map<string, RepoCell>();
   const warming = new Map<string, RepoCellStatus>();

@@ -18,6 +18,7 @@ import { forwardingIntentForAction, forwardingIntentIssue } from "../src/daemon-
 import { decisionProposalAction, taskCreateAction } from "../src/daemon-host/repo-cell-action-parse.ts";
 import type { RepoTaskAction } from "../src/daemon-host/repo-cell-types.ts";
 import { readAgentEntityDeclarationSource } from "../src/daemon-host/agent-entities.ts";
+import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 type Command = (typeof daemonProtocolCommands)[number];
@@ -135,6 +136,7 @@ function regexCandidate(pattern: string): string {
     "task/task-one@abcdef123456",
     "refs/heads/main",
     "2026-11-07T00:00:00.000Z",
+    "cli",
     "100",
     "0",
     "none",
@@ -230,7 +232,6 @@ function candidate(command: Command, input: CliInput): string {
     mode: "detect",
     inputPath: "tasks/task-one/context/input.md",
     candidatePath: "tasks/task-one/context/candidate.md",
-    statement: "Probe claim",
     claimId: "C1",
     operation: "claim",
     answer: "Probe answer",
@@ -238,6 +239,9 @@ function candidate(command: Command, input: CliInput): string {
     effort: "low",
     recommendation: "Probe recommendation",
     observedAt: "2026-11-07T00:00:00.000Z",
+    consentBy: "person-one",
+    consentAt: "2026-11-07T00:00:00.000Z",
+    supersedes: "fact/F-0000EDGE",
     reportRef: "tasks/task-one/artifacts/report.md",
   };
   const value = values[fieldFor(input)] ?? values[input.name.slice(2)] ?? "probe";
@@ -278,6 +282,30 @@ function scenarios(command: Command): readonly Scenario[] {
     for (const body of inputs.filter((value) => ["--body", "--body-file"].includes(value.name)))
       if (!body.conflictsWith?.includes(source.name) && !source.conflictsWith?.includes(body.name))
         result.push({ label: `${source.name} + ${body.name}`, packetInput: source.name, extraInputs: [body.name] });
+  const seenRequiresGroups = new Set<string>(),
+    defaultPacketInput = sourceInputs(command).find((source) => source.name === "--from-file")?.name;
+  for (const input of inputs) {
+    if (input.required || !input.requires?.length) continue;
+    const closure = new Set<string>([input.name]),
+      queue = [...input.requires];
+    while (queue.length > 0) {
+      const next = queue.shift()!;
+      if (!next.startsWith("--") || closure.has(next)) continue;
+      const declared = inputs.find((entry) => entry.name === next);
+      if (!declared) continue;
+      closure.add(next);
+      for (const peer of declared.requires ?? []) queue.push(peer);
+    }
+    const members = [...closure].sort(),
+      label = members.join(" + ");
+    if (seenRequiresGroups.has(label)) continue;
+    seenRequiresGroups.add(label);
+    result.push({
+      label,
+      ...(defaultPacketInput ? { packetInput: defaultPacketInput } : {}),
+      extraInputs: members,
+    });
+  }
   return result;
 }
 
@@ -443,12 +471,16 @@ function setupRoot(t: { after(callback: () => void): void }) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "ha-via-center-forward-"))),
     userRoot = path.join(root, "user");
   mkdirSync(userRoot);
-  const edgeConfigDir = path.join(userRoot, "fleet", "edge", "probe-repo");
-  mkdirSync(edgeConfigDir, { recursive: true });
-  writeFileSync(
-    path.join(edgeConfigDir, "fleet-edge.json"),
-    `${JSON.stringify({ schema: "fleet-edge-config/v1", repoId: "probe-repo", host: "center", port: 7443, caPath: "/fleet/ca.pem", nodeId: "edge-one", credential: "fixture-credential", viewRoot: "/view", quotaBytes: 65_536 })}\n`,
-  );
+  writeFleetEdgeConfig(userRoot, "probe-repo", {
+    repoId: "probe-repo",
+    host: "center",
+    port: 7443,
+    caPath: "/fleet/ca.pem",
+    nodeId: "edge-one",
+    credential: "fixture-credential",
+    viewRoot: "/view",
+    quotaBytes: 65_536,
+  });
   writeFileSync(
     path.join(userRoot, "registry.json"),
     `${JSON.stringify({ schema: "harness-daemon-registry/v2", connections: [{ id: "local", kind: "local", displayName: "Fixture", state: "enabled" }], repos: [{ repoId: "probe-repo", canonicalRoot: root, displayName: "Fixture", authoredBranch: "main", mode: "remote-edge", connectionId: "local", state: "enabled", registeredAt: "2026-11-01T00:00:00.000Z" }] })}\n`,

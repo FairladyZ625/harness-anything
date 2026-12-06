@@ -28,6 +28,7 @@ import { writeFileDurably } from "@harness-anything/storage";
 import {
   classifyTextualArtifactPath,
   consumeKnownError,
+  getExecutableEntityAction,
   isHistoricalTaskCleanupAction,
   RAW_ARTIFACT_MAX_BYTES,
   RAW_ARTIFACT_POLICY_ID,
@@ -877,7 +878,9 @@ export async function runFleetEdgeTask(
     if (
       taskId === null ||
       workspaceRoot === null ||
-      !action.kind.startsWith("task-") ||
+      (action.kind !== "task-progress-append" &&
+        action.kind !== "task-transition" &&
+        getExecutableEntityAction(action.kind)?.execution?.lifecycle === undefined) ||
       taskCommandsWithoutDocumentChanges.has(action.kind) ||
       isHistoricalTaskCleanupAction(action)
     )

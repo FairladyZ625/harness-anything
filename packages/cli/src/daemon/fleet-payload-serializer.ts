@@ -107,9 +107,35 @@ function validationFields(descriptor: ReturnType<typeof descriptorFor>): readonl
   });
 }
 
-function present(action: Action, field: string, input?: DeclaredInput): boolean {
-  if (!Object.hasOwn(action, field) || action[field] === undefined) return false;
-  return input?.kind === "repeated" && Array.isArray(action[field]) ? action[field].length > 0 : true;
+function presentValue(value: unknown, input?: DeclaredInput): boolean {
+  if (value === undefined || value === null) return false;
+  return input?.kind === "repeated" && Array.isArray(value) ? value.length > 0 : true;
+}
+
+function present(
+  action: Action,
+  field: string,
+  input?: DeclaredInput,
+  descriptor?: ReturnType<typeof descriptorFor>,
+): boolean {
+  if (Object.hasOwn(action, field) && presentValue(action[field], input)) return true;
+  if (!descriptor || !("payloadFields" in descriptor)) return false;
+  const payloadFields = descriptor.payloadFields as readonly EntityActionInputField[];
+  const declared = payloadFields.find((candidate) => candidate.field === field);
+  if (!declared?.wire?.omit) return false;
+  for (const container of payloadFields) {
+    if (container.type !== "json-object" || !container.fields?.some((child) => child.field === field)) continue;
+    const nested = action[container.field];
+    if (
+      nested !== null &&
+      typeof nested === "object" &&
+      !Array.isArray(nested) &&
+      Object.hasOwn(nested, field) &&
+      presentValue((nested as Record<string, unknown>)[field], input)
+    )
+      return true;
+  }
+  return false;
 }
 
 function validateInputs(descriptor: ReturnType<typeof descriptorFor>, original: Action): void {
@@ -118,7 +144,7 @@ function validateInputs(descriptor: ReturnType<typeof descriptorFor>, original: 
     fieldForName = (name: string) => declaredField(inputForName(name) ?? ({ name } as DeclaredInput));
   for (const input of inputs) {
     const field = declaredField(input),
-      isPresent = present(original, field, input),
+      isPresent = present(original, field, input, descriptor),
       requiredWhen = input.requiredWhen,
       conditionMatches = requiredWhen ? requiredWhen.values.includes(String(original[requiredWhen.field])) : false;
     if (input.required && !isPresent) invalid(`${input.name} is required`);
@@ -128,19 +154,23 @@ function validateInputs(descriptor: ReturnType<typeof descriptorFor>, original: 
     if (!isPresent) continue;
     for (const conflict of input.conflictsWith ?? []) {
       const conflictField = fieldForName(conflict);
-      if (conflictField !== field && present(original, conflictField, inputForName(conflict)))
+      if (conflictField !== field && present(original, conflictField, inputForName(conflict), descriptor))
         invalid(`${input.name} conflicts with ${conflict}`);
     }
-    const hasInput = (name: string) => present(original, fieldForName(name), inputForName(name));
+    const hasInput = (name: string) => present(original, fieldForName(name), inputForName(name), descriptor);
     for (const required of input.requires ?? []) if (!hasInput(required)) invalid(`${input.name} requires ${required}`);
-    if (input.requiresAny?.length && !input.requiresAny.some((required) => hasInput(required)))
+    if (
+      input.requiresAny?.length &&
+      input.requiresAny.every((required) => required.startsWith("--")) &&
+      !input.requiresAny.some((required) => hasInput(required))
+    )
       invalid(`${input.name} requires one of ${input.requiresAny.join(", ")}`);
   }
   const constraints = ("actionConstraints" in descriptor ? descriptor.actionConstraints : []) as
     | readonly (readonly string[])[]
     | undefined;
   for (const group of constraints ?? []) {
-    const selected = group.filter((field) => present(original, field, inputForName(field)));
+    const selected = group.filter((field) => present(original, field, inputForName(field), descriptor));
     if (selected.length !== 1) invalid(`exactly one of ${group.join(", ")} is required`);
   }
 }

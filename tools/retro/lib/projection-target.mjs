@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { readDaemonRegistry } from "@harness-anything/kernel/daemon-registry";
+import { readFleetEdgeReplicaView } from "../../../packages/daemon/src/daemon-host/client/fleet-edge-config.ts";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
 import { defaultLifecycleTaskProjectionPath, makeTaskProjectionReader } from "@harness-anything/storage/projection";
 
@@ -11,27 +12,15 @@ function normalizeExistingPath(targetPath) {
 }
 
 function resolveRemoteEdgeProjectionTarget(canonicalRoot, userRoot, expectedRepoId, createError) {
-  const edgeConfigPath = path.join(userRoot, "fleet", "edge", expectedRepoId, "fleet-edge.json");
-  if (!existsSync(edgeConfigPath)) {
-    throw createError(`remote-edge workspace ${canonicalRoot} is missing ${edgeConfigPath}`, "projection_not_found");
-  }
-  let parsed;
-  try {
-    // Read only structural locator fields (schema, repoId, nodeId, viewRoot); never read credentials.
-    parsed = JSON.parse(readFileSync(edgeConfigPath, "utf8"));
-  } catch {
-    throw createError(`fleet-edge.json at ${edgeConfigPath} is unreadable JSON`, "projection_not_found");
-  }
-  const repoId = typeof parsed?.repoId === "string" && parsed.repoId.length > 0 ? parsed.repoId : null;
-  const nodeId = typeof parsed?.nodeId === "string" && parsed.nodeId.length > 0 ? parsed.nodeId : null;
-  const viewRootRel = typeof parsed?.viewRoot === "string" && parsed.viewRoot.length > 0 ? parsed.viewRoot : null;
-  if (parsed?.schema !== "fleet-edge-config/v1" || repoId !== expectedRepoId || !nodeId || !viewRootRel) {
+  const replicaView = readFleetEdgeReplicaView(userRoot, expectedRepoId);
+  if (!replicaView) {
     throw createError(
-      `fleet-edge.json at ${edgeConfigPath} is not a valid fleet-edge-config/v1 for ${expectedRepoId}`,
+      `remote-edge workspace ${canonicalRoot} has no replica view; run ha daemon fleet edge sync first`,
       "projection_not_found",
     );
   }
-  const viewDir = path.join(path.resolve(canonicalRoot, viewRootRel), "repos", repoId, "views", nodeId);
+  const { repoId, nodeId, viewRoot } = replicaView;
+  const viewDir = path.join(path.resolve(canonicalRoot, viewRoot), "repos", repoId, "views", nodeId);
   const pointerPath = path.join(viewDir, "current.json");
   if (!existsSync(pointerPath)) {
     throw createError(

@@ -91,7 +91,7 @@
         "explain": "EntityActionInputField: CLI serialized invocation validation against the declared protocol fields.",
         "sources": [
           {
-            "candidateId": "judgment:packages/cli:packages/cli/src/daemon/fleet-payload-serializer.ts#validateInputs:00738dbe9ab651a587c3a6a1dfe133d0",
+            "candidateId": "judgment:packages/cli:packages/cli/src/daemon/fleet-payload-serializer.ts#validateInputs:c7023e29c98be1e4904bb034092da536",
             "route": "packages/cli/src/daemon/fleet-payload-serializer.ts#validateInputs"
           }
         ],

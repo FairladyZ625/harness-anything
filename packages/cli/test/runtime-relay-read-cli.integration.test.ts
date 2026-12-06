@@ -3,6 +3,7 @@ import test, { after, describe } from "node:test";
 import net from "node:net";
 import { randomBytes } from "node:crypto";
 import { createRuntimeCallbackRelay } from "@harness-anything/daemon/internal/runtime-callback-relay";
+import { writeFleetEdgeConfig } from "@harness-anything/daemon/internal/client/fleet-edge-config";
 import { perUserSocketRoot } from "@harness-anything/daemon/internal/client/local-daemon-target";
 import { currentDaemonProtocolVersion } from "@harness-anything/daemon/internal/protocol/version";
 import * as shared from "./daemon-autostart-cli.fixture.ts";
@@ -187,21 +188,16 @@ function fleetWorkspace(): { readonly root: string; readonly userRoot: string } 
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ha-relay-fleet-"))),
     userRoot = path.join(root, "sealed-user");
   // The node declares a remote-edge fleet config under userRoot; the host registry is unreadable.
-  mkdirSync(path.join(userRoot, "fleet", "edge", "relay-fleet"), { recursive: true });
-  writeFileSync(
-    path.join(userRoot, "fleet", "edge", "relay-fleet", "fleet-edge.json"),
-    `${JSON.stringify({
-      schema: "fleet-edge-config/v1",
-      repoId: "relay-fleet",
-      host: "center.invalid",
-      port: 7443,
-      caPath: "/fleet/ca.pem",
-      nodeId: "edge-one",
-      credential: "machine-secret",
-      viewRoot: path.join(root, "view"),
-      quotaBytes: 64 * 1024 * 1024,
-    })}\n`,
-  );
+  writeFleetEdgeConfig(userRoot, "relay-fleet", {
+    repoId: "relay-fleet",
+    host: "center.invalid",
+    port: 7443,
+    caPath: "/fleet/ca.pem",
+    nodeId: "edge-one",
+    credential: "machine-secret",
+    viewRoot: path.join(root, "view"),
+    quotaBytes: 64 * 1024 * 1024,
+  });
   mkdirSync(path.join(userRoot, "registry.json"), { recursive: true });
   return { root, userRoot };
 }

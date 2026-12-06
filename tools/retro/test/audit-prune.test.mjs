@@ -514,20 +514,15 @@ test("remote-edge audit reads live replica generation instead of stale local cac
     });
 
     const viewRoot = path.join(parentRoot, "canonical-view");
-    const edgeCfgDir = path.join(userRoot, "fleet", "edge", "retro-edge-repo");
-    mkdirSync(edgeCfgDir, { recursive: true });
+    const replicaViews = path.join(userRoot, "fleet", "replica-views");
+    mkdirSync(replicaViews, { recursive: true });
     writeFileSync(
-      path.join(edgeCfgDir, "fleet-edge.json"),
+      path.join(replicaViews, "retro-edge-repo.json"),
       JSON.stringify({
-        schema: "fleet-edge-config/v1",
+        schema: "fleet-edge-replica-view/v1",
         repoId: "retro-edge-repo",
-        host: "127.0.0.1",
-        port: 9443,
-        caPath: path.join(dir, "ca.pem"),
         nodeId: "node-edge",
-        credential: "test-fixture-placeholder",
         viewRoot,
-        quotaBytes: 64 * 1024 * 1024,
       }),
     );
 

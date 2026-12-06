@@ -786,20 +786,15 @@ test("remote-edge extract reads live replica watermark instead of stale local ca
     });
 
     const viewRoot = path.join(parentRoot, "canonical-view");
-    const edgeCfgDir = path.join(userRoot, "fleet", "edge", "retro-extract-edge");
-    mkdirSync(edgeCfgDir, { recursive: true });
+    const replicaViews = path.join(userRoot, "fleet", "replica-views");
+    mkdirSync(replicaViews, { recursive: true });
     writeFileSync(
-      path.join(edgeCfgDir, "fleet-edge.json"),
+      path.join(replicaViews, "retro-extract-edge.json"),
       JSON.stringify({
-        schema: "fleet-edge-config/v1",
+        schema: "fleet-edge-replica-view/v1",
         repoId: "retro-extract-edge",
-        host: "127.0.0.1",
-        port: 9443,
-        caPath: path.join(dir, "ca.pem"),
         nodeId: "node-edge",
-        credential: "test-fixture-placeholder",
         viewRoot,
-        quotaBytes: 64 * 1024 * 1024,
       }),
     );
 

@@ -299,7 +299,7 @@ export async function fleetEdgeHostFixture(
     edgeRoot,
     edgeUser,
     viewRoot,
-    config: { schema: "fleet-edge-config/v1", ...config },
+    config: { schema: "fleet-edge-config/v2", ...config },
     edgeConfigPath: fleetEdgeConfigPath(edgeUser, config.repoId),
     command,
     signIn,
