@@ -26,6 +26,7 @@ import {
   applyFleetMirrorCut,
   fleetMirrorTaskPaths,
   locateFleetMirrorView,
+  readFleetMirrorTaskIndexDocuments,
   scanFleetMirrorWorktree,
 } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -197,6 +198,32 @@ test("dispatched task-package lookup keeps SQL row access independent of unrelat
   assert.ok(
     largeRead.rows - smallRead.rows <= 2,
     `package lookup grew with unrelated documents: ${smallRead.rows} -> ${largeRead.rows}`,
+  );
+});
+
+test("worktree reclaim index lookup keeps SQL row access independent of unrelated mirror documents", async (t) => {
+  installCostProbe();
+  const small = await makeFixture(2, true);
+  const large = await makeFixture(20, true);
+  t.after(() => {
+    removeTempRepository(small.root);
+    removeTempRepository(large.root);
+  });
+  const readIndices = (fixture: Fixture) => {
+    resetCostProbe();
+    const view = locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false });
+    assert.ok(view);
+    const docs = readFleetMirrorTaskIndexDocuments(view, ["task-scale", "task-absent"]);
+    return { rows: snapshotCostProbe().sqlRowsRead, docs };
+  };
+  const smallRead = readIndices(small);
+  const largeRead = readIndices(large);
+  assert.equal(smallRead.docs.get("task-scale")?.length, 1);
+  assert.equal(smallRead.docs.get("task-absent")?.length, 0);
+  assert.equal(largeRead.docs.get("task-scale")?.length, 1);
+  assert.ok(
+    largeRead.rows - smallRead.rows <= 2,
+    `worktree reclaim row access grew with unrelated documents: ${smallRead.rows} -> ${largeRead.rows}`,
   );
 });
 

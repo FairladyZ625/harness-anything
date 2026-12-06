@@ -22,7 +22,9 @@ export const EDGE_UPGRADE_STATE_SCHEMA = "edge-upgrade-state/v1" as const;
 export const EDGE_UPGRADE_RECEIPT_SCHEMA = "edge-upgrade-receipt/v1" as const;
 export const DEFAULT_HANDOFF_TIMEOUT_MS: number = cliOperationalPolicy.defaultValue.waitMaximumMs;
 export const DEFAULT_POLL_INTERVAL_MS: number = 200;
-export const DEFAULT_SYNC_TIMEOUT_MS: number = cliOperationalPolicy.defaultValue.waitMaximumMs;
+// Measured on a 26-repo / 171k-file remote-edge node (pre-fix first sync 128.6s; cold multi-repo
+// attachment + WAL catchup + 171k-entry mirror verification + reconcile needs >60s headroom).
+export const DEFAULT_SYNC_TIMEOUT_MS: number = cliOperationalPolicy.defaultValue.waitMaximumMs * 3;
 export const DEFAULT_RPC_CONNECT_TIMEOUT_MS: number = cliOperationalPolicy.defaultValue.daemon.streamTimeoutMs;
 export const DEFAULT_RPC_RESPONSE_TIMEOUT_MS: number = daemonRuntimePolicy.defaultValue.daemon.shutdownDeadlineMs;
 export const SUPERVISED_RESPAWN_GRACE_MS: number = cliOperationalPolicy.defaultValue.daemon.warmingPollMs * 10;

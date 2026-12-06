@@ -58,6 +58,7 @@ import { runRuntimeCollectAction, runRuntimeReportAction } from "./runtime-repor
 import { readWork } from "@harness-anything/application/internal/queries/work-read.ts";
 import { runAssignmentMigrationAction } from "@harness-anything/application/internal/commands/assignment-migration-action.ts";
 import { readVerticalKindAction } from "./vertical-kind-read.ts";
+import { taskCommandsWithoutDocumentChanges } from "./protocol/daemon-protocol-commands-task.ts";
 import {
   parseRulingArtifact,
   runtimeRulingPath,
@@ -291,17 +292,22 @@ export function executeRepoAction(
   enforceTaskActionStewardshipFence(cell, action, binding);
   if (action.kind === "task-submit") return submitTask(cell, action, binding);
   if (Array.isArray(action.docChanges)) {
-    const cleanupCatalogAction =
-      (action.kind === "task-release" || action.kind === "task-archive") &&
-      binding.executionPrincipal === undefined &&
-      typeof action.taskId === "string" &&
-      canEdgeSelfCleanHistoricalTask({
-        action,
-        task: cell.projection.read(action.taskId).snapshot.task,
-        lease: cell.projection.currentLease(action.taskId, cell.now()),
-        actor: binding.actor,
-      });
-    if (cleanupCatalogAction) {
+    // Non-document task commands (such as task-review-consent, task-rework, task-annotate) never
+    // publish working-tree edits even when an N-1 edge build attaches local dirty docChanges.
+    // Recycle any staged claims and strip the carried document fields at this single center
+    // decision boundary so lifecycle and human-only consent checks run without failing lease scope.
+    const nonDocumentTaskAction = taskCommandsWithoutDocumentChanges.has(action.kind),
+      cleanupCatalogAction =
+        (action.kind === "task-release" || action.kind === "task-archive") &&
+        binding.executionPrincipal === undefined &&
+        typeof action.taskId === "string" &&
+        canEdgeSelfCleanHistoricalTask({
+          action,
+          task: cell.projection.read(action.taskId).snapshot.task,
+          lease: cell.projection.currentLease(action.taskId, cell.now()),
+          actor: binding.actor,
+        });
+    if (nonDocumentTaskAction || cleanupCatalogAction) {
       if (action.docChanges.length > 0) {
         const intent = parseDocWriteIntent(
           {

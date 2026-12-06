@@ -74,6 +74,20 @@ const advancedTaskLifecycleIngresses = new Set([
   "task-review-consent",
 ]);
 
+/**
+ * Task write commands that carry no authored document changes. Both the edge forwarder (which skips
+ * scanning/uploading local dirty files) and the center dispatch boundary (which recycles and strips
+ * any docChanges attached by N-1 edge builds) read this single authoritative set.
+ */
+export const taskCommandsWithoutDocumentChanges: ReadonlySet<string> = new Set([
+  "task-create",
+  "task-review-consent",
+  "task-rework",
+  "task-annotate",
+  "task-attest",
+  "task-escalation-resolve",
+]);
+
 function taskActionProtocolCommand(action: GeneratedTaskActionProtocolDeclaration) {
   const execution = action.execution;
   if (!execution?.topology) throw new Error(`Task Action ${action.id} has no command topology.`);

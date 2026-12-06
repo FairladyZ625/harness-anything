@@ -157,3 +157,35 @@ test("a directory at a document path survives upsert, canonical deletion, and re
   assert.equal(readFileSync(file("collision/keep"), "utf8"), "local");
   assert.equal(readFileSync(file("owned/keep"), "utf8"), "local");
 });
+
+test(
+  "per-pass parent directory cache refuses sibling symlink redirects and invalidates when a link is materialized earlier in the pass",
+  { skip: symlinkSkip },
+  (t) => {
+    const { root, file, apply } = tree(t);
+    const external = path.join(root, "external");
+    mkdirSync(external);
+    writeFileSync(path.join(external, "keep"), "outside");
+    symlinkSync(external, file("linked"));
+
+    const siblingRedirect = apply([
+      ["linked/a.md", "first"],
+      ["linked/b.md", "second"],
+      ["fresh/dir/c.md", "third"],
+      ["fresh/dir/d.md", "fourth"],
+    ]);
+    assert.deepEqual(siblingRedirect.dirtyPaths, ["linked/a.md", "linked/b.md"]);
+    assert.equal(readFileSync(file("fresh/dir/c.md"), "utf8"), "third");
+    assert.equal(readFileSync(file("fresh/dir/d.md"), "utf8"), "fourth");
+
+    // Writing a symbolic link at `same-pass-link` must invalidate the parent cache before
+    // `same-pass-link/child.md` is evaluated later in the same pass.
+    const samePassLink = apply([
+      ["same-pass-link", external, symbolicLink],
+      ["same-pass-link/child.md", "must-not-redirect"],
+    ]);
+    assert.deepEqual(samePassLink.dirtyPaths, ["same-pass-link/child.md"]);
+    assert.equal(lstatSync(path.join(external, "child.md"), { throwIfNoEntry: false }), undefined);
+    assert.equal(readFileSync(path.join(external, "keep"), "utf8"), "outside");
+  },
+);

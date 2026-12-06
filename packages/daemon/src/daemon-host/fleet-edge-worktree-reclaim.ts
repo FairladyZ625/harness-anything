@@ -1,11 +1,9 @@
-import { fleetMirrorTaskPaths } from "./fleet-edge-mirror.ts";
 import path from "node:path";
 import { isDomainStatus } from "@harness-anything/kernel";
 import {
-  fleetMirrorCutFile,
   locateFleetMirrorView,
+  readFleetMirrorTaskIndexDocuments,
   type FleetMirrorApplyResult,
-  type FleetMirrorView,
 } from "./fleet-edge-mirror.ts";
 import { runProcessTextAsync } from "./process-port.ts";
 import { repositoryBaseRef, type WorktreeReclaim } from "./schedule-occurrence-workspace.ts";
@@ -29,13 +27,17 @@ export async function reclaimEdgeTaskWorktrees(
   applied: Pick<FleetMirrorApplyResult, "outcome">,
 ): Promise<EdgeTaskWorktreeReclaim | null> {
   const held = applied.outcome === "applied" ? worktreeDirectories(mirror.workspaceRoot) : [],
-    view = held.length > 0 ? locateFleetMirrorView(mirror.viewRoot, mirror.repoId) : null;
+    view =
+      held.length > 0
+        ? locateFleetMirrorView(mirror.viewRoot, mirror.repoId, undefined, { includeEntries: false })
+        : null;
   // A Git-less edge has no worktree to reclaim.
   if (view === null || !repositoryBaseRef(mirror.workspaceRoot)) return null;
-  const removed: { taskId: string; archiveTag: string | null }[] = [],
+  const indicesByTask = readFleetMirrorTaskIndexDocuments(view, held),
+    removed: { taskId: string; archiveTag: string | null }[] = [],
     retained: { taskId: string; reason: string }[] = [];
   for (const taskId of held) {
-    if (!mirroredTaskClosed(view, taskId)) continue;
+    if (!mirroredTaskClosed(indicesByTask.get(taskId) ?? [], taskId)) continue;
     // A reclaim that fails never fails the round that mirrored the cut: the checkout stays and says why.
     const result = await reclaimEdgeTaskWorktree(mirror.workspaceRoot, taskId).catch(
       (error: unknown): WorktreeReclaim => ({
@@ -66,13 +68,9 @@ async function reclaimEdgeTaskWorktree(workspaceRoot: string, taskId: string): P
  * no mirrored package declares is not a task this node knows — a schedule occurrence's worktree, a person's own —
  * and is left alone: task packages are tombstoned, never removed from the ledger.
  */
-function mirroredTaskClosed(view: FleetMirrorView, taskId: string): boolean {
-  const declared = fleetMirrorTaskPaths(view, taskId)
-    .filter((logical) => {
-      const folder = /^tasks\/([^/]+)\/INDEX\.md$/u.exec(logical)?.[1];
-      return folder === taskId || folder?.startsWith(`${taskId}-`);
-    })
-    .map((logical) => frontmatter(fleetMirrorCutFile(view, logical)?.toString("utf8") ?? ""))
+function mirroredTaskClosed(indexDocuments: readonly string[], taskId: string): boolean {
+  const declared = indexDocuments
+    .map((document) => frontmatter(document))
     .filter((index) => index.some((line) => line === `task_id: ${taskId}` || line === `taskId: ${taskId}`));
   return (
     declared.length > 0 &&
