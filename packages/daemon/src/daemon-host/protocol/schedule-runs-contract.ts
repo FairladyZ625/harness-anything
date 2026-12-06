@@ -118,6 +118,7 @@ function nonNegInt(value: unknown): boolean {
 
 export type ValidScheduleListRow = {
   readonly scheduleId: string;
+  readonly assignedNodeId?: string;
   readonly state: ScheduleState;
   readonly mode: "detect" | "remediate";
   readonly systemPresetId?: string;
@@ -182,6 +183,7 @@ function scheduleListRow(value: unknown): value is ScheduleListRow {
     isJsonObject(trigger) &&
     isJsonObject(target) &&
     nonEmptyText(value.scheduleId) &&
+    (value.assignedNodeId === undefined || nonEmptyText(value.assignedNodeId)) &&
     (value.state === "armed" || value.state === "paused") &&
     (value.mode === "detect" || value.mode === "remediate") &&
     ((trigger.kind === "interval" &&

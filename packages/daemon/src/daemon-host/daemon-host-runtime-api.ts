@@ -27,6 +27,7 @@ import { projectReadOnlyRuntimeInstanceList } from "./read-only-status-projectio
 import { evaluateRepoCellAction } from "./repo-cell-authorization.ts";
 import {
   type AuthorizationDecision,
+  consumeKnownError,
   projectRuntimeProviderHealth,
   readDaemonRegistry,
   type FleetDeviceLoginNotice,
@@ -872,7 +873,10 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             storage: context.input.storage,
             buildDraining: context.input.buildDraining,
             onDeliverySettled: context.input.onRepoStatusChange,
-            onNodeDisconnected: () => context.triggerCenterReviewFallback?.("fleet-node-disconnected"),
+            onNodeDisconnected: () => {
+              void context.scheduleScheduler.refresh().catch(consumeKnownError);
+              context.triggerCenterReviewFallback?.("fleet-node-disconnected");
+            },
             recordTraffic: context.input.recordTraffic,
             onRequestStarted: context.input.onFleetRequestStarted,
             onRequestSettled: context.input.onFleetRequestSettled,

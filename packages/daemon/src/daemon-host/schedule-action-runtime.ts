@@ -36,6 +36,7 @@ import {
 } from "./schedule-occurrence-workspace.ts";
 import type { WorktreeSetupSettings } from "./worktree-setup.ts";
 import { assertAgentDispatchable } from "./agent-entities.ts";
+import { assignmentFromRelations } from "@harness-anything/application/internal/queries/task-assignment-read.ts";
 
 type ScheduleSpawnReceipt = {
   readonly outcome: string;
@@ -322,9 +323,15 @@ export function readScheduleAction(
       schedules = cell.projection.listEntities("schedule").map((row) => {
         const projection = inspectScheduleProjection(row);
         if (!projection.valid) return projection.invalid;
-        const schedule = projection.schedule;
+        const schedule = projection.schedule,
+          assignment = assignmentFromRelations(cell.projection, `schedule/${schedule.scheduleId}`),
+          assignedNodeId =
+            assignment?.assignee.kind === "node" && Date.parse(assignment.expiresAt) > Date.parse(cell.now())
+              ? assignment.assignee.nodeId
+              : undefined;
         return {
           ...schedule,
+          ...(assignedNodeId ? { assignedNodeId } : {}),
           definitionRevision: row.workspaceRevision,
           nextRunAt: schedule.state === "armed" ? nextScheduleOccurrence(schedule.spec.trigger, cell.now()) : null,
         };
