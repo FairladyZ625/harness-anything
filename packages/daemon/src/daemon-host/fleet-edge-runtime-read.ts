@@ -114,7 +114,7 @@ export function createFleetEdgeRuntimeWorkQueue(
   let tail = Promise.resolve(),
     closed = false,
     consecutiveFailureCount = 0,
-    retryDelayMs = 1_000,
+    retryDelayMs = 0,
     nextErrorLogAt = 0,
     pendingDelay: AbortController | null = null;
   const centerReached = (): void => {
@@ -175,6 +175,11 @@ export function createFleetEdgeRuntimeWorkQueue(
   return {
     schedule,
     centerReached,
+    centerCall: async <Result>(request: Promise<Result>): Promise<Result> => {
+      const result = await request;
+      centerReached();
+      return result;
+    },
     drain: () => tail,
     close: () => {
       closed = true;
