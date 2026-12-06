@@ -15,7 +15,7 @@ node <isolation-dispatcher> --file tools/scale/center-model.test.mjs \
 ```
 
 Ordinary tests use 225 synthetic events, 135 documents and two replica clients. Large campaigns
-must run on the test server, within the dispatcher's reservation. Do not run them on a developer
+must run on the remote Colab pool, within the dispatcher's reservation. Do not run them on a developer
 host, start Docker locally, or point them at an existing daemon.
 
 ## Synthetic ledger
@@ -95,10 +95,10 @@ iteration uses O(trace + clients) memory instead of constructing N copies. Reque
 arrival schedule; a concurrency overflow is recorded as `generator_concurrency_limit` and makes
 that curve point invalid. Histograms retain three significant figures and bounded memory.
 
-## Server campaign and individual faults
+## Remote campaign and individual faults
 
 ```sh
-node <isolation-dispatcher> --target server \
+node <isolation-dispatcher> --target colab \
   --file tools/scale/center-bench.integration.test.mjs \
   --test-env FLEET_STRESS_CENTER_ISOLATED=1 \
   --test-env FLEET_STRESS_CENTER_SCALE=1 \

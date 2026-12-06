@@ -117,7 +117,7 @@ Run changed or newly added fast tests through the repository runner:
 node tools/run-node-tests.mjs --file <repo-relative-test-file>
 ```
 
-Run the tests affected by the change with the repository runner. Internal server
+Run the tests affected by the change with the repository runner. Internal remote-pool
 dispatch is provided by the private `test-isolation` skill and is not part of this
 public contribution skill:
 
@@ -152,7 +152,7 @@ git diff -- <changed-paths>
 ```
 
 > 中文：测试文件名必须匹配 `.test`/`.spec` 约定，首行必须且只能声明一个
-> `fast|contract|integration` tier。本机先跑改动面的精确测试；交给测试服务器用
+> `fast|contract|integration` tier。内部远端算力池派测由私有 `test-isolation` skill 提供；公开仓本机用
 > `node tools/run-node-tests.mjs --tier fast` 运行通用本机测试。改动碰到
 > 授权、settings、构造入口、协议、事件这类共享路径时，改用
 > `node tools/run-node-tests.mjs --tier integration --prefix packages/<包>/test` 跑所在包整层。docs-only 改动若没有

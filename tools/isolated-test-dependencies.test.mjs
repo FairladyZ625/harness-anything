@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { cacheLimitBytes, dependencyInputs, prepareDependencies, treeBytes } from "./isolated-test-dependencies.mjs";
 
 function fixture(run) {
@@ -306,3 +307,53 @@ test("build cache follows snapshot bytes and remains independent after source ch
     writeFileSync(path.join(roots[2], "packages/local/dist/output"), "test mutation");
     assert.equal(readFileSync(path.join(cache, "build/packages/local/dist/output"), "utf8"), "new");
   }));
+
+const retiredTestServerPatterns = [
+  { id: "retired-ip", pattern: /\b123\.207\.201\.126\b/u },
+  { id: "retired-ssh-user", pattern: /\bharness-test@/u },
+  { id: "retired-host-alias", pattern: /\bcjsz-tencent-server\b/u },
+  { id: "retired-server-config", pattern: /\bisolated-test-server(?:\.json)?\b/u },
+  { id: "retired-target-flag", pattern: /--target\s+server\b/u },
+  { id: "retired-zh-test-server", pattern: /测试服务器/u },
+];
+
+function findRetiredTestServerReferences(entries) {
+  const hits = [];
+  for (const [relativePath, content] of Object.entries(entries)) {
+    const lines = content.split(/\r?\n/u);
+    for (let index = 0; index < lines.length; index += 1) {
+      for (const { id, pattern } of retiredTestServerPatterns) {
+        if (pattern.test(lines[index])) {
+          hits.push(`${relativePath}:${index + 1} (${id}): ${lines[index].trim()}`);
+        }
+      }
+    }
+  }
+  return hits;
+}
+
+test("public test-isolation surfaces omit retired test server target and positive control catches reintroduction", () => {
+  const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+  const trackedSurfaces = [
+    "test-isolation.config.json",
+    "tools/isolated-test-dependencies.mjs",
+    "tools/scale/CENTER-BENCH.md",
+    "skills/harness-contributing/SKILL.md",
+  ];
+  const entries = Object.fromEntries(
+    trackedSurfaces.map((relPath) => [relPath, readFileSync(path.join(repoRoot, relPath), "utf8")]),
+  );
+  assert.deepEqual(findRetiredTestServerReferences(entries), []);
+
+  // Positive control: restoring any retired test server target reference must fail the gate.
+  const reintroduced = findRetiredTestServerReferences({
+    "test-isolation.config.json": '{"fallback":"harness-test@123.207.201.126"}',
+    "tools/scale/CENTER-BENCH.md": "node <isolation-dispatcher> --target server --file a.test.mjs",
+    "skills/harness-contributing/SKILL.md": "交给测试服务器运行 isolated-test-server.json (cjsz-tencent-server)",
+  });
+  assert.equal(reproducedIds(reintroduced).size, retiredTestServerPatterns.length);
+});
+
+function reproducedIds(hits) {
+  return new Set(hits.map((line) => /\((retired-[a-z-]+)\):/u.exec(line)?.[1]).filter((value) => value !== undefined));
+}
