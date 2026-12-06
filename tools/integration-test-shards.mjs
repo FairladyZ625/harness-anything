@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-export const integrationShardCount = 10;
+export const integrationShardCount = 16;
 // The median cost of an integration file added between 2026-10-25 and 2026-11-08 was 8.7s; the
 // previous 1s default let 354 unweighted files pile into shards that looked light.
 export const defaultIntegrationTestWeightMs = 10_000;

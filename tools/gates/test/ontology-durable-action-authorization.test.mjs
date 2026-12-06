@@ -32,8 +32,8 @@ const inputs = await baselineAuthorizationInputs();
 
 const partitionValue = process.env.HARNESS_TEST_PARTITION;
 let partitionTestOrdinal = 0;
-// Four partitions are still used by CRLF and isolated tests. The six-partition assignment
-// balances the 47 measured mutation cases from GitHub Actions run 44962932008.
+// Four partitions are still used by CRLF and isolated tests. The six- and eight-partition
+// assignments balance the 47 measured mutation cases while keeping light slices on partition 1.
 const assignmentsByCount = {
   4: [
     2, 1, 2, 4, 4, 1, 4, 4, 1, 2, 4, 2, 2, 1, 4, 1, 4, 1, 3, 3, 3, 1, 2, 2, 2, 2, 2, 1, 2, 2, 1, 2, 3, 2, 1, 2, 1, 4, 2,
@@ -42,6 +42,10 @@ const assignmentsByCount = {
   6: [
     4, 3, 5, 6, 3, 5, 2, 1, 3, 2, 3, 4, 1, 1, 2, 4, 5, 6, 4, 3, 5, 5, 6, 4, 4, 4, 5, 5, 4, 4, 4, 6, 4, 1, 4, 1, 2, 3, 3,
     1, 5, 6, 4, 6, 4, 2, 5,
+  ],
+  8: [
+    1, 3, 6, 7, 4, 6, 2, 1, 3, 2, 5, 7, 8, 6, 2, 7, 6, 8, 7, 3, 6, 8, 7, 6, 7, 8, 6, 8, 7, 8, 6, 7, 8, 4, 7, 5, 2, 3, 4,
+    5, 6, 8, 7, 8, 6, 5, 8,
   ],
 };
 const partitionAssignments = assignmentsByCount[partitionValue?.split("/")[1]];
