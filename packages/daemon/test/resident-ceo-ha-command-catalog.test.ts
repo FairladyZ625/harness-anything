@@ -465,6 +465,7 @@ test("single-source broker route coverage: 100% of non-internal non-forbidden co
   assert.match(agenda.detail, /^agenda: Agenda rows/u);
   assert.match(agenda.detail, /task_owner_action/u);
   assert.match(agenda.detail, /在制写面重叠/u);
+  assert.match(agenda.detail, /task_left_0.*task_right_0.*packages\/shared-0\/long-source-file\.ts/u);
   assert.match(agenda.detail, /重叠摘要已截断/u);
   assert.ok(agenda.detail.length <= 1500);
 });

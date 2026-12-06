@@ -154,7 +154,8 @@ function boundedAgendaDetail(command: string, agenda: DaemonAgendaResult): strin
   ].join("\n");
   const overlapPrefix = "\n在制写面重叠：";
   const overlapRows = (surfaceOverlaps ?? []).map(
-    (overlap) => `${overlap.title} ↔ ${overlap.targetTitle} · ${overlap.paths.join(", ")}（${overlap.confidence}）`,
+    (overlap) =>
+      `${overlap.taskId} ↔ ${overlap.targetTaskId} · ${overlap.paths.join(", ")}（${overlap.confidence}） ${overlap.title} ↔ ${overlap.targetTitle}`,
   );
   const overlapLines: string[] = [];
   let overlapLength = overlapPrefix.length;
