@@ -580,6 +580,86 @@ test("a remote-center claims only builtin occurrences while every remote-edge cl
   scheduler.close();
 });
 
+test("an assigned Schedule occurrence is evaluated only by its target edge", async () => {
+  const clock = fakeClock("2026-08-27T10:00:00.000Z"),
+    assigned = schedule("assigned-edge-schedule");
+  assigned.assignedNodeId = "edge-two";
+  const center = fixtureRepo("assigned-center", "remote-center", [assigned]),
+    edgeOne = fixtureRepo("edge-one", "remote-edge", [assigned]),
+    edgeTwo = fixtureRepo("edge-two", "remote-edge", [assigned]),
+    remoteActions: string[] = [],
+    runtimeEligibilityChecks: string[] = [],
+    scheduler = makeScheduleScheduler({
+      cells: new Map([
+        [center.repoId, center.cell],
+        [edgeOne.repoId, edgeOne.cell],
+        [edgeTwo.repoId, edgeTwo.cell],
+      ]),
+      localBinding,
+      nodeId: (repoId) => repoId,
+      assignedNodeOnline: () => true,
+      agentRuntimeEligible: (repoId) => {
+        runtimeEligibilityChecks.push(repoId);
+        return repoId !== center.repoId;
+      },
+      remoteEdgeAction: async (repoId, _rootDir, action) => {
+        remoteActions.push(`${repoId}:${String(action.kind)}`);
+        return (repoId === edgeOne.repoId ? edgeOne : edgeTwo).execute(action);
+      },
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+
+  await scheduler.start();
+  assert.equal(clock.liveTimers().length, 1);
+  assert.deepEqual(center.actions, ["schedule-list"]);
+  assert.ok(!runtimeEligibilityChecks.includes(center.repoId), "the Center has no local schedule runtime");
+  clock.value = "2026-08-27T10:30:00.000Z";
+  clock.liveTimers()[0]!.callback();
+  await waitUntil(() => edgeTwo.fired.length > 0);
+  assert.deepEqual(edgeOne.fired, []);
+  assert.deepEqual(edgeTwo.fired, [assigned.scheduleId]);
+  assert.deepEqual(center.fired, []);
+  assert.ok(remoteActions.includes("edge-two:schedule-run-now"));
+  assert.ok(!remoteActions.includes("edge-one:schedule-run-now"));
+  scheduler.close();
+});
+
+test("a Center reports an offline assigned edge and leaves the occurrence unclaimed", async () => {
+  const clock = fakeClock("2026-08-27T10:30:00.000Z"),
+    assigned = schedule("offline-assigned-schedule");
+  assigned.assignedNodeId = "edge-offline";
+  let edgeOnline = false;
+  const center = fixtureRepo("offline-assigned-center", "remote-center", [assigned]),
+    warnings: string[] = [],
+    originalWarn = console.warn,
+    scheduler = makeScheduleScheduler({
+      cells: new Map([[center.repoId, center.cell]]),
+      localBinding,
+      assignedNodeOnline: () => edgeOnline,
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+  console.warn = (message?: unknown) => warnings.push(String(message));
+  try {
+    await scheduler.start();
+    assert.deepEqual(center.fired, []);
+    assert.deepEqual(center.missed, []);
+    assert.match(warnings[0] ?? "", /edge-offline.*schedule_assigned_node_unavailable/u);
+    assert.ok(clock.liveTimers()[0]!.delayMs > 0, "an offline assignment must retry for edge recovery");
+    edgeOnline = true;
+    clock.liveTimers()[0]!.callback();
+    await scheduler.refresh();
+    assert.equal(clock.liveTimers().length, 0);
+    assert.deepEqual(center.fired, []);
+  } finally {
+    console.warn = originalWarn;
+    scheduler.close();
+  }
+});
+
 test("a node without a compatible runtime yields an agent occurrence instead of failing it", async () => {
   const warnings: string[] = [],
     originalWarn = console.warn;
@@ -945,7 +1025,7 @@ function builtinSchedule(): MutableSchedule {
 
 type MutableSchedule = {
   -readonly [K in keyof ScheduleV1]: K extends "status" ? MutableRunView : ScheduleV1[K];
-};
+} & { assignedNodeId?: string };
 type MutableRunView = {
   -readonly [K in keyof ScheduleV1["status"]]: ScheduleV1["status"][K];
 };
@@ -981,6 +1061,7 @@ function fixtureRepo(repoId: string, mode: DaemonRepoMode, schedules: MutableSch
         }
         const rows = schedules.map((value) => ({
           ...value,
+          ...(value.assignedNodeId === undefined ? {} : { assignedNodeId: value.assignedNodeId }),
           definitionRevision: 1,
           nextRunAt: value.state === "armed" ? "2026-08-27T10:30:00.000Z" : null,
         }));

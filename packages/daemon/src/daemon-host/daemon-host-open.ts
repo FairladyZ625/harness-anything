@@ -568,9 +568,12 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       startReplicaSyncs();
     }
   }
+  let fleetCenter: FleetTlsCenter | null = null;
   const scheduleScheduler = makeScheduleScheduler({
     cells,
     now,
+    nodeId: (_repoId, rootDir) => readFleetEdgeConfigForRoot(input.userRoot, rootDir)?.nodeId ?? null,
+    assignedNodeOnline: (_repoId, nodeId) => fleetCenter?.inspectNode(nodeId).online ?? false,
     // A node without an enabled, kind-compatible runtime instance would burn the occurrence with
     // agent_runtime_unavailable; it yields so a capable node claims it. An unreadable declaration
     // is not a missing runtime, so it stays eligible and surfaces its own error at dispatch.
@@ -626,7 +629,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     },
   });
   let latestControl: DaemonControlReceipt | null = null,
-    fleetCenter: FleetTlsCenter | null = null,
     fleetCenterRestoreFailed = false,
     initialAttachments: Promise<void> | null = null,
     initialAttachmentsSettled = false,

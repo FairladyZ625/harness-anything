@@ -1,4 +1,4 @@
-import { readDaemonRegistry, type FleetDeviceLoginNotice } from "@harness-anything/kernel";
+import { consumeKnownError, readDaemonRegistry, type FleetDeviceLoginNotice } from "@harness-anything/kernel";
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import { hostCodedError } from "./daemon-host-errors.ts";
 import {
@@ -38,7 +38,10 @@ export async function restoreSavedFleetCenter(
         storage: input.storage,
         buildDraining: input.buildDraining,
         onDeliverySettled: input.onRepoStatusChange,
-        onNodeDisconnected: () => triggerCenterReviewFallback?.("fleet-node-disconnected"),
+        onNodeDisconnected: () => {
+          void hostContext.scheduleScheduler.refresh().catch(consumeKnownError);
+          triggerCenterReviewFallback?.("fleet-node-disconnected");
+        },
         recordTraffic: input.recordTraffic,
         onRequestStarted: input.onFleetRequestStarted,
         onRequestSettled: input.onFleetRequestSettled,
