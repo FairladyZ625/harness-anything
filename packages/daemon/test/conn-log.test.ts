@@ -219,12 +219,10 @@ test("conn log keeps the first routine probe and aggregates repeated handshakes 
   await log.settle();
 
   const records = recordsOf(userRoot, "summary");
-  assert.deepEqual(records.map((record) => record.event), [
-    "request",
-    "request",
-    "request_summary",
-    "request_summary",
-  ]);
+  assert.deepEqual(
+    records.map((record) => record.event),
+    ["request", "request", "request_summary", "request_summary"],
+  );
   const summaries = records.filter((record) => record.event === "request_summary");
   assert.deepEqual(
     summaries.map((record) => ({
@@ -287,7 +285,10 @@ test("conn log never aggregates writes, failures, or slow routine probes", async
       ["repo.task.read", false, 2],
     ],
   );
-  assert.equal(records.some((record) => record.event === "request_summary"), false);
+  assert.equal(
+    records.some((record) => record.event === "request_summary"),
+    false,
+  );
 });
 
 test("conn close remains a complete boundary while routine request summaries are pending", async (t) => {

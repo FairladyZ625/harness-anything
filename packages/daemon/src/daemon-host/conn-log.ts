@@ -16,7 +16,9 @@ const defaultKeptDays = 7;
 const maxPendingLines = 10_000;
 const defaultSummaryWindowMs = 60_000;
 const defaultSlowRequestMs = 1_000;
-const routineReadMethods = new Set([
+const routineMethods = new Set([
+  "protocol.hello",
+  "protocol.dispatchLifecycle.enable",
   "daemon.status",
   "repo.task.read",
   "repo.trace.read",
@@ -171,7 +173,7 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
       const key = summaryKey(entry),
         bucket = Math.floor(entry.startedAt / summaryWindowMs),
         previous = summaries.get(key),
-        eligible = isRoutineRequest(entry) && entry.ok && entry.durationMs <= slowRequestMs;
+        eligible = routineMethods.has(entry.method ?? "") && entry.ok && entry.durationMs <= slowRequestMs;
       flushSummaries((summary) => Math.floor(summary.entry.startedAt / summaryWindowMs) < bucket);
       if (previous && Math.floor(previous.entry.startedAt / summaryWindowMs) !== bucket)
         flushSummaries((summary) => summary === previous);
@@ -208,69 +210,72 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
     },
   };
   function appendRequest(entry: DaemonTrafficLogEntry): void {
-      const frameReceivedAt = entry.frameReceivedAt ?? entry.startedAt,
-        handlerStartedAt = entry.handlerStartedAt ?? entry.startedAt,
-        repliedAt = entry.repliedAt ?? entry.startedAt + entry.durationMs,
-        dispatchDelayMs = entry.dispatchDelayMs ?? Math.max(0, handlerStartedAt - frameReceivedAt),
-        serviceMs = entry.serviceMs ?? entry.durationMs;
-      append({
-        event: "request",
-        conn: entry.conn,
-        transport: entry.transport,
-        method: entry.method,
-        repoId: entry.repoId ?? null,
-        command: entry.command ?? entry.method,
-        actor: entry.actor ?? null,
-        ...(entry.wait === true ? { wait: true } : {}),
-        at: new Date(entry.startedAt).toISOString(),
-        frameReceivedAt: new Date(frameReceivedAt).toISOString(),
-        handlerStartedAt: new Date(handlerStartedAt).toISOString(),
-        repliedAt: new Date(repliedAt).toISOString(),
-        atEnd: new Date(repliedAt).toISOString(),
-        dispatchDelayMs,
-        ...(entry.eventLoopStallMs !== undefined && entry.eventLoopStallMs > 0
-          ? { eventLoopStallMs: entry.eventLoopStallMs }
-          : {}),
-        requestBytes: entry.requestBytes ?? 0,
-        replyBytes: entry.replyBytes ?? 0,
-        nodeId: entry.nodeId ?? null,
-        ...(entry.traceId ? { traceId: entry.traceId, spanId: entry.spanId ?? null } : {}),
-        ...(entry.phases && entry.phases.length > 0 ? { phases: entry.phases } : {}),
-        ...(entry.queueMs === undefined ? {} : { queueMs: entry.queueMs }),
-        ...(entry.writeExecutionMs === undefined ? {} : { writeExecutionMs: entry.writeExecutionMs }),
-        ...(entry.queueHead === undefined ? {} : { queueHead: entry.queueHead }),
-        ...(entry.traceId
-          ? {
-              otel: {
-                traceId: entry.traceId,
-                spanId: entry.spanId ?? null,
-                name: entry.method ?? "unknown",
-                kind: "SERVER",
-                startTimeUnixNano: unixNano(entry.startedAt),
-                endTimeUnixNano: unixNano(repliedAt),
-                status: { code: entry.ok ? 0 : 2 },
-                attributes: [
-                  { key: "daemon.method", value: { stringValue: entry.method ?? "unknown" } },
-                  { key: "daemon.repo_id", value: { stringValue: entry.repoId ?? "" } },
-                  { key: "daemon.node_id", value: { stringValue: entry.nodeId ?? "" } },
-                  { key: "daemon.ok", value: { boolValue: entry.ok } },
-                  { key: "daemon.request_bytes", value: { intValue: String(entry.requestBytes ?? 0) } },
-                  { key: "daemon.reply_bytes", value: { intValue: String(entry.replyBytes ?? 0) } },
-                ],
-              },
-            }
-          : {}),
-        serviceMs,
-        durationMs: entry.durationMs,
-        ok: entry.ok,
-        code: entry.code,
-        ...(!entry.ok ? { detail: entry.detail ?? "Unknown request failure." } : {}),
-      });
+    const frameReceivedAt = entry.frameReceivedAt ?? entry.startedAt,
+      handlerStartedAt = entry.handlerStartedAt ?? entry.startedAt,
+      repliedAt = entry.repliedAt ?? entry.startedAt + entry.durationMs,
+      dispatchDelayMs = entry.dispatchDelayMs ?? Math.max(0, handlerStartedAt - frameReceivedAt),
+      serviceMs = entry.serviceMs ?? entry.durationMs;
+    append({
+      event: "request",
+      conn: entry.conn,
+      transport: entry.transport,
+      method: entry.method,
+      repoId: entry.repoId ?? null,
+      command: entry.command ?? entry.method,
+      actor: entry.actor ?? null,
+      ...(entry.wait === true ? { wait: true } : {}),
+      at: new Date(entry.startedAt).toISOString(),
+      frameReceivedAt: new Date(frameReceivedAt).toISOString(),
+      handlerStartedAt: new Date(handlerStartedAt).toISOString(),
+      repliedAt: new Date(repliedAt).toISOString(),
+      atEnd: new Date(repliedAt).toISOString(),
+      dispatchDelayMs,
+      ...(entry.eventLoopStallMs !== undefined && entry.eventLoopStallMs > 0
+        ? { eventLoopStallMs: entry.eventLoopStallMs }
+        : {}),
+      requestBytes: entry.requestBytes ?? 0,
+      replyBytes: entry.replyBytes ?? 0,
+      nodeId: entry.nodeId ?? null,
+      ...(entry.traceId ? { traceId: entry.traceId, spanId: entry.spanId ?? null } : {}),
+      ...(entry.phases && entry.phases.length > 0 ? { phases: entry.phases } : {}),
+      ...(entry.queueMs === undefined ? {} : { queueMs: entry.queueMs }),
+      ...(entry.writeExecutionMs === undefined ? {} : { writeExecutionMs: entry.writeExecutionMs }),
+      ...(entry.queueHead === undefined ? {} : { queueHead: entry.queueHead }),
+      ...(entry.traceId
+        ? {
+            otel: {
+              traceId: entry.traceId,
+              spanId: entry.spanId ?? null,
+              name: entry.method ?? "unknown",
+              kind: "SERVER",
+              startTimeUnixNano: unixNano(entry.startedAt),
+              endTimeUnixNano: unixNano(repliedAt),
+              status: { code: entry.ok ? 0 : 2 },
+              attributes: [
+                { key: "daemon.method", value: { stringValue: entry.method ?? "unknown" } },
+                { key: "daemon.repo_id", value: { stringValue: entry.repoId ?? "" } },
+                { key: "daemon.node_id", value: { stringValue: entry.nodeId ?? "" } },
+                { key: "daemon.ok", value: { boolValue: entry.ok } },
+                { key: "daemon.request_bytes", value: { intValue: String(entry.requestBytes ?? 0) } },
+                { key: "daemon.reply_bytes", value: { intValue: String(entry.replyBytes ?? 0) } },
+              ],
+            },
+          }
+        : {}),
+      serviceMs,
+      durationMs: entry.durationMs,
+      ok: entry.ok,
+      code: entry.code,
+      ...(!entry.ok ? { detail: entry.detail ?? "Unknown request failure." } : {}),
+    });
   }
   function flushSummaries(
-    predicate: (
-      summary: { entry: DaemonTrafficLogEntry; count: number; maxDurationMs: number; lastAt: number },
-    ) => boolean = () => true,
+    predicate: (summary: {
+      entry: DaemonTrafficLogEntry;
+      count: number;
+      maxDurationMs: number;
+      lastAt: number;
+    }) => boolean = () => true,
   ): void {
     for (const [key, summary] of summaries) {
       if (!predicate(summary)) continue;
@@ -301,10 +306,7 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
       entry.nodeId ?? "",
     ].join("\u0000");
   }
-  function isRoutineRequest(entry: DaemonTrafficLogEntry): boolean {
-    if (entry.method === "protocol.hello" || entry.method === "protocol.dispatchLifecycle.enable") return true;
-    return routineReadMethods.has(entry.method ?? "");
-  }
+
   async function writeLine(line: string): Promise<void> {
     try {
       const day = dayStamp(now());
