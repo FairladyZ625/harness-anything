@@ -318,14 +318,7 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
       Number.isFinite(active.lastOutputAtMs) ? active.lastOutputAtMs : observedAtMs,
       observedAtMs,
     );
-    const intervalMs = activityHeartbeatIntervalMs(),
-      heartbeat = publishActivityHeartbeat(
-        context,
-        active,
-        "alive",
-        observedAtMs,
-        `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
-      );
+    const heartbeat = publishActivityHeartbeat(context, active, observedAtMs);
     if (workspaceChanged) {
       active.workspaceActivityCount += 1;
       active.lastRealProgressAtMs = Math.max(active.lastRealProgressAtMs, observedAtMs);
@@ -399,41 +392,79 @@ function activityHeartbeatIntervalMs(): number {
   return Math.max(1, Math.floor(daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs / 2));
 }
 
-export const runtimeLivenessDebounceMs = 15_000;
+const runtimeLivenessDebounceMs = 15_000;
 
-/** Publish owner liveness from provider activity or a stable cloud observation. */
+/** Canonical `lastObservedAt` does not move on stream output. Publish `live` at a bounded rate while it does. */
 async function publishActivityHeartbeat(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
-  targetProcessState: "alive" | "unknown",
   observedAtMs: number,
-  opId = `runtime-observation-${active.dispatchId}-${randomUUID()}`,
 ): Promise<void> {
-  if (context.exiting?.has(active.runtimeSessionId) === true || typeof context.publishRuntimeEvent !== "function")
-    return;
-  const lifecycle = await readDispatchLifecycle(context, { by: "dispatch", dispatchIds: [active.dispatchId] });
-  if (lifecycle.status !== "ready") throw dispatchLifecyclePendingError(lifecycle, context.runtimeSpawnError);
-  const attempt = lifecycle.rows.find(({ attempt: current }) => current.runtimeSessionId === active.runtimeSessionId);
-  if (!attempt || attempt.policy.attemptSettled) return;
   if (
-    attempt.attempt.process === targetProcessState &&
-    (targetProcessState !== "alive" || observedAtMs - active.lastCanonicalActivityAtMs < activityHeartbeatIntervalMs())
+    !Number.isFinite(observedAtMs) ||
+    active.cancelRequested ||
+    active.stalledAt !== null ||
+    active.exitSettlement ||
+    context.exiting?.has(active.runtimeSessionId) === true ||
+    typeof context.publishRuntimeEvent !== "function"
   )
     return;
+  const intervalMs = activityHeartbeatIntervalMs();
+  if (!Number.isFinite(active.lastCanonicalActivityAtMs)) {
+    active.lastCanonicalActivityAtMs = observedAtMs;
+    return;
+  }
+  if (observedAtMs - active.lastCanonicalActivityAtMs < intervalMs) return;
+  const previous = active.lastCanonicalActivityAtMs;
   try {
     await context.publishRuntimeEvent(
       "runtime_session_liveness_changed",
-      { runtimeSessionId: active.runtimeSessionId, liveness: targetProcessState === "alive" ? "live" : "unknown" },
-      opId,
+      { runtimeSessionId: active.runtimeSessionId, liveness: "live" },
+      `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
       active.binding,
     );
     active.lastCanonicalActivityAtMs = observedAtMs;
   } catch (error) {
+    active.lastCanonicalActivityAtMs = previous;
     consumeKnownError(error);
     process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
       code: "RUNTIME_ACTIVITY_HEARTBEAT_FAILED",
     });
   }
+}
+
+/** Publish a cloud liveness change only after it survives the debounce window. */
+async function publishStableCloudLiveness(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  targetProcessState: "alive" | "unknown",
+  observedAtMs: number,
+  opId: string,
+): Promise<void> {
+  if (
+    !Number.isFinite(observedAtMs) ||
+    active.cancelRequested ||
+    active.stalledAt !== null ||
+    active.exitSettlement ||
+    context.exiting?.has(active.runtimeSessionId) === true ||
+    typeof context.publishRuntimeEvent !== "function"
+  )
+    return;
+  const lifecycle = await readDispatchLifecycle(context, { by: "dispatch", dispatchIds: [active.dispatchId] });
+  if (lifecycle.status !== "ready") throw dispatchLifecyclePendingError(lifecycle, context.runtimeSpawnError);
+  const attempt = lifecycle.rows.find(({ attempt: current }) => current.runtimeSessionId === active.runtimeSessionId);
+  if (!attempt || attempt.policy.attemptSettled) return;
+  if (attempt.attempt.process === targetProcessState) {
+    if (targetProcessState !== "alive" || observedAtMs - active.lastCanonicalActivityAtMs < activityHeartbeatIntervalMs())
+      return;
+  }
+  await context.publishRuntimeEvent(
+    "runtime_session_liveness_changed",
+    { runtimeSessionId: active.runtimeSessionId, liveness: targetProcessState === "alive" ? "live" : "unknown" },
+    opId,
+    active.binding,
+  );
+  active.lastCanonicalActivityAtMs = observedAtMs;
 }
 
 /** Fold repeated state observations and publish a stable flip or a cooling heartbeat. */
@@ -442,14 +473,14 @@ async function observeCanonicalLiveness(
   active: ActiveRuntime,
   targetProcessState: "alive" | "unknown",
   observedAtMs: number,
-  opId?: string,
 ): Promise<void> {
   if (!Number.isFinite(observedAtMs) || active.exitSettlement) return;
   const handles = observationHandles.get(active);
   if (!handles || handles.disposed) return;
+  if (handles.pendingProcessState === targetProcessState) return;
   if (handles.livenessTimer) clearTimeout(handles.livenessTimer);
   handles.pendingProcessState = targetProcessState;
-  handles.pendingLivenessOpId = opId ?? null;
+  handles.pendingLivenessOpId = `runtime-observation-${active.dispatchId}-${randomUUID()}`;
   handles.livenessTimer = setTimeout(() => {
     handles.livenessTimer = null;
     context.input.schedule(async () => {
@@ -460,10 +491,10 @@ async function observeCanonicalLiveness(
         active.exitSettlement
       )
         return;
-      const eventOpId = handles.pendingLivenessOpId ?? undefined;
+      const eventOpId = handles.pendingLivenessOpId;
       handles.pendingProcessState = null;
       handles.pendingLivenessOpId = null;
-      await publishActivityHeartbeat(context, active, targetProcessState, Date.now(), eventOpId);
+      if (eventOpId) await publishStableCloudLiveness(context, active, targetProcessState, Date.now(), eventOpId);
     }, active.binding);
   }, runtimeLivenessDebounceMs);
   handles.livenessTimer.unref();
@@ -511,16 +542,7 @@ export function attachActiveRuntime(
                   );
               }
               await context.consumeChunk(active, chunk, false, persisted);
-              if (chunk.length > 0) {
-                const intervalMs = activityHeartbeatIntervalMs();
-                await publishActivityHeartbeat(
-                  context,
-                  active,
-                  "alive",
-                  active.lastOutputAtMs,
-                  `runtime-activity-${active.runtimeSessionId}-${Math.floor(active.lastOutputAtMs / intervalMs)}`,
-                );
-              }
+              if (chunk.length > 0) await publishActivityHeartbeat(context, active, active.lastOutputAtMs);
               if (active.spendCapExceeded && !context.exiting.has(runtimeSessionId))
                 await context.enforceSpendCap(active);
             }

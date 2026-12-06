@@ -12,7 +12,6 @@ import {
   attachActiveRuntime,
   createActiveRuntime,
   disposeActiveRuntimeObservations,
-  runtimeLivenessDebounceMs,
 } from "../src/daemon-host/runtime-spawn-active.ts";
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
 import type { ActiveRuntime, RuntimeProcessObservation } from "../src/daemon-host/runtime-spawn-types.ts";
@@ -20,7 +19,7 @@ import { tasklessSettlementRuntime } from "./runtime-spawn-settlement.fixtures.t
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const startAt = Date.parse("2026-12-05T12:00:00.000Z"),
-  debounceMs = runtimeLivenessDebounceMs,
+  debounceMs = 15_000,
   heartbeatMs = Math.floor(daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs / 2);
 
 function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
@@ -62,6 +61,7 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
         }
       : { pid: 12_345, terminate: () => undefined }),
   };
+  let lifecycleReadCount = 0;
   const runtime = createActiveRuntime({
       ...base,
       lastProgressAtMs: startAt,
@@ -80,12 +80,15 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
         rootDir: root,
         now: () => new Date().toISOString(),
         remote: {
-          readDispatchLifecycle: async () => ({
-            status: "ready",
-            watermark: 0,
-            sourceRevision: 0,
-            rows: [lifecycleRow],
-          }),
+          readDispatchLifecycle: async () => {
+            lifecycleReadCount += 1;
+            return {
+              status: "ready",
+              watermark: 0,
+              sourceRevision: 0,
+              rows: [lifecycleRow],
+            };
+          },
         },
         schedule: (work: () => void | Promise<void>) => scheduled.push(work),
       },
@@ -118,6 +121,9 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
   });
   return {
     events,
+    get lifecycleReadCount() {
+      return lifecycleReadCount;
+    },
     observe: async (live: boolean) => {
       observeLiveness!(live);
       await drain();
@@ -125,6 +131,15 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
     emitOutput: async () => {
       observeOutput!("provider output");
       await drain();
+    },
+    cancel: () => {
+      runtime.cancelRequested = true;
+    },
+    unCancel: () => {
+      runtime.cancelRequested = false;
+    },
+    stall: () => {
+      runtime.stalledAt = new Date(startAt).toISOString();
     },
     emitExitObservation: async () => {
       observeExit!(null, "runtime process exited", {
@@ -141,6 +156,7 @@ test("stable liveness does not republish until the heartbeat cooling window", as
   const fixture = livenessFixture(t);
   await fixture.emitOutput();
   assert.equal(fixture.events.length, 0);
+  assert.equal(fixture.lifecycleReadCount, 0);
 
   t.mock.timers.tick(heartbeatMs - 1);
   await fixture.emitOutput();
@@ -160,6 +176,7 @@ test("stable liveness does not republish until the heartbeat cooling window", as
 
   await fixture.emitOutput();
   assert.equal(fixture.events.length, 1);
+  assert.equal(fixture.lifecycleReadCount, 0);
 });
 
 test("a transient liveness flip that returns inside the debounce window is suppressed", async (t) => {
@@ -186,6 +203,35 @@ test("a sustained liveness flip is published after the debounce window", async (
     fixture.events.map(({ payload }) => payload.liveness),
     ["unknown"],
   );
+  assert.equal(fixture.lifecycleReadCount, 1);
+});
+
+test("repeated identical liveness candidates do not restart the debounce timer", async (t) => {
+  const fixture = livenessFixture(t);
+  await fixture.observe(false);
+  t.mock.timers.tick(Math.floor(debounceMs / 2));
+  await fixture.observe(false);
+  t.mock.timers.tick(debounceMs - Math.floor(debounceMs / 2));
+  await fixture.drain();
+
+  assert.deepEqual(
+    fixture.events.map(({ payload }) => payload.liveness),
+    ["unknown"],
+  );
+  assert.equal(fixture.lifecycleReadCount, 1);
+});
+
+test("activity heartbeats retain cancellation and stall guards", async (t) => {
+  const fixture = livenessFixture(t, false);
+  t.mock.timers.tick(heartbeatMs);
+  await fixture.cancel();
+  await fixture.emitOutput();
+  assert.equal(fixture.events.length, 0);
+
+  await fixture.unCancel();
+  await fixture.stall();
+  await fixture.emitOutput();
+  assert.equal(fixture.events.length, 0);
 });
 
 test("a process exit observation publishes immediately without waiting for the cloud debounce", async (t) => {
