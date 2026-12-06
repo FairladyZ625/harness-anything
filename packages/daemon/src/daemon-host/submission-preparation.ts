@@ -117,7 +117,7 @@ export async function prepareTaskSubmission(
     typeof action.commitSha === "string" ? action.commitSha : undefined,
     binding.source,
   ).then(
-    (delivery) => {
+    async (delivery) => {
       const preflightWarnings = await runSubmitPreflight(delivery, context.extracted.cellCodedError);
       return {
         delivery: {
