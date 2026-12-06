@@ -57,6 +57,26 @@ test("action-only standing policies survive acceptance and are filtered before p
   }
 });
 
+test("proposal action bindings round trip through the Decision projection and document", () => {
+  const db = decisionProjectionDatabase();
+  try {
+    const draft = proposal(1, "dec_ACTION"),
+      appliesTo = { modules: [], productLines: [], actions: ["pr-merge", "*", "task-submit"] },
+      { event, body } = compileDecisionWrite({
+        decisionReviewRequirement: "off",
+        event: { ...draft, payload: { ...draft.payload, appliesTo } },
+        currentDecision: null,
+        currentRelations: [],
+        currentDocument: null,
+      });
+    reduceDecisionEvent(db, event);
+    assert.deepEqual(listDecisionRowsPage(db, { withBody: false }).rows[0]?.appliesTo, appliesTo);
+    assert.match(body, /"actions":\["pr-merge","\*","task-submit"\]/u);
+  } finally {
+    db.close();
+  }
+});
+
 test("decision pages preserve localeCompare order for mixed ids across cursor boundaries", () => {
   const db = decisionProjectionDatabase(),
     decisionIds = [
