@@ -34,7 +34,9 @@ CLI / GUI → daemon → RepoCell + writer-worker + writer-epoch fence
 已提交的 command outcome 确立 `accepted_durable`；Git、worktree、projection 和 replica
 分别报告进度。Git pending 不会撤销已接受命令。
 
-`packages/storage/src/store/sqlite-task-event-store.ts` 在接受之后调度 Git 发布，
+Fleet 模式的回执报告工作区和投影进度，省略 Git 字段。
+
+单机 SQLite 的 `packages/storage/src/store/sqlite-task-event-store.ts` 在接受之后调度 Git 发布，
 从已认证 Git cut 之后的事件生成发布内容，并结算撰写工作区。工作区并发编辑保留为冲突，不会被覆盖。
 `ha receipt show <op-id> --wait git_verified` 等待 Git 发布；`ha doc materialize` 从
 canonical 内容结算文档。

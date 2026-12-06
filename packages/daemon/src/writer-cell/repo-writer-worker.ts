@@ -14,6 +14,7 @@ startCanonicalCommitWorker({
     return makeSqliteTaskEventStore({
       storage: storageForWriter(config.storage, "sqlite"),
       repoId: config.repoId,
+      mode: config.ledgerMode ?? config.mode,
       rootDir: config.rootDir,
       authoredBranch: config.authoredBranch,
       activationPreflight: activateEmptyCanonicalGeneration,

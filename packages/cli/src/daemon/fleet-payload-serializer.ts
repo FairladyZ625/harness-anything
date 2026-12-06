@@ -1,7 +1,8 @@
 import {
-  FLEET_PATH_COORDINATE_FIELD,
+  declaredFleetActionFields,
   fleetActionPayloadIssue,
   type EntityActionInputField,
+  type FleetCommandFieldSource,
 } from "@harness-anything/daemon/internal/protocol/daemon-protocol-fleet-validation";
 import {
   commandDescriptorForAction,
@@ -70,82 +71,6 @@ function declaredField(input: DeclaredInput): string {
   return input.field ?? fieldName(input.name);
 }
 
-function validationFieldFromInput(input: DeclaredInput): EntityActionInputField | null {
-  const codec = typeof input.codec === "object" ? input.codec : undefined;
-  if (input.jsonAllowedFields || codec?.kind === "json-object") return null;
-  const typeByProjection = {
-      number: "number",
-      "fact-hold-array": "fact-hold-array",
-      "json-object": "json-object",
-      "json-object-array": "json-object-array",
-    } as const,
-    type = input.projection
-      ? typeByProjection[input.projection]
-      : input.kind === "boolean"
-        ? "boolean"
-        : input.kind === "repeated"
-          ? "string-array"
-          : "string",
-    effectiveType = codec?.kind === "line-list-file" ? "string-array" : type;
-  return {
-    field: declaredField(input),
-    type: effectiveType,
-    required: input.required,
-    ...(input.enum ? { enum: input.enum } : {}),
-    ...(input.regex && type === "string" ? { regex: input.regex } : {}),
-    ...(input.maxLength === undefined ? {} : { wire: { maxLength: input.maxLength } }),
-    ...(input.wire
-      ? { wire: { ...input.wire, ...(input.maxLength === undefined ? {} : { maxLength: input.maxLength }) } }
-      : {}),
-  };
-}
-
-function addJsonAllowedFields(fields: Map<string, EntityActionInputField>, input: DeclaredInput, source: Action): void {
-  if (!Object.hasOwn(source, declaredField(input))) return;
-  for (const field of input.jsonAllowedFields ?? [])
-    if (!fields.has(field))
-      fields.set(field, {
-        field,
-        type: fields.get(field)?.type === "json-object-array" ? "json-object-array" : "string",
-        required: input.jsonFields?.includes(field) ?? false,
-        ...(input.jsonEnums?.[field] ? { enum: input.jsonEnums[field] } : {}),
-      });
-}
-
-function addPathFields(
-  fields: Map<string, EntityActionInputField>,
-  descriptor: ReturnType<typeof descriptorFor>,
-): void {
-  const positional =
-      "positional" in descriptor && typeof descriptor.positional === "string" ? descriptor.positional : null,
-    commandPath = "path" in descriptor ? descriptor.path : [],
-    syntaxPath = "syntaxPath" in descriptor ? descriptor.syntaxPath : commandPath;
-  if ("positionalFields" in descriptor && Array.isArray(descriptor.positionalFields))
-    for (const field of descriptor.positionalFields) fields.set(field, { field, type: "string", required: true });
-  else if (positional) fields.set(positional, { field: positional, type: "string", required: true });
-  for (const token of syntaxPath) {
-    const match = token.match(/^(\[)?<([a-z][a-z0-9-]*)>(\])?$/u);
-    if (!match) continue;
-    const name =
-      positional ?? (match[2] === "id" && commandPath[0] ? `${commandPath[0]}Id` : fieldName(`--${match[2]}`));
-    if (!fields.has(name)) fields.set(name, { field: name, type: "string", required: !match[1] });
-  }
-}
-
-function addDefaultFields(
-  fields: Map<string, EntityActionInputField>,
-  descriptor: ReturnType<typeof descriptorFor>,
-): void {
-  if (!("actionDefaults" in descriptor) || !descriptor.actionDefaults) return;
-  for (const [field, value] of Object.entries(descriptor.actionDefaults)) {
-    if (typeof value === "string") fields.set(field, { field, type: "string", required: false, enum: [value] });
-    else if (value === null) fields.set(field, { field, type: "string", required: false, wire: { nullable: true } });
-    else if (value !== undefined && typeof value === "object" && !Array.isArray(value))
-      fields.set(field, { field, type: "json-object", required: false });
-    else if (typeof value === "boolean") fields.set(field, { field, type: "boolean", required: false });
-  }
-}
-
 function adaptFieldToValue(field: EntityActionInputField, value: unknown): EntityActionInputField {
   if (!Array.isArray(value)) {
     return value !== null && typeof value === "object" && field.type === "string"
@@ -167,42 +92,19 @@ function adaptFieldToValue(field: EntityActionInputField, value: unknown): Entit
   return field;
 }
 
-function validationFields(
-  descriptor: ReturnType<typeof descriptorFor>,
-  source: Action,
-): readonly EntityActionInputField[] {
-  const fields = new Map<string, EntityActionInputField>(),
-    taskAction = generatedTaskActionProtocolDeclarations.find(
-      (candidate) => candidate.execution.ingress === descriptor.id,
-    );
-  for (const field of taskAction?.input.fields ?? [])
-    if (!field.cli?.codec)
-      fields.set(field.field, {
-        field: field.field,
-        type: field.type,
-        required: field.required,
-        ...(field.enum ? { enum: field.enum } : {}),
-        ...(field.regex ? { regex: field.regex } : {}),
-      });
-  for (const input of inputsOf(descriptor) as readonly DeclaredInput[]) {
-    const field = validationFieldFromInput(input);
-    if (field) fields.set(field.field, field);
-    const codec = typeof input.codec === "object" ? input.codec : undefined;
-    if (codec && "target" in codec && !fields.has(codec.target))
-      fields.set(codec.target, {
-        field: codec.target,
-        type: codec.kind === "line-list-file" ? "string-array" : "string",
-        required: false,
-        ...(codec.maxBytes === undefined ? {} : { wire: { maxLength: codec.maxBytes } }),
-      });
-    addJsonAllowedFields(fields, input, source);
-  }
-  if ("payloadFields" in descriptor)
-    for (const field of descriptor.payloadFields as readonly EntityActionInputField[]) fields.set(field.field, field);
-  addPathFields(fields, descriptor);
-  addDefaultFields(fields, descriptor);
-  fields.set(FLEET_PATH_COORDINATE_FIELD.field, FLEET_PATH_COORDINATE_FIELD);
-  return [...fields.values()].filter((field) => !field.wire?.omit);
+function validationFields(descriptor: ReturnType<typeof descriptorFor>): readonly EntityActionInputField[] {
+  const taskAction = generatedTaskActionProtocolDeclarations.find(
+    (candidate) => candidate.execution.ingress === descriptor.id,
+  );
+  return declaredFleetActionFields(descriptor as unknown as FleetCommandFieldSource, {
+    ...(taskAction
+      ? {
+          entityFields: taskAction.input.fields.filter(
+            (field) => !field.cli?.codec,
+          ) as readonly EntityActionInputField[],
+        }
+      : {}),
+  });
 }
 
 function present(action: Action, field: string, input?: DeclaredInput): boolean {
@@ -310,7 +212,7 @@ export function serializeFleetAction(command: ThinCommand): Action {
       ? Object.fromEntries(Object.entries(action).filter(([field]) => !omitted.includes(field)))
       : action;
     const { kind: _kind, ...payload } = validationAction,
-      fields = new Map(validationFields(descriptor, original).map((field) => [field.field, field] as const));
+      fields = new Map(validationFields(descriptor).map((field) => [field.field, field] as const));
     for (const [field, value] of Object.entries(payload)) {
       const declared = fields.get(field);
       if (!declared) invalid(`action.${field} is not declared by its Fleet command`);

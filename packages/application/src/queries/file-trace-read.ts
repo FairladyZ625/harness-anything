@@ -4,8 +4,21 @@ import type {
   TaskIndexProjectionRow,
   TaskProjectionQueries,
 } from "@harness-anything/kernel";
-import { normalizeRepoPath } from "@harness-anything/kernel/internal/domain/production-delta.ts";
 import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.ts";
+import { DEFAULT_REVIEW_MAX_DECISIONS, TRACE_SECTION_ROWS } from "./file-trace-budget.ts";
+import {
+  buildStandingPolicyIndex,
+  matchStandingPolicyDiff,
+  normalizeTraceTargetPath,
+  standingPolicyTopicKeywords,
+  traceModulePrefixes,
+  type NormalizedTracePathResult,
+  type StandingPolicyIndexRow,
+  type StandingPolicyMatch,
+} from "./standing-policy-index.ts";
+
+export { normalizeTraceTargetPath, traceModulePrefixes } from "./standing-policy-index.ts";
+export { DEFAULT_REVIEW_MAX_DECISIONS } from "./file-trace-budget.ts";
 
 /**
  * Reverse code-path provenance (dec_9979850C7CE87C17271D78E4D1): from one or more repository paths
@@ -19,15 +32,38 @@ import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.t
 /** dec_9979850C7CE87C17271D78E4D1 CH3: one batched history read covers at most this many paths. */
 export const MAX_TRACED_FILES = 5;
 /** dec_D8EECF29C93D0C300252060A10 CH4: review-time on-demand causal activation caps (no 5-file limit). */
-export const DEFAULT_REVIEW_MAX_DECISIONS = 10;
 export const DEFAULT_REVIEW_MAX_FACTS = 5;
 export const DEFAULT_TRACE_COMMITS = 20;
 export const MAX_TRACE_COMMITS = 200;
-/** Per-section row count for `ha trace`; every projection read below is a bounded, indexed page. */
-const TRACE_SECTION_ROWS = 20;
-const CODE_PATH_EXTENSIONS = /\.(?:ts|tsx|js|mjs|cjs|json|py|rs|go|sql|sh|css|html|md|yaml|yml)$/iu;
-const CODE_PATH_ROOTS = new Set(["packages", "tools", "scripts", "src", "test", "docs", "apps"]);
-const NON_CODE_PREFIXES = ["http://", "https://", "harness/", ".harness/", "tasks/", "decisions/", "facts/"];
+const CODE_PATH_EXTENSIONS =
+  /\.(?:[cm]?[jt]sx?|jsonc?|pyi?|rb|php|rs|go|java|kts?|scala|groovy|swift|cs|fsx?|[ch]|cc|cpp|cxx|hh|hpp|hxx|m|mm|sql|sh|bash|ps1|bat|cmd|vue|svelte|astro|css|scss|sass|less|html?|mdx?|ya?ml|toml|xml|ini|cfg|conf|properties|proto|gradle|tf|zig|lua|exs?|erl|dart)$/iu;
+const NON_CODE_PREFIXES = [
+  "http://",
+  "https://",
+  "harness/",
+  ".harness/",
+  "tasks/",
+  "decisions/",
+  "facts/",
+  "artifacts/",
+];
+const HOTSPOT_MANIFESTS = new Set([
+  "agents.md",
+  "cargo.lock",
+  "cargo.toml",
+  "go.mod",
+  "go.sum",
+  "package-lock.json",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pom.xml",
+  "pyproject.toml",
+  "tsconfig.json",
+  "yarn.lock",
+]);
+const CODE_PATH_TOKEN = /(?<![\p{L}\p{N}_./\\:@*-])[./\\\p{L}\p{N}_@*-]+(?::\d+(?:[-:]\d+)*|#L\d+(?:-L?\d+)?)?/gu;
+const FORBIDDEN_CLAUSE =
+  /禁区|禁改|不得|不允许|禁止|不要(?:改|动|写|编辑|触碰)|勿(?:改|动|写)|\b(?:forbidden|out of scope|do not (?:modify|edit|change|touch|write)|must not (?:modify|edit|change|touch|write))\b/iu;
 const TASK_ID = /\btask_[0-9a-f]{26}\b/iu;
 
 export type GitHistoryOutcome =
@@ -76,9 +112,7 @@ export type TraceProjection = Pick<
   "readCut" | "readTaskIndex" | "readTaskRelationsByTargets" | "readDecisions" | "listDecisions" | "searchFacts"
 >;
 
-export type TracePathResult =
-  | { readonly ok: true; readonly path: string }
-  | { readonly ok: false; readonly code: "invalid_trace_path"; readonly message: string };
+export type TracePathResult = NormalizedTracePathResult;
 
 export interface TraceTouch {
   readonly commitSha: string;
@@ -136,58 +170,120 @@ export interface FileTraceReadResult {
   readonly git: TraceGitAvailability;
   readonly touchHistory: readonly TraceTouch[];
   readonly decisions: readonly TraceDecision[];
+  readonly standingPolicies: readonly StandingPolicyMatch[];
+  readonly supersededPoliciesFiltered: boolean;
   readonly facts: readonly TraceFact[];
   readonly activeTasks: readonly TraceCollision[];
   readonly worktreeScan: Pick<TraceWorktreeCollisionScan, "scannedWorktrees" | "notScannedWorktrees" | "truncated">;
 }
 
-/** Repository-relative POSIX path: `\` → `/`, leading `./` dropped, absolute / drive / `..` / empty segments rejected. */
-export function normalizeTraceTargetPath(raw: unknown): TracePathResult {
-  const invalid = (detail: string): TracePathResult => ({
-    ok: false,
-    code: "invalid_trace_path",
-    message: `Trace path must be a repository-relative path inside the workspace: ${detail}`,
-  });
-  if (typeof raw !== "string") return invalid("missing path");
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.includes("\0")) return invalid(JSON.stringify(raw));
-  let normalized = normalizeRepoPath(trimmed);
-  while (normalized?.startsWith("./")) normalized = normalized.slice(2);
-  if (
-    normalized === null ||
-    normalized === undefined ||
-    /^[A-Za-z]:/u.test(normalized) ||
-    normalized.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
-  )
-    return invalid(trimmed);
-  return { ok: true, path: normalized };
-}
-
-/** Ancestor prefixes a decision's `appliesTo.modules` entry may name for this path, path itself included. */
-export function traceModulePrefixes(path: string): readonly string[] {
-  const segments = path.split("/");
-  return segments.map((_, index) => segments.slice(0, index + 1).join("/"));
-}
-
 /** Up to `maxFiles` distinct repository code paths named in a task plan (backticked or bare). */
 export function extractReferencedCodePaths(markdown: string, maxFiles = MAX_TRACED_FILES): readonly string[] {
   if (!markdown || maxFiles <= 0) return [];
-  const selected: string[] = [];
-  for (const match of markdown.matchAll(/`([^`\r\n]+)`|(?:^|[\s(])([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]+)/gu)) {
-    const token = (match[1] ?? match[2] ?? "")
-      .trim()
-      .replace(/^["'([]+|["'),;:\]]+$/gu, "")
-      .replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?:[-:]\d+)*)$/u, "");
-    if (!token || NON_CODE_PREFIXES.some((prefix) => token.toLowerCase().startsWith(prefix))) continue;
-    const normalized = normalizeTraceTargetPath(token);
-    if (!normalized.ok || !normalized.path.includes("/") || /[\s*{}<>$]/u.test(normalized.path)) continue;
-    const root = normalized.path.slice(0, normalized.path.indexOf("/"));
-    if (!CODE_PATH_EXTENSIONS.test(normalized.path) || !CODE_PATH_ROOTS.has(root)) continue;
-    if (selected.includes(normalized.path)) continue;
-    selected.push(normalized.path);
-    if (selected.length >= maxFiles) break;
+  const selected = new Set<string>();
+  for (const path of declaredPathTokens(markdown)) {
+    if (!path.includes("/") || path.endsWith("/")) continue;
+    selected.add(path);
+    if (selected.size >= maxFiles) break;
   }
-  return selected;
+  return [...selected];
+}
+
+export function isHotspotManifestPath(repoPath: string): boolean {
+  const basename = repoPath.replaceAll("\\", "/").split("/").at(-1)?.toLowerCase() ?? "";
+  return HOTSPOT_MANIFESTS.has(basename) || /^index\.[cm]?[jt]sx?$/u.test(basename);
+}
+
+export function extractDeclaredWritePaths(markdown: string, maxFiles = 20): readonly string[] {
+  if (maxFiles <= 0) return [];
+  const sections = declaredPathSections(markdown);
+  const selected = sections.has("execution surface")
+    ? ["execution surface", "implementation plan"]
+    : ["brief", "context"];
+  const paths = new Set<string>();
+  const hotspots = new Set<string>();
+  for (const section of selected) {
+    for (const line of sections.get(section) ?? []) {
+      for (const path of declaredPathTokens(line)) {
+        (isHotspotManifestPath(path) ? hotspots : paths).add(path);
+        if (paths.size >= maxFiles) return [...paths];
+      }
+    }
+  }
+  return [...paths, ...hotspots].slice(0, maxFiles);
+}
+
+function declaredPathSections(markdown: string): Map<string, string[]> {
+  const sections = new Map<string, string[]>();
+  let lines: string[] | undefined;
+  let fence: string | undefined;
+  let forbiddenHeadingDepth: number | undefined;
+  let forbiddenListIndent: number | undefined;
+  for (const line of markdown.split(/\r?\n/u)) {
+    const marker = /^\s{0,3}(\x60{3,}|~{3,})/u.exec(line)?.[1];
+    if (marker !== undefined && fence === undefined) {
+      fence = marker;
+      continue;
+    }
+    if (fence !== undefined) {
+      if (marker?.startsWith(fence) && /^\s{0,3}[\x60~]+\s*$/u.test(line)) fence = undefined;
+      continue;
+    }
+    const heading = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/u.exec(line);
+    if (heading !== null) {
+      forbiddenListIndent = undefined;
+      const depth = heading[1]!.length;
+      if (forbiddenHeadingDepth !== undefined && depth <= forbiddenHeadingDepth) forbiddenHeadingDepth = undefined;
+      if (depth === 2) {
+        const name = heading[2]!.toLowerCase();
+        lines = sections.get(name) ?? [];
+        sections.set(name, lines);
+      } else if (depth > 2 && FORBIDDEN_CLAUSE.test(heading[2]!)) {
+        forbiddenHeadingDepth ??= depth;
+      } else if (depth <= 2) lines = undefined;
+      continue;
+    }
+    if (lines === undefined || forbiddenHeadingDepth !== undefined) continue;
+    const indent = /^\s*/u.exec(line)![0].length;
+    if (forbiddenListIndent !== undefined && (line.trim() === "" || indent > forbiddenListIndent)) continue;
+    forbiddenListIndent = undefined;
+    const prose = line.replace(/\x60[^\x60]*\x60/gu, (code) => " ".repeat(code.length));
+    const separators = [...prose.matchAll(/[;；。]|\bbut\b|但(?:是)?/giu)];
+    let start = 0;
+    for (const { index, 0: separator } of separators) {
+      if (!FORBIDDEN_CLAUSE.test(prose.slice(start, index))) lines.push(line.slice(start, index));
+      start = index + separator.length;
+    }
+    if (!FORBIDDEN_CLAUSE.test(prose.slice(start))) lines.push(line.slice(start));
+    else if (/^\s*(?:[-+*]|\d+[.)])\s+/u.test(line)) forbiddenListIndent = indent;
+  }
+  return sections;
+}
+
+function declaredPathTokens(markdown: string): readonly string[] {
+  const found = new Set<string>();
+  for (const part of markdown.split(/(\x60[^\x60\r\n]+\x60|https?:\/\/[^\s\x60<>()]+)/iu)) {
+    if (/^https?:\/\//iu.test(part)) continue;
+    const tokens = part.startsWith("\x60")
+      ? [part.slice(1, -1)]
+      : [...part.matchAll(CODE_PATH_TOKEN)].map(([token]) => token);
+    for (const token of tokens) {
+      const cleaned = token
+        .trim()
+        .replace(/[.,;]+$/u, "")
+        .replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?:[-:]\d+)*)$/u, "");
+      if (!/^[\p{L}\p{N}_.@/\\-]+(?:\*{1,2})?$/u.test(cleaned)) continue;
+      const directory = /[/\\](?:\*{1,2})?$/u.test(cleaned);
+      const normalized = normalizeTraceTargetPath(directory ? cleaned.replace(/[/\\](?:\*{1,2})?$/u, "") : cleaned);
+      if (!normalized.ok) continue;
+      const path = normalized.path;
+      if (NON_CODE_PREFIXES.some((prefix) => (directory ? path + "/" : path).toLowerCase().startsWith(prefix)))
+        continue;
+      if (directory || CODE_PATH_EXTENSIONS.test(path) || isHotspotManifestPath(path))
+        found.add(directory ? path + "/" : path);
+    }
+  }
+  return [...found];
 }
 
 interface ParsedCommit {
@@ -228,8 +324,10 @@ export function parseBranchCollisions(stdout: string, paths: readonly string[]) 
   for (const record of stdout.split("\x1e")) {
     const [header = "", ...files] = record.split("\0"),
       [, source = ""] = header.trim().split("\x1f");
-    const taskId = TASK_ID.exec(source)?.[0].toLowerCase();
-    if (taskId === undefined) continue;
+    const branch = source.replace(/^refs\/heads\//u, "");
+    const sourceTask = branch.replace(/^refs\/harness\/delivery\/submit\//u, "");
+    const taskId = TASK_ID.exec(sourceTask)?.[0].toLowerCase();
+    if (taskId === undefined || (source.startsWith("refs/harness/") && sourceTask.toLowerCase() !== taskId)) continue;
     const touched =
       paths.length === 1
         ? paths
@@ -239,7 +337,7 @@ export function parseBranchCollisions(stdout: string, paths: readonly string[]) 
               return target === path || target.startsWith(`${path}/`);
             }),
           );
-    const entry = byTask.get(taskId) ?? { branch: source.replace(/^refs\/heads\//u, ""), commits: 0, tracePaths: [] };
+    const entry = byTask.get(taskId) ?? { branch, commits: 0, tracePaths: [] };
     byTask.set(taskId, {
       ...entry,
       commits: entry.commits + 1,
@@ -269,6 +367,7 @@ interface TraceGraph {
   readonly commitPaths: ReadonlyMap<string, readonly string[]>;
   readonly taskById: ReadonlyMap<string, TaskIndexProjectionRow>;
   readonly commitTask: ReadonlyMap<string, string>;
+  readonly decisionRows: readonly DecisionProjectionRow[];
   readonly decisions: readonly TraceDecision[];
   readonly facts: readonly TraceFact[];
 }
@@ -353,7 +452,17 @@ function traceGraph(input: {
     .map((row) => traceDecision(row, viaTasks.get(row.decisionId), paths, commitPaths, commitTask))
     .filter((decision) => decision.viaTaskIds.length > 0 || decision.viaModulePrefix !== null);
   const facts = traceFacts(projection, reads, paths, commits, commitPaths, sectionRows);
-  return { reads, git: gitAvailability(history), commits, commitPaths, taskById, commitTask, decisions, facts };
+  return {
+    reads,
+    git: gitAvailability(history),
+    commits,
+    commitPaths,
+    taskById,
+    commitTask,
+    decisionRows: [...rows.values()],
+    decisions,
+    facts,
+  };
 }
 
 function gitAvailability(history: GitHistoryOutcome): TraceGitAvailability {
@@ -443,6 +552,59 @@ function checkedCommitLimit(raw: unknown): number | null {
   return Number.isInteger(value) && value >= 1 && value <= MAX_TRACE_COMMITS ? value : null;
 }
 
+interface StandingPolicyTrace {
+  readonly matches: readonly StandingPolicyMatch[];
+  readonly supersededFiltered: boolean;
+}
+
+/** Indexed module and decision-FTS probes shared by the read-only trace and review selectors. */
+function traceStandingPolicies(
+  projection: TraceProjection,
+  reads: ProjectionCut[],
+  paths: readonly string[],
+  initialRows: readonly StandingPolicyIndexRow[],
+  limit: number,
+): StandingPolicyTrace {
+  const rows = new Map(initialRows.map((row) => [row.decisionId, row] as const)),
+    topicHitsByDecisionId = new Map<string, Set<string>>(),
+    topicKeywords = standingPolicyTopicKeywords(paths);
+  const prefixes = [...new Set(paths.flatMap(traceModulePrefixes))],
+    supersededRead = projection.listDecisions({
+      state: "superseded",
+      modulePrefixes: prefixes,
+      withBody: false,
+      limit: TRACE_SECTION_ROWS,
+    });
+  reads.push(supersededRead);
+  for (const row of supersededRead.decisions) rows.set(row.decisionId, row);
+  for (const state of ["in_effect", "superseded"] as const) {
+    for (const topic of topicKeywords) {
+      const read = projection.listDecisions({
+        state,
+        search: topic,
+        withBody: false,
+        limit: TRACE_SECTION_ROWS,
+      });
+      reads.push(read);
+      for (const row of read.decisions) {
+        if (!rows.has(row.decisionId)) rows.set(row.decisionId, row);
+        if (state !== "in_effect") continue;
+        const matchedTopics = topicHitsByDecisionId.get(row.decisionId) ?? new Set<string>();
+        matchedTopics.add(topic);
+        topicHitsByDecisionId.set(row.decisionId, matchedTopics);
+      }
+    }
+  }
+  const topicHints = new Map(
+      [...topicHitsByDecisionId].map(([decisionId, topics]) => [decisionId, [...topics]] as const),
+    ),
+    matches = matchStandingPolicyDiff(buildStandingPolicyIndex([...rows.values()]), paths, {
+      limit,
+      topicHitsByDecisionId: topicHints,
+    });
+  return { matches: matches.hits, supersededFiltered: matches.supersededFiltered };
+}
+
 /** `ha trace <path>`: the full reverse trace of one path, plus unmerged task-branch collisions. */
 export function traceFileCausalHistory(input: {
   readonly projection: TraceProjection;
@@ -467,7 +629,14 @@ export function traceFileCausalHistory(input: {
       gitHistory: input.gitHistory,
       decisionStates: "any",
       sectionRows: TRACE_SECTION_ROWS,
-    });
+    }),
+    standingPolicies = traceStandingPolicies(
+      input.projection,
+      graph.reads,
+      [path],
+      graph.decisionRows,
+      DEFAULT_REVIEW_MAX_DECISIONS,
+    );
   const { branches, dirty, rows, worktreeScan } = readCollisions(
     input.projection,
     graph.reads,
@@ -504,6 +673,8 @@ export function traceFileCausalHistory(input: {
       };
     }),
     decisions: rankDecisions(graph.decisions),
+    standingPolicies: standingPolicies.matches,
+    supersededPoliciesFiltered: standingPolicies.supersededFiltered,
     facts: graph.facts,
     activeTasks,
     worktreeScan,
@@ -633,9 +804,11 @@ export function selectPassiveTraceContext(input: {
 export interface ReviewTraceSelection {
   readonly schema: "review-trace-context/v1";
   readonly paths: readonly string[];
-  readonly projectionCut: ProjectionCut;
+  readonly projectionCut: ProjectionCut | null;
   readonly reads: readonly ProjectionCut[];
   readonly decisions: readonly TraceDecision[];
+  readonly standingPolicies: readonly StandingPolicyMatch[];
+  readonly supersededPoliciesFiltered: boolean;
   readonly facts: readonly TraceFact[];
 }
 
@@ -695,7 +868,7 @@ function rankReviewDecisions(decisions: readonly TraceDecision[]): readonly Trac
 /**
  * Pure read-only review-time causal activation (dec_D8EECF29C93D0C300252060A10 CH4):
  * accepts arbitrary PR diff path counts (no MAX_TRACED_FILES=5 cap), spawns zero Git processes,
- * activates up to `maxDecisions` (default 10) in-effect Decisions ranked by deepest module-prefix
+ * activates up to `maxDecisions` (default 10, maximum 20) in-effect Decisions ranked by deepest module-prefix
  * specificity, and returns up to `maxFacts` (default 5) finalized non-archived standing Facts.
  */
 export function selectReviewTraceContext(input: {
@@ -706,7 +879,10 @@ export function selectReviewTraceContext(input: {
   readonly excludeDecisionIds?: readonly string[];
   readonly excludeFactRefs?: readonly string[];
 }): ReviewTraceSelection {
-  const maxDecisions = Math.max(0, Math.floor(input.maxDecisions ?? DEFAULT_REVIEW_MAX_DECISIONS));
+  const requestedMaxDecisions = input.maxDecisions ?? DEFAULT_REVIEW_MAX_DECISIONS,
+    maxDecisions = Number.isNaN(requestedMaxDecisions)
+      ? 0
+      : Math.max(0, Math.min(TRACE_SECTION_ROWS, Math.floor(requestedMaxDecisions)));
   const maxFacts = Math.max(0, Math.floor(input.maxFacts ?? DEFAULT_REVIEW_MAX_FACTS));
   const excludeDecisionIds = new Set(input.excludeDecisionIds ?? []);
   const excludeFactRefs = new Set(input.excludeFactRefs ?? []);
@@ -719,19 +895,20 @@ export function selectReviewTraceContext(input: {
     seenPaths.add(normalized.path);
     paths.push(normalized.path);
   }
-
-  const reads: ProjectionCut[] = [input.projection.readCut()];
   if (paths.length === 0) {
     return {
       schema: "review-trace-context/v1",
       paths: [],
-      projectionCut: requireSameProjectionCut("review trace context", reads),
-      reads,
+      projectionCut: null,
+      reads: [],
       decisions: [],
+      standingPolicies: [],
+      supersededPoliciesFiltered: false,
       facts: [],
     };
   }
 
+  const reads: ProjectionCut[] = [input.projection.readCut()];
   const prefixes = [...new Set(paths.flatMap(traceModulePrefixes))];
   const decisionLimit = Math.max(TRACE_SECTION_ROWS, maxDecisions * 4);
   const decisionRead =
@@ -744,6 +921,10 @@ export function selectReviewTraceContext(input: {
         })
       : null;
   if (decisionRead !== null) reads.push(decisionRead);
+  const standingPolicies =
+    decisionRead === null
+      ? { matches: [], supersededFiltered: false }
+      : traceStandingPolicies(input.projection, reads, paths, decisionRead.decisions, maxDecisions);
 
   const decisions = rankReviewDecisions(
     (decisionRead?.decisions ?? [])
@@ -819,6 +1000,8 @@ export function selectReviewTraceContext(input: {
     projectionCut: requireSameProjectionCut("review trace context", reads),
     reads,
     decisions,
+    standingPolicies: standingPolicies.matches,
+    supersededPoliciesFiltered: standingPolicies.supersededFiltered,
     facts,
   };
 }

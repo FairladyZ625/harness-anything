@@ -16,6 +16,8 @@ export function initRepo(rootDir: string): void {
   git(rootDir, "init", "-q");
   git(rootDir, "config", "user.name", "Task Surface Test");
   git(rootDir, "config", "user.email", "task-surface@example.invalid");
+  git(rootDir, "config", "gc.auto", "0");
+  git(rootDir, "config", "maintenance.auto", "false");
   git(rootDir, "commit", "--allow-empty", "-qm", "base");
 }
 export function git(rootDir: string, ...args: readonly string[]): string {

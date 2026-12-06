@@ -1,6 +1,6 @@
 # 系统的形状
 
-当前启用的 canonical generation 在 SQLite 中接受命令。canonical 数据库及其必需的内容对象是持久记录；
+单机 SQLite 通过当前启用的 canonical generation 接受命令。canonical 数据库及其必需的内容对象是持久记录；
 Git 发布、撰写工作树和读取投影都从这份记录派生。
 
 ## 存储职责
@@ -12,7 +12,7 @@ Git commit 不是接受边界。
 
 `packages/storage/src/store/sqlite-event-store.ts` 实现接受事务；
 `packages/storage/src/store/task-event-store-factory.ts` 为读写双方解析 active generation；
-`sqlite-task-event-store.ts` 实现 canonical store 端口，并把已接受事件派生的文档和
+`sqlite-task-event-store.ts` 实现 canonical store 端口。单机 SQLite 把已接受事件派生的文档和
 `events/segments/manifest.json` 发布到 Git。每次只把 Git manifest 所指 cut 之后新接受的事件
 提交在该 commit 之上，撰写 worktree 结算同一批事件。有并发修改的文件保留用户字节并报告为冲突；
 worktree facet 保持 pending，直到后续事件或 `ha doc materialize` 结算该文件。
@@ -30,11 +30,11 @@ application 与 domain handler 在接受前校验权限、实体转换和冻结�
 读取投影从 canonical SQLite 事件流追赶或重建。
 
 仓库有四种模式：`local`、`remote-proxy`、`remote-center`、`remote-edge`
-（`packages/daemon/src/daemon-host/repo-mode.ts`）。边缘节点把命令转发给中心，不获得第二个写者。
+（`packages/daemon/src/daemon-host/repo-mode.ts`）。边缘节点把命令转发给中心。fleet 节点将已受理的视图物化到 `harness/`。
 
 只有按 opId 回读到已提交 outcome，回执才声明 `status: accepted_durable`。
-接受区间与 projection、Git、worktree、replica facets 分开表达。
-`ha receipt show <op-id> --wait git_verified` 等待 Git facet；超时不会撤销已接受持久性。
+回执分别报告接受区间、投影、工作树与副本。单机 Git follower 另有 Git facet，支持
+`ha receipt show <op-id> --wait git_verified`。fleet 回执省略 Git，可用 `--wait worktree_visible` 等待物化。
 每个认证 cut 带仓库、generation 和 revision；未配置的 replica 明确返回 not_configured。
 
 ## 恢复与转换

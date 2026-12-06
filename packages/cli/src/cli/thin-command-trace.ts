@@ -58,6 +58,15 @@ interface TracePayload {
     readonly chosen?: readonly { readonly id?: string; readonly summary?: string }[];
     readonly rejected?: readonly { readonly id?: string; readonly summary?: string; readonly whyNot?: string }[];
   }[];
+  readonly standingPolicies?: readonly {
+    readonly decisionId?: string;
+    readonly title?: string;
+    readonly matchReason?: string;
+    readonly matchedPaths?: readonly string[];
+    readonly matchedModules?: readonly string[];
+    readonly matchedTopics?: readonly string[];
+  }[];
+  readonly supersededPoliciesFiltered?: boolean;
   readonly facts?: readonly {
     readonly factId?: string;
     readonly domainType?: string;
@@ -118,6 +127,24 @@ function renderTraceDecisions(decisions: NonNullable<TracePayload["decisions"]>)
   return lines;
 }
 
+function renderTraceStandingPolicies(
+  policies: NonNullable<TracePayload["standingPolicies"]>,
+  supersededFiltered: boolean,
+): string[] {
+  const lines = [`  Standing policies (${policies.length}; superseded filtered: ${supersededFiltered ? "yes" : "no"})`];
+  for (const policy of policies) {
+    const via = [
+      ...(policy.matchedPaths?.length ? [`paths ${policy.matchedPaths.join(", ")}`] : []),
+      ...(policy.matchedModules?.length ? [`modules ${policy.matchedModules.join(", ")}`] : []),
+      ...(policy.matchedTopics?.length ? [`topics ${policy.matchedTopics.join(", ")}`] : []),
+    ];
+    lines.push(
+      `    • ${policy.decisionId ?? "?"} [${policy.matchReason ?? "?"}]: ${policy.title ?? ""}${via.length ? ` (${via.join("; ")})` : ""}`,
+    );
+  }
+  return lines;
+}
+
 function renderTraceFacts(facts: NonNullable<TracePayload["facts"]>): string[] {
   const lines = ["", `[3] Anchored Facts (${facts.length})`];
   if (facts.length === 0) return [...lines, "  (none)"];
@@ -155,6 +182,7 @@ export function renderTraceReceipt(receipt: Record<string, unknown>): string | n
   lines.push(
     ...renderTraceTouches(data.touchHistory ?? []),
     ...renderTraceDecisions(data.decisions ?? []),
+    ...renderTraceStandingPolicies(data.standingPolicies ?? [], data.supersededPoliciesFiltered ?? false),
     ...renderTraceFacts(data.facts ?? []),
     ...renderTraceCollisions(data.activeTasks ?? []),
   );

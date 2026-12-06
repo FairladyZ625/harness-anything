@@ -4,8 +4,8 @@ import {
   validateRelationRecordsForHost,
   type EntityRelationRecord,
 } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
-import type { RelationGraphEdgeRow } from "./relation-graph-projection.ts";
-import { legacyRelationManualReason } from "./relation-migration-normalization.ts";
+import type { RelationGraphEdgeRow } from "../projection/relation-graph-projection.ts";
+import { legacyRelationManualReason } from "./legacy-relation-normalization.ts";
 
 export interface MigrationRelationEntry {
   readonly hostRef: string;

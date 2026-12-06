@@ -253,7 +253,7 @@ export interface CanonicalEventStore {
     readonly storage?: ReceiptAcceptanceStorage;
   };
   readonly followerStatus: () => {
-    readonly git: CanonicalFollowerFacet;
+    readonly git?: CanonicalFollowerFacet;
     readonly worktree: CanonicalFollowerFacet;
   };
   readonly readBatch: (cursor: string | null, maxItems: number) => EventFileBatch;

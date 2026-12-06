@@ -761,17 +761,21 @@ test(
       await waitUntil(() => recovered !== undefined && readDaemonPid(userRoot, daemonId) === originalPid);
 
       const status = await requestDaemonJsonRpcAt(endpoint, "daemon.status", {}, 2_000, 2_000, undefined, true);
-      console.log(JSON.stringify({ recoveredDaemonStatus: status }));
       assert.equal(status.ok, true, JSON.stringify(status));
       assert.equal(status.pid, originalPid, JSON.stringify(status));
-      assert.deepEqual(
-        {
-          code: (status.daemonBuild as Record<string, unknown>).code,
-          loadedBuildId: (status.daemonBuild as Record<string, unknown>).loadedBuildId,
-          diskBuildId: (status.daemonBuild as Record<string, unknown>).diskBuildId,
-        },
-        { code: "daemon_build_stale", loadedBuildId: "build-a", diskBuildId: "build-b" },
-      );
+      const build = status.build as Record<string, unknown>;
+      assert.equal(build.loadedBuildId, "build-a");
+      assert.equal(build.diskBuildId, "build-b");
+      assert.equal(build.drifted, true);
+      const warning = status.daemonBuild as Record<string, unknown> | undefined;
+      assert.ok(warning, JSON.stringify(status));
+      assert.equal(warning.code, "daemon_build_stale");
+      assert.equal(warning.loadedBuildId, "build-a");
+      assert.equal(warning.diskBuildId, "build-b");
+      assert.match(String(warning.message), /continues serving the loaded build/u);
+      assert.match(String(status.summary), /build drift/u);
+      assert.doesNotMatch(String(status.summary), /Drain status/u);
+      assert.doesNotMatch(String(status.summary), /restarts on the disk build/u);
     } finally {
       await recovered?.stop();
       await daemon?.stop();

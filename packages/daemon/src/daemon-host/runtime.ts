@@ -5,7 +5,9 @@ import { createRpcMetricsAccumulator, readDaemonRegistry } from "@harness-anythi
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { localUserDaemonEndpoint } from "./client/local-daemon-target.ts";
 import { parseDaemonAttachTimeoutMs } from "./attach-timeout.ts";
-import { acquireDaemonSingleton, daemonPidPath } from "./daemon-singleton.ts";
+import { acquireDaemonSingleton, daemonPidPath, daemonProcessAlive, readLockPid } from "./daemon-singleton.ts";
+import { edgeAutoUpgradeLockPath } from "./edge-auto-upgrade-config.ts";
+import { readEdgeUpgradeState } from "./client/edge-upgrade-support.ts";
 import type { openDaemonHost } from "./daemon-host-open.ts";
 import type { openDaemonRequestLog } from "./request-log.ts";
 import { openDaemonLifecycleLog } from "./lifecycle-log.ts";
@@ -152,6 +154,25 @@ export async function startDaemon(input: {
   let buildDrainRecheck: ReturnType<typeof setInterval> | undefined;
   let fleetDrainExpired = false;
   const runtimeProcessPids = new Map<string, number>();
+  const hasRemoteEdge = (): boolean =>
+    readDaemonRegistry({ userRoot: input.userRoot }).repos.some(
+      (repo) => repo.state === "enabled" && repo.mode === "remote-edge",
+    );
+  const canSupersedeBuild = (): boolean => {
+    const build = buildObserver.status();
+    if (!build.drifted || input.buildSupersessionEnabled === false) return false;
+    if (!hasRemoteEdge()) return true;
+    const state = readEdgeUpgradeState(input.userRoot);
+    const pid = readLockPid(edgeAutoUpgradeLockPath(input.userRoot));
+    return (
+      build.diskBuildId !== null &&
+      state?.outcome === "in_progress" &&
+      state.targetCommit === build.diskBuildId &&
+      pid !== null &&
+      pid === state.handoffPid &&
+      daemonProcessAlive(pid)
+    );
+  };
   const buildDraining = (): boolean => input.buildSupersessionEnabled !== false && buildSupersessionObserved;
   const buildDrainStatus = (): DaemonBuildDrainStatus => {
     const repos = host?.status().repos ?? [];
@@ -270,7 +291,16 @@ export async function startDaemon(input: {
     drainCheckScheduled = true;
     setImmediate(() => {
       drainCheckScheduled = false;
-      if (stopPromise || activeRequests > 0 || !buildObserver.status().drifted) return;
+      if (stopPromise) return;
+      if (!canSupersedeBuild()) {
+        buildSupersessionObserved = false;
+        clearInterval(buildDrainRecheck);
+        clearTimeout(fleetDrainDeadline);
+        fleetDrainExpired = false;
+        diagnostics?.state("running");
+        return;
+      }
+      if (activeRequests > 0) return;
       const drain = buildDrainStatus();
       // Live runtime sessions are deliberately absent: workers run detached and the next daemon
       // re-adopts them by pid, so waiting for them would only keep superseded code resident.
@@ -323,6 +353,7 @@ export async function startDaemon(input: {
     host = await observation.withDaemonObservation(diagnostics.observer, () =>
       openDaemonHost({
         ...input,
+        buildObserver,
         runtimeAuthWarmup: input.runtimeAuthWarmup ?? !process.env.NODE_TEST_CONTEXT,
         endpoint,
         authenticateExecutionPrincipal,
@@ -428,12 +459,13 @@ export async function startDaemon(input: {
           recordTraffic,
           buildDrainStatus,
           buildDraining,
+          reportInactiveBuildDrift: () => input.buildSupersessionEnabled === false && !hasRemoteEdge(),
           stopping: () => stopping,
           onRequestStarted: () => {
             activeRequests += 1;
           },
           onBuildDriftObserved: () => {
-            if (buildSupersessionObserved || input.buildSupersessionEnabled === false) return;
+            if (buildSupersessionObserved || !canSupersedeBuild()) return;
             buildSupersessionObserved = true;
             diagnostics!.state("draining");
             // A parked read can be the first request to observe drift and never settle. Start

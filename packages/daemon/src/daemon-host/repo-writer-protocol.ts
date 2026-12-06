@@ -35,6 +35,7 @@ export interface RepoWriterBootstrapV1 {
     readonly ownerId: string;
     readonly writerGeneration?: number;
     readonly mode?: DaemonRepoMode;
+    readonly ledgerMode?: DaemonRepoMode;
     readonly authoredBranch?: string;
     readonly runtimeDaemonRoute?: RuntimeDaemonRoute;
     readonly runtimeInstanceCapacities?: Readonly<Record<string, number>>;
@@ -358,7 +359,7 @@ export interface RepoReadPayload {
   readonly readerId?: string;
   readonly config: Pick<
     import("./repo-cell-types.ts").RepoCellOpenInput,
-    "repoId" | "rootDir" | "userRoot" | "storage" | "mode" | "authoredBranch"
+    "repoId" | "rootDir" | "userRoot" | "storage" | "mode" | "ledgerMode" | "authoredBranch"
   >;
   readonly method: string;
   readonly args: readonly unknown[];

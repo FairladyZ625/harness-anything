@@ -127,7 +127,7 @@ export function renderCliReceipt(
             text: [
               `${base.text}\n${[
                 "acceptance: accepted_durable",
-                gitFacetText(receipt.git),
+                ...(isRecord(receipt.git) ? [gitFacetText(receipt.git)] : []),
                 `projection: ${isRecord(receipt.projection) ? String(receipt.projection.state) : "pending"}`,
                 ...(isRecord(receipt.wait) ? [`wait: ${String(receipt.wait.state)}`] : []),
               ].join("; ")}`,
@@ -623,8 +623,7 @@ function sessionExpiryText(expiresAt: unknown): string {
 // The git facet is the daemon's ledger-to-git publication channel (the harness outbox commits),
 // not the caller's own working tree; it lags the durable SQLite acceptance, so "pending" here
 // names only that publication queue.
-function gitFacetText(git: unknown): string {
-  if (!isRecord(git)) return "git(harness-outbox): pending";
+function gitFacetText(git: Record<string, unknown>): string {
   const commitSha = typeof git.commitSha === "string" && /^[0-9a-f]{40}$/u.test(git.commitSha) ? git.commitSha : null;
   return commitSha === null
     ? `git(harness-outbox): ${String(git.state ?? "pending")}`

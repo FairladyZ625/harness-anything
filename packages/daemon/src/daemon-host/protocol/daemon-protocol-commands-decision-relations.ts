@@ -28,7 +28,7 @@ export const decisionRelationProtocolCommands = Object.freeze([
         {
           code: "invalid_field",
         },
-        { pathKind: "non-path" },
+        { pathKind: "non-path", maxLength: 32 * 1024 },
       ),
       cliInput(
         "--non-load-bearing",

@@ -580,6 +580,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
         return store.replicationCommits(after, 64);
       },
       acknowledged: async (ackSeq?: number) => {
+        // The persisted slot ACK is already visible to overview readers while retention advances.
+        if (!signal.aborted) replicaStatus.clearFailure(replicaKeyForNode);
         await retention.advance(store.replicationPosition());
         if (
           activeBackup &&
@@ -811,9 +813,6 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             control?.setPhase(phase);
             replicaStatus.recordActivity(replicaKeyForNode, phase, transfer);
           }
-        },
-        onAcknowledged: () => {
-          if (!signal.aborted) replicaStatus.clearFailure(replicaKeyForNode);
         },
       });
     } finally {
@@ -1362,8 +1361,10 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           if (isRecoverableReceipt(receipt))
             rememberRequestReceipt(a.repoId, frame.opId, receipt.opId ?? runtimeEventOpId);
         } catch (error) {
+          if (error instanceof FleetFault) throw error;
           const code = runtimeErrorCode(error);
-          if (code) throw new FleetFault(code, runtimeErrorMessage(error));
+          if (code)
+            throw new FleetFault(code, runtimeErrorMessage(error), code === "busy" || code === "resource_exhausted");
           throw error;
         }
         if (uploadId && receipt.outcome === "applied") {
@@ -1421,8 +1422,10 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             await auth(a, undefined, undefined, requestSignal),
           );
         } catch (error) {
+          if (error instanceof FleetFault) throw error;
           const code = runtimeErrorCode(error);
-          if (code) throw new FleetFault(code, runtimeErrorMessage(error));
+          if (code)
+            throw new FleetFault(code, runtimeErrorMessage(error), code === "busy" || code === "resource_exhausted");
           throw error;
         }
         return immediate({

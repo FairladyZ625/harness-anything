@@ -114,6 +114,8 @@ export function createJsonRpcProtocolServer(options: {
   readonly buildDrainStatus?: () => DaemonBuildDrainStatus;
   /** True after build drift closes normal RPC admission and until the old daemon exits. */
   readonly buildDraining?: () => boolean;
+  /** A local incumbent can keep serving the stale build when its successor fails to start. */
+  readonly reportInactiveBuildDrift?: () => boolean;
   readonly stopping?: () => boolean;
   readonly onRequestStarted?: (method: string) => void;
   readonly onRequestSettled?: (method: string) => void;
@@ -128,6 +130,12 @@ export function createJsonRpcProtocolServer(options: {
     helloReservationHeld = false,
     helloContinuationAdmitted = false;
   const drainActive = (): boolean => options.stopping?.() === true || options.buildDraining?.() === true;
+  const staleBuildNotice = (includeInactive = false) => {
+    const draining = options.buildDraining?.() !== false;
+    return draining || (includeInactive && options.reportInactiveBuildDrift?.())
+      ? daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus, draining)
+      : null;
+  };
   const releaseHello = (): void => {
     if (!helloPending) return;
     helloPending = false;
@@ -278,7 +286,7 @@ export function createJsonRpcProtocolServer(options: {
       executionCredential = params.executionCredential;
       Reflect.deleteProperty(options.authContext, "executionPrincipal");
       Reflect.deleteProperty(options.authContext, "executionCredential");
-      const warning = daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus);
+      const warning = staleBuildNotice(true);
       recoverableStreamsEnabled = supportsRecoverableStreams(params.protocolVersion);
       handshaken = true;
       return reply(method, {
@@ -415,7 +423,7 @@ export function createJsonRpcProtocolServer(options: {
       }
     }
     if (request.method === "daemon.status") {
-      const warning = daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus);
+      const warning = staleBuildNotice();
       return reply("daemon.status", { ok: true, ...withDaemonDrainSummary(options.host.status(), warning, options) });
     }
     if (request.method === "daemon.nodeAutoClaim.configure" && method === request.method) {

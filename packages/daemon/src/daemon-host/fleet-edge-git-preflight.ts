@@ -1,5 +1,6 @@
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import path from "node:path";
+import { stat } from "node:fs/promises";
 import { runProcessExitAsync } from "./process-port.ts";
 
 export interface FleetRepositoryGitMetadata {
@@ -113,10 +114,16 @@ function normalizeLocalPath(value: string, rootDir?: string): string {
 }
 
 /** Reads the center checkout's registered origin and the branch head it currently knows. */
-export async function readFleetCenterGitMetadata(rootDir: string, enabled = true): Promise<FleetRepositoryGitMetadata> {
-  if (!enabled) return { originUrl: null, originPushUrls: [], defaultBranch: null, defaultBranchCommit: null };
+export async function readFleetCenterGitMetadata(rootDir: string): Promise<FleetRepositoryGitMetadata> {
   try {
     if (!rootDir) throw new Error("registered center repository root is unavailable");
+    if (!(await stat(rootDir)).isDirectory()) throw new Error("registered repository root is not a directory");
+    try {
+      await stat(path.join(rootDir, ".git"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return { originUrl: null, originPushUrls: [], defaultBranch: null, defaultBranchCommit: null };
+    }
     await gitText(rootDir, ["rev-parse", "--show-toplevel"]);
     const remotes = await gitText(rootDir, ["remote"]);
     if (!remotes) return { originUrl: null, originPushUrls: [], defaultBranch: null, defaultBranchCommit: null };

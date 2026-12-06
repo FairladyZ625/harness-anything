@@ -101,6 +101,7 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
   assert.equal(agendaRow?.question, question, JSON.stringify(agenda));
   assert.deepEqual(agendaRow?.options, ["Keep boundary", "Expand scope"]);
   assert.match(String(agenda.summary), /待你处理/u);
+  assert.ok(String(agenda.summary).includes(`ha task escalation resolve ${task.taskId} --dispatch-id ${dispatchId}`));
 
   const rulingPath = path.join(root, task.packagePath, "artifacts", "rulings", `${dispatchId}.md`),
     resolutionSource = path.join(parent, "owner-resolution.json");
@@ -128,10 +129,10 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
   ]);
   run(root, env, ["task", "escalation", "resolve", task.taskId, "--dispatch-id", dispatchId, "--answer", answer]);
   const shownAfterResolution = run(root, env, ["task", "show", task.taskId]);
-  assert.equal(JSON.parse(String(shownAfterResolution.evidence)).task.status, "planned");
+  const unblocked = JSON.parse(String(shownAfterResolution.evidence));
+  assert.equal(unblocked.task.status, "active");
   const readSetAfter = run(root, env, ["task", "read-set", task.taskId]);
   assert.ok(String(readSetAfter.evidence).includes(answer), JSON.stringify(readSetAfter));
-  run(root, env, ["task", "start", task.taskId]);
   const next = runMaybe(root, env, [
     "agent",
     "run",
@@ -140,6 +141,14 @@ test("a worker escalation blocks its task until the owner answers and resumes wi
     ".",
     "--task",
     task.taskId,
+    "--recover-dispatch",
+    dispatchId,
+    "--execution-id",
+    task.executionId,
+    "--expected-version",
+    String(unblocked.revision),
+    "--idempotency-key",
+    "continue-after-ruling",
     "--prompt",
     "continue",
     "--no-stream",

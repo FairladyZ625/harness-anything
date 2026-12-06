@@ -198,6 +198,48 @@ test("runEdgeUpgrade discovers center commit, delegates to install-source, waits
   assert.equal(saved?.outcome, "upgraded");
 });
 
+test("runEdgeUpgrade scopes center discovery to --repo, including unknown repositories", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  let installerCalled = false;
+  const upgrade = (repoId: string) =>
+    runEdgeUpgrade({
+      installRoot: fixture.installRoot,
+      userRoot: fixture.userRoot,
+      daemonId: "test-daemon",
+      repoId,
+      env: {},
+      readDiskBuildId: () => COMMIT_A,
+      runGit: async (_root, args) => {
+        if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${COMMIT_A}\n`, stderr: "" };
+        if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+        if (args[0] === "status") return { stdout: "", stderr: "" };
+        if (args[0] === "rev-parse" && args[1] === "--verify") return { stdout: `${COMMIT_A}\n`, stderr: "" };
+        return { stdout: "", stderr: "" };
+      },
+      runInstaller: async () => {
+        installerCalled = true;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      requestDaemonRpc: async (_socket, method) => {
+        if (method === "daemon.status")
+          return {
+            ok: true,
+            pid: 1001,
+            fleetVersionWarnings: [`[repoId=lab-next role=remote-edge] center build=${COMMIT_B}`],
+            build: { commit: COMMIT_A, loadedBuildId: COMMIT_A, diskBuildId: COMMIT_A, drifted: false },
+          };
+        if (method === "repo.fleet.overview.read") return { ok: true, center: null, nodes: [] };
+        throw new Error(`unexpected RPC ${method}`);
+      },
+    });
+  const receipt = await upgrade(fixture.repoId);
+  assert.equal(receipt.ok, false, JSON.stringify(receipt));
+  assert.equal(receipt.code, "edge_center_version_unavailable");
+  const unknown = await upgrade("unknown-repo");
+  assert.equal(unknown.code, "edge_repo_not_found", JSON.stringify(unknown));
+  assert.equal(installerCalled, false);
+});
+
 test("runEdgeUpgrade returns already_current idempotently without re-running installer", async (t) => {
   const fixture = createCheckoutFixture(t);
   let installerCalled = 0;

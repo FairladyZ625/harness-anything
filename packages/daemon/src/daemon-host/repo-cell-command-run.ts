@@ -532,14 +532,16 @@ export function makeRepoCellCommandRunner(
         });
     };
     if (action.kind === "script-run")
-      // The script reads the published commit, so it waits for every accepted write to be published first.
+      // Scripts read materialized documents and record the identity of the settled ledger.
       return Promise.resolve(settleAuthoredMaterialization(context.store, "run vertical script"))
         .then(() =>
           executeVerticalScriptAction({
             action,
             rootDir: context.rootDir,
             verticalId: context.settings.readRepository().defaultVertical,
-            commitSha: requiredPublishedGitCommit(context.store.currentCommit()),
+            ...((context.input.ledgerMode ?? context.mode) === "local"
+              ? { commitSha: requiredPublishedGitCommit(context.store.currentCommit()) }
+              : { ledgerCut: context.store.currentCut() }),
             signal,
           }),
         )
@@ -738,6 +740,13 @@ export function makeRepoCellCommandRunner(
     }
     action = resolution.action;
     const receipt = await run(action, binding, signal, !resolution.resolved, onExecutionStart, queueObservation);
+    if (
+      receipt.authorizationDecision &&
+      receipt.acceptance === null &&
+      !receipt.git &&
+      (context.input.ledgerMode ?? context.mode) === "local"
+    )
+      return { ...receipt, git: { state: "pending", cut: null, commitSha: null } };
     return receipt;
   };
 }

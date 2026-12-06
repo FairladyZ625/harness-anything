@@ -143,10 +143,15 @@ export async function fleetFixture(
   await waitForFleetPublication(host, subject.repoId, created.opId, auth);
   const packagePath = String((created as Record<string, unknown>).packagePath);
   const workspacePackagePath = String((created as Record<string, unknown>).workspacePackagePath);
+  let planOpId = "";
   await realizeTaskPlanFixture(
     repo,
     packagePath,
-    (planPath) => host.run(subject.repoId, { kind: "doc-submit", paths: [planPath] }, localAuthFixture()),
+    async (planPath) => {
+      const submitted = await host.run(subject.repoId, { kind: "doc-submit", paths: [planPath] }, localAuthFixture());
+      planOpId = submitted.opId;
+      return submitted;
+    },
     "Fleet",
   );
   if (startTask) {
@@ -156,7 +161,9 @@ export async function fleetFixture(
       auth,
     );
     assert.equal(started.outcome, "applied", JSON.stringify(started));
-    await waitForReceiptCommit(host, subject.repoId, started.opId, auth);
+    await waitForFleetPublication(host, subject.repoId, started.opId, auth, 15_000);
+  } else {
+    await waitForReceiptCommit(host, subject.repoId, planOpId, localAuthFixture());
   }
   return {
     root,
@@ -268,6 +275,8 @@ export function initRepo(rootDir: string): void {
   git(rootDir, "init", "-q", "-b", "main");
   git(rootDir, "config", "user.name", "Fleet Test");
   git(rootDir, "config", "user.email", "fleet@example.invalid");
+  git(rootDir, "config", "gc.auto", "0");
+  git(rootDir, "config", "maintenance.auto", "false");
   git(rootDir, "commit", "--allow-empty", "-qm", "base");
 }
 export function git(rootDir: string, ...args: string[]): string {

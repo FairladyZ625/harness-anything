@@ -66,6 +66,17 @@ test("ha trace renders history, redlines with whyNot, anchored facts, collisions
         rejected: [{ id: "RJ3", summary: "Maintain static code-doc-anchors.json", whyNot: "Static anchors conflict." }],
       },
     ],
+    standingPolicies: [
+      {
+        decisionId: "dec_C48CC14E128E4A2B9E9C9F9E47",
+        title: "Keep observed commit as indexed evidence",
+        matchReason: "module_prefix",
+        matchedPaths: ["packages/daemon/src/daemon-host/fact-observed-commit.ts"],
+        matchedModules: ["packages/daemon/src/daemon-host"],
+        matchedTopics: [],
+      },
+    ],
+    supersededPoliciesFiltered: true,
     facts: [
       {
         factId: "F-300F8791",
@@ -108,6 +119,8 @@ test("ha trace renders history, redlines with whyNot, anchored facts, collisions
     /\[1\] Touch History \(1 commits\)\n {2}• PR #3809 \(bbbbbbbbb\) -> task_c91624aa9991224b22edd39472 \[done\]/u,
   );
   assert.match(rendered.text, /\[2\] Governing Decisions & Redlines \(1\)/u);
+  assert.match(rendered.text, /Standing policies \(1; superseded filtered: yes\)/u);
+  assert.match(rendered.text, /\[module_prefix\]: Keep observed commit as indexed evidence/u);
   assert.match(
     rendered.text,
     /✗ RJ3 \(PROHIBITED\): Maintain static code-doc-anchors\.json\n {6}Why Not: Static anchors conflict\./u,

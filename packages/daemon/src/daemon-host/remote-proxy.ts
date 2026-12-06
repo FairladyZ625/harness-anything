@@ -81,7 +81,23 @@ export function openRemoteProxyManager(userRoot: string): RemoteProxyManager {
         "apiKey" in params.payload
       )
         assertRuntimeCredentialEndpoint(remote.connection.endpoint);
-      return connectorFor(remote).request(method, params);
+      const payload = params.payload;
+      if (isJsonObject(payload)) {
+        const action = isJsonObject(payload.action) ? payload.action : payload;
+        if (
+          (method === "repo.receipt.show" || (method === "repo.task.read" && action.kind === "receipt-show")) &&
+          Array.isArray(action.waitFor) &&
+          action.waitFor.includes("git_verified")
+        )
+          throw remoteProxyError("unsupported_wait_condition", "git_verified is not configured for this receipt.");
+      }
+      const result = await connectorFor(remote).request(method, params);
+      // A proxy can route to a standalone origin whose own ledger still publishes to Git.
+      if (result.schema === "command-receipt/v2" && "acceptance" in result && "git" in result) {
+        const { git: _git, ...receipt } = result;
+        return "commitSha" in receipt ? { ...receipt, commitSha: null } : receipt;
+      }
+      return result;
     },
     stream: async (repoId, method, payload, callerSignal) => {
       if (closed) throw remoteProxyStoppingError();

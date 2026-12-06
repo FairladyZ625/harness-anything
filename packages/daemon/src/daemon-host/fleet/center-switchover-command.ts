@@ -33,7 +33,6 @@ import {
   openReplicationSlots,
   openSqliteEventStore,
   promoteReplicaForSwitchover,
-  publishPendingSqliteGitOutbox,
   readCenterFrozenCut,
   readCenterSwitchoverFence,
   rollbackCenterSwitchover,
@@ -479,18 +478,7 @@ async function runForwardSwitchoverCommand(
           oldEpoch,
         });
       } else {
-        const drained = helpers?.drainLocalDaemonRepoQueue
-          ? await helpers.drainLocalDaemonRepoQueue(sourceUserRoot, daemonId, targetRepo)
-          : false;
-        if (
-          !drained &&
-          localRuntimeStateFileSystem.exists(path.join(sourceRoot, ".git")) &&
-          localRuntimeStateFileSystem.exists(
-            path.join(sourceRoot, ".harness", "store", "generations", "3", "ledger.sqlite"),
-          )
-        ) {
-          await publishPendingSqliteGitOutbox({ rootDir: sourceRoot, repoId: targetRepo });
-        }
+        await helpers?.drainLocalDaemonRepoQueue?.(sourceUserRoot, daemonId, targetRepo);
       }
       const frozen = readCenterFrozenCut({
         rootInput: sourceRoot,

@@ -1581,7 +1581,7 @@
         ],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/receipt-acceptance.ts#validateReceiptAcceptance:e7b0d442be434bcba88836e07c2ee6aa",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/receipt-acceptance.ts#validateReceiptAcceptance:dc5edce22ad948ad1e2b89f1a96b0e35",
             "route": "domain"
           }
         ],

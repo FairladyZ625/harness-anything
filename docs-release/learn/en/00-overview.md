@@ -26,20 +26,23 @@ This is entropy: information produced but never consumed, accumulating until it'
 indistinguishable from noise. The more an agent "remembers" in prose, the worse
 it gets — a pond that only takes inflow eventually turns green.
 
-## The bet: make these first-class, in git
+## The bet: make these first-class records
 
 Our bet is that the fix is not better note-taking. It's promoting that trail into
-**structured entities with a durable record** — SQLite accepts their events and
-required content; Git publishes readable Markdown. The implementation lives in
+**structured entities with a durable record**. The ledger accepts their events
+and required content. Standalone SQLite publishes readable Markdown to its Git
+follower; Fleet stores the ledger in the center database and materializes
+documents according to node policy. The standalone implementation lives in
 `packages/storage/src/store/sqlite-task-event-store.ts`.
 
 Not a scratchpad. Entities with lifecycles, state machines, and typed relations
 between them. A choice becomes a **decision** that can be proposed, accepted, and
 later overturned — with a paper trail. Progress becomes a **task** that moves
 through defined states. An observation becomes a **fact** that is immutable and
-carries its own provenance. Because they're plain files under version control,
-they are diffable, reviewable, and permanent, and any agent can pick them up
-without a warm conversation to inherit.
+carries its own provenance. Standalone SQLite exposes these records as plain
+files under version control. Fleet nodes materialize documents from the
+center-owned ledger, so agents can pick them up without a warm conversation to
+inherit.
 
 ## Three claims
 

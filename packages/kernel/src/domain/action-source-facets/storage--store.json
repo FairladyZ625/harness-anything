@@ -416,6 +416,13 @@
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
         "order": 1297
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/task-event-store-factory.ts#attachSqliteWorktree.tree.retainRetiredPaths:e97785a1349ded226ebdaa0685609f50",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+        "order": 1308
       }
     ],
     "repository-read": [

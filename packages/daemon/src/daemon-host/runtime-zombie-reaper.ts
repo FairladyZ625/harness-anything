@@ -4,18 +4,14 @@ import {
   DISPATCH_LIFECYCLE_PAGE_LIMIT,
   type DispatchLifecycleView,
 } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
-import { judgeRuntimeZombieReap, nativePrintSpanMs } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
+import { judgeRuntimeZombieReap } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import type { RepoCell, RepoCellBinding } from "./repo-cell-types.ts";
 
 export function zombieReapThresholds(): {
-  readonly hardLimitMs: number;
-  readonly heartbeatStaleMs: number;
-  readonly cancelUnackedMs: number;
+  readonly silentAfterMs: number;
 } {
   return {
-    hardLimitMs: nativePrintSpanMs(daemonRuntimePolicy.defaultValue.runtime.nativePrintTimeout),
-    heartbeatStaleMs: daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs,
-    cancelUnackedMs: daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs,
+    silentAfterMs: daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs,
   };
 }
 
@@ -50,8 +46,8 @@ export interface LiveRuntimeHold {
 
 /**
  * Release provider slots the edge has stopped reporting. The published outcome is an abandonment:
- * it does not claim the process group was proven stopped. A fresh canonical observation, flowing
- * output, or a process this daemon still holds is not a hard-limit reap.
+ * it does not claim the process group was proven stopped. Fresh canonical or local activity keeps
+ * the slot open, and a locally held process remains under its owner's stall supervision.
  */
 export async function reapLocalZombieSessions(
   cell: Pick<RepoCell, "read" | "readDispatchLifecycle" | "runtimeIngress">,
@@ -98,7 +94,6 @@ async function reapOne(
     liveOutputAtMs = live !== null && live.processAlive && Number.isFinite(live.outputAtMs) ? live.outputAtMs : null,
     verdict = judgeRuntimeZombieReap({
       nowMs,
-      admittedAtMs: Date.parse(current.admittedAt),
       lastObservedAtMs: Date.parse(lastObservedAt),
       cancelRequestedAtMs: current.cancelRequestedAt === undefined ? null : Date.parse(current.cancelRequestedAt),
       ...(liveOutputAtMs === null ? {} : { liveOutputAtMs }),
@@ -106,7 +101,7 @@ async function reapOne(
       ...thresholds,
     });
   if (verdict === null) return null;
-  const body = `Center reaped runtime ${current.runtimeSessionId} (${verdict}) after its heartbeat stopped.`,
+  const body = `Center reaped runtime ${current.runtimeSessionId} (${verdict}) after activity stopped.`,
     sha256 = hash("sha256", body, "hex"),
     workerStop = { classification: "worker_stop" as const, reason: verdict };
   await cell.runtimeIngress(

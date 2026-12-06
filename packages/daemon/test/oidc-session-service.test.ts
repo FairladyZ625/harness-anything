@@ -523,7 +523,20 @@ test("first administrator closes after one success and fleet policy admin withou
     password: "fixture-password",
     personId: "person-owner",
   };
+  keycloak.node("edge-preexisting", "person-owner");
   assert.deepEqual(await service.bootstrapAdmin(admin), { ok: true, created: true, personId: "person-owner" });
+  const clientsResponse = await keycloak.fetch(
+    "http://127.0.0.1:8080/admin/realms/harness/clients?clientId=harness-node-edge-preexisting",
+    { headers: { authorization: "Bearer center-token" } },
+  );
+  const [edgeClient] = (await clientsResponse.json()) as readonly { id: string }[];
+  assert.ok(edgeClient, "expected harness-node-edge-preexisting in realm");
+  const scopesResponse = await keycloak.fetch(
+    `http://127.0.0.1:8080/admin/realms/harness/clients/${edgeClient.id}/default-client-scopes`,
+    { headers: { authorization: "Bearer center-token" } },
+  );
+  const defaultScopes = ((await scopesResponse.json()) as readonly { name: string }[]).map((scope) => scope.name);
+  assert.equal(defaultScopes.includes("consent"), true, "edge node client receives default consent scope at bootstrap");
   await assert.rejects(service.bootstrapAdmin(admin), { code: "bootstrap_admin_closed" });
   keycloak.interactiveSession("person-owner", "local", "http://127.0.0.1:8080", jwt);
   const login = await service.begin("http://127.0.0.1:1234/callback");

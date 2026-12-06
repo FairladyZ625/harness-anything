@@ -193,8 +193,17 @@ export function makePgCanonicalEventStore(options: PgCanonicalEventStoreOptions)
       gitFollower
         ? gitFollower.followerStatus()
         : {
-            git: { status: "pending", cut: null, commitSha: null, reason: "Git follower is host-managed" },
-            worktree: { status: "pending", cut: null, commitSha: null, reason: "Git follower is host-managed" },
+            ...(options.mode && options.mode !== "local"
+              ? {}
+              : {
+                  git: {
+                    status: "pending" as const,
+                    cut: null,
+                    commitSha: null,
+                    reason: "Git follower is host-managed",
+                  },
+                }),
+            worktree: { status: "pending", cut: null, commitSha: null, reason: "Worktree is host-managed" },
           },
     readBatch: (cursor, maxItems) =>
       execute({ operation: "batch", cursor, maxItems }) as ReturnType<CanonicalEventStore["readBatch"]>,

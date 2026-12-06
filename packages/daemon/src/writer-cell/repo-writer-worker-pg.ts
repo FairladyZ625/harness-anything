@@ -16,6 +16,7 @@ startCanonicalCommitWorker({
     if (config.defaultWriterEpochFence) configureWriterEpochStorage(config.defaultWriterEpochFence, storage);
     return makePgCanonicalEventStore({
       repoId: config.repoId,
+      mode: config.ledgerMode ?? config.mode,
       rootDir: config.rootDir,
       storage,
       writerFence,

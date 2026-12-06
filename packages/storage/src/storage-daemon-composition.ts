@@ -25,8 +25,9 @@ import {
   makeLocalVersionControlSystem,
 } from "./store/local-version-control-system.ts";
 
-export function registerDaemonRepo(input: DaemonRegistryRegisterInput) {
-  if (!input.canonicalRoot || input.mode === "remote-proxy") return writeDaemonRegistryRepo(input);
+export function registerDaemonRepo(input: DaemonRegistryRegisterInput, ledgerMode = input.mode) {
+  if (!input.canonicalRoot || (ledgerMode && ledgerMode !== "local"))
+    return writeDaemonRegistryRepo({ ...input, authoredBranch: null });
   const storage = input.repoId ? readDaemonStorageConfig(input.userRoot)[input.repoId] : undefined;
   if (storage?.backend === "postgres" || storage?.backend === "pglite") {
     return writeDaemonRegistryRepo({ ...input, authoredBranch: storage.gitFollower?.branch ?? null });
@@ -95,10 +96,6 @@ export function enforceRepoStorageBackend(input: {
       `Repository ${input.repoId} requires a pglite entry in daemon-storage.json because this daemon enforces storage.backend=pglite.`,
     );
   }
-}
-
-export function hasDaemonGitFollower(storage?: DaemonStorageConfig): boolean {
-  return (storage?.backend !== "postgres" && storage?.backend !== "pglite") || storage.gitFollower !== undefined;
 }
 
 export function readDaemonHarnessConfig(input: {
@@ -196,7 +193,7 @@ export function prepareDaemonRepoStorage(input: {
   const ledgerRoot = resolveHarnessLayout(input.rootDir).authoredRoot;
   // A repository attached before its first authored write has no ledger directory yet; bootstrap
   // pins it on creation.
-  if (existsSync(ledgerRoot)) {
+  if (input.mode === "local" && existsSync(ledgerRoot)) {
     configureLedgerMaintenance(ledgerRoot);
     installLedgerCommitGuard(ledgerRoot);
   }

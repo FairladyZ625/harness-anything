@@ -162,6 +162,45 @@ test("GUI command receipt wire validation delegates receipt acceptance to kernel
     check({ ...receipt, wait }, false);
 });
 
+test("GUI command receipts accept only the declared Fleet version-warning shape", () => {
+  const receipt = {
+    schema: "command-receipt/v2",
+    command: "runtime-cancel",
+    ok: true,
+    outcome: "applied",
+    opId: "fleet-cancel",
+    origin: "daemon",
+    revision: 3,
+    visibility: "center",
+    evidence: "cancelled",
+    proof: {
+      committedRevision: 3,
+      appliedCut: 3,
+      durable: true,
+      canonicalVisible: true,
+      worktreeVisible: false,
+    },
+    versionWarning: {
+      centerBuildCommit: "a".repeat(40),
+      localBuildCommit: "b".repeat(40),
+      upgradeCommand: "ha edge upgrade",
+    },
+  };
+  assert.deepEqual(validateDaemonGuiCommandReceipt(receipt), []);
+  assert.ok(
+    validateDaemonGuiCommandReceipt({
+      ...receipt,
+      versionWarning: { ...receipt.versionWarning, upgradeCommand: "ha daemon update" },
+    }).length > 0,
+  );
+  assert.ok(
+    validateDaemonGuiCommandReceipt({
+      ...receipt,
+      versionWarning: { ...receipt.versionWarning, unrelated: true },
+    }).length > 0,
+  );
+});
+
 test("Decision wire fidelity follows the verified worktree cut independently of acceptance", () => {
   const cut = { repoId: "repo", generation: 1, revision: 2, headDigest: `sha256:${"a".repeat(64)}` },
     receipt = {

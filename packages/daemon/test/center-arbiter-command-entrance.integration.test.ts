@@ -20,7 +20,6 @@ import { fleetNodeOwners } from "./fleet-store.fixture.ts";
 import {
   openBootstrappedRepoCell as openRepoCell,
   registerBootstrappedDaemonRepo as registerDaemonRepo,
-  waitForFixturePublication,
 } from "./repo-settings.fixture.ts";
 import {
   commitDelivery,
@@ -259,7 +258,12 @@ test("a center-local reviewer records an Execution Review while the submitting e
       executionId = "exec-center-review";
     const created = await run({ kind: "task-create", taskId, title: "Center review" }, proposer);
     assert.equal(created.outcome, "applied", JSON.stringify(created));
-    await waitForFixturePublication(cell, created.opId, proposer);
+    const visible = await cell.run(
+      { kind: "receipt-show", opId: created.opId, waitFor: ["worktree_visible"], timeoutMs: 5000 },
+      proposer,
+    );
+    assert.equal(visible.wait?.state, "satisfied", JSON.stringify(visible));
+    assert.equal(Object.hasOwn(visible, "git"), false);
     await realizeTaskPlanFixture(rootDir, String(created.packagePath), (planPath: string) =>
       run({ kind: "doc-submit", paths: [planPath] }, proposer),
     );

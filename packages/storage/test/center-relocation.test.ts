@@ -506,6 +506,10 @@ test(
         writerEpoch: 2,
       });
 
+      assert.equal(
+        exported.manifest.files.some(({ path }) => path.split("/").includes(".git")),
+        false,
+      );
       // Verify strict UTF-16 code-unit order: "B.txt" (0x42) < "_x.txt" (0x5F) < "a.txt" (0x61) < "中文.md" (0x4E2D).
       const sortEntries = exported.manifest.files
         .map((entry) => entry.path)

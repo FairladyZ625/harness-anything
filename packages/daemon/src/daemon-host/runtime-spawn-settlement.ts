@@ -49,6 +49,10 @@ import { consumeQueuedSteersAfterTurn, queuedSteerTargetRefusalReason } from "./
 import { notifyRuntimeCollectWaiters } from "./runtime-report-collect-action.ts";
 export { runtimeSpawnReceipt } from "../runtime-engine/runtime-spawn-receipt.ts";
 
+export function exitNotificationCwd(cwd: string, repositoryRoot: string): string {
+  return existsSync(cwd) ? cwd : repositoryRoot;
+}
+
 export async function publishExit(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime | RuntimeTerminalReplay,
@@ -1018,7 +1022,7 @@ async function publishTerminalOutcome(
       setImmediate(() =>
         context.launchExitNotification({
           command: onExitCommand,
-          cwd: active.cwd,
+          cwd: exitNotificationCwd(active.cwd, context.input.rootDir),
           stream: active.stream,
           payload: {
             schema: "runtime-session-exited/v1" as const,
@@ -1623,7 +1627,6 @@ export function controlReceipt(
       status: "unknown",
       acceptance: null,
       projection: { state: "pending", cut: null, reason: "Center cancellation receipt is not available yet." },
-      git: { state: "pending", cut: null, reason: "Center cancellation receipt is not available yet." },
       worktree: { state: "pending", cut: null, reason: "Center cancellation receipt is not available yet." },
       replica: { state: "pending", cut: null, reason: "Center cancellation receipt is not available yet." },
       evidence: `runtime-cancel:${detail}:${runtimeSessionId}`,

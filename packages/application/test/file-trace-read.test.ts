@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  extractDeclaredWritePaths,
   extractReferencedCodePaths,
   GIT_HISTORY_FORMAT,
   normalizeTraceTargetPath,
+  parseBranchCollisions,
   parseGitHistory,
   selectPassiveTraceContext,
   selectReviewTraceContext,
@@ -13,6 +15,7 @@ import {
   type GitHistoryPort,
   type TraceProjection,
 } from "../src/queries/file-trace-read.ts";
+import type { StandingPolicyIndexRow } from "../src/queries/standing-policy-index.ts";
 
 const TASK_A = "task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
   TASK_B = "task_bbbbbbbbbbbbbbbbbbbbbbbbbb",
@@ -215,6 +218,75 @@ test("parseGitHistory keeps full SHAs, PR numbers, task ids and touched files", 
   assert.equal(squash?.taskId, null);
 });
 
+test("declared paths follow write sections, skip prohibitions and normalize multilingual repository paths", () => {
+  const plan = [
+    "## Brief",
+    "Mention `legacy/brief.py`.",
+    "## Context",
+    "Read `legacy/context.py`.",
+    "## Required Reading",
+    "Read `legacy/required.py`.",
+    "## Execution Surface",
+    "- 允许写入 `service\\main\\Worker.java`, `pom.xml` and web/components/Panel.vue; do not modify `web/frozen.vue`.",
+    "- **禁区**：`legacy/frozen.py`",
+    "  - `legacy/continued.py`",
+    "- Forbidden: `legacy/other.py`",
+    "- `legacy/reversed.py` 不得修改；写入 `native/include/main.hpp`。",
+    "- Edit `packages/storage/src/migration/**`, service/generated/* and `service/generated/`.",
+    "- Edit `artifacts/report.md`, `./harness/task.md` and `https://example.org/path.rs`.",
+    "### Forbidden paths",
+    "- `legacy/subsection.py`",
+    "## Implementation Plan",
+    "- Edit crates/worker/src/lib.rs and `cmd/worker/main.go:7`.",
+    "## Constraints",
+    "- `legacy/constraint.py`",
+    "## Evidence Protocol",
+    "- `legacy/evidence.py`",
+  ].join("\n");
+  assert.deepEqual(extractDeclaredWritePaths(plan), [
+    "service/main/Worker.java",
+    "web/components/Panel.vue",
+    "native/include/main.hpp",
+    "packages/storage/src/migration/",
+    "service/generated/",
+    "crates/worker/src/lib.rs",
+    "cmd/worker/main.go",
+    "pom.xml",
+  ]);
+  assert.deepEqual(extractDeclaredWritePaths(plan, 2), ["service/main/Worker.java", "web/components/Panel.vue"]);
+  assert.deepEqual(extractReferencedCodePaths("Read service/main/Worker.java and web/components/Panel.vue."), [
+    "service/main/Worker.java",
+    "web/components/Panel.vue",
+  ]);
+});
+
+test("a lightweight plan uses Brief and Context and places manifest paths after business paths", () => {
+  const plan = [
+    "## Brief",
+    "Edit `package.json`, `Cargo.toml` and backend/src/main.c.",
+    "## Context",
+    "Also `ops/config/app.properties`, `go.mod` and `backend/index.ts`.",
+    "## Implementation Plan",
+    "Ignore `other/plan.py`.",
+  ].join("\n");
+  assert.deepEqual(extractDeclaredWritePaths(plan), [
+    "backend/src/main.c",
+    "ops/config/app.properties",
+    "package.json",
+    "Cargo.toml",
+    "go.mod",
+    "backend/index.ts",
+  ]);
+});
+
+test("branch collisions attribute canonical submit refs to their task", () => {
+  const ref = `refs/harness/delivery/submit/${TASK_C}`;
+  assert.deepEqual(
+    [...parseBranchCollisions(`\x1e${SQUASH}\x1f${ref}\0\n${PATH}\0`, [PATH, "other/file.ts"])],
+    [[TASK_C, { branch: ref, commits: 1, tracePaths: new Set([PATH]) }]],
+  );
+});
+
 test("ha trace resolves tasks by merge subject and by indexed submission SHA, with redlines, facts and collisions", () => {
   const { projection, calls } = fixture(),
     { gitHistory, invocations } = port(),
@@ -277,13 +349,19 @@ test("ha trace resolves tasks by merge subject and by indexed submission SHA, wi
       const query = call.args as { taskIds?: unknown[]; submissionCommitShas?: unknown[] };
       assert.ok(query.taskIds !== undefined || query.submissionCommitShas !== undefined, JSON.stringify(query));
     }
-    if (call.method === "listDecisions")
-      assert.deepEqual(call.args, {
-        state: "in_effect",
-        modulePrefixes: traceModulePrefixes(PATH),
-        withBody: false,
-        limit: 20,
-      });
+    if (call.method === "listDecisions") {
+      const filters = call.args as Record<string, unknown>;
+      if (filters.search === undefined) {
+        assert.deepEqual(filters.modulePrefixes, traceModulePrefixes(PATH));
+        assert.equal(filters.withBody, false);
+        assert.ok(filters.state === "in_effect" || filters.state === "superseded");
+        assert.equal(filters.limit, 20);
+      } else {
+        assert.ok(filters.state === "in_effect" || filters.state === "superseded");
+        assert.equal(filters.withBody, false);
+        assert.equal(filters.limit, 20);
+      }
+    }
     if (call.method === "readDecisions") assert.equal((call.args as { withBody?: boolean }).withBody, false);
     if (call.method === "searchFacts") {
       const filters = call.args as Record<string, unknown>;
@@ -295,6 +373,39 @@ test("ha trace resolves tasks by merge subject and by indexed submission SHA, wi
     calls.find((call) => call.method === "readTaskIndex" && "submissionCommitShas" in (call.args as object))?.args,
     { submissionCommitShas: [SQUASH, PARENT] },
   );
+});
+
+test("ha trace returns indexed standing-policy matches and states the superseded filter", () => {
+  const { projection, calls } = fixture(),
+    activePolicy = {
+      ...decision("dec_STANDING", "in_effect", ["packages/daemon/src"]),
+      decisionClass: "standing_policy",
+    } as StandingPolicyIndexRow,
+    supersededPolicy = {
+      ...decision("dec_OLD", "superseded", ["packages/daemon/src"]),
+      decisionClass: "standing_policy",
+    } as StandingPolicyIndexRow,
+    reviewableProjection = {
+      ...projection,
+      listDecisions: (filters: Record<string, unknown>) => {
+        calls.push({ method: "listDecisions", args: filters });
+        return { ...cut(), decisions: filters.state === "superseded" ? [supersededPolicy] : [activePolicy] };
+      },
+    } as unknown as TraceProjection,
+    result = traceFileCausalHistory({
+      projection: reviewableProjection,
+      path: PATH,
+      gitHistory: { readPathHistory: () => ({ availability: "available", stdout: "" }) },
+    });
+
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.deepEqual(
+    result.standingPolicies.map(({ decisionId, matchReason }) => [decisionId, matchReason]),
+    [["dec_STANDING", "module_prefix"]],
+  );
+  assert.equal(result.supersededPoliciesFiltered, true);
+  assert.ok(calls.some((call) => (call.args as Record<string, unknown>).search === "observed"));
 });
 
 test("git failures surface as structured unavailability while projection-only lookups still answer", () => {
@@ -482,4 +593,128 @@ test("selectReviewTraceContext fails closed on mixed projection cuts", () => {
       }),
     /multiple event projection cuts/u,
   );
+});
+
+test("review trace caps explicit decision limits at the trace section size", () => {
+  const { projection, calls } = fixture(),
+    manyDecisions = Array.from({ length: 25 }, (_, i) => ({
+      ...decision(`dec_${i}`, "in_effect", [PATH]),
+      decisionClass: "standing_policy",
+    })),
+    reviewProjection = {
+      ...projection,
+      listDecisions: (filters: Record<string, unknown>) => {
+        calls.push({ method: "listDecisions", args: filters });
+        return {
+          ...cut(),
+          decisions: filters.state === "in_effect" && filters.search === undefined ? manyDecisions : [],
+        };
+      },
+    } as unknown as TraceProjection,
+    result = selectReviewTraceContext({
+      projection: reviewProjection,
+      changedPaths: [PATH],
+      maxDecisions: Number.MAX_SAFE_INTEGER,
+    });
+
+  assert.equal(result.decisions.length, 20);
+  assert.equal(result.standingPolicies.length, 20);
+  const moduleRead = calls.find((call) => {
+    const filters = call.args as Record<string, unknown>;
+    return call.method === "listDecisions" && filters.modulePrefixes !== undefined && filters.state === "in_effect";
+  });
+  assert.equal((moduleRead?.args as Record<string, unknown> | undefined)?.limit, 80);
+});
+
+test("review trace connects bounded decision FTS probes to the standing-policy index", () => {
+  const { projection, calls } = fixture(),
+    activePolicy = {
+      ...decision("dec_THEME", "in_effect", []),
+      decisionClass: "standing_policy",
+    } as StandingPolicyIndexRow,
+    ordinary = {
+      ...decision("dec_ORDINARY", "in_effect", []),
+      decisionClass: "ordinary",
+    } as StandingPolicyIndexRow,
+    reviewProjection = {
+      ...projection,
+      listDecisions: (filters: Record<string, unknown>) => {
+        calls.push({ method: "listDecisions", args: filters });
+        if (filters.state === "superseded")
+          return {
+            ...cut(),
+            decisions:
+              filters.search === undefined
+                ? []
+                : [
+                    {
+                      ...decision("dec_THEME_OLD", "superseded", []),
+                      title: "Merge strategy before the active policy",
+                      decisionClass: "standing_policy",
+                    } as StandingPolicyIndexRow,
+                  ],
+          };
+        if (filters.search !== undefined) {
+          return {
+            ...cut(),
+            decisions:
+              filters.search === "merge"
+                ? [activePolicy, ordinary]
+                : filters.search === "strategy"
+                  ? [activePolicy]
+                  : [],
+          };
+        }
+        return { ...cut(), decisions: [] };
+      },
+    } as unknown as TraceProjection,
+    result = selectReviewTraceContext({
+      projection: reviewProjection,
+      changedPaths: [
+        "packages/application/src/queries/merge-strategy.ts",
+        "packages/application/src/queries/merge-strategy-alpha-beta-delta-echo-foxtrot-golf-hotel-india-juliet-kilo.ts",
+      ],
+    });
+
+  assert.deepEqual(
+    result.standingPolicies.map(({ decisionId, matchReason, matchedTopics }) => [
+      decisionId,
+      matchReason,
+      matchedTopics,
+    ]),
+    [["dec_THEME", "topic_keyword", ["merge", "strategy"]]],
+  );
+  assert.equal(result.supersededPoliciesFiltered, true);
+  const topicQueries = calls.filter((call) => (call.args as Record<string, unknown>).search !== undefined);
+  assert.equal(topicQueries.length, 20);
+  for (const query of topicQueries) {
+    const filters = query.args as Record<string, unknown>;
+    assert.ok(filters.state === "in_effect" || filters.state === "superseded");
+    assert.equal(filters.limit, 20);
+    assert.equal(filters.withBody, false);
+  }
+});
+
+test("empty review diff returns before projection reads", () => {
+  const { projection, calls } = fixture(),
+    reviewProjection = { ...projection, readCut: () => assert.fail("empty diff must not read the projection cut") };
+  for (const changedPaths of [[], ["../outside.ts", "C:\\outside.ts"]]) {
+    const result = selectReviewTraceContext({ projection: reviewProjection, changedPaths });
+    assert.deepEqual(result.paths, []);
+    assert.deepEqual(result.reads, []);
+    assert.equal(result.projectionCut, null);
+    assert.deepEqual(result.standingPolicies, []);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("review with a disabled Decision section performs no Decision reads", () => {
+  const { projection, calls } = fixture(),
+    result = selectReviewTraceContext({ projection, changedPaths: [PATH], maxDecisions: 0 });
+
+  assert.deepEqual(result.decisions, []);
+  assert.deepEqual(result.standingPolicies, []);
+  assert.equal(result.supersededPoliciesFiltered, false);
+  assert.ok(calls.some((call) => call.method === "searchFacts"));
+  assert.ok(calls.every((call) => call.method !== "listDecisions"));
 });

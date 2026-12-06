@@ -467,3 +467,59 @@ test("publication names the missing daemon credential and does not read process.
   }
   assert.equal(called, false, "a process environment token must not reach the hosting API");
 });
+
+test("PR publication retries transient fetch failed / 502 / 429 via daemon-retry and converges without duplicate PRs", async (context) => {
+  const { input } = publicationFixture(context, "publication-transient-retry");
+  let attempts = 0;
+  let postCount = 0;
+  let createdOnServer = false;
+  let randomCalls = 0;
+  context.mock.method(Math, "random", () => {
+    randomCalls += 1;
+    return 0;
+  });
+  context.mock.method(globalThis, "fetch", async (url: string | URL, options: RequestInit = {}) => {
+    attempts += 1;
+    const method = options.method ?? "GET";
+    if (attempts === 1) {
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+      });
+    }
+    if (attempts === 2) return new Response("Bad Gateway", { status: 502 });
+    if (attempts === 3) return new Response("Too Many Requests", { status: 429 });
+    if (!String(url).includes("/pulls")) return Response.json({ default_branch: "main" });
+    if (method === "GET") {
+      return Response.json(
+        createdOnServer
+          ? [
+              {
+                number: 108,
+                html_url: "https://github.com/acme/repo/pull/108",
+                head: { sha: input.submittedCommitSha },
+              },
+            ]
+          : [],
+      );
+    }
+    if (method === "POST") {
+      postCount += 1;
+      createdOnServer = true;
+      // Simulate server creating PR #108 right before the response socket drops!
+      throw new TypeError("fetch failed", {
+        cause: Object.assign(new Error("Socket closed mid-response"), { code: "UND_ERR_SOCKET" }),
+      });
+    }
+    return Response.json({
+      number: 108,
+      html_url: "https://github.com/acme/repo/pull/108",
+      head: { sha: input.submittedCommitSha },
+    });
+  });
+
+  const published = await publishTaskWorkerBranch(input);
+  assert.equal(published.pullRequest?.url, "https://github.com/acme/repo/pull/108");
+  assert.equal(published.pullRequest?.headSha, input.submittedCommitSha);
+  assert.equal(postCount, 1, "interrupted POST must converge via GET/PATCH on retry without creating a second PR");
+  assert.ok(randomCalls >= 4, "transient retries must compute jittered backoff through exponentialBackoffMs");
+});

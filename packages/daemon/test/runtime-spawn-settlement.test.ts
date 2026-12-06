@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -13,7 +13,7 @@ import { runtimeMissionName } from "../src/daemon-host/runtime-spawn-mission.ts"
 import { createRuntimeInstanceDispatchState } from "../src/daemon-host/runtime-instance-selection.ts";
 import { openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { readAllPendingSteerReceipts, recordPendingSteerReceipt } from "../src/daemon-host/dispatch-steer-state.ts";
-import { runtimeResultText } from "../src/daemon-host/runtime-spawn-settlement.ts";
+import { exitNotificationCwd, runtimeResultText } from "../src/daemon-host/runtime-spawn-settlement.ts";
 import { publishExit } from "./runtime-spawn-settlement.fixtures.ts";
 import {
   attachActiveRuntime,
@@ -25,6 +25,20 @@ import type { ActiveRuntime, RuntimeAttemptTerminal } from "../src/daemon-host/r
 import { active, tasklessSettlementRuntime } from "./runtime-spawn-settlement.fixtures.ts";
 import { lifecycleReadFor } from "./dispatch-lifecycle-read.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+
+test("exit notification falls back to the repository root after a managed worktree is removed", () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "runtime-exit-notification-cwd-")),
+    worktree = path.join(rootDir, ".worktrees", ".review", "task", "commit");
+  try {
+    mkdirSync(worktree, { recursive: true });
+    assert.equal(exitNotificationCwd(worktree, rootDir), worktree);
+    removeTempRepository(path.join(rootDir, ".worktrees"));
+    assert.equal(existsSync(worktree), false);
+    assert.equal(exitNotificationCwd(worktree, rootDir), rootDir);
+  } finally {
+    removeTempRepository(rootDir);
+  }
+});
 
 test("path-like or textual runtime missions produce an actionable receipt without exposing the input", (context) => {
   const expectation =

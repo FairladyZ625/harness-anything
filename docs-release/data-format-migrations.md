@@ -55,7 +55,7 @@ The attach registry records `projection.terminal-materialization` as a read conc
 Fact, Decision, Task and Relation events and their content blobs are unchanged; no event migration
 or new conversion command is needed. The current SQLite projection schema is 39. PostgreSQL keeps its
 existing projection generation. The additive `document_history` and relation-hold indexes separate
-retained content from the current working set. Node policy filters only local follower output and
+retained content from the current working set. Node policy filters only the node-local materialized worktree and
 never appends a document retirement to shared history.
 
 Stop older writers before opening the repository with the new build. The existing projection-open
