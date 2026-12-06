@@ -1,15 +1,18 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -41,23 +44,23 @@ test("task submit refreshes worker artifacts and carries new worktree artifacts"
     );
   initRepo(rootDir);
   git(rootDir, "branch", "-M", "main");
-  writeFileSync(path.join(rootDir, ".gitignore"), "harness/\nledger-data/\n.harness/\n.worktrees/\n");
+  writeFileSync(path.join(rootDir, ".gitignore"), "harness/\nledger-data/\n.harness/\n.worktrees/\nnode_modules/\n");
   mkdirSync(path.join(rootDir, "tools"), { recursive: true });
-  mkdirSync(path.join(rootDir, "node_modules", "prettier", "bin"), { recursive: true });
+  mkdirSync(path.join(rootDir, "node_modules"));
+  const prettierBin = createRequire(import.meta.url).resolve("prettier/bin/prettier.cjs");
+  symlinkSync(path.dirname(path.dirname(prettierBin)), path.join(rootDir, "node_modules", "prettier"), "junction");
   writeFileSync(
-    path.join(rootDir, "node_modules", "prettier", "package.json"),
-    '{"name":"prettier","exports":{"./bin/prettier.cjs":"./bin/prettier.cjs"}}\n',
+    path.join(rootDir, "tools", "task-submit-preflight.json"),
+    JSON.stringify({
+      schema: "task-submit-preflight/v1",
+      format: { script: "tools/check-format.mjs", files: ["src/**/*.ts"] },
+    }),
   );
-  writeFileSync(path.join(rootDir, "node_modules", "prettier", "bin", "prettier.cjs"), "module.exports = {};\n");
-  writeFileSync(
+  copyFileSync(
+    new URL("../../../tools/check-format.mjs", import.meta.url),
     path.join(rootDir, "tools", "check-format.mjs"),
-    'import { readFileSync } from "node:fs";\n' +
-      'const files = process.argv.slice(process.argv.indexOf("--files") + 1);\n' +
-      'if (files.length !== 1 || files[0] !== "src/delivery.ts") process.exitCode = 2;\n' +
-      'else if (readFileSync(files[0], "utf8") === "export const delivered=true;\\n") { console.error("Format check failed [FORMAT_CHECK_FAILED]: src/delivery.ts"); process.exitCode = 1; }\n',
   );
-  git(rootDir, "add", ".gitignore", "tools/check-format.mjs");
-  git(rootDir, "add", "-f", "node_modules/prettier/package.json", "node_modules/prettier/bin/prettier.cjs");
+  git(rootDir, "add", ".gitignore", "tools/check-format.mjs", "tools/task-submit-preflight.json");
   git(rootDir, "commit", "-qm", "test: fixture exclusions");
   mkdirSync(ledger);
   initRepo(ledger);

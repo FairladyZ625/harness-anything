@@ -2,13 +2,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { checkFormat, FORMAT_GLOB } from "./check-format.mjs";
+import { FORMAT_GLOB } from "./check-format.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const checker = path.join(repositoryRoot, "tools/check-format.mjs");
+const prettierBin = createRequire(import.meta.url).resolve("prettier/bin/prettier.cjs");
 
 // A scrubbed fixture repository: only the pinned Prettier config and the files a case
 // writes. No .gitignore, no .gitattributes, so each case isolates the property it names.
@@ -21,36 +23,11 @@ function fixture(t) {
     writeFileSync(path.join(root, file), body);
   };
   write("package.json", '{"type":"module"}\n');
-  write(
-    "node_modules/prettier/package.json",
-    '{"name":"prettier","exports":{"./bin/prettier.cjs":"./bin/prettier.cjs"}}\n',
-  );
-  write(
-    "node_modules/prettier/bin/prettier.cjs",
-    `const { readFileSync, readdirSync, statSync } = require("node:fs");
-const path = require("node:path");
-const stdinAt = process.argv.indexOf("--stdin-filepath");
-if (stdinAt >= 0) {
-  if (/const value=\\{a:1,b:2\\}/.test(readFileSync(0, "utf8"))) {
-    console.error("(stdin)");
-    process.exitCode = 1;
-  }
-} else {
-  const files = process.argv.slice(process.argv.indexOf("--") + 1);
-  const sourceFiles = (directory) => readdirSync(directory).flatMap((name) => {
-    const target = path.join(directory, name);
-    if (["node_modules", "dist"].includes(name)) return [];
-    return statSync(target).isDirectory() ? sourceFiles(target) : /\\.(ts|tsx|js|mjs)$/.test(name) ? [target] : [];
-  });
-  const targets = files[0] === "**/*.{ts,tsx,js,mjs}" ? sourceFiles(process.cwd()) : files;
-  const dirty = targets.filter((file) => /const value=\\{a:1,b:2\\}/.test(readFileSync(file, "utf8")));
-  if (dirty.length) { console.error("Checking formatting...\\n" + dirty.map((file) => "[warn] " + file).join("\\n")); process.exitCode = 1; }
-  else console.log("Checking formatting...\\nAll matched files use Prettier code style!");
-}
-`,
-  );
   const run = (args = []) => {
-    const result = spawnSync(process.execPath, [checker, ...args], { cwd: root, encoding: "utf8" });
+    const result = spawnSync(process.execPath, [checker, "--prettier-bin", prettierBin, ...args], {
+      cwd: root,
+      encoding: "utf8",
+    });
     return { status: result.status, output: `${result.stdout}${result.stderr}` };
   };
   return { root, write, run };
@@ -87,10 +64,6 @@ test("incremental mode checks only the named changed files", (t) => {
 
   const result = f.run(["--files", "src/clean.ts"]);
 
-  if (result.output.includes("Preflight skipped: local Prettier is unavailable.")) {
-    assert.equal(result.status, 0, result.output);
-    return;
-  }
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /1 changed file/u);
 });
@@ -108,11 +81,25 @@ test("a fixture without Prettier degrades with an explicit warning", (t) => {
   const f = fixture(t);
   f.write("src/dirty.ts", DIRTY);
 
-  const result = checkFormat({ rootDir: f.root, files: ["src/dirty.ts"], prettierBin: null });
+  const localChecker = path.join(f.root, "check-format.mjs");
+  copyFileSync(checker, localChecker);
+  const result = spawnSync(process.execPath, [localChecker, "--files", "src/dirty.ts"], {
+    cwd: f.root,
+    encoding: "utf8",
+  });
 
-  assert.equal(result.ok, true);
-  assert.equal(result.skipped, true);
-  assert.match(result.output, /Prettier is unavailable/u);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /Preflight skipped: Local Prettier is unavailable/u);
+});
+
+test("an unreadable commit produces a checker diagnostic", (t) => {
+  const f = fixture(t);
+  f.write("src/clean.ts", CLEAN);
+
+  const result = f.run(["--commit", "a".repeat(40), "--files", "src/clean.ts"]);
+
+  assert.equal(result.status, 2, result.output);
+  assert.match(result.output, /Cannot read commit/u);
 });
 
 for (const file of ["src/a.ts", "src/a.tsx", "tools/a.mjs", "packages/demo/test/a.js"]) {
@@ -144,8 +131,9 @@ test("a CRLF checkout of formatted source stays green, so the gate judges layout
 
 test("gitignored build output and dependencies stay out of the gate", (t) => {
   const f = fixture(t);
-  writeFileSync(path.join(f.root, ".gitignore"), "dist/\nnode_modules/\n");
+  f.write(".gitignore", "dist/\nnode_modules/\nignored-output/\n");
   f.write("dist/generated.ts", DIRTY);
+  f.write("ignored-output/generated.ts", DIRTY);
   f.write("node_modules/dep/index.js", DIRTY);
   f.write("src/clean.ts", CLEAN);
 

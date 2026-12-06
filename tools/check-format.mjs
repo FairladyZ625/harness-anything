@@ -79,7 +79,9 @@ function checkCommitBlobs(rootDir, prettierBin, blobs) {
         windowsHide: true,
       },
     );
-    if (result.status !== 0) dirty.push(`[warn] ${filePath}`);
+    if (result.status === 1) dirty.push(`[warn] ${filePath}`);
+    else if (result.status !== 0)
+      return { ok: false, status: 2, skipped: false, output: `Prettier could not check ${filePath}.` };
   }
   return dirty.length === 0
     ? {
@@ -99,24 +101,29 @@ export function checkFormat({
   prettierBin: suppliedPrettierBin,
 } = {}) {
   const allowSkip = files !== undefined;
-  let selectedFiles = files?.filter(
+  const selectedFiles = files?.filter(
     (file) => FORMAT_FILE.test(file) && (commit || existsSync(path.join(rootDir, file))),
   );
   if (selectedFiles?.length === 0)
     return { ok: true, skipped: true, status: 0, output: "No existing JavaScript or TypeScript files to check." };
   let prettierBin = suppliedPrettierBin;
   if (prettierBin === undefined) {
-    try {
-      prettierBin = createRequire(path.join(rootDir, "package.json")).resolve("prettier/bin/prettier.cjs");
-    } catch {
+    const anchors = allowSkip ? [path.join(rootDir, "package.json"), import.meta.url] : [import.meta.url];
+    for (const anchor of anchors) {
+      try {
+        prettierBin = createRequire(anchor).resolve("prettier/bin/prettier.cjs");
+        break;
+      } catch (error) {
+        if (error?.code !== "MODULE_NOT_FOUND" && error?.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error;
+      }
+    }
+    if (prettierBin === undefined) {
       const output = "Local Prettier is unavailable.";
       return allowSkip
         ? { ok: true, skipped: true, status: 0, output: `Preflight skipped: ${output}` }
         : { ok: false, skipped: false, status: 2, output };
     }
   }
-  if (prettierBin === null)
-    return { ok: true, skipped: true, status: 0, output: "Preflight skipped: local Prettier is unavailable." };
   if (commit && selectedFiles) {
     const cleanWorktree =
       selectedFiles.every((file) => existsSync(path.join(rootDir, file))) &&
@@ -126,14 +133,11 @@ export function checkFormat({
       }).status === 0;
     if (!cleanWorktree) {
       const blobs = readCommitBlobs(rootDir, commit, selectedFiles);
-      if (blobs !== null) {
-        if (blobs.length === 0)
-          return { ok: true, skipped: true, status: 0, output: "No existing JavaScript or TypeScript files to check." };
-        return checkCommitBlobs(rootDir, prettierBin, blobs);
-      }
-      selectedFiles = selectedFiles.filter((file) => existsSync(path.join(rootDir, file)));
-      if (selectedFiles.length === 0)
+      if (blobs === null)
+        return { ok: false, skipped: false, status: 2, output: `Cannot read commit ${commit} for format preflight.` };
+      if (blobs.length === 0)
         return { ok: true, skipped: true, status: 0, output: "No existing JavaScript or TypeScript files to check." };
+      return checkCommitBlobs(rootDir, prettierBin, blobs);
     }
   }
   const result = spawnSync(
@@ -194,7 +198,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.reso
     if (result.skipped) console.warn(result.output);
     else if (result.ok)
       console.log(`Format check passed (${files ? `${files.length} changed file(s)` : FORMAT_GLOB}).`);
-    else {
+    else if (result.status === 1) {
       if (result.output) console.error(result.output);
       const targets = files?.length
         ? files.map((file) => `"${file.replaceAll('"', '\\"')}"`).join(" ")
@@ -203,6 +207,9 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.reso
         `Format check failed [FORMAT_CHECK_FAILED]: run \`npx prettier --write ${targets}\` and commit the result.`,
       );
       process.exitCode = 1;
+    } else {
+      console.error(result.output || "Format checker could not run.");
+      process.exitCode = 2;
     }
   }
 }

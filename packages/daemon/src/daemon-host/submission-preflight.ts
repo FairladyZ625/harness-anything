@@ -1,130 +1,108 @@
 import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { isNonEmptyString, isRecord } from "@harness-anything/kernel/internal/domain/contract-validation.ts";
+import { normalizeRelativeDocumentPath } from "@harness-anything/kernel/internal/layout/portable-path.ts";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import type { PreparedSubmissionDelivery } from "./submission-delivery.ts";
 import { runProcessExitAsync } from "./process-port.ts";
 
-function localPrettierAvailable(anchor: string): boolean {
-  try {
-    createRequire(anchor).resolve("prettier/bin/prettier.cjs");
-    return true;
-  } catch (error) {
-    if (
-      typeof error === "object" &&
-      error !== null &&
-      "code" in error &&
-      (error.code === "MODULE_NOT_FOUND" || error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED")
-    )
-      return false;
-    throw error;
-  }
+const manifestPath = "tools/task-submit-preflight.json";
+const schema = "task-submit-preflight/v1";
+
+type Watch = { readonly files: readonly string[]; readonly script: string };
+type Hint = Watch & { readonly message: string };
+type Manifest = { readonly format?: Watch; readonly hints: readonly Hint[] };
+
+function watch(value: unknown): Watch | null {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.files) ||
+    !value.files.length ||
+    !value.files.every(isNonEmptyString) ||
+    !isNonEmptyString(value.script)
+  )
+    return null;
+  return { files: value.files, script: normalizeRelativeDocumentPath(value.script) };
 }
 
-function locatePrettierForRepository(
-  repositoryRoot: string,
-  hostAnchor: string,
-): { readonly available: boolean; readonly fallbackBin: string | undefined } {
-  const packageManifest = path.join(repositoryRoot, "package.json"),
-    prettierConfig = path.join(repositoryRoot, "prettier.config.mjs");
-  if (localPrettierAvailable(packageManifest)) return { available: true, fallbackBin: undefined };
-  const configuredRepository = existsSync(prettierConfig) && existsSync(packageManifest);
-  if (configuredRepository && localPrettierAvailable(hostAnchor)) {
-    return { available: true, fallbackBin: createRequire(hostAnchor).resolve("prettier/bin/prettier.cjs") };
+async function readManifest(root: string): Promise<Manifest | { readonly kind: "absent" }> {
+  let body: string;
+  try {
+    body = await readFile(path.join(root, manifestPath), "utf8");
+  } catch (error) {
+    if (isRecord(error) && (error.code === "ENOENT" || error.code === "ENOTDIR")) return { kind: "absent" };
+    throw error;
   }
-  return { available: false, fallbackBin: undefined };
+  const value: unknown = JSON.parse(body);
+  if (!isRecord(value) || value.schema !== schema || (value.hints !== undefined && !Array.isArray(value.hints)))
+    throw new Error(`Expected ${schema}.`);
+  const format = value.format === undefined ? undefined : watch(value.format);
+  if (format === null) throw new Error("format requires a repository-relative script and nonempty file globs.");
+  const hints: Hint[] = [];
+  for (const entry of value.hints ?? []) {
+    const rule = watch(entry);
+    if (!rule || !isRecord(entry) || !isNonEmptyString(entry.message))
+      throw new Error("Each hint requires a repository-relative script, nonempty file globs and a message.");
+    hints.push({ ...rule, message: entry.message });
+  }
+  return { ...(format ? { format } : {}), hints };
+}
+
+function matches(file: string, rule: Watch): boolean {
+  return rule.files.some((pattern) => path.posix.matchesGlob(file, pattern));
 }
 
 export async function runSubmitPreflight(
-  delivery: PreparedSubmissionDelivery,
+  repositoryRoot: string,
+  delivery: Pick<PreparedSubmissionDelivery, "facts" | "repositoryRoot">,
   cellCodedError: RepoCellApiContext["extracted"]["cellCodedError"],
-  hostPrettierAnchor: string = import.meta.url,
 ): Promise<readonly string[]> {
-  const changedFiles = delivery.facts?.changedFiles ?? [],
-    commitSha = delivery.facts?.commitSha,
-    hasCommit = Boolean(commitSha),
-    candidateFiles = commitSha ? (delivery.facts?.deliverables ?? changedFiles) : changedFiles,
-    sourceFiles = candidateFiles.filter(
-      (file) =>
-        /\.(?:ts|tsx|js|mjs)$/u.test(file) && (hasCommit || existsSync(path.join(delivery.repositoryRoot, file))),
-    ),
-    warnings: string[] = [];
-  if (sourceFiles.length > 0) {
-    const checker = path.join(delivery.repositoryRoot, "tools", "check-format.mjs");
-    if (!existsSync(checker))
-      warnings.push("Format preflight skipped: tools/check-format.mjs is unavailable in this repository.");
-    else {
-      const prettier = locatePrettierForRepository(delivery.repositoryRoot, hostPrettierAnchor);
-      if (!prettier.available)
-        warnings.push("Format preflight skipped: local Prettier is unavailable in this repository.");
-      else {
-        const args = [
-            checker,
-            ...(commitSha ? ["--commit", commitSha] : []),
-            ...(prettier.fallbackBin ? ["--prettier-bin", prettier.fallbackBin] : []),
-            "--files",
-            ...sourceFiles,
-          ],
-          deadline = AbortSignal.timeout(5_000);
-        let result;
-        try {
-          result = await runProcessExitAsync(
-            process.execPath,
-            args,
-            delivery.repositoryRoot,
-            undefined,
-            undefined,
-            deadline,
-            { maxBuffer: 256 * 1024 },
-          );
-        } catch (error) {
-          if (!deadline.aborted) throw error;
-          warnings.push("Format preflight skipped: local Prettier exceeded the 5 second limit.");
-          warnings.push(...submitGenerationHints(changedFiles, delivery.repositoryRoot));
-          return warnings;
-        }
-        const output = `${result.stdout}${result.stderr}`.trim();
-        if (result.exitCode !== 0) {
-          const repairFiles = sourceFiles.map((file) => `"${file.replaceAll('"', '\\"')}"`).join(" ");
-          throw cellCodedError(
-            "invalid_submission",
-            `Changed JavaScript/TypeScript files failed the submit format preflight. ${output} ` +
-              `Run \`npx prettier --write ${repairFiles}\`, then commit the formatted files and retry ha task submit.`,
-          );
-        }
-        if (output.includes("Preflight skipped:")) warnings.push(output);
-      }
-    }
-  }
-  warnings.push(...submitGenerationHints(changedFiles, delivery.repositoryRoot));
-  return warnings;
-}
+  const { facts, repositoryRoot: deliveryRoot } = delivery;
+  if (!facts?.commitSha) return [];
+  const changed = facts.changedFiles ?? facts.deliverables;
+  if (!changed.length) return [];
 
-export function submitGenerationHints(changedFiles: readonly string[], repositoryRoot?: string): readonly string[] {
-  const hints: string[] = [],
-    protocolGenerator = repositoryRoot
-      ? existsSync(path.join(repositoryRoot, "tools/generate-task-action-protocol.mjs"))
-      : true,
-    ontologyGenerator = repositoryRoot
-      ? existsSync(path.join(repositoryRoot, "tools/refresh-ontology-facets.mjs"))
-      : true;
-  if (
-    protocolGenerator &&
-    changedFiles.some((file) =>
-      /^(?:tools\/generate-task-action-protocol\.mjs|packages\/(?:kernel\/src\/domain\/(?:entity-kind-registry|settings|task-action-(?:contract|input))\.ts|preset\/src\/(?:preset-command-contract\.ts|(?:task-action|task-create|settings-field)-projection\.generated\.ts)))$/u.test(
-        file,
-      ),
-    )
-  )
-    hints.push("Deterministic projection check may be needed: node tools/generate-task-action-protocol.mjs --check");
-  if (
-    ontologyGenerator &&
-    changedFiles.some((file) =>
-      /^(?:tools\/refresh-ontology-facets\.mjs|packages\/kernel\/src\/domain\/(?:action-source-facets(?:\.generated\.ts|\/.*)|source-contract-facets\/.*))$/u.test(
-        file,
-      ),
-    )
-  )
-    hints.push("Ontology facet consistency check may be needed: npm run harness:check-ontology-facets");
-  return hints;
+  let manifest: Awaited<ReturnType<typeof readManifest>>;
+  try {
+    manifest = await readManifest(repositoryRoot);
+  } catch (error) {
+    throw cellCodedError("invalid_submission", `Cannot use ${manifestPath}: ${String(error)}`);
+  }
+  if ("kind" in manifest) return [];
+  const warnings = manifest.hints
+    .filter((rule) => changed.some((file) => matches(file, rule)) && existsSync(path.join(repositoryRoot, rule.script)))
+    .map((rule) => rule.message);
+  const format = manifest.format;
+  if (!format) return warnings;
+  const files = facts.deliverables.filter((file) => matches(file, format));
+  if (!files.length) return warnings;
+
+  // Checker contract: exit 1 rejects the cut with its repair command; stderr on success
+  // reports a skip or warning. Other exits report checker errors without a format verdict.
+  const checker = path.join(repositoryRoot, format.script);
+  if (!existsSync(checker)) return [...warnings, `Format preflight skipped: ${format.script} is unavailable.`];
+  const deadline = AbortSignal.timeout(5_000);
+  let result;
+  try {
+    result = await runProcessExitAsync(
+      process.execPath,
+      [checker, "--commit", facts.commitSha, "--files", ...files],
+      deliveryRoot,
+      undefined,
+      undefined,
+      deadline,
+      { maxBuffer: 256 * 1024 },
+    );
+  } catch (error) {
+    if (!deadline.aborted) throw error;
+    return [...warnings, "Format preflight skipped: the checker exceeded the 5 second limit."];
+  }
+  const output = `${result.stdout}${result.stderr}`.trim();
+  if (result.exitCode === 1) {
+    throw cellCodedError("invalid_submission", `Changed files failed the submit format preflight. ${output}`);
+  }
+  if (result.exitCode !== 0)
+    return [...warnings, `Format preflight skipped: ${format.script} exited ${String(result.exitCode)}. ${output}`];
+  return result.stderr.trim() ? [...warnings, result.stderr.trim()] : warnings;
 }

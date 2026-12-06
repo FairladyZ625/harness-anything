@@ -118,7 +118,11 @@ export async function prepareTaskSubmission(
     binding.source,
   ).then(
     async (delivery) => {
-      const preflightWarnings = await runSubmitPreflight(delivery, context.extracted.cellCodedError);
+      const preflightWarnings = await runSubmitPreflight(
+        context.extracted.rootDir,
+        delivery,
+        context.extracted.cellCodedError,
+      );
       return {
         delivery: {
           ...delivery,

@@ -5,131 +5,146 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
-import { runSubmitPreflight, submitGenerationHints } from "../src/daemon-host/submission-preflight.ts";
+import { runSubmitPreflight } from "../src/daemon-host/submission-preflight.ts";
+
+const commit = "a".repeat(40);
+const format = { script: "checks/style.mjs", files: ["src/**/*.{ts,tsx}"] };
 
 function fixture(t: test.TestContext) {
   const root = mkdtempSync(path.join(tmpdir(), "submit-preflight-"));
   t.after(() => removeTempRepository(root));
-  return root;
-}
-
-function installPrettierFixture(root: string) {
-  const prettier = path.join(root, "node_modules", "prettier", "bin");
-  mkdirSync(prettier, { recursive: true });
-  writeFileSync(
-    path.join(root, "node_modules", "prettier", "package.json"),
-    '{"name":"prettier","exports":{"./bin/prettier.cjs":"./bin/prettier.cjs"}}\n',
-  );
-  writeFileSync(
-    path.join(prettier, "prettier.cjs"),
-    'const fs = require("node:fs");\n' +
-      "const file = process.argv.at(-1);\n" +
-      'process.exitCode = fs.readFileSync(file, "utf8").includes("value={a:1}") ? 1 : 0;\n',
-  );
-}
-
-function delivery(root: string, changedFiles: readonly string[]) {
-  return { repositoryRoot: root, facts: { changedFiles } } as Parameters<typeof runSubmitPreflight>[0];
-}
-
-function codedError(_code: string, message: string) {
-  return Object.assign(new Error(message), { code: "invalid_submission" });
-}
-
-test("unavailable checker degrades with a visible warning for a repository diff", async (t) => {
-  const root = fixture(t);
-  writeFileSync(path.join(root, "main.ts"), "export const value = 1;\n");
-
-  const warnings = await runSubmitPreflight(delivery(root, ["main.ts"]), codedError);
-
-  assert.match(warnings.join("\n"), /tools\/check-format\.mjs is unavailable/u);
-});
-
-test("format preflight rejection carries a repair command before the cut can be published", async (t) => {
-  const root = fixture(t),
-    tools = path.join(root, "tools");
-  mkdirSync(tools);
-  installPrettierFixture(root);
-  writeFileSync(path.join(root, "main.ts"), "const value={a:1};\n");
-  writeFileSync(
-    path.join(tools, "check-format.mjs"),
-    'console.error("Format check failed [FORMAT_CHECK_FAILED]: src/main.ts"); process.exitCode = 1;\n',
-  );
-
-  await assert.rejects(runSubmitPreflight(delivery(root, ["main.ts"]), codedError), /npx prettier --write/u);
-});
-
-test("non JavaScript and TypeScript changes do not launch the checker", async (t) => {
-  const root = fixture(t),
-    tools = path.join(root, "tools");
-  mkdirSync(tools);
-  writeFileSync(path.join(tools, "check-format.mjs"), 'throw new Error("should not run");\n');
-
-  assert.deepEqual(await runSubmitPreflight(delivery(root, ["README.md"]), codedError), []);
-});
-
-test("a minimal repository fixture without local Prettier degrades without running its checker", async (t) => {
-  const root = fixture(t),
-    tools = path.join(root, "tools");
-  mkdirSync(tools);
-  writeFileSync(path.join(root, "main.ts"), "const value={a:1};\n");
-  writeFileSync(path.join(tools, "check-format.mjs"), 'throw new Error("should not run");\n');
-
-  const warnings = await runSubmitPreflight(delivery(root, ["main.ts"]), codedError);
-
-  assert.match(warnings.join("\n"), /local Prettier is unavailable/u);
-});
-
-test("remote commit delivery checks committed deliverables even when absent from the center working tree", async (t) => {
-  const root = fixture(t),
-    tools = path.join(root, "tools");
-  mkdirSync(tools);
-  installPrettierFixture(root);
-  writeFileSync(
-    path.join(tools, "check-format.mjs"),
-    "const argv = process.argv.slice(2);\n" +
-      'if (argv[0] !== "--commit" || argv[1] !== "a".repeat(40) || argv[2] !== "--files" || argv[3] !== "src/edge-only.ts") process.exitCode = 2;\n' +
-      'else { console.error("Format check failed [FORMAT_CHECK_FAILED]: src/edge-only.ts"); process.exitCode = 1; }\n',
-  );
-  const remoteDelivery = {
-    repositoryRoot: root,
-    facts: {
-      commitSha: "a".repeat(40),
-      deliverables: ["src/edge-only.ts"],
-      changedFiles: ["src/edge-only.ts", "src/deleted.ts"],
+  const write = (file: string, body: string) => {
+    const target = path.join(root, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  return {
+    root,
+    write,
+    configure(config: object) {
+      write("tools/task-submit-preflight.json", JSON.stringify({ schema: "task-submit-preflight/v1", ...config }));
     },
-  } as Parameters<typeof runSubmitPreflight>[0];
+  };
+}
 
-  await assert.rejects(runSubmitPreflight(remoteDelivery, codedError), /npx prettier --write "src\/edge-only\.ts"/u);
+function delivery(root: string, deliverables: readonly string[], changedFiles = deliverables) {
+  return { repositoryRoot: root, facts: { commitSha: commit, changedFiles, deliverables, outputs: [] } };
+}
+
+function codedError(code: string, message: string) {
+  return Object.assign(new Error(message), { code });
+}
+
+test("a same-named checker does not opt an undeclared repository into submit preflight", async (t) => {
+  const f = fixture(t);
+  f.write("tools/check-format.mjs", 'throw new Error("implicit checker ran");\n');
+
+  assert.deepEqual(await runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), []);
 });
 
-test("configured repository without worktree Prettier falls back to the host Prettier binary", async (t) => {
-  const root = fixture(t),
-    hostRoot = fixture(t),
-    tools = path.join(root, "tools");
-  mkdirSync(tools);
-  installPrettierFixture(hostRoot);
-  writeFileSync(path.join(root, "package.json"), '{"name":"repo-under-test"}\n');
-  writeFileSync(path.join(root, "prettier.config.mjs"), "export default {};\n");
-  writeFileSync(path.join(root, "main.ts"), "export const value = 1;\n");
-  writeFileSync(
-    path.join(tools, "check-format.mjs"),
-    "const argv = process.argv.slice(2);\n" +
-      'if (argv[0] !== "--prettier-bin" || !argv[1]?.endsWith("prettier.cjs") || argv[2] !== "--files" || argv[3] !== "main.ts") process.exitCode = 2;\n',
+test("a declared but missing checker degrades with a visible warning", async (t) => {
+  const f = fixture(t);
+  f.configure({ format });
+
+  assert.deepEqual(await runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), [
+    "Format preflight skipped: checks/style.mjs is unavailable.",
+  ]);
+});
+
+test("format preflight rejection carries the declared checker's repair command", async (t) => {
+  const f = fixture(t);
+  f.configure({ format });
+  f.write(
+    format.script,
+    'console.error("FORMAT_CHECK_FAILED: npx prettier --write src/main.ts"); process.exitCode = 1;\n',
+  );
+
+  await assert.rejects(runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), {
+    code: "invalid_submission",
+    message: /FORMAT_CHECK_FAILED: npx prettier --write src\/main\.ts/u,
+  });
+});
+
+test("non-source changes do not launch the declared checker", async (t) => {
+  const f = fixture(t);
+  f.configure({ format });
+  f.write(format.script, "process.exitCode = 1;\n");
+
+  assert.deepEqual(await runSubmitPreflight(f.root, delivery(f.root, ["README.md"]), codedError), []);
+});
+
+test("ledger-only submissions do not read the manifest", async (t) => {
+  const f = fixture(t);
+  f.write("tools/task-submit-preflight.json", "invalid JSON");
+
+  assert.deepEqual(await runSubmitPreflight(f.root, { repositoryRoot: f.root, facts: null }, codedError), []);
+});
+
+test("missing Prettier produces the checker's warning and allows submit", async (t) => {
+  const f = fixture(t);
+  f.configure({ format });
+  f.write(format.script, 'console.warn("Preflight skipped: Local Prettier is unavailable.");\n');
+
+  assert.deepEqual(await runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), [
+    "Preflight skipped: Local Prettier is unavailable.",
+  ]);
+});
+
+test("checker errors carry a diagnostic without claiming a format failure", async (t) => {
+  const f = fixture(t);
+  f.configure({ format });
+  f.write(format.script, 'console.error("Cannot read commit."); process.exitCode = 2;\n');
+
+  assert.deepEqual(await runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), [
+    "Format preflight skipped: checks/style.mjs exited 2. Cannot read commit.",
+  ]);
+});
+
+test("the registered repository controls the checker for a different delivery checkout", async (t) => {
+  const center = fixture(t),
+    edge = fixture(t);
+  center.configure({ format });
+  edge.configure({ format: { ...format, script: "checks/edge.mjs" } });
+  edge.write(format.script, "process.exitCode = 1;\n");
+  edge.write("checks/edge.mjs", "process.exitCode = 1;\n");
+  edge.write("delivery-marker", "edge");
+  center.write(
+    format.script,
+    'import assert from "node:assert/strict";\n' +
+      'import { readFileSync } from "node:fs";\n' +
+      'assert.equal(readFileSync("delivery-marker", "utf8"), "edge");\n' +
+      `assert.deepEqual(process.argv.slice(2), ${JSON.stringify(["--commit", commit, "--files", "src/added.ts"])});\n`,
   );
 
   assert.deepEqual(
-    await runSubmitPreflight(delivery(root, ["main.ts"]), codedError, path.join(hostRoot, "package.json")),
+    await runSubmitPreflight(
+      center.root,
+      delivery(edge.root, ["src/added.ts", "README.md"], ["src/added.ts", "README.md", "src/deleted.ts"]),
+      codedError,
+    ),
     [],
   );
 });
 
-test("submit hints at deterministic projections only when their source or output paths changed", () => {
-  assert.deepEqual(submitGenerationHints(["packages/preset/src/preset-command-contract.ts"]), [
-    "Deterministic projection check may be needed: node tools/generate-task-action-protocol.mjs --check",
-  ]);
-  assert.deepEqual(submitGenerationHints(["packages/kernel/src/domain/action-source-facets.generated.ts"]), [
-    "Ontology facet consistency check may be needed: npm run harness:check-ontology-facets",
-  ]);
-  assert.deepEqual(submitGenerationHints(["packages/daemon/src/daemon-host/repo-cell-submit.ts"]), []);
+test("configured hints match changed and deleted paths when the generator is available", async (t) => {
+  const f = fixture(t);
+  f.configure({
+    hints: [{ script: "checks/refresh.mjs", files: ["schema/**/*.json"], message: "Run node checks/refresh.mjs" }],
+  });
+  const deleted = delivery(f.root, [], ["schema/deleted.json"]);
+
+  assert.deepEqual(await runSubmitPreflight(f.root, deleted, codedError), []);
+  f.write("checks/refresh.mjs", "throw new Error('hints do not execute the generator');\n");
+  assert.deepEqual(await runSubmitPreflight(f.root, deleted, codedError), ["Run node checks/refresh.mjs"]);
+  assert.deepEqual(await runSubmitPreflight(f.root, delivery(f.root, ["README.md"]), codedError), []);
+});
+
+test("an invalid manifest has a coded diagnostic", async (t) => {
+  const f = fixture(t);
+  f.configure({ format: { ...format, script: "../checker.mjs" } });
+
+  await assert.rejects(runSubmitPreflight(f.root, delivery(f.root, ["src/main.ts"]), codedError), {
+    code: "invalid_submission",
+    message: /Cannot use tools\/task-submit-preflight\.json/u,
+  });
 });
