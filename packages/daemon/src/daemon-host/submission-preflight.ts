@@ -4,6 +4,10 @@ import path from "node:path";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import type { PreparedSubmissionDelivery } from "./submission-delivery.ts";
 
+function isSpawnTimeout(error: Error | undefined): boolean {
+  return error !== undefined && "code" in error && error.code === "ETIMEDOUT";
+}
+
 export function runSubmitPreflight(
   delivery: PreparedSubmissionDelivery,
   cellCodedError: RepoCellApiContext["extracted"]["cellCodedError"],
@@ -24,8 +28,9 @@ export function runSubmitPreflight(
         timeout: 5_000,
         maxBuffer: 256 * 1024,
       });
-      const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim();
-      if (result.status !== 0 && result.error?.code !== "ETIMEDOUT") {
+      const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim(),
+        timedOut = isSpawnTimeout(result.error);
+      if (result.status !== 0 && !timedOut) {
         const repairFiles = sourceFiles.map((file) => `"${file.replaceAll('"', '\\"')}"`).join(" ");
         throw Object.assign(
           cellCodedError(
@@ -36,8 +41,7 @@ export function runSubmitPreflight(
           { nextAction: `npx prettier --write ${repairFiles}` },
         );
       }
-      if (result.error?.code === "ETIMEDOUT")
-        warnings.push("Format preflight skipped: local Prettier exceeded the 5 second limit.");
+      if (timedOut) warnings.push("Format preflight skipped: local Prettier exceeded the 5 second limit.");
       else if (output.includes("Preflight skipped:")) warnings.push(output);
     }
   }
