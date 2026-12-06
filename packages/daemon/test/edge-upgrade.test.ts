@@ -819,7 +819,7 @@ test("runEdgeUpgrade --auto records circuit break after rollback so second trigg
     policy: loaded.policy,
     policyDiagnostic: loaded.diagnostic,
     localBuildCommit: COMMIT_A,
-    warnings: [{ repoId: fixture.repoId, centerBuildCommit: COMMIT_B, localBuildCommit: COMMIT_A }],
+    centerBuilds: [{ repoId: fixture.repoId, centerBuildCommit: COMMIT_B }],
     firstDriftObservedAtMs: null,
     observedTargetCommit: null,
     nowMs: Date.now(),

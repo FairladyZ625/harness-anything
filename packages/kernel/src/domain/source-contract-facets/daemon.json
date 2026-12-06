@@ -1520,10 +1520,10 @@
       {
         "id": "daemon/src/gui-s3-control.ts#validateRuntimeSpawnReceipt",
         "symbol": "packages/daemon/src/daemon-host/gui-s3-control.ts#validateRuntimeSpawnReceipt",
-        "explain": "GUI S3 control wire-response validator for `runtime-spawn` `command-receipt/v2` envelopes, accepting optional boolean steerSupported from current and previous peers, and delegating committed cut/facet invariants to kernel `validateReceiptAcceptance`.",
+        "explain": "GUI S3 control wire-response validator for `runtime-spawn` `command-receipt/v2` envelopes, accepting optional git facet in no-Git/fleet mode and optional boolean steerSupported from current and previous peers, while delegating committed cut/facet invariants to kernel `validateReceiptAcceptance`.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#validateRuntimeSpawnReceipt:61d0638547073a88ae47c8e315c87500",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/gui-s3-control.ts#validateRuntimeSpawnReceipt:6b63d3b80c882316c74c1ba9758ade67",
             "route": "packages/daemon/src/daemon-host/gui-s3-control.ts#validateRuntimeSpawnReceipt"
           }
         ],

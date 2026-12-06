@@ -376,7 +376,7 @@ test(
       daemonId,
       now: () => new Date().toISOString(),
       localBuildCommit: () => checkout.commitA,
-      warnings: () => [{ repoId, centerBuildCommit: checkout.commitB, localBuildCommit: checkout.commitA }],
+      centerBuilds: () => [{ repoId, centerBuildCommit: checkout.commitB }],
       activity: () => ({ activeRuntimeCount: 0, activeDispatchStreamCount: 0 }),
       launchUpgrade: async (req) => {
         launchedTargets.push(req.targetCommit);

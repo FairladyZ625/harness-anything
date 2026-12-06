@@ -1,8 +1,10 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createServer, type TLSSocket } from "node:tls";
 import test from "node:test";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
@@ -16,9 +18,19 @@ import {
 } from "../src/daemon-host/edge-auto-upgrade-config.ts";
 import {
   decideEdgeAutoUpgrade,
+  defaultCommitIsAncestor,
+  openDaemonEdgeAutoUpgradeService,
   openEdgeAutoUpgradeLoop,
   type EdgeAutoUpgradeLaunchRequest,
 } from "../src/daemon-host/edge-auto-upgrade.ts";
+import {
+  FLEET_CHUNK_BYTES,
+  FLEET_FRAME_BYTES,
+  FleetUtf8LineDecoder,
+  parseFleetFrame,
+  serializeFleetFrame,
+} from "../src/daemon-host/fleet/command-protocol.ts";
+import { runFleetReplicaStream, type FleetVersionWarning } from "../src/daemon-host/fleet/peer.ts";
 import { openNodeAutoClaimLoop } from "../src/daemon-host/node-auto-claim.ts";
 import { DEFAULT_NODE_AUTO_CLAIM_POLICY, writeNodeAutoClaimPolicy } from "../src/daemon-host/node-auto-claim-config.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host-open.ts";
@@ -134,7 +146,7 @@ test("decideEdgeAutoUpgrade covers every branch deterministically", () => {
     policy: enabledPolicy,
     policyDiagnostic: "valid" as const,
     localBuildCommit: COMMIT_A,
-    warnings: [{ repoId: "repo-1", centerBuildCommit: COMMIT_B, localBuildCommit: COMMIT_A }],
+    centerBuilds: [{ repoId: "repo-1", centerBuildCommit: COMMIT_B }],
     firstDriftObservedAtMs: nowMs - 65_000,
     observedTargetCommit: COMMIT_B,
     nowMs,
@@ -148,20 +160,48 @@ test("decideEdgeAutoUpgrade covers every branch deterministically", () => {
   );
   assert.equal(decideEdgeAutoUpgrade({ ...baseInput, policyDiagnostic: "invalid_json" }).decision, "disabled");
 
-  assert.equal(decideEdgeAutoUpgrade({ ...baseInput, warnings: [] }).decision, "up_to_date");
+  assert.equal(decideEdgeAutoUpgrade({ ...baseInput, centerBuilds: [] }).decision, "up_to_date");
   assert.equal(
     decideEdgeAutoUpgrade({
       ...baseInput,
-      warnings: [{ repoId: "repo-1", centerBuildCommit: COMMIT_A, localBuildCommit: COMMIT_A }],
+      centerBuilds: [{ repoId: "repo-1", centerBuildCommit: COMMIT_A }],
     }).decision,
     "up_to_date",
   );
 
+  const matchingAndDriftedConflict = decideEdgeAutoUpgrade({
+    ...baseInput,
+    centerBuilds: [
+      { repoId: "repo-canonical", centerBuildCommit: COMMIT_A },
+      { repoId: "repo-other", centerBuildCommit: COMMIT_B },
+    ],
+  });
+  assert.equal(matchingAndDriftedConflict.decision, "deferred_conflict");
+  assert.equal(matchingAndDriftedConflict.targetCommit, null);
+  assert.equal(matchingAndDriftedConflict.shouldPauseAutoClaim, false);
+
+  const ancestorGuarded = decideEdgeAutoUpgrade({
+    ...baseInput,
+    targetAncestry: () => true,
+  });
+  assert.equal(ancestorGuarded.decision, "up_to_date");
+  assert.equal(ancestorGuarded.reason, "local_build_ahead_of_center");
+  assert.equal(ancestorGuarded.targetCommit, null);
+  assert.equal(ancestorGuarded.shouldPauseAutoClaim, false);
+
+  const pendingAncestry = decideEdgeAutoUpgrade({
+    ...baseInput,
+    targetAncestry: () => "pending",
+  });
+  assert.equal(pendingAncestry.decision, "waiting_delay");
+  assert.equal(pendingAncestry.reason, "checking_commit_ancestry");
+  assert.equal(pendingAncestry.shouldPauseAutoClaim, false);
+
   const conflict = decideEdgeAutoUpgrade({
     ...baseInput,
-    warnings: [
-      { repoId: "repo-1", centerBuildCommit: COMMIT_B, localBuildCommit: COMMIT_A },
-      { repoId: "repo-2", centerBuildCommit: COMMIT_C, localBuildCommit: COMMIT_A },
+    centerBuilds: [
+      { repoId: "repo-1", centerBuildCommit: COMMIT_B },
+      { repoId: "repo-2", centerBuildCommit: COMMIT_C },
     ],
   });
   assert.equal(conflict.decision, "deferred_conflict");
@@ -245,7 +285,7 @@ test("openEdgeAutoUpgradeLoop pauses auto-claim while draining, wakes on runtime
 
   let nowMs = Date.parse("2026-12-02T12:00:00.000Z");
   let activeRuntimes = 1;
-  let warnings = [{ repoId: "repo-1", centerBuildCommit: COMMIT_B, localBuildCommit: COMMIT_A }];
+  let centerBuilds = [{ repoId: "repo-1", centerBuildCommit: COMMIT_B }];
   const launches: EdgeAutoUpgradeLaunchRequest[] = [];
   const claimedTasks: string[] = [];
 
@@ -254,7 +294,7 @@ test("openEdgeAutoUpgradeLoop pauses auto-claim while draining, wakes on runtime
     daemonId: "default",
     now: () => new Date(nowMs).toISOString(),
     localBuildCommit: () => COMMIT_A,
-    warnings: () => warnings,
+    centerBuilds: () => centerBuilds,
     activity: () => ({ activeRuntimeCount: activeRuntimes, activeDispatchStreamCount: 0 }),
     isLockHeld: () => false,
     launchUpgrade: async (req) => {
@@ -307,7 +347,7 @@ test("openEdgeAutoUpgradeLoop pauses auto-claim while draining, wakes on runtime
   assert.equal(launches.length, 1);
   assert.equal(launches[0]?.targetCommit, COMMIT_B);
 
-  warnings = [];
+  centerBuilds = [];
   await upgradeLoop.trigger("version-warning");
   assert.equal(upgradeLoop.snapshot().decision, "up_to_date");
   assert.equal(upgradeLoop.isAutoClaimPaused(), null);
@@ -390,4 +430,216 @@ test("host.configureEdgeAutoUpgrade enforces local-only host isolation and rejec
   });
   assert.ok(execReply && !Array.isArray(execReply) && "result" in execReply);
   assert.equal((execReply.result as { code?: string }).code, "execution_credential_rejected");
+});
+
+test("edge auto-upgrade never downgrades to an ancestor of localBuildCommit even when another repo matches local", async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "ha-edge-auto-upgrade-ancestor-"));
+  const installRoot = path.join(root, "install");
+  const userRoot = path.join(root, "user");
+  mkdirSync(path.join(installRoot, "scripts"), { recursive: true });
+  mkdirSync(userRoot, { recursive: true });
+  t.after(() => removeTempRepository(root));
+
+  const git = (args: readonly string[]): string =>
+    execFileSync("git", ["-C", installRoot, ...args], { encoding: "utf8" }).trim();
+  git(["init"]);
+  git(["config", "user.email", "test@example.com"]);
+  git(["config", "user.name", "Tester"]);
+  writeFileSync(path.join(installRoot, "scripts", "install-source.sh"), "#!/usr/bin/env bash\n");
+  writeFileSync(path.join(installRoot, "scripts", "install-source.ps1"), "# ps\n");
+  writeFileSync(path.join(installRoot, "version.txt"), "1\n");
+  git(["add", "."]);
+  git(["commit", "-m", "ancestor"]);
+  const ancestorCommit = git(["rev-parse", "HEAD"]);
+
+  writeFileSync(path.join(installRoot, "version.txt"), "2\n");
+  git(["add", "version.txt"]);
+  git(["commit", "-m", "local head"]);
+  const localCommit = git(["rev-parse", "HEAD"]);
+
+  writeFileSync(path.join(installRoot, "version.txt"), "3\n");
+  git(["add", "version.txt"]);
+  git(["commit", "-m", "future child"]);
+  const childCommit = git(["rev-parse", "HEAD"]);
+
+  assert.equal(await defaultCommitIsAncestor(ancestorCommit, localCommit, { installRoot }), true);
+  assert.equal(await defaultCommitIsAncestor(childCommit, localCommit, { installRoot }), false);
+  assert.equal(await defaultCommitIsAncestor("f".repeat(40), localCommit, { installRoot }), false);
+
+  applyEdgeAutoUpgradeOperation(userRoot, "enable", { stabilizeDelayMs: 0 });
+  let centerBuilds = [
+    { repoId: "canonical", centerBuildCommit: localCommit },
+    { repoId: "deli-ai-lab", centerBuildCommit: ancestorCommit },
+  ];
+  const launches: EdgeAutoUpgradeLaunchRequest[] = [];
+  const loop = openEdgeAutoUpgradeLoop({
+    userRoot,
+    daemonId: "ancestor-guard",
+    now: () => "2026-12-06T03:00:00.000Z",
+    localBuildCommit: () => localCommit,
+    centerBuilds: () => centerBuilds,
+    commitIsAncestor: (target, local) => defaultCommitIsAncestor(target, local, { installRoot }),
+    activity: () => ({ activeRuntimeCount: 0, activeDispatchStreamCount: 0 }),
+    isLockHeld: () => false,
+    launchUpgrade: async (req) => {
+      launches.push(req);
+    },
+  });
+  t.after(() => loop.close());
+
+  await loop.trigger("center-build");
+  assert.equal(launches.length, 0, "matching canonical + ancestor center must never launch a downgrade");
+  assert.equal(loop.snapshot().decision, "deferred_conflict");
+  assert.equal(loop.snapshot().targetCommit, null);
+  assert.equal(loop.isAutoClaimPaused(), null);
+
+  // Even if canonical has not connected yet, an ancestor center commit must be blocked on its own.
+  centerBuilds = [{ repoId: "deli-ai-lab", centerBuildCommit: ancestorCommit }];
+  await loop.trigger("center-build");
+  assert.equal(launches.length, 0, "single ancestor center commit must never downgrade local build");
+  assert.equal(loop.snapshot().decision, "up_to_date");
+  assert.equal(loop.snapshot().reason, "local_build_ahead_of_center");
+  assert.equal(loop.snapshot().targetCommit, null);
+  assert.equal(loop.isAutoClaimPaused(), null);
+
+  // Once all connected centers move to a genuine descendant commit, auto-upgrade proceeds.
+  centerBuilds = [
+    { repoId: "canonical", centerBuildCommit: childCommit },
+    { repoId: "deli-ai-lab", centerBuildCommit: childCommit },
+  ];
+  await loop.trigger("center-build");
+  assert.deepEqual(
+    launches.map((entry) => entry.targetCommit),
+    [childCommit],
+  );
+});
+
+test("fleet peer handshake feeds matching remote-edge center builds into edge auto-upgrade without losing conflict detection", async (t) => {
+  const stampedBuildCommit = daemonBuildStamp().commit;
+  const localBuildCommit = stampedBuildCommit ?? "c".repeat(40);
+
+  const root = mkdtempSync(path.join(os.tmpdir(), "ha-edge-auto-upgrade-fleet-"));
+  const userRoot = path.join(root, "user");
+  const keyFile = path.join(root, "key.pem");
+  const certFile = path.join(root, "cert.pem");
+  mkdirSync(userRoot, { recursive: true });
+  t.after(() => removeTempRepository(root));
+
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      keyFile,
+      "-out",
+      certFile,
+      "-subj",
+      "/CN=localhost",
+      "-days",
+      "1",
+      "-addext",
+      "subjectAltName=DNS:localhost",
+    ],
+    { stdio: "ignore" },
+  );
+  const key = readFileSync(keyFile);
+  const cert = readFileSync(certFile);
+
+  applyEdgeAutoUpgradeOperation(userRoot, "enable", { stabilizeDelayMs: 0 });
+  const service = openDaemonEdgeAutoUpgradeService({
+    userRoot,
+    daemonId: "fleet-matrix",
+    now: () => "2026-12-06T03:05:00.000Z",
+    edgeRuntimeOwners: new Map(),
+    remoteEdgeRoots: () => [],
+    autoClaimInFlightCount: () => 0,
+    onAutoClaimResume: () => undefined,
+  });
+  t.after(() => service.loop.close());
+
+  const fleetWarnings = new Map<string, FleetVersionWarning>();
+  const sockets = new Set<TLSSocket>();
+  const startCenterMock = async (repoId: string, centerBuildCommit: string, versionWarning?: string) => {
+    const centerObserved = Promise.withResolvers<void>();
+    const server = createServer({ key, cert }, (socket) => {
+      sockets.add(socket);
+      const decoder = new FleetUtf8LineDecoder();
+      let handshakeReplied = false;
+      socket.on("error", () => undefined);
+      socket.once("close", () => sockets.delete(socket));
+      socket.on("data", (chunk) => {
+        if (handshakeReplied) return;
+        for (const line of decoder.push(chunk)) {
+          const frame = parseFleetFrame(line);
+          if (frame.schema !== "fleet.session.hello/v1") continue;
+          handshakeReplied = true;
+          socket.write(
+            serializeFleetFrame({
+              schema: "fleet.session.ready/v1",
+              messageId: `ready-${repoId}`,
+              inReplyTo: frame.messageId,
+              sessionId: `session-${repoId}`,
+              maxFrameBytes: FLEET_FRAME_BYTES,
+              chunkBytes: FLEET_CHUNK_BYTES,
+              centerBuildCommit,
+              ...(versionWarning ? { versionWarning } : {}),
+              loginAuthority: null,
+            }),
+          );
+          break;
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+
+    const ac = new AbortController();
+    const stream = runFleetReplicaStream({
+      hostname: "127.0.0.1",
+      port: address.port,
+      ca: cert,
+      servername: "localhost",
+      nodeId: "edge-node-1",
+      credential: "secret",
+      repoId,
+      viewRoot: path.join(root, "views", repoId),
+      diskQuotaBytes: 64 * 1024 * 1024,
+      signal: ac.signal,
+      readAccessToken: async () => "token",
+      onCenterBuildCommit: (commit) => {
+        service.observeCenterBuild(repoId, commit);
+        if (commit) centerObserved.resolve();
+      },
+      onVersionWarning: (warning) => {
+        if (warning === null) fleetWarnings.delete(repoId);
+        else fleetWarnings.set(repoId, warning);
+      },
+    }).catch(() => undefined);
+
+    t.after(async () => {
+      ac.abort(new Error("test done"));
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await stream;
+    });
+    await centerObserved.promise;
+    return ac;
+  };
+
+  // Canonical matches local buildCommit (no versionWarning); secondary differs.
+  await startCenterMock("canonical", localBuildCommit);
+  await startCenterMock("other-repo", "d".repeat(40), "Fleet build differs");
+  await service.loop.trigger("verify-fleet-matrix");
+
+  if (stampedBuildCommit) {
+    assert.deepEqual([...fleetWarnings.keys()], ["other-repo"]);
+  }
+  assert.equal(service.loop.snapshot().decision, "deferred_conflict");
+  assert.equal(service.loop.snapshot().targetCommit, null);
+  assert.equal(service.loop.isAutoClaimPaused(), null);
 });
