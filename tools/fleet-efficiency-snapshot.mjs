@@ -5,7 +5,7 @@
  * The command probes existing read APIs only. Probe failures are data in the
  * snapshot, so an offline node never looks healthy by accident.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import process from "node:process";
@@ -47,6 +47,10 @@ export const DEFAULT_BUDGET_THRESHOLDS = Object.freeze({
   reworkCount: 2,
   consecutiveFailedDispatches: 2,
   longRunningMinutes: 240,
+});
+export const DEFAULT_EARLY_INTERVENTION_THRESHOLDS = Object.freeze({
+  implementationMinutes: 60,
+  reworkMinutes: 25,
 });
 const THRESHOLDS = Object.freeze({
   taskStallHours: 8,
@@ -295,12 +299,16 @@ function parseThreshold(value, fallback) {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-export function resolveBudgetThresholds({ args = [], env = process.env } = {}) {
+function thresholdReader(args, env) {
   const cliValues = new Map();
   for (let index = 0; index < args.length - 1; index += 1) {
     if (args[index].startsWith("--")) cliValues.set(args[index], args[index + 1]);
   }
-  const read = (flag, envName, fallback) => parseThreshold(cliValues.get(flag) ?? env[envName], fallback);
+  return (flag, envName, fallback) => parseThreshold(cliValues.get(flag) ?? env[envName], fallback);
+}
+
+export function resolveBudgetThresholds({ args = [], env = process.env } = {}) {
+  const read = thresholdReader(args, env);
   return {
     tokenSoftCap: read("--token-soft-cap", "HA_FLEET_TOKEN_SOFT_CAP", DEFAULT_BUDGET_THRESHOLDS.tokenSoftCap),
     reworkCount: read("--rework-threshold", "HA_FLEET_REWORK_THRESHOLD", DEFAULT_BUDGET_THRESHOLDS.reworkCount),
@@ -313,6 +321,22 @@ export function resolveBudgetThresholds({ args = [], env = process.env } = {}) {
       "--long-running-minutes",
       "HA_FLEET_LONG_RUNNING_MINUTES",
       DEFAULT_BUDGET_THRESHOLDS.longRunningMinutes,
+    ),
+  };
+}
+
+export function resolveEarlyInterventionThresholds({ args = [], env = process.env } = {}) {
+  const read = thresholdReader(args, env);
+  return {
+    implementationMinutes: read(
+      "--implementation-early-intervention-minutes",
+      "HA_FLEET_IMPLEMENTATION_EARLY_INTERVENTION_MINUTES",
+      DEFAULT_EARLY_INTERVENTION_THRESHOLDS.implementationMinutes,
+    ),
+    reworkMinutes: read(
+      "--rework-early-intervention-minutes",
+      "HA_FLEET_REWORK_EARLY_INTERVENTION_MINUTES",
+      DEFAULT_EARLY_INTERVENTION_THRESHOLDS.reworkMinutes,
     ),
   };
 }
@@ -565,12 +589,84 @@ function evaluateBreaches({ fleet, tasks, prs, colab, nowMs }) {
     });
   return { breaches, pr, colabData, fleetData };
 }
-
-function taskRows(tasks) {
-  return Array.isArray(tasks) ? tasks : Array.isArray(tasks?.rows) ? tasks.rows : [];
+const taskRows = (tasks) => (Array.isArray(tasks) ? tasks : Array.isArray(tasks?.rows) ? tasks.rows : []);
+function transcriptUsageTotal(usage, countCachedTokensSeparately = false) {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const total = finiteNumber(usage.total_tokens ?? usage.total_token_count);
+  if (total !== null && total >= 0) return total;
+  const input = finiteNumber(usage.input_tokens ?? usage.inputTokens);
+  const output = finiteNumber(usage.output_tokens ?? usage.outputTokens);
+  if (input === null || output === null || input < 0 || output < 0) return null;
+  if (!countCachedTokensSeparately) return input + output;
+  const cacheRead =
+    finiteNumber(usage.cache_read_tokens ?? usage.cache_read_input_tokens ?? usage.cacheReadTokens) ?? 0;
+  const cacheWrite =
+    finiteNumber(usage.cache_write_tokens ?? usage.cache_creation_input_tokens ?? usage.cacheWriteTokens) ?? 0;
+  return cacheRead < 0 || cacheWrite < 0 ? null : input + output + cacheRead + cacheWrite;
 }
-
-function taskTelemetry(tasks, nowMs) {
+/** Parse dispatch counters and available token usage from Codex and agy JSONL events. */
+export function parseDispatchTranscript(transcript) {
+  if (typeof transcript !== "string" || transcript.length === 0) return null;
+  const agySteps = new Map();
+  const codexItems = new Map();
+  const commandToolName = /^(?:run_command|bash|sh|zsh|shell|terminal|powershell|execute|command)$/iu;
+  let totalTokens = null;
+  const lines = transcript.split(/\r?\n/u);
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.trim().length === 0) continue;
+    let record;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      if (index === lines.length - 1 && !transcript.endsWith("\n")) break;
+      return null;
+    }
+    const frame = record && typeof record.event === "object" ? record.event : record;
+    if (!frame) continue;
+    if (frame.event === "step_update" && frame.step_update && typeof frame.step_update === "object") {
+      const update = frame.step_update;
+      const conversationId = typeof update.conversation_id === "string" ? update.conversation_id : "";
+      const key = Number.isInteger(update.step_index)
+        ? `step:${conversationId}:${String(update.step_index)}`
+        : `line:${index}`;
+      agySteps.set(key, update);
+    } else if (frame.type === "item.completed" && frame.item && typeof frame.item === "object") {
+      const item = frame.item;
+      const key = typeof item.id === "string" || typeof item.id === "number" ? `item:${item.id}` : `line:${index}`;
+      codexItems.set(key, item);
+    } else if (frame?.event === "result") {
+      const parsed = transcriptUsageTotal(frame.result?.usage, true);
+      if (parsed !== null) totalTokens = parsed;
+    }
+  }
+  if (agySteps.size === 0 && codexItems.size === 0 && totalTokens === null) return null;
+  const commandCount =
+    [...agySteps.values()].filter(
+      (step) =>
+        step.step_type === "tool" &&
+        step.state === "DONE" &&
+        typeof step.tool_name === "string" &&
+        commandToolName.test(step.tool_name),
+    ).length + [...codexItems.values()].filter((item) => item.type === "command_execution").length;
+  return { stepCount: agySteps.size + codexItems.size, commandCount, totalTokens };
+}
+function readDispatchTranscript(dispatch, cwd) {
+  if (typeof dispatch?.eventStreamRef !== "string" || !dispatch.eventStreamRef.startsWith("file:")) return null;
+  try {
+    const referencePath = dispatch.eventStreamRef.slice("file:".length);
+    const filePath = path.resolve(cwd, referencePath);
+    const relativePath = path.relative(cwd, filePath);
+    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) return null;
+    const details = statSync(filePath);
+    return details.isFile() && details.size <= PROBE_MAX_BUFFER_BYTES
+      ? parseDispatchTranscript(readFileSync(filePath, "utf8"))
+      : null;
+  } catch {
+    return null;
+  }
+}
+function taskTelemetry(tasks, nowMs, cwd) {
   return taskRows(tasks)
     .filter(isWorkingTask)
     .map((task) => {
@@ -586,29 +682,34 @@ function taskTelemetry(tasks, nowMs) {
           totalTokens: null,
           telemetryUnavailableCount: 1,
           longestRunMinutes: null,
+          lastActiveAt: null,
+          idleMinutes: null,
+          stepCount: null,
+          commandCount: null,
           reportCount: null,
           status: "unavailable",
         };
-
       const dispatches = [...dispatchProbe.value].sort((left, right) =>
         String(left.startedAt ?? "").localeCompare(String(right.startedAt ?? "")),
       );
-      const metricsAvailable = dispatches.every(
-        (dispatch) => Number.isFinite(dispatch.metrics?.totalTokens) && dispatch.metrics.totalTokens >= 0,
-      );
-      const telemetryUnavailableCount = dispatches.filter(
-        (dispatch) => !Number.isFinite(dispatch.metrics?.totalTokens) || dispatch.metrics.totalTokens < 0,
-      ).length;
+      const dispatchTelemetry = dispatches.map((dispatch) => ({
+        dispatch,
+        transcript: readDispatchTranscript(dispatch, cwd),
+      }));
+      const tokenTotal = ({ dispatch, transcript }) => {
+        const recorded = finiteNumber(dispatch.metrics?.totalTokens);
+        return recorded !== null && recorded >= 0 ? recorded : (transcript?.totalTokens ?? null);
+      };
+      const metricsAvailable = dispatchTelemetry.every((entry) => tokenTotal(entry) !== null);
+      const telemetryUnavailableCount = dispatchTelemetry.filter((entry) => tokenTotal(entry) === null).length;
       const workerExecutions = new Set(
         dispatches
-          .filter((dispatch) => dispatch.role === "worker" && typeof dispatch.executionId === "string")
+          .filter((dispatch) => dispatch.role !== "reviewer" && typeof dispatch.executionId === "string")
           .map((dispatch) => dispatch.executionId),
       );
       const reworkCount = Number.isSafeInteger(task.reworkCount)
         ? task.reworkCount
-        : dispatches.some((dispatch) => dispatch.role === undefined)
-          ? null
-          : Math.max(0, workerExecutions.size - 1);
+        : Math.max(0, workerExecutions.size - 1);
       const failedDispatches = dispatches.filter((dispatch) => dispatch.outcome === "failed");
       let consecutiveFailedDispatchCount = 0;
       for (const dispatch of [...dispatches].reverse()) {
@@ -621,24 +722,42 @@ function taskTelemetry(tasks, nowMs) {
         const end = parseIso(dispatch.endedAt) ?? (dispatch.status === "running" ? nowMs : null);
         return end === null ? [] : [Math.max(0, (end - start) / 60_000)];
       });
+      const lastActiveAt = dispatches
+        .map((dispatch) => dispatch.activityObservedAt ?? dispatch.lastObservedAt)
+        .filter((value) => typeof value === "string" && parseIso(value) !== null)
+        .sort((left, right) => parseIso(left) - parseIso(right))
+        .at(-1);
+      const reportedIdle = finiteNumber(dispatches.at(-1)?.activityIdleMinutes);
+      const completeTranscriptTelemetry =
+        dispatchTelemetry.length > 0 && dispatchTelemetry.every((entry) => entry.transcript !== null);
       return {
         taskId,
         dispatchCount: dispatches.length,
         reworkCount,
         failedDispatchCount: failedDispatches.length,
         consecutiveFailedDispatchCount,
-        totalTokens: metricsAvailable
-          ? dispatches.reduce((sum, dispatch) => sum + dispatch.metrics.totalTokens, 0)
-          : null,
+        totalTokens: metricsAvailable ? dispatchTelemetry.reduce((sum, entry) => sum + tokenTotal(entry), 0) : null,
         telemetryUnavailableCount,
         longestRunMinutes: runMinutes.length > 0 ? Number(Math.max(...runMinutes).toFixed(2)) : null,
+        lastActiveAt: lastActiveAt ?? null,
+        idleMinutes:
+          lastActiveAt !== undefined
+            ? Math.floor(Math.max(0, nowMs - parseIso(lastActiveAt)) / 60_000)
+            : reportedIdle !== null && reportedIdle >= 0
+              ? reportedIdle
+              : null,
+        stepCount: completeTranscriptTelemetry
+          ? dispatchTelemetry.reduce((sum, entry) => sum + entry.transcript.stepCount, 0)
+          : null,
+        commandCount: completeTranscriptTelemetry
+          ? dispatchTelemetry.reduce((sum, entry) => sum + entry.transcript.commandCount, 0)
+          : null,
         reportCount: dispatches.filter((dispatch) => typeof dispatch.reportPath === "string").length,
         status: "available",
       };
     })
     .sort((left, right) => String(left.taskId ?? "").localeCompare(String(right.taskId ?? ""), "en"));
 }
-
 function taskWasteAlerts(telemetry, thresholds) {
   return telemetry.flatMap((task) => {
     if (task.status !== "available") return [];
@@ -671,7 +790,6 @@ function taskWasteAlerts(telemetry, thresholds) {
       : [];
   });
 }
-
 function taskBudgetAlerts(telemetry, thresholds) {
   return telemetry.flatMap((task) =>
     task.status === "available" && task.totalTokens > thresholds.tokenSoftCap
@@ -687,12 +805,55 @@ function taskBudgetAlerts(telemetry, thresholds) {
       : [],
   );
 }
-
+function taskEarlyInterventionAlerts(tasks, telemetry, thresholds, nowMs) {
+  const telemetryByTaskId = new Map(telemetry.map((task) => [task.taskId, task]));
+  return taskRows(tasks)
+    .filter((task) => isWorkingTask(task) && task.currentNode !== "review")
+    .flatMap((task) => {
+      if (!["active", "running"].includes(task.status)) return [];
+      const taskTelemetryRow = telemetryByTaskId.get(task.taskId);
+      if (taskTelemetryRow?.status !== "available") return [];
+      const dispatchProbe = task.dispatches;
+      if (dispatchProbe?.status !== "ok" || !Array.isArray(dispatchProbe.value)) return [];
+      return dispatchProbe.value.flatMap((dispatch) => {
+        if (dispatch.status !== "running") return [];
+        const startedAtMs = parseIso(dispatch.startedAt);
+        if (startedAtMs === null) return [];
+        const elapsedMinutes = Math.max(0, (nowMs - startedAtMs) / 60_000);
+        const isRework = taskTelemetryRow.reworkCount > 0 || task.iteration >= 1 || dispatch.attemptIndex > 0;
+        const thresholdMinutes = isRework ? thresholds.reworkMinutes : thresholds.implementationMinutes;
+        if (elapsedMinutes <= thresholdMinutes) return [];
+        const observedAt = parseIso(dispatch.activityObservedAt ?? dispatch.lastObservedAt);
+        const reportedIdle = finiteNumber(dispatch.activityIdleMinutes);
+        return [
+          {
+            taskId: task.taskId,
+            dispatchId: typeof dispatch.dispatchId === "string" ? dispatch.dispatchId : null,
+            kind: isRework ? "rework_over_threshold" : "implementation_over_threshold",
+            elapsedMinutes: Number(elapsedMinutes.toFixed(2)),
+            thresholdMinutes,
+            idleMinutes:
+              observedAt !== null
+                ? Math.floor(Math.max(0, nowMs - observedAt) / 60_000)
+                : reportedIdle !== null && reportedIdle >= 0
+                  ? reportedIdle
+                  : null,
+            action: "及时检查阻塞，收敛当前执行并准备提交",
+          },
+        ];
+      });
+    })
+    .sort((left, right) =>
+      `${left.taskId}:${left.dispatchId}`.localeCompare(`${right.taskId}:${right.dispatchId}`, "en"),
+    );
+}
 export function buildSnapshot({
   probes = {},
   holds = [],
+  cwd = process.cwd(),
   now = new Date(),
   thresholds = DEFAULT_BUDGET_THRESHOLDS,
+  earlyInterventionThresholds = DEFAULT_EARLY_INTERVENTION_THRESHOLDS,
 } = {}) {
   const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
   const observedAt = new Date(nowMs).toISOString();
@@ -705,7 +866,7 @@ export function buildSnapshot({
   const rawPrs = prProbe.status === "ok" ? prProbe.value : null;
   const rawColab = colabProbe.status === "ok" ? colabProbe.value : null;
   const evaluated = evaluateBreaches({ fleet: rawFleet, tasks: rawTasks, prs: rawPrs, colab: rawColab, nowMs });
-  const telemetry = taskProbe.status === "ok" ? taskTelemetry(rawTasks, nowMs) : [];
+  const telemetry = taskProbe.status === "ok" ? taskTelemetry(rawTasks, nowMs, cwd) : [];
   const taskTelemetryStatus =
     taskProbe.status !== "ok"
       ? "unavailable"
@@ -714,6 +875,10 @@ export function buildSnapshot({
         : "available";
   const tokenWasteAlerts = taskWasteAlerts(telemetry, thresholds);
   const budgetSoftCapAlerts = taskBudgetAlerts(telemetry, thresholds);
+  const earlyInterventionAlerts =
+    taskProbe.status === "ok"
+      ? taskEarlyInterventionAlerts(rawTasks, telemetry, earlyInterventionThresholds, nowMs)
+      : [];
   const { active, expiredHolds, invalidHolds, registryUnavailable } = evaluateHolds(holds, nowMs);
   const suppressedByHold = [];
   const breaches = evaluated.breaches.filter((breach) => {
@@ -732,7 +897,11 @@ export function buildSnapshot({
   return {
     schema: SNAPSHOT_SCHEMA,
     observedAt,
-    alertTriggered: breaches.length > 0 || tokenWasteAlerts.length > 0 || budgetSoftCapAlerts.length > 0,
+    alertTriggered:
+      breaches.length > 0 ||
+      tokenWasteAlerts.length > 0 ||
+      budgetSoftCapAlerts.length > 0 ||
+      earlyInterventionAlerts.length > 0,
     breaches: breaches.slice(0, 25),
     breachCount,
     suppressedByHold: suppressedByHold.slice(0, 20),
@@ -744,7 +913,9 @@ export function buildSnapshot({
     telemetryUnavailableCount:
       taskProbe.status === "ok" ? telemetry.reduce((sum, task) => sum + task.telemetryUnavailableCount, 0) : null,
     budgetThresholds: thresholds,
+    earlyInterventionThresholds,
     tokenWasteAlerts,
+    earlyInterventionAlerts,
     budgetSoftCapAlerts,
     knownHolds: {
       status: registryUnavailable ? "unavailable" : invalidHolds.length > 0 ? "invalid" : "ok",
@@ -771,32 +942,34 @@ export function buildSnapshot({
     colab: colabProbe.status === "ok" ? evaluated.colabData : colabProbe,
   };
 }
-
 function loadDefaultHolds(repoRoot) {
   const parsed = readJson(path.join(repoRoot, "harness", "governance", "fleet-efficiency-holds.json"));
   return parsed.ok ? parsed.value : { status: "unavailable", reason: parsed.reason };
 }
-
 export function collectSnapshot({
   cwd = process.cwd(),
   now = new Date(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
   holds,
   thresholds = resolveBudgetThresholds(),
+  earlyInterventionThresholds = resolveEarlyInterventionThresholds(),
 } = {}) {
   const probes = defaultProbes({ cwd, now, timeoutMs });
-  return buildSnapshot({ probes, holds: holds ?? loadDefaultHolds(cwd), now, thresholds });
+  return buildSnapshot({ probes, holds: holds ?? loadDefaultHolds(cwd), now, thresholds, earlyInterventionThresholds });
 }
-
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const json = process.argv.includes("--json");
   if (!json) {
     console.error(
-      "Usage: node tools/fleet-efficiency-snapshot.mjs --json [--token-soft-cap <tokens>] [--rework-threshold <count>] [--failed-dispatch-threshold <count>] [--long-running-minutes <minutes>]",
+      "Usage: node tools/fleet-efficiency-snapshot.mjs --json [--token-soft-cap <tokens>] [--rework-threshold <count>] [--failed-dispatch-threshold <count>] [--long-running-minutes <minutes>] [--implementation-early-intervention-minutes <minutes>] [--rework-early-intervention-minutes <minutes>]",
     );
     process.exitCode = 2;
   } else {
-    const snapshot = collectSnapshot({ thresholds: resolveBudgetThresholds({ args: process.argv.slice(2) }) });
+    const args = process.argv.slice(2);
+    const snapshot = collectSnapshot({
+      thresholds: resolveBudgetThresholds({ args }),
+      earlyInterventionThresholds: resolveEarlyInterventionThresholds({ args }),
+    });
     const output = JSON.stringify(snapshot);
     if (Buffer.byteLength(output) <= MAX_OUTPUT_BYTES) {
       console.log(output);
@@ -813,7 +986,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
         taskTelemetryStatus: snapshot.taskTelemetryStatus,
         telemetryUnavailableCount: snapshot.telemetryUnavailableCount,
         budgetThresholds: snapshot.budgetThresholds,
+        earlyInterventionThresholds: snapshot.earlyInterventionThresholds,
         tokenWasteAlerts: snapshot.tokenWasteAlerts.slice(0, 25),
+        earlyInterventionAlerts: snapshot.earlyInterventionAlerts.slice(0, 25),
         budgetSoftCapAlerts: snapshot.budgetSoftCapAlerts.slice(0, 25),
         outputTruncated: true,
       };
