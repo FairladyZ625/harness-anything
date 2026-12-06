@@ -129,10 +129,7 @@ function committedBundlePaths(
 ): { readonly paths: readonly string[]; readonly truncated: boolean } {
   if (task.status !== "submitted" && task.status !== "in_review") return { paths: [], truncated: false };
   const execution = snapshot?.executions.find(
-    (entry) =>
-      isNativeExecution(entry) &&
-      entry.state === "submitted" &&
-      entry.iteration === snapshot.task?.iteration,
+    (entry) => isNativeExecution(entry) && entry.state === "submitted" && entry.iteration === snapshot.task?.iteration,
   );
   const paths = execution?.submission?.changedFiles ?? [];
   return { paths: paths.slice(0, MAX_COMMITTED_BUNDLE_PATHS), truncated: paths.length > MAX_COMMITTED_BUNDLE_PATHS };

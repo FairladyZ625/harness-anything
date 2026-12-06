@@ -1239,6 +1239,9 @@ test("cross-task overlap context is silent when empty and bounded when populated
   assert.ok(result !== null);
   assertLineGrammar(result);
   assert.ok(backgroundByteLength(result) <= CAUSAL_CONTEXT_MAX_BYTES);
-  assert.match(result, /<overlap ref="task\/task_[a-z0-9]{26}" title="Concurrent task 0 &amp; related work" status="active" confidence="high">/u);
+  assert.match(
+    result,
+    /<overlap ref="task\/task_[a-z0-9]{26}" title="Concurrent task 0 &amp; related work" status="active" confidence="high">/u,
+  );
   assert.match(result, /<warning ref="task-overlap-scan">/u);
 });

@@ -91,26 +91,25 @@ function fixture(
 }
 
 test("surface overlap reads canonical plans when the projection only exposes readDocument", () => {
-  const { projection, batchPaths, documentReads } = fixture(
-    [task("self"), task("peer")],
-    {
-      plans: {
-        self: { blobSha256: "single-self", body: plan("src/shared.ts") },
-        peer: { blobSha256: "single-peer", body: plan("src/shared.ts") },
-      },
-      batchDocuments: false,
+  const { projection, batchPaths, documentReads } = fixture([task("self"), task("peer")], {
+    plans: {
+      self: { blobSha256: "single-self", body: plan("src/shared.ts") },
+      peer: { blobSha256: "single-peer", body: plan("src/shared.ts") },
     },
-  );
+    batchDocuments: false,
+  });
 
   const result = findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
 
-  assert.deepEqual(result.overlaps, [{
-    taskId: "peer",
-    title: "peer",
-    status: "active",
-    paths: ["src/shared.ts"],
-    confidence: "high",
-  }]);
+  assert.deepEqual(result.overlaps, [
+    {
+      taskId: "peer",
+      title: "peer",
+      status: "active",
+      paths: ["src/shared.ts"],
+      confidence: "high",
+    },
+  ]);
   assert.deepEqual(documentReads, ["tasks/self/task_plan.md", "tasks/peer/task_plan.md"]);
   assert.deepEqual(batchPaths, []);
 });
@@ -159,24 +158,30 @@ test("submitted bundle paths join declared surfaces and keep manifest matches lo
         clear: { blobSha256: "bundle-clear", body: plan("src/other.ts") },
       },
       executions: {
-        bundle: [{
-          schema: "execution/v1",
-          iteration: 2,
-          state: "submitted",
-          submission: { changedFiles: ["src/shared.ts"] },
-        }],
-        manifest: [{
-          schema: "execution/v1",
-          iteration: 2,
-          state: "submitted",
-          submission: { changedFiles: ["package.json"] },
-        }],
-        clear: [{
-          schema: "execution/v1",
-          iteration: 2,
-          state: "submitted",
-          submission: { changedFiles: ["src/different.ts"] },
-        }],
+        bundle: [
+          {
+            schema: "execution/v1",
+            iteration: 2,
+            state: "submitted",
+            submission: { changedFiles: ["src/shared.ts"] },
+          },
+        ],
+        manifest: [
+          {
+            schema: "execution/v1",
+            iteration: 2,
+            state: "submitted",
+            submission: { changedFiles: ["package.json"] },
+          },
+        ],
+        clear: [
+          {
+            schema: "execution/v1",
+            iteration: 2,
+            state: "submitted",
+            submission: { changedFiles: ["src/different.ts"] },
+          },
+        ],
       },
     },
   );
@@ -184,15 +189,15 @@ test("submitted bundle paths join declared surfaces and keep manifest matches lo
   assert.deepEqual(snapshotQueries, [{ taskIds: ["bundle", "manifest"], decisionRelationsOnly: true, limit: 2 }]);
   assert.deepEqual(
     result.overlaps.map(({ taskId, confidence, paths }) => [taskId, confidence, paths]),
-    [["bundle", "high", ["src/shared.ts"]], ["manifest", "low", ["package.json"]]],
+    [
+      ["bundle", "high", ["src/shared.ts"]],
+      ["manifest", "low", ["package.json"]],
+    ],
   );
   assert.equal(result.truncated, false);
-  assert.deepEqual(batchPaths, [[
-    "tasks/self/task_plan.md",
-    "tasks/clear/task_plan.md",
-    "tasks/bundle/task_plan.md",
-    "tasks/manifest/task_plan.md",
-  ]]);
+  assert.deepEqual(batchPaths, [
+    ["tasks/self/task_plan.md", "tasks/clear/task_plan.md", "tasks/bundle/task_plan.md", "tasks/manifest/task_plan.md"],
+  ]);
 });
 
 test("committed bundle path inspection is capped and reports truncation", () => {
@@ -203,17 +208,19 @@ test("committed bundle path inspection is capped and reports truncation", () => 
       bundle: { blobSha256: "bundle-cap-peer", body: plan("docs/readme.md") },
     },
     executions: {
-      bundle: [{
-        schema: "execution/v1",
-        iteration: 2,
-        state: "submitted",
-        submission: {
-          changedFiles: [
-            ...Array.from({ length: MAX_COMMITTED_BUNDLE_PATHS }, (_, index) => `src/file-${String(index)}.ts`),
-            beyondBudget,
-          ],
+      bundle: [
+        {
+          schema: "execution/v1",
+          iteration: 2,
+          state: "submitted",
+          submission: {
+            changedFiles: [
+              ...Array.from({ length: MAX_COMMITTED_BUNDLE_PATHS }, (_, index) => `src/file-${String(index)}.ts`),
+              beyondBudget,
+            ],
+          },
         },
-      }],
+      ],
     },
   });
   const result = findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
@@ -239,12 +246,18 @@ test("submitted bundle snapshot reads share the 64-task candidate ceiling", () =
   });
   const result = findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
   assert.equal(result.truncated, true);
-  assert.deepEqual(snapshotQueries, [{
-    taskIds: peers.slice(0, MAX_OVERLAP_CANDIDATE_TASKS).map(({ taskId }) => taskId),
-    decisionRelationsOnly: true,
-    limit: MAX_OVERLAP_CANDIDATE_TASKS,
-  }]);
-  assert.equal(batchPaths[0]?.length, MAX_OVERLAP_CANDIDATE_TASKS + 1, "the bounded batch includes self plus candidates");
+  assert.deepEqual(snapshotQueries, [
+    {
+      taskIds: peers.slice(0, MAX_OVERLAP_CANDIDATE_TASKS).map(({ taskId }) => taskId),
+      decisionRelationsOnly: true,
+      limit: MAX_OVERLAP_CANDIDATE_TASKS,
+    },
+  ]);
+  assert.equal(
+    batchPaths[0]?.length,
+    MAX_OVERLAP_CANDIDATE_TASKS + 1,
+    "the bounded batch includes self plus candidates",
+  );
 });
 
 test("the status reads share a 64 plus one budget and the sentinel plan is never loaded", () => {

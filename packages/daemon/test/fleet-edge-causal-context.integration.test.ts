@@ -203,7 +203,8 @@ test(
     await realizeTaskPlanFixture(
       fixture.repo,
       String((packagedPeer as Record<string, unknown>).packagePath),
-      (planPath) => fixture.host.run(fixture.subject.repoId, { kind: "doc-submit", paths: [planPath] }, localAuthFixture()),
+      (planPath) =>
+        fixture.host.run(fixture.subject.repoId, { kind: "doc-submit", paths: [planPath] }, localAuthFixture()),
       "Concurrent packaged peer",
     );
     const peerStarted = await fixture.host.run(

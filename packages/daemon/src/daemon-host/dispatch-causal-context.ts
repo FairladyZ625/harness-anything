@@ -482,14 +482,9 @@ export function withLocalWorktreeCollisions(context: string | null, scan: TraceW
 }
 
 /** Add bounded center-projection overlap evidence without changing the dispatch admission decision. */
-export function withCrossTaskSurfaceOverlaps(
-  context: string | null,
-  read: CrossTaskSurfaceOverlapRead,
-): string | null {
+export function withCrossTaskSurfaceOverlaps(context: string | null, read: CrossTaskSurfaceOverlapRead): string | null {
   const truncated =
-    read.truncated ||
-    read.overlaps.length > 8 ||
-    read.overlaps.slice(0, 8).some(({ paths }) => paths.length > 8);
+    read.truncated || read.overlaps.length > 8 || read.overlaps.slice(0, 8).some(({ paths }) => paths.length > 8);
   if (read.overlaps.length === 0 && !truncated) return context;
   const overlaps = read.overlaps.slice(0, 8).map(({ taskId, title, status, confidence, paths }) => {
     const ref = `task/${taskId}`;

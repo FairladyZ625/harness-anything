@@ -738,24 +738,24 @@ export function openFleetEdgeRuntime(input: {
         );
         assertTransitionDocumentReady(requireTransitionDocumentKind("runtime.run"), plan, planContract);
         const causalContext = await timeDispatchStage("worktree_collision_scan", async () => {
-          const surfaceOverlaps =
-            review !== undefined || purpose === "settlement"
-              ? undefined
-              : await readRuntimeProjection(request, (projection) =>
-                  findCrossTaskSurfaceOverlaps({
-                    projection: projection as TaskOverlapProjection,
-                    taskId,
-                    planMarkdown: plan,
-                  }),
-                );
-          return enrichCausalContextWithLocalWorktrees(runtimeContext.causalContext, {
-            workspaceRoot: request.workspaceRoot,
-            plan,
-            taskId,
-            skip: review !== undefined || purpose === "settlement",
-            surfaceOverlaps,
-          });
-        }),
+            const surfaceOverlaps =
+              review !== undefined || purpose === "settlement"
+                ? undefined
+                : await readRuntimeProjection(request, (projection) =>
+                    findCrossTaskSurfaceOverlaps({
+                      projection: projection as TaskOverlapProjection,
+                      taskId,
+                      planMarkdown: plan,
+                    }),
+                  );
+            return enrichCausalContextWithLocalWorktrees(runtimeContext.causalContext, {
+              workspaceRoot: request.workspaceRoot,
+              plan,
+              taskId,
+              skip: review !== undefined || purpose === "settlement",
+              surfaceOverlaps,
+            });
+          }),
           priorIteration = current.task && current.task.iteration > 0 ? current.task.iteration - 1 : null,
           ownerReturnBody =
             [
