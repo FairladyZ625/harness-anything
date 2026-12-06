@@ -135,6 +135,8 @@ test("daemon host migration and observation slice has zero frozen ontology debt"
   // and registers restoreResidentCeos (181 -> 182 actions) and WATCHER_RETRY_DELAY_MS (57 -> 58 policies).
   // task_204f69de81190a1cfe94bc04aa consolidates four inline fleetVersionWarnings updates in startReplicaSyncs
   // into setFleetVersionWarning (182 -> 179 actions).
+  // task_7dbdbb6423729f9254710e0f4e tracks concurrent auto-dispatches in inFlight/tracks sets and per-candidate
+  // dispatch controllers (179 -> 186 actions).
   // Connection-log aggregation registers appendRequest and summary map effects (186 -> 188 actions).
   assert.equal(classified.filter((row) => row.category === "action").length, 188);
   // origin/main@431ef7e053 adds two Resident CEO session policy sources (58 -> 60).
