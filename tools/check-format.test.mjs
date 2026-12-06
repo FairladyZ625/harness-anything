@@ -23,10 +23,11 @@ function fixture(t) {
     writeFileSync(path.join(root, file), body);
   };
   write("package.json", '{"type":"module"}\n');
-  const run = (args = []) => {
+  const run = (args = [], env = process.env) => {
     const result = spawnSync(process.execPath, [checker, "--prettier-bin", prettierBin, ...args], {
       cwd: root,
       encoding: "utf8",
+      env,
     });
     return { status: result.status, output: `${result.stdout}${result.stderr}` };
   };
@@ -215,6 +216,20 @@ test("commit mode checks committed blobs even when the checkout remains on main"
 test("a batch with a parse error and an unformatted source keeps the format rejection", (t) => {
   const { f, commit } = mixedCommit(t),
     result = f.run(["--commit", commit, "--files", "src/a-syntax-error.ts", "src/b-unformatted.ts"]);
+
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /FORMAT_CHECK_FAILED/u);
+  assert.match(result.output, /src[\\/]b-unformatted\.ts/u);
+  assert.match(result.output, /prettier --write/u);
+  assert.match(result.output, /SyntaxError/u);
+});
+
+test("forced terminal colors do not hide mixed-batch format failures", (t) => {
+  const { f, commit } = mixedCommit(t),
+    result = f.run(["--commit", commit, "--files", "src/a-syntax-error.ts", "src/b-unformatted.ts"], {
+      ...process.env,
+      FORCE_COLOR: "1",
+    });
 
   assert.equal(result.status, 1, result.output);
   assert.match(result.output, /FORMAT_CHECK_FAILED/u);

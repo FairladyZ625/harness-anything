@@ -26,6 +26,11 @@ import { pathToFileURL } from "node:url";
 // Same extensions as package.json `lint-staged`, across the whole tree instead of only staged paths.
 export const FORMAT_GLOB = "**/*.{ts,tsx,js,mjs}";
 const FORMAT_FILE = /\.(?:ts|tsx|js|mjs)$/u;
+const ANSI_ESCAPE = /\u001B\[[0-?]*[ -/]*[@-~]/gu;
+
+function stripAnsi(output) {
+  return output.replace(ANSI_ESCAPE, "");
+}
 
 function readCommitBlobs(rootDir, commit, candidates) {
   const tree = spawnSync("git", ["ls-tree", "-z", commit, "--", ...candidates], {
@@ -68,7 +73,7 @@ function readCommitBlobs(rootDir, commit, candidates) {
 
 function hasFormatWarning(output, file) {
   const normalizedFile = file.replaceAll("\\", "/");
-  return output
+  return stripAnsi(output)
     .split(/\r?\n/u)
     .some((line) => line.startsWith("[warn] ") && line.slice(7).replaceAll("\\", "/") === normalizedFile);
 }
@@ -79,7 +84,7 @@ function checkCommitBlobs(rootDir, prettierBin, blobs) {
   for (const { filePath, body } of blobs) {
     const result = spawnSync(
       process.execPath,
-      [prettierBin, "--check", "--end-of-line", "auto", "--stdin-filepath", filePath],
+      [prettierBin, "--check", "--no-color", "--end-of-line", "auto", "--stdin-filepath", filePath],
       {
         cwd: rootDir,
         input: body,
@@ -87,7 +92,7 @@ function checkCommitBlobs(rootDir, prettierBin, blobs) {
         windowsHide: true,
       },
     );
-    const output = `${result.stdout?.toString("utf8") ?? ""}${result.stderr?.toString("utf8") ?? ""}`.trim();
+    const output = stripAnsi(`${result.stdout?.toString("utf8") ?? ""}${result.stderr?.toString("utf8") ?? ""}`).trim();
     if (result.status === 1) dirty.push(`[warn] ${filePath}`);
     else if (result.status !== 0 || /^\[error\]/mu.test(output))
       errors.push(output || `Prettier could not check ${filePath}.`);
@@ -157,7 +162,7 @@ export function checkFormat({
   }
   const result = spawnSync(
     process.execPath,
-    [prettierBin, "--check", "--end-of-line", "auto", "--", ...(selectedFiles ?? [glob])],
+    [prettierBin, "--check", "--no-color", "--end-of-line", "auto", "--", ...(selectedFiles ?? [glob])],
     {
       cwd: rootDir,
       encoding: "utf8",
