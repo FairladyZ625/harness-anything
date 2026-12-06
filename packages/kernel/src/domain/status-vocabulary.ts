@@ -95,6 +95,7 @@ import { decisionStates } from "./decision-event-types.ts";
 import { relationStates } from "./relation-state.ts";
 import { closeoutGateStatuses } from "./status-word-register-closeout.ts";
 import { factLivenessStates } from "./fact-liveness.ts";
+import { reviewDecisionCheckStatuses } from "./review.ts";
 import { domainStatuses } from "./lifecycle-status.ts";
 import { rbacBackupStatuses, statusWordRegister } from "./status-word-register.ts";
 import { authoredDocumentStatusVocabularies } from "./status-word-register-authored-document.ts";
@@ -733,6 +734,15 @@ export const statusVocabularies: readonly StatusVocabulary[] = [
     words: ["approved", "changes_requested", "dismissed"],
   },
   {
+    id: "review.decision-check.status",
+    entity: "Review",
+    field: "Decision clause check status",
+    module: "packages/kernel/src/domain/review.ts",
+    anchor: "reviewDecisionCheckStatuses",
+    words: reviewDecisionCheckStatuses,
+    note: "A reviewer confirms a linked Decision clause applies, or records why it does not apply to this cut.",
+  },
+  {
     id: "review.response.disposition",
     entity: "Review",
     field: "response disposition",
@@ -1158,6 +1168,15 @@ export const statusVocabularies: readonly StatusVocabulary[] = [
     anchor: "reviewVerdictWords",
     words: ["approved", "changes_requested", "dismissed"],
     mirrorOf: "review.verdict",
+  },
+  {
+    id: "daemon.review.decision-check.status",
+    entity: "DaemonWire",
+    field: "Decision clause check status",
+    module: "packages/daemon/src/daemon-host/protocol/daemon-protocol-vocabulary.ts",
+    anchor: "reviewDecisionCheckStatusWords",
+    words: ["satisfied", "not_applicable"],
+    mirrorOf: "review.decision-check.status",
   },
   {
     id: "daemon.review.finding.disposition",

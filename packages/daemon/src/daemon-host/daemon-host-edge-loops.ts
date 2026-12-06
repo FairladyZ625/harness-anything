@@ -10,7 +10,6 @@ import { openDaemonEdgeAutoUpgradeService } from "./edge-auto-upgrade.ts";
 import type { FleetTlsCenter } from "./fleet/center.ts";
 import { forwardingIntentForAction } from "./fleet/forwarding-intent.ts";
 import { forward, resolveRuntimeLocation, type RuntimeForwardingRequest } from "./fleet/forwarding-port.ts";
-import type { FleetVersionWarning } from "./fleet/peer.ts";
 import {
   createBackgroundAutoDispatchSessionGuard,
   isUnconfiguredRemoteEdgeErrorCode,
@@ -40,7 +39,6 @@ export interface DaemonHostEdgeLoopsContext {
   readonly now: () => string;
   readonly closeSignal: AbortSignal;
   readonly cells: ReadonlyMap<string, RepoCell>;
-  readonly fleetVersionWarnings: ReadonlyMap<string, FleetVersionWarning>;
   readonly edgeRuntimeOwners: ReadonlyMap<string, { readonly activeRuntimeCount: () => number }>;
   readonly binding: DaemonHostApiContext["binding"];
   readonly oidc: DaemonHostApiContext["oidc"];
@@ -150,7 +148,6 @@ export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
     userRoot: ctx.input.userRoot,
     daemonId: ctx.input.daemonId,
     now: ctx.now,
-    fleetVersionWarnings: ctx.fleetVersionWarnings,
     edgeRuntimeOwners: ctx.edgeRuntimeOwners,
     remoteEdgeRoots: () => autoClaimRepos().map((repo) => repo.rootDir),
     autoClaimInFlightCount: () => autoClaimLoop.inFlightCount(),
