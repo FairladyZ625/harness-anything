@@ -61,7 +61,11 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
         }
       : { pid: 12_345, terminate: () => undefined }),
   };
-  let lifecycleReadCount = 0;
+  let lifecycleReadCount = 0,
+    lifecycleRow = {
+      attempt: { runtimeSessionId: base.runtimeSessionId, process: "alive" },
+      policy: { attemptSettled },
+    };
   const runtime = createActiveRuntime({
       ...base,
       lastProgressAtMs: startAt,
@@ -71,10 +75,6 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
     } as never) as ActiveRuntime,
     events: Array<{ type: string; payload: Record<string, unknown>; opId: string }> = [],
     scheduled: Array<() => void | Promise<void>> = [],
-    lifecycleRow = {
-      attempt: { runtimeSessionId: base.runtimeSessionId, process: "alive" },
-      policy: { attemptSettled },
-    },
     context = {
       input: {
         rootDir: root,
