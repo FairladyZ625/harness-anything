@@ -134,10 +134,39 @@ function receiptFailureMessage(receipt: Readonly<Record<string, unknown>>, fallb
   );
 }
 
-function boundDetail(value: string): string {
-  return value.length <= RESIDENT_CEO_MAX_HA_DETAIL_CHARS
-    ? value
-    : `${value.slice(0, RESIDENT_CEO_MAX_HA_DETAIL_CHARS - 1)}…`;
+function boundDetail(value: string, limit = RESIDENT_CEO_MAX_HA_DETAIL_CHARS): string {
+  return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+}
+
+function boundedAgendaDetail(command: string, agenda: DaemonAgendaResult): string {
+  const { summary, surfaceOverlaps, surfaceOverlapsTruncated, ...agendaFields } = agenda;
+  if (!surfaceOverlaps?.length && surfaceOverlapsTruncated !== true) {
+    return boundDetail(`${command}: ${JSON.stringify(agenda)}`);
+  }
+
+  const attentionKeys = new Set(["awaitingYou", "awaitingRework", "awaitingAdjudication", "underReview"]);
+  const attention = Object.fromEntries(Object.entries(agendaFields).filter(([key]) => attentionKeys.has(key)));
+  const remainingFields = Object.fromEntries(Object.entries(agendaFields).filter(([key]) => !attentionKeys.has(key)));
+  const agendaPrefix = [
+    boundDetail(`${command}: ${summary ?? ""}`, 600),
+    boundDetail(JSON.stringify(attention), 300),
+    boundDetail(JSON.stringify(remainingFields), 50),
+  ].join("\n");
+  const overlapPrefix = "\n在制写面重叠：";
+  const overlapRows = (surfaceOverlaps ?? []).map(
+    (overlap) => `${overlap.title} ↔ ${overlap.targetTitle} · ${overlap.paths.join(", ")}（${overlap.confidence}）`,
+  );
+  const overlapLines: string[] = [];
+  let overlapLength = overlapPrefix.length;
+  for (const row of overlapRows) {
+    const line = `\n${boundDetail(row, 180)}`;
+    if (agendaPrefix.length + overlapLength + line.length > RESIDENT_CEO_MAX_HA_DETAIL_CHARS - 20) break;
+    overlapLines.push(line);
+    overlapLength += line.length;
+  }
+  const truncated = surfaceOverlapsTruncated === true || overlapLines.length < overlapRows.length;
+  const truncationNote = truncated ? "\n…（重叠摘要已截断）" : "";
+  return boundDetail(`${agendaPrefix}${overlapPrefix}${overlapLines.join("")}${truncationNote}`);
 }
 
 function targetRefOf(args: Readonly<Record<string, unknown>>): string | null {
@@ -338,15 +367,12 @@ export function makeResidentCeoHaBroker(
       case "repo_read": {
         const read = await bridge.host.read(repoId, entry.method as Parameters<DaemonHost["read"]>[1], args, auth);
         const agenda = entry.method === "repo.agenda.read" ? (read as DaemonAgendaResult) : null;
-        // Put the advisory first so the detail cap cannot hide it behind agenda rows.
-        const detail = agenda
-          ? {
-              surfaceOverlapsTruncated: agenda.surfaceOverlapsTruncated,
-              surfaceOverlaps: agenda.surfaceOverlaps,
-              ...read,
-            }
-          : read;
-        return { resultRef: targetRef, detail: boundDetail(`${input.command}: ${JSON.stringify(detail)}`) };
+        return {
+          resultRef: targetRef,
+          detail: agenda
+            ? boundedAgendaDetail(input.command, agenda)
+            : boundDetail(`${input.command}: ${JSON.stringify(read)}`),
+        };
       }
       case "runtime_spawn": {
         const spawned = await bridge.host.spawnRuntime(

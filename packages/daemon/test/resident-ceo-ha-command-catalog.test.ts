@@ -301,7 +301,16 @@ test("single-source broker route coverage: 100% of non-internal non-forbidden co
       if (method === "repo.agenda.read")
         return {
           summary: "Agenda rows ".repeat(200),
-          surfaceOverlaps: [{ taskId: "task_left", targetTaskId: "task_right", paths: ["src/shared.ts"] }],
+          awaitingAdjudication: [{ taskId: "task_owner_action", title: "Owner action remains readable" }],
+          surfaceOverlaps: Array.from({ length: 12 }, (_, index) => ({
+            taskId: `task_left_${index}`,
+            title: `Long left task title ${index} ${"details ".repeat(8)}`,
+            status: "active",
+            targetTaskId: `task_right_${index}`,
+            targetTitle: `Long right task title ${index} ${"details ".repeat(8)}`,
+            paths: [`packages/shared-${index}/long-source-file.ts`],
+            confidence: "high",
+          })),
           surfaceOverlapsTruncated: true,
         } as never;
       return { ok: true, method } as never;
@@ -453,7 +462,9 @@ test("single-source broker route coverage: 100% of non-internal non-forbidden co
   assert.equal((calls[13]!.detail.action as { kind: string; taskClass?: string }).taskClass, "work");
   const agenda = await broker.execute({ command: "agenda", args: {}, idempotencyKey: "k15" });
   assert.equal(calls[14]!.detail.method, "repo.agenda.read");
-  assert.match(agenda.detail, /"surfaceOverlapsTruncated":true/u);
-  assert.match(agenda.detail, /task_left.*task_right.*src\/shared\.ts/u);
-  assert.equal(agenda.detail.length, 1500);
+  assert.match(agenda.detail, /^agenda: Agenda rows/u);
+  assert.match(agenda.detail, /task_owner_action/u);
+  assert.match(agenda.detail, /在制写面重叠/u);
+  assert.match(agenda.detail, /重叠摘要已截断/u);
+  assert.ok(agenda.detail.length <= 1500);
 });

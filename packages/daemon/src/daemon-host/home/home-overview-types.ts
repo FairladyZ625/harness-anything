@@ -33,6 +33,10 @@ export interface DaemonHomeRepoOverview {
   readonly deliveredCount: number | null;
   /** 最要紧的 1~3 件事各一句话(人话摘要) */
   readonly topMatters: readonly DaemonHomeMatter[];
+  /** 独立于 topMatters 限额的重叠摘要，最多三对。 */
+  readonly surfaceOverlaps?: readonly DaemonHomeMatter[];
+  /** 重叠摘要超出三对或 agenda 候选集被截断时为 true。 */
+  readonly surfaceOverlapsTruncated?: true;
   /** 是否静止仓库(0等你 + 0在跑 + 0刚交付且无近期活动;供前端折叠收纳) */
   readonly isQuiet: boolean;
   readonly lastActivityAt: string | null;

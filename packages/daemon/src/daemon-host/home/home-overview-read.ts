@@ -264,21 +264,6 @@ async function readSingleRepoOverviewWithTimeout(
       taskId,
     });
   }
-  const surfacedOverlapPairs = new Set<string>();
-  for (const overlap of agenda?.surfaceOverlaps ?? []) {
-    if (matters.length >= 3) break;
-    const pair = [overlap.taskId, overlap.targetTaskId].sort(),
-      pairKey = pair.join("\0");
-    if (surfacedOverlapPairs.has(pairKey)) continue;
-    surfacedOverlapPairs.add(pairKey);
-    matters.push({
-      key: `surface-overlap-${pair[0]}-${pair[1]}`,
-      tag: "写面重叠",
-      text: `${overlap.title} ↔ ${overlap.targetTitle} · ${overlap.paths.join(", ")}（${overlap.confidence}）`,
-      tone: "warning",
-      taskId: overlap.taskId,
-    });
-  }
   for (const rework of awaitingReworkList) {
     if (matters.length >= 2) break;
     matters.push({
@@ -310,6 +295,30 @@ async function readSingleRepoOverviewWithTimeout(
       tone: "warning",
       taskId: review.taskId,
     });
+  }
+
+  const surfacedOverlapPairs = new Set<string>();
+  const surfaceOverlaps: DaemonHomeMatter[] = [];
+  for (const overlap of agenda?.surfaceOverlaps ?? []) {
+    const pair = [overlap.taskId, overlap.targetTaskId].sort(),
+      pairKey = pair.join("\0");
+    if (surfacedOverlapPairs.has(pairKey)) continue;
+    surfacedOverlapPairs.add(pairKey);
+    if (surfaceOverlaps.length < 3) {
+      surfaceOverlaps.push({
+        key: `surface-overlap-${pair[0]}-${pair[1]}`,
+        tag: "写面重叠",
+        text: `${overlap.title} ↔ ${overlap.targetTitle} · ${overlap.paths.join(", ")}（${overlap.confidence}）`,
+        tone: "warning",
+        taskId: overlap.taskId,
+      });
+    }
+  }
+  const surfaceOverlapsTruncated =
+    surfaceOverlaps.length < surfacedOverlapPairs.size || agenda?.surfaceOverlapsTruncated === true;
+  for (const overlap of surfaceOverlaps) {
+    if (matters.length >= 3) break;
+    matters.push(overlap);
   }
 
   // 4.2 卡住或正在跑的会话 (Priority 2 & 3)
@@ -400,6 +409,8 @@ async function readSingleRepoOverviewWithTimeout(
     runningCount,
     deliveredCount,
     topMatters: matters.slice(0, 3),
+    ...(surfaceOverlaps.length > 0 ? { surfaceOverlaps } : {}),
+    ...(surfaceOverlapsTruncated ? { surfaceOverlapsTruncated: true as const } : {}),
     isQuiet,
     lastActivityAt,
   };
