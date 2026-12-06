@@ -2799,7 +2799,7 @@
       ],
       "consumerScope": [
         "private harness/decisions decision-package relations derives -> task/*",
-        "private harness/tasks task-package lifecycle status projection from INDEX.md",
+        "task lifecycle status and title from the authoritative task projection",
         "manual checks against a private canonical harness root"
       ],
       "githubContext": {
@@ -2811,7 +2811,7 @@
         "allowed": false,
         "location": null,
         "adrOrDecisionRequired": false,
-        "notes": "This checker is read-only over authored private harness markdown. It skips public-only checkouts where harness/ is absent."
+        "notes": "This checker is read-only over authored private harness decisions and the task projection. It skips public-only checkouts where harness/decisions is absent."
       },
       "changeControl": {
         "ordinaryImplementationMayModify": false,
