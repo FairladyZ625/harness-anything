@@ -841,6 +841,25 @@ export const daemonOntologyPolicies = [
       "policy:packages/daemon:packages/daemon/src/daemon-host/node-auto-dispatch.ts#openNodeAutoDispatchLoop:d570efb8c60271c3d040da7d1f4cad88",
     ].map((candidateId) => ({ candidateId, route: "daemon-node-auto-dispatch-concurrency" })),
   },
+  {
+    id: "daemon-review-worktree-checkout-timeout",
+    ownerRef: "host",
+    unit: "milliseconds",
+    bounds:
+      "Detached review worktree checkout and forced worktree removal default to 180000ms; short review Git metadata queries retain 30000ms. Callers may pass an explicit positive timeoutMs override in checkout options.",
+    defaultValue: 180_000,
+    version: 1,
+    scope: "Detached reviewer Git worktree materialization and removal under concurrent Windows/edge I/O",
+    reason:
+      "Prevent 30000ms short-command timeouts from killing multi-thousand-file detached review checkouts mid-materialization under concurrent Windows ReFS I/O.",
+    fixtures: [
+      "packages/daemon/test/review-worktree-timeout-lock.test.ts",
+      "packages/daemon/test/task-worktree.test.ts",
+    ],
+    sources: [
+      "policy:packages/daemon:packages/daemon/src/daemon-host/task-worktree.ts#DEFAULT_REVIEW_WORKTREE_CHECKOUT_TIMEOUT_MS:8c3387e5dcddcee928c5af9563384933",
+    ].map((candidateId) => ({ candidateId, route: "daemon-review-worktree-checkout-timeout" })),
+  },
 ] as const satisfies readonly OntologyPolicyDeclaration[];
 
 // dec_7E44897ECDCAEF2B92EC66A260/CH1: host-wide action catalog vocabulary and read budgets declared by the kernel.
