@@ -179,7 +179,7 @@ ha --root "<目标仓库绝对路径>" task submit <任务标识>
 { "verdict": "approved", "reason": "<依据>", "evidenceChecked": ["<实际检查的证据>"] }
 ```
 
-`verdict` 使用当前合法值，如 `approved`、`changes_requested`、`dismissed`。owner 的同意绑定实际已记录评审与内容版本，不把工作者的报告当作同意。使用当前 `task review-consent` 和 `task complete` 契约完成；不添加过期的提交版本参数或自己制造摘要。
+`verdict` 使用当前合法值，如 `approved`、`changes_requested`、`dismissed`。owner 的同意绑定实际已记录评审与内容版本，不把工作者的报告当作同意。使用 `task complete <id> --consent` 显式记录同意；不添加过期的提交版本参数或自己制造摘要。
 
 `task complete` 不接受已退役的 `--ci passed`。Hosted CI 由托管平台的 PR 检查与合并保护判定，不作为台账完成见证；完成仍要求适用的评审、业主同意、合入设置及任务声明的其他非 hosted gate。直接在托管平台检查 CI 状态，不把结果写回台账。
 

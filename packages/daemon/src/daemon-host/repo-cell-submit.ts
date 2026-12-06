@@ -101,7 +101,7 @@ export function finalizeCloseoutSubmission(
           `Closeout harness/${document.path} is missing non-empty level-two sections ${listed}; a public PR delivery publishes ` +
             "the closeout in English and Chinese, so all required bilingual sections must be authored.",
         ),
-        { nextAction: `Add ${listed} to harness/${document.path}, then run ha task submit ${taskId}.` },
+        { nextAction: `Add ${listed} to harness/${document.path}, then run ha task complete ${taskId}.` },
       );
   }
   const carriedByPath = new Map<string, DocEventChange>(carried?.changes.map((change) => [change.path, change])),
@@ -138,7 +138,7 @@ export function finalizeCloseoutSubmission(
         {
           nextAction:
             `Write the deliverable into harness/${document.packagePath}/artifacts/ (closeout.md and runtime reports are not deliverables), ` +
-            `then run ha task submit ${taskId}.`,
+            `then run ha task complete ${taskId}.`,
         },
       );
     return {
@@ -674,7 +674,7 @@ export async function submitTask(
   if (["submission", "fromFile", "jsonInput"].some((field) => action[field] !== undefined))
     throw cell.cellCodedError(
       "invalid_command",
-      "Write closeout.md, then run ha task submit without a submission packet.",
+      "Write closeout.md, then run ha task complete without a submission packet.",
     );
   // Owner recovery retains the ordinary lease proof: rejoin the active execution through the
   // existing settle path, then return here as a normal lease holder. `--as-owner` does not grant
@@ -737,7 +737,7 @@ export async function submitTask(
         completionGuidance(
           current.snapshot,
           executionId,
-          `ha task submit ${taskId}`,
+          `ha task complete ${taskId}`,
           `Document synchronization is ${synced.outcome}; resume this submission after receipt ${synced.opId} settles.`,
         ),
       ],
@@ -841,7 +841,7 @@ export async function submitTask(
             completionGuidance(
               fresh.snapshot,
               executionId,
-              `ha task submit ${taskId}`,
+              `ha task complete ${taskId}`,
               `Closeout delivery-facts synchronization is ${factsSynced.outcome}; resume this submission after receipt ${factsSynced.opId} settles.`,
             ),
           ],
@@ -861,7 +861,7 @@ export async function submitTask(
 }
 
 /**
- * `ha task settle`: the deterministic half of post-delivery work, assembled once. Lease
+ * The deterministic closeout submission step, assembled once. Lease
  * admission rides the ordinary task-start catalog entry; the delivery itself is exactly one
  * `submitTask` call — no second doc-submit or evidence-preparation pipeline exists here.
  * Anything needing judgment (missing closeout prose, a foreign holder, a cut that differs
@@ -910,8 +910,8 @@ export function submissionStopped(
         executionId,
         submissionStopNextAction(error) ??
           (code === "gate_mapping_invalid"
-            ? `Map every declared gate in harness.yaml settings.gates, then run ha task submit ${String(action.taskId)}.`
-            : `Fill harness/${packagePath}/closeout.md, then run ha task submit ${String(action.taskId)}.`),
+            ? `Map every declared gate in harness.yaml settings.gates, then run ha task complete ${String(action.taskId)}.`
+            : `Fill harness/${packagePath}/closeout.md, then run ha task complete ${String(action.taskId)}.`),
         error.message,
       ),
     ],

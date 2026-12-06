@@ -13,7 +13,6 @@ import {
 import type { FrozenCompletionContract } from "./completion-contract.ts";
 import type { CloseoutGate } from "./settings-closeout.ts";
 import {
-  approvedReviewHistoryForExecution,
   reviewsForExecution,
   type ReviewDispositionV1,
   type ReviewV1,
@@ -308,7 +307,7 @@ function evaluateCompletion(
       otherHolder
         ? lease.releaseAction
         : task.status === "active" && execution
-          ? `ha task submit ${task.taskId}`
+          ? `ha task complete ${task.taskId}`
           : `ha task start ${task.taskId}`,
       snapshot.lease
         ? `${lease.reason} ` +
@@ -317,8 +316,8 @@ function evaluateCompletion(
               : `Fill harness/${context.closeoutPath} with the verified delivery before submitting execution ${executionId}.`)
         : neverStarted
           ? `No execution has started. Work already completed outside Harness closes through the same chain: ` +
-            `record the verification evidence as a Fact and in closeout.md, then run ha task settle ${task.taskId} ` +
-            "(start, document sync, and submit in one); review, consent, and complete follow the receipt."
+            `record the verification evidence as a Fact and in closeout.md, then run ha task complete ${task.taskId}; ` +
+            "the command starts, synchronizes, submits, and dispatches review as the task permits."
           : "The current execution has not been submitted.",
     );
   }
@@ -416,10 +415,7 @@ function evaluateCompletion(
       return one(
         "review_pending",
         "consent",
-        reviewDispositionCommand(task.taskId, executionId, cited).replace(
-          "--rationale <why>",
-          "--rationale <what the owner verified>",
-        ),
+        `ha task complete ${task.taskId} --consent --rationale <what the owner verified>`,
         `Every blocking finding of review ${cited} is owner-verify and adopted; no reviewer is dispatched. ` +
           "The cut waits on the owner to verify the fixes and consent citing that review.",
       );
@@ -455,15 +451,11 @@ function evaluateCompletion(
   if (assessment.blocker === "review_rejected") {
     const changes = changesRequestedReview(snapshot.reviews, execution, snapshot.reviewDispositions ?? []);
     if (changes) {
-      const consentReviewId =
-        approvedReviewHistoryForExecution(snapshot.reviews, execution).at(-1)?.reviewId ?? changes.reviewId;
       return one(
         "review_rejected",
         "review",
-        `ha task rework ${task.taskId} --reason <why the owner is returning this cut>; or ` +
-          `ha task review-consent ${task.taskId} --execution-id ${executionId} --review-id ${consentReviewId} ` +
-          `--dispose ${changes.reviewId} --rationale <why the adverse verdict is overruled>`,
-        `Review ${changes.reviewId} requested changes; the owner can return the cut, dispose the verdict with consent, or supersede the task.`,
+        `ha task rework ${task.taskId} --reason <why the owner is returning this cut>; or supersede the task`,
+        `Review ${changes.reviewId} requested changes; the owner must return the cut for rework or supersede the task.`,
       );
     }
     const recorded = reviewsForExecution(snapshot.reviews, execution),
@@ -481,7 +473,7 @@ function evaluateCompletion(
     return one(
       "consent_missing",
       "consent",
-      reviewConsentCommands(task.taskId, snapshot.reviews, execution).join(" or "),
+      `ha task complete ${task.taskId} --consent`,
       `Owner consent is required because ${consentRequirementReason(task, execution)}. ` +
         "The owner's verdict accepts the latest approved review, pinned to its reviewed content.",
     );
@@ -558,26 +550,6 @@ function consentRequirementReason(task: TaskV2, execution: ExecutionV1): string 
   }
   if (task.closeoutOverrides?.consent === true) return "the task's closeout override requires owner consent";
   return "the configured closeout gate requires owner consent";
-}
-
-/** Consent commands always name the execution and the review: a sole candidate is a suggestion, never an implicit choice. */
-export function reviewConsentCommands(
-  taskId: string,
-  reviews: readonly ReviewV1[],
-  execution: ExecutionV1,
-): readonly string[] {
-  return approvedReviewHistoryForExecution(reviews, execution).map(
-    (review) =>
-      `ha task review-consent ${taskId} --execution-id ${execution.executionId} --review-id ${review.reviewId}`,
-  );
-}
-
-export function reviewDispositionCommand(taskId: string, executionId: string, reviewId: string): string {
-  const quoted = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-  return (
-    `ha task review-consent ${taskId} --execution-id ${executionId} ` +
-    `--review-id ${quoted(reviewId)} --dispose ${quoted(reviewId)} --rationale <why>`
-  );
 }
 
 /**

@@ -614,6 +614,80 @@ export function makeRepoCellCommandRunner(
         ? authorizeAtCurrentCut()!.then(async (authorization) => {
             if (action.kind === "task-witness-run" && authorization.outcome === "allowed")
               requireCurrentExecutionScope({ action, binding, projection: context.projection, now: context.now() });
+            let consentAuthorization: AuthorizationDecision | undefined;
+            if (action.kind === "task-complete" && action.consent === true && authorization.outcome === "allowed") {
+              const consentAction = { kind: "task-review-consent", taskId: action.taskId as string },
+                revision = context.store.readHead()?.revision ?? 0,
+                consentActionId = context.operationId(consentAction, binding, context.input.repoId, revision);
+              consentAuthorization = await evaluateRepoCellAction({
+                action: consentAction,
+                binding,
+                actionId: consentActionId,
+                repoId: context.input.repoId,
+                revision,
+                now: context.now(),
+                readTask: (taskId) => context.projection.read(taskId).snapshot.task,
+              });
+              if (consentAuthorization.outcome === "denied") {
+                const denied = context.rejected(
+                  context.operationId(action, binding, context.input.repoId, revision),
+                  consentAuthorization.code ?? "authorization_denied",
+                );
+                return async () => withAuthorizationDecision(denied, consentAuthorization!);
+              }
+            }
+            const submissionSteps: WriteReceipt[] = [];
+            if (
+              action.kind === "task-complete" &&
+              authorization.outcome === "allowed" &&
+              !context.projection
+                .read(action.taskId as string)
+                .snapshot.executions.some((execution) => execution.state === "submitted" && execution.submission)
+            ) {
+              const settlementAction = { kind: "task-settle", taskId: action.taskId as string },
+                reviewAction =
+                  typeof action.reviewer === "string"
+                    ? { ...settlementAction, reviewer: action.reviewer }
+                    : settlementAction,
+                preparedSettlement = await readBeforeWriteQueue(
+                  context,
+                  settlementAction,
+                  binding,
+                  async (execute) => (await enqueuePublication(execute, undefined, false)) as WriteReceiptDraft,
+                );
+              if (!preparedSettlement)
+                throw context.cellCodedError("invalid_transition", "Task completion could not prepare its submission.");
+              const settlement = await enqueuePublication(
+                (authorizationDecision) =>
+                  preparedSettlement(
+                    settlementAction,
+                    authorizationDecision ? { ...binding, authorizationDecision } : binding,
+                  ),
+                undefined,
+                false,
+              );
+              if (settlement.outcome !== "applied" && settlement.outcome !== "no_changes")
+                return async () => ({
+                  ...settlement,
+                  next: [
+                    {
+                      command: `ha task complete ${action.taskId as string}`,
+                      reason: "Resolve the submission blocker described in this receipt, then retry completion.",
+                    },
+                  ],
+                });
+              submissionSteps.push(
+                settlement.outcome === "applied"
+                  ? ((await continueSubmittedTask(
+                      context.extracted,
+                      reviewAction,
+                      binding,
+                      settlement,
+                      continueWrite,
+                    )) as WriteReceipt)
+                  : settlement,
+              );
+            }
             const warnings =
               authorization.outcome === "allowed" && context.projection.read(action.taskId as string).snapshot.task
                 ? await runCompletionSources(
@@ -631,8 +705,19 @@ export function makeRepoCellCommandRunner(
                   )
                 : [];
             return async (nextAction, nextBinding) => {
-              const receipt = await context.executeAction(nextAction, nextBinding);
-              return warnings.length ? { ...receipt, warnings: [...(receipt.warnings ?? []), ...warnings] } : receipt;
+              const receipt = await context.executeAction(
+                nextAction,
+                consentAuthorization
+                  ? { ...nextBinding, taskConsentAuthorizationDecision: consentAuthorization }
+                  : nextBinding,
+              );
+              return {
+                ...receipt,
+                ...(submissionSteps.length
+                  ? { steps: [...submissionSteps, ...((receipt as WriteReceiptDraft).steps ?? [])] }
+                  : {}),
+                ...(warnings.length ? { warnings: [...(receipt.warnings ?? []), ...warnings] } : {}),
+              };
             };
           })
         : action.kind === "task-submit" || action.kind === "task-settle"

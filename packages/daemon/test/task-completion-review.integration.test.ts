@@ -122,6 +122,9 @@ test("submit enters independent review automatically and completion still requir
     const stopped = (await f.complete()) as Receipt;
     assert.equal(stopped.outcome, "op_rejected", JSON.stringify(stopped));
     assert.equal(f.launches.length, 1, "complete must not dispatch another reviewer");
+    const prematureConsent = (await f.complete(true)) as Receipt;
+    assert.equal(prematureConsent.outcome, "op_rejected", JSON.stringify(prematureConsent));
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
 
     const selfReview = await recordReview(f, "implementer", "review-self", "approved", executionId, owner);
     assert.equal(selfReview.outcome, "op_rejected", JSON.stringify(selfReview));
@@ -140,11 +143,37 @@ test("submit enters independent review automatically and completion still requir
     assert.equal(noConsent.code, "consent_missing", JSON.stringify(noConsent));
     assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
     await settleReviewerDispatch(f);
-    assert.equal((await f.consent("review-approved")).outcome, "applied");
-    const completed = await f.complete();
+    const completed = await f.complete(true);
     assert.equal(completed.outcome, "applied", JSON.stringify(completed));
     assert.equal((await taskStatus(f)).status, "done");
     assert.equal(f.events().filter((event) => event.type === "task_completed").length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("complete starts submission, reports its reviewer dispatch, and accepts consent on the same entry", async () => {
+  const f = await fixture(false, true, false, false, false, {
+    autoSubmit: false,
+    create: { riskTier: "high" },
+  });
+  try {
+    await f.install();
+    const waiting = (await f.complete(true)) as Receipt;
+    assert.equal(waiting.outcome, "op_rejected", JSON.stringify(waiting));
+    assert.equal(f.launches.length, 1, "complete dispatches one independent reviewer");
+    assert.match(JSON.stringify(waiting.steps), /dispatchId/u);
+    assert.match(JSON.stringify(waiting.steps), /closeout-reviewer/u);
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
+    assert.deepEqual(await taskStatus(f), { status: "in_review", iteration: 0 });
+
+    const reviewed = await f.review(runtimeSessionId(waiting), "review-complete-entry-approved");
+    assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
+    await settleReviewerDispatch(f);
+    const completed = (await f.complete(true)) as Receipt;
+    assert.equal(completed.outcome, "applied", JSON.stringify(completed));
+    assert.equal((await taskStatus(f)).status, "done");
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 1);
   } finally {
     await f.close();
   }
@@ -248,7 +277,7 @@ test("medium tier preserves the repository's resolved consent gate", async () =>
   }
 });
 
-test("a lightweight task's forward order upgrades the cut into the review corridor instead of deadlocking", async () => {
+test("complete keeps the lightweight path free of review and consent", async () => {
   const f = await fixture(false, true, true, false, false, {
     autoSubmit: false,
     guiDelivery: true,
@@ -256,9 +285,10 @@ test("a lightweight task's forward order upgrades the cut into the review corrid
   });
   try {
     await f.install();
-    const submitted = (await f.submit()) as Receipt;
-    assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
-    assert.equal(f.launches.length, 0, "the lightweight submit itself dispatches no reviewer");
+    const waiting = (await f.complete()) as Receipt;
+    assert.equal(waiting.outcome, "op_rejected", JSON.stringify(waiting));
+    assert.equal(f.launches.length, 0, "the lightweight completion dispatches no reviewer");
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
     assert.equal(
       (await taskStatus(f)).status,
       "submitted",
@@ -282,6 +312,7 @@ test("a lightweight task's forward order upgrades the cut into the review corrid
     const completed = (await f.complete()) as Receipt;
     assert.equal(completed.outcome, "applied", JSON.stringify(completed));
     assert.equal((await taskStatus(f)).status, "done");
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
   } finally {
     await f.close();
   }

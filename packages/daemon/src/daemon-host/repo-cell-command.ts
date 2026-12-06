@@ -304,7 +304,7 @@ export function buildCommand(
       packagePath,
       reviewId,
       subject: `Task ${taskId}`,
-      retry: `ha task review-consent ${taskId} --execution-id ${executionId} --review-id ${reviewId}`,
+      retry: `ha task complete ${taskId} --consent`,
       ...(projection ? { projection } : {}),
     });
     return normalizeTaskLifecycleCommand(bound, {

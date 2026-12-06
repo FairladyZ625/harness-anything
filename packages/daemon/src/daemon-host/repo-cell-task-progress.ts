@@ -7,6 +7,8 @@ import {
   stableStringify,
   closeoutReadiness,
   validFactStillHoldsAttestation,
+  approvedReviewHistoryForExecution,
+  reviewReverifyRoute,
   type CompletionReadinessContext,
   type FactRetirementAssessment,
   type FactStillHoldsAttestation,
@@ -36,6 +38,9 @@ export async function completeTask(
       "kind",
       "taskId",
       "executionId",
+      "consent",
+      "rationale",
+      "reviewer",
       "verb",
       "commandType",
       "factHolds",
@@ -46,15 +51,20 @@ export async function completeTask(
     initialOpId = cell.operationId(action, binding, cell.input.repoId, initial.snapshot.revision);
   if (Object.keys(action).some((field) => !allowed.includes(field)))
     throw cell.cellCodedError("invalid_command", "Complete derives CI evidence from the submitted cut.");
+  if (action.rationale !== undefined && action.consent !== true)
+    throw cell.cellCodedError("invalid_command", "--rationale requires explicit --consent.");
   if (
     action.resolvedBy === undefined &&
     (action.resolutionRationale !== undefined || action.resolutionFact !== undefined)
   )
     throw cell.cellCodedError("invalid_command", "Resolution rationale and Fact require --resolved-by.");
-  if (action.resolvedBy !== undefined && (action.executionId !== undefined || action.factHolds !== undefined))
+  if (
+    action.resolvedBy !== undefined &&
+    (action.executionId !== undefined || action.factHolds !== undefined || action.consent === true)
+  )
     throw cell.cellCodedError(
       "invalid_command",
-      "Resolution cannot select an execution or attest its Fact retirement.",
+      "Resolution cannot select an execution, attest Fact retirement, or record review consent.",
     );
   if (action.resolvedBy !== undefined) {
     const resolvedBy = String(action.resolvedBy),
@@ -277,9 +287,47 @@ export async function completeTask(
         ]);
       return archive.warning ? { ...applied, warnings: [...(applied.warnings ?? []), archive.warning] } : applied;
     }
-    // Review and consent blockers are hard stops: the
-    // verdict and consent belong to the owner's explicit actions, never to a complete that
-    // would otherwise dispatch reviewers or write consent inline on someone's behalf.
+    if (action.consent === true && (blocker.code === "consent_missing" || blocker.code === "review_pending")) {
+      const execution = current.snapshot.executions.find((value) => value.executionId === executionId),
+        route = execution
+          ? reviewReverifyRoute({
+              reviews: current.snapshot.reviews,
+              reviewResponses: current.snapshot.reviewResponses,
+              execution,
+            })
+          : undefined,
+        ownerVerifyReview = blocker.code === "review_pending" && route?.kind === "owner-verify"
+          ? route.reviews.at(-1)
+          : undefined,
+        review = ownerVerifyReview ??
+          (blocker.code === "consent_missing" && execution
+            ? approvedReviewHistoryForExecution(current.snapshot.reviews, execution).at(-1)
+            : undefined);
+      if (review) {
+        if (ownerVerifyReview && (typeof action.rationale !== "string" || !action.rationale.trim()))
+          throw cell.cellCodedError("invalid_command", "Owner verification consent requires --rationale.");
+        if (!ownerVerifyReview && action.rationale !== undefined)
+          throw cell.cellCodedError("invalid_command", "--rationale only applies to an owner-verified review disposition.");
+        const consent = await cell.lifecycleAction(
+          {
+            kind: "task-review-consent",
+            taskId,
+            executionId,
+            reviewId: review.reviewId,
+            ...(ownerVerifyReview ? { dispose: [review.reviewId], rationale: String(action.rationale).trim() } : {}),
+            commandType: "RecordReviewConsent",
+          },
+          binding.taskConsentAuthorizationDecision
+            ? { ...binding, authorizationDecision: binding.taskConsentAuthorizationDecision }
+            : binding,
+        );
+        steps.push(consent);
+        if (consent.outcome === "applied") continue;
+        return cell.completionSettlement(consent, current.snapshot, executionId, steps, "consent-settlement");
+      }
+    }
+    // The verdict remains an independent reviewer's action. Owner consent is recorded above only
+    // when this invocation carries the explicit --consent parameter.
     if (blocker.code === "doc_sync_required") {
       let step: WriteReceipt;
       try {

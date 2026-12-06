@@ -83,7 +83,13 @@ export function readBeforeWriteQueue(
   binding: RepoCellBinding,
   beforeReadWrite?: Parameters<typeof prepareTaskSubmission>[3],
 ): Promise<QueuedPublication> | null {
-  if (action.kind === "task-submit" || action.kind === "task-settle")
+  if (
+    action.kind === "task-submit" ||
+    action.kind === "task-settle" ||
+    (action.kind === "task-complete" &&
+      typeof action.taskId === "string" &&
+      currentSubmittedExecutions(context.projection.read(action.taskId).snapshot).length === 0)
+  )
     return prepareTaskSubmission(context, action, binding, beforeReadWrite!);
   const baseline =
     action.kind === "task-start" && typeof action.taskId === "string"

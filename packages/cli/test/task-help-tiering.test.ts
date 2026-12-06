@@ -19,7 +19,7 @@ const allHelp = () => renderThinHelp([], "task", undefined, [], true);
 test("every visible task command carries exactly one help tier", () => {
   // dec_DBEC28020550D3F11A21C15FB4/CH2: adds task-delivery-certificate in the advanced tier.
   // task_c5938d66941e48971d1d112178: adds task-artifact-read in the advanced tier.
-  assert.equal(taskRows.length, 39);
+  assert.equal(taskRows.length, 37);
   assert.deepEqual(
     taskRows.map(({ id }) => id).sort(),
     [...common, ...advanced, ...maintenance].map(({ id }) => id).sort(),
@@ -30,7 +30,7 @@ test("every visible task command carries exactly one help tier", () => {
       `${row.id}: helpTier ${String(row.helpTier)} is not a declared tier`,
     );
   }
-  assert.deepEqual([common.length, advanced.length, maintenance.length], [11, 20, 8]);
+  assert.deepEqual([common.length, advanced.length, maintenance.length], [11, 18, 8]);
 });
 
 test("tiers pin to the frequency-driven layer sets", () => {
@@ -49,7 +49,7 @@ test("tiers pin to the frequency-driven layer sets", () => {
   ]);
   for (const id of ["task-start", "task-progress-append", "task-submit", "task-complete", "task-create"])
     assert.equal(tierOf(id), "common", `${id} belongs to the acceptance loop`);
-  for (const id of ["task-transition", "task-rework", "task-review-execution", "task-review-consent"])
+  for (const id of ["task-transition", "task-rework", "task-review-execution"])
     assert.equal(tierOf(id), "advanced", `${id} is review/recovery`);
   for (const id of ["task-assign", "task-delete", "task-rematerialize", "task-witness-rerun"])
     assert.equal(tierOf(id), "maintenance", `${id} is maintenance`);
@@ -65,7 +65,7 @@ test("default help lists the common layer in full and only names the rest", () =
     assert.ok(!help.includes(row.usage), `${row.id}: default help must not inline a non-common usage`);
     assert.ok(help.includes(`  ha ${row.path.join(" ")}`), `${row.id}: default help must still name the command`);
   }
-  assert.match(help, /Advanced \(20\) — ha task --help --all lists their options:/u);
+  assert.match(help, /Advanced \(18\) — ha task --help --all lists their options:/u);
   assert.match(help, /Maintenance \(8\) — ha task --help --all lists their options:/u);
   assert.match(help, /Each command answers ha <command> --help with its full option reference\./u);
   // Negative control for the tier filter: the advanced transition reference must be absent here.

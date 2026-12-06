@@ -459,7 +459,7 @@ export async function proofFor(
     const session = binding.keycloakAuthorization?.session;
     const node = typeof command.source === "object" && command.source.kind === "node" ? command.source.nodeId : null;
     if (binding.executionPrincipal || (node !== null && (!session?.azp || !session.scopes?.includes("consent")))) {
-      const retry = `ha task review-consent ${command.taskId} --execution-id ${command.executionId} --review-id ${command.reviewId}`;
+      const retry = `ha task complete ${command.taskId} --consent`;
       const remediation = binding.executionPrincipal
         ? `Run ${retry} in a terminal on your edge node outside an agent runtime (sign in first with ha bootstrap --operation login if needed).`
         : session?.azp?.startsWith("harness-node-")
@@ -503,7 +503,7 @@ export async function proofFor(
           `${String(pending.length)} review dispatch(es) have not settled: ` +
           `${pending.map((row) => `${row.dispatchId} (${row.status})`).join(", ")}. Wait for them with ` +
           `ha runtime status --task ${command.taskId} --wait, or cancel each with ` +
-          `ha runtime cancel <runtime-session-id>; then retry ha task review-consent ${command.taskId}.`,
+          `ha runtime cancel <runtime-session-id>; then retry ha task complete ${command.taskId} --consent.`,
         "consent",
         "task-lifecycle-review-transitions/consent.validate",
         [

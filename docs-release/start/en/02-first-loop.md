@@ -129,28 +129,25 @@ None known.
 Use the same Fact → Decision → Task → Fact cycle for the next handoff.
 ```
 
-```bash
-ha task submit task_...
-```
-
-Expected: `ok=true command=task-submit transition.from=active/implementation transition.to=in_review/review`.
-`submit` publishes eligible task documents, including the closeout; do not make
-a separate manual Git commit in the private ledger. Submissions that require review
-automatically dispatch the frozen reviewer and configured path reviewers:
+Advance the task with its single closeout command. It publishes eligible task documents,
+including the closeout, prepares the submission, and dispatches the frozen reviewer and
+configured path reviewers when required. Do not make a separate manual Git commit in the
+private ledger:
 
 ```bash
-ha task dispatches task_...
+ha task complete task_...
 ```
 
-Expected: required reviewers were dispatched automatically by submit. The dispatch list binds each reviewer to the frozen execution cut. A return order uses
+The receipt identifies the reviewer and dispatch id. `ha task dispatches task_...` can inspect
+the resulting dispatch list. Each reviewer is bound to the frozen execution cut. A return order uses
 `--return --worker-mode resume --message <feedback> --note <reason>` to continue the
 implementation worker's provider session. Choose `--worker-mode fresh` to start a
 new session with the previous submission's conclusion, verification and risks attached.
 Both move the task back to `active` and start a new execution. Choose
 `--worker-mode none` when no worker is needed — for example, the owner already fixed
 the cut (say, the PR body) and only wants it re-submitted: the return still lands,
-no worker is dispatched, and the receipt's `next` lines point at `ha task start` and
-`ha task submit` for the manual continuation. The mode is required; it takes no
+no worker is dispatched, and the receipt's `next` lines point at `ha task complete` for
+the manual continuation. The mode is required; it takes no
 `--message`. An unavailable resume is rejected before returning the cut. A launch error
 after the return appears as a failed receipt step; the durable return remains applied.
 The reviewer never sends work directly to the worker.
@@ -166,16 +163,16 @@ HARNESS_ACTOR=agent:loop-reviewer ha task review-execution task_... --review-id 
 Expected: `ok=true command=task-review-execution reviewId=review-docs-loop`.
 The reviewer must not be the execution's agent.
 An approved review is a report to the owner, not permission to complete. The owner
-records the final approval explicitly:
+continues the closeout state machine and records consent explicitly:
 
 ```bash
-ha task review-consent task_... --review-id review-docs-loop
+ha task complete task_... --consent
 ```
 
 For `changes_requested` below the repository rework limit (`reviewReturnBudget`, default 2), the task
 automatically returns to `active` and reopens the rework round; the worker session that submitted it is
 resumed automatically with the review report. At the limit the cut stays `in_review` for the owner
-(dispose the verdict with `ha task review-consent ... --dispose <id>`, or supersede the task). The owner may
+to resolve through the task's rework or supersession path. The owner may
 return that cut once with `ha task rework`; past it, `ha task rework` refuses another return until the owner
 records a premise review after the last return:
 `ha fact record --task task_... --source review:premise --statement "restart: ... alternative: ... sunk-cost: ... conclusion: continue|narrow|stop"`;
@@ -194,10 +191,10 @@ ha task complete task_... --fact-holds "F-3C9EB45C:The handoff-loss observation 
 ```
 
 Expected: `ok=true command=task-complete transition.to=done/review status=accepted_durable`.
-`complete` does not dispatch, wait for, or choose a reviewer and does not merge Git
-branches. It only validates the already-recorded review, owner consent, witnesses,
-and documents before closing the ledger task. `--fact-holds` records why the opening
-evidence remains standing.
+`complete` advances submission, review dispatch, explicit owner consent, witnesses, and
+document checks as far as the current state allows. It reports the reviewer and dispatch id
+when a review is dispatched, and stops while an independent reviewer is still working. It
+does not merge Git branches. `--fact-holds` records why the opening evidence remains standing.
 
 All edge nodes submit these commands to the center's single write queue. The task-event
 compare-and-swap fence admits one of two conflicting owner rulings; the loser receives an
@@ -211,8 +208,8 @@ review runtime rather than overwriting another node's artifact.
 
 Work that already happened in a local terminal — a settings change, a one-off fix in
 another repository — closes through the same chain. There is no separate `done`
-transition: until an execution exists, `ha task complete` reports `not_in_review`,
-and `start` plus `submit` create exactly that execution.
+transition. `ha task complete` creates the execution, synchronizes documents, submits the
+cut, and dispatches review as far as the current state allows.
 
 Record the verification evidence first, so the ledger can audit what was checked:
 
@@ -221,16 +218,16 @@ ha fact record --task task_... --statement "settings_changed opId read:... appli
 ```
 
 Summarize the completed work and its evidence in the task's `closeout.md`, then let
-one command run start, document sync, and submission together:
+one command run start, document sync, submission, and review dispatch together:
 
 ```bash
-ha task settle task_...
+ha task complete task_...
 ```
 
 A task with no code diff submits as a closeout-only cut (`commitSha=null`); submit
-still dispatches the independent reviewer automatically, and owner consent plus
-`ha task complete` then close it exactly as in section 6. For a never-started task,
-the `not_in_review` receipt names this evidence-and-settle path.
+still dispatches the independent reviewer automatically. Continue with `ha task complete`
+after the review is recorded, adding `--consent` when prompted. For a never-started task,
+the receipt names the next completion step.
 
 You now have a complete, queryable cycle rather than a task-shaped chat log.
 Next, read [The three-primitive kernel](../../learn/en/01-three-primitive-kernel.md)
