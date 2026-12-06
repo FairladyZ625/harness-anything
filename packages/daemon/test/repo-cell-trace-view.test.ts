@@ -232,6 +232,16 @@ test("the edge dispatch collision scan probes worktrees concurrently off the eve
       plan: `Change \`${TARGET}\`.`,
       taskId: "task_dddddddddddddddddddddddddd",
       skip: false,
+      surfaceOverlaps: {
+        overlaps: [{
+          taskId: TASK_A,
+          title: "Submitted bundle overlap",
+          status: "submitted",
+          confidence: "high",
+          paths: [TARGET],
+        }],
+        truncated: false,
+      },
       runGit: async (root, args, timeoutMs) => {
         maxInFlight = Math.max(maxInFlight, ++inFlight);
         try {
@@ -244,6 +254,7 @@ test("the edge dispatch collision scan probes worktrees concurrently off the eve
     });
     assert.equal(maxInFlight, 2, "both worktree probes are in flight together");
     for (const taskId of [TASK_A, TASK_C]) assert.match(context ?? "", new RegExp(taskId, "u"));
+    assert.match(context ?? "", /<overlap ref="task\/task_aaaaaaaaaaaaaaaaaaaaaaaaaa"[^>]*status="submitted" confidence="high">/u);
     assert.equal(
       await enrichCausalContextWithLocalWorktrees("kept", { workspaceRoot: dir, plan: "", taskId: TASK_A, skip: true }),
       "kept",

@@ -7,7 +7,7 @@ import {
   MAX_OVERLAP_CANDIDATE_TASKS,
   type TaskOverlapProjection,
 } from "../src/queries/index.ts";
-import { readReceiptOverlapCandidates } from "../src/queries/task-overlap-read.ts";
+import { MAX_COMMITTED_BUNDLE_PATHS, readReceiptOverlapCandidates } from "../src/queries/task-overlap-read.ts";
 
 const cut = { status: "ready" as const, watermark: 7, sourceRevision: 7 };
 const plan = (...paths: string[]) => "## Execution Surface\n" + paths.join("\n");
@@ -27,13 +27,22 @@ function fixture(
     plans?: Readonly<Record<string, { readonly blobSha256: string; readonly body: string }>>;
     edges?: readonly { readonly sourceRef: string; readonly targetRef: string; readonly state: string }[];
     executions?: Readonly<
-      Record<string, readonly { readonly schema: string; readonly iteration: number; readonly state: string }[]>
+      Record<
+        string,
+        readonly {
+          readonly schema: string;
+          readonly iteration: number;
+          readonly state: string;
+          readonly submission?: { readonly changedFiles?: readonly string[] } | null;
+        }[]
+      >
     >;
   } = {},
 ) {
   const statusReads: TaskProjectionListQuery[] = [];
   const batchPaths: string[][] = [];
   const snapshotReads: string[][] = [];
+  const snapshotQueries: TaskProjectionListQuery[] = [];
   const projection = {
     readTaskIndex: (query: TaskProjectionListQuery = {}) => {
       const matching = rows.filter(
@@ -45,6 +54,7 @@ function fixture(
       return { ...cut, rows: matching.slice(0, query.limit) };
     },
     list: (query: TaskProjectionListQuery = {}) => {
+      snapshotQueries.push(query);
       snapshotReads.push([...(query.taskIds ?? [])]);
       return {
         ...cut,
@@ -67,7 +77,7 @@ function fixture(
       return paths.map((path) => ({ ...cut, document: options.plans?.[path.split("/")[1]!] ?? null }));
     },
   } as unknown as TaskOverlapProjection;
-  return { projection, statusReads, batchPaths, snapshotReads };
+  return { projection, statusReads, batchPaths, snapshotReads, snapshotQueries };
 }
 
 test("surface overlap reports exact files, containing directories and hotspot matches in confidence order", () => {
@@ -101,6 +111,105 @@ test("surface overlap reports exact files, containing directories and hotspot ma
   assert.equal(result.truncated, false);
   assert.equal(batchPaths.length, 1);
   assert.equal(batchPaths[0]?.length, 5);
+});
+
+test("submitted bundle paths join declared surfaces and keep manifest matches low confidence", () => {
+  const { projection, batchPaths, snapshotQueries } = fixture(
+    [task("self", "active"), task("bundle", "submitted"), task("manifest", "in_review"), task("clear")],
+    {
+      plans: {
+        self: { blobSha256: "bundle-self", body: plan("src/shared.ts", "package.json") },
+        bundle: { blobSha256: "bundle-plan", body: plan("docs/only.md") },
+        manifest: { blobSha256: "manifest-plan", body: plan("docs/manifest.md") },
+        clear: { blobSha256: "bundle-clear", body: plan("src/other.ts") },
+      },
+      executions: {
+        bundle: [{
+          schema: "execution/v1",
+          iteration: 2,
+          state: "submitted",
+          submission: { changedFiles: ["src/shared.ts"] },
+        }],
+        manifest: [{
+          schema: "execution/v1",
+          iteration: 2,
+          state: "submitted",
+          submission: { changedFiles: ["package.json"] },
+        }],
+        clear: [{
+          schema: "execution/v1",
+          iteration: 2,
+          state: "submitted",
+          submission: { changedFiles: ["src/different.ts"] },
+        }],
+      },
+    },
+  );
+  const result = findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
+  assert.deepEqual(snapshotQueries, [{ taskIds: ["bundle", "manifest"], decisionRelationsOnly: true, limit: 2 }]);
+  assert.deepEqual(
+    result.overlaps.map(({ taskId, confidence, paths }) => [taskId, confidence, paths]),
+    [["bundle", "high", ["src/shared.ts"]], ["manifest", "low", ["package.json"]]],
+  );
+  assert.equal(result.truncated, false);
+  assert.deepEqual(batchPaths, [[
+    "tasks/self/task_plan.md",
+    "tasks/clear/task_plan.md",
+    "tasks/bundle/task_plan.md",
+    "tasks/manifest/task_plan.md",
+  ]]);
+});
+
+test("committed bundle path inspection is capped and reports truncation", () => {
+  const beyondBudget = `src/file-${String(MAX_COMMITTED_BUNDLE_PATHS)}.ts`;
+  const { projection } = fixture([task("self"), task("bundle", "submitted")], {
+    plans: {
+      self: { blobSha256: "bundle-cap-self", body: plan(beyondBudget) },
+      bundle: { blobSha256: "bundle-cap-peer", body: plan("docs/readme.md") },
+    },
+    executions: {
+      bundle: [{
+        schema: "execution/v1",
+        iteration: 2,
+        state: "submitted",
+        submission: {
+          changedFiles: [
+            ...Array.from({ length: MAX_COMMITTED_BUNDLE_PATHS }, (_, index) => `src/file-${String(index)}.ts`),
+            beyondBudget,
+          ],
+        },
+      }],
+    },
+  });
+  const result = findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
+  assert.deepEqual(result.overlaps, []);
+  assert.equal(result.truncated, true);
+});
+
+test("submitted bundle snapshot reads share the 64-task candidate ceiling", () => {
+  const peers = Array.from({ length: MAX_OVERLAP_CANDIDATE_TASKS + 1 }, (_, index) =>
+    task(`submitted-${String(index)}`, "submitted"),
+  );
+  const { projection, snapshotQueries, batchPaths } = fixture([task("self", "planned"), ...peers], {
+    plans: Object.fromEntries([
+      ["self", { blobSha256: "candidate-self", body: plan("src/shared.ts") }],
+      ...peers.map((row) => [row.taskId, { blobSha256: row.taskId, body: plan("docs/only.md") }]),
+    ]),
+    executions: Object.fromEntries(
+      peers.map((row) => [
+        row.taskId,
+        [{ schema: "execution/v1", iteration: 2, state: "submitted", submission: { changedFiles: [] } }],
+      ]),
+    ),
+  });
+  const result = findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
+  assert.equal(result.truncated, true);
+  assert.deepEqual(snapshotQueries, [{
+    taskIds: peers.slice(0, MAX_OVERLAP_CANDIDATE_TASKS).map(({ taskId }) => taskId),
+    decisionRelationsOnly: true,
+    limit: MAX_OVERLAP_CANDIDATE_TASKS,
+  }]);
+  assert.equal(batchPaths[0]?.length, MAX_OVERLAP_CANDIDATE_TASKS + 1, "the bounded batch includes self plus candidates");
 });
 
 test("the status reads share a 64 plus one budget and the sentinel plan is never loaded", () => {

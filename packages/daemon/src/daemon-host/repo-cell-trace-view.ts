@@ -20,7 +20,8 @@ import type {
   WorkQueryCell,
 } from "@harness-anything/application/internal/queries/query-ports.ts";
 import { readDispatchStream } from "./dispatch-stream.ts";
-import { withLocalWorktreeCollisions } from "./dispatch-causal-context.ts";
+import { withCrossTaskSurfaceOverlaps, withLocalWorktreeCollisions } from "./dispatch-causal-context.ts";
+import type { CrossTaskSurfaceOverlapRead } from "@harness-anything/application/internal/queries/task-overlap-read.ts";
 import {
   runGitHistoryLog,
   runGitHistoryLogAsync,
@@ -340,12 +341,16 @@ export async function enrichCausalContextWithLocalWorktrees(
     readonly plan: string;
     readonly taskId: string;
     readonly skip: boolean;
+    readonly surfaceOverlaps?: CrossTaskSurfaceOverlapRead;
     readonly runGit?: AsyncGitHistoryLogRunner;
   },
 ): Promise<string | null> {
   if (input.skip) return causalContext;
+  const withOverlaps = input.surfaceOverlaps
+    ? withCrossTaskSurfaceOverlaps(causalContext, input.surfaceOverlaps)
+    : causalContext;
   return withLocalWorktreeCollisions(
-    causalContext,
+    withOverlaps,
     await readDirtyWorktreeCollisionsAsync(
       input.workspaceRoot,
       extractReferencedCodePaths(input.plan),

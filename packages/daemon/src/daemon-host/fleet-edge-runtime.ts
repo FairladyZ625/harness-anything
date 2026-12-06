@@ -1,6 +1,10 @@
 import type { DaemonRuntimePorts } from "./daemon-host-context.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import {
+  findCrossTaskSurfaceOverlaps,
+  type TaskOverlapProjection,
+} from "@harness-anything/application/internal/queries/task-overlap-read.ts";
 import { enrichCausalContextWithLocalWorktrees } from "./repo-cell-trace-view.ts";
 import { timeDispatchStage, withDispatchStageClock } from "./dispatch-stage-clock.ts";
 import { readAllTaskDispatchPages } from "./dispatch-read.ts";
@@ -733,14 +737,25 @@ export function openFleetEdgeRuntime(input: {
           taskId,
         );
         assertTransitionDocumentReady(requireTransitionDocumentKind("runtime.run"), plan, planContract);
-        const causalContext = await timeDispatchStage("worktree_collision_scan", () =>
-            enrichCausalContextWithLocalWorktrees(runtimeContext.causalContext, {
-              workspaceRoot: request.workspaceRoot,
-              plan,
-              taskId,
-              skip: review !== undefined || purpose === "settlement",
-            }),
-          ),
+        const causalContext = await timeDispatchStage("worktree_collision_scan", async () => {
+          const surfaceOverlaps =
+            review !== undefined || purpose === "settlement"
+              ? undefined
+              : await readRuntimeProjection(request, (projection) =>
+                  findCrossTaskSurfaceOverlaps({
+                    projection: projection as TaskOverlapProjection,
+                    taskId,
+                    planMarkdown: plan,
+                  }),
+                );
+          return enrichCausalContextWithLocalWorktrees(runtimeContext.causalContext, {
+            workspaceRoot: request.workspaceRoot,
+            plan,
+            taskId,
+            skip: review !== undefined || purpose === "settlement",
+            surfaceOverlaps,
+          });
+        }),
           priorIteration = current.task && current.task.iteration > 0 ? current.task.iteration - 1 : null,
           ownerReturnBody =
             [
