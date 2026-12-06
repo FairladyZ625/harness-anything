@@ -43,6 +43,12 @@ test("task submit refreshes worker artifacts and carries new worktree artifacts"
   git(rootDir, "branch", "-M", "main");
   writeFileSync(path.join(rootDir, ".gitignore"), "harness/\nledger-data/\n.harness/\n.worktrees/\n");
   mkdirSync(path.join(rootDir, "tools"), { recursive: true });
+  mkdirSync(path.join(rootDir, "node_modules", "prettier", "bin"), { recursive: true });
+  writeFileSync(
+    path.join(rootDir, "node_modules", "prettier", "package.json"),
+    '{"name":"prettier","exports":{"./bin/prettier.cjs":"./bin/prettier.cjs"}}\n',
+  );
+  writeFileSync(path.join(rootDir, "node_modules", "prettier", "bin", "prettier.cjs"), "module.exports = {};\n");
   writeFileSync(
     path.join(rootDir, "tools", "check-format.mjs"),
     'import { readFileSync } from "node:fs";\n' +
@@ -51,6 +57,7 @@ test("task submit refreshes worker artifacts and carries new worktree artifacts"
       'else if (readFileSync(files[0], "utf8") === "export const delivered=true;\\n") { console.error("Format check failed [FORMAT_CHECK_FAILED]: src/delivery.ts"); process.exitCode = 1; }\n',
   );
   git(rootDir, "add", ".gitignore", "tools/check-format.mjs");
+  git(rootDir, "add", "-f", "node_modules/prettier/package.json", "node_modules/prettier/bin/prettier.cjs");
   git(rootDir, "commit", "-qm", "test: fixture exclusions");
   mkdirSync(ledger);
   initRepo(ledger);

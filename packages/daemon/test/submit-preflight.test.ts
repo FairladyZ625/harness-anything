@@ -1,15 +1,31 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { runSubmitPreflight, submitGenerationHints } from "../src/daemon-host/submission-preflight.ts";
 
 function fixture(t: test.TestContext) {
   const root = mkdtempSync(path.join(tmpdir(), "submit-preflight-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeTempRepository(root));
   return root;
+}
+
+function installPrettierFixture(root: string) {
+  const prettier = path.join(root, "node_modules", "prettier", "bin");
+  mkdirSync(prettier, { recursive: true });
+  writeFileSync(
+    path.join(root, "node_modules", "prettier", "package.json"),
+    '{"name":"prettier","exports":{"./bin/prettier.cjs":"./bin/prettier.cjs"}}\n',
+  );
+  writeFileSync(
+    path.join(prettier, "prettier.cjs"),
+    'const fs = require("node:fs");\n' +
+      "const file = process.argv.at(-1);\n" +
+      'process.exitCode = fs.readFileSync(file, "utf8").includes("value={a:1}") ? 1 : 0;\n',
+  );
 }
 
 function delivery(root: string, changedFiles: readonly string[]) {
@@ -20,35 +36,48 @@ function codedError(_code: string, message: string) {
   return Object.assign(new Error(message), { code: "invalid_submission" });
 }
 
-test("unavailable checker degrades with a visible warning for a repository diff", (t) => {
+test("unavailable checker degrades with a visible warning for a repository diff", async (t) => {
   const root = fixture(t);
   writeFileSync(path.join(root, "main.ts"), "export const value = 1;\n");
 
-  const warnings = runSubmitPreflight(delivery(root, ["main.ts"]), codedError);
+  const warnings = await runSubmitPreflight(delivery(root, ["main.ts"]), codedError);
 
   assert.match(warnings.join("\n"), /tools\/check-format\.mjs is unavailable/u);
 });
 
-test("format preflight rejection carries a repair command before the cut can be published", (t) => {
+test("format preflight rejection carries a repair command before the cut can be published", async (t) => {
   const root = fixture(t),
     tools = path.join(root, "tools");
   mkdirSync(tools);
+  installPrettierFixture(root);
   writeFileSync(path.join(root, "main.ts"), "const value={a:1};\n");
   writeFileSync(
     path.join(tools, "check-format.mjs"),
-    'console.error("Format check failed [FORMAT_CHECK_FAILED]: src/main.ts\"); process.exitCode = 1;\n',
+    'console.error("Format check failed [FORMAT_CHECK_FAILED]: src/main.ts"); process.exitCode = 1;\n',
   );
 
-  assert.throws(() => runSubmitPreflight(delivery(root, ["main.ts"]), codedError), /npx prettier --write/u);
+  await assert.rejects(runSubmitPreflight(delivery(root, ["main.ts"]), codedError), /npx prettier --write/u);
 });
 
-test("non JavaScript and TypeScript changes do not launch the checker", (t) => {
+test("non JavaScript and TypeScript changes do not launch the checker", async (t) => {
   const root = fixture(t),
     tools = path.join(root, "tools");
   mkdirSync(tools);
   writeFileSync(path.join(tools, "check-format.mjs"), 'throw new Error("should not run");\n');
 
-  assert.deepEqual(runSubmitPreflight(delivery(root, ["README.md"]), codedError), []);
+  assert.deepEqual(await runSubmitPreflight(delivery(root, ["README.md"]), codedError), []);
+});
+
+test("a minimal repository fixture without local Prettier degrades without running its checker", async (t) => {
+  const root = fixture(t),
+    tools = path.join(root, "tools");
+  mkdirSync(tools);
+  writeFileSync(path.join(root, "main.ts"), "const value={a:1};\n");
+  writeFileSync(path.join(tools, "check-format.mjs"), 'throw new Error("should not run");\n');
+
+  const warnings = await runSubmitPreflight(delivery(root, ["main.ts"]), codedError);
+
+  assert.match(warnings.join("\n"), /local Prettier is unavailable/u);
 });
 
 test("submit hints at deterministic projections only when their source or output paths changed", () => {

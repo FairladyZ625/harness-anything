@@ -57,17 +57,13 @@ export function checkFormat({
     {
       cwd: rootDir,
       encoding: "utf8",
-      ...(allowSkip ? { timeout: 5_000 } : {}),
     },
   );
   return {
-    ok: result.status === 0 || (allowSkip && result.error?.code === "ETIMEDOUT"),
+    ok: result.status === 0,
     status: result.status,
-    skipped: result.error?.code === "ETIMEDOUT",
-    output:
-      result.error?.code === "ETIMEDOUT"
-        ? "Preflight skipped: local Prettier exceeded the 5 second limit."
-        : `${result.stdout ?? ""}${result.stderr ?? ""}`.trim(),
+    skipped: false,
+    output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim(),
   };
 }
 
