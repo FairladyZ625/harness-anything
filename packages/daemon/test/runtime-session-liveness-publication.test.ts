@@ -15,7 +15,7 @@ import {
   runtimeLivenessDebounceMs,
 } from "../src/daemon-host/runtime-spawn-active.ts";
 import type { RuntimeSpawnerContext } from "../src/daemon-host/runtime-spawn-context.ts";
-import type { ActiveRuntime } from "../src/daemon-host/runtime-spawn-types.ts";
+import type { ActiveRuntime, RuntimeProcessObservation } from "../src/daemon-host/runtime-spawn-types.ts";
 import { tasklessSettlementRuntime } from "./runtime-spawn-settlement.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -23,7 +23,7 @@ const startAt = Date.parse("2026-12-05T12:00:00.000Z"),
   debounceMs = runtimeLivenessDebounceMs,
   heartbeatMs = Math.floor(daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs / 2);
 
-function livenessFixture(t: TestContext) {
+function livenessFixture(t: TestContext, cloud = true) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: startAt });
   const root = mkdtempSync(path.join(tmpdir(), "runtime-liveness-publication-")),
     worker = Object.assign(new EventEmitter(), {
@@ -37,27 +37,39 @@ function livenessFixture(t: TestContext) {
   syncBuiltinESMExports();
   const base = tasklessSettlementRuntime(root, null);
   let observeLiveness: ((live: boolean) => void | Promise<void>) | undefined,
-    observeOutput: ((chunk: string) => void | Promise<void>) | undefined;
+    observeOutput: ((chunk: string) => void | Promise<void>) | undefined,
+    observeExit:
+      | ((code: number | null, lossReason?: string, observation?: RuntimeProcessObservation) => void)
+      | undefined;
+  const process = {
+    onOutput: (listener: (chunk: string) => void | Promise<void>) => {
+      observeOutput = listener;
+    },
+    onErrorOutput: () => undefined,
+    onExit: (
+      listener: (code: number | null, lossReason?: string, observation?: RuntimeProcessObservation) => void,
+    ) => {
+      observeExit = listener;
+    },
+    ...(cloud
+      ? {
+          cloud: {
+            stop: async () => true,
+            hasStopProof: () => false,
+            onLiveness: (listener: (live: boolean) => void | Promise<void>) => {
+              observeLiveness = listener;
+            },
+            steer: () => undefined,
+          },
+        }
+      : { pid: 12_345, terminate: () => undefined }),
+  };
   const runtime = createActiveRuntime({
       ...base,
       lastProgressAtMs: startAt,
       lastRealProgressAtMs: startAt,
       lastCanonicalActivityAtMs: startAt,
-      process: {
-        onOutput: (listener: (chunk: string) => void | Promise<void>) => {
-          observeOutput = listener;
-        },
-        onErrorOutput: () => undefined,
-        onExit: () => undefined,
-        cloud: {
-          stop: async () => true,
-          hasStopProof: () => false,
-          onLiveness: (listener: (live: boolean) => void | Promise<void>) => {
-            observeLiveness = listener;
-          },
-          steer: () => undefined,
-        },
-      },
+      process,
     } as never) as ActiveRuntime,
     events: Array<{ type: string; payload: Record<string, unknown>; opId: string }> = [],
     scheduled: Array<() => void | Promise<void>> = [],
@@ -65,6 +77,14 @@ function livenessFixture(t: TestContext) {
       input: {
         rootDir: root,
         now: () => new Date().toISOString(),
+        remote: {
+          readDispatchLifecycle: async () => ({
+            status: "ready",
+            watermark: 0,
+            sourceRevision: 0,
+            rows: [],
+          }),
+        },
         schedule: (work: () => void | Promise<void>) => scheduled.push(work),
       },
       processes: new Map([[runtime.runtimeSessionId, runtime]]),
@@ -77,7 +97,7 @@ function livenessFixture(t: TestContext) {
       publishExit: async () => undefined,
     } as unknown as RuntimeSpawnerContext;
   attachActiveRuntime(context, runtime);
-  assert.ok(observeLiveness);
+  if (cloud) assert.ok(observeLiveness);
   const drain = async () => {
     while (scheduled.length > 0) await scheduled.shift()!();
   };
@@ -97,6 +117,13 @@ function livenessFixture(t: TestContext) {
       observeOutput!("provider output");
       await drain();
     },
+    emitExitObservation: async () => {
+      observeExit!(null, "runtime process exited", {
+        runtimeSessionId: runtime.runtimeSessionId,
+        liveness: "unknown",
+      });
+      await drain();
+    },
     drain,
   };
 }
@@ -112,14 +139,17 @@ test("stable liveness does not republish until the heartbeat cooling window", as
 
   t.mock.timers.tick(1);
   await fixture.emitOutput();
-  assert.deepEqual(
-    fixture.events.map(({ payload, opId }) => ({ liveness: payload.liveness, opId })),
-    [{ liveness: "live", opId: `runtime-activity-runtime-taskless-missing-${Math.floor((startAt + heartbeatMs) / heartbeatMs)}` }],
-  );
+  assert.deepEqual(fixture.events.map(({ payload, opId }) => ({ liveness: payload.liveness, opId })), [
+    {
+      liveness: "live",
+      opId: `runtime-activity-runtime-taskless-missing-${Math.floor((startAt + heartbeatMs) / heartbeatMs)}`,
+    },
+  ]);
 
   await fixture.emitOutput();
   assert.equal(fixture.events.length, 1);
 });
+
 test("a transient liveness flip that returns inside the debounce window is suppressed", async (t) => {
   const fixture = livenessFixture(t);
   await fixture.observe(false);
@@ -140,5 +170,12 @@ test("a sustained liveness flip is published after the debounce window", async (
 
   t.mock.timers.tick(1);
   await fixture.drain();
+  assert.deepEqual(fixture.events.map(({ payload }) => payload.liveness), ["unknown"]);
+});
+
+test("a process exit observation publishes immediately without waiting for the cloud debounce", async (t) => {
+  const fixture = livenessFixture(t, false);
+  await fixture.emitExitObservation();
+
   assert.deepEqual(fixture.events.map(({ payload }) => payload.liveness), ["unknown"]);
 });
