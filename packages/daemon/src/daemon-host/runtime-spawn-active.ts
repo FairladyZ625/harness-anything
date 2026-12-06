@@ -169,6 +169,7 @@ type RuntimeObservationHandles = {
   timer: NodeJS.Timeout | null;
   livenessTimer: NodeJS.Timeout | null;
   pendingLiveness: "live" | "unknown" | null;
+  pendingLivenessOpId: string | null;
   publishedLiveness: "live" | "unknown";
   lastLivenessPublishedAtMs: number;
   monitor: ReturnType<typeof openRuntimeWorkspaceMonitor> | null;
@@ -294,6 +295,7 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
     timer: null,
     livenessTimer: null,
     pendingLiveness: null,
+    pendingLivenessOpId: null,
     publishedLiveness: "live",
     lastLivenessPublishedAtMs: Number.isFinite(active.lastCanonicalActivityAtMs)
       ? active.lastCanonicalActivityAtMs
@@ -403,6 +405,7 @@ async function publishCanonicalLiveness(
   active: ActiveRuntime,
   liveness: "live" | "unknown",
   observedAtMs: number,
+  opId = `runtime-observation-${active.dispatchId}-${randomUUID()}`,
 ): Promise<void> {
   if (context.exiting?.has(active.runtimeSessionId) === true || typeof context.publishRuntimeEvent !== "function")
     return;
@@ -418,7 +421,7 @@ async function publishCanonicalLiveness(
     await context.publishRuntimeEvent(
       "runtime_session_liveness_changed",
       { runtimeSessionId: active.runtimeSessionId, liveness },
-      `runtime-observation-${active.dispatchId}-${randomUUID()}`,
+      opId,
       active.binding,
     );
   } catch (error) {
@@ -438,6 +441,7 @@ async function observeCanonicalLiveness(
   active: ActiveRuntime,
   liveness: "live" | "unknown",
   observedAtMs: number,
+  opId?: string,
 ): Promise<void> {
   if (!Number.isFinite(observedAtMs) || active.exitSettlement) return;
   const handles = observationHandles.get(active);
@@ -446,13 +450,15 @@ async function observeCanonicalLiveness(
     if (handles.livenessTimer) clearTimeout(handles.livenessTimer);
     handles.livenessTimer = null;
     handles.pendingLiveness = null;
+    handles.pendingLivenessOpId = null;
     if (observedAtMs - handles.lastLivenessPublishedAtMs >= activityHeartbeatIntervalMs())
-      await publishCanonicalLiveness(context, active, liveness, observedAtMs);
+      await publishCanonicalLiveness(context, active, liveness, observedAtMs, opId);
     return;
   }
   if (handles.pendingLiveness === liveness) return;
   if (handles.livenessTimer) clearTimeout(handles.livenessTimer);
   handles.pendingLiveness = liveness;
+  handles.pendingLivenessOpId = opId ?? null;
   handles.livenessTimer = setTimeout(() => {
     handles.livenessTimer = null;
     context.input.schedule(async () => {
@@ -463,8 +469,10 @@ async function observeCanonicalLiveness(
         active.exitSettlement
       )
         return;
+      const eventOpId = handles.pendingLivenessOpId ?? undefined;
       handles.pendingLiveness = null;
-      await publishCanonicalLiveness(context, active, liveness, Date.now());
+      handles.pendingLivenessOpId = null;
+      await publishCanonicalLiveness(context, active, liveness, Date.now(), eventOpId);
     }, active.binding);
   }, runtimeLivenessDebounceMs);
   handles.livenessTimer.unref();
@@ -477,7 +485,14 @@ async function publishActivityHeartbeat(
   observedAtMs: number,
 ): Promise<void> {
   if (active.cancelRequested || active.stalledAt !== null || active.exitSettlement) return;
-  return observeCanonicalLiveness(context, active, "live", observedAtMs);
+  const intervalMs = activityHeartbeatIntervalMs();
+  return observeCanonicalLiveness(
+    context,
+    active,
+    "live",
+    observedAtMs,
+    `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
+  );
 }
 
 /** Local process table fact. Streaming output lives here; canonical `lastObservedAt` does not. */

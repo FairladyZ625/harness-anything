@@ -59,7 +59,7 @@ function livenessFixture(t: TestContext) {
         },
       },
     } as never) as ActiveRuntime,
-    events: Array<{ type: string; payload: Record<string, unknown> }> = [],
+    events: Array<{ type: string; payload: Record<string, unknown>; opId: string }> = [],
     scheduled: Array<() => void | Promise<void>> = [],
     context = {
       input: {
@@ -70,8 +70,8 @@ function livenessFixture(t: TestContext) {
       processes: new Map([[runtime.runtimeSessionId, runtime]]),
       exiting: new Set<string>(),
       consumeChunk: async () => undefined,
-      publishRuntimeEvent: async (type: string, payload: Record<string, unknown>) => {
-        events.push({ type, payload });
+      publishRuntimeEvent: async (type: string, payload: Record<string, unknown>, opId: string) => {
+        events.push({ type, payload, opId });
         return {};
       },
       publishExit: async () => undefined,
@@ -112,7 +112,10 @@ test("stable liveness does not republish until the heartbeat cooling window", as
 
   t.mock.timers.tick(1);
   await fixture.emitOutput();
-  assert.deepEqual(fixture.events.map(({ payload }) => payload.liveness), ["live"]);
+  assert.deepEqual(
+    fixture.events.map(({ payload, opId }) => ({ liveness: payload.liveness, opId })),
+    [{ liveness: "live", opId: `runtime-activity-runtime-taskless-missing-${Math.floor((startAt + heartbeatMs) / heartbeatMs)}` }],
+  );
 
   await fixture.emitOutput();
   assert.equal(fixture.events.length, 1);
