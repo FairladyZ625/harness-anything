@@ -320,7 +320,7 @@ export function validateRuntimeSpawnReceipt(value: unknown): readonly string[] {
       status: "string",
       acceptance: "nullable-object",
       projection: "object",
-      git: "object",
+      git: "optional-object",
       worktree: "object",
       replica: "object",
       ledgerAccess: "optional-string",

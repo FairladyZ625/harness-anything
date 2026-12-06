@@ -409,7 +409,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     now,
     closeSignal: closeController.signal,
     cells,
-    fleetVersionWarnings,
     edgeRuntimeOwners,
     binding: hostBinding,
     oidc,
@@ -1465,6 +1464,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           }
         }
         setFleetVersionWarning(repo.repoId, null);
+        edgeAutoUpgradeService.observeCenterBuild(repo.repoId, null);
         continue;
       }
       activeRemoteEdges.add(repo.repoId);
@@ -1476,6 +1476,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       if (!stagedConfig && autoRepointCoordinator.isLatched(repo.repoId, connection)) continue;
       if (running?.config === connection) continue;
       setFleetVersionWarning(repo.repoId, null);
+      edgeAutoUpgradeService.observeCenterBuild(repo.repoId, null);
       running?.controller.abort();
       const controller = new AbortController(),
         replicaSync = { controller, config: connection, task: Promise.resolve() };
@@ -1516,6 +1517,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         diskQuotaBytes: config.quotaBytes,
         signal: controller.signal,
         shutdownSignal: closeController.signal,
+        onCenterBuildCommit: (commit) => edgeAutoUpgradeService.observeCenterBuild(repo.repoId, commit),
         onVersionWarning: (warning) => setFleetVersionWarning(repo.repoId, warning),
         onRevoked: () => {
           revokeFleetMirrorTree(rootDir);
@@ -1634,6 +1636,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       standbyCandidateAnnouncer.clear(repoId);
       autoRepointCoordinator.clearLatch(repoId);
       setFleetVersionWarning(repoId, null);
+      edgeAutoUpgradeService.observeCenterBuild(repoId, null);
       runtimeRecoveryWatch.observeConfirm(repoId, null, now());
     }
   };

@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { attachReceiptAcceptance } from "@harness-anything/kernel";
 import {
+  parseDaemonActionResult,
   parseDaemonReadResponse,
   parseDaemonReadResult,
 } from "../src/daemon-host/protocol/daemon-result-validation.ts";
@@ -221,4 +223,59 @@ test("every pinned GUI S3 negative fixture is rejected by its declared validator
       [],
       fixture,
     );
+});
+
+test("runtime spawn receipts without receipt.git (no harness Git / fleet mode) pass validation and RPC parsing", () => {
+  const cut = { repoId: "repo-fleet", generation: 1, revision: 3, headDigest: `sha256:${"a".repeat(64)}` };
+  const event = { schema: "task-event/v1", type: "runtime_dispatch_requested", opId: "op-spawn-nogit" };
+  const wire = attachReceiptAcceptance(
+    {
+      schema: "command-receipt/v2",
+      ok: true,
+      command: "runtime-spawn",
+      outcome: "applied",
+      opId: event.opId,
+      runtimeSessionId: "runtime_nogit",
+      dispatchId: "dispatch_nogit",
+      steerSupported: true,
+      revision: cut.revision,
+      evidence: `event-object:${event.opId}`,
+      visibility: "center",
+      proof: {
+        committedRevision: cut.revision,
+        appliedCut: cut.revision,
+        durable: true,
+        canonicalVisible: true,
+        worktreeVisible: null,
+      },
+      authorizationDecision: null,
+    } as never,
+    {
+      readCommandOutcome: () => ({
+        status: "accepted_durable",
+        firstRevision: cut.revision,
+        lastRevision: cut.revision,
+        recordedAt: "2026-12-06T00:00:00.000Z",
+        memberOpIds: [event.opId],
+        opId: event.opId,
+      }),
+      readEvent: () => event,
+      publication: () => ({ cut: { ...cut, opId: event.opId } }),
+      ledgerMetadata: () => ({ generation: 1, storage: "sqlite" }),
+      followerStatus: () => ({
+        worktree: { status: "pending", cut: null },
+        replica: { status: "pending", cut: null },
+      }),
+    } as never,
+    { readCut: () => ({ watermark: cut.revision }) } as never,
+  ) as unknown as Record<string, unknown>;
+
+  assert.equal(Object.hasOwn(wire, "git"), false);
+  assert.deepEqual(validateRuntimeSpawnReceipt(wire), []);
+  assert.equal(parseDaemonActionResult("repo.agentRuntime.spawn", wire).ok, true);
+  assert.notDeepEqual(validateRuntimeSpawnReceipt({ ...wire, git: null }), []);
+  assert.notDeepEqual(validateRuntimeSpawnReceipt({ ...wire, git: {} }), []);
+  assert.throws(() => parseDaemonActionResult("repo.agentRuntime.spawn", { ...wire, git: {} }), {
+    code: "invalid_result",
+  });
 });
