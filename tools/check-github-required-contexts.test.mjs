@@ -65,14 +65,23 @@ test("github required context check rejects missing and extra contexts", () => {
   assert.match(result.errors.join("\n"), /extra GitHub branch-rule contexts.*nonexistent-job/u);
 });
 
-test("the deployed ruleset must add both new fast-contract contexts", () => {
+test("the deployed ruleset must add the expanded fast-contract and integration-shard contexts", () => {
   const gateManifestText = readFileSync(new URL("./gate-manifest.json", import.meta.url), "utf8");
   const contexts = parseManifestBranchProtectionContexts(gateManifestText);
-  const added = ["fast-contract (5)", "fast-contract (6)"];
+  const added = [
+    "fast-contract (7)",
+    "fast-contract (8)",
+    "integration-shard (11)",
+    "integration-shard (12)",
+    "integration-shard (13)",
+    "integration-shard (14)",
+    "integration-shard (15)",
+    "integration-shard (16)",
+  ];
   const before = contexts.filter((context) => !added.includes(context));
   assert.deepEqual(
     checkGithubRequiredContexts({ branchRules: [requiredStatusCheckRule(before)], gateManifestText }).errors,
-    ["missing required contexts in GitHub branch rules: fast-contract (5), fast-contract (6)"],
+    [`missing required contexts in GitHub branch rules: ${added.join(", ")}`],
   );
   assert.equal(
     checkGithubRequiredContexts({ branchRules: [requiredStatusCheckRule([...before, ...added])], gateManifestText }).ok,

@@ -16,8 +16,9 @@ This repository accepts work through pull requests against `main`.
 The `rewrite-ci` workflow is the required CI surface for pull requests. Pull
 request checks are split by evidence tier so failures are attributable and PRs
 do not pay for duplicate full-check matrix runs. dec_127E3F9C47D2842DA7AB86E0F4
-moves the boundary gates into `quick-gates` and cuts the integration matrix to
-ten shards; the CEO updates the hosted ruleset in the same merge.
+moves the boundary gates into `quick-gates`; dec_88CAA23DE4907261D7ECB107ED/CH1
+expands the integration matrix to sixteen shards and the fast-contract matrix to
+eight shards; the CEO updates the hosted ruleset in the same merge.
 
 Required pull request checks must cover:
 
@@ -27,24 +28,24 @@ Required pull request checks must cover:
 - architecture boundaries
 - package policy
 - GUI build smoke
-`quick-gates` owns the merged quick gates (typecheck, lint, supply-chain,
-dependency-policy, test-selection, schema-closure, entity-id-links,
-derived-contracts, canonical-event-compat, cost-budget, and Ubuntu smoke) and
-the architecture-boundary gates that used to run in the separate `boundaries`
-job. The job runs `typecheck` alone first because it writes package dist and
-tsbuildinfo, then runs the other 59 gates through a four-worker pool. Every gate
-command and verdict is unchanged, and the required context stays `quick-gates`.
-Platform coverage is required through `crlf-checkout` and the Ubuntu positive
-controls inside `quick-gates`. On a pull request the `crlf-checkout` lane runs
-one job: its only pull-request gate is `check-poll-spin-boundary`, so the four
-partitions #4483 introduced ran the same ~17s gate four times (run
-42582000398). The nightly schedule and manual dispatch keep the four matrix
-partitions because the lane also runs `lint`, `test-fast`, and `test-contract` under
-`core.autocrlf=true`. `dec_127E3F9C47D2842DA7AB86E0F4/CH4` covers the required
-context rename from `crlf-checkout (1..4)` to `crlf-checkout`; the CEO updates
-the hosted ruleset. The Windows platform smoke and Windows first-run arm run on
-`main` pushes and the daily schedule under
-`dec_7467B04DD9EFC2D18A656D2FB3`.
+  `quick-gates` owns the merged quick gates (typecheck, lint, supply-chain,
+  dependency-policy, test-selection, schema-closure, entity-id-links,
+  derived-contracts, canonical-event-compat, cost-budget, and Ubuntu smoke) and
+  the architecture-boundary gates that used to run in the separate `boundaries`
+  job. The job runs `typecheck` alone first because it writes package dist and
+  tsbuildinfo, then runs the other 59 gates through a four-worker pool. Every gate
+  command and verdict is unchanged, and the required context stays `quick-gates`.
+  Platform coverage is required through `crlf-checkout` and the Ubuntu positive
+  controls inside `quick-gates`. On a pull request the `crlf-checkout` lane runs
+  one job: its only pull-request gate is `check-poll-spin-boundary`, so the four
+  partitions #4483 introduced ran the same ~17s gate four times (run
+  42582000398). The nightly schedule and manual dispatch keep the four matrix
+  partitions because the lane also runs `lint`, `test-fast`, and `test-contract` under
+  `core.autocrlf=true`. `dec_127E3F9C47D2842DA7AB86E0F4/CH4` covers the required
+  context rename from `crlf-checkout (1..4)` to `crlf-checkout`; the CEO updates
+  the hosted ruleset. The Windows platform smoke and Windows first-run arm run on
+  `main` pushes and the daily schedule under
+  `dec_7467B04DD9EFC2D18A656D2FB3`.
 
 The platform smoke controls were added after Windows defects reached users
 through a fully green pull request. Four of those defects (#1525, #1526,
@@ -86,6 +87,8 @@ The GitHub ruleset for `main` requires these status contexts:
 - fast-contract (4)
 - fast-contract (5)
 - fast-contract (6)
+- fast-contract (7)
+- fast-contract (8)
 - integration-shard (1)
 - integration-shard (2)
 - integration-shard (3)
@@ -96,16 +99,23 @@ The GitHub ruleset for `main` requires these status contexts:
 - integration-shard (8)
 - integration-shard (9)
 - integration-shard (10)
+- integration-shard (11)
+- integration-shard (12)
+- integration-shard (13)
+- integration-shard (14)
+- integration-shard (15)
+- integration-shard (16)
 - gui-build
 - pr-body-lint
 - crlf-checkout
 
 Under dec_88CAA23DE4907261D7ECB107ED/CH1, the CEO adds
-`fast-contract (5)` and `fast-contract (6)` to the hosted `main` ruleset for
-the six-shard workflow. The live ruleset check requires these additions before
-this workflow's PR can report a green verdict.
+`fast-contract (7)`, `fast-contract (8)`, and `integration-shard (11)` through
+`integration-shard (16)` to the hosted `main` ruleset for the eight-shard
+fast-contract and sixteen-shard integration workflow. The live ruleset check
+requires these additions before this workflow's PR can report a green verdict.
 
-Integration tests are required through the ten `integration-shard (N)`
+Integration tests are required through the sixteen `integration-shard (N)`
 contexts, not through a slower aggregate `integration` context.
 
 GUI Electron E2E is an explicit local closeout gate for GUI-related tasks and
