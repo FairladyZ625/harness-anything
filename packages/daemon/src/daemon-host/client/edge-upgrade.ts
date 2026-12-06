@@ -422,8 +422,23 @@ async function runEdgeUpgradeLocked(input: {
     targetRef = discovered.commit;
   }
 
-  const resolvedLocalTarget = await resolveLocalGitCommit(runGit, installRoot, targetRef),
-    effectiveTarget = resolvedLocalTarget ?? targetRef,
+  const resolvedTarget = await resolveUpgradeTarget({
+    installRoot,
+    targetRef,
+    offline: options.offline === true || options.rollback === true,
+    runGit,
+  });
+  if (!resolvedTarget.ok) {
+    return failureReceipt({
+      code: resolvedTarget.code,
+      hint: resolvedTarget.hint,
+      installRoot,
+      repoId: primaryRepoId,
+      fromCommit: previousCommit,
+      targetCommit: targetRef,
+    });
+  }
+  const effectiveTarget = resolvedTarget.commit,
     alreadyOnDiskAndDaemon =
       !options.rollback &&
       commitsMatch(checkoutCommit, effectiveTarget) &&
@@ -1115,4 +1130,40 @@ async function resolveLocalGitCommit(
     runGit(installRoot, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]),
   );
   return result.ok ? result.value.stdout.trim() || null : null;
+}
+
+async function resolveUpgradeTarget(input: {
+  readonly installRoot: string;
+  readonly targetRef: string;
+  readonly offline: boolean;
+  readonly runGit: NonNullable<EdgeUpgradeOptions["runGit"]>;
+}): Promise<
+  { readonly ok: true; readonly commit: string } | { readonly ok: false; readonly code: string; readonly hint: string }
+> {
+  const localCommit = await resolveLocalGitCommit(input.runGit, input.installRoot, input.targetRef);
+  if (localCommit) return { ok: true, commit: localCommit };
+  if (input.offline) {
+    return {
+      ok: false,
+      code: "edge_upgrade_ref_not_found",
+      hint: `Offline upgrade cannot find commit ${input.targetRef} in local git history at ${input.installRoot}.`,
+    };
+  }
+  const fetchedMain = await captureAsync(() => input.runGit(input.installRoot, ["fetch", "origin", "main"]));
+  if (!fetchedMain.ok) {
+    const detail = fetchedMain.error instanceof Error ? fetchedMain.error.message : String(fetchedMain.error);
+    return {
+      ok: false,
+      code: "edge_upgrade_fetch_failed",
+      hint: `Failed to fetch origin/main before resolving ${input.targetRef} at ${input.installRoot}: ${detail}`,
+    };
+  }
+  const fetchedCommit = await resolveLocalGitCommit(input.runGit, input.installRoot, input.targetRef);
+  return fetchedCommit
+    ? { ok: true, commit: fetchedCommit }
+    : {
+        ok: false,
+        code: "edge_upgrade_ref_not_found",
+        hint: `Commit ${input.targetRef} is not available in local git history after fetching origin/main at ${input.installRoot}.`,
+      };
 }

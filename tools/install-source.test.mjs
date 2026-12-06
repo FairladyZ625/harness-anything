@@ -1,7 +1,16 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -39,7 +48,14 @@ case "$1" in
     exit 0
     ;;
   fetch)
-    if [ "\${STUB_FETCH:-ok}" = fail ] || { [ "\${STUB_FETCH:-ok}" = retry ] && [ "$http_retry" = 0 ]; }; then exit 128; fi
+    case "$*" in
+      *"origin main"*)
+        if [ "\${STUB_FETCH_MAIN:-ok}" = fail ] || { [ "\${STUB_FETCH_MAIN:-ok}" = retry ] && [ "$http_retry" = 0 ]; }; then exit 128; fi
+        ;;
+      *)
+        if [ "\${STUB_FETCH:-ok}" = fail ] || { [ "\${STUB_FETCH:-ok}" = retry ] && [ "$http_retry" = 0 ]; }; then exit 128; fi
+        ;;
+    esac
     exit 0
     ;;
   status)
@@ -246,7 +262,7 @@ test("dirty --ref install stops before fetching or installing dependencies", { s
   });
 });
 
-test("--ref keeps a locally resolved commit when fetch retries are exhausted", { skip: skipOnWindows }, () => {
+test("--ref resolves a locally available commit after fetching origin/main", { skip: skipOnWindows }, () => {
   withFixture((fixture) => {
     const result = runInstall(fixture, ["--ref", otherSha], {
       STUB_HEAD: headSha,
@@ -255,9 +271,8 @@ test("--ref keeps a locally resolved commit when fetch retries are exhausted", {
     });
 
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, new RegExp(`Using the local commit ${otherSha}`, "u"));
     const gitLines = readLines(fixture.gitLog);
-    assert.equal(gitLines.filter((line) => /fetch/u.test(line)).length, 4);
+    assert.equal(gitLines.filter((line) => /fetch/u.test(line)).length, 5);
     assert.ok(gitLines.includes(`git checkout --detach ${otherSha}`));
     assert.equal(readLines(fixture.npmLog)[0], "npm ci");
   });
@@ -269,11 +284,12 @@ test("--ref stops after fetch retries when the requested commit is not local", {
       STUB_HEAD: headSha,
       STUB_RESOLVED: "missing",
       STUB_FETCH: "fail",
+      STUB_FETCH_MAIN: "fail",
     });
 
     assert.equal(result.status, 1);
     const gitLines = readLines(fixture.gitLog);
-    assert.equal(gitLines.filter((line) => /fetch/u.test(line)).length, 4);
+    assert.equal(gitLines.filter((line) => /fetch/u.test(line)).length, 8);
     assert.doesNotMatch(gitLines.join("\n"), /checkout/u);
     assert.deepEqual(readLines(fixture.npmLog), []);
   });
@@ -333,7 +349,16 @@ test(
       const npmPrefix = path.join(root, "npm");
       mkdirSync(path.join(installRoot, ".git"), { recursive: true });
       mkdirSync(path.join(installRoot, "packages", "cli"), { recursive: true });
+      mkdirSync(path.join(installRoot, "scripts"), { recursive: true });
       mkdirSync(binDir, { recursive: true });
+      copyFileSync(
+        path.join(repoRoot, "scripts", "install-source-dependency-digest.mjs"),
+        path.join(installRoot, "scripts", "install-source-dependency-digest.mjs"),
+      );
+      copyFileSync(
+        path.join(repoRoot, "scripts", "install-source-windows-preflight.psm1"),
+        path.join(installRoot, "scripts", "install-source-windows-preflight.psm1"),
+      );
       writeFileSync(path.join(installRoot, "package.json"), '{"name":"fixture","private":true}\n');
       writeFileSync(
         path.join(installRoot, "package-lock.json"),
@@ -417,7 +442,16 @@ function createFixture(root) {
   const npmPrefix = path.join(root, "npm");
   mkdirSync(path.join(installRoot, ".git"), { recursive: true });
   mkdirSync(path.join(installRoot, "packages", "cli"), { recursive: true });
+  mkdirSync(path.join(installRoot, "scripts"), { recursive: true });
   mkdirSync(binDir, { recursive: true });
+  copyFileSync(
+    path.join(repoRoot, "scripts", "install-source-dependency-digest.mjs"),
+    path.join(installRoot, "scripts", "install-source-dependency-digest.mjs"),
+  );
+  copyFileSync(
+    path.join(repoRoot, "scripts", "install-source-windows-preflight.psm1"),
+    path.join(installRoot, "scripts", "install-source-windows-preflight.psm1"),
+  );
   writeFileSync(path.join(installRoot, "package.json"), '{"name":"fixture","private":true}\n');
   writeFileSync(
     path.join(installRoot, "package-lock.json"),

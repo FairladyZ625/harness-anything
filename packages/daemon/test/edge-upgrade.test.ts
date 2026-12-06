@@ -9,6 +9,7 @@ import test from "node:test";
 import { resolveHarnessLayout, sha256Text } from "@harness-anything/kernel";
 import { applyCanonicalTree, registerDaemonRepo } from "@harness-anything/storage";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { sourceDependencyDigest } from "../../../scripts/install-source-dependency-digest.mjs";
 import {
   checkEdgeUpgradeStatus,
   commitsMatch,
@@ -32,6 +33,30 @@ import type { JsonObject } from "../src/daemon-host/protocol/json-rpc-types.ts";
 const COMMIT_A = "a".repeat(40);
 const COMMIT_B = "b".repeat(40);
 const COMMIT_C = "c".repeat(40);
+
+test("source dependency digest ignores package scripts and tracks dependency declarations", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-source-dependency-digest-"));
+  t.after(() => removeTempRepository(root));
+  mkdirSync(path.join(root, "packages", "cli"), { recursive: true });
+  writeFileSync(path.join(root, "package-lock.json"), '{"lockfileVersion":3}\n');
+  writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "root", scripts: { build: "old" }, dependencies: { effect: "1.0.0" } }),
+  );
+  const workspaceManifestPath = path.join(root, "packages", "cli", "package.json");
+  writeFileSync(workspaceManifestPath, JSON.stringify({ name: "cli", scripts: { test: "old" } }));
+  const initial = sourceDependencyDigest(root);
+
+  writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "root", scripts: { build: "new" }, dependencies: { effect: "1.0.0" } }),
+  );
+  writeFileSync(workspaceManifestPath, JSON.stringify({ name: "cli", scripts: { test: "new" } }));
+  assert.equal(sourceDependencyDigest(root), initial);
+
+  writeFileSync(workspaceManifestPath, JSON.stringify({ name: "cli", dependencies: { "@types/node": "24.0.0" } }));
+  assert.notEqual(sourceDependencyDigest(root), initial);
+});
 
 function createCheckoutFixture(t: test.TestContext): {
   readonly root: string;
@@ -238,6 +263,75 @@ test("runEdgeUpgrade scopes center discovery to --repo, including unknown reposi
   const unknown = await upgrade("unknown-repo");
   assert.equal(unknown.code, "edge_repo_not_found", JSON.stringify(unknown));
   assert.equal(installerCalled, false);
+});
+
+test("runEdgeUpgrade refreshes origin/main and resolves a short SHA before invoking install-source", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  const shortCommit = COMMIT_B.slice(0, 12);
+  let head = COMMIT_A;
+  let daemonBuild = COMMIT_A;
+  let drifted = false;
+  let fetchedMain = false;
+  const gitCalls: string[][] = [];
+  const installerCalls: EdgeUpgradeInstallerInvocation[] = [];
+
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    rootDir: fixture.repoRoot,
+    toRef: shortCommit,
+    env: {},
+    pollIntervalMs: 5,
+    handoffTimeoutMs: 2_000,
+    readDiskBuildId: () => head,
+    runGit: async (_root, args) => {
+      gitCalls.push([...args]);
+      if (args[0] === "fetch" && args[1] === "origin" && args[2] === "main") {
+        fetchedMain = true;
+        return { stdout: "", stderr: "" };
+      }
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${head}\n`, stderr: "" };
+      if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+      if (args[0] === "status") return { stdout: "", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "--verify") {
+        const ref = args.at(-1)!.replace(/\^\{commit\}$/u, "");
+        if (ref === shortCommit) {
+          if (!fetchedMain) throw new Error("short SHA not present before origin/main fetch");
+          return { stdout: `${COMMIT_B}\n`, stderr: "" };
+        }
+        if (ref === COMMIT_A || ref === COMMIT_B) return { stdout: `${ref}\n`, stderr: "" };
+        throw new Error("not found");
+      }
+      if (args[0] === "checkout") {
+        head = args.at(-1)!;
+        return { stdout: "", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async (invocation) => {
+      installerCalls.push(invocation);
+      head = invocation.ref;
+      drifted = true;
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    },
+    requestDaemonRpc: async (_socket, method) => {
+      if (method === "daemon.status") {
+        if (drifted) {
+          drifted = false;
+          daemonBuild = head;
+          return { ok: true, pid: 2002, build: { commit: daemonBuild, loadedBuildId: daemonBuild, drifted: false } };
+        }
+        return { ok: true, pid: 1001, build: { commit: daemonBuild, loadedBuildId: daemonBuild, drifted: false } };
+      }
+      if (method === "daemon.fleet.edge.sync") return { ok: true, ackCut: 42, lagRevisions: 0, mirrorOutcome: "clean" };
+      throw new Error(`unexpected RPC ${method}`);
+    },
+  });
+
+  assert.equal(receipt.ok, true, JSON.stringify(receipt));
+  assert.ok(gitCalls.some((args) => args[0] === "fetch" && args[1] === "origin" && args[2] === "main"));
+  assert.equal(installerCalls[0]?.ref, COMMIT_B);
 });
 
 test("runEdgeUpgrade returns already_current idempotently without re-running installer", async (t) => {

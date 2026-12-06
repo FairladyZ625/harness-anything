@@ -150,39 +150,24 @@ try {
         $gitExitCode = $LASTEXITCODE
         $expectedSha = if ($fetchedOutput.Count -gt 0) { [string]$fetchedOutput[0] } else { '' }
         if ($gitExitCode -ne 0 -or -not $expectedSha) { throw 'Could not resolve the fetched commit.' }
-      } elseif (-not $expectedSha) {
-        exit 1
       } else {
-        [Console]::Error.WriteLine("Using the local commit $expectedSha after fetch failed.")
+        if (-not (Invoke-GitDownload 'Git fetch origin/main' @('fetch', '--no-tags', '--', 'origin', 'main'))) {
+          [Console]::Error.WriteLine("Could not fetch $expectedRef or origin/main.")
+          exit 1
+        }
+        $resolvedOutput = @(& $gitCmd.Source rev-parse --verify --quiet --end-of-options "$expectedRef^{commit}")
+        $gitExitCode = $LASTEXITCODE
+        $expectedSha = if ($resolvedOutput.Count -gt 0) { [string]$resolvedOutput[0] } else { '' }
+        if ($gitExitCode -ne 0 -or -not $expectedSha) {
+          [Console]::Error.WriteLine("Commit $expectedRef is not available after fetching origin/main.")
+          exit 1
+        }
       }
       Invoke-Checked $gitCmd.Source @('checkout', '--detach', $expectedSha)
     }
   }
 
-  $manifestInputs = @('package-lock.json', 'package.json')
-  $workspacePkgDir = Join-Path $installRoot 'packages'
-  if (Test-Path $workspacePkgDir) {
-    Get-ChildItem -Path $workspacePkgDir -Directory | ForEach-Object {
-      $pkgJson = Join-Path $_.FullName 'package.json'
-      if (Test-Path $pkgJson) {
-        $manifestInputs += ("packages/{0}/package.json" -f $_.Name)
-      }
-    }
-  }
-
-  $digestScript = @'
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-const hash = createHash("sha256");
-for (const file of process.argv.slice(2).sort()) {
-  hash.update(file);
-  hash.update("\0");
-  hash.update(readFileSync(file));
-  hash.update("\0");
-}
-process.stdout.write(hash.digest("hex"));
-'@
-  $depsDigest = ($digestScript | & $nodeCmd.Source --input-type=module - @manifestInputs) | Out-String
+  $depsDigest = (& $nodeCmd.Source (Join-Path $installRoot 'scripts\install-source-dependency-digest.mjs') $installRoot) | Out-String
   if ($LASTEXITCODE -ne 0) { throw 'Failed to compute dependency digest.' }
   $depsDigest = $depsDigest.Trim()
   $depsStamp = Join-Path $installRoot 'node_modules\.harness-install-deps.sha256'
@@ -190,6 +175,17 @@ process.stdout.write(hash.digest("hex"));
   if ((Test-Path (Join-Path $installRoot 'node_modules')) -and (Test-Path $depsStamp) -and ((Get-Content $depsStamp -Raw).Trim() -eq $depsDigest)) {
     Write-Output ("Dependencies unchanged ({0}); skipping npm ci." -f $depsDigest.Substring(0, [Math]::Min(12, $depsDigest.Length)))
   } else {
+    $electronBinary = Join-Path $installRoot 'node_modules\electron\dist\electron.exe'
+    try {
+      Import-Module (Join-Path $installRoot 'scripts\install-source-windows-preflight.psm1') -Force
+      $electronProcesses = @(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'electron.exe'" -ErrorAction Stop)
+      $electronInUse = Test-SourceElectronProcess -ElectronBinary $electronBinary -Processes $electronProcesses
+    } catch {
+      throw "Cannot verify whether $electronBinary is in use. Close any ha gui window and retry before dependencies are changed. $($_.Exception.Message)"
+    }
+    if ($electronInUse) {
+      throw "Cannot reinstall dependencies while this Electron runtime is running: $electronBinary. Close the ha gui window and retry."
+    }
     Write-Output 'Installing dependencies. The Electron runtime downloads separately and a first run can take several minutes; later runs reuse the caches.'
     $previousSkip = $env:ELECTRON_SKIP_BINARY_DOWNLOAD
     try {
