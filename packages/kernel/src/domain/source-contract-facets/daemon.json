@@ -1143,7 +1143,7 @@
         "explain": "dec_DD232DD28712672DE20E7D19DE/CH2: a remote-edge resident supersedes its build only for an installed target bound to the live upgrade lock owner. Non-edge residents retain automatic disk supersession.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/runtime.ts#startDaemon.canSupersedeBuild:e1900887f1626df6c99b77da71cd3413",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/runtime.ts#startDaemon.canSupersedeBuild:5fd8bab818ae4d23153c6ae998274e4a",
             "route": "packages/daemon/src/daemon-host/runtime.ts#startDaemon.canSupersedeBuild"
           }
         ],
