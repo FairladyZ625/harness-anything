@@ -262,7 +262,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     startedAt = input.startedAt ?? new Date().toISOString(),
     now = input.now ?? (() => new Date().toISOString()),
     initialRegistry = readDaemonRegistry({ userRoot: input.userRoot }),
-    buildObserver = observeDaemonBuild(input.runtimeFile),
+    buildObserver = input.buildObserver ?? observeDaemonBuild(input.runtimeFile),
     // Process/adoption owners only: location and identity are resolved per operation.
     edgeRuntimeOwners = new Map<string, ReturnType<typeof openFleetEdgeRuntime>>(),
     fleetVersionWarnings = new Map<string, FleetVersionWarning>(),

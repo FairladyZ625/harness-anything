@@ -5,6 +5,7 @@ import type { DaemonBuildDrainStatus, DaemonBuildStaleNotice } from "./protocol/
 export function daemonBuildStaleNotice(
   observer?: DaemonBuildObserver,
   drainStatus?: () => DaemonBuildDrainStatus,
+  draining = true,
 ): DaemonBuildStaleNotice | null {
   const build = observer?.status();
   if (!build?.drifted) return null;
@@ -16,10 +17,12 @@ export function daemonBuildStaleNotice(
     ...drain,
     message:
       `Daemon loaded old build ${build.loadedBuildId ?? "missing"}; disk has ${build.diskBuildId ?? "missing"}. ` +
-      `It is serving ${drain.liveRuntimeSessions} live runtime session(s), which its replacement re-adopts, ` +
-      `and will exit after ${drain.pendingWrites} queued write(s) and ` +
-      `${drain.attachingRepositories} attaching repository/repositories drain, then restart on the disk build; ` +
-      "the next CLI command finds the disk build running or autostarts it.",
+      (draining
+        ? `It is serving ${drain.liveRuntimeSessions} live runtime session(s), which its replacement re-adopts, ` +
+          `and will exit after ${drain.pendingWrites} queued write(s) and ` +
+          `${drain.attachingRepositories} attaching repository/repositories drain, then restart on the disk build; ` +
+          "the next CLI command finds the disk build running or autostarts it."
+        : "The daemon continues serving the loaded build with automatic supersession disabled."),
   };
 }
 

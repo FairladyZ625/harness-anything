@@ -342,7 +342,7 @@ async function runEdgeUpgradeLocked(input: {
     const coded = asUpgradeError(preflightCheckout.error, "edge_checkout_invalid");
     return failureReceipt({ code: coded.code, hint: coded.message, installRoot, repoId: primaryRepoId });
   }
-  const previousCommit = preflightCheckout.value.head;
+  const checkoutCommit = preflightCheckout.value.head;
   const previousBranch = preflightCheckout.value.branch;
   if (preflightCheckout.value.dirty.length > 0) {
     const dirtyHint = `Source checkout at ${installRoot} has local changes. Commit or remove them before running ${EDGE_UPGRADE_COMMAND}.`;
@@ -352,7 +352,7 @@ async function runEdgeUpgradeLocked(input: {
       hint: dirtyHint,
       installRoot,
       repoId: primaryRepoId,
-      fromCommit: previousCommit,
+      fromCommit: checkoutCommit,
       targetCommit: autoTargetCommit,
     });
   }
@@ -371,7 +371,7 @@ async function runEdgeUpgradeLocked(input: {
         hint: verified.hint,
         installRoot,
         repoId: primaryRepoId,
-        fromCommit: previousCommit,
+        fromCommit: checkoutCommit,
         targetCommit: autoTargetCommit,
       });
     }
@@ -381,6 +381,7 @@ async function runEdgeUpgradeLocked(input: {
     previousPid = preStatus && typeof preStatus.pid === "number" ? preStatus.pid : null,
     previousDaemonBuildId = preStatus ? extractDaemonBuildId(preStatus) : null,
     previousDiskBuildId = readDiskBuildId(installRoot),
+    previousCommit = previousDaemonBuildId ?? checkoutCommit,
     daemonWarnings =
       preStatus && Array.isArray(preStatus.fleetVersionWarnings)
         ? preStatus.fleetVersionWarnings.filter((entry): entry is string => typeof entry === "string")
@@ -425,7 +426,7 @@ async function runEdgeUpgradeLocked(input: {
     effectiveTarget = resolvedLocalTarget ?? targetRef,
     alreadyOnDiskAndDaemon =
       !options.rollback &&
-      commitsMatch(previousCommit, effectiveTarget) &&
+      commitsMatch(checkoutCommit, effectiveTarget) &&
       previousDaemonBuildId !== null &&
       commitsMatch(previousDaemonBuildId, previousDiskBuildId ?? previousCommit) &&
       !isDaemonDrifted(preStatus);
@@ -490,17 +491,20 @@ async function runEdgeUpgradeLocked(input: {
 
   const ensureDaemon = options.ensureDaemonRunning ?? ((launchInput) => defaultEnsureDaemonRunning(launchInput, env)),
     invokingRoot = resolved.repos[0]?.canonicalRoot ?? installRoot;
-  if (!options.rollback) {
+  const recordHandoff = (targetCommit: string, handoffPid?: number) =>
     writeEdgeUpgradeState(userRoot, {
       schema: EDGE_UPGRADE_STATE_SCHEMA,
       installRoot,
       previousCommit,
       previousBranch,
-      targetCommit: effectiveTarget,
+      targetCommit,
       repoId: primaryRepoId,
       updatedAt: new Date().toISOString(),
       outcome: "in_progress",
+      ...(handoffPid === undefined ? {} : { handoffPid }),
     });
+  if (!options.rollback) {
+    recordHandoff(effectiveTarget);
     if (options.auto && autoTargetCommit) {
       recordEdgeAutoUpgradeAttempt(userRoot, {
         targetCommit: autoTargetCommit,
@@ -528,6 +532,7 @@ async function runEdgeUpgradeLocked(input: {
       runInstaller,
     });
     const expectedBuildId = readDiskBuildId(installRoot) ?? installedCommit;
+    recordHandoff(installedCommit, process.pid);
 
     progress(
       "handing_off",
@@ -620,6 +625,7 @@ async function runEdgeUpgradeLocked(input: {
 
   const original = asUpgradeError(upgradeRun.error, "edge_upgrade_failed");
   if (options.rollback) {
+    if (savedState) writeEdgeUpgradeState(userRoot, savedState);
     progress("failed", `Rollback failed: ${original.message}`, previousCommit, effectiveTarget);
     return failureReceipt({
       code: original.code,
@@ -630,6 +636,7 @@ async function runEdgeUpgradeLocked(input: {
       targetCommit: effectiveTarget,
     });
   }
+  recordHandoff(previousCommit);
   progress(
     "rolling_back",
     `Upgrade failed (${original.code}); automatically rolling back to ${previousCommit.slice(0, 12)}.`,
@@ -640,7 +647,7 @@ async function runEdgeUpgradeLocked(input: {
     installRoot,
     previousCommit,
     previousBranch,
-    previousBuildId: previousDiskBuildId ?? previousDaemonBuildId ?? previousCommit,
+    previousBuildId: previousCommit,
     socketPath: resolved.socketPath,
     userRoot,
     daemonId,
@@ -656,6 +663,7 @@ async function runEdgeUpgradeLocked(input: {
     requestRpc,
     ensureDaemon,
     readDiskBuildId,
+    authorizeHandoff: (commit) => recordHandoff(commit, process.pid),
   });
   writeEdgeUpgradeState(userRoot, {
     schema: EDGE_UPGRADE_STATE_SCHEMA,
@@ -909,6 +917,7 @@ async function attemptAutomaticRollback(input: {
   readonly requestRpc: NonNullable<EdgeUpgradeOptions["requestDaemonRpc"]>;
   readonly ensureDaemon: NonNullable<EdgeUpgradeOptions["ensureDaemonRunning"]>;
   readonly readDiskBuildId: NonNullable<EdgeUpgradeOptions["readDiskBuildId"]>;
+  readonly authorizeHandoff: (commit: string) => void;
 }): Promise<{
   readonly ok: boolean;
   readonly daemonPid: number | null;
@@ -919,7 +928,7 @@ async function attemptAutomaticRollback(input: {
   readonly error?: string;
 }> {
   const rollbackRun = await captureAsync(async () => {
-    await checkoutAndInstall({
+    const restoredCommit = await checkoutAndInstall({
       installRoot: input.installRoot,
       targetRef: input.previousCommit,
       offline: true,
@@ -933,6 +942,7 @@ async function attemptAutomaticRollback(input: {
         await captureAsync(() => input.runGit(input.installRoot, ["checkout", input.previousBranch!]));
       }
     }
+    input.authorizeHandoff(restoredCommit);
     const handoff = await waitForDaemonBuildHandoff({
       socketPath: input.socketPath,
       userRoot: input.userRoot,
@@ -1031,10 +1041,12 @@ async function discoverCenterBuildCommit(input: {
       if (parsed) return { commit: parsed, source: "fleet_overview_exception" };
     }
   }
-  for (const warning of input.daemonWarnings) {
-    const parsed = parseCenterBuildCommitFromText(warning);
-    if (parsed) return { commit: parsed, source: "daemon_status_warning" };
-  }
+  if (input.repoId !== null)
+    for (const warning of input.daemonWarnings) {
+      const prefix = `[repoId=${input.repoId} role=remote-edge] `;
+      const parsed = warning.startsWith(prefix) ? parseCenterBuildCommitFromText(warning.slice(prefix.length)) : null;
+      if (parsed) return { commit: parsed, source: "daemon_status_warning" };
+    }
   return { commit: null, source: null };
 }
 

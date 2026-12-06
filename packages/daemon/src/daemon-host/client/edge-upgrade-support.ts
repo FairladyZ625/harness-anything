@@ -53,6 +53,7 @@ export type EdgeUpgradeStage =
 export type EdgeUpgradeOutcome = OperationalStatus.EdgeUpgradeOutcome;
 
 export interface EdgeUpgradeState {
+  readonly handoffPid?: number;
   readonly schema: typeof EDGE_UPGRADE_STATE_SCHEMA;
   readonly installRoot: string;
   readonly previousCommit: string;
@@ -221,6 +222,7 @@ export function readEdgeUpgradeState(userRoot: string): EdgeUpgradeState | null 
     return null;
   return {
     schema: EDGE_UPGRADE_STATE_SCHEMA,
+    ...(typeof parsed.handoffPid === "number" ? { handoffPid: parsed.handoffPid } : {}),
     installRoot: parsed.installRoot,
     previousCommit: parsed.previousCommit,
     previousBranch: typeof parsed.previousBranch === "string" ? parsed.previousBranch : null,
