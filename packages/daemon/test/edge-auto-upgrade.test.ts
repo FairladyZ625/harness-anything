@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createServer, type TLSSocket } from "node:tls";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
   applyEdgeAutoUpgradeOperation,
@@ -152,6 +153,7 @@ test("decideEdgeAutoUpgrade covers every branch deterministically", () => {
     nowMs,
     activity: { activeRuntimeCount: 0, activeDispatchStreamCount: 0 },
     lockHeld: false,
+    targetAncestry: () => false,
   };
 
   assert.equal(
@@ -196,6 +198,17 @@ test("decideEdgeAutoUpgrade covers every branch deterministically", () => {
   assert.equal(pendingAncestry.decision, "waiting_delay");
   assert.equal(pendingAncestry.reason, "checking_commit_ancestry");
   assert.equal(pendingAncestry.shouldPauseAutoClaim, false);
+
+  for (const input of [
+    { ...baseInput, targetAncestry: () => null },
+    { ...baseInput, localBuildCommit: null },
+  ]) {
+    const unresolved = decideEdgeAutoUpgrade(input);
+    assert.equal(unresolved.decision, "waiting_delay");
+    assert.equal(unresolved.reason, "commit_ancestry_unresolved");
+    assert.equal(unresolved.targetCommit, null);
+    assert.equal(unresolved.shouldPauseAutoClaim, false);
+  }
 
   const conflict = decideEdgeAutoUpgrade({
     ...baseInput,
@@ -295,6 +308,7 @@ test("openEdgeAutoUpgradeLoop pauses auto-claim while draining, wakes on runtime
     now: () => new Date(nowMs).toISOString(),
     localBuildCommit: () => COMMIT_A,
     centerBuilds: () => centerBuilds,
+    commitIsAncestor: async () => false,
     activity: () => ({ activeRuntimeCount: activeRuntimes, activeDispatchStreamCount: 0 }),
     isLockHeld: () => false,
     launchUpgrade: async (req) => {
@@ -512,6 +526,58 @@ test("edge auto-upgrade never downgrades to an ancestor of localBuildCommit even
     launches.map((entry) => entry.targetCommit),
     [childCommit],
   );
+});
+
+test("edge auto-upgrade waits for ancestry proof when shallow history hides a downgrade", async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "ha-edge-auto-upgrade-shallow-"));
+  t.after(() => removeTempRepository(root));
+  const source = path.join(root, "source");
+  const installRoot = path.join(root, "install");
+  const userRoot = path.join(root, "user");
+  mkdirSync(source);
+  mkdirSync(userRoot);
+  const git = (cwd: string, args: readonly string[]): string =>
+    execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+  git(source, ["init", "--quiet"]);
+  git(source, ["-c", "user.email=test@example.com", "-c", "user.name=Tester", "commit", "--allow-empty", "-m", "old"]);
+  const ancestorCommit = git(source, ["rev-parse", "HEAD"]);
+  git(source, ["-c", "user.email=test@example.com", "-c", "user.name=Tester", "commit", "--allow-empty", "-m", "new"]);
+  const localCommit = git(source, ["rev-parse", "HEAD"]);
+  git(root, ["clone", "--quiet", "--depth", "1", pathToFileURL(source).href, installRoot]);
+
+  applyEdgeAutoUpgradeOperation(userRoot, "enable", { stabilizeDelayMs: 0 });
+  const launches: string[] = [];
+  const loop = openEdgeAutoUpgradeLoop({
+    userRoot,
+    daemonId: "shallow-ancestry-guard",
+    now: () => "2026-12-06T03:00:00.000Z",
+    localBuildCommit: () => localCommit,
+    centerBuilds: () => [{ repoId: "canonical", centerBuildCommit: ancestorCommit }],
+    commitIsAncestor: (target, local) => defaultCommitIsAncestor(target, local, { installRoot }),
+    activity: () => ({ activeRuntimeCount: 0, activeDispatchStreamCount: 0 }),
+    isLockHeld: () => false,
+    launchUpgrade: async (request) => {
+      launches.push(request.targetCommit);
+    },
+  });
+  t.after(() => loop.close());
+
+  assert.equal(await defaultCommitIsAncestor(ancestorCommit, localCommit, { installRoot }), null);
+  await loop.trigger("center-build");
+  assert.deepEqual(launches, [], "shallow checkout must never launch an unproven target");
+  assert.equal(loop.snapshot().reason, "commit_ancestry_unresolved");
+  assert.equal(loop.isAutoClaimPaused(), null);
+
+  git(installRoot, ["fetch", "--quiet", "--depth", "1", "origin", ancestorCommit]);
+  assert.equal(git(installRoot, ["rev-parse", "FETCH_HEAD"]), ancestorCommit);
+  await loop.trigger("target-object-available");
+  assert.deepEqual(launches, [], "a shallow graph still hides ancestry even when both commits resolve");
+  assert.equal(loop.snapshot().reason, "commit_ancestry_unresolved");
+
+  git(installRoot, ["fetch", "--quiet", "--unshallow"]);
+  await loop.trigger("complete-history-available");
+  assert.deepEqual(launches, []);
+  assert.equal(loop.snapshot().reason, "local_build_ahead_of_center");
 });
 
 test("fleet peer handshake feeds matching remote-edge center builds into edge auto-upgrade without losing conflict detection", async (t) => {

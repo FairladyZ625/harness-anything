@@ -51,7 +51,7 @@ export interface EdgeAutoUpgradeDecisionInput {
   readonly nowMs: number;
   readonly activity: EdgeAutoUpgradeRuntimeActivity;
   readonly lockHeld: boolean;
-  readonly targetAncestry?: (targetCommit: string, localCommit: string) => boolean | null | "pending";
+  readonly targetAncestry: (targetCommit: string, localCommit: string) => boolean | null | "pending";
 }
 
 export interface EdgeAutoUpgradeDecision {
@@ -129,6 +129,12 @@ export async function defaultCommitIsAncestor(
   const installRoot = options?.installRoot ?? resolveEdgeInstallRoot({ env: options?.env });
   if (!installRoot) return null;
 
+  // A shallow boundary hides parents even when both commit objects are present.
+  const cloneDepthResult = await captureAsync(() =>
+    defaultRunGit(installRoot, ["rev-parse", "--is-shallow-repository"]),
+  );
+  if (!cloneDepthResult.ok || cloneDepthResult.value.stdout.trim() !== "false") return null;
+
   const hasLocal = await captureAsync(() =>
     defaultRunGit(installRoot, ["rev-parse", "--verify", "--quiet", `${normalizedLocal}^{commit}`]),
   );
@@ -138,22 +144,18 @@ export async function defaultCommitIsAncestor(
     defaultRunGit(installRoot, ["rev-parse", "--verify", "--quiet", `${normalizedTarget}^{commit}`]),
   );
   if (!hasTarget.ok) {
-    const cloneDepthResult = await captureAsync(() =>
-      defaultRunGit(installRoot, ["rev-parse", "--is-shallow-repository"]),
-    );
-    if (cloneDepthResult.ok && cloneDepthResult.value.stdout.trim() === "false") return false;
-    return null;
+    return gitExitedWithOne(hasTarget.error) ? false : null;
   }
 
   const ancestorCheck = await captureAsync(() =>
     defaultRunGit(installRoot, ["merge-base", "--is-ancestor", normalizedTarget, normalizedLocal]),
   );
   if (ancestorCheck.ok) return true;
-  const exitCode =
-    ancestorCheck.error && typeof ancestorCheck.error === "object" && "code" in ancestorCheck.error
-      ? (ancestorCheck.error as { readonly code?: unknown }).code
-      : undefined;
-  return exitCode === 1 ? false : null;
+  return gitExitedWithOne(ancestorCheck.error) ? false : null;
+}
+
+function gitExitedWithOne(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === 1;
 }
 
 function summarizeCenterBuildTargets(
@@ -220,22 +222,20 @@ function evaluateEdgeAutoUpgradePhase(input: EdgeAutoUpgradeDecisionInput): {
   }
 
   const { targetCommit, localCommit } = summary;
-  if (localCommit && input.targetAncestry) {
-    const ancestry = input.targetAncestry(targetCommit, localCommit);
-    if (ancestry === "pending") {
-      return {
-        decision: "waiting_delay",
-        targetCommit: null,
-        reason: "checking_commit_ancestry",
-      };
-    }
-    if (ancestry === true) {
-      return {
-        decision: "up_to_date",
-        targetCommit: null,
-        reason: "local_build_ahead_of_center",
-      };
-    }
+  const ancestry = localCommit ? input.targetAncestry(targetCommit, localCommit) : null;
+  if (ancestry === true) {
+    return {
+      decision: "up_to_date",
+      targetCommit: null,
+      reason: "local_build_ahead_of_center",
+    };
+  }
+  if (ancestry !== false) {
+    return {
+      decision: "waiting_delay",
+      targetCommit: null,
+      reason: ancestry === "pending" ? "checking_commit_ancestry" : "commit_ancestry_unresolved",
+    };
   }
 
   const blocked = input.policy.blockedCommits.find((entry) => commitsMatch(entry.commit, targetCommit));
@@ -428,11 +428,12 @@ export function openEdgeAutoUpgradeLoop(input: EdgeAutoUpgradeLoopInput): EdgeAu
         break;
       }
       const cacheKey = `${summary.targetCommit}:${summary.localCommit}`;
-      if (ancestryCache.has(cacheKey)) break;
+      if (ancestryCache.get(cacheKey) != null) break;
       const isAncestor = await commitIsAncestor(summary.targetCommit, summary.localCommit);
       if (closed) return;
       if (ancestryCache.size >= 64) ancestryCache.clear();
       ancestryCache.set(cacheKey, isAncestor);
+      if (isAncestor === null) break;
     }
     const previousPause = lastDecision.shouldPauseAutoClaim;
     const { decision, nowMs } = evaluateCurrent();

@@ -825,6 +825,7 @@ test("runEdgeUpgrade --auto records circuit break after rollback so second trigg
     nowMs: Date.now(),
     activity: { activeRuntimeCount: 0, activeDispatchStreamCount: 0 },
     lockHeld: false,
+    targetAncestry: () => false,
   });
   assert.equal(nextDecision.decision, "circuit_broken");
 });

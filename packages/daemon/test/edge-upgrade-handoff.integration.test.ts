@@ -13,7 +13,7 @@ import {
   applyEdgeAutoUpgradeOperation,
   readEdgeAutoUpgradePolicy,
 } from "../src/daemon-host/edge-auto-upgrade-config.ts";
-import { openEdgeAutoUpgradeLoop } from "../src/daemon-host/edge-auto-upgrade.ts";
+import { defaultCommitIsAncestor, openEdgeAutoUpgradeLoop } from "../src/daemon-host/edge-auto-upgrade.ts";
 import { runEdgeUpgrade, type EdgeUpgradeInstallerInvocation } from "../src/daemon-host/client/edge-upgrade.ts";
 import { requestDaemonJsonRpcAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
@@ -377,6 +377,8 @@ test(
       now: () => new Date().toISOString(),
       localBuildCommit: () => checkout.commitA,
       centerBuilds: () => [{ repoId, centerBuildCommit: checkout.commitB }],
+      commitIsAncestor: (target, local) =>
+        defaultCommitIsAncestor(target, local, { installRoot: checkout.installRoot }),
       activity: () => ({ activeRuntimeCount: 0, activeDispatchStreamCount: 0 }),
       launchUpgrade: async (req) => {
         launchedTargets.push(req.targetCommit);
