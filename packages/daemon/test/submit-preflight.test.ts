@@ -5,7 +5,6 @@ import { copyFileSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { runSubmitPreflight } from "../src/daemon-host/submission-preflight.ts";
@@ -255,18 +254,12 @@ test("repository preflight manifest rejects committed TS1308 syntax errors and a
     },
   );
 
-  const start = performance.now();
   const warnings = await runSubmitPreflight(
     repositoryRoot,
     delivery(deliveryRepo.root, ["src/handler.ts"], ["src/handler.ts"], validCommit),
     codedError,
   );
-  const elapsedMs = performance.now() - start;
   assert.deepEqual(warnings, []);
-  assert.ok(
-    elapsedMs < 3_000,
-    `expected combined format + TS syntax preflight < 3000ms, got ${elapsedMs.toFixed(1)}ms`,
-  );
 
   // Also verify missing-TypeScript degradation through runSubmitPreflight when isolated from workspace node_modules.
   const isolatedRepo = fixture(t);

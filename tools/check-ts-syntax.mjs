@@ -35,7 +35,7 @@ const IGNORED_WALK_DIRS = new Set([".git", "node_modules", "dist", "dist-electro
 const NON_SYNTAX_1XXX_CODES = new Set([1117, 1355, 1360]);
 const EXTRA_GRAMMAR_CODES = new Set([2523, 2524]);
 
-function isGrammarDiagnosticCode(code) {
+function matchesGrammarDiagnosticCode(code) {
   if (code >= 1000 && code < 2000) return !NON_SYNTAX_1XXX_CODES.has(code);
   if (code >= 17000 && code < 19000) return true;
   return EXTRA_GRAMMAR_CODES.has(code);
@@ -224,7 +224,7 @@ function diagnoseBlobs(ts, blobs) {
     const syntactic = program.getSyntacticDiagnostics(sourceFile),
       semantic = program
         .getSemanticDiagnostics(sourceFile)
-        .filter((diagnostic) => isGrammarDiagnosticCode(diagnostic.code));
+        .filter((diagnostic) => matchesGrammarDiagnosticCode(diagnostic.code));
     const seen = new Set();
     for (const diagnostic of [...syntactic, ...semantic]) {
       const key = `${diagnostic.code}:${diagnostic.start ?? 0}:${diagnostic.length ?? 0}`;

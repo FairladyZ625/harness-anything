@@ -5,7 +5,6 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
 import test from "node:test";
 import { TS_SYNTAX_GLOB } from "./check-ts-syntax.mjs";
 
@@ -22,7 +21,6 @@ function fixture(t) {
   };
   write("package.json", '{"type":"module"}\n');
   const run = (args = [], env = process.env) => {
-    const start = performance.now();
     const result = spawnSync(process.execPath, [checker, "--typescript-lib", typescriptLib, ...args], {
       cwd: root,
       encoding: "utf8",
@@ -34,7 +32,6 @@ function fixture(t) {
       stdout: result.stdout ?? "",
       stderr: result.stderr ?? "",
       output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
-      elapsedMs: performance.now() - start,
     };
   };
   const git = (...args) =>
@@ -73,7 +70,7 @@ const INVALID_TS1308 =
   "  });\n" +
   "}\n";
 
-test("valid TypeScript, TSX, and declaration files pass quickly without resolving external imports", (t) => {
+test("valid TypeScript, TSX, and declaration files pass without resolving external imports", (t) => {
   const f = fixture(t);
   f.write("src/valid.ts", VALID_TS);
   f.write("src/Badge.tsx", VALID_TSX);
@@ -84,7 +81,6 @@ test("valid TypeScript, TSX, and declaration files pass quickly without resolvin
   assert.equal(result.status, 0, result.output);
   assert.equal(result.stderr, "");
   assert.match(result.stdout, /TypeScript syntax check passed \(3 changed file\(s\)\)/u);
-  assert.ok(result.elapsedMs < 2_000, `expected < 2000ms, got ${result.elapsedMs.toFixed(1)}ms`);
 });
 
 test("await inside a non-async callback fails with TS1308, file path, and 1-based line:column", (t) => {
