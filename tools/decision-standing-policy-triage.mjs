@@ -145,11 +145,13 @@ function validateEntry(entry, live) {
   if (!live || entry.proposer !== live.proposer || entry.decisionClass !== live.decisionClass)
     return "Decision, proposer or class does not match the source cut";
   if (
-    entry.workspaceRevision !== live.workspaceRevision ||
+    !Number.isSafeInteger(entry.workspaceRevision) ||
+    entry.workspaceRevision < 0 ||
+    entry.workspaceRevision > live.workspaceRevision ||
     !isScope(entry.currentAppliesTo) ||
     !sameScope(entry.currentAppliesTo, live.appliesTo)
   )
-    return "current scope or revision does not match the source cut";
+    return "current scope or source revision does not match the scanned Decision";
   const target = entry.targetAppliesTo;
   if (!isScope(target)) return "targetAppliesTo must contain modules, productLines and optional actions";
   if (scopeFields.some((field) => new Set(target[field]).size !== (target[field]?.length ?? 0)))
@@ -205,7 +207,7 @@ function shellQuote(value) {
 }
 
 function batchRow(entry) {
-  const { decisionId, workspaceRevision, decisionClass, classification, targetAppliesTo, reason } = entry;
+  const { decisionId, decisionClass, classification, currentAppliesTo, targetAppliesTo, reason } = entry;
   const retire = classification === "retire";
   const argv = retire ? ["transition", "outcome_retired", decisionId] : ["amend", decisionId, "--reason", reason];
   if (classification === "promote_standing_policy") argv.push("--standing-policy");
@@ -213,7 +215,15 @@ function batchRow(entry) {
     argv.push("--set", `applies_to:${JSON.stringify(targetAppliesTo)}`);
   const target = retire ? null : scopeRecord(targetAppliesTo);
   const expectedClass = classification === "promote_standing_policy" ? "standing_policy" : decisionClass;
-  return ["run_decision", decisionId, workspaceRevision, expectedClass, JSON.stringify(target), ...argv]
+  return [
+    "run_decision",
+    decisionId,
+    JSON.stringify(currentAppliesTo),
+    decisionClass,
+    expectedClass,
+    JSON.stringify(target),
+    ...argv,
+  ]
     .map(shellQuote)
     .join(" ");
 }
@@ -240,24 +250,28 @@ function emitCommands(entries, proposer) {
     "fi",
     "consent_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)",
     "run_decision() {",
-    "  local id=$1 revision=$2 target_class=$3 target_scope=$4 status",
-    "  shift 4",
+    "  local id=$1 expected_scope=$2 expected_class=$3 target_class=$4 target_scope=$5 status",
+    "  shift 5",
     '  status=$(ha decision show "$id" --json | node -e \'',
     'const { readFileSync } = require("node:fs");',
-    "const [id, proposer, revision, targetClass, json] = process.argv.slice(1);",
+    "const [id, proposer, expectedScope, expectedClass, targetClass, json] = process.argv.slice(1);",
     'const receipt = JSON.parse(readFileSync(0, "utf8"));',
     "const decision = receipt.ok && JSON.parse(receipt.evidence).decision;",
     "if (decision?.decisionId !== id || decision.proposer?.principal?.personId !== proposer)",
     '  throw new Error(id + ": Decision or proposer changed");',
+    "const expected = JSON.parse(expectedScope);",
     "const target = JSON.parse(json);",
     "const scope = decision.appliesTo;",
     'const alreadyApplied = target === null ? decision.state === "outcome_retired" :',
     '  decision.state === "in_effect" && decision.decisionClass === targetClass &&',
     '  ["modules", "productLines", "actions"].every((key) => JSON.stringify(scope[key] ?? []) === JSON.stringify(target[key]));',
-    'if (!alreadyApplied && (decision.state !== "in_effect" || String(decision.workspaceRevision) !== revision))',
-    '  throw new Error(id + ": Decision changed since review. Regenerate the batch.");',
+    'const sourceMatches = decision.decisionClass === expectedClass && ["modules", "productLines", "actions"].every((key) => JSON.stringify(scope[key] ?? []) === JSON.stringify(expected[key] ?? []));',
+    "if (!alreadyApplied && !sourceMatches)",
+    '  throw new Error(id + ": Decision class or scope changed since review");',
+    'if (!alreadyApplied && decision.state !== "in_effect")',
+    '  throw new Error(id + ": Decision state changed since review. Regenerate the batch.");',
     'process.stdout.write(alreadyApplied ? "applied" : "pending");',
-    `' "$id" "$proposer" "$revision" "$target_class" "$target_scope") || return $?`,
+    `' "$id" "$proposer" "$expected_scope" "$expected_class" "$target_class" "$target_scope") || return $?`,
     "  if [[ $status == applied ]]; then",
     '    printf "%s already at target\\n" "$id"',
     "    return",

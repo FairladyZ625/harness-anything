@@ -95,17 +95,21 @@ test("audit separates unbound, invalid legacy names, and real single-segment rep
   assert.equal(audit.byProposer.person_other.standingPolicyUnscoped, 1);
 });
 
-test("validator pins full coverage and rejects duplicates, missing rows, and invalid target paths", (t) => {
+test("validator checks full coverage and rejects duplicates, missing rows, and invalid target paths", (t) => {
   const { entries, manifest, run, write } = fixture(t);
   const valid = run("--validate-manifest", manifest);
   assert.equal(valid.status, 0, valid.stderr);
   assert.deepEqual(JSON.parse(valid.stdout).errors, []);
+  write(entries.map((entry) => (entry.decisionId === "dec_A" ? { ...entry, workspaceRevision: 6 } : entry)));
+  const staleUnchangedScope = run("--validate-manifest", manifest);
+  assert.equal(staleUnchangedScope.status, 0, staleUnchangedScope.stderr);
+  assert.deepEqual(JSON.parse(staleUnchangedScope.stdout).errors, []);
   const [legacy, unbound, promoted, retired, historical, retained] = entries;
   write([
     { ...legacy, targetAppliesTo: moduleScope(["daemon"]) },
     { ...unbound, targetAppliesTo: moduleScope(["packages/no-such-module"]) },
     { ...promoted, targetAppliesTo: moduleScope(["packages/../tools"]) },
-    { ...retired, workspaceRevision: 6 },
+    { ...retired, workspaceRevision: 8 },
     { ...historical, targetAppliesTo: moduleScope(["C:/tools"]) },
     retained,
     retained,
@@ -141,6 +145,8 @@ test("emitter quotes arguments and includes only actionable rows for the selecte
   assert.match(script.stdout, /'transition' 'outcome_retired' 'dec_D'/u);
   assert.doesNotMatch(script.stdout, /dec_B|dec_E|dec_F/u);
   assert.match(script.stdout, /ha decision show "\$id" --json/u);
+  assert.match(script.stdout, /Decision class or scope changed since review/u);
+  assert.match(script.stdout, /scope\[key\].*expected\[key\]/u);
   assert.match(script.stdout, /--consent-by "\$proposer"/u);
   assert.match(script.stdout, /authorizationDecision\?\.actor\?\.principal\?\.personId !== proposer/u);
   assert.match(script.stdout, /receipt\.proof\?\.durable !== true/u);
