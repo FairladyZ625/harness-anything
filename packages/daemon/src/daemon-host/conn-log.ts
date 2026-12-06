@@ -17,7 +17,6 @@ const maxPendingLines = 10_000;
 const defaultSummaryWindowMs = 60_000;
 const defaultSlowRequestMs = 1_000;
 const routineMethods = new Set([
-  "protocol.hello",
   "protocol.dispatchLifecycle.enable",
   "daemon.status",
   "repo.task.read",

@@ -190,7 +190,7 @@ test("conn log records open/request/close with monotonic ids, active counts, and
   removeTempRepository(userRoot);
 });
 
-test("conn log keeps the first routine probe and aggregates repeated handshakes and reads", async (t) => {
+test("conn log preserves protocol hello frames and aggregates repeated lifecycle enables and reads", async (t) => {
   const userRoot = tempRoot(t),
     log = openDaemonConnLog({
       userRoot,
@@ -213,6 +213,8 @@ test("conn log keeps the first routine probe and aggregates repeated handshakes 
     });
   request("protocol.hello", 0, "protocol-hello");
   request("protocol.hello", 20, "protocol-hello");
+  request("protocol.dispatchLifecycle.enable", 25);
+  request("protocol.dispatchLifecycle.enable", 27);
   request("repo.task.read", 30, "task-show");
   request("repo.task.read", 40, "task-show");
   request("repo.task.read", 50, "task-show");
@@ -221,7 +223,7 @@ test("conn log keeps the first routine probe and aggregates repeated handshakes 
   const records = recordsOf(userRoot, "summary");
   assert.deepEqual(
     records.map((record) => record.event),
-    ["request", "request", "request_summary", "request_summary"],
+    ["request", "request", "request", "request", "request_summary", "request_summary"],
   );
   const summaries = records.filter((record) => record.event === "request_summary");
   assert.deepEqual(
@@ -231,9 +233,13 @@ test("conn log keeps the first routine probe and aggregates repeated handshakes 
       maxDurationMs: record.maxDurationMs,
     })),
     [
-      { method: "protocol.hello", count: 1, maxDurationMs: 2 },
+      { method: "protocol.dispatchLifecycle.enable", count: 1, maxDurationMs: 2 },
       { method: "repo.task.read", count: 2, maxDurationMs: 2 },
     ],
+  );
+  assert.equal(
+    records.filter((record) => record.event === "request" && record.method === "protocol.hello").length,
+    2,
   );
 });
 
