@@ -57,6 +57,7 @@ test("execution and review are dependency-free EntityKindContracts with lifecycl
           priorFindingRefs: ["review-previous/finding-previous"],
         },
       ],
+      decisionChecks: [{ ref: "decision/dec_example/CH1", status: "satisfied" }],
     },
     runtimeSession = {
       schema: "runtime-session/v1",

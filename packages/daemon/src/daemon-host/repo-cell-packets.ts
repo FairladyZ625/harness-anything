@@ -140,7 +140,7 @@ export function reviewPacket(
   // Envelope fields come from the action authority, while the packet still receives the exact checks below.
   const envelopeFields = new Set(
     getExecutableEntityAction("task-review-execution")!
-      .input.fields.filter((field) => !reviewJsonFields.includes(field.field))
+      .input.fields.filter((field) => !reviewJsonAllowedFields.includes(field.field))
       .map((field) => field.field),
   );
   const body =
@@ -176,7 +176,9 @@ export function reviewPacket(
   } catch {
     throw cellCodedError(
       "invalid_command",
-      `Review JSON requires exactly ${reviewJsonFields.join(", ")}, or those fields plus ` +
+      `Review JSON requires exactly the declared fields. Required: ${reviewJsonFields.join(", ")}. ` +
+        `Also accepted: ${reviewJsonAllowedFields.filter((field) => !reviewJsonFields.includes(field)).join(", ")}. ` +
+        "For review qualification use " +
         "externalCompletionAnchor and noDispatchReason, or noIndependentReview and noIndependentReviewReason.",
     );
   }

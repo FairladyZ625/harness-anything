@@ -579,6 +579,17 @@ function renderReview(
     "\n## Evidence checked\n\n",
     list(value.evidenceChecked),
     "\n",
+    ...(value.decisionChecks?.length
+      ? [
+          "\n## Decision fulfillment checks\n\n",
+          list(
+            value.decisionChecks.map(({ ref, status, rationale }) =>
+              rationale === undefined ? `${ref} · ${status}` : `${ref} · ${status} · ${rationale}`,
+            ),
+          ),
+          "\n",
+        ]
+      : []),
   ].join("");
 }
 function list(values: readonly string[]): string {

@@ -413,6 +413,33 @@ test("lifecycle CLI maps explicit selectors and accepts every derivable executio
   );
 });
 
+test("review-execution carries Decision fulfillment checks through the CLI and JSON-RPC", () => {
+  const jsonInput = JSON.stringify({
+    verdict: "approved",
+    reason: "Checked the cut and its Decision clauses.",
+    evidenceChecked: ["closeout.md"],
+    findings: [],
+    decisionChecks: [{ ref: "decision/dec_example/CH1", status: "satisfied" }],
+  });
+  const review = parseThinCommand([
+    "task",
+    "review-execution",
+    "task-1",
+    "--review-id",
+    "review-1",
+    "--json-input",
+    jsonInput,
+  ]);
+  assert.equal(review.ok, true, JSON.stringify(review));
+  if (!review.ok) return;
+  assert.equal(review.command.action.jsonInput, jsonInput);
+  const rpc = parseDaemonRpcParams("repo.task.run", {
+    repo: { repoId: "repo" },
+    payload: { action: review.command.action },
+  });
+  assert.equal(rpc.ok, true, JSON.stringify(rpc));
+});
+
 test("task rework requires an owner-provided audit reason", () => {
   const returned = parseThinCommand([
       "task",
