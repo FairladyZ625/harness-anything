@@ -117,10 +117,17 @@ if [ -n "$expected_ref" ]; then
     fi
     if retry_download 'Git fetch' git_download fetch --no-tags -- origin "${expected_sha:-$expected_ref}"; then
       expected_sha=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
-    elif [ -z "$expected_sha" ]; then
-      exit 1
     else
-      printf 'Using the local commit %s after fetch failed.\n' "$expected_sha" >&2
+      fetch_status=$?
+      if ! retry_download 'Git fetch origin/main' git_download fetch --no-tags -- origin main; then
+        printf 'Could not fetch %s or origin/main.\n' "$expected_ref" >&2
+        exit "$fetch_status"
+      fi
+      expected_sha=$(git rev-parse --verify --quiet --end-of-options "$expected_ref^{commit}" || true)
+      if [ -z "$expected_sha" ]; then
+        printf 'Commit %s is not available after fetching origin/main.\n' "$expected_ref" >&2
+        exit 1
+      fi
     fi
     git checkout --detach "$expected_sha"
   fi
@@ -128,18 +135,7 @@ fi
 
 deps_stamp=node_modules/.harness-install-deps.sha256
 dependency_digest() {
-  node --input-type=module -e '
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-const hash = createHash("sha256");
-for (const file of process.argv.slice(1).sort()) {
-  hash.update(file);
-  hash.update("\0");
-  hash.update(readFileSync(file));
-  hash.update("\0");
-}
-process.stdout.write(hash.digest("hex"));
-' package-lock.json package.json packages/*/package.json
+  node scripts/install-source-dependency-digest.mjs "$install_root"
 }
 
 deps_digest=$(dependency_digest)
