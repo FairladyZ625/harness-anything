@@ -193,6 +193,27 @@ test(
     assert.equal(accepted.outcome, "applied", JSON.stringify(accepted));
     await waitForFleetPublication(fixture.host, fixture.subject.repoId, accepted.opId, localAuthFixture());
 
+    const packagedPeer = await fixture.host.run(
+      fixture.subject.repoId,
+      { kind: "task-create", taskId: "task_edge_peer", title: "Concurrent packaged peer" },
+      localAuthFixture(),
+    );
+    assert.equal(packagedPeer.outcome, "applied", JSON.stringify(packagedPeer));
+    await waitForFleetPublication(fixture.host, fixture.subject.repoId, packagedPeer.opId, localAuthFixture());
+    await realizeTaskPlanFixture(
+      fixture.repo,
+      String((packagedPeer as Record<string, unknown>).packagePath),
+      (planPath) => fixture.host.run(fixture.subject.repoId, { kind: "doc-submit", paths: [planPath] }, localAuthFixture()),
+      "Concurrent packaged peer",
+    );
+    const peerStarted = await fixture.host.run(
+      fixture.subject.repoId,
+      { kind: "task-start", taskId: "task_edge_peer", executionId: "execution-edge-peer" },
+      localAuthFixture(),
+    );
+    assert.equal(peerStarted.outcome, "applied", JSON.stringify(peerStarted));
+    await waitForFleetPublication(fixture.host, fixture.subject.repoId, peerStarted.opId, localAuthFixture());
+
     registerDaemonRepo({
       canonicalRoot: edgeRoot,
       repoId: fixture.subject.repoId,

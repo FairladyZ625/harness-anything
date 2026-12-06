@@ -37,10 +37,12 @@ function fixture(
         }[]
       >
     >;
+    batchDocuments?: boolean;
   } = {},
 ) {
   const statusReads: TaskProjectionListQuery[] = [];
   const batchPaths: string[][] = [];
+  const documentReads: string[] = [];
   const snapshotReads: string[][] = [];
   const snapshotQueries: TaskProjectionListQuery[] = [];
   const projection = {
@@ -72,13 +74,46 @@ function fixture(
       assert.equal(type, "depends-on");
       return { ...cut, rows: options.edges?.filter((edge) => refs.includes(edge.targetRef)) ?? [] };
     },
-    readDocumentBatch: (paths: readonly string[]) => {
-      batchPaths.push([...paths]);
-      return paths.map((path) => ({ ...cut, document: options.plans?.[path.split("/")[1]!] ?? null }));
+    readDocument: (path: string) => {
+      documentReads.push(path);
+      return { ...cut, document: options.plans?.[path.split("/")[1]!] ?? null };
     },
+    ...(options.batchDocuments === false
+      ? {}
+      : {
+          readDocumentBatch: (paths: readonly string[]) => {
+            batchPaths.push([...paths]);
+            return paths.map((path) => ({ ...cut, document: options.plans?.[path.split("/")[1]!] ?? null }));
+          },
+        }),
   } as unknown as TaskOverlapProjection;
-  return { projection, statusReads, batchPaths, snapshotReads, snapshotQueries };
+  return { projection, statusReads, batchPaths, documentReads, snapshotReads, snapshotQueries };
 }
+
+test("surface overlap reads canonical plans when the projection only exposes readDocument", () => {
+  const { projection, batchPaths, documentReads } = fixture(
+    [task("self"), task("peer")],
+    {
+      plans: {
+        self: { blobSha256: "single-self", body: plan("src/shared.ts") },
+        peer: { blobSha256: "single-peer", body: plan("src/shared.ts") },
+      },
+      batchDocuments: false,
+    },
+  );
+
+  const result = findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
+
+  assert.deepEqual(result.overlaps, [{
+    taskId: "peer",
+    title: "peer",
+    status: "active",
+    paths: ["src/shared.ts"],
+    confidence: "high",
+  }]);
+  assert.deepEqual(documentReads, ["tasks/self/task_plan.md", "tasks/peer/task_plan.md"]);
+  assert.deepEqual(batchPaths, []);
+});
 
 test("surface overlap reports exact files, containing directories and hotspot matches in confidence order", () => {
   const { projection, batchPaths } = fixture(

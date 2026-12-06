@@ -19,7 +19,8 @@ type TaskOverlapSnapshot = ReturnType<TaskProjectionQueries["list"]>["rows"][num
 
 export type TaskOverlapProjection = RelatedTaskProjection &
   Pick<TaskProjectionQueries, "list"> &
-  Required<Pick<TaskProjectionQueries, "readDocumentBatch">>;
+  Pick<TaskProjectionQueries, "readDocument"> &
+  Partial<Pick<TaskProjectionQueries, "readDocumentBatch">>;
 
 export interface CrossTaskSurfaceOverlap {
   readonly taskId: string;
@@ -195,7 +196,9 @@ function readSurfacePlans(
     row.packagePath === null ? [] : [{ taskId: row.taskId, path: row.packagePath + "/task_plan.md" }],
   );
   if (requested.length === 0) return new Map<string, readonly string[]>();
-  const batch = projection.readDocumentBatch(requested.map(({ path }) => path));
+  const batch =
+    projection.readDocumentBatch?.(requested.map(({ path }) => path)) ??
+    requested.map(({ path }) => projection.readDocument(path));
   reads.push(...batch);
   const plans = new Map<string, readonly string[]>();
   for (const [index, { taskId }] of requested.entries()) {
