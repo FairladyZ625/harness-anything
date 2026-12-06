@@ -14,6 +14,7 @@ import {
   type TraceWorktreeCollision,
   type TraceWorktreeCollisionScan,
 } from "@harness-anything/application/internal/queries/file-trace-read.ts";
+import type { CrossTaskSurfaceOverlapRead } from "@harness-anything/application/internal/queries/task-overlap-read.ts";
 
 /**
  * Dispatch-time causal context: the bounded slice of the causal graph a freshly
@@ -473,6 +474,61 @@ export function withLocalWorktreeCollisions(context: string | null, scan: TraceW
     block = renderWithinBudget(
       details,
       [...new Set([...refs, ...warnings.map(({ ref }) => ref)])],
+      lines.find((line) => line.startsWith("<note>")) ?? null,
+      open === TRUNCATED_OPEN,
+      omitted,
+    );
+  return block + context.slice(end + 1 + ROOT_CLOSE.length);
+}
+
+/** Add bounded center-projection overlap evidence without changing the dispatch admission decision. */
+export function withCrossTaskSurfaceOverlaps(context: string | null, read: CrossTaskSurfaceOverlapRead): string | null {
+  const truncated =
+    read.truncated || read.overlaps.length > 8 || read.overlaps.slice(0, 8).some(({ paths }) => paths.length > 8);
+  if (read.overlaps.length === 0 && !truncated) return context;
+  const overlaps = read.overlaps.slice(0, 8).map(({ taskId, title, status, confidence, paths }) => {
+    const ref = `task/${taskId}`;
+    const detailLine =
+      `<overlap ref="${ref}" title="${xmlText(title)}" status="${status}" confidence="${confidence}">` +
+      `${paths.slice(0, 8).map(xmlText).join(", ")}</overlap>`;
+    return detail(ref, detailLine);
+  });
+  if (truncated)
+    overlaps.push(
+      detail(
+        "task-overlap-scan",
+        '<warning ref="task-overlap-scan">Cross-task overlap scan was truncated by its bounded read budget.</warning>',
+      ),
+    );
+  const end = context?.indexOf(`\n${ROOT_CLOSE}`) ?? -1;
+  if (end < 0 || context === null || !/^<task-context(?: truncated="yes")?>\n/u.test(context)) {
+    const block = renderWithinBudget(overlaps, [...new Set(overlaps.map(({ ref }) => ref))], null);
+    return context === null ? block : `${block}\n\n${context}`;
+  }
+  const [open, ...lines] = context.slice(0, end).split("\n"),
+    refs =
+      lines
+        .find((line) => line.startsWith("<refs>"))
+        ?.slice(6, -7)
+        .split(" ")
+        .filter(Boolean) ?? [],
+    omitted =
+      lines
+        .find((line) => line.startsWith("<omitted>"))
+        ?.slice(9, -10)
+        .split(" ")
+        .filter(Boolean) ?? [],
+    kept = lines.flatMap((line) => {
+      const ref = /^<[a-z]+ ref="([^"]+)"/u.exec(line)?.[1];
+      return ref === undefined ? [] : [detail(ref, line)];
+    }),
+    block = renderWithinBudget(
+      [
+        ...kept.filter(({ line }) => line.startsWith("<redline ")),
+        ...overlaps,
+        ...kept.filter(({ line }) => !line.startsWith("<redline ")),
+      ],
+      [...new Set([...refs, ...overlaps.map(({ ref }) => ref)])],
       lines.find((line) => line.startsWith("<note>")) ?? null,
       open === TRUNCATED_OPEN,
       omitted,
