@@ -18,7 +18,7 @@ test("every fast-contract matrix job is declared in branch protection", () => {
   const documented = [...readWorkflow(".github/branch-protection.md").matchAll(/^- (fast-contract \(\d+\))$/gmu)].map(
     ([, context]) => context,
   );
-  assert.equal(emitted.length, 6);
+  assert.equal(emitted.length, 8);
   assert.deepEqual(documented, emitted);
 });
 

@@ -124,10 +124,7 @@ Local-consistency gate sample:
   "command": "npm run harness:check-schema-field-coverage",
   "category": "local-consistency",
   "tier": "pr-required",
-  "authoritySource": [
-    "packages/kernel/src/domain/entity-field-contracts.ts",
-    "tools/check-schema-field-coverage.mjs"
-  ],
+  "authoritySource": ["packages/kernel/src/domain/entity-field-contracts.ts", "tools/check-schema-field-coverage.mjs"],
   "consumerScope": ["entity schema field contract coverage"],
   "bypassFixtureRequired": false,
   "executionSurfaces": {
@@ -186,9 +183,9 @@ The registry records:
   collisions remain covered by `npm run typecheck`.)
 - `check-gate-manifest-invariants` executes locally, in `quick-gates`, and in
   non-PR `full-check` confirmation runs.
-- 15 GitHub branch-protection required contexts:
-  `package-policy`, `quick-gates`, `fast-contract`, `integration-shard (1)`
-  through `integration-shard (10)`, `gui-build`, `pr-body-lint`, and
+- 27 GitHub branch-protection required contexts:
+  `package-policy`, `quick-gates`, `fast-contract (1)` through `fast-contract (8)`, `integration-shard (1)`
+  through `integration-shard (16)`, `gui-build`, `pr-body-lint`, and
   `crlf-checkout`. `quick-gates` carries the former `typecheck (24)` and
   `supply-chain` checks, the Ubuntu first-run smoke, and the architecture
   boundary gates that used to be the separate `boundaries` context

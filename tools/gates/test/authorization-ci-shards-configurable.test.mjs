@@ -6,6 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { AUTHORIZATION_CI_SHARD_COUNT, authorizationCiRun } from "../authorization-ci-shards.mjs";
 import { authorizationShardBuckets, partitionAuthorizationSources } from "../authorization-audit-shards.mjs";
+import { loadAuthorizationInputs } from "../ontology-durable-action-authorization.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "../../..");
 
@@ -55,7 +56,8 @@ test("configurable authorization partitions cover every route and source once at
   }
 });
 
-test("authorization CI keeps the two-shard default and accepts K=8 in CI and local CLI modes", (t) => {
+test("authorization CI keeps the four-shard default and accepts K=8 in CI and local CLI modes", (t) => {
+  assert.equal(AUTHORIZATION_CI_SHARD_COUNT, 4);
   const dir = mkdtempSync(path.join(tmpdir(), "authorization-configurable-shards-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const today = "2026-11-20";
@@ -91,4 +93,34 @@ test("authorization CI keeps the two-shard default and accepts K=8 in CI and loc
     () => authorizationCiRun(repoRoot, [], { AUTHORIZATION_CI_DATE: today }, { partition: "8/8" }),
     /index from 0 to count - 1/u,
   );
+});
+
+test("the four-shard CI default partitions the live repository durable descriptors and sources without gap or overlap", async () => {
+  const inputs = await loadAuthorizationInputs(repoRoot);
+  const durable = inputs.descriptors.filter((descriptor) => descriptor.commandClass !== "repo-read");
+  const actions = (inputs.constants.actionDeclarations ?? []).filter((action) => action.ontology?.sources?.length);
+  const buckets = authorizationShardBuckets(actions, durable);
+
+  const expectedRoutes = durable.map((descriptor, index) => `${index}:${descriptor.id}`).sort();
+  const expectedSources = actions
+    .flatMap((action) => action.ontology.sources.map((source) => source.candidateId))
+    .sort();
+
+  const shardRoutes = Array.from({ length: AUTHORIZATION_CI_SHARD_COUNT }, (_, shardIndex) =>
+    durable
+      .map((descriptor, index) => ({ descriptor, index }))
+      .filter(({ descriptor }) => buckets.get(descriptor.id) % AUTHORIZATION_CI_SHARD_COUNT === shardIndex)
+      .map(({ descriptor, index }) => `${index}:${descriptor.id}`),
+  );
+  const shardSources = Array.from({ length: AUTHORIZATION_CI_SHARD_COUNT }, (_, shardIndex) =>
+    partitionAuthorizationSources(actions, buckets, {
+      index: shardIndex,
+      count: AUTHORIZATION_CI_SHARD_COUNT,
+    }).flatMap((action) => action.ontology.sources.map((source) => source.candidateId)),
+  );
+
+  assert.ok(shardRoutes.every((routes) => routes.length > 0));
+  assert.ok(shardSources.every((sources) => sources.length > 0));
+  assert.deepEqual(shardRoutes.flat().sort(), expectedRoutes);
+  assert.deepEqual(shardSources.flat().sort(), expectedSources);
 });

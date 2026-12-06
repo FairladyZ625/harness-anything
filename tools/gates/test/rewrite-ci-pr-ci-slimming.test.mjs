@@ -493,15 +493,15 @@ test("gui-build runs test:gui:smoke under Xvfb on headless Linux", () => {
   }, /gui-build must install Xvfb/u);
 });
 
-test("CH2 cuts the integration matrix to ten shards and rebalances from the measured run", () => {
-  assert.match(workflowText, /shard: \[1, 2, 3, 4, 5, 6, 7, 8, 9, 10\]/u);
-  assert.doesNotMatch(workflowText, /shard: \[[^\]]*11/u);
+test("CH2 expands the integration matrix to sixteen shards and aligns required contexts", () => {
+  assert.match(workflowText, /shard: \[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16\]/u);
+  assert.doesNotMatch(workflowText, /shard: \[[^\]]*17/u);
   const contexts = manifest.surfaces.branchProtection.requiredContexts.filter((context) =>
     context.startsWith("integration-shard ("),
   );
   assert.deepEqual(
     contexts,
-    Array.from({ length: 10 }, (_, index) => `integration-shard (${index + 1})`),
+    Array.from({ length: 16 }, (_, index) => `integration-shard (${index + 1})`),
   );
 });
 

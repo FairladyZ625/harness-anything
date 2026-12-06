@@ -186,7 +186,7 @@ test("CI rejects missing, duplicated, incomplete and incompatible authorization 
     scope: "fixture-scope",
     count: AUTHORIZATION_CI_SHARD_COUNT,
   };
-  assert.equal(stamp.count, 2);
+  assert.equal(stamp.count, 4);
   const row = { id: "client-entry", kind: "task-start", route: "task.start" };
   const inventory = { routes: [[7, "task.start"]], sources: [[0, row.id, row.kind, row.route]] };
   const run = { dir, stamp };
@@ -205,13 +205,13 @@ test("CI rejects missing, duplicated, incomplete and incompatible authorization 
   writePart(0, result);
   assert.throws(
     () => readAuthorizationShards(run, inventory),
-    /expected authorization-shard-0\.json, authorization-shard-1\.json; found authorization-shard-0\.json/u,
+    /expected authorization-shard-0\.json, authorization-shard-1\.json, authorization-shard-2\.json, authorization-shard-3\.json; found authorization-shard-0\.json/u,
   );
-  writePart(1, empty);
+  for (let index = 1; index < stamp.count; index += 1) writePart(index, empty);
   assert.deepEqual(readAuthorizationShards(run, inventory), result);
-  writePart(2, empty);
+  writePart(stamp.count, empty);
   assert.throws(() => readAuthorizationShards(run, inventory), /every shard exactly once/u);
-  rmSync(path.join(dir, "authorization-shard-2.json"));
+  rmSync(path.join(dir, `authorization-shard-${stamp.count}.json`));
   replace(1, result);
   assert.throws(() => readAuthorizationShards(run, inventory), /coverage differs for routes/u);
   replace(1, empty, { ...stamp, revision: "stale-revision" });
@@ -508,7 +508,7 @@ test("CI shards preserve the serial verdict when a multiplexed GUI client is mut
   const { result: green, rowsPerPartition } = await parallel();
   assert.ok(
     rowsPerPartition.every((count) => count > 0),
-    "the valid client scope crosses both partitions",
+    "the valid client scope crosses every partition",
   );
   assert.deepEqual(green, serial());
   assert.deepEqual(green.findings, []);

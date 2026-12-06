@@ -28,6 +28,8 @@
         "fast-contract (4)",
         "fast-contract (5)",
         "fast-contract (6)",
+        "fast-contract (7)",
+        "fast-contract (8)",
         "integration-shard (1)",
         "integration-shard (2)",
         "integration-shard (3)",
@@ -42,6 +44,8 @@
         "integration-shard (12)",
         "integration-shard (13)",
         "integration-shard (14)",
+        "integration-shard (15)",
+        "integration-shard (16)",
         "supply-chain",
         "gui-build",
         "node26-compatibility",
@@ -238,6 +242,8 @@
         "fast-contract (4)",
         "fast-contract (5)",
         "fast-contract (6)",
+        "fast-contract (7)",
+        "fast-contract (8)",
         "integration-shard (1)",
         "integration-shard (2)",
         "integration-shard (3)",
@@ -248,6 +254,12 @@
         "integration-shard (8)",
         "integration-shard (9)",
         "integration-shard (10)",
+        "integration-shard (11)",
+        "integration-shard (12)",
+        "integration-shard (13)",
+        "integration-shard (14)",
+        "integration-shard (15)",
+        "integration-shard (16)",
         "gui-build",
         "pr-body-lint",
         "crlf-checkout"
@@ -1179,7 +1191,9 @@
           "fast-contract (3)",
           "fast-contract (4)",
           "fast-contract (5)",
-          "fast-contract (6)"
+          "fast-contract (6)",
+          "fast-contract (7)",
+          "fast-contract (8)"
         ],
         "workflowJobs": ["fast-contract", "node26-compatibility", "crlf-checkout"],
         "nodeVersions": [24, 26]
@@ -1219,7 +1233,9 @@
             "fast-contract (3)",
             "fast-contract (4)",
             "fast-contract (5)",
-            "fast-contract (6)"
+            "fast-contract (6)",
+            "fast-contract (7)",
+            "fast-contract (8)"
           ]
         },
         "classes": ["local", "pr"]
@@ -1258,7 +1274,9 @@
           "fast-contract (3)",
           "fast-contract (4)",
           "fast-contract (5)",
-          "fast-contract (6)"
+          "fast-contract (6)",
+          "fast-contract (7)",
+          "fast-contract (8)"
         ],
         "workflowJobs": ["fast-contract", "node26-compatibility", "crlf-checkout"],
         "nodeVersions": [24, 26]
@@ -1297,7 +1315,9 @@
             "fast-contract (3)",
             "fast-contract (4)",
             "fast-contract (5)",
-            "fast-contract (6)"
+            "fast-contract (6)",
+            "fast-contract (7)",
+            "fast-contract (8)"
           ]
         },
         "classes": ["local", "pr"]
@@ -1396,7 +1416,13 @@
           "integration-shard (7)",
           "integration-shard (8)",
           "integration-shard (9)",
-          "integration-shard (10)"
+          "integration-shard (10)",
+          "integration-shard (11)",
+          "integration-shard (12)",
+          "integration-shard (13)",
+          "integration-shard (14)",
+          "integration-shard (15)",
+          "integration-shard (16)"
         ],
         "workflowJobs": ["integration-shard"],
         "nodeVersions": [24]
@@ -1440,7 +1466,13 @@
             "integration-shard (7)",
             "integration-shard (8)",
             "integration-shard (9)",
-            "integration-shard (10)"
+            "integration-shard (10)",
+            "integration-shard (11)",
+            "integration-shard (12)",
+            "integration-shard (13)",
+            "integration-shard (14)",
+            "integration-shard (15)",
+            "integration-shard (16)"
           ]
         },
         "classes": ["local", "pr"]
@@ -3031,10 +3063,7 @@
       "category": "local-consistency",
       "tier": "pr-required",
       "tierReason": null,
-      "localPathGlobs": [
-        "packages/**",
-        "tools/**"
-      ],
+      "localPathGlobs": ["packages/**", "tools/**"],
       "authoritySource": [
         "dec_24E62D650F4905663399CB335A",
         "task_60653ee4139523060fac49b667",
@@ -5746,10 +5775,7 @@
         "tools/gates/migration-boundary.mjs",
         "tools/gates/test/migration-boundary.test.mjs"
       ],
-      "authoritySource": [
-        "task_4526bb9c57f452c1facc705cd9",
-        "packages/storage/src/migration/"
-      ],
+      "authoritySource": ["task_4526bb9c57f452c1facc705cd9", "packages/storage/src/migration/"],
       "consumerScope": [
         "historical event/document format readers and converters in storage, kernel, and application production sources",
         "registered storage entrypoints that expose migration operations"
