@@ -318,7 +318,14 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
       Number.isFinite(active.lastOutputAtMs) ? active.lastOutputAtMs : observedAtMs,
       observedAtMs,
     );
-    const heartbeat = publishActivityHeartbeat(context, active, observedAtMs);
+    const intervalMs = activityHeartbeatIntervalMs(),
+      heartbeat = publishActivityHeartbeat(
+        context,
+        active,
+        "alive",
+        observedAtMs,
+        `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
+      );
     if (workspaceChanged) {
       active.workspaceActivityCount += 1;
       active.lastRealProgressAtMs = Math.max(active.lastRealProgressAtMs, observedAtMs);
@@ -394,7 +401,8 @@ function activityHeartbeatIntervalMs(): number {
 
 export const runtimeLivenessDebounceMs = 15_000;
 
-async function publishCanonicalLiveness(
+/** Publish owner liveness from provider activity or a stable cloud observation. */
+async function publishActivityHeartbeat(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
   targetProcessState: "alive" | "unknown",
@@ -455,27 +463,10 @@ async function observeCanonicalLiveness(
       const eventOpId = handles.pendingLivenessOpId ?? undefined;
       handles.pendingProcessState = null;
       handles.pendingLivenessOpId = null;
-      await publishCanonicalLiveness(context, active, targetProcessState, Date.now(), eventOpId);
+      await publishActivityHeartbeat(context, active, targetProcessState, Date.now(), eventOpId);
     }, active.binding);
   }, runtimeLivenessDebounceMs);
   handles.livenessTimer.unref();
-}
-
-/** Canonical `lastObservedAt` does not move on stream output. Publish `live` at a bounded rate while it does. */
-async function publishActivityHeartbeat(
-  context: RuntimeSpawnerContext,
-  active: ActiveRuntime,
-  observedAtMs: number,
-): Promise<void> {
-  if (active.cancelRequested || active.stalledAt !== null || active.exitSettlement) return;
-  const intervalMs = activityHeartbeatIntervalMs();
-  return publishCanonicalLiveness(
-    context,
-    active,
-    "alive",
-    observedAtMs,
-    `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
-  );
 }
 
 /** Local process table fact. Streaming output lives here; canonical `lastObservedAt` does not. */
@@ -520,7 +511,16 @@ export function attachActiveRuntime(
                   );
               }
               await context.consumeChunk(active, chunk, false, persisted);
-              if (chunk.length > 0) await publishActivityHeartbeat(context, active, active.lastOutputAtMs);
+              if (chunk.length > 0) {
+                const intervalMs = activityHeartbeatIntervalMs();
+                await publishActivityHeartbeat(
+                  context,
+                  active,
+                  "alive",
+                  active.lastOutputAtMs,
+                  `runtime-activity-${active.runtimeSessionId}-${Math.floor(active.lastOutputAtMs / intervalMs)}`,
+                );
+              }
               if (active.spendCapExceeded && !context.exiting.has(runtimeSessionId))
                 await context.enforceSpendCap(active);
             }

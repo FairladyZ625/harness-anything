@@ -46,9 +46,7 @@ function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
       observeOutput = listener;
     },
     onErrorOutput: () => undefined,
-    onExit: (
-      listener: (code: number | null, lossReason?: string, observation?: RuntimeProcessObservation) => void,
-    ) => {
+    onExit: (listener: (code: number | null, lossReason?: string, observation?: RuntimeProcessObservation) => void) => {
       observeExit = listener;
     },
     ...(cloud
@@ -150,12 +148,15 @@ test("stable liveness does not republish until the heartbeat cooling window", as
 
   t.mock.timers.tick(1);
   await fixture.emitOutput();
-  assert.deepEqual(fixture.events.map(({ payload, opId }) => ({ liveness: payload.liveness, opId })), [
-    {
-      liveness: "live",
-      opId: `runtime-activity-runtime-taskless-missing-${Math.floor((startAt + heartbeatMs) / heartbeatMs)}`,
-    },
-  ]);
+  assert.deepEqual(
+    fixture.events.map(({ payload, opId }) => ({ liveness: payload.liveness, opId })),
+    [
+      {
+        liveness: "live",
+        opId: `runtime-activity-runtime-taskless-missing-${Math.floor((startAt + heartbeatMs) / heartbeatMs)}`,
+      },
+    ],
+  );
 
   await fixture.emitOutput();
   assert.equal(fixture.events.length, 1);
@@ -181,12 +182,18 @@ test("a sustained liveness flip is published after the debounce window", async (
 
   t.mock.timers.tick(1);
   await fixture.drain();
-  assert.deepEqual(fixture.events.map(({ payload }) => payload.liveness), ["unknown"]);
+  assert.deepEqual(
+    fixture.events.map(({ payload }) => payload.liveness),
+    ["unknown"],
+  );
 });
 
 test("a process exit observation publishes immediately without waiting for the cloud debounce", async (t) => {
   const fixture = livenessFixture(t, false, true);
   await fixture.emitExitObservation();
 
-  assert.deepEqual(fixture.events.map(({ payload }) => payload.liveness), ["unknown"]);
+  assert.deepEqual(
+    fixture.events.map(({ payload }) => payload.liveness),
+    ["unknown"],
+  );
 });
