@@ -455,7 +455,10 @@ async function publishStableCloudLiveness(
   const attempt = lifecycle.rows.find(({ attempt: current }) => current.runtimeSessionId === active.runtimeSessionId);
   if (!attempt || attempt.policy.attemptSettled) return;
   if (attempt.attempt.process === targetProcessState) {
-    if (targetProcessState !== "alive" || observedAtMs - active.lastCanonicalActivityAtMs < activityHeartbeatIntervalMs())
+    if (
+      targetProcessState !== "alive" ||
+      observedAtMs - active.lastCanonicalActivityAtMs < activityHeartbeatIntervalMs()
+    )
       return;
   }
   await context.publishRuntimeEvent(
