@@ -6,6 +6,7 @@ import { isCurrentSubmittedWorkerWrite, requireCurrentExecutionScope } from "./r
 import { composeDurableActionEnvelope } from "@harness-anything/application/internal/durable-action-envelope";
 import path from "node:path";
 import {
+  currentSubmittedExecutions,
   durableActionKinds,
   actionDeclarations,
   isSameExecution,
@@ -873,8 +874,29 @@ export function bindVerifiedExecutorClaim(input: {
       },
       taskId = typeof action.taskId === "string" ? action.taskId : null,
       lease = taskId === null ? null : input.projection.currentLease(taskId, input.now),
-      attributedByCliSession = input.binding.sessionEnvironment?.HARNESS_ACTOR?.trim() === `agent:${raw.id}`;
-    if (!attributedByCliSession && (lease === null || !isSameExecution(lease.actor, claimedActor)))
+      attributedByCliSession = input.binding.sessionEnvironment?.HARNESS_ACTOR?.trim() === `agent:${raw.id}`,
+      submittedDeclaredExecutorWrite =
+        (lease === null || lease.phase !== "held") &&
+        taskId !== null &&
+        (action.kind === "task-push" || (action.kind === "task-submit" && action.amend === true)) &&
+        (() => {
+          const snapshot = input.projection.read(taskId).snapshot;
+          return currentSubmittedExecutions(snapshot).some(
+            (candidate) =>
+              isCurrentSubmittedWorkerWrite({
+                action,
+                taskId,
+                executionId: candidate.executionId,
+                role: "implementation",
+                snapshot,
+              }) && isSameExecution(candidate.actor, claimedActor),
+          );
+        })();
+    if (
+      !attributedByCliSession &&
+      !submittedDeclaredExecutorWrite &&
+      (lease === null || !isSameExecution(lease.actor, claimedActor))
+    )
       throw invalidExecutorBindingFor(
         input,
         raw,

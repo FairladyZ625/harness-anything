@@ -14,7 +14,10 @@ export async function* encodeFleetFrames(
   value: FleetFrameV1,
   direction: "request" | "response" = "request",
   repoId: string = "transport",
-  reserve?: (repoId: string, bytes: number) => { readonly release: () => void },
+  reserve?: (
+    repoId: string,
+    bytes: number,
+  ) => { readonly release: () => void } | Promise<{ readonly release: () => void }>,
 ): AsyncGenerator<FleetFrameV1> {
   // Measure the validated JSON shape without materializing it; admission therefore precedes the
   // complete string/buffer allocation used for a transfer payload.
@@ -23,7 +26,7 @@ export async function* encodeFleetFrames(
     yield value;
     return;
   }
-  const reservation = reserve?.(repoId, measuredBytes);
+  const reservation = await reserve?.(repoId, measuredBytes);
   try {
     const logical = serializeFleetTransferPayload(value),
       transferId = randomUUID().replaceAll("-", ""),

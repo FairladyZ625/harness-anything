@@ -293,6 +293,10 @@ function rememberAppliedCut(
   if (!previous || cut.revision >= previous.revision) recentAppliedCuts.set(key, cut);
 }
 
+export function recentAppliedCutForEdge(viewRoot: string, repoId: string, nodeId: string): EdgeWriteCut | undefined {
+  return recentAppliedCuts.get(edgeReadStateKey(viewRoot, repoId, nodeId));
+}
+
 // Conservative task-path predicate for the unresolved-conflict gate. It
 // deliberately has no ULID alphabet heuristic, so lowercase generated ids
 // and plain ids are both covered. Automatic carry resolves the exact package

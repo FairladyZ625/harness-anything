@@ -73,6 +73,7 @@ import { readProjectedAgentDeclaration } from "./agent-declaration-resolution.ts
 import { mergeRepositoryLocalSettings, readLocalState } from "./repo-cell-settings-state.ts";
 import {
   readFleetRepositoryMetadataClient,
+  runFleetEdgeRetry,
   runFleetEdgeRuntimeArchiveClient,
   runFleetRuntimeEventClient,
   readFleetOperationalClient,
@@ -999,17 +1000,24 @@ export function openFleetEdgeRuntime(input: {
       },
       archive: async (archive) => {
         const { request, centerWriteWaitMs, writePeer } = context();
+        const opId = randomUUID();
 
-        const response = await runFleetEdgeWrite({
-          viewRoot: request.viewRoot,
-          repoId: request.repoId,
-          nodeId: request.nodeId,
+        const response = await runFleetEdgeRetry({
           timeoutMs: centerWriteWaitMs,
           write: () =>
-            runFleetEdgeRuntimeArchiveClient({
-              ...writePeer,
+            runFleetEdgeWrite({
+              viewRoot: request.viewRoot,
               repoId: request.repoId,
-              archive: archive as unknown as Readonly<Record<string, unknown>>,
+              nodeId: request.nodeId,
+              timeoutMs: centerWriteWaitMs,
+              write: () =>
+                runFleetEdgeRuntimeArchiveClient({
+                  ...writePeer,
+                  repoId: request.repoId,
+                  opId,
+                  timeoutMs: centerWriteWaitMs,
+                  archive: archive as unknown as Readonly<Record<string, unknown>>,
+                }),
             }),
         });
         return response.receipt as { readonly outcome: string };
