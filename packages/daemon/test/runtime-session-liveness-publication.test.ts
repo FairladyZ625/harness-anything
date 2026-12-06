@@ -23,7 +23,7 @@ const startAt = Date.parse("2026-12-05T12:00:00.000Z"),
   debounceMs = runtimeLivenessDebounceMs,
   heartbeatMs = Math.floor(daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs / 2);
 
-function livenessFixture(t: TestContext, cloud = true) {
+function livenessFixture(t: TestContext, cloud = true, attemptSettled = false) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: startAt });
   const root = mkdtempSync(path.join(tmpdir(), "runtime-liveness-publication-")),
     worker = Object.assign(new EventEmitter(), {
@@ -73,6 +73,10 @@ function livenessFixture(t: TestContext, cloud = true) {
     } as never) as ActiveRuntime,
     events: Array<{ type: string; payload: Record<string, unknown>; opId: string }> = [],
     scheduled: Array<() => void | Promise<void>> = [],
+    lifecycleRow = {
+      attempt: { runtimeSessionId: base.runtimeSessionId, process: "alive" },
+      policy: { attemptSettled },
+    },
     context = {
       input: {
         rootDir: root,
@@ -82,7 +86,7 @@ function livenessFixture(t: TestContext, cloud = true) {
             status: "ready",
             watermark: 0,
             sourceRevision: 0,
-            rows: [],
+            rows: [lifecycleRow],
           }),
         },
         schedule: (work: () => void | Promise<void>) => scheduled.push(work),
@@ -92,6 +96,13 @@ function livenessFixture(t: TestContext, cloud = true) {
       consumeChunk: async () => undefined,
       publishRuntimeEvent: async (type: string, payload: Record<string, unknown>, opId: string) => {
         events.push({ type, payload, opId });
+        lifecycleRow = {
+          ...lifecycleRow,
+          attempt: {
+            ...lifecycleRow.attempt,
+            process: payload.liveness === "live" ? "alive" : "unknown",
+          },
+        };
         return {};
       },
       publishExit: async () => undefined,
@@ -174,7 +185,7 @@ test("a sustained liveness flip is published after the debounce window", async (
 });
 
 test("a process exit observation publishes immediately without waiting for the cloud debounce", async (t) => {
-  const fixture = livenessFixture(t, false);
+  const fixture = livenessFixture(t, false, true);
   await fixture.emitExitObservation();
 
   assert.deepEqual(fixture.events.map(({ payload }) => payload.liveness), ["unknown"]);

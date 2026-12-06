@@ -168,10 +168,8 @@ export function createActiveRuntime(base: ActiveRuntimeBase): ActiveRuntime {
 type RuntimeObservationHandles = {
   timer: NodeJS.Timeout | null;
   livenessTimer: NodeJS.Timeout | null;
-  pendingLiveness: "live" | "unknown" | null;
+  pendingProcessState: "alive" | "unknown" | null;
   pendingLivenessOpId: string | null;
-  publishedLiveness: "live" | "unknown";
-  lastLivenessPublishedAtMs: number;
   monitor: ReturnType<typeof openRuntimeWorkspaceMonitor> | null;
   disposed: boolean;
   flushOnExit: boolean;
@@ -294,12 +292,8 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
   const handles: RuntimeObservationHandles = {
     timer: null,
     livenessTimer: null,
-    pendingLiveness: null,
+    pendingProcessState: null,
     pendingLivenessOpId: null,
-    publishedLiveness: "live",
-    lastLivenessPublishedAtMs: Number.isFinite(active.lastCanonicalActivityAtMs)
-      ? active.lastCanonicalActivityAtMs
-      : active.lastProgressAtMs,
     monitor: null,
     disposed: false,
     flushOnExit: false,
@@ -403,31 +397,30 @@ export const runtimeLivenessDebounceMs = 15_000;
 async function publishCanonicalLiveness(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
-  liveness: "live" | "unknown",
+  targetProcessState: "alive" | "unknown",
   observedAtMs: number,
   opId = `runtime-observation-${active.dispatchId}-${randomUUID()}`,
 ): Promise<void> {
   if (context.exiting?.has(active.runtimeSessionId) === true || typeof context.publishRuntimeEvent !== "function")
     return;
-  const handles = observationHandles.get(active);
-  if (!handles || handles.disposed) return;
-  const previousAtMs = active.lastCanonicalActivityAtMs,
-    previousLiveness = handles.publishedLiveness,
-    previousPublishedAtMs = handles.lastLivenessPublishedAtMs;
-  active.lastCanonicalActivityAtMs = observedAtMs;
-  handles.publishedLiveness = liveness;
-  handles.lastLivenessPublishedAtMs = observedAtMs;
+  const lifecycle = await readDispatchLifecycle(context, { by: "dispatch", dispatchIds: [active.dispatchId] });
+  if (lifecycle.status !== "ready") throw dispatchLifecyclePendingError(lifecycle, context.runtimeSpawnError);
+  const attempt = lifecycle.rows.find(({ attempt: current }) => current.runtimeSessionId === active.runtimeSessionId);
+  if (!attempt || attempt.policy.attemptSettled) return;
+  if (
+    attempt.attempt.process === targetProcessState &&
+    (targetProcessState !== "alive" || observedAtMs - active.lastCanonicalActivityAtMs < activityHeartbeatIntervalMs())
+  )
+    return;
   try {
     await context.publishRuntimeEvent(
       "runtime_session_liveness_changed",
-      { runtimeSessionId: active.runtimeSessionId, liveness },
+      { runtimeSessionId: active.runtimeSessionId, liveness: targetProcessState === "alive" ? "live" : "unknown" },
       opId,
       active.binding,
     );
+    active.lastCanonicalActivityAtMs = observedAtMs;
   } catch (error) {
-    active.lastCanonicalActivityAtMs = previousAtMs;
-    handles.publishedLiveness = previousLiveness;
-    handles.lastLivenessPublishedAtMs = previousPublishedAtMs;
     consumeKnownError(error);
     process.emitWarning(error instanceof Error ? error : new Error(String(error)), {
       code: "RUNTIME_ACTIVITY_HEARTBEAT_FAILED",
@@ -439,25 +432,15 @@ async function publishCanonicalLiveness(
 async function observeCanonicalLiveness(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
-  liveness: "live" | "unknown",
+  targetProcessState: "alive" | "unknown",
   observedAtMs: number,
   opId?: string,
 ): Promise<void> {
   if (!Number.isFinite(observedAtMs) || active.exitSettlement) return;
   const handles = observationHandles.get(active);
   if (!handles || handles.disposed) return;
-  if (liveness === handles.publishedLiveness) {
-    if (handles.livenessTimer) clearTimeout(handles.livenessTimer);
-    handles.livenessTimer = null;
-    handles.pendingLiveness = null;
-    handles.pendingLivenessOpId = null;
-    if (observedAtMs - handles.lastLivenessPublishedAtMs >= activityHeartbeatIntervalMs())
-      await publishCanonicalLiveness(context, active, liveness, observedAtMs, opId);
-    return;
-  }
-  if (handles.pendingLiveness === liveness) return;
   if (handles.livenessTimer) clearTimeout(handles.livenessTimer);
-  handles.pendingLiveness = liveness;
+  handles.pendingProcessState = targetProcessState;
   handles.pendingLivenessOpId = opId ?? null;
   handles.livenessTimer = setTimeout(() => {
     handles.livenessTimer = null;
@@ -465,14 +448,14 @@ async function observeCanonicalLiveness(
       if (
         handles.disposed ||
         context.closed?.() ||
-        handles.pendingLiveness !== liveness ||
+        handles.pendingProcessState !== targetProcessState ||
         active.exitSettlement
       )
         return;
       const eventOpId = handles.pendingLivenessOpId ?? undefined;
-      handles.pendingLiveness = null;
+      handles.pendingProcessState = null;
       handles.pendingLivenessOpId = null;
-      await publishCanonicalLiveness(context, active, liveness, Date.now(), eventOpId);
+      await publishCanonicalLiveness(context, active, targetProcessState, Date.now(), eventOpId);
     }, active.binding);
   }, runtimeLivenessDebounceMs);
   handles.livenessTimer.unref();
@@ -486,10 +469,10 @@ async function publishActivityHeartbeat(
 ): Promise<void> {
   if (active.cancelRequested || active.stalledAt !== null || active.exitSettlement) return;
   const intervalMs = activityHeartbeatIntervalMs();
-  return observeCanonicalLiveness(
+  return publishCanonicalLiveness(
     context,
     active,
-    "live",
+    "alive",
     observedAtMs,
     `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
   );
@@ -610,7 +593,7 @@ export function attachActiveRuntime(
   active.process.cloud?.onLiveness((live) =>
     context.input.schedule(async () => {
       if (active.exitSettlement || context.closed?.()) return;
-      await observeCanonicalLiveness(context, active, live ? "live" : "unknown", Date.now());
+      await observeCanonicalLiveness(context, active, live ? "alive" : "unknown", Date.now());
     }, active.binding),
   );
   if (resumeObservation) resumeObservation.activate(handlers);
