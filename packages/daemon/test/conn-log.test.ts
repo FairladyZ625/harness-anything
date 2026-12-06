@@ -4,7 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from
 import os from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
-import { daemonConnLogFileStem, DAEMON_CONN_LOG_SCHEMA, openDaemonConnLog } from "../src/daemon-host/conn-log.ts";
+import {
+  daemonConnLogFileStem,
+  DAEMON_CONN_LOG_SCHEMA,
+  openDaemonConnLog,
+  type DaemonTrafficLogEntry,
+} from "../src/daemon-host/conn-log.ts";
 import { resultErrorDetail } from "../src/daemon-host/protocol/json-rpc-dispatch-support.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -183,6 +188,130 @@ test("conn log records open/request/close with monotonic ids, active counts, and
     assert.equal(typeof record.at, "string");
   }
   removeTempRepository(userRoot);
+});
+
+test("conn log keeps the first routine probe and aggregates repeated handshakes and reads", async (t) => {
+  const userRoot = tempRoot(t),
+    log = openDaemonConnLog({
+      userRoot,
+      daemonId: "summary",
+      now: at("2026-08-20T13:00:00Z"),
+      summaryWindowMs: 100,
+      slowRequestMs: 10,
+    });
+  const request = (method: string, startedAt: number, command = method): void =>
+    log.request({
+      conn: "c-1",
+      transport: "unix-socket",
+      method,
+      command,
+      startedAt,
+      durationMs: 2,
+      ok: true,
+      code: null,
+      detail: null,
+    });
+  request("protocol.hello", 0, "protocol-hello");
+  request("protocol.hello", 20, "protocol-hello");
+  request("repo.task.read", 30, "task-show");
+  request("repo.task.read", 40, "task-show");
+  request("repo.task.read", 50, "task-show");
+  await log.settle();
+
+  const records = recordsOf(userRoot, "summary");
+  assert.deepEqual(records.map((record) => record.event), [
+    "request",
+    "request",
+    "request_summary",
+    "request_summary",
+  ]);
+  const summaries = records.filter((record) => record.event === "request_summary");
+  assert.deepEqual(
+    summaries.map((record) => ({
+      method: record.method,
+      count: record.count,
+      maxDurationMs: record.maxDurationMs,
+    })),
+    [
+      { method: "protocol.hello", count: 1, maxDurationMs: 2 },
+      { method: "repo.task.read", count: 2, maxDurationMs: 2 },
+    ],
+  );
+});
+
+test("conn log never aggregates writes, failures, or slow routine probes", async (t) => {
+  const userRoot = tempRoot(t),
+    log = openDaemonConnLog({
+      userRoot,
+      daemonId: "passthrough",
+      summaryWindowMs: 100,
+      slowRequestMs: 10,
+      now: at("2026-08-20T13:00:00Z"),
+    });
+  const request = (entry: Partial<DaemonTrafficLogEntry>): void =>
+    log.request({
+      conn: "c-1",
+      transport: "unix-socket",
+      method: "repo.task.run",
+      command: "task-run",
+      startedAt: 0,
+      durationMs: 2,
+      ok: true,
+      code: null,
+      detail: null,
+      ...entry,
+    });
+  request({ startedAt: 0 });
+  request({ startedAt: 1 });
+  request({ method: "repo.task.read", command: "task-show", startedAt: 2, durationMs: 11 });
+  request({ method: "repo.task.read", command: "task-show", startedAt: 3, durationMs: 12 });
+  request({
+    method: "repo.task.read",
+    command: "task-show",
+    startedAt: 4,
+    ok: false,
+    code: "repo_warming",
+    detail: "warming",
+  });
+  await log.settle();
+
+  const records = recordsOf(userRoot, "passthrough").filter((record) => record.event === "request");
+  assert.equal(records.length, 5);
+  assert.deepEqual(
+    records.map((record) => [record.method, record.ok, record.durationMs]),
+    [
+      ["repo.task.run", true, 2],
+      ["repo.task.run", true, 2],
+      ["repo.task.read", true, 11],
+      ["repo.task.read", true, 12],
+      ["repo.task.read", false, 2],
+    ],
+  );
+  assert.equal(records.some((record) => record.event === "request_summary"), false);
+});
+
+test("conn close remains a complete boundary while routine request summaries are pending", async (t) => {
+  const userRoot = tempRoot(t),
+    log = openDaemonConnLog({ userRoot, daemonId: "disconnect", now: at("2026-08-20T13:00:00Z") });
+  const conn = log.connectionOpened("socket", "unix-socket");
+  for (const startedAt of [0, 1, 2])
+    log.request({
+      conn,
+      transport: "unix-socket",
+      method: "protocol.dispatchLifecycle.enable",
+      startedAt,
+      durationMs: 1,
+      ok: true,
+      code: null,
+      detail: null,
+    });
+  log.connectionClosed("socket");
+  await log.settle();
+
+  const records = recordsOf(userRoot, "disconnect");
+  assert.equal(records.filter((record) => record.event === "conn_close").length, 1);
+  assert.equal(records.find((record) => record.event === "conn_close")?.active, 0);
+  assert.equal(records.find((record) => record.event === "request_summary")?.count, 2);
 });
 
 test("conn log rolls over at a UTC day boundary and keeps both day files", async (t) => {

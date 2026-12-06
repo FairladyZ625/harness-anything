@@ -14,6 +14,20 @@ const defaultMaxBytes = 8 * 1024 * 1024;
 const defaultKeptDays = 7;
 // Backstop for a wedged disk: an observability line may be lost; request handling may not stall.
 const maxPendingLines = 10_000;
+const defaultSummaryWindowMs = 60_000;
+const defaultSlowRequestMs = 1_000;
+const routineReadMethods = new Set([
+  "daemon.status",
+  "repo.task.read",
+  "repo.trace.read",
+  "repo.events.read",
+  "repo.tasks.runtimeContext.read",
+  "repo.reckoning.signals.read",
+  "repo.policy.metadata.read",
+  "repo.residentCeo.status",
+  "repo.residentCeo.history",
+  "repo.residentCeo.proposals",
+]);
 
 export interface DaemonConnLogOptions {
   readonly userRoot: string;
@@ -21,6 +35,8 @@ export interface DaemonConnLogOptions {
   readonly maxBytes?: number;
   readonly keptDays?: number;
   readonly now?: () => Date;
+  readonly summaryWindowMs?: number;
+  readonly slowRequestMs?: number;
   readonly onFailure?: (error: unknown) => void;
 }
 
@@ -78,6 +94,8 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
     stem = daemonConnLogFileStem(options.daemonId),
     maxBytes = options.maxBytes ?? defaultMaxBytes,
     keptDays = options.keptDays ?? defaultKeptDays,
+    summaryWindowMs = options.summaryWindowMs ?? defaultSummaryWindowMs,
+    slowRequestMs = options.slowRequestMs ?? defaultSlowRequestMs,
     now = options.now ?? (() => new Date()),
     pid = process.pid;
   let chain: Promise<void> = Promise.resolve(),
@@ -93,7 +111,11 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
     active = 0;
   const seqByConnId = new Map<string, number>(),
     openedAt = new Map<number, number>(),
-    requestsByConn = new Map<number, number>();
+    requestsByConn = new Map<number, number>(),
+    summaries = new Map<
+      string,
+      { entry: DaemonTrafficLogEntry; count: number; maxDurationMs: number; lastAt: number }
+    >();
   const append = (record: Record<string, unknown>): void => {
     if (settled) return;
     const lines = [
@@ -146,6 +168,46 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
     request: (entry) => {
       const seq = seqOf(entry.conn);
       if (seq !== null) requestsByConn.set(seq, (requestsByConn.get(seq) ?? 0) + 1);
+      const key = summaryKey(entry),
+        bucket = Math.floor(entry.startedAt / summaryWindowMs),
+        previous = summaries.get(key),
+        eligible = isRoutineRequest(entry) && entry.ok && entry.durationMs <= slowRequestMs;
+      flushSummaries((summary) => Math.floor(summary.entry.startedAt / summaryWindowMs) < bucket);
+      if (previous && Math.floor(previous.entry.startedAt / summaryWindowMs) !== bucket)
+        flushSummaries((summary) => summary === previous);
+      if (!eligible) {
+        flushSummaries((summary) => summaryKey(summary.entry) === key);
+        appendRequest(entry);
+        return;
+      }
+      const current = summaries.get(key);
+      if (current) {
+        current.count += 1;
+        current.maxDurationMs = Math.max(current.maxDurationMs, entry.durationMs);
+        current.lastAt = entry.startedAt;
+        return;
+      }
+      summaries.set(key, {
+        entry,
+        count: 1,
+        maxDurationMs: entry.durationMs,
+        lastAt: entry.startedAt,
+      });
+      appendRequest(entry);
+    },
+    settle: async () => {
+      flushSummaries();
+      settled = true;
+      let tail: Promise<void>;
+      do {
+        tail = chain;
+        await tail;
+      } while (tail !== chain);
+      chain = chain.then(() => closeHandle());
+      await chain;
+    },
+  };
+  function appendRequest(entry: DaemonTrafficLogEntry): void {
       const frameReceivedAt = entry.frameReceivedAt ?? entry.startedAt,
         handlerStartedAt = entry.handlerStartedAt ?? entry.startedAt,
         repliedAt = entry.repliedAt ?? entry.startedAt + entry.durationMs,
@@ -204,18 +266,45 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
         code: entry.code,
         ...(!entry.ok ? { detail: entry.detail ?? "Unknown request failure." } : {}),
       });
-    },
-    settle: async () => {
-      settled = true;
-      let tail: Promise<void>;
-      do {
-        tail = chain;
-        await tail;
-      } while (tail !== chain);
-      chain = chain.then(() => closeHandle());
-      await chain;
-    },
-  };
+  }
+  function flushSummaries(
+    predicate: (
+      summary: { entry: DaemonTrafficLogEntry; count: number; maxDurationMs: number; lastAt: number },
+    ) => boolean = () => true,
+  ): void {
+    for (const [key, summary] of summaries) {
+      if (!predicate(summary)) continue;
+      summaries.delete(key);
+      if (summary.count < 2) continue;
+      append({
+        event: "request_summary",
+        transport: summary.entry.transport,
+        method: summary.entry.method,
+        repoId: summary.entry.repoId ?? null,
+        command: summary.entry.command ?? summary.entry.method,
+        actor: summary.entry.actor ?? null,
+        count: summary.count - 1,
+        firstAt: new Date(summary.entry.startedAt).toISOString(),
+        lastAt: new Date(summary.lastAt).toISOString(),
+        maxDurationMs: summary.maxDurationMs,
+        ok: true,
+      });
+    }
+  }
+  function summaryKey(entry: DaemonTrafficLogEntry): string {
+    return [
+      entry.transport,
+      entry.method,
+      entry.repoId ?? "",
+      entry.command ?? "",
+      entry.actor ?? "",
+      entry.nodeId ?? "",
+    ].join("\u0000");
+  }
+  function isRoutineRequest(entry: DaemonTrafficLogEntry): boolean {
+    if (entry.method === "protocol.hello" || entry.method === "protocol.dispatchLifecycle.enable") return true;
+    return routineReadMethods.has(entry.method ?? "");
+  }
   async function writeLine(line: string): Promise<void> {
     try {
       const day = dayStamp(now());
