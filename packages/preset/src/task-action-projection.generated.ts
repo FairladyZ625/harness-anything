@@ -254,7 +254,11 @@ export const taskActionDescriptorProjection = {
         exactlyOneOf: [["fromFile", "jsonInput"]],
       },
       explain:
-        'Record an independent, content-pinned review. An approved review must cover each linked in_effect Decision clause in decisionChecks, for example {"ref":"decision/dec_example/CH1","status":"satisfied"}. Use not_applicable with a non-empty rationale. A whole Decision link covers every chosen clause, or the Decision ref if it has no chosen clauses. changes_requested below the rework budget reopens rework.',
+        "Record an independent, content-pinned review. An approved review must cover each linke" +
+        'd in_effect Decision clause in decisionChecks, for example {"ref":"decision/dec_exa' +
+        'mple/CH1","status":"satisfied"}. Use not_applicable with a non-empty rationale. A' +
+        " whole Decision link covers every chosen clause, or the Decision ref if it has no chos" +
+        "en clauses. changes_requested below the rework budget reopens rework.",
       execution: {
         ingress: "task-review-execution",
         topology: "local-arbiter",
