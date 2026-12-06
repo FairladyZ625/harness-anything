@@ -159,7 +159,14 @@ test("fleet-edge work queue classifies a wrapped network error by its cause", as
   const failure = controlled.queue.schedule(() => {
     throw new Error("Runtime recovery failed while reaching the Center.", { cause: codedError("ECONNREFUSED") });
   });
-  await assert.rejects(failure, /ECONNREFUSED/u);
+  await assert.rejects(
+    failure,
+    (error: unknown) =>
+      error instanceof Error &&
+      error.cause instanceof Error &&
+      "code" in error.cause &&
+      error.cause.code === "ECONNREFUSED",
+  );
   await waitForDelays(controlled.delays, 1);
   assert.equal(controlled.delays[0]!.delayMs, 2_000);
 });
