@@ -626,6 +626,33 @@ test("an assigned Schedule occurrence is evaluated only by its target edge", asy
   scheduler.close();
 });
 
+test("an edge refreshes schedules when a replica confirms a new assignment", async () => {
+  const clock = fakeClock("2026-08-27T10:00:00.000Z"),
+    assigned = schedule("assignment-arrives-on-edge");
+  assigned.assignedNodeId = "edge-other";
+  const edge = fixtureRepo("edge-one", "remote-edge", [assigned]),
+    scheduler = makeScheduleScheduler({
+      cells: new Map([[edge.repoId, edge.cell]]),
+      localBinding,
+      nodeId: (repoId) => repoId,
+      remoteEdgeAction: async (_repoId, _rootDir, action) => edge.execute(action),
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    });
+
+  await scheduler.start();
+  assert.equal(clock.liveTimers().length, 0, "an edge not assigned to this schedule has no occurrence timer");
+  assigned.assignedNodeId = edge.repoId;
+  await scheduler.refresh();
+  assert.equal(clock.liveTimers().length, 1, "a confirmed assignment refresh arms the Edge occurrence");
+  clock.value = "2026-08-27T10:30:00.000Z";
+  clock.liveTimers()[0]!.callback();
+  await waitUntil(() => edge.fired.length > 0);
+  assert.deepEqual(edge.fired, [assigned.scheduleId]);
+  scheduler.close();
+});
+
 test("a Center reports an offline assigned edge and leaves the occurrence unclaimed", async () => {
   const clock = fakeClock("2026-08-27T10:30:00.000Z"),
     assigned = schedule("offline-assigned-schedule");
