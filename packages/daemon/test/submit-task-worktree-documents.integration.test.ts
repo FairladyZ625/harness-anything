@@ -42,7 +42,15 @@ test("task submit refreshes worker artifacts and carries new worktree artifacts"
   initRepo(rootDir);
   git(rootDir, "branch", "-M", "main");
   writeFileSync(path.join(rootDir, ".gitignore"), "harness/\nledger-data/\n.harness/\n.worktrees/\n");
-  git(rootDir, "add", ".gitignore");
+  mkdirSync(path.join(rootDir, "tools"), { recursive: true });
+  writeFileSync(
+    path.join(rootDir, "tools", "check-format.mjs"),
+    'import { readFileSync } from "node:fs";\n' +
+      'const files = process.argv.slice(process.argv.indexOf("--files") + 1);\n' +
+      'if (files.length !== 1 || files[0] !== "src/delivery.ts") process.exitCode = 2;\n' +
+      'else if (readFileSync(files[0], "utf8") === "export const delivered=true;\\n") { console.error("Format check failed [FORMAT_CHECK_FAILED]: src/delivery.ts"); process.exitCode = 1; }\n',
+  );
+  git(rootDir, "add", ".gitignore", "tools/check-format.mjs");
   git(rootDir, "commit", "-qm", "test: fixture exclusions");
   mkdirSync(ledger);
   initRepo(ledger);
@@ -128,9 +136,17 @@ test("task submit refreshes worker artifacts and carries new worktree artifacts"
     assert.equal(existsSync(canonicalNewArtifact), false, "new files are not hard-linked into the canonical ledger");
     assert.doesNotMatch(readFileSync(canonicalCloseout, "utf8"), /revised closeout/u);
     mkdirSync(path.join(worker, "src"), { recursive: true });
-    writeFileSync(path.join(worker, "src", "delivery.ts"), "export const delivered = true;\n");
+    writeFileSync(path.join(worker, "src", "delivery.ts"), "export const delivered=true;\n");
     git(worker, "add", "src/delivery.ts");
     git(worker, "commit", "-qm", "test: repository delivery");
+    const rejectedFormat = await cell.run({ kind: "task-submit", taskId, executionId }, holder);
+    assert.equal(rejectedFormat.outcome, "rejected", JSON.stringify(rejectedFormat));
+    assert.match(String(rejectedFormat.rejectionExplanation), /FORMAT_CHECK_FAILED/u);
+    assert.match(String(rejectedFormat.rejectionExplanation), /npx prettier --write/u);
+
+    writeFileSync(path.join(worker, "src", "delivery.ts"), "export const delivered = true;\n");
+    git(worker, "add", "src/delivery.ts");
+    git(worker, "commit", "-qm", "test: format repository delivery");
     const deliveryHead = git(worker, "rev-parse", "HEAD");
 
     let submitted = await cell.run({ kind: "task-submit", taskId, executionId }, holder);

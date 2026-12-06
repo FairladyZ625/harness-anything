@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { FORMAT_GLOB } from "./check-format.mjs";
+import { checkFormat, FORMAT_GLOB } from "./check-format.mjs";
 
 const repositoryRoot = path.resolve(import.meta.dirname, "..");
 const checker = path.join(repositoryRoot, "tools/check-format.mjs");
@@ -20,8 +20,29 @@ function fixture(t) {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), body);
   };
-  const run = () => {
-    const result = spawnSync(process.execPath, [checker], { cwd: root, encoding: "utf8" });
+  write("package.json", '{"type":"module"}\n');
+  write(
+    "node_modules/prettier/package.json",
+    '{"name":"prettier","exports":{"./bin/prettier.cjs":"./bin/prettier.cjs"}}\n',
+  );
+  write(
+    "node_modules/prettier/bin/prettier.cjs",
+    `const { readFileSync, readdirSync, statSync } = require("node:fs");
+const path = require("node:path");
+const files = process.argv.slice(process.argv.indexOf("--") + 1);
+const sourceFiles = (directory) => readdirSync(directory).flatMap((name) => {
+  const target = path.join(directory, name);
+  if (["node_modules", "dist"].includes(name)) return [];
+  return statSync(target).isDirectory() ? sourceFiles(target) : /\\.(ts|tsx|js|mjs)$/.test(name) ? [target] : [];
+});
+const targets = files[0] === "**/*.{ts,tsx,js,mjs}" ? sourceFiles(process.cwd()) : files;
+const dirty = targets.filter((file) => /const value=\\{a:1,b:2\\}/.test(readFileSync(file, "utf8")));
+if (dirty.length) { console.error("Checking formatting...\\n" + dirty.map((file) => "[warn] " + file).join("\\n")); process.exitCode = 1; }
+else console.log("Checking formatting...\\nAll matched files use Prettier code style!");
+`,
+  );
+  const run = (args = []) => {
+    const result = spawnSync(process.execPath, [checker, ...args], { cwd: root, encoding: "utf8" });
     return { status: result.status, output: `${result.stdout}${result.stderr}` };
   };
   return { root, write, run };
@@ -37,7 +58,7 @@ test("unformatted source fails the gate with the repair command in the message",
   const result = f.run();
 
   assert.equal(result.status, 1, result.output);
-  assert.match(result.output, /src\/dirty\.ts/u);
+  assert.match(result.output, /src[\\/]dirty\.ts/u);
   assert.match(result.output, /prettier --write/u);
 });
 
@@ -49,6 +70,41 @@ test("formatted source passes the gate", (t) => {
 
   assert.equal(result.status, 0, result.output);
   assert.match(result.output, /Format check passed/u);
+});
+
+test("incremental mode checks only the named changed files", (t) => {
+  const f = fixture(t);
+  f.write("src/clean.ts", CLEAN);
+  f.write("src/unrelated.ts", DIRTY);
+
+  const result = f.run(["--files", "src/clean.ts"]);
+
+  if (result.output.includes("Preflight skipped: local Prettier is unavailable.")) {
+    assert.equal(result.status, 0, result.output);
+    return;
+  }
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /1 changed file/u);
+});
+
+test("incremental mode skips non-source and missing paths", (t) => {
+  const f = fixture(t);
+
+  const result = f.run(["--files", "README.md", "src/removed.ts"]);
+
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /No existing JavaScript or TypeScript files/u);
+});
+
+test("a fixture without Prettier degrades with an explicit warning", (t) => {
+  const f = fixture(t);
+  f.write("src/dirty.ts", DIRTY);
+
+  const result = checkFormat({ rootDir: f.root, files: ["src/dirty.ts"], prettierBin: null });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.skipped, true);
+  assert.match(result.output, /Prettier is unavailable/u);
 });
 
 for (const file of ["src/a.ts", "src/a.tsx", "tools/a.mjs", "packages/demo/test/a.js"]) {

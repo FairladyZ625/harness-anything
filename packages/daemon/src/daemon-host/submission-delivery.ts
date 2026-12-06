@@ -28,6 +28,7 @@ type DeliveryFacts = Pick<SubmissionV1, "commitSha" | "deliverables" | "outputs"
 
 export interface PreparedSubmissionDelivery {
   readonly facts: DeliveryFacts | null;
+  readonly repositoryRoot: string;
   readonly publicPullRequest: boolean;
   readonly risk:
     | {
@@ -318,11 +319,11 @@ export async function prepareSubmissionDelivery(
             ...(frozen?.riskTierAssessment ? { previousEffectiveTier: frozen.riskTierAssessment.effectiveTier } : {}),
           }),
         };
-      return { facts, publicPullRequest, risk, assertCurrent };
+      return { facts, repositoryRoot: rootDir, publicPullRequest, risk, assertCurrent };
     } catch (error) {
       // A legacy/same frozen cut needs no new assessment. Its final identity includes documents,
       // which are accepted only inside the queue; preserve that verdict there, including errors.
-      return { facts, publicPullRequest, risk: { ok: false, error }, assertCurrent };
+      return { facts, repositoryRoot: rootDir, publicPullRequest, risk: { ok: false, error }, assertCurrent };
     }
   }
 }

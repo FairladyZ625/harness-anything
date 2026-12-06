@@ -10,6 +10,7 @@ import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import type { RepoCellBinding, RepoTaskAction, Snapshot } from "./repo-cell-types.ts";
 import { readSubmissionAdmission, submissionSnapshotIssues, startTaskSettlement } from "./submission-admission.ts";
 import { prepareSubmissionDelivery, type PreparedSubmissionDelivery } from "./submission-delivery.ts";
+import { runSubmitPreflight } from "./submission-preflight.ts";
 
 /** Writer-local capability: action JSON cannot provide or replay a preparation. */
 export const preparedSubmission = Symbol("preparedSubmission");
@@ -17,6 +18,7 @@ export type PreparedSubmissionAction = RepoTaskAction & {
   readonly [preparedSubmission]?: {
     readonly delivery?: PreparedSubmissionDelivery;
     readonly error?: unknown;
+    readonly preflightWarnings?: readonly string[];
     readonly assertCurrent: (snapshot: Snapshot) => Promise<void>;
   };
 };
@@ -115,18 +117,22 @@ export async function prepareTaskSubmission(
     typeof action.commitSha === "string" ? action.commitSha : undefined,
     binding.source,
   ).then(
-    (delivery) => ({
-      delivery: {
-        ...delivery,
-        assertFresh: () => {
-          if (submissionInputs(context.projection.read(taskId).snapshot) !== submissionCut)
-            throw context.cellCodedError(
-              "invalid_transition",
-              "Frozen submission inputs changed during submission preparation; retry task submit.",
-            );
+    (delivery) => {
+      const preflightWarnings = runSubmitPreflight(delivery, context.extracted.cellCodedError);
+      return {
+        delivery: {
+          ...delivery,
+          assertFresh: () => {
+            if (submissionInputs(context.projection.read(taskId).snapshot) !== submissionCut)
+              throw context.cellCodedError(
+                "invalid_transition",
+                "Frozen submission inputs changed during submission preparation; retry task submit.",
+              );
+          },
         },
-      },
-    }),
+        ...(preflightWarnings.length ? { preflightWarnings } : {}),
+      };
+    },
     (error: unknown) => ({ error }),
   );
   prepared = {
