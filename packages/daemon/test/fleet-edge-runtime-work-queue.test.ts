@@ -79,7 +79,10 @@ test("fleet-edge work queue exponentially backs off network failures and caps th
 test("fleet-edge work queue throttles repeated errors and resets backoff after recovery", async (context) => {
   const logged: unknown[] = [],
     recovered: number[] = [],
-    controlled = controlledQueue((error) => logged.push(error), (failures) => recovered.push(failures));
+    controlled = controlledQueue(
+      (error) => logged.push(error),
+      (failures) => recovered.push(failures),
+    );
   context.after(() => controlled.queue.close());
 
   const firstFailure = controlled.queue.schedule(() => {

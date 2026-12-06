@@ -85,9 +85,6 @@ export function readEdgeRuntimeSessions(
   }));
 }
 
-const FLEET_EDGE_RUNTIME_RETRY_BASE_DELAY_MS = 2_000;
-const FLEET_EDGE_RUNTIME_RETRY_MAX_DELAY_MS = 60_000;
-
 interface FleetEdgeRuntimeWorkQueueOptions {
   readonly now?: () => number;
   readonly sleep?: (delayMs: number, signal: AbortSignal) => Promise<void>;
@@ -117,7 +114,7 @@ export function createFleetEdgeRuntimeWorkQueue(
   let tail = Promise.resolve(),
     closed = false,
     consecutiveFailureCount = 0,
-    retryDelayMs = 0,
+    retryDelayMs = 1_000,
     nextErrorLogAt = 0,
     pendingDelay: AbortController | null = null;
   const centerReached = (): void => {
@@ -167,11 +164,8 @@ export function createFleetEdgeRuntimeWorkQueue(
         const at = now();
         const report = consecutiveFailureCount === 0 || at >= nextErrorLogAt;
         consecutiveFailureCount += 1;
-        retryDelayMs = Math.min(
-          FLEET_EDGE_RUNTIME_RETRY_MAX_DELAY_MS,
-          retryDelayMs === 0 ? FLEET_EDGE_RUNTIME_RETRY_BASE_DELAY_MS : retryDelayMs * 2,
-        );
-        if (report) nextErrorLogAt = at + FLEET_EDGE_RUNTIME_RETRY_MAX_DELAY_MS;
+        retryDelayMs = Math.min(60_000, Math.max(2_000, retryDelayMs * 2));
+        if (report) nextErrorLogAt = at + 60_000;
         onError(error, report);
         return sleep(retryDelayMs);
       },
