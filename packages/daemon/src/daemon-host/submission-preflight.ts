@@ -1,24 +1,22 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
 import type { PreparedSubmissionDelivery } from "./submission-delivery.ts";
 import { runProcessExitAsync } from "./process-port.ts";
 
-function findPrettierBinary(anchor: string): string | undefined {
+function localPrettierAvailable(anchor: string): boolean {
   try {
-    return createRequire(anchor).resolve("prettier/bin/prettier.cjs");
+    createRequire(anchor).resolve("prettier/bin/prettier.cjs");
+    return true;
   } catch (error) {
     if (
       typeof error === "object" &&
       error !== null &&
       "code" in error &&
       (error.code === "MODULE_NOT_FOUND" || error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED")
-    ) {
-      consumeKnownError(error);
-      return undefined;
-    }
+    )
+      return false;
     throw error;
   }
 }
@@ -28,13 +26,11 @@ function locatePrettierForRepository(
   hostAnchor: string,
 ): { readonly available: boolean; readonly fallbackBin: string | undefined } {
   const packageManifest = path.join(repositoryRoot, "package.json"),
-    prettierConfig = path.join(repositoryRoot, "prettier.config.mjs"),
-    localBinary = findPrettierBinary(packageManifest);
-  if (localBinary) return { available: true, fallbackBin: undefined };
+    prettierConfig = path.join(repositoryRoot, "prettier.config.mjs");
+  if (localPrettierAvailable(packageManifest)) return { available: true, fallbackBin: undefined };
   const configuredRepository = existsSync(prettierConfig) && existsSync(packageManifest);
-  if (configuredRepository) {
-    const fallbackBin = findPrettierBinary(hostAnchor);
-    if (fallbackBin) return { available: true, fallbackBin };
+  if (configuredRepository && localPrettierAvailable(hostAnchor)) {
+    return { available: true, fallbackBin: createRequire(hostAnchor).resolve("prettier/bin/prettier.cjs") };
   }
   return { available: false, fallbackBin: undefined };
 }
