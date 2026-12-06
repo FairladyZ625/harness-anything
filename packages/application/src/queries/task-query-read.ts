@@ -661,8 +661,7 @@ export function makeTaskQueryReadModel(input: {
         }),
       ),
       hasMoreOverlapCandidates = [active, submitted, inReview].some((read) => read?.page?.nextCursor != null),
-      hasOverlapCursor =
-        cursor?.active != null || cursor?.submitted != null || cursor?.inReview != null,
+      hasOverlapCursor = cursor?.active != null || cursor?.submitted != null || cursor?.inReview != null,
       scopedOverlapRead =
         query.work !== undefined && (hasMoreOverlapCandidates || hasOverlapCursor)
           ? (() => {
