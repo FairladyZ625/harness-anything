@@ -6,6 +6,7 @@ import type {
   RelationCoverageRow,
   RelationFactRow,
   RelationGraphEdgeRow,
+  TaskIndexProjectionRow,
   TaskProjection,
   TaskWipRootRow,
 } from "@harness-anything/kernel";
@@ -410,6 +411,17 @@ export type DaemonAgendaResult = {
   /** Dashboard region weights derived from the same attention scores. */
   readonly regionWeights: AgendaRegionWeights;
   readonly inFlight: readonly AgendaTaskRow[];
+  /** Symmetric active-task write-surface matches, capped by the overlap reader. */
+  readonly surfaceOverlaps?: readonly {
+    readonly taskId: string;
+    readonly title: string;
+    readonly status: TaskIndexProjectionRow["status"];
+    readonly targetTaskId: string;
+    readonly targetTitle: string;
+    readonly paths: readonly string[];
+    readonly confidence: "high" | "medium" | "low";
+  }[];
+  readonly surfaceOverlapsTruncated?: boolean;
   /** Active tasks with neither a live lease nor activity in the last seven days. */
   readonly stalled: readonly AgendaTaskRow[];
   /** active execution 的 lease 已释放且无存活 dispatch/runtime；`next` 与 ha task show 同源。 */

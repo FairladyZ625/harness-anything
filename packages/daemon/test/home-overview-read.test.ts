@@ -75,6 +75,26 @@ test("home overview: aggregates repos, calculates 3 numbers, top matters and han
           awaitingRework: [],
           awaitingAdjudication: [],
           underReview: [],
+          surfaceOverlaps: [
+            {
+              taskId: "task_overlap_left",
+              title: "左任务",
+              status: "active",
+              targetTaskId: "task_overlap_right",
+              targetTitle: "右任务",
+              paths: ["packages/shared.ts"],
+              confidence: "high",
+            },
+            {
+              taskId: "task_overlap_right",
+              title: "右任务",
+              status: "active",
+              targetTaskId: "task_overlap_left",
+              targetTitle: "左任务",
+              paths: ["packages/shared.ts"],
+              confidence: "high",
+            },
+          ],
         } as any;
       }
       if (method === "repo.projection.read") {
@@ -200,8 +220,9 @@ test("home overview: aggregates repos, calculates 3 numbers, top matters and han
     assert.equal(activeOverview.topMatters.length, 3);
     assert.equal(activeOverview.topMatters[0].tag, "等你");
     assert.match(activeOverview.topMatters[0].text, /需要你确认主页布局/);
-    assert.equal(activeOverview.topMatters[1].tag, "在跑");
-    assert.equal(activeOverview.topMatters[2].tag, "刚交付");
+    assert.equal(activeOverview.topMatters[1].tag, "写面重叠");
+    assert.match(activeOverview.topMatters[1].text, /左任务 ↔ 右任务 · packages\/shared\.ts/u);
+    assert.equal(activeOverview.topMatters[2].tag, "在跑");
 
     // 读面契约:投影走 runtime-session-groups(词表名),交付走服务端 updatedAfter 窄化。
     const projectionPayload = readPayloads.find((call) => call.method === "repo.projection.read");

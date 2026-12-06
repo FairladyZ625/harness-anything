@@ -140,6 +140,19 @@ test("agenda result schema rejects mistyped pin state and misgrouped awaiting ro
       summary: "球在别人手里 (1)",
     };
   assert.deepEqual(validateDaemonAgenda(agenda), []);
+  const surfaceOverlap = {
+    taskId: "task-left",
+    title: "Left task",
+    status: "active",
+    targetTaskId: "task-right",
+    targetTitle: "Right task",
+    paths: ["packages/shared.ts"],
+    confidence: "high",
+  };
+  assert.deepEqual(
+    validateDaemonAgenda({ ...agenda, surfaceOverlaps: [surfaceOverlap], surfaceOverlapsTruncated: false }),
+    [],
+  );
   assert.notDeepEqual(validateDaemonAgenda({ ...agenda, waitingOnOthers: [{ ...task, pinned: "true" }] }), []);
   // Every task row names its work root (or null for a standalone task); a malformed label is refused.
   const { work: _unlabeled, ...withoutWork } = task;

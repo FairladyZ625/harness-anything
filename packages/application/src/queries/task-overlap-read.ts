@@ -35,7 +35,38 @@ export interface CrossTaskSurfaceOverlapRead {
   readonly truncated: boolean;
 }
 
+export interface ConcurrentTaskSurfaceOverlap {
+  readonly taskId: string;
+  readonly title: string;
+  readonly status: ConcurrentTaskStatus;
+  readonly targetTaskId: string;
+  readonly targetTitle: string;
+  readonly paths: readonly string[];
+  readonly confidence: "high" | "medium" | "low";
+}
+
+export interface ConcurrentTaskSurfaceOverlapRead {
+  readonly overlaps: readonly ConcurrentTaskSurfaceOverlap[];
+  readonly truncated: boolean;
+  readonly reads: readonly ProjectionCut[];
+}
+
+export type ConcurrentTaskSurfaceOverlapCandidate = Pick<
+  TaskIndexProjectionRow,
+  "taskId" | "title" | "taskClass" | "parentTaskId" | "packagePath"
+> & {
+  readonly status: ConcurrentTaskStatus;
+  readonly snapshot?: TaskOverlapSnapshot;
+};
+
 type TaskIdentity = Pick<TaskIndexProjectionRow, "taskId" | "parentTaskId">;
+type ConcurrentTaskStatus = Extract<TaskIndexProjectionRow["status"], "active" | "submitted" | "in_review">;
+
+function isConcurrentTask(
+  row: TaskIndexProjectionRow,
+): row is TaskIndexProjectionRow & { readonly status: ConcurrentTaskStatus } {
+  return row.status === "active" || row.status === "submitted" || row.status === "in_review";
+}
 
 /** One shared lookahead budget over the scalar status index. Status order breaks ties between pages. */
 function readCandidates(
@@ -123,8 +154,117 @@ export function findCrossTaskSurfaceOverlaps(input: {
   };
 }
 
+/** One bounded candidate read, shared relation/plan reads, and symmetric alerts for active tasks. */
+export function findConcurrentTaskSurfaceOverlaps(
+  projection: TaskOverlapProjection,
+  input?: {
+    readonly candidates: readonly ConcurrentTaskSurfaceOverlapCandidate[];
+    readonly truncated: boolean;
+    readonly reads: readonly ProjectionCut[];
+  },
+): ConcurrentTaskSurfaceOverlapRead {
+  const candidateRead: {
+    readonly candidates: readonly ConcurrentTaskSurfaceOverlapCandidate[];
+    readonly truncated: boolean;
+    readonly reads: ProjectionCut[];
+  } =
+    input === undefined
+      ? (() => {
+          const read = readCandidates(projection, ["active", "submitted", "in_review"]);
+          return { ...read, candidates: read.candidates.filter(isConcurrentTask) };
+        })()
+      : {
+          candidates: input.candidates.slice(0, MAX_OVERLAP_CANDIDATE_TASKS),
+          truncated: input.truncated || input.candidates.length > MAX_OVERLAP_CANDIDATE_TASKS,
+          reads: [],
+        };
+  const { candidates, truncated, reads } = candidateRead;
+  const tasks = candidates.filter((row) => row.taskClass !== "work");
+  if (tasks.length < 2) return { overlaps: [], truncated, reads };
+
+  const snapshotIds = tasks
+    .filter(({ status }) => status === "submitted" || status === "in_review")
+    .map(({ taskId }) => taskId);
+  const snapshots = new Map<string, TaskOverlapSnapshot>();
+  for (const { taskId, snapshot } of tasks) if (snapshot !== undefined) snapshots.set(taskId, snapshot);
+  const missingSnapshotIds = snapshotIds.filter((taskId) => !snapshots.has(taskId));
+  if (missingSnapshotIds.length > 0) {
+    const snapshotRead = projection.list({
+      taskIds: missingSnapshotIds,
+      decisionRelationsOnly: true,
+      limit: missingSnapshotIds.length,
+    });
+    reads.push(snapshotRead);
+    for (const { taskId, snapshot } of snapshotRead.rows) snapshots.set(taskId, snapshot);
+  }
+  const refs = tasks.map(({ taskId }) => `task/${taskId}`);
+  const outgoing = projection.readTaskRelationsBySources(refs, "depends-on");
+  const incoming = projection.readTaskRelationsByTargets(refs, "depends-on");
+  reads.push(outgoing, incoming);
+  const parents = readParents(projection, tasks, reads);
+  const dependencies = new Set<string>();
+  for (const read of [outgoing, incoming])
+    for (const edge of read.rows) if (edge.state === "active") dependencies.add(`${edge.sourceRef}\0${edge.targetRef}`);
+
+  const plans = readSurfacePlans(projection, tasks, reads);
+  const overlaps: ConcurrentTaskSurfaceOverlap[] = [];
+  const summaryPathLimit = MAX_OVERLAP_CANDIDATE_TASKS / 8;
+  let pairCount = 0;
+  let overlapTruncated = false;
+  for (let leftIndex = 0; leftIndex < tasks.length; leftIndex += 1) {
+    const left = tasks[leftIndex]!;
+    for (let rightIndex = leftIndex + 1; rightIndex < tasks.length; rightIndex += 1) {
+      const right = tasks[rightIndex]!;
+      const leftRef = `task/${left.taskId}`;
+      const rightRef = `task/${right.taskId}`;
+      if (
+        dependencies.has(`${leftRef}\0${rightRef}`) ||
+        dependencies.has(`${rightRef}\0${leftRef}`) ||
+        ancestorsOf(left.taskId, parents).has(right.taskId) ||
+        ancestorsOf(right.taskId, parents).has(left.taskId)
+      )
+        continue;
+      const leftBundle = committedBundlePaths(left, snapshots.get(left.taskId));
+      const rightBundle = committedBundlePaths(right, snapshots.get(right.taskId));
+      overlapTruncated ||= leftBundle.truncated || rightBundle.truncated;
+      const leftPaths = [...(plans.get(left.taskId) ?? []), ...leftBundle.paths];
+      const rightPaths = [...(plans.get(right.taskId) ?? []), ...rightBundle.paths];
+      const match = matchSurfacePaths(leftPaths, rightPaths);
+      if (match === null) continue;
+      const pathsTruncated = match.paths.length > summaryPathLimit;
+      const boundedMatch = { ...match, paths: match.paths.slice(0, summaryPathLimit) };
+      overlapTruncated ||= pathsTruncated;
+      if (pairCount >= 32) {
+        overlapTruncated = true;
+        continue;
+      }
+      pairCount += 1;
+      overlaps.push(
+        {
+          taskId: left.taskId,
+          title: left.title,
+          status: left.status,
+          targetTaskId: right.taskId,
+          targetTitle: right.title,
+          ...boundedMatch,
+        },
+        {
+          taskId: right.taskId,
+          title: right.title,
+          status: right.status,
+          targetTaskId: left.taskId,
+          targetTitle: left.title,
+          ...boundedMatch,
+        },
+      );
+    }
+  }
+  requireSameProjectionCut("concurrent task surface overlap", [...(input?.reads ?? []), ...reads]);
+  return { overlaps, truncated: truncated || overlapTruncated, reads };
+}
+
 function committedBundlePaths(
-  task: TaskIndexProjectionRow,
+  task: Pick<TaskIndexProjectionRow, "status">,
   snapshot: TaskOverlapSnapshot | undefined,
 ): { readonly paths: readonly string[]; readonly truncated: boolean } {
   if (task.status !== "submitted" && task.status !== "in_review") return { paths: [], truncated: false };
@@ -186,7 +326,7 @@ function ancestorsOf(id: string, parents: ReadonlyMap<string, string | null>): R
 
 function readSurfacePlans(
   projection: TaskOverlapProjection,
-  tasks: readonly TaskIndexProjectionRow[],
+  tasks: readonly Pick<TaskIndexProjectionRow, "taskId" | "packagePath">[],
   reads: ProjectionCut[],
 ) {
   const requested = tasks.flatMap((row) =>
