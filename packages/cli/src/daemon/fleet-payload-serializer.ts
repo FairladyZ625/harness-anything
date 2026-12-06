@@ -242,7 +242,7 @@ export function serializeFleetAction(command: ThinCommand): Action {
       ? Object.fromEntries(Object.entries(action).filter(([field]) => !omitted.includes(field)))
       : action;
     const { kind: _kind, ...payload } = validationAction,
-      fields = new Map(validationFields(descriptor, original).map((field) => [field.field, field] as const));
+      fields = new Map(validationFields(descriptor).map((field) => [field.field, field] as const));
     for (const [field, value] of Object.entries(payload)) {
       const declared = fields.get(field);
       if (!declared) invalid(`action.${field} is not declared by its Fleet command`);
