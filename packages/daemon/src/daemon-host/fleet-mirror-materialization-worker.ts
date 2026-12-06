@@ -2,12 +2,14 @@ import path from "node:path";
 import { isMainThread, parentPort, Worker, type WorkerOptions } from "node:worker_threads";
 import { consumeKnownError } from "@harness-anything/kernel";
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import { applyFleetMirrorCut, type FleetMirrorApplyResult } from "./fleet-edge-mirror.ts";
+import { applyFleetMirrorCut, type FleetConflictTrigger, type FleetMirrorApplyResult } from "./fleet-edge-mirror.ts";
 
 export interface FleetMirrorMaterializationInput {
   readonly viewRoot: string;
   readonly repoId: string;
   readonly workspaceRoot: string;
+  readonly trigger?: FleetConflictTrigger | "replica-confirmed";
+  readonly viewId?: string;
   readonly changedPaths?: readonly string[];
 }
 
@@ -95,8 +97,9 @@ function runFleetMirrorMaterializationWorker(
 if (!isMainThread) {
   parentPort?.on("message", (message: WorkerRequest) => {
     try {
-      const { viewRoot, repoId, workspaceRoot, changedPaths } = message;
-      const result = applyFleetMirrorCut(viewRoot, repoId, workspaceRoot, "replica-confirmed", {
+      const { viewRoot, repoId, workspaceRoot, trigger = "replica-confirmed", viewId, changedPaths } = message;
+      const result = applyFleetMirrorCut(viewRoot, repoId, workspaceRoot, trigger, {
+        ...(viewId !== undefined ? { viewId } : {}),
         changedPaths,
       });
       parentPort?.postMessage({ kind: "result", result } satisfies WorkerResponse);

@@ -19,17 +19,41 @@ type CanonicalTreeEntry = { readonly sha256: string; readonly mediaType: string 
 
 const STAT_RACY_WINDOW_MS = 2_000;
 
+const PARENT_DIR_OK = 1;
+const PARENT_DIR_MISSING = 2;
+const PARENT_DIR_NON_DIR = 3;
+
 // Check parents from the root down so a local link never redirects a descendant operation.
-function treeTarget(root: string, logical: string): string | null {
+// A per-pass parentDirCache deduplicates repeated parent lstatSync calls across large trees
+// (e.g. 171k files) while invalidating on every filesystem mutation so symlink refusals stay exact.
+function treeTarget(root: string, logical: string, parentDirCache?: Map<string, number | undefined>): string | null {
   const parts = logical.split("/");
   let parent = root;
   for (const part of parts.slice(0, -1)) {
     parent = path.join(parent, part);
-    const stat = lstatSync(parent, { throwIfNoEntry: false });
-    if (stat === undefined) break;
-    if (!stat.isDirectory()) return null;
+    let cached = parentDirCache?.get(parent);
+    if (cached === undefined) {
+      const stat = lstatSync(parent, { throwIfNoEntry: false });
+      cached = stat === undefined ? PARENT_DIR_MISSING : stat.isDirectory() ? PARENT_DIR_OK : PARENT_DIR_NON_DIR;
+      parentDirCache?.set(parent, cached);
+    }
+    if (cached === PARENT_DIR_MISSING) break;
+    if (cached === PARENT_DIR_NON_DIR) return null;
   }
   return path.join(root, ...parts);
+}
+
+function invalidateParentDirCache(
+  parentDirCache: Map<string, number | undefined>,
+  root: string,
+  logical: string,
+): void {
+  const parts = logical.split("/");
+  let current = root;
+  for (const part of parts) {
+    current = path.join(current, part);
+    if (parentDirCache.has(current)) parentDirCache.set(current, undefined);
+  }
 }
 
 function documentDigest(target: string, stat: Stats): string | null {
@@ -141,8 +165,9 @@ export function applyCanonicalTree(input: {
       if (!input.entries.has(logical)) removalTargets.push([logical, previousSha]);
     }
   }
+  const parentDirCache = new Map<string, number | undefined>();
   for (const [logical, blob] of upsertTargets) {
-    const target = treeTarget(root, logical);
+    const target = treeTarget(root, logical, parentDirCache);
     if (target === null) {
       dirtyPaths.push(logical);
       delete stats[logical];
@@ -208,6 +233,7 @@ export function applyCanonicalTree(input: {
         writeFileDurably(target, bytes, undefined, input.withFence);
         delete symbolicLinkPointers[logical];
       }
+      invalidateParentDirCache(parentDirCache, root, logical);
       const writtenStat = lstatSync(target, { throwIfNoEntry: false });
       if (writtenStat?.isFile()) stats[logical] = [writtenStat.size, writtenStat.mtimeMs, writtenStat.ctimeMs];
       else delete stats[logical];
@@ -218,7 +244,7 @@ export function applyCanonicalTree(input: {
   // files this mirror previously wrote; a local candidate remains untouched and is surfaced for
   // the caller to reconcile, just like a conflicting update.
   for (const [logical, previousSha] of removalTargets) {
-    const target = treeTarget(root, logical),
+    const target = treeTarget(root, logical, parentDirCache),
       targetStat = target === null ? null : lstatSync(target, { throwIfNoEntry: false });
     if (targetStat === undefined) {
       delete entries[logical];
@@ -232,7 +258,10 @@ export function applyCanonicalTree(input: {
       continue;
     }
     settlements.push({ path: logical, action: "delete", copy: null });
-    if (!input.preview) removeFileDurably(target, input.withFence);
+    if (!input.preview) {
+      removeFileDurably(target, input.withFence);
+      invalidateParentDirCache(parentDirCache, root, logical);
+    }
     delete entries[logical];
     delete stats[logical];
     delete symbolicLinkPointers[logical];
@@ -255,14 +284,17 @@ export function applyCanonicalTree(input: {
       if (historical) historicalCandidates.set(logical, historical.blobSha256);
     }
   for (const [logical, expectedSha] of historicalCandidates) {
-    const target = treeTarget(root, logical);
+    const target = treeTarget(root, logical, parentDirCache);
     if (target === null || !lstatSync(target, { throwIfNoEntry: false })?.isFile()) continue;
     if (sha256Bytes(readFileSync(target)) !== expectedSha) {
       dirtyPaths.push(logical);
       continue;
     }
     settlements.push({ path: logical, action: "delete", copy: null });
-    if (!input.preview) removeFileDurably(target, input.withFence);
+    if (!input.preview) {
+      removeFileDurably(target, input.withFence);
+      invalidateParentDirCache(parentDirCache, root, logical);
+    }
   }
   if (!input.preview) {
     const deletedPaths = settlements.filter(({ action }) => action === "delete").map(({ path }) => path);
@@ -311,12 +343,16 @@ export function applyCanonicalTree(input: {
 /** Revocation withdraws every mirror-owned path, including locally edited copies. */
 export function revokeCanonicalTree(authoredRoot: string, markerPath: string): void {
   if (!existsSync(markerPath)) return;
-  const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { readonly entries?: Record<string, string> };
+  const marker = JSON.parse(readFileSync(markerPath, "utf8")) as { readonly entries?: Record<string, string> },
+    parentDirCache = new Map<string, number | undefined>();
   for (const logical of Object.keys(marker.entries ?? {})) {
-    const file = treeTarget(authoredRoot, logical);
+    const file = treeTarget(authoredRoot, logical, parentDirCache);
     if (file === null) continue;
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (stat?.isFile() || stat?.isSymbolicLink()) removeFileDurably(file);
+    if (stat?.isFile() || stat?.isSymbolicLink()) {
+      removeFileDurably(file);
+      invalidateParentDirCache(parentDirCache, authoredRoot, logical);
+    }
   }
   removeFileDurably(markerPath);
 }

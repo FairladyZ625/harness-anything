@@ -22,7 +22,8 @@ import {
   waitForFleetReplicaSequence,
 } from "./fleet/replica-sync.ts";
 import { readReplicaHealth } from "../fleet-sync/fleet/replica-health.ts";
-import { applyFleetMirrorCut, revokeFleetMirrorTree, withFleetMirrorLock } from "./fleet-edge-mirror.ts";
+import { revokeFleetMirrorTree, withFleetMirrorLock } from "./fleet-edge-mirror.ts";
+import { applyFleetMirrorCutInWorker } from "./fleet-mirror-materialization-worker.ts";
 import { reclaimEdgeTaskWorktrees } from "./fleet-edge-worktree-reclaim.ts";
 import type { ReplicationPosition, WriterEpochLease } from "@harness-anything/storage";
 import { readDaemonHarnessConfig } from "@harness-anything/storage";
@@ -345,26 +346,28 @@ export async function syncFleetEdgeMirror(
   };
   if (configFence) configFence.commit(request.repoId, fenceToken, commitConnection);
   else commitConnection();
-  const viewDir = path.join(request.viewRoot, "repos", request.repoId, "views", request.nodeId),
-    replicaReady = await waitForFleetReplicaReady(request);
+  const syncSignal = request.timeoutMs !== undefined ? AbortSignal.timeout(request.timeoutMs) : undefined,
+    viewDir = path.join(request.viewRoot, "repos", request.repoId, "views", request.nodeId),
+    replicaReady = await waitForFleetReplicaReady(request, syncSignal);
   if (!replicaReady) {
     const failure = readReplicaHealth(viewDir).syncFailure;
     if (failure) throw Object.assign(new Error(failure.message), { code: failure.code });
   }
-  if (head.replicationSequence !== null) await waitForFleetReplicaSequence(request, head.replicationSequence);
+  if (head.replicationSequence !== null)
+    await waitForFleetReplicaSequence(request, head.replicationSequence, syncSignal);
   return withFleetMirrorLock(input.payload.viewRoot, input.payload.repoId, async () => {
     const generation = readReplicaGeneration(
       path.join(input.payload.viewRoot, "repos", input.payload.repoId, "views", input.payload.nodeId),
     );
     if (!generation) throw new Error("replica generation is unavailable");
     const pulled = { replica: { viewId: input.payload.nodeId, knownHead: generation.metadata.position } };
-    const materialized = applyFleetMirrorCut(
-      input.payload.viewRoot,
-      input.payload.repoId,
-      input.payload.workspaceRoot,
-      "pull",
-      { viewId: input.payload.nodeId },
-    );
+    const materialized = await applyFleetMirrorCutInWorker({
+      viewRoot: input.payload.viewRoot,
+      repoId: input.payload.repoId,
+      workspaceRoot: input.payload.workspaceRoot,
+      trigger: "pull",
+      viewId: input.payload.nodeId,
+    });
     const worktrees = await reclaimEdgeTaskWorktrees(input.payload, materialized);
     const blocked = materialized.outcome === "pull_blocked";
     const blockedHint =

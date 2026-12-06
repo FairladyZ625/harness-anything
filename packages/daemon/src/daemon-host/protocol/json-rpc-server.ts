@@ -309,13 +309,15 @@ export function createJsonRpcProtocolServer(options: {
       options.stopping?.() === true || (options.buildDraining?.() === true && !admittedBeforeBuildDrain),
     );
     if (stoppingRefusal) return reply(method, stoppingRefusal);
-    // These daemon controls use the transport boundary, so center startup cannot block them.
+    // These daemon controls use the transport boundary (localOnly) and never consume local
+    // authorization-provider sessionPrincipal, so local center RBAC startup cannot stall them.
+    // Execution credentials are still rejected on the line immediately below.
     const daemonControl =
       method === "daemon.status" ||
       method === "daemon.stop" ||
       method === "daemon.nodeAutoClaim.configure" ||
       method === "daemon.edgeAutoUpgrade.configure" ||
-      (method === "daemon.fleet.edge.sync" && params.payload.repoint === true);
+      method === "daemon.fleet.edge.sync";
     if (daemonControl && executionCredential !== undefined)
       return reply(method, protocolFailure(method, executionCredentialRejected()));
     markDaemonOperationPhase("authorization");

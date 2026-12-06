@@ -4,8 +4,10 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { openSqliteEventStore } from "@harness-anything/storage";
+import { classifyTextualArtifactPath, sha256Text } from "@harness-anything/kernel";
 import { consent as validSnapshotConsent } from "../src/daemon-host/protocol/daemon-protocol-validate-entities.ts";
 import { runFleetEdgeTask } from "../src/daemon-host/fleet-edge-task.ts";
+import { runFleetEdgeUploadClient, runFleetTaskCommandClient } from "../src/daemon-host/fleet-edge-write.ts";
 import { locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { signInAt } from "./keycloak.fixtures.ts";
 import { fleetFixture, git, localAuthFixture, rawPeer } from "./fleet-tls-session.fixture.ts";
@@ -378,3 +380,119 @@ test("one BFF connection uses each request person without changing the node owne
   assert.equal(ended.schema === "fleet.error/v1" && ended.code, "human_confirmation_required", JSON.stringify(ended));
   assert.equal(fixture.eventCount(), before, "revoked calls append nothing");
 });
+
+test(
+  "fleet center accepts N-1 edge task-review-consent carrying uploaded dirty docChanges without publishing them",
+  { timeout: 30_000 },
+  async (t) => {
+    const fixture = await fleetFixture(t, undefined, "strict", true, "high");
+    t.after(() => fixture.close());
+    const { nodeId, repoId, taskId, executionId } = fixture.subject,
+      reviewId = "review-n1-tls-consent",
+      packageDir = path.join(fixture.repo, "harness", fixture.packagePath),
+      delivery = git(fixture.repo, "rev-parse", "HEAD"),
+      applied = async (action: Parameters<typeof fixture.host.run>[1], auth = fixture.auth) => {
+        const receipt = await fixture.host.run(repoId, action, auth);
+        assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+      };
+    await applied({
+      kind: "fact-record",
+      taskId,
+      statement: "The N-1 edge consent fixture delivery exists.",
+      evidenceSource: "harness/harness.yaml",
+      confidence: "high",
+      memoryClass: "episodic",
+      memoryTags: [],
+    });
+    writeFileSync(
+      path.join(packageDir, "closeout.md"),
+      `# Closeout\n\n## Summary\n\nDelivery ${delivery} is ready.\n\n` +
+        "## Verification\n\nThe N-1 edge consent path is exercised over TLS.\n\n" +
+        "## Residual Risk\n\nNone.\n\n## Same Mechanism Elsewhere\n\nNone.\n",
+    );
+    await applied({ kind: "doc-submit", paths: [`${fixture.packagePath}/closeout.md`] }, localAuthFixture());
+    await applied({ kind: "task-submit", taskId, executionId, commitSha: delivery });
+    mkdirSync(path.join(packageDir, "artifacts", "reports"), { recursive: true });
+    writeFileSync(
+      path.join(packageDir, "artifacts", "reports", "n1-tls-consent.md"),
+      `# Review ${reviewId}\n\nIndependent review findings recorded.\n`,
+    );
+    writeFileSync(
+      path.join(fixture.repo, "review.json"),
+      JSON.stringify({
+        verdict: "approved",
+        reason: "Independent review passed.",
+        evidenceChecked: ["tests"],
+        findings: [],
+        resolutions: [],
+      }),
+    );
+    fixture.owners.keycloak.account("person-reviewer");
+    fixture.owners.keycloak.permit("person-reviewer", repoId, ["task-review-execution"]);
+    signInAt(fixture.userRoot, "person-reviewer");
+    await applied(
+      { kind: "task-review-execution", taskId, executionId, reviewId, fromFile: "review.json" },
+      localAuthFixture(),
+    );
+    signInAt(fixture.userRoot, "person-owner");
+    await applied({ kind: "doc-submit", taskId }, localAuthFixture());
+
+    fixture.owners.keycloak.interactiveSession(
+      "person-owner",
+      nodeId,
+      fixture.owners.url,
+      "n1-edge-consent-token",
+      `harness-node-${nodeId}`,
+      "openid profile email offline_access consent",
+    );
+    const center = await fixture.center(),
+      dirtyPath = `${fixture.packagePath}/artifacts/reports/n1-edge-dirty.md`,
+      dirtyBody = "# Local dirty N-1 report\n\nCarried by an older edge build.\n",
+      classification = classifyTextualArtifactPath(dirtyPath);
+    assert.ok(classification);
+    const uploaded = await runFleetEdgeUploadClient({
+      hostname: "127.0.0.1",
+      port: center.port,
+      ca: fixture.cert,
+      nodeId,
+      credential: "machine-secret",
+      repoId,
+      timeoutMs: 5_000,
+      readAccessToken: async () => "n1-edge-consent-token",
+      changes: [
+        {
+          path: dirtyPath,
+          body: dirtyBody,
+          baseBlobSha256: null,
+          policyId: classification.policyId,
+          mediaType: "text/markdown",
+        },
+      ],
+    });
+    assert.equal(uploaded.length, 1);
+    const consent = await runFleetTaskCommandClient({
+      hostname: "127.0.0.1",
+      port: center.port,
+      ca: fixture.cert,
+      nodeId,
+      credential: "machine-secret",
+      repoId,
+      readAccessToken: async () => "n1-edge-consent-token",
+      opId: "n1-edge-consent-with-doc-changes",
+      taskId,
+      action: { kind: "task-review-consent", taskId, executionId, reviewId },
+      waitMs: 5_000,
+      docChanges: [
+        {
+          path: dirtyPath,
+          baseBlobSha256: null,
+          policyId: classification.policyId,
+          candidate: { ...uploaded[0]!, sha256: sha256Text(dirtyBody) },
+        },
+      ],
+    });
+    assert.equal(consent.outcome, "applied", JSON.stringify(consent));
+    const show = await fixture.host.run(repoId, { kind: "doc-show", path: dirtyPath }, localAuthFixture());
+    assert.equal(show.outcome, "op_rejected", "carried dirty doc on N-1 review-consent must not be committed");
+  },
+);

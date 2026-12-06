@@ -17,7 +17,7 @@ import { daemonUserRoot } from "./client/local-daemon-target.ts";
 // base, and lifecycle transition as one serial command. A conflict rejects the
 // whole command and stages base/local/center into the local root's conflicts; an
 // applied outcome auto-pulls and reports the dual-axis mirror outcome.
-import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.ts";
+import { commandDescriptorForAction, taskCommandsWithoutDocumentChanges } from "./protocol/daemon-protocol-commands.ts";
 import { randomUUID } from "node:crypto";
 import { reviewReportRelativePath } from "./reviewer-artifact-publication.ts";
 import { lstatSync, readFileSync, statSync } from "node:fs";
@@ -79,15 +79,6 @@ import {
 } from "./fleet-delivery-bundle.ts";
 import { readEdgeRepository } from "./fleet-edge-task-read.ts";
 import { runFleetEdgeDocSubmit } from "./fleet-edge-doc-submit.ts";
-
-const taskCommandsWithoutDocumentChanges = new Set([
-  "task-create",
-  "task-review-consent",
-  "task-rework",
-  "task-annotate",
-  "task-attest",
-  "task-escalation-resolve",
-]);
 
 export interface FleetEdgeTaskRequest {
   /** Daemon-close lifetime: aborting cancels in-flight center attempts and their retry budget. */

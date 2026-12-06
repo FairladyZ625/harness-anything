@@ -21,6 +21,9 @@ import {
   type EdgeUpgradeInstallerInvocation,
   type EdgeUpgradeProgress,
 } from "../src/daemon-host/client/edge-upgrade.ts";
+import { DEFAULT_SYNC_TIMEOUT_MS } from "../src/daemon-host/client/edge-upgrade-support.ts";
+import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
+import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import {
   applyEdgeAutoUpgradeOperation,
   edgeAutoUpgradeLockPath,
@@ -930,4 +933,139 @@ test("runEdgeUpgrade first-sync does not roll back when Windows symlink material
   assert.equal(receipt.outcome, "upgraded");
   assert.equal(receipt.rolledBack, false);
   assert.equal(readFileSync(path.join(layout.authoredRoot, ...linkLogical.split("/")), "utf8"), linkTarget);
+});
+
+test("daemon.fleet.edge.sync is a daemon control that never blocks on local sessionPrincipal while rejecting execution credentials", async () => {
+  let sessionPrincipalCalls = 0;
+  let edgeSyncCalls = 0;
+  const server = createJsonRpcProtocolServer({
+    protocolVersion: currentDaemonProtocolVersion,
+    authContext: { transportKind: "unix-socket" },
+    sessionPrincipal: async () => {
+      sessionPrincipalCalls += 1;
+      throw new Error("local managed Keycloak startup must not gate daemon.fleet.edge.sync");
+    },
+    host: {
+      fleet: {
+        edgeSync: async () => {
+          edgeSyncCalls += 1;
+          return { ok: true, outcome: "applied", ackCut: 320758, lagRevisions: 0, mirrorOutcome: "applied" };
+        },
+      },
+    } as never,
+  });
+
+  const hello = await server.handle({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "protocol.hello",
+    params: { protocolVersion: currentDaemonProtocolVersion },
+  });
+  assert.ok(hello && !Array.isArray(hello) && "result" in hello, JSON.stringify(hello));
+  assert.equal((hello.result as Record<string, unknown>).ok, true, JSON.stringify(hello.result));
+
+  const syncPayload = {
+    host: "127.0.0.1",
+    port: 4443,
+    caPath: "/tmp/ca.pem",
+    nodeId: "abfb4d23-8398-4132-a0c5-561d85e269a2",
+    credential: "test-node-secret",
+    repoId: "canonical",
+    viewRoot: "/tmp/views",
+    quotaBytes: 64 * 1024 * 1024,
+    workspaceRoot: "/tmp/canonical",
+    timeoutMs: 180_000,
+  };
+
+  const sync = await server.handle({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "daemon.fleet.edge.sync",
+    params: { payload: syncPayload },
+  });
+  assert.ok(sync && !Array.isArray(sync) && "result" in sync, JSON.stringify(sync));
+  assert.equal((sync.result as Record<string, unknown>).ok, true, JSON.stringify(sync.result));
+  assert.equal(sessionPrincipalCalls, 0, "normal daemon.fleet.edge.sync must not wait on local sessionPrincipal");
+  assert.equal(edgeSyncCalls, 1);
+
+  const scopedHello = await server.handle({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "protocol.hello",
+    params: {
+      protocolVersion: currentDaemonProtocolVersion,
+      executionCredential: "dispatch_0123456789abcdef01234567:secret",
+    },
+  });
+  assert.ok(scopedHello && !Array.isArray(scopedHello) && "result" in scopedHello, JSON.stringify(scopedHello));
+  assert.equal((scopedHello.result as Record<string, unknown>).ok, true, JSON.stringify(scopedHello.result));
+
+  const scoped = await server.handle({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "daemon.fleet.edge.sync",
+    params: { payload: syncPayload },
+  });
+  assert.ok(scoped && !Array.isArray(scoped) && "result" in scoped, JSON.stringify(scoped));
+  assert.equal((scoped.result as Record<string, unknown>).code, "execution_credential_rejected");
+  assert.equal(edgeSyncCalls, 1, "execution credentials must remain rejected on daemon.fleet.edge.sync");
+});
+
+test("runEdgeUpgrade uses measured large-ledger default sync timeout (180s sync / 190s RPC) rather than premature 70s rollback", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  let head = COMMIT_A;
+  let daemonBuild = COMMIT_A;
+  let drifted = false;
+  const observedTimeouts: Array<{ readonly payloadTimeoutMs: unknown; readonly rpcTimeoutMs: number | undefined }> = [];
+
+  assert.equal(DEFAULT_SYNC_TIMEOUT_MS, 180_000);
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    rootDir: fixture.repoRoot,
+    toRef: COMMIT_B,
+    offline: true,
+    env: {},
+    pollIntervalMs: 5,
+    handoffTimeoutMs: 2_000,
+    readDiskBuildId: () => head,
+    runGit: async (_root, args) => {
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${head}\n`, stderr: "" };
+      if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+      if (args[0] === "status") return { stdout: "", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "--verify") {
+        const ref = args.at(-1)!.replace(/\^\{commit\}$/u, "");
+        return { stdout: `${ref === "main" ? COMMIT_A : ref}\n`, stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async (invocation) => {
+      head = invocation.ref;
+      drifted = true;
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    },
+    requestDaemonRpc: async (_socket, method, params, _connectMs, responseTimeoutMs) => {
+      if (method === "daemon.status") {
+        if (drifted) {
+          drifted = false;
+          daemonBuild = head;
+        }
+        return {
+          ok: true,
+          pid: 2002,
+          build: { commit: daemonBuild, loadedBuildId: daemonBuild, diskBuildId: head, drifted: false },
+        };
+      }
+      if (method === "daemon.fleet.edge.sync") {
+        const payload = params.payload as Record<string, unknown>;
+        observedTimeouts.push({ payloadTimeoutMs: payload.timeoutMs, rpcTimeoutMs: responseTimeoutMs });
+        return { ok: true, ackCut: 320758, lagRevisions: 0, mirrorOutcome: "applied" };
+      }
+      throw new Error(`unexpected RPC ${method}`);
+    },
+  });
+
+  assert.equal(receipt.ok, true, JSON.stringify(receipt));
+  assert.deepEqual(observedTimeouts, [{ payloadTimeoutMs: 180_000, rpcTimeoutMs: 190_000 }]);
 });
