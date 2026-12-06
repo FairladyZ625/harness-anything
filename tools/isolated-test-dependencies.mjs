@@ -57,10 +57,17 @@ export function copyDependencyTree(source, destination, sourceRoot, destinationR
         : link;
     symlinkSync(target, destination, process.platform === "win32" ? "junction" : undefined);
   } else if (stat.isDirectory()) {
-    mkdirSync(path.dirname(destination), { recursive: true });
-    cpSync(source, destination, { recursive: true, verbatimSymlinks: true });
-    rebaseWorkspaceLinks(destination, sourceRoot, destinationRoot);
+    if (process.platform === "win32") {
+      mkdirSync(destination, { recursive: true });
+      for (const name of readdirSync(source))
+        copyDependencyTree(path.join(source, name), path.join(destination, name), sourceRoot, destinationRoot);
+    } else {
+      mkdirSync(path.dirname(destination), { recursive: true });
+      cpSync(source, destination, { recursive: true, verbatimSymlinks: true });
+      rebaseWorkspaceLinks(destination, sourceRoot, destinationRoot);
+    }
   } else {
+    mkdirSync(path.dirname(destination), { recursive: true });
     cpSync(source, destination);
   }
 }
