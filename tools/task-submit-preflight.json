@@ -1,9 +1,15 @@
 {
   "schema": "task-submit-preflight/v1",
-  "format": {
-    "script": "tools/check-format.mjs",
-    "files": ["**/*.{ts,tsx,js,mjs}"]
-  },
+  "checks": [
+    {
+      "script": "tools/check-format.mjs",
+      "files": ["**/*.{ts,tsx,js,mjs}"]
+    },
+    {
+      "script": "tools/check-ts-syntax.mjs",
+      "files": ["**/*.{ts,tsx}"]
+    }
+  ],
   "hints": [
     {
       "script": "tools/generate-task-action-protocol.mjs",
