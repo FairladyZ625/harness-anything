@@ -85,25 +85,106 @@ export function readEdgeRuntimeSessions(
   }));
 }
 
-export function createFleetEdgeRuntimeWorkQueue(onError: (error: unknown) => void) {
+const FLEET_EDGE_RUNTIME_RETRY_BASE_DELAY_MS = 2_000;
+const FLEET_EDGE_RUNTIME_RETRY_MAX_DELAY_MS = 60_000;
+
+interface FleetEdgeRuntimeWorkQueueOptions {
+  readonly now?: () => number;
+  readonly sleep?: (delayMs: number, signal: AbortSignal) => Promise<void>;
+  readonly onRecovered?: (failures: number) => void;
+}
+
+const connectionFailureCode =
+  /\b(?:ECONNRESET|ECONNABORTED|ETIMEDOUT|ECONNREFUSED|EPIPE|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|ERR_SOCKET_CLOSED|fleet_transport_closed|fleet_timeout)\b/u;
+
+function isCenterConnectionFailure(error: unknown): boolean {
+  const code = runtimeErrorCode(error);
+  return (
+    connectionFailureCode.test(code ?? "") ||
+    (error instanceof Error &&
+      (connectionFailureCode.test(error.message) ||
+        /Fleet (?:connection (?:timeout|closed)|response timeout|stream ended mid-frame)|socket hang up/u.test(
+          error.message,
+        )))
+  );
+}
+
+export function createFleetEdgeRuntimeWorkQueue(
+  onError: (error: unknown, report: boolean) => void,
+  options: FleetEdgeRuntimeWorkQueueOptions = {},
+) {
+  const now = options.now ?? (() => performance.now());
   let tail = Promise.resolve(),
-    closed = false;
+    closed = false,
+    consecutiveFailureCount = 0,
+    retryDelayMs = 0,
+    nextErrorLogAt = 0,
+    pendingDelay: AbortController | null = null;
+  const centerReached = (): void => {
+    if (consecutiveFailureCount === 0 || closed) return;
+    const failures = consecutiveFailureCount;
+    consecutiveFailureCount = 0;
+    retryDelayMs = 0;
+    nextErrorLogAt = 0;
+    pendingDelay?.abort();
+    options.onRecovered?.(failures);
+  };
+  const sleep = (delayMs: number): Promise<void> => {
+    if (closed) return Promise.resolve();
+    const controller = new AbortController();
+    pendingDelay = controller;
+    const wait = options.sleep
+      ? options.sleep(delayMs, controller.signal)
+      : new Promise<void>((resolve) => {
+          const finish = () => {
+            controller.signal.removeEventListener("abort", cancel);
+            resolve();
+          };
+          const timer = setTimeout(finish, delayMs),
+            cancel = () => {
+              clearTimeout(timer);
+              finish();
+            };
+          controller.signal.addEventListener("abort", cancel, { once: true });
+        });
+    return wait.finally(() => {
+      if (pendingDelay === controller) pendingDelay = null;
+    });
+  };
   const schedule = (work: () => void | Promise<void>): Promise<void> => {
-    const scheduled = tail.then(() => {
+    const scheduled = tail.then(async () => {
       if (closed) return;
-      return work();
+      await work();
+      centerReached();
     });
     tail = scheduled.then(
       () => undefined,
-      (error: unknown) => onError(error),
+      (error: unknown) => {
+        if (!isCenterConnectionFailure(error)) {
+          onError(error, true);
+          return;
+        }
+        const at = now();
+        const report = consecutiveFailureCount === 0 || at >= nextErrorLogAt;
+        consecutiveFailureCount += 1;
+        retryDelayMs = Math.min(
+          FLEET_EDGE_RUNTIME_RETRY_MAX_DELAY_MS,
+          retryDelayMs === 0 ? FLEET_EDGE_RUNTIME_RETRY_BASE_DELAY_MS : retryDelayMs * 2,
+        );
+        if (report) nextErrorLogAt = at + FLEET_EDGE_RUNTIME_RETRY_MAX_DELAY_MS;
+        onError(error, report);
+        return sleep(retryDelayMs);
+      },
     );
     return scheduled;
   };
   return {
     schedule,
+    centerReached,
     drain: () => tail,
     close: () => {
       closed = true;
+      pendingDelay?.abort();
     },
   };
 }

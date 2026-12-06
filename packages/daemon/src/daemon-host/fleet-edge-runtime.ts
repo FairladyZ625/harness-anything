@@ -263,22 +263,31 @@ export function openFleetEdgeRuntime(input: {
       if (Date.parse(execution.expiresAt) <= nowMs) executionCredentials.delete(runtimeSessionId);
   };
   const trustedScheduleAgents = new Map<string, RuntimeAgent>();
-  const workQueue = createFleetEdgeRuntimeWorkQueue((error) => {
-    console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
+  const workQueue = createFleetEdgeRuntimeWorkQueue((error, report) => {
+    if (report) console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
     ready = null;
     adoptedOnce = false;
+  }, {
+    onRecovered: (failures) => {
+      console.info(`[fleet-edge-runtime] Pending runtime work recovered after ${failures} failure(s).`);
+    },
   });
   const schedule = workQueue.schedule;
+  const withCenterConnection = async <Result>(request: Promise<Result>): Promise<Result> => {
+    const result = await request;
+    workQueue.centerReached();
+    return result;
+  };
   const runScheduleCommand: typeof runFleetScheduleCommandClient = async (options) => {
     const { request, centerWriteWaitMs } = context();
 
-    return runFleetEdgeWrite({
+    return withCenterConnection(runFleetEdgeWrite({
       viewRoot: request.viewRoot,
       repoId: request.repoId,
       nodeId: request.nodeId,
       timeoutMs: centerWriteWaitMs,
       write: () => runFleetScheduleCommandClient(options),
-    });
+    }));
   };
   const readEdgeReviewerArtifacts = async (artifact: {
     readonly taskId: string;
@@ -393,7 +402,7 @@ export function openFleetEdgeRuntime(input: {
       review.report.path !== `${reportPackage}/artifacts/reports/${review.dispatchId}.md`
     )
       throw edgeRuntimeError("review_report_invalid", "Review recovery artifacts do not match the dispatch package.");
-    const [reportCandidate, packetCandidate] = await runFleetEdgeUploadClient({
+    const [reportCandidate, packetCandidate] = await withCenterConnection(runFleetEdgeUploadClient({
       ...writePeer,
       timeoutMs: daemonProtocolFleetPolicy.defaultValue.fleet.taskContentTimeoutMs,
       changes: [
@@ -408,7 +417,7 @@ export function openFleetEdgeRuntime(input: {
           mediaType: packetClass.mediaType,
         },
       ],
-    });
+    }));
     if (!reportCandidate || !packetCandidate)
       throw edgeRuntimeError("review_report_missing", "Review report upload returned no content claim.");
     let packet: unknown;
@@ -453,7 +462,7 @@ export function openFleetEdgeRuntime(input: {
           ],
           mirrorBaseCut: { revision: view.revision, headDigest: view.headDigest },
         });
-    const result = await runFleetEdgeTaskCommand({
+    const result = await withCenterConnection(runFleetEdgeTaskCommand({
       timeoutMs: centerWriteWaitMs + daemonProtocolFleetPolicy.defaultValue.fleet.taskContentTimeoutMs,
       readOnly: false,
       write: taskCommand,
@@ -465,7 +474,7 @@ export function openFleetEdgeRuntime(input: {
           timeoutMs: centerWriteWaitMs,
           write: taskCommand,
         }),
-    });
+    }));
     const receiptOutcome =
       result.receipt && typeof result.receipt.outcome === "string" ? result.receipt.outcome : result.outcome;
     if (result.outcome !== "applied" || !["applied", "no_changes"].includes(receiptOutcome))
@@ -497,13 +506,13 @@ export function openFleetEdgeRuntime(input: {
     async (query) => {
       const { runtimeReadPeer, request } = context();
       const connectionSignal = executionSignalContext.getStore()?.signal;
-      return (await readFleetOperationalClient({
+      return (await withCenterConnection(readFleetOperationalClient({
         ...runtimeReadPeer,
         repoId: request.repoId,
         method: "repo.agentRuntime.lifecycle.read",
         payload: query,
         ...(connectionSignal ? { connectionSignal } : {}),
-      })) as unknown as import("@harness-anything/kernel").DispatchLifecycleRead;
+      }))) as unknown as import("@harness-anything/kernel").DispatchLifecycleRead;
     };
   const readTaskContext = async (taskId: string, purpose?: "settlement") => {
     const { runtimeReadPeer, request } = context();
@@ -511,13 +520,13 @@ export function openFleetEdgeRuntime(input: {
     return taskRuntimeContext(
       purpose === "settlement"
         ? await readReplica("repo.tasks.runtimeContext.read", { taskId })
-        : await readFleetOperationalClient({
+        : await withCenterConnection(readFleetOperationalClient({
             ...runtimeReadPeer,
             repoId: request.repoId,
             method: "repo.tasks.runtimeContext.read",
             payload: { taskId },
             ...(connectionSignal ? { connectionSignal } : {}),
-          }),
+          })),
       taskId,
     );
   };
@@ -615,7 +624,7 @@ export function openFleetEdgeRuntime(input: {
           (arrangementId !== undefined || (!executionId && canStartExecution(current, taskStartExecutionId)))
         ) {
           const taskStartOpId = randomUUID();
-          const started = await runFleetEdgeWrite({
+          const started = await withCenterConnection(runFleetEdgeWrite({
             viewRoot: request.viewRoot,
             repoId: request.repoId,
             nodeId: request.nodeId,
@@ -637,7 +646,7 @@ export function openFleetEdgeRuntime(input: {
                   timeoutMs: centerWriteWaitMs + daemonProtocolFleetPolicy.defaultValue.fleet.receiptResponseOverheadMs,
                 }),
               ),
-          });
+          }));
           if (started.outcome !== "applied")
             throw edgeRuntimeError(
               started.code ?? "task_start_rejected",
@@ -646,7 +655,7 @@ export function openFleetEdgeRuntime(input: {
           const claimOpId = started.receipt?.opId;
           if (started.receipt?.outcome === "applied" && typeof claimOpId === "string")
             onClaimed?.(async () => {
-              const released = await runFleetEdgeWrite({
+              const released = await withCenterConnection(runFleetEdgeWrite({
                 viewRoot: request.viewRoot,
                 repoId: request.repoId,
                 nodeId: request.nodeId,
@@ -665,7 +674,7 @@ export function openFleetEdgeRuntime(input: {
                       reason: "Runtime spawn failed after acquiring the task lease.",
                     },
                   }),
-              });
+              }));
               if (
                 released.outcome !== "applied" &&
                 released.code !== "lease_not_found" &&
@@ -952,7 +961,7 @@ export function openFleetEdgeRuntime(input: {
 
         let response: Awaited<ReturnType<typeof runFleetRuntimeEventClient>>;
         try {
-          response = await runFleetEdgeWrite({
+          response = await withCenterConnection(runFleetEdgeWrite({
             viewRoot: request.viewRoot,
             repoId: request.repoId,
             nodeId: request.nodeId,
@@ -967,7 +976,7 @@ export function openFleetEdgeRuntime(input: {
                 ...(draft.resultBody === undefined ? {} : { resultBody: draft.resultBody }),
                 ...(draft.dispatchContext === undefined ? {} : { dispatchContext: draft.dispatchContext }),
               }),
-          });
+          }));
         } catch (error) {
           if (
             draft.type !== "runtime_session_started" &&
@@ -1018,7 +1027,7 @@ export function openFleetEdgeRuntime(input: {
         const { request, centerWriteWaitMs, writePeer } = context();
         const opId = randomUUID();
 
-        const response = await runFleetEdgeRetry({
+        const response = await withCenterConnection(runFleetEdgeRetry({
           timeoutMs: centerWriteWaitMs,
           write: () =>
             runFleetEdgeWrite({
@@ -1035,7 +1044,7 @@ export function openFleetEdgeRuntime(input: {
                   archive: archive as unknown as Readonly<Record<string, unknown>>,
                 }),
             }),
-        });
+        }));
         return response.receipt as { readonly outcome: string };
       },
       consumeRemoteQueuedSteers: (trigger) => consumeEdgeQueuedSteers(trigger),
@@ -1180,13 +1189,13 @@ export function openFleetEdgeRuntime(input: {
     },
     publishInboxEvent: async (eventType, payload, opId) => {
       const { request, centerWriteWaitMs, writePeer } = context();
-      await runFleetEdgeWrite({
+      await withCenterConnection(runFleetEdgeWrite({
         viewRoot: request.viewRoot,
         repoId: request.repoId,
         nodeId: request.nodeId,
         timeoutMs: centerWriteWaitMs,
         write: () => runFleetRuntimeEventClient({ ...writePeer, repoId: request.repoId, eventType, payload, opId }),
-      });
+      }));
     },
     spawnLocalContinuation: async (payload, options) => {
       const binding = await controlBinding(input.resolveLocation());
@@ -1407,14 +1416,14 @@ export function openFleetEdgeRuntime(input: {
       if (method === "repo.agentRuntime.sessions.await" && readBinding.keycloakAuthorization === undefined)
         return awaitLocalRuntimeSessions(action, readReplica, connectionSignal);
       if (method === "repo.tasks.autoClaimCandidates" || method === "repo.tasks.autoDispatchCandidates")
-        return (await readFleetOperationalClient({
+        return (await withCenterConnection(readFleetOperationalClient({
           ...runtimeReadPeer,
           timeoutMs: centerWriteWaitMs,
           repoId: request.repoId,
           method,
           payload: action,
           connectionSignal,
-        })) as JsonObject;
+        }))) as JsonObject;
       if (
         method === "repo.schedule.run" &&
         ["schedule-list", "schedule-show", "schedule-runs", "schedule-reckon"].includes(String(action.kind))
@@ -1548,7 +1557,7 @@ export function openFleetEdgeRuntime(input: {
             rootDir: request.workspaceRoot,
             payload: action,
             command: async (command, body) => {
-              const result = await runFleetEdgeWrite({
+              const result = await withCenterConnection(runFleetEdgeWrite({
                 viewRoot: request.viewRoot,
                 repoId: request.repoId,
                 nodeId: request.nodeId,
@@ -1563,7 +1572,7 @@ export function openFleetEdgeRuntime(input: {
                     action: command as { kind: string },
                     ...(body ? { privatePayload: body } : {}),
                   }),
-              });
+              }));
               return result.receipt as JsonObject;
             },
             spawn: async (checkpoint, spawn, rollout) =>
@@ -1605,22 +1614,22 @@ export function openFleetEdgeRuntime(input: {
           return prepared?.recovery ? { ...receipt, recovery: { ...prepared.recovery, replayed: false } } : receipt;
         }
         if (method === "repo.agentRuntime.sessions.await") {
-          return awaitRemoteFleetRuntimeSessions({
+          return withCenterConnection(awaitRemoteFleetRuntimeSessions({
             request,
             peer: runtimeReadPeer,
             action,
             connectionSignal,
             readAccessToken: input.readAccessToken,
             refreshRejectedToken,
-          });
+          }));
         }
-        return (await readFleetOperationalClient({
+        return (await withCenterConnection(readFleetOperationalClient({
           ...runtimeReadPeer,
           repoId: request.repoId,
           method,
           payload: action,
           connectionSignal,
-        })) as JsonObject;
+        }))) as JsonObject;
       });
     },
     close: async () => {
