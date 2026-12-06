@@ -396,7 +396,7 @@ function activityHeartbeatIntervalMs(): number {
   return Math.max(1, Math.floor(daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs / 2));
 }
 
-export const runtimeLivenessDebounceMs = 2_000;
+export const runtimeLivenessDebounceMs = 15_000;
 
 async function publishCanonicalLiveness(
   context: RuntimeSpawnerContext,
