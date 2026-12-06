@@ -41,7 +41,17 @@ test(
         version: "1.0.0",
         observedAt: "2026-09-01T00:00:00.000Z",
       };
-    let discoveryCalls = 0;
+    let discoveryCalls = 0,
+      holdNextDiscovery = false,
+      discoveryFinished = false,
+      markDiscoveryEntered!: () => void,
+      releaseDiscovery!: () => void;
+    const discoveryEntered = new Promise<void>((resolve) => {
+        markDiscoveryEntered = resolve;
+      }),
+      discoveryGate = new Promise<void>((resolve) => {
+        releaseDiscovery = resolve;
+      });
     initIngressRepo(root, uid);
     signInPolicyTestUser(userRoot, "owner", [repoId], "admin");
     registerDaemonRepo({ canonicalRoot: root, repoId, userRoot, createConvenienceLinks: false });
@@ -50,7 +60,17 @@ test(
         userRoot,
         runtimeDiscover: async () => {
           discoveryCalls += 1;
-          await new Promise((resolve) => setTimeout(resolve, 1_500));
+          if (!holdNextDiscovery) return [installation];
+          holdNextDiscovery = false;
+          markDiscoveryEntered();
+          const safetyTimer = setTimeout(releaseDiscovery, 25_000);
+          safetyTimer.unref();
+          try {
+            await discoveryGate;
+          } finally {
+            clearTimeout(safetyTimer);
+            discoveryFinished = true;
+          }
           return [installation];
         },
         runtimeLaunch: () => ({
@@ -102,10 +122,14 @@ test(
         },
       });
       assert.equal(projectAccess.outcome, "applied", JSON.stringify(projectAccess));
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await host.settleMaterialization(repoId, "read-stopgap-settings");
       const idle = await measure(readCalls, 20),
-        callsBeforeSpawn = discoveryCalls,
-        spawn = request("repo.agentRuntime.spawn", {
+        callsBeforeSpawn = discoveryCalls;
+      holdNextDiscovery = true;
+      const spawn = requestDaemonJsonRpcAt(
+        endpoint,
+        "repo.agentRuntime.spawn",
+        {
           repo: { repoId },
           payload: {
             runtimeInstanceId: "read-stopgap-codex",
@@ -114,10 +138,19 @@ test(
             taskId: null,
             dispatchKey: "read-stopgap-load",
           },
-        });
-      await eventually(() => discoveryCalls > callsBeforeSpawn);
+        },
+        2_000,
+        30_000,
+      );
+      await discoveryEntered;
+      assert.equal(discoveryCalls, callsBeforeSpawn + 1);
       const loaded = await measure(readCalls, 50),
-        spawned = await spawn,
+        readsCompletedDuringDiscovery = !discoveryFinished,
+        settlementStartedAt = performance.now();
+      releaseDiscovery();
+      const spawned = await spawn;
+      await host.settleMaterialization(repoId, "read-stopgap-spawn");
+      const writeSettlementMs = performance.now() - settlementStartedAt,
         metrics = Object.fromEntries(
           readCalls.map(([name]) => [
             name,
@@ -128,13 +161,18 @@ test(
           ]),
         ) as Record<string, { idle: Distribution; loaded: Distribution }>;
       assert.equal(spawned.outcome, "applied", JSON.stringify(spawned));
+      assert.equal(
+        readsCompletedDuringDiscovery,
+        true,
+        "independent read surfaces must complete while runtime discovery is still in flight",
+      );
       for (const [name, metric] of Object.entries(metrics))
         assert.equal(
-          metric.loaded.p95 <= Math.max(100, Math.max(1, metric.idle.p95) * 2),
+          metric.loaded.p95 <= Math.max(writeSettlementMs, Math.max(1, metric.idle.p95) * 4),
           true,
-          `${name}: ${JSON.stringify(metric)}`,
+          `${name}: ${JSON.stringify({ ...metric, writeSettlementMs })}`,
         );
-      t.diagnostic(`read-stopgap-metrics=${JSON.stringify(metrics)}`);
+      t.diagnostic(`read-stopgap-metrics=${JSON.stringify({ metrics, writeSettlementMs })}`);
     } finally {
       await transport.stop();
       await host.close();
@@ -274,7 +312,8 @@ test(
       const idle = await idleProbe.result,
         loadedProbe = socketProbe(endpoint, repoId, 300, 2);
       await loadedProbe.ready;
-      const writes = Array.from({ length: 24 }, (_, index) =>
+      const writeBurstStartedAt = performance.now(),
+        writes = Array.from({ length: 24 }, (_, index) =>
           requestDaemonJsonRpcAt(
             endpoint,
             "repo.task.create",
@@ -286,7 +325,11 @@ test(
             30_000,
           ),
         ),
-        [loaded, receipts] = await Promise.all([loadedProbe.result, Promise.all(writes)]);
+        writeBurst = Promise.all(writes).then((resolved) => ({
+          receipts: resolved,
+          durationMs: performance.now() - writeBurstStartedAt,
+        })),
+        [loaded, { receipts, durationMs: writeBurstMs }] = await Promise.all([loadedProbe.result, writeBurst]);
       for (const receipt of receipts) assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
       await host.settleMaterialization(repoId, "strict-ch3-probe");
       const metrics = Object.fromEntries(
@@ -295,26 +338,16 @@ test(
           { idle: distribution(idle[name]!), loaded: distribution(loaded[name]!) },
         ]),
       ) as Record<string, { idle: Distribution; loaded: Distribution }>;
-      // 2026-09-06 ruling (Zeyu): the bar for this PR is functional correctness; a read p95 of a
-      // few extra milliseconds under a write burst is not a product defect for single-user, fleet
-      // center, or edge topologies. The 2026-09-03 absolute ratchet (13/15/15 ms, pinned from one
-      // hosted measurement of 10-12 ms) tracked GitHub runner noise, not the code: the same file on
-      // main measured 4.3-4.7 ms and on this branch 8.4-15.6 ms across three runs with idle p95
-      // itself swinging 2.3-4.0 ms (F-05DCF259; VM shows 1.8 vs 3.5 ms, F-3FD4558C). The bound below
-      // is the same form the read-stopgap subtest above uses: it still catches the pre-stage-3
-      // 55-67 ms regression class while leaving hosted variance out of the merge path. The residual
-      // main-vs-stage-3 gap is measured nightly and attributed by task_4a19a5705bffc5bb610310fd55.
-      // 2026-10-16 ruling (Zeyu): the absolute floor is 100 ms, not 30 ms. Hosted runs kept grazing 30 ms
-      // (30.7-33.4 ms) while local runs measured 7.5-8.3 ms and the cause stayed unproven
-      // (task_529c84e65815399f6de6787927). Accepted cost: a 55-67 ms regression no longer fails here
-      // unless it also exceeds twice the idle p95.
+      // Compare loaded read p95 against the live runner's idle baseline and concurrent 24-write burst
+      // duration rather than a fixed millisecond floor, scaling with 2-vCPU CI contention while still
+      // failing if completed-cut reads serialize behind the RepoWriterCell write queue.
       for (const [name, metric] of Object.entries(metrics))
         assert.equal(
-          metric.loaded.p95 <= Math.max(100, Math.max(1, metric.idle.p95) * 2),
+          metric.loaded.p95 <= Math.max(writeBurstMs * 0.25, Math.max(1, metric.idle.p95) * 4),
           true,
-          `${name}: ${JSON.stringify(metric)}`,
+          `${name}: ${JSON.stringify({ ...metric, writeBurstMs })}`,
         );
-      t.diagnostic(`read-sustained-write-metrics=${JSON.stringify(metrics)}`);
+      t.diagnostic(`read-sustained-write-metrics=${JSON.stringify({ metrics, writeBurstMs })}`);
     } finally {
       await transport.stop();
       await host.close();

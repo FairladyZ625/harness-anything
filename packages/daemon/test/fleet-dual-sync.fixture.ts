@@ -142,26 +142,27 @@ export async function dualSyncFixture(
     quotaBytes: replicaQuota,
     workspaceRoot: workspace(nodeId),
   });
-  const residentStreams = new Map<NodeId, { readonly close: () => Promise<void> }>(
-    nodes.map(
-      (nodeId) =>
-        [
-          nodeId,
-          startResidentReplicaSync({
-            hostname: "127.0.0.1",
-            port: center.port,
-            ca: cert,
-            servername: "localhost",
+  const closers: Array<() => unknown> = [],
+    residentStreams = new Map<NodeId, { readonly close: () => Promise<void> }>(
+      nodes.map(
+        (nodeId) =>
+          [
             nodeId,
-            credential: `secret-${nodeId}`,
-            readAccessToken: owners.readAccessToken(nodeId),
-            repoId: "dual-repo",
-            viewRoot: edgeRoot(nodeId),
-            diskQuotaBytes: replicaQuota,
-          }),
-        ] as const,
-    ),
-  );
+            startResidentReplicaSync({
+              hostname: "127.0.0.1",
+              port: center.port,
+              ca: cert,
+              servername: "localhost",
+              nodeId,
+              credential: `secret-${nodeId}`,
+              readAccessToken: owners.readAccessToken(nodeId),
+              repoId: "dual-repo",
+              viewRoot: edgeRoot(nodeId),
+              diskQuotaBytes: replicaQuota,
+            }),
+          ] as const,
+      ),
+    );
   await Promise.all(
     nodes.map((nodeId) =>
       catchUpReplica({
@@ -277,7 +278,11 @@ export async function dualSyncFixture(
     },
     git,
     owners,
+    track: (close: () => unknown) => {
+      closers.push(close);
+    },
     close: async () => {
+      for (const close of closers.splice(0).reverse()) await close();
       await Promise.all([...residentStreams.values()].map((stream) => stream.close()));
       residentStreams.clear();
       await center.close();

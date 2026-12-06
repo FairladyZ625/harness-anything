@@ -69,7 +69,7 @@ test(
     await catchUpReplica(replica);
     applyFleetMirrorCut(viewRoot, fixture.subject.repoId, workspaceRoot, "pull");
     const sync = startResidentReplicaSync(replica);
-    t.after(() => sync.close());
+    fixture.track(() => sync.close());
     let emit: ((text: string) => void) | undefined, exit: ((code: number | null) => void) | undefined;
     const notified: string[] = [];
     const runtime = openFleetEdgeRuntime({
@@ -108,7 +108,7 @@ test(
         },
       }),
     });
-    t.after(() => runtime.close());
+    fixture.track(() => runtime.close());
     const started = await runtime.run("repo.agentRuntime.spawn", {
       taskId: fixture.subject.taskId,
       runtimeInstanceId: definition.instanceId,

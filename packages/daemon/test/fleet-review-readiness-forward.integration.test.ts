@@ -22,7 +22,6 @@ test(
   { timeout: 120_000 },
   async (t) => {
     const probeRoot = mkdtempSync(path.join(tmpdir(), "ha-review-readiness-probe-"));
-    t.after(() => removeTempRepository(probeRoot));
     const installation = {
       installationId: definition.installationId,
       kindId: definition.kindId,
@@ -54,6 +53,7 @@ test(
       repoId = "lease-repo",
       taskId = "task-forward-review-readiness",
       executionId = "execution-forward-review-readiness";
+    f.track(() => removeTempRepository(probeRoot));
     await registerFixtureRuntimeInstance(f.host, repoId, localAuthFixture(), {
       instanceId: definition.instanceId,
       name: "Forward review runtime",
@@ -122,7 +122,7 @@ test(
       viewRoot: edge.viewRoot,
       diskQuotaBytes: 64 * 1024 * 1024,
     });
-    t.after(() => sync.close());
+    f.track(() => sync.close());
     registerBootstrappedDaemonRepo({
       repoId,
       canonicalRoot: edge.edgeRoot,

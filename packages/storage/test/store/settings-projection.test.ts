@@ -43,24 +43,33 @@ test(rebuildTitle, async () => {
         occurredAt: "2026-08-27T01:00:00.000Z",
       });
 
-    eventStore.append(bundle);
-    projection.apply(bundle.event, bundle.plan);
-    await eventStore.settlePendingMaterialization();
-    assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), candidate);
-    assert.deepEqual(projection.getEntity("settings", "repository")?.value, repositorySettings(settings));
-    assert.equal(projection.readDocument("harness.yaml").document?.body, candidate);
+    try {
+      eventStore.append(bundle);
+      projection.apply(bundle.event, bundle.plan);
+      await eventStore.settlePendingMaterialization();
+      assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), candidate);
+      assert.deepEqual(projection.getEntity("settings", "repository")?.value, repositorySettings(settings));
+      assert.equal(projection.readDocument("harness.yaml").document?.body, candidate);
 
-    const liveRow = projection.getEntity("settings", "repository"),
-      liveDocument = projection.readDocument("harness.yaml").document;
-    projection.close();
-    const cold = makeTaskProjection({
-      rootDir,
-      eventStore,
-      projectionPath: path.join(rootDir, ".harness/cache/settings-cold.sqlite"),
-    });
-    assert.equal(cold.rebuild().watermark, 1);
-    assert.deepEqual(cold.getEntity("settings", "repository"), liveRow);
-    assert.deepEqual(cold.readDocument("harness.yaml").document, liveDocument);
+      const liveRow = projection.getEntity("settings", "repository"),
+        liveDocument = projection.readDocument("harness.yaml").document;
+      projection.close();
+      const cold = makeTaskProjection({
+        rootDir,
+        eventStore,
+        projectionPath: path.join(rootDir, ".harness/cache/settings-cold.sqlite"),
+      });
+      try {
+        assert.equal(cold.rebuild().watermark, 1);
+        assert.deepEqual(cold.getEntity("settings", "repository"), liveRow);
+        assert.deepEqual(cold.readDocument("harness.yaml").document, liveDocument);
+      } finally {
+        cold.close();
+      }
+    } finally {
+      projection.close();
+      await eventStore.drain();
+    }
   });
 });
 
@@ -86,10 +95,14 @@ test("Settings publication rejects a candidate that also mutates layout, WIP, or
         occurredAt: "2026-08-27T01:00:00.000Z",
       });
 
-    assert.throws(() => eventStore.append(bundle), /exact harness\.yaml claim and write plan/u);
-    assert.equal(eventStore.read().revision, 0);
-    assert.equal(eventStore.readCommandOutcome(bundle.event.opId), null);
-    assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), original);
+    try {
+      assert.throws(() => eventStore.append(bundle), /exact harness\.yaml claim and write plan/u);
+      assert.equal(eventStore.read().revision, 0);
+      assert.equal(eventStore.readCommandOutcome(bundle.event.opId), null);
+      assert.equal(readFileSync(path.join(rootDir, "harness/harness.yaml"), "utf8"), original);
+    } finally {
+      await eventStore.drain();
+    }
   });
 });
 
@@ -187,6 +200,8 @@ function initRepo(rootDir: string): string {
   git(rootDir, "init", "--quiet");
   git(rootDir, "config", "user.name", "Settings Projection Test");
   git(rootDir, "config", "user.email", "settings-projection@example.invalid");
+  git(rootDir, "config", "gc.auto", "0");
+  git(rootDir, "config", "maintenance.auto", "false");
   git(rootDir, "add", "harness/harness.yaml");
   git(rootDir, "commit", "--quiet", "-m", "fixture base");
   return body;

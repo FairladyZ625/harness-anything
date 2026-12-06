@@ -29,6 +29,7 @@ type FleetFixture = Awaited<ReturnType<typeof fleetNodeClaimFixture>>;
 export async function fleetEdgeHostFixture(
   t: TestContext,
   f: Pick<FleetFixture, "root" | "repo"> & {
+    readonly track?: (close: () => unknown) => void;
     readonly center: Pick<FleetFixture["center"], "port">;
     readonly owners: { readonly url: string; readonly keycloak: Pick<FleetFixture["owners"]["keycloak"], "fetch"> };
   },
@@ -183,10 +184,13 @@ export async function fleetEdgeHostFixture(
       ...(!options.useConfiguredIdentity ? { loginAuthority: fixtureLoginAuthority } : {}),
     }),
   });
+  const rpcServers = new Set<ReturnType<typeof createJsonRpcProtocolServer>>();
   let closePromise: Promise<void> | null = null;
   const close = (): Promise<void> => {
     if (closePromise) return closePromise;
     closePromise = (async () => {
+      for (const server of rpcServers) server.close();
+      rpcServers.clear();
       try {
         await host.close();
       } catch (cause) {
@@ -204,10 +208,10 @@ export async function fleetEdgeHostFixture(
     })();
     return closePromise;
   };
+  f.track?.(close);
   t.after(close);
   if (options.waitForAttachments !== false) await host.attachmentsSettled();
-  const rpcServers = new Set<ReturnType<typeof createJsonRpcProtocolServer>>(),
-    createRpc = () => {
+  const createRpc = () => {
       const rpc = createJsonRpcProtocolServer({
         host,
         build: daemonBuildStamp(),
@@ -228,9 +232,6 @@ export async function fleetEdgeHostFixture(
       return rpc;
     },
     rpc = createRpc();
-  t.after(() => {
-    for (const server of rpcServers) server.close();
-  });
   await rpc.handle({
     jsonrpc: "2.0",
     id: 0,

@@ -242,7 +242,6 @@ function buildRichLedger(rootDir, repoId, extraTaskCount = 120) {
 test("tuned offline rebuild overrides catchUpLimit: 32 to bulk 4096 with byte-identical stateDigest and full index parity", async (t) => {
   await withTempStoreAsync(async (rootDir) => {
     const { eventStore, totalRevisions } = buildRichLedger(rootDir, "s1-tuning-parity", 120);
-    t.after(() => eventStore.drain());
 
     const incrementalPath = path.join(rootDir, ".harness/cache/incremental.sqlite");
     const rebuiltPath = path.join(rootDir, ".harness/cache/rebuilt.sqlite");
@@ -317,88 +316,91 @@ test("tuned offline rebuild overrides catchUpLimit: 32 to bulk 4096 with byte-id
     } finally {
       incremental.close();
       rebuilt.close();
+      await eventStore.drain();
     }
   });
 });
 
-test("post-rebuild adopted connection restores online PRAGMAs and releases EXCLUSIVE lock for concurrent readers and writers", async (t) => {
+test("post-rebuild adopted connection restores online PRAGMAs and releases EXCLUSIVE lock for concurrent readers and writers", async () => {
   await withTempStoreAsync(async (rootDir) => {
     const { eventStore, totalRevisions } = buildRichLedger(rootDir, "s1-tuning-pragmas", 20);
-    t.after(() => eventStore.drain());
-
-    const projection = makeTaskProjection({
-      rootDir,
-      eventStore,
-      catchUpLimit: 32,
-    });
     try {
-      const receipt = projection.rebuild();
-      assert.equal(receipt.watermark, totalRevisions);
-
-      // Keep projection open (connection is adopted) and inspect its live PRAGMA settings.
-      const livePragmas = withDatabase(projection.path, eventStore.readHead, (db) => ({
-        lockingMode: String(db.prepare("PRAGMA locking_mode").get().locking_mode).toLowerCase(),
-        journalMode: String(db.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase(),
-        synchronous: Number(db.prepare("PRAGMA synchronous").get().synchronous),
-        mmapSize: Number(db.prepare("PRAGMA mmap_size").get().mmap_size),
-        cacheSize: Number(db.prepare("PRAGMA cache_size").get().cache_size),
-        tempStore: Number(db.prepare("PRAGMA temp_store").get().temp_store),
-      }));
-      assert.deepEqual(livePragmas, {
-        lockingMode: "normal",
-        journalMode: "wal",
-        synchronous: 2,
-        mmapSize: 0,
-        cacheSize: -2000,
-        tempStore: 0,
+      const projection = makeTaskProjection({
+        rootDir,
+        eventStore,
+        catchUpLimit: 32,
       });
+      try {
+        const receipt = projection.rebuild();
+        assert.equal(receipt.watermark, totalRevisions);
 
-      // Concurrent query-only session on the same path while adopted connection remains open must not hit SQLITE_BUSY.
-      const queryOnlyWatermark = withQueryOnlyDatabaseSession(projection.path, eventStore.readHead, (db) =>
-        Number(db.prepare("SELECT watermark FROM projection_meta WHERE singleton = 1").get().watermark),
+        // Keep projection open (connection is adopted) and inspect its live PRAGMA settings.
+        const livePragmas = withDatabase(projection.path, eventStore.readHead, (db) => ({
+          lockingMode: String(db.prepare("PRAGMA locking_mode").get().locking_mode).toLowerCase(),
+          journalMode: String(db.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase(),
+          synchronous: Number(db.prepare("PRAGMA synchronous").get().synchronous),
+          mmapSize: Number(db.prepare("PRAGMA mmap_size").get().mmap_size),
+          cacheSize: Number(db.prepare("PRAGMA cache_size").get().cache_size),
+          tempStore: Number(db.prepare("PRAGMA temp_store").get().temp_store),
+        }));
+        assert.deepEqual(livePragmas, {
+          lockingMode: "normal",
+          journalMode: "wal",
+          synchronous: 2,
+          mmapSize: 0,
+          cacheSize: -2000,
+          tempStore: 0,
+        });
+
+        // Concurrent query-only session on the same path while adopted connection remains open must not hit SQLITE_BUSY.
+        const queryOnlyWatermark = withQueryOnlyDatabaseSession(projection.path, eventStore.readHead, (db) =>
+          Number(db.prepare("SELECT watermark FROM projection_meta WHERE singleton = 1").get().watermark),
+        );
+        assert.equal(queryOnlyWatermark, totalRevisions);
+        closeQueryOnlyReader(projection.path);
+
+        // Independent read-only and read-write SQLite connections must also open and read/write cleanly.
+        const ro = new DatabaseSync(projection.path, { readOnly: true });
+        try {
+          const count = Number(ro.prepare("SELECT COUNT(*) AS count FROM task_snapshot").get().count);
+          assert.equal(count, 21);
+        } finally {
+          ro.close();
+        }
+        const rw = new DatabaseSync(projection.path);
+        try {
+          rw.exec("BEGIN IMMEDIATE; ROLLBACK");
+        } finally {
+          rw.close();
+        }
+      } finally {
+        projection.close();
+      }
+
+      // Error path: if replay throws inside withRebuildDatabase, exclusive lock and handle are cleanly released.
+      const failedPath = path.join(rootDir, ".harness/cache/failed-rebuild.sqlite");
+      assert.throws(
+        () =>
+          withRebuildDatabase(
+            failedPath,
+            eventStore.readHead,
+            () => {
+              throw new Error("simulated replay abort");
+            },
+            () => undefined,
+          ),
+        /simulated replay abort/u,
       );
-      assert.equal(queryOnlyWatermark, totalRevisions);
-      closeQueryOnlyReader(projection.path);
-
-      // Independent read-only and read-write SQLite connections must also open and read/write cleanly.
-      const ro = new DatabaseSync(projection.path, { readOnly: true });
+      const probe = new DatabaseSync(failedPath);
       try {
-        const count = Number(ro.prepare("SELECT COUNT(*) AS count FROM task_snapshot").get().count);
-        assert.equal(count, 21);
+        const mode = String(probe.prepare("PRAGMA locking_mode").get().locking_mode).toLowerCase();
+        assert.equal(mode, "normal");
+        probe.exec("BEGIN IMMEDIATE; ROLLBACK");
       } finally {
-        ro.close();
-      }
-      const rw = new DatabaseSync(projection.path);
-      try {
-        rw.exec("BEGIN IMMEDIATE; ROLLBACK");
-      } finally {
-        rw.close();
+        probe.close();
       }
     } finally {
-      projection.close();
-    }
-
-    // Error path: if replay throws inside withRebuildDatabase, exclusive lock and handle are cleanly released.
-    const failedPath = path.join(rootDir, ".harness/cache/failed-rebuild.sqlite");
-    assert.throws(
-      () =>
-        withRebuildDatabase(
-          failedPath,
-          eventStore.readHead,
-          () => {
-            throw new Error("simulated replay abort");
-          },
-          () => undefined,
-        ),
-      /simulated replay abort/u,
-    );
-    const probe = new DatabaseSync(failedPath);
-    try {
-      const mode = String(probe.prepare("PRAGMA locking_mode").get().locking_mode).toLowerCase();
-      assert.equal(mode, "normal");
-      probe.exec("BEGIN IMMEDIATE; ROLLBACK");
-    } finally {
-      probe.close();
+      await eventStore.drain();
     }
   });
 });
@@ -409,7 +411,6 @@ test("SQL continuity fast-path skips readBatch on contiguous ledgers and accurat
   // Positive control: contiguous SQLite ledger uses verifyRevisionContinuity without calling readBatch during discardDatabase.
   await withTempStoreAsync(async (rootDir) => {
     const { eventStore, totalRevisions } = buildRichLedger(rootDir, "s1-continuity-ok", 10);
-    t.after(() => eventStore.drain());
 
     const seed = makeTaskProjection({ rootDir, eventStore });
     seed.catchUp();
@@ -447,6 +448,7 @@ test("SQL continuity fast-path skips readBatch on contiguous ledgers and accurat
       assert.deepEqual(validationProgress[0], { applied: totalRevisions, total: totalRevisions });
     } finally {
       projection.close();
+      await eventStore.drain();
     }
   });
 
@@ -470,27 +472,30 @@ test("SQL continuity fast-path skips readBatch on contiguous ledgers and accurat
     }
 
     const reader = makeTaskEventReader({ repoId: "s1-continuity-mid-gap", rootDir });
-    t.after(() => reader.drain());
-    assert.deepEqual(reader.verifyRevisionContinuity(totalRevisions), {
-      continuous: false,
-      missingRange: { from: 5, to: 7 },
-    });
-
-    const brokenProjection = makeTaskProjection({ rootDir, eventStore: reader });
     try {
-      assert.throws(
-        () => brokenProjection.rebuild(),
-        (error) => {
-          assert.equal(error.code, "invalid_store");
-          assert.deepEqual(error.missingRange, { from: 5, to: 7 });
-          assert.equal(error.cacheWatermark, totalRevisions);
-          assert.equal(error.eventStreamHead, totalRevisions);
-          return true;
-        },
-      );
-      assert.deepEqual(readFileSync(projection.path), retained, "original task.sqlite must be retained on gap");
+      assert.deepEqual(reader.verifyRevisionContinuity(totalRevisions), {
+        continuous: false,
+        missingRange: { from: 5, to: 7 },
+      });
+
+      const brokenProjection = makeTaskProjection({ rootDir, eventStore: reader });
+      try {
+        assert.throws(
+          () => brokenProjection.rebuild(),
+          (error) => {
+            assert.equal(error.code, "invalid_store");
+            assert.deepEqual(error.missingRange, { from: 5, to: 7 });
+            assert.equal(error.cacheWatermark, totalRevisions);
+            assert.equal(error.eventStreamHead, totalRevisions);
+            return true;
+          },
+        );
+        assert.deepEqual(readFileSync(projection.path), retained, "original task.sqlite must be retained on gap");
+      } finally {
+        brokenProjection.close();
+      }
     } finally {
-      brokenProjection.close();
+      await reader.drain();
     }
   });
 
@@ -514,25 +519,28 @@ test("SQL continuity fast-path skips readBatch on contiguous ledgers and accurat
     }
 
     const reader = makeTaskEventReader({ repoId: "s1-continuity-start-gap", rootDir });
-    t.after(() => reader.drain());
-    assert.deepEqual(reader.verifyRevisionContinuity(totalRevisions), {
-      continuous: false,
-      missingRange: { from: 1, to: 2 },
-    });
-
-    const brokenProjection = makeTaskProjection({ rootDir, eventStore: reader });
     try {
-      assert.throws(
-        () => brokenProjection.rebuild(),
-        (error) => {
-          assert.equal(error.code, "invalid_store");
-          assert.deepEqual(error.missingRange, { from: 1, to: 2 });
-          return true;
-        },
-      );
-      assert.deepEqual(readFileSync(projection.path), retained);
+      assert.deepEqual(reader.verifyRevisionContinuity(totalRevisions), {
+        continuous: false,
+        missingRange: { from: 1, to: 2 },
+      });
+
+      const brokenProjection = makeTaskProjection({ rootDir, eventStore: reader });
+      try {
+        assert.throws(
+          () => brokenProjection.rebuild(),
+          (error) => {
+            assert.equal(error.code, "invalid_store");
+            assert.deepEqual(error.missingRange, { from: 1, to: 2 });
+            return true;
+          },
+        );
+        assert.deepEqual(readFileSync(projection.path), retained);
+      } finally {
+        brokenProjection.close();
+      }
     } finally {
-      brokenProjection.close();
+      await reader.drain();
     }
   });
 
@@ -565,28 +573,30 @@ test("SQL continuity fast-path skips readBatch on contiguous ledgers and accurat
     await eventStore.drain();
 
     const reader = makeTaskEventReader({ repoId: "s1-continuity-head-short", rootDir });
-    t.after(() => reader.drain());
-    readable = reader;
-    assert.deepEqual(reader.verifyRevisionContinuity(inflatedCoverage), {
-      continuous: false,
-      missingRange: { from: totalRevisions + 1, to: inflatedCoverage },
-    });
+    try {
+      readable = reader;
+      assert.deepEqual(reader.verifyRevisionContinuity(inflatedCoverage), {
+        continuous: false,
+        missingRange: { from: totalRevisions + 1, to: inflatedCoverage },
+      });
 
-    const rejectsShortHead = (error) => {
-      assert.equal(error.code, "invalid_store");
-      assert.deepEqual(error.missingRange, { from: totalRevisions + 1, to: inflatedCoverage });
-      assert.equal(error.eventStreamHead, totalRevisions);
-      return true;
-    };
-    assert.throws(() => projection.rebuild(), rejectsShortHead);
-    assert.throws(() => makeTaskProjection({ rootDir, eventStore: reader }), rejectsShortHead);
-    assert.deepEqual(readFileSync(projection.path), retained);
+      const rejectsShortHead = (error) => {
+        assert.equal(error.code, "invalid_store");
+        assert.deepEqual(error.missingRange, { from: totalRevisions + 1, to: inflatedCoverage });
+        assert.equal(error.eventStreamHead, totalRevisions);
+        return true;
+      };
+      assert.throws(() => projection.rebuild(), rejectsShortHead);
+      assert.throws(() => makeTaskProjection({ rootDir, eventStore: reader }), rejectsShortHead);
+      assert.deepEqual(readFileSync(projection.path), retained);
+    } finally {
+      await reader.drain();
+    }
   });
 
   // Fallback control: EventStreamPort without verifyRevisionContinuity uses readBatch and detects gaps.
   await withTempStoreAsync(async (rootDir) => {
     const { eventStore, totalRevisions } = buildRichLedger(rootDir, "s1-continuity-fallback", 5);
-    t.after(() => eventStore.drain());
 
     const seed = makeTaskProjection({ rootDir, eventStore });
     seed.catchUp();
@@ -626,6 +636,7 @@ test("SQL continuity fast-path skips readBatch on contiguous ledgers and accurat
       assert.deepEqual(readFileSync(seed.path), retained);
     } finally {
       projection.close();
+      await eventStore.drain();
     }
   });
 });

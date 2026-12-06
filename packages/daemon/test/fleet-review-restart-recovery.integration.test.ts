@@ -84,7 +84,7 @@ for (const persistedIdentity of ["valid", "expired", "foreign-person"] as const)
         },
       });
     let runtime = createRuntime();
-    t.after(() => runtime.close());
+    fixture.track(() => runtime.close());
     const spawned = await runtime.run("repo.agentRuntime.spawn", {
       taskId: created.taskId,
       role: "reviewer",

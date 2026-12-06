@@ -86,7 +86,7 @@ test(
         };
       },
     });
-    t.after(() => runtime.close());
+    fixture.track(() => runtime.close());
     const spawned = await runtime.run("repo.agentRuntime.spawn", {
       taskId: created.taskId,
       role: "reviewer",
@@ -310,8 +310,9 @@ test(
           assert.equal(result.outcome, "applied", JSON.stringify(result));
         },
       });
-    t.after(async () => {
-      await Promise.all([nodeOneLoop.close(), nodeTwoLoop.close(), nodeOneRuntime.close(), nodeTwoRuntime.close()]);
+    fixture.track(async () => {
+      await Promise.all([nodeOneLoop.close(), nodeTwoLoop.close()]);
+      await Promise.all([nodeOneRuntime.close(), nodeTwoRuntime.close()]);
     });
     const before = makeTaskEventReader({ repoId: "dual-repo", rootDir: fixture.repo })
       .read()
@@ -513,7 +514,7 @@ test(
         };
       },
     });
-    t.after(() => runtime.close());
+    fixture.track(() => runtime.close());
     const spawn = (key: string, executionId?: string, role = "reviewer") =>
       runtime.run("repo.agentRuntime.spawn", {
         taskId: created.taskId,
