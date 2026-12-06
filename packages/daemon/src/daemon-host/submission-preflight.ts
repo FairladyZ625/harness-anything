@@ -10,7 +10,12 @@ function localPrettierAvailable(repositoryRoot: string): boolean {
     createRequire(path.join(repositoryRoot, "package.json")).resolve("prettier/bin/prettier.cjs");
     return true;
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === "MODULE_NOT_FOUND")
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      (error.code === "MODULE_NOT_FOUND" || error.code === "ERR_PACKAGE_PATH_NOT_EXPORTED")
+    )
       return false;
     throw error;
   }
