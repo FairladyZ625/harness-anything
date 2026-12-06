@@ -215,7 +215,7 @@ test("stored effort reaches launch flags for agy and config.toml for codex when 
       "--output-format",
       "stream-json",
       "--print-timeout",
-      "120m",
+      "0",
       "--model",
       "gemini-3.1-pro-low",
       "--dangerously-skip-permissions",

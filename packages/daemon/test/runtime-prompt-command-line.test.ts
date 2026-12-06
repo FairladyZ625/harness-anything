@@ -29,7 +29,7 @@ function instanceConfig(kindId: "agy" | "zcode"): RuntimeInstanceConfig {
   };
 }
 
-test("agy keeps the task prompt off the command line", () => {
+test("agy keeps prompts off argv and disables the per-turn wall-clock cutoff", () => {
   const args = launchArgs(instanceConfig("agy"), "model-a", hostilePrompt, undefined, null, "bypass", false);
   // stdin print mode (measured 2026-10-24: piped stdin without -p logs the stdin prompt
   // length) is the whole delivery; nothing prompt-derived may join a command line.
@@ -37,7 +37,7 @@ test("agy keeps the task prompt off the command line", () => {
     "--output-format",
     "stream-json",
     "--print-timeout",
-    "120m",
+    "0",
     "--model",
     "model-a",
     "--dangerously-skip-permissions",

@@ -1693,7 +1693,7 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
     runtime: {
       subscriptionProbeTimeoutMs: { status: 5_000, standard: 10_000, extended: 15_000, modelListing: 60_000 },
       unsettledTurnMaxContinuations: 3,
-      nativePrintTimeout: "120m",
+      nativePrintTimeout: "0",
       recoveryStuckAfterMs: 2 * 60_000,
       workspaceActivityIntervalMs: 1_000,
       handoffLifetimeMs: 86_400_000,
