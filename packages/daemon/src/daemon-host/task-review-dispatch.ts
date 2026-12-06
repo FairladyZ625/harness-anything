@@ -1360,9 +1360,9 @@ export async function dispatchInReviewCutReview(
   // dispatches one.
   if (reverify.kind === "owner-verify" && typeof action.reviewer !== "string") {
     const warning =
-        `Task ${taskId}'s previous blocking findings are all owner-verify and adopted; no reviewer was dispatched. ` +
-        `The task owner verifies the fixes and continues with ha task complete ${taskId} --consent ` +
-        `--rationale <what was verified>.`;
+      `Task ${taskId}'s previous blocking findings are all owner-verify and adopted; no reviewer was dispatched. ` +
+      `The task owner verifies the fixes and continues with ha task complete ${taskId} --consent ` +
+      `--rationale <what was verified>.`;
     return {
       step: {
         ...receipt,

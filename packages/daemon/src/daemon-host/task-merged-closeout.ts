@@ -38,15 +38,7 @@ export function mergedCloseoutCandidates(cell: Pick<TaskQueryCell, "rootDir" | "
           taskId,
           executionId: execution.executionId,
           consented,
-          commands: [
-            ...(consented
-              ? []
-              : approved.map(
-                  (review) =>
-                    `ha task complete ${taskId} --consent`,
-                )),
-            `ha task complete ${taskId}`,
-          ],
+          commands: [...(consented ? [] : [`ha task complete ${taskId} --consent`]), `ha task complete ${taskId}`],
         },
       ];
     })

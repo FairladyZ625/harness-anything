@@ -189,14 +189,15 @@ ha gui
 ## Task branch publishing and direct-push protection
 
 A task whose output is a repository change runs in a Harness-managed worktree
-on the branch named after the task. The dispatched worker commits there, then
-uses `ha task complete` to prepare and freeze the delivery before `ha task push`
-publishes the branch and PR through the daemon-held credential:
+on the branch named after the task. The dispatched worker commits and submits
+the delivery. The owner advances review and completion with `ha task complete`.
+Publish the submitted branch and PR through the daemon-held credential:
 
 ```bash
-ha task complete <task-id>    # prepare and freeze the delivery
+ha task submit <task-id>      # freeze the worker delivery
 ha task push <task-id> --body-file <path> # create/update the PR with repository-authored Markdown
 gh pr checks <task-id> --watch  # block until the PR head's checks settle
+ha task complete <task-id>    # resume owner review and closeout
 ```
 
 Pending checks are never read as green. A reviewer confirms with

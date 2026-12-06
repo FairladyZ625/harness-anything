@@ -456,26 +456,6 @@ export function makeRepoCellCommandRunner(
       return pending
         .catch((error) => failAction(context, action, binding, error, queuedDecision))
         .then(async (receipt) => {
-          const continueWrite: RepoCellContinuationWrite = async (nextAction, nextBinding, work) =>
-            (work
-              ? await enqueueRuntimePublication(
-                  context,
-                  "runtime-run",
-                  nextAction,
-                  nextBinding,
-                  work as unknown as (
-                    authorized: RepoCellBinding,
-                  ) => Promise<import("./protocol/json-rpc-types.ts").JsonObject>,
-                )
-              : await enqueueCommand(
-                  nextAction,
-                  nextBinding,
-                  undefined,
-                  false,
-                  undefined,
-                  undefined,
-                  false,
-                )) as WriteReceiptDraft;
           if (
             continueOnApplied &&
             "outcome" in receipt &&
@@ -631,11 +611,31 @@ export function makeRepoCellCommandRunner(
               if (consentAuthorization.outcome === "denied") {
                 const denied = context.rejected(
                   context.operationId(action, binding, context.input.repoId, revision),
-                  consentAuthorization.code ?? "authorization_denied",
+                  consentAuthorization.reasonCodes[0] ?? "authorization_denied",
                 );
                 return async () => withAuthorizationDecision(denied, consentAuthorization!);
               }
             }
+            const continueWrite: RepoCellContinuationWrite = async (nextAction, nextBinding, work) =>
+              (work
+                ? await enqueueRuntimePublication(
+                    context,
+                    "runtime-run",
+                    nextAction,
+                    nextBinding,
+                    work as unknown as (
+                      authorized: RepoCellBinding,
+                    ) => Promise<import("./protocol/json-rpc-types.ts").JsonObject>,
+                  )
+                : await enqueueCommand(
+                    nextAction,
+                    nextBinding,
+                    undefined,
+                    false,
+                    undefined,
+                    undefined,
+                    false,
+                  )) as WriteReceiptDraft;
             const submissionSteps: WriteReceipt[] = [];
             if (
               action.kind === "task-complete" &&
@@ -713,8 +713,13 @@ export function makeRepoCellCommandRunner(
               );
               return {
                 ...receipt,
-                ...(submissionSteps.length
-                  ? { steps: [...submissionSteps, ...((receipt as WriteReceiptDraft).steps ?? [])] }
+                ...(submissionSteps.length || "steps" in receipt
+                  ? {
+                      steps: [
+                        ...submissionSteps,
+                        ...((receipt as WriteReceiptDraft & { readonly steps?: readonly WriteReceipt[] }).steps ?? []),
+                      ],
+                    }
                   : {}),
                 ...(warnings.length ? { warnings: [...(receipt.warnings ?? []), ...warnings] } : {}),
               };
@@ -809,6 +814,26 @@ export function makeRepoCellCommandRunner(
       : receipt;
   };
   const enqueueCommand = run;
+  const continueWrite: RepoCellContinuationWrite = async (nextAction, nextBinding, work) =>
+    (work
+      ? await enqueueRuntimePublication(
+          context,
+          "runtime-run",
+          nextAction,
+          nextBinding,
+          work as unknown as (
+            authorized: RepoCellBinding,
+          ) => Promise<import("./protocol/json-rpc-types.ts").JsonObject>,
+        )
+      : await enqueueCommand(
+          nextAction,
+          nextBinding,
+          undefined,
+          false,
+          undefined,
+          undefined,
+          false,
+        )) as WriteReceiptDraft;
   return async (
     action: RepoTaskAction,
     binding: RepoCellBinding,

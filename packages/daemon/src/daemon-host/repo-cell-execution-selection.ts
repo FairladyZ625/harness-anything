@@ -270,9 +270,7 @@ export function reviewConsentSelection(
             })),
     );
   const names = candidates.map((value) => `${value.executionId}/${value.reviewId}`),
-    commands = candidates.map(
-      () => `ha task complete ${taskId} --consent`,
-    ),
+    commands = candidates.map(() => `ha task complete ${taskId} --consent`),
     next = `Run ha task complete ${taskId}; consent requires a current recorded approved Review.`;
   throw cellCodedError(
     "invalid_command",

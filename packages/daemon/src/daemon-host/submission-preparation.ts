@@ -35,7 +35,8 @@ export async function prepareTaskSubmission(
 ): Promise<(action: RepoTaskAction, binding: RepoCellBinding) => Promise<WriteReceiptDraft>> {
   const taskId = context.extracted.requiredCellText(action.taskId, "taskId"),
     settling =
-      action.kind === "task-settle" || action.kind === "task-complete" ||
+      action.kind === "task-settle" ||
+      action.kind === "task-complete" ||
       (action.asOwner === true && action.amend !== true),
     submitAction = { ...action, kind: "task-submit", ...(settling ? { asOwner: false } : {}) },
     steps: WriteReceiptDraft[] = [];

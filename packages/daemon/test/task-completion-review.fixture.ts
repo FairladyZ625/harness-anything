@@ -668,6 +668,7 @@ export async function fixture(
   return {
     root,
     packagePath,
+    worktree: () => boundWorktree(root),
     launches,
     disableInstances: () => {
       instancesAvailable = false;
@@ -723,7 +724,9 @@ export async function fixture(
       });
       assert.equal(created.outcome, "applied", JSON.stringify(created));
       await waitForFixturePublication(cell, created.opId, owner);
-      return String((created as Record<string, unknown>).packagePath);
+      const extraPackage = String((created as Record<string, unknown>).packagePath);
+      await realizeTaskPlanFixture(root, extraPackage, (planPath) => run({ kind: "doc-submit", paths: [planPath] }));
+      return extraPackage;
     },
     submitExtraTask: async (extraTaskId: string, extraExecutionId: string) => {
       const created = await run({

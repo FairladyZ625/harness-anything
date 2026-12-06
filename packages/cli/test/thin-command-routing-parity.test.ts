@@ -1588,7 +1588,12 @@ test("all public commands expose the canonical structured input facet", () => {
     assert.equal(fromFile.conflictsWith?.includes("--json-input"), true, `${id}: file conflict`);
     assert.equal(jsonInput.conflictsWith?.includes("--from-file"), true, `${id}: inline conflict`);
   }
-  assert.equal(daemonProtocolCommands.some((command) => command.id === "task-review-consent"), false);
+  const internalConsent = daemonProtocolCommands.find((command) => command.id === "task-review-consent");
+  assert.equal(internalConsent && "internal" in internalConsent && internalConsent.internal, true);
+  assert.equal(
+    thinCliCommands.some((command) => command.id === "task-review-consent"),
+    false,
+  );
   const taskSubmit = daemonProtocolCommands.find((command) => command.id === "task-submit");
   assert.ok(taskSubmit);
   for (const name of ["--from-file", "--json-input"])

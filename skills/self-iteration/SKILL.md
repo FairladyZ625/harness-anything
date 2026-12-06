@@ -12,7 +12,8 @@ deletions it costs. A proposal that only adds is rejected.
 ## When this runs
 
 - **Inside the delivery, before you complete.** Write the proposal while your round still holds the
-  lease, then let `ha task complete` carry it. This is the only moment _you_ can run it: once the cut
+  lease, then let `ha task submit` carry it. The task owner advances review and completion with
+  `ha task complete`. This is the only moment _you_ can run it: once the cut
   is submitted, a task-bound implementation dispatch to the same task is refused
   (`execution_frozen`), and once the task is `done` there is no lease to dispatch under at all. A
   proposal written after submit would never be produced, so treat this as a closeout step and not a

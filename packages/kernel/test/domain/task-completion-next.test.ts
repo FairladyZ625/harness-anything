@@ -71,8 +71,8 @@ test("completion observes an already dispatched reviewer and preserves dispatch 
   assert.equal(activeRetry.next?.action, "ha task dispatches task-1");
 });
 
-// A task whose work already happened outside Harness has no execution to submit: the blocker
-// must hand over the settle chain instead of reading as a dead end (task_b6896bab owner-done).
+// A task whose work already happened outside Harness has no execution to submit: completion
+// starts the lifecycle and carries it through submission (task_b6896bab owner-done).
 test("a never-started task names the evidence-and-settle chain, a started one keeps the plain message", () => {
   const neverStarted = taskCompletionNext(at(1), context);
   assert.equal(neverStarted.blocker?.code, "not_in_review");
@@ -90,7 +90,7 @@ test("completion next is one pure judgment across lifecycle and unavailable-inpu
     ready = at(5);
   const cases = [
     ["planned", at(1), context, "not_in_review", "ha task start task-1"],
-    ["active own lease", active, context, "not_in_review", "ha task submit task-1"],
+    ["active own lease", active, context, "not_in_review", "ha task complete task-1"],
     [
       "active other lease",
       {
@@ -105,7 +105,7 @@ test("completion next is one pure judgment across lifecycle and unavailable-inpu
       },
       context,
       "not_in_review",
-      "ha task submit task-1",
+      "ha task complete task-1",
     ],
     [
       "planned work root derives its status instead of starting an execution",
@@ -391,10 +391,7 @@ test("a recorded changes_requested review guides the owner's disposition instead
     paths: ["tasks/task-1/INDEX.md"],
     currentDocuments: [],
   })[0]!.body;
-  assert.match(
-    index,
-    /ha task rework task-1/u,
-  );
+  assert.match(index, /ha task rework task-1/u);
   assert.doesNotMatch(index, /dispatch-review/u);
   // Without any recorded review the dispatch guidance stands.
   assert.equal(taskCompletionNext(at(3), context).next?.action, "ha task dispatch-review task-1");
@@ -433,10 +430,7 @@ test("completion readiness asks only for consent when an approved review has fin
     result = taskCompletionNext(escalated, context);
 
   assert.equal(result.blocker?.code, "consent_missing");
-  assert.equal(
-    result.next!.action,
-    "ha task complete task-1 --consent",
-  );
+  assert.equal(result.next!.action, "ha task complete task-1 --consent");
   assert.doesNotMatch(result.next!.action, /finding-id|finding-disposition/u);
 });
 
@@ -467,10 +461,7 @@ test("completion readiness does not enumerate findings when consent is missing",
     result = taskCompletionNext(escalated, context);
 
   assert.equal(result.blocker?.code, "consent_missing");
-  assert.equal(
-    result.next!.action,
-    "ha task complete task-1 --consent",
-  );
+  assert.equal(result.next!.action, "ha task complete task-1 --consent");
   assert.doesNotMatch(result.next!.action, /finding-id|finding-disposition/u);
 });
 
@@ -491,10 +482,7 @@ test("completion readiness does not require whole-review disposal for unclassifi
     result = taskCompletionNext(unclassified, context);
 
   assert.equal(result.blocker?.code, "consent_missing");
-  assert.equal(
-    result.next!.action,
-    "ha task complete task-1 --consent",
-  );
+  assert.equal(result.next!.action, "ha task complete task-1 --consent");
   assert.doesNotMatch(result.next!.action, /dispose|finding-id/u);
 });
 
@@ -526,14 +514,8 @@ test("consent guidance uses the completion state machine regardless of review co
         paths: ["tasks/task-1/INDEX.md"],
         currentDocuments: [],
       })[0]!.body;
-  assert.equal(
-    taskCompletionNext(single, context).next?.action,
-    "ha task complete task-1 --consent",
-  );
-  assert.match(
-    index(single),
-    /`ha task complete task-1 --consent`/u,
-  );
+  assert.equal(taskCompletionNext(single, context).next?.action, "ha task complete task-1 --consent");
+  assert.match(index(single), /`ha task complete task-1 --consent`/u);
   const several = taskCompletionNext(multiple, context).next!.action;
   assert.equal(several, "ha task complete task-1 --consent");
   assert.match(index(multiple), /`ha task complete task-1 --consent`/u);
@@ -587,8 +569,7 @@ test("an undisposed changes request prevents an approved review from reaching co
     },
     result = taskCompletionNext(conflicted, context);
   assert.equal(result.blocker?.code, "review_rejected");
-  // An approved review does exist on this cut, so the consent command names it and disposes the
-  // adverse verdict beside it.
+  // Consent cannot dispose a changes request as part of completion.
   assert.equal(
     result.next?.action,
     "ha task rework task-1 --reason <why the owner is returning this cut>; or supersede the task",

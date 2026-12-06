@@ -296,18 +296,21 @@ export async function completeTask(
               execution,
             })
           : undefined,
-        ownerVerifyReview = blocker.code === "review_pending" && route?.kind === "owner-verify"
-          ? route.reviews.at(-1)
-          : undefined,
-        review = ownerVerifyReview ??
-          (blocker.code === "consent_missing" && execution
+        ownerVerifyReview =
+          blocker.code === "review_pending" && route?.kind === "owner-verify" ? route.reviews.at(-1) : undefined,
+        review =
+          ownerVerifyReview ??
+          (blocker.code === "consent_missing" && execution && "gateRuns" in execution
             ? approvedReviewHistoryForExecution(current.snapshot.reviews, execution).at(-1)
             : undefined);
       if (review) {
         if (ownerVerifyReview && (typeof action.rationale !== "string" || !action.rationale.trim()))
           throw cell.cellCodedError("invalid_command", "Owner verification consent requires --rationale.");
         if (!ownerVerifyReview && action.rationale !== undefined)
-          throw cell.cellCodedError("invalid_command", "--rationale only applies to an owner-verified review disposition.");
+          throw cell.cellCodedError(
+            "invalid_command",
+            "--rationale only applies to an owner-verified review disposition.",
+          );
         const consent = await cell.lifecycleAction(
           {
             kind: "task-review-consent",

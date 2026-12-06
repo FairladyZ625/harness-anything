@@ -20,8 +20,9 @@ with no settlement action in the stream, the runtime settles it as `worker_stop`
 
 1. Write the progress or checkpoint conclusion into the task report or `ha task progress append`,
    then make the next tool call. Never end a turn on a status message.
-2. Keep working until one settlement action has actually run: `ha task complete <task-id>` for a
-   delivery, `ha task review-execution <task-id>` for a review, or `ha task escalate <task-id>
+2. Keep working until one settlement action has actually run: `ha task submit <task-id>` for an
+   implementation delivery, `ha task complete <task-id>` for an owner completion, `ha task
+   review-execution <task-id>` for a review, or `ha task escalate <task-id>
    --question "<question>" --option "<option>" --recommend "<recommendation>" --reason "<why
    blocked>"` when an owner ruling blocks the dispatch. Repeat `--option` for each choice.
    A file under `artifacts/rulings/<dispatch-id>.md` may carry supporting detail, but writing a

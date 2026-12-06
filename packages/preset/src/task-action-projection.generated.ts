@@ -459,6 +459,24 @@ export const taskActionDescriptorProjection = {
             required: false,
             cli: { name: "--execution-id", kind: "single", error: "invalid_field" },
           },
+          {
+            field: "consent",
+            type: "boolean",
+            required: false,
+            cli: { name: "--consent", kind: "boolean", error: "invalid_field" },
+          },
+          {
+            field: "rationale",
+            type: "string",
+            required: false,
+            cli: { name: "--rationale", kind: "single", error: "invalid_field" },
+          },
+          {
+            field: "reviewer",
+            type: "string",
+            required: false,
+            cli: { name: "--reviewer", kind: "single", error: "invalid_field" },
+          },
           { field: "ci", type: "string", required: false },
           {
             field: "resolvedBy",
@@ -497,7 +515,8 @@ export const taskActionDescriptorProjection = {
         exactlyOneOf: [],
       },
       explain:
-        "Complete; --resolved-by with rationale + Fact resolves a sibling or merged commit, replacing cancel + relate.",
+        "Advance the closeout state machine; --consent explicitly accepts a ready approved revi" +
+        "ew, while --resolved-by resolves a sibling or merged commit.",
       execution: {
         ingress: "task-complete",
         topology: "ledger-write",

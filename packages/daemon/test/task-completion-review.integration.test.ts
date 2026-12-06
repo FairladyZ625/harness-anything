@@ -35,7 +35,15 @@ function reviewerActor(runtimeSessionId: string) {
 }
 
 function runtimeSessionId(receipt: unknown): string {
-  const steps = ((receipt as Receipt).steps as readonly Receipt[] | undefined) ?? [];
+  const pending = [((receipt as Receipt).steps as readonly Receipt[] | undefined) ?? []],
+    steps: Receipt[] = [];
+  while (pending.length > 0) {
+    const next = pending.pop()!;
+    for (const step of next) {
+      steps.push(step);
+      pending.push((step.steps as readonly Receipt[] | undefined) ?? []);
+    }
+  }
   const session = steps.find((step) => typeof step.runtimeSessionId === "string")?.runtimeSessionId;
   assert.equal(typeof session, "string", JSON.stringify(receipt));
   return session;
@@ -159,6 +167,13 @@ test("complete starts submission, reports its reviewer dispatch, and accepts con
   });
   try {
     await f.install();
+    writeFileSync(
+      path.join(f.root, "harness", f.packagePath, "closeout.md"),
+      "# Closeout\n\n## Summary\n\nReviewed delivery.\n\n## Verification\n\nREADME bytes checked.\n\n" +
+        "## Residual Risk\n\nNone.\n\n## Same Mechanism Elsewhere\n\nReview dispatch retry.\n",
+    );
+    const closeout = await f.run({ kind: "doc-submit", paths: [`${f.packagePath}/closeout.md`] });
+    assert.equal(closeout.outcome, "applied", JSON.stringify(closeout));
     const waiting = (await f.complete(true)) as Receipt;
     assert.equal(waiting.outcome, "op_rejected", JSON.stringify(waiting));
     assert.equal(f.launches.length, 1, "complete dispatches one independent reviewer");
@@ -299,15 +314,12 @@ test("complete keeps the lightweight path free of review and consent", async () 
     const advised = (await f.run({ kind: "task-dispatch-review", taskIds: [taskId] })) as Receipt;
     assert.equal(advised.outcome, "op_rejected", JSON.stringify(advised));
     assert.match(String(advised.rejectionExplanation), /has no automatic review requirement; its cut lifted review/u);
-    const head = execFileSync("git", ["-C", path.join(f.root, ".worktrees", taskId), "rev-parse", "HEAD"], {
+    const head = execFileSync("git", ["-C", f.worktree(), "rev-parse", "HEAD"], {
       encoding: "utf8",
     }).trim();
     execFileSync("git", ["-C", f.root, "update-ref", "refs/remotes/origin/main", head]);
-    assert.equal(
-      ((await f.run({ kind: "task-annotate", taskId, executionId, note: `merge_commit_sha:${head}` })) as Receipt)
-        .outcome,
-      "applied",
-    );
+    const annotation = (await f.run({ kind: "task-annotate", taskId, executionId, note: `merge_commit_sha:${head}` })) as Receipt;
+    assert.equal(annotation.outcome, "applied", JSON.stringify(annotation));
     // Once merged, the lifted profile completes straight off submitted; no verdict is owed.
     const completed = (await f.complete()) as Receipt;
     assert.equal(completed.outcome, "applied", JSON.stringify(completed));
@@ -524,6 +536,9 @@ test("the rework budget stops the loop and leaves the cut to the owner", async (
       /rework budget is exhausted/u,
       "the capped receipt names the owner's disposition lanes",
     );
+    assert.match(String(JSON.stringify(capped?.warnings ?? [])), /ha task rework task-completion-review/u);
+    assert.match(String(JSON.stringify(capped?.warnings ?? [])), /supersede the task/u);
+    assert.doesNotMatch(String(JSON.stringify(capped?.warnings ?? [])), /ha task complete .*--consent --rationale/u);
   } finally {
     await f.close();
   }
@@ -624,11 +639,24 @@ test.skip("sibling complete refuses unfinished sources and missing facts, then c
 
 test("a done lightweight source without independent review cannot resolve a sibling", async () => {
   const f = await fixture(false, true, true, false, false, {
+    guiDelivery: true,
     create: { riskTier: "low" },
   });
   try {
     await f.createPlannedTask("task-unreviewed-target");
+    const initial = (await f.complete()) as Receipt;
+    assert.equal(initial.outcome, "op_rejected", JSON.stringify(initial));
+    const head = execFileSync("git", ["-C", f.worktree(), "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    execFileSync("git", ["-C", f.root, "update-ref", "refs/remotes/origin/main", head]);
+    assert.equal(
+      ((await f.run({ kind: "task-annotate", taskId, executionId, note: `merge_commit_sha:${head}` })) as Receipt)
+        .outcome,
+      "applied",
+    );
     assert.equal((await f.complete()).outcome, "applied");
+    assert.deepEqual(await taskStatus(f), { status: "done", iteration: 0 });
     const fact = f.events().find((event) => event.type === "fact_recorded");
     assert.ok(fact?.type === "fact_recorded");
     const result = await f.run({

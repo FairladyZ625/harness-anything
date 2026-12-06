@@ -100,9 +100,7 @@ export function completionStopped(
     gateChecks: gateChecks(snapshot, executionId),
     next:
       blocker.code === "consent_missing"
-        ? [
-            { ...blocker.next, action: `ha task complete ${String(snapshot.task?.taskId ?? "<task-id>")} --consent` },
-          ]
+        ? [{ ...blocker.next, action: `ha task complete ${String(snapshot.task?.taskId ?? "<task-id>")} --consent` }]
         : [blocker.next],
     steps,
     stoppedAt: blocker.code,

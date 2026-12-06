@@ -156,13 +156,14 @@ ha gui
 ## 任务分支发布与 direct-push 保护
 
 产出为仓库变更的任务在 Harness 管理的工作树中运行，分支以任务标识命名。被派工的
-worker 在其中提交，再用 `ha task complete` 准备并冻结交付，随后用 `ha task push`
-经 daemon 代持凭据发布分支与 PR：
+worker 在其中提交并冻结交付；owner 用 `ha task complete` 推进评审与销账。再用
+`ha task push` 经 daemon 代持凭据发布分支与 PR：
 
 ```bash
-ha task complete <task-id>    # 准备并冻结交付
+ha task submit <task-id>      # 冻结 worker 交付
 ha task push <task-id> --body-file <path> # 经 daemon 创建或更新 PR，并提交仓库正文
 gh pr checks <task-id> --watch  # 阻塞到 PR head 的检查出结论
+ha task complete <task-id>    # 继续 owner 评审与销账
 ```
 
 等待中的检查绝不读作绿。评审用 `gh pr view <task-id> --json headRefOid` 确认 checks

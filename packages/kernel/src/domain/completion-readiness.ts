@@ -12,11 +12,7 @@ import {
 } from "./closeout-readiness.ts";
 import type { FrozenCompletionContract } from "./completion-contract.ts";
 import type { CloseoutGate } from "./settings-closeout.ts";
-import {
-  reviewsForExecution,
-  type ReviewDispositionV1,
-  type ReviewV1,
-} from "./review.ts";
+import { reviewsForExecution, type ReviewDispositionV1, type ReviewV1 } from "./review.ts";
 import { disposedReviewIdsForSubmission } from "./review-consent-validity.ts";
 import { reviewReverifyRoute } from "./review-reverify.ts";
 import { submissionDigest, type ExecutionV1 } from "./execution.ts";
