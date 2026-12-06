@@ -10,14 +10,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { makeTaskEventReader } from "@harness-anything/storage";
-import { OPAQUE_TEXTUAL_POLICY_ID, RAW_ARTIFACT_POLICY_ID, sha256Bytes } from "@harness-anything/kernel";
+import { OPAQUE_TEXTUAL_POLICY_ID, RAW_ARTIFACT_POLICY_ID, sha256Bytes, sha256Text } from "@harness-anything/kernel";
 import { readEdgeDocWorkspace } from "../src/daemon-host/fleet-edge-doc-read.ts";
+import { makeRepoReadRuntime } from "../src/daemon-host/repo-read-runtime.ts";
 import {
   locateFleetMirrorView,
   scanFleetMirrorWorktree,
   type FleetMirrorView,
 } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { dualSyncFixture } from "./fleet-dual-sync.fixture.ts";
+import { catchUpReplica } from "./replica-catch-up.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 // Real shape of the row: valid UTF-8 (a NUL byte decodes) written under the opaque textual policy.
@@ -803,3 +805,155 @@ test("an edge doc-status reports a stray non-member as inapplicable, like the ce
     removeTempRepository(root);
   }
 });
+
+test(
+  "remote-edge doc-submit succeeds for first-time and unmaterialized-baseline docs while preserving base_blob_changed conflicts",
+  { timeout: 90_000 },
+  async (t) => {
+    const fixture = await dualSyncFixture();
+    t.after(() => fixture.close());
+
+    await fixture.edgeDocSync("node-one");
+    await fixture.edgeDocSync("node-two");
+
+    // 1. Genuine first-time center write (`base === undefined` -> `baseBlobSha256: null`).
+    const firstBody = "# Brand-new edge skill\n\nAuthored on remote-edge before existing on center.\n";
+    fixture.writeWorktree("node-one", "skills/first-time/SKILL.md", firstBody);
+    const firstSubmit = await fixture.edgeTask("node-one", {
+      kind: "doc-submit",
+      paths: ["harness/skills/first-time/SKILL.md"],
+      pathCoordinate: "workspace",
+    });
+    assert.equal(firstSubmit.outcome, "applied", JSON.stringify(firstSubmit));
+    await fixture.waitPublished(String(firstSubmit.opId));
+    const shownFirst = await fixture.centerRun({ kind: "doc-show", path: "skills/first-time/SKILL.md" });
+    assert.equal(shownFirst.outcome, "applied", JSON.stringify(shownFirst));
+    assert.equal(shownFirst.evidence, firstBody);
+
+    // 2. Unmaterialized baseline (`skills/gui-acceptance/SKILL.md` shape): center holds v1,
+    // while node-one had pre-existing local edits so applyCanonicalTree omitted the path from
+    // `.harness/fleet-materialized.json` `entries`.
+    const centerGuiV1 = "# GUI acceptance v1 on center\n";
+    const localGuiEdited = "# GUI acceptance edited locally before edge materialization\n";
+    fixture.writeWorktree("node-one", "skills/gui-acceptance/SKILL.md", localGuiEdited);
+    const centerGuiPath = path.join(fixture.repo, "harness/skills/gui-acceptance/SKILL.md");
+    mkdirSync(path.dirname(centerGuiPath), { recursive: true });
+    writeFileSync(centerGuiPath, centerGuiV1);
+    const seededCenterGui = await fixture.centerRun({
+      kind: "doc-submit",
+      paths: ["skills/gui-acceptance/SKILL.md"],
+    });
+    assert.equal(seededCenterGui.outcome, "applied", JSON.stringify(seededCenterGui));
+    await fixture.waitPublished(String(seededCenterGui.opId));
+
+    await fixture.edgeDocSync("node-one");
+    const nodeOneChannel = fixture.channel("node-one");
+    const marker = JSON.parse(
+      readFileSync(path.join(nodeOneChannel.workspaceRoot, ".harness/fleet-materialized.json"), "utf8"),
+    ) as { readonly entries?: Record<string, string> };
+    assert.equal(
+      Object.hasOwn(marker.entries ?? {}, "skills/gui-acceptance/SKILL.md"),
+      false,
+      "dirty pre-existing file must be omitted from fleet-materialized.json entries",
+    );
+
+    // Agent-attributed remote-edge reads (`action.executor` present without execution credential)
+    // must bind & strip `executor` and report center's sha256 as baseBlobSha256.
+    const readRuntime = makeRepoReadRuntime({
+      repoId: "dual-repo",
+      rootDir: nodeOneChannel.workspaceRoot,
+      mode: "remote-edge",
+      edgeConfig: () => ({
+        schema: "fleet-edge-config/v1",
+        repoId: "dual-repo",
+        host: nodeOneChannel.host,
+        port: nodeOneChannel.port,
+        caPath: nodeOneChannel.caPath,
+        servername: nodeOneChannel.servername,
+        nodeId: "node-one",
+        credential: nodeOneChannel.credential,
+        viewRoot: nodeOneChannel.viewRoot,
+        quotaBytes: nodeOneChannel.quotaBytes,
+      }),
+    });
+    try {
+      const edgeBinding = {
+        actor: { principal: { personId: nodeOneChannel.principalId }, executor: null },
+        source: "local" as const,
+        sessionEnvironment: { HARNESS_ACTOR: "agent:carbon-high" },
+      };
+      const edgeShow = (await readRuntime.run(
+        {
+          kind: "doc-show",
+          path: "skills/gui-acceptance/SKILL.md",
+          executor: { kind: "agent", id: "runtime-session:runtime_probe" },
+        } as never,
+        edgeBinding,
+      )) as Record<string, unknown>;
+      assert.equal(edgeShow.outcome, "applied", JSON.stringify(edgeShow));
+      assert.equal(edgeShow.evidence, centerGuiV1);
+
+      const edgeStatus = (await readRuntime.run(
+        {
+          kind: "doc-status",
+          paths: ["skills/gui-acceptance/SKILL.md"],
+          executor: { kind: "agent", id: "carbon-high" },
+        } as never,
+        edgeBinding,
+      )) as { readonly outcome?: string; readonly rows?: readonly Record<string, unknown>[] };
+      assert.equal(edgeStatus.outcome, "applied", JSON.stringify(edgeStatus));
+      assert.equal(edgeStatus.rows?.[0]?.baseBlobSha256, sha256Text(centerGuiV1));
+    } finally {
+      await readRuntime.close();
+    }
+
+    const unmaterializedSubmit = await fixture.edgeTask("node-one", {
+      kind: "doc-submit",
+      paths: ["harness/skills/gui-acceptance/SKILL.md"],
+      pathCoordinate: "workspace",
+    });
+    assert.equal(unmaterializedSubmit.outcome, "applied", JSON.stringify(unmaterializedSubmit));
+    await fixture.waitPublished(String(unmaterializedSubmit.opId));
+    const shownAfterEdgeSubmit = await fixture.centerRun({
+      kind: "doc-show",
+      path: "skills/gui-acceptance/SKILL.md",
+    });
+    assert.equal(shownAfterEdgeSubmit.evidence, localGuiEdited);
+
+    // 3. Negative control: when `.harness/fleet-materialized.json` records a prior base sha
+    // while center advances concurrently, `marker.entries[logical]` wins over `view.entries`
+    // and center rejects with `base_blob_changed`.
+    await fixture.edgeDocSync("node-two");
+    const centerGuiV3 = "# GUI acceptance v3 written concurrently on center\n";
+    writeFileSync(centerGuiPath, centerGuiV3);
+    const centerAdvance = await fixture.centerRun({
+      kind: "doc-submit",
+      paths: ["skills/gui-acceptance/SKILL.md"],
+    });
+    assert.equal(centerAdvance.outcome, "applied", JSON.stringify(centerAdvance));
+    await fixture.waitPublished(String(centerAdvance.opId));
+
+    await fixture.stopResidentSync("node-two");
+    const nodeTwoChannel = fixture.channel("node-two");
+    await catchUpReplica({
+      hostname: nodeTwoChannel.host,
+      port: nodeTwoChannel.port,
+      ca: readFileSync(nodeTwoChannel.caPath),
+      servername: nodeTwoChannel.servername,
+      nodeId: "node-two",
+      credential: nodeTwoChannel.credential,
+      readAccessToken: nodeTwoChannel.readAccessToken,
+      repoId: "dual-repo",
+      viewRoot: nodeTwoChannel.viewRoot,
+      diskQuotaBytes: nodeTwoChannel.quotaBytes,
+    });
+    fixture.writeWorktree("node-two", "skills/gui-acceptance/SKILL.md", "# Stale concurrent edit from node-two\n");
+    const staleSubmit = await fixture.edgeTask("node-two", {
+      kind: "doc-submit",
+      paths: ["harness/skills/gui-acceptance/SKILL.md"],
+      pathCoordinate: "workspace",
+    });
+    assert.equal(staleSubmit.outcome, "op_rejected", JSON.stringify(staleSubmit));
+    assert.equal(staleSubmit.code, "base_blob_changed", JSON.stringify(staleSubmit));
+  },
+);

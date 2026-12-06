@@ -1,13 +1,13 @@
 import { hash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 import { GIT_HISTORY_FORMAT, parseGitHistory } from "@harness-anything/application/internal/queries/file-trace-read.ts";
 import { makeTaskProjectionReader } from "@harness-anything/storage/projection";
 import { loadEvalCases } from "../evals/closeout-reviewer/run-eval.mjs";
+import { resolveRetroProjectionTarget } from "./lib/projection-target.mjs";
 import {
   SanitizeError,
   findRetroPrivateLeakage,
@@ -277,60 +277,8 @@ function resolveSinceIso(sinceOption, now = new Date()) {
   return new Date(parsed).toISOString();
 }
 
-function readJsonQuiet(filePath) {
-  if (!existsSync(filePath)) return null;
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-function discoverRemoteEdgeProjectionPath(canonicalRoot) {
-  const userRoot = process.env.HARNESS_DAEMON_USER_ROOT || path.join(os.homedir(), ".harness");
-  const registry = readJsonQuiet(path.join(userRoot, "registry.json"));
-  const normalizedTarget = path.resolve(canonicalRoot).toLowerCase();
-  const repo = (registry?.repos ?? []).find(
-    (entry) =>
-      typeof entry?.canonicalRoot === "string" &&
-      path.resolve(entry.canonicalRoot).toLowerCase() === normalizedTarget &&
-      entry.mode === "remote-edge",
-  );
-  if (!repo?.repoId) return null;
-  // Read only structural locator fields (viewRoot, nodeId); never access credentials.
-  const edgeCfg = readJsonQuiet(path.join(userRoot, "fleet", "edge", repo.repoId, "fleet-edge.json"));
-  if (typeof edgeCfg?.viewRoot !== "string" || typeof edgeCfg?.nodeId !== "string") return null;
-  const viewDir = path.join(edgeCfg.viewRoot, "repos", repo.repoId, "views", edgeCfg.nodeId);
-  const current = readJsonQuiet(path.join(viewDir, "current.json"));
-  if (typeof current?.id !== "string" || current.id.trim() === "") return null;
-  const candidate = path.join(viewDir, "generations", current.id, ".harness", "cache", "task.sqlite");
-  return existsSync(candidate) ? candidate : null;
-}
-
-function resolveProjectionPath(canonicalRoot, explicitProjectionPath) {
-  if (explicitProjectionPath) {
-    const resolved = path.resolve(explicitProjectionPath);
-    if (!existsSync(resolved)) {
-      throw new ExtractError(`Projection file not found: ${resolved}`, EXIT_INVALID_INPUT, "projection_not_found");
-    }
-    return resolved;
-  }
-  const localPath = path.join(canonicalRoot, ".harness", "cache", "task.sqlite");
-  if (existsSync(localPath)) {
-    const reader = makeTaskProjectionReader({ rootDir: canonicalRoot, projectionPath: localPath });
-    try {
-      if (reader.withSession((queries) => queries.readCut().watermark) > 0) return localPath;
-    } catch {
-      // Fall through to remote-edge replica discovery.
-    } finally {
-      reader.close();
-    }
-  }
-  return discoverRemoteEdgeProjectionPath(canonicalRoot);
-}
-
-function readTasksFromProjection(projectionPath, canonicalRoot, sinceIso, maxTasksScan, checkBudget) {
-  const reader = makeTaskProjectionReader({ rootDir: canonicalRoot, projectionPath });
+function readTasksFromProjection(target, sinceIso, maxTasksScan, checkBudget) {
+  const reader = makeTaskProjectionReader({ rootDir: target.rootDir, projectionPath: target.projectionPath });
   const records = [];
   let watermark = 0;
   try {
@@ -791,11 +739,15 @@ function extractFromSnapshot(snapshot, options, checkBudget = () => false) {
 function extractFromLiveRepo(options, checkBudget) {
   const { repoRoot, projectionPath, sinceIso, splitSalt, maxPositives, maxTasksScan } = options;
   const gitRoot = resolveCanonicalGitRoot(repoRoot);
-  const resolvedProjection = resolveProjectionPath(gitRoot, projectionPath);
+  const resolvedProjection = resolveRetroProjectionTarget(
+    gitRoot,
+    projectionPath,
+    (message, code) => new ExtractError(message, EXIT_INVALID_INPUT, code),
+  );
 
   const { reverts, revertedCommitShas } = extractRevertCandidatesFromGit(gitRoot, sinceIso, checkBudget);
   const ledger = resolvedProjection
-    ? readTasksFromProjection(resolvedProjection, gitRoot, sinceIso, maxTasksScan, checkBudget)
+    ? readTasksFromProjection(resolvedProjection, sinceIso, maxTasksScan, checkBudget)
     : { records: [], watermark: null };
 
   const candidateShas = reverts.map((r) => r.revertedSha);

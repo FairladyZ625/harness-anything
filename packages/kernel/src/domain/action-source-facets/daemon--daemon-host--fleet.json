@@ -801,13 +801,6 @@
         "order": 582
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/command-protocol.ts#declaredActionFields.add:0b27a6e0a07f0301b68223e092535d8a",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
-        "order": 593
-      },
-      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/command-protocol.ts#measureFleetTransferPayload.count:8b72c96f7861d8ea23311416e19f2829",
         "route": "daemon-local-state",
         "role": "technical-port",

@@ -17,13 +17,12 @@
 import { spawnSync } from "node:child_process";
 import { hash as cryptoHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import process from "node:process";
 import { parseArgs } from "node:util";
 import { makeTaskProjectionReader } from "@harness-anything/storage/projection";
 import { allowlistJsonPolicies } from "../gates/allowlist-path-existence.mjs";
 import { DEFAULT_MAX_QUARANTINE_DAYS } from "../test-quarantine.mjs";
+import { resolveRetroProjectionTarget } from "./lib/projection-target.mjs";
 import { SanitizeError, rejectPrivateLeakage, sanitizeText } from "./lib/sanitize.mjs";
 import {
   RETRO_AUDIT_REPORT_SCHEMA,
@@ -116,50 +115,8 @@ function resolveCanonicalGitRoot(repoRoot) {
   return path.basename(commonDir) === ".git" ? path.dirname(commonDir) : path.resolve(repoRoot);
 }
 
-function discoverRemoteEdgeProjectionPath(canonicalRoot) {
-  const userRoot = process.env.HARNESS_DAEMON_USER_ROOT || path.join(os.homedir(), ".harness");
-  const registry = readJsonQuiet(path.join(userRoot, "registry.json"));
-  const normalizedTarget = path.resolve(canonicalRoot).toLowerCase();
-  const repo = (registry?.repos ?? []).find(
-    (entry) =>
-      typeof entry?.canonicalRoot === "string" &&
-      path.resolve(entry.canonicalRoot).toLowerCase() === normalizedTarget &&
-      entry.mode === "remote-edge",
-  );
-  if (!repo?.repoId) return null;
-  const edgeCfg = readJsonQuiet(path.join(userRoot, "fleet", "edge", repo.repoId, "fleet-edge.json"));
-  if (typeof edgeCfg?.viewRoot !== "string" || typeof edgeCfg?.nodeId !== "string") return null;
-  const viewDir = path.join(edgeCfg.viewRoot, "repos", repo.repoId, "views", edgeCfg.nodeId);
-  const current = readJsonQuiet(path.join(viewDir, "current.json"));
-  if (typeof current?.id !== "string" || current.id.trim() === "") return null;
-  const candidate = path.join(viewDir, "generations", current.id, ".harness", "cache", "task.sqlite");
-  return existsSync(candidate) ? candidate : null;
-}
-
-function resolveProjectionPath(canonicalRoot, explicitProjectionPath) {
-  if (explicitProjectionPath) {
-    const resolved = path.resolve(explicitProjectionPath);
-    if (!existsSync(resolved)) {
-      throw new AuditError(`Projection file not found: ${resolved}`, EXIT_INVALID_INPUT, "projection_not_found");
-    }
-    return resolved;
-  }
-  const localPath = path.join(canonicalRoot, ".harness", "cache", "task.sqlite");
-  if (existsSync(localPath)) {
-    const reader = makeTaskProjectionReader({ rootDir: canonicalRoot, projectionPath: localPath });
-    try {
-      if (reader.withSession((queries) => queries.readCut().watermark) > 0) return localPath;
-    } catch {
-      // Fall through to remote-edge replica discovery.
-    } finally {
-      reader.close();
-    }
-  }
-  return discoverRemoteEdgeProjectionPath(canonicalRoot);
-}
-
-function loadLedgerFromProjection(projectionPath, canonicalRoot, sinceIso, quarantineOwnerIds) {
-  const reader = makeTaskProjectionReader({ rootDir: canonicalRoot, projectionPath });
+function loadLedgerFromProjection(target, sinceIso, quarantineOwnerIds) {
+  const reader = makeTaskProjectionReader({ rootDir: target.rootDir, projectionPath: target.projectionPath });
   const tasks = [];
   const taskStatuses = {};
   let decisions = [];
@@ -828,11 +785,14 @@ export function runAudit(options = {}) {
         : [];
 
     const canonicalRoot = resolveCanonicalGitRoot(repoRoot);
-    const projectionPath = resolveProjectionPath(canonicalRoot, options.projectionPath);
-    if (projectionPath) {
+    const projectionTarget = resolveRetroProjectionTarget(
+      canonicalRoot,
+      options.projectionPath,
+      (message, code) => new AuditError(message, EXIT_INVALID_INPUT, code),
+    );
+    if (projectionTarget) {
       const ledger = loadLedgerFromProjection(
-        projectionPath,
-        canonicalRoot,
+        projectionTarget,
         sinceIso,
         quarantineEntries.map((entry) => entry.ownerTask).filter(Boolean),
       );
