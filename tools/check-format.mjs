@@ -66,8 +66,16 @@ function readCommitBlobs(rootDir, commit, candidates) {
   return blobs;
 }
 
+function hasFormatWarning(output, file) {
+  const normalizedFile = file.replaceAll("\\", "/");
+  return output
+    .split(/\r?\n/u)
+    .some((line) => line.startsWith("[warn] ") && line.slice(7).replaceAll("\\", "/") === normalizedFile);
+}
+
 function checkCommitBlobs(rootDir, prettierBin, blobs) {
-  const dirty = [];
+  const dirty = [],
+    errors = [];
   for (const { filePath, body } of blobs) {
     const result = spawnSync(
       process.execPath,
@@ -79,18 +87,25 @@ function checkCommitBlobs(rootDir, prettierBin, blobs) {
         windowsHide: true,
       },
     );
+    const output = `${result.stdout?.toString("utf8") ?? ""}${result.stderr?.toString("utf8") ?? ""}`.trim();
     if (result.status === 1) dirty.push(`[warn] ${filePath}`);
-    else if (result.status !== 0)
-      return { ok: false, status: 2, skipped: false, output: `Prettier could not check ${filePath}.` };
+    else if (result.status !== 0 || /^\[error\]/mu.test(output))
+      errors.push(output || `Prettier could not check ${filePath}.`);
   }
-  return dirty.length === 0
-    ? {
-        ok: true,
-        status: 0,
-        skipped: false,
-        output: "Checking formatting...\nAll matched files use Prettier code style!",
-      }
-    : { ok: false, status: 1, skipped: false, output: `Checking formatting...\n${dirty.join("\n")}` };
+  if (dirty.length)
+    return {
+      ok: false,
+      status: 1,
+      skipped: false,
+      output: ["Checking formatting...", ...dirty, ...errors].join("\n"),
+    };
+  if (errors.length) return { ok: false, status: 2, skipped: false, output: errors.join("\n") };
+  return {
+    ok: true,
+    status: 0,
+    skipped: false,
+    output: "Checking formatting...\nAll matched files use Prettier code style!",
+  };
 }
 
 export function checkFormat({
@@ -149,11 +164,14 @@ export function checkFormat({
       windowsHide: true,
     },
   );
+  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`.trim(),
+    formatFailed =
+      result.status === 1 || (result.status === 2 && selectedFiles?.some((file) => hasFormatWarning(output, file)));
   return {
     ok: result.status === 0,
-    status: result.status,
+    status: formatFailed ? 1 : result.status,
     skipped: false,
-    output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim(),
+    output,
   };
 }
 

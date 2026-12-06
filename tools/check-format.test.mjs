@@ -33,6 +33,30 @@ function fixture(t) {
   return { root, write, run };
 }
 
+function mixedCommit(t) {
+  const f = fixture(t),
+    git = (...args) =>
+      spawnSync("git", args, {
+        cwd: f.root,
+        encoding: "utf8",
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@example.com",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@example.com",
+        },
+      });
+  f.write("src/a-syntax-error.ts", "export const broken = ;\n");
+  f.write("src/b-unformatted.ts", "export const value={a:1};\n");
+  assert.equal(git("init", "-q").status, 0);
+  git("branch", "-M", "main");
+  assert.equal(git("add", "src/a-syntax-error.ts", "src/b-unformatted.ts").status, 0);
+  assert.equal(git("commit", "-qm", "test: commit mixed format errors").status, 0);
+  return { f, commit: git("rev-parse", "HEAD").stdout.trim() };
+}
+
 const DIRTY = "const value={a:1,b:2};\n";
 const CLEAN = "const value = { a: 1, b: 2 };\n";
 
@@ -86,6 +110,7 @@ test("a fixture without Prettier degrades with an explicit warning", (t) => {
   const result = spawnSync(process.execPath, [localChecker, "--files", "src/dirty.ts"], {
     cwd: f.root,
     encoding: "utf8",
+    env: { ...process.env, NODE_PATH: "" },
   });
 
   assert.equal(result.status, 0, result.stderr);
@@ -185,4 +210,29 @@ test("commit mode checks committed blobs even when the checkout remains on main"
   const accepted = f.run(["--commit", cleanCommit, "--files", "src/existing.ts", "src/edge-added.ts"]);
   assert.equal(accepted.status, 0, accepted.output);
   assert.match(accepted.output, /2 changed file/u);
+});
+
+test("a batch with a parse error and an unformatted source keeps the format rejection", (t) => {
+  const { f, commit } = mixedCommit(t),
+    result = f.run(["--commit", commit, "--files", "src/a-syntax-error.ts", "src/b-unformatted.ts"]);
+
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /FORMAT_CHECK_FAILED/u);
+  assert.match(result.output, /src[\\/]b-unformatted\.ts/u);
+  assert.match(result.output, /prettier --write/u);
+  assert.match(result.output, /SyntaxError/u);
+});
+
+test("commit-blob checks collect format failures after a source parse error", (t) => {
+  const { f, commit } = mixedCommit(t);
+  f.write("src/a-syntax-error.ts", "export const clean = true;\n");
+  f.write("src/b-unformatted.ts", "export const clean = { value: true };\n");
+
+  const result = f.run(["--commit", commit, "--files", "src/a-syntax-error.ts", "src/b-unformatted.ts"]);
+
+  assert.equal(result.status, 1, result.output);
+  assert.match(result.output, /FORMAT_CHECK_FAILED/u);
+  assert.match(result.output, /src[\\/]b-unformatted\.ts/u);
+  assert.match(result.output, /prettier --write/u);
+  assert.match(result.output, /Expression expected/u);
 });
