@@ -22,7 +22,12 @@ test("daemon lifecycle command inputs and thin CLI parameters are projections of
   );
   assert.deepEqual(
     derivedTaskActionProtocolCommands.map(({ id }) => id),
-    actions.map(({ execution }) => execution?.ingress).filter((id) => id !== "task-review-consent"),
+    actions.map(({ execution }) => execution?.ingress),
+  );
+  assert.equal(
+    derivedTaskActionProtocolCommands.find(({ id }) => id === "task-review-consent")?.internal,
+    true,
+    "consent remains an internal lifecycle protocol action",
   );
   for (const action of actions) {
     if (action.execution?.ingress === "task-review-consent") continue;

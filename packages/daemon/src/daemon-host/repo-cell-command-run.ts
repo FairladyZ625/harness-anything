@@ -51,6 +51,7 @@ import {
 import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { dispatchTaskReview, prepareTaskReviewDispatch } from "./task-review-dispatch.ts";
 import { isAuthoredTreeUnmaterialized, settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
+import { validateFactStillHoldsAttestations } from "./repo-cell-task-progress.ts";
 
 const taskWritesWithProjectionSpecificNotFound = new Set(["task-annotate", "task-attest", "task-declare-executor"]);
 
@@ -644,6 +645,7 @@ export function makeRepoCellCommandRunner(
                 .read(action.taskId as string)
                 .snapshot.executions.some((execution) => execution.state === "submitted" && execution.submission)
             ) {
+              validateFactStillHoldsAttestations(context, action.factHolds);
               const settlementAction = { kind: "task-settle", taskId: action.taskId as string },
                 reviewAction =
                   typeof action.reviewer === "string"

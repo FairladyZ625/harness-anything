@@ -157,7 +157,7 @@ export async function completeTask(
       typeof action.executionId === "string" ? action.executionId : undefined,
     ),
     executionId = decision.executionId ?? "",
-    factRetirementAttestations = stillHoldsAttestations(cell, action.factHolds);
+    factRetirementAttestations = validateFactStillHoldsAttestations(cell, action.factHolds);
   if (
     !decision.executionId ||
     decision.blocker?.code === "projection_unknown" ||
@@ -363,8 +363,8 @@ export async function completeTask(
   );
 }
 
-function stillHoldsAttestations(
-  cell: RepoCellOperationalContext,
+export function validateFactStillHoldsAttestations(
+  cell: Pick<RepoCellOperationalContext, "cellCodedError">,
   value: unknown,
 ): readonly FactStillHoldsAttestation[] {
   if (value === undefined) return [];
