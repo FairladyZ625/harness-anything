@@ -1,7 +1,7 @@
 function Test-SourceElectronProcess {
   param(
     [Parameter(Mandatory = $true)][string]$ElectronBinary,
-    [Parameter(Mandatory = $true)][object[]]$Processes
+    [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Processes
   )
 
   $expectedPath = [IO.Path]::GetFullPath($ElectronBinary)

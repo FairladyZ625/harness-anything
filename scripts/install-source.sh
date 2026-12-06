@@ -118,10 +118,9 @@ if [ -n "$expected_ref" ]; then
     if retry_download 'Git fetch' git_download fetch --no-tags -- origin "${expected_sha:-$expected_ref}"; then
       expected_sha=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
     else
-      fetch_status=$?
       if ! retry_download 'Git fetch origin/main' git_download fetch --no-tags -- origin main; then
         printf 'Could not fetch %s or origin/main.\n' "$expected_ref" >&2
-        exit "$fetch_status"
+        exit 1
       fi
       expected_sha=$(git rev-parse --verify --quiet --end-of-options "$expected_ref^{commit}" || true)
       if [ -z "$expected_sha" ]; then

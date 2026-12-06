@@ -1137,7 +1137,9 @@ async function resolveUpgradeTarget(input: {
   readonly targetRef: string;
   readonly offline: boolean;
   readonly runGit: NonNullable<EdgeUpgradeOptions["runGit"]>;
-}): Promise<{ readonly ok: true; readonly commit: string } | { readonly ok: false; readonly code: string; readonly hint: string }> {
+}): Promise<
+  { readonly ok: true; readonly commit: string } | { readonly ok: false; readonly code: string; readonly hint: string }
+> {
   const localCommit = await resolveLocalGitCommit(input.runGit, input.installRoot, input.targetRef);
   if (localCommit) return { ok: true, commit: localCommit };
   if (input.offline) {
