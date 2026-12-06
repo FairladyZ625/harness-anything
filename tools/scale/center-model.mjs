@@ -114,10 +114,7 @@ export async function countRecordedTraffic(files) {
   let droppedLines = 0;
   for await (const row of readConnRecords(files)) {
     if (row.event === "dropped_lines") droppedLines += row.count;
-    if (
-      (row.event !== "request" && row.event !== "request_summary") ||
-      !row.command?.startsWith("center-bench-trace-")
-    )
+    if ((row.event !== "request" && row.event !== "request_summary") || !row.command?.startsWith("center-bench-trace-"))
       continue;
     const methods = (tagged[row.command] ??= {});
     methods[row.method] = (methods[row.method] ?? 0) + (row.event === "request_summary" ? row.count : 1);
