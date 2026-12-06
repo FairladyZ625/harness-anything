@@ -349,7 +349,11 @@ function overlayAuthoredOracle(
           vertical: decision.vertical ?? "software/coding",
           preset: decision.preset ?? "standard-task",
           decision_class: decision.decisionClass ?? "ordinary",
-          applies_json: JSON.stringify({ modules: decision.moduleKeys, productLines: decision.productLineKeys }),
+          applies_json: JSON.stringify({
+            modules: decision.moduleKeys,
+            productLines: decision.productLineKeys,
+            ...(decision.actionKeys === undefined ? {} : { actions: decision.actionKeys }),
+          }),
           proposer_json: JSON.stringify(migrationOracleActor.principal),
           arbiter_json: null,
           proposed_at: decision.proposedAt ?? null,

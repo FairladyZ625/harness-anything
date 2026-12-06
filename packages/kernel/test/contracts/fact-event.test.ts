@@ -776,6 +776,10 @@ test("#1546: a rejected Decision proposal names every field that is actually wro
     [{ vertical: "" }, /^vertical must be a non-empty string$/u],
     [{ decisionClass: "informal" }, /^decisionClass must be ordinary or standing_policy$/u],
     [{ appliesTo: { modules: ["kernel", "kernel"], productLines: [] } }, /^appliesTo must carry exactly/u],
+    [
+      { appliesTo: { modules: [], productLines: [], actions: ["task-submit", "task-submit"] } },
+      /^appliesTo must carry exactly/u,
+    ],
     [{ body: 7 }, /^body must be a string$/u],
     [{ chosen: [] }, /^chosen must be a non-empty array$/u],
     [{ claims: "none" }, /^claims must be an array$/u],
