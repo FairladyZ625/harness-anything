@@ -775,6 +775,7 @@ test(
       assert.match(String(warning.message), /continues serving the loaded build/u);
       assert.match(String(status.summary), /build drift/u);
       assert.doesNotMatch(String(status.summary), /Drain status/u);
+      assert.doesNotMatch(String(status.summary), /restarts on the disk build/u);
     } finally {
       await recovered?.stop();
       await daemon?.stop();
