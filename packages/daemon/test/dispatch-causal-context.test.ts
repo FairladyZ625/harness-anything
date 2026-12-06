@@ -5,6 +5,7 @@ import type { TaskProjection } from "@harness-anything/kernel";
 import {
   CAUSAL_CONTEXT_MAX_BYTES,
   assembleTaskCausalContext,
+  withCrossTaskSurfaceOverlaps,
   withLocalWorktreeCollisions,
 } from "../src/daemon-host/dispatch-causal-context.ts";
 
@@ -1221,4 +1222,26 @@ test("truncated dirty-worktree scans remain explicit in passive and edge dispatc
     assert.match(block ?? "", /<warning ref="worktree-scan" not-scanned="4">/u);
     assert.match(block ?? "", /4 managed worktrees were not scanned/u);
   }
+});
+
+test("cross-task overlap context is silent when empty and bounded when populated", () => {
+  assert.equal(withCrossTaskSurfaceOverlaps("existing", { overlaps: [], truncated: false }), "existing");
+  const result = withCrossTaskSurfaceOverlaps(null, {
+    overlaps: Array.from({ length: 20 }, (_, index) => ({
+      taskId: `task_${String(index).padStart(26, "a")}`,
+      title: `Concurrent task ${index} & related work`,
+      status: index % 2 === 0 ? "active" : "submitted",
+      confidence: index % 2 === 0 ? "high" : "low",
+      paths: Array.from({ length: 12 }, (_, pathIndex) => `packages/demo/${String(index)}/${String(pathIndex)}.ts`),
+    })),
+    truncated: true,
+  });
+  assert.ok(result !== null);
+  assertLineGrammar(result);
+  assert.ok(backgroundByteLength(result) <= CAUSAL_CONTEXT_MAX_BYTES);
+  assert.match(
+    result,
+    /<overlap ref="task\/task_[a-z0-9]{26}" title="Concurrent task 0 &amp; related work" status="active" confidence="high">/u,
+  );
+  assert.match(result, /<warning ref="task-overlap-scan">/u);
 });

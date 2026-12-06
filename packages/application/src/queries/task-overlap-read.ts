@@ -4,6 +4,7 @@ import { extractDeclaredWritePaths, isHotspotManifestPath } from "./file-trace-r
 import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.ts";
 
 export const MAX_OVERLAP_CANDIDATE_TASKS = 64;
+export const MAX_COMMITTED_BUNDLE_PATHS = 256;
 const MAX_RECEIPT_OVERLAP_CANDIDATE_TASKS = 12;
 const openWriteStates = replayTaskStatuses.filter(
   (state) => state === "active" || state === "submitted" || state === "in_review",
@@ -14,10 +15,12 @@ type RelatedTaskProjection = Pick<
   TaskProjectionQueries,
   "readTaskIndex" | "readTaskRelationsBySources" | "readTaskRelationsByTargets"
 >;
+type TaskOverlapSnapshot = ReturnType<TaskProjectionQueries["list"]>["rows"][number]["snapshot"];
 
 export type TaskOverlapProjection = RelatedTaskProjection &
   Pick<TaskProjectionQueries, "list"> &
-  Required<Pick<TaskProjectionQueries, "readDocumentBatch">>;
+  Pick<TaskProjectionQueries, "readDocument"> &
+  Partial<Pick<TaskProjectionQueries, "readDocumentBatch">>;
 
 export interface CrossTaskSurfaceOverlap {
   readonly taskId: string;
@@ -75,13 +78,19 @@ export function findCrossTaskSurfaceOverlaps(input: {
   const { candidates, truncated, reads } = readCandidates(projection, [...openWriteStates, "blocked"]);
   reads.unshift(selfRead);
   const peers = candidates.filter((row) => row.taskId !== taskId && row.taskClass !== "work");
-  const blockedIds = peers.filter((row) => row.status === "blocked").map((row) => row.taskId);
+  const snapshotIds = peers
+    .filter((row) => row.status === "blocked" || row.status === "submitted" || row.status === "in_review")
+    .map((row) => row.taskId);
+  const blockedIds = new Set(peers.filter((row) => row.status === "blocked").map((row) => row.taskId));
+  const snapshots = new Map<string, TaskOverlapSnapshot>();
   const blockedWithExecution = new Set<string>();
-  if (blockedIds.length > 0) {
-    const read = projection.list({ taskIds: blockedIds, decisionRelationsOnly: true, limit: blockedIds.length });
+  if (snapshotIds.length > 0) {
+    const read = projection.list({ taskIds: snapshotIds, decisionRelationsOnly: true, limit: snapshotIds.length });
     reads.push(read);
     for (const { taskId: id, snapshot } of read.rows) {
+      snapshots.set(id, snapshot);
       if (
+        blockedIds.has(id) &&
         snapshot.executions.some(
           (execution) =>
             isNativeExecution(execution) &&
@@ -104,10 +113,26 @@ export function findCrossTaskSurfaceOverlaps(input: {
   const ownPaths =
     input.planMarkdown === undefined ? (plans.get(taskId) ?? []) : extractDeclaredWritePaths(input.planMarkdown);
   const overlaps = unrelated.flatMap((row) => {
-    const match = matchSurfacePaths(ownPaths, plans.get(row.taskId) ?? []);
+    const committedPaths = committedBundlePaths(row, snapshots.get(row.taskId));
+    const match = matchSurfacePaths(ownPaths, [...(plans.get(row.taskId) ?? []), ...committedPaths.paths]);
     return match === null ? [] : [{ taskId: row.taskId, title: row.title, status: row.status, ...match }];
   });
-  return { overlaps: overlaps.sort((a, b) => confidenceRank[b.confidence] - confidenceRank[a.confidence]), truncated };
+  return {
+    overlaps: overlaps.sort((a, b) => confidenceRank[b.confidence] - confidenceRank[a.confidence]),
+    truncated: truncated || unrelated.some((row) => committedBundlePaths(row, snapshots.get(row.taskId)).truncated),
+  };
+}
+
+function committedBundlePaths(
+  task: TaskIndexProjectionRow,
+  snapshot: TaskOverlapSnapshot | undefined,
+): { readonly paths: readonly string[]; readonly truncated: boolean } {
+  if (task.status !== "submitted" && task.status !== "in_review") return { paths: [], truncated: false };
+  const execution = snapshot?.executions.find(
+    (entry) => isNativeExecution(entry) && entry.state === "submitted" && entry.iteration === snapshot.task?.iteration,
+  );
+  const paths = execution?.submission?.changedFiles ?? [];
+  return { paths: paths.slice(0, MAX_COMMITTED_BUNDLE_PATHS), truncated: paths.length > MAX_COMMITTED_BUNDLE_PATHS };
 }
 
 /** Both create receipts and write-surface overlap exclude dependency edges and the same task lineage. */
@@ -168,7 +193,9 @@ function readSurfacePlans(
     row.packagePath === null ? [] : [{ taskId: row.taskId, path: row.packagePath + "/task_plan.md" }],
   );
   if (requested.length === 0) return new Map<string, readonly string[]>();
-  const batch = projection.readDocumentBatch(requested.map(({ path }) => path));
+  const batch =
+    projection.readDocumentBatch?.(requested.map(({ path }) => path)) ??
+    requested.map(({ path }) => projection.readDocument(path));
   reads.push(...batch);
   const plans = new Map<string, readonly string[]>();
   for (const [index, { taskId }] of requested.entries()) {

@@ -78,7 +78,10 @@ export function appendProgress(
     runtimeSession = runtimeSessionId === null ? null : cell.projection.readRuntimeSession(runtimeSessionId),
     runtimeBinding = resolveTaskBoundRuntimeBinding(runtimeSession, taskId, executionId),
     progressPath = `${task.packagePath}/progress.md`,
-    document = cell.projection.readDocument(progressPath);
+    activeDocument = cell.projection.readDocument(progressPath),
+    document = activeDocument.document
+      ? activeDocument
+      : (cell.projection.readDocumentHistory?.(progressPath) ?? activeDocument);
   if (document.watermark < document.sourceRevision)
     throw cell.cellCodedError("content_not_ready", `Progress projection for ${taskId} is not ready.`);
   const compiled = compileTaskProgress({
