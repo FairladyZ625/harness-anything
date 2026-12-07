@@ -3,6 +3,7 @@ import {
   claimGateRun,
   compileGateRunChange,
   currentGateRun,
+  effectiveTaskOwner,
   settleGateRun,
   isRetiredCiRequirement,
   type CompletionEvidenceV1,
@@ -62,7 +63,7 @@ export function runTaskWitnessAction(
       runId: `gate-${opId}`,
       claimFence: workspaceRevision,
       actor: {
-        principal: task.createdBy.principal,
+        principal: effectiveTaskOwner(task).principal,
         executor: { kind: "agent", id: `completion-source:${requirement.witness.adapterId}` },
       },
       occurredAt,

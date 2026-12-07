@@ -44,6 +44,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "task-review-execution": "high_impact_governance",
   "task-respond-review": "operational",
   "task-rework": "operational",
+  "task-transfer-owner": "host_admin_forbidden",
   "task-review-consent": "high_impact_governance",
   "task-complete": "high_impact_governance",
   "task-escalate": "operational",

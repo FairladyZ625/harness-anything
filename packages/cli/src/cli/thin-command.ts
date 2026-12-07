@@ -81,7 +81,8 @@ type LifecyclePublicationAction =
   | "task-review-execution"
   | "task-respond-review"
   | "task-rework"
-  | "task-complete";
+  | "task-complete"
+  | "task-transfer-owner";
 
 export function parseThinCommand(
   argv: readonly string[],

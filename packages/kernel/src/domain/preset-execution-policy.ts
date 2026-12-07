@@ -69,6 +69,7 @@ export const taskRemoteEdgePolicy = {
     "policy:packages/preset:packages/preset/src/task-action-projection.generated.ts#taskActionDescriptorProjection.actions.execution.remoteEdgeAdmission:bf99c6a9525d65cfaf71403ea19c77d6:6",
     "policy:packages/preset:packages/preset/src/task-action-projection.generated.ts#taskActionDescriptorProjection.actions.execution.remoteEdgeAdmission:bf99c6a9525d65cfaf71403ea19c77d6:7",
     "policy:packages/preset:packages/preset/src/task-action-projection.generated.ts#taskActionDescriptorProjection.actions.execution.remoteEdgeAdmission:bf99c6a9525d65cfaf71403ea19c77d6:8",
+    "policy:packages/preset:packages/preset/src/task-action-projection.generated.ts#taskActionDescriptorProjection.actions.execution.remoteEdgeAdmission:bf99c6a9525d65cfaf71403ea19c77d6:9",
     "policy:packages/preset:packages/preset/src/task-create-projection.generated.ts#taskCreateDescriptorProjection.action.execution.remoteEdgeAdmission:bf99c6a9525d65cfaf71403ea19c77d6",
   ].map((candidateId) => ({ candidateId, route: "taskRemoteEdgePolicy" })),
 } as const satisfies OntologyPolicyDeclaration;

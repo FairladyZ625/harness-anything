@@ -307,6 +307,18 @@ const lifecycleSpecs = Object.freeze({
     proof: ["ownerOrCommander", "reviewConsent", "typedGateReceipts", "noActiveLease"],
     validatorCriterionRef: "task-lifecycle-review-transitions/complete.validate",
   },
+  "transfer-owner": {
+    ingress: "task-transfer-owner",
+    commandType: "TransferTaskAuthority",
+    transitionId: "transfer_task_authority",
+    implementation: "task-lifecycle",
+    topology: "ledger-write",
+    remoteEdgeAdmission: taskRemoteEdgePolicy.defaultValue,
+    coordination: "execute",
+    eventType: "task_authority_transferred",
+    proof: ["humanAdminActor", "task-transfer-owner@v1", "targetPerson", "auditableReason"],
+    validatorCriterionRef: "task-lifecycle-command-transitions/transferAuthority.validate",
+  },
 } as const);
 type LifecycleId = keyof typeof lifecycleSpecs;
 type LifecycleSpec = (typeof lifecycleSpecs)[LifecycleId];
@@ -701,6 +713,31 @@ export const declarations: readonly Declaration[] = Object.freeze([
     ),
     explain:
       "Advance the closeout state machine; --consent explicitly accepts a ready approved review, while --resolved-by resolves a sibling or merged commit.",
+  }),
+  lifecycle("transfer-owner", {
+    input: input([
+      taskId,
+      expectedVersion,
+      cli("to", "string", true, "--to"),
+      cli("rationale", "string", true, "--rationale"),
+    ]),
+    criteria: Object.freeze([
+      criterion(
+        "task-lifecycle-command-transitions/transferAuthority.validate",
+        "invalid_transition",
+        "The Task is non-terminal and the target principal differs from the current effective owner.",
+      ),
+      criterion(
+        "repo-cell-proof/proofFor.TransferTaskAuthority",
+        "invalid_proof",
+        "A human repository admin supplies a valid target principal and auditable rationale.",
+      ),
+    ]),
+    concurrency: taskConcurrency(
+      { authority: "task-lease/v1", mode: "mutation-specific" },
+      { authority: "operation-id", semanticKey: "taskId/to" },
+    ),
+    explain: "Admin-only transfer of a non-terminal Task's effective owner while keeping createdBy immutable.",
   }),
   mutation(
     "release",

@@ -74,6 +74,10 @@
         "route": "ceo-approve"
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#readResidentCeoGateVerifiedTaskContext:06105106283d30c9f6732c488b7031f6",
+        "route": "ceo-approve"
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/resident-ceo-delegation.ts#syncResidentCeoPromotedTaskOutcomes.shown:809d759c406ca7feb8318e52f51f548b",
         "route": "ceo-approve"
       }

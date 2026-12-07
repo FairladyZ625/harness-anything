@@ -2,6 +2,7 @@ import {
   assertCurrentWriter,
   consumeKnownError,
   currentGateRun,
+  effectiveTaskOwner,
   gateAppliesToSubmission,
   isRetiredCiRequirement,
   getExecutableEntityAction,
@@ -50,7 +51,7 @@ export async function runCompletionSources(
       continue;
     const sourceActor: RepoCellBinding = {
       actor: {
-        principal: initial.task.createdBy.principal,
+        principal: effectiveTaskOwner(initial.task).principal,
         executor: { kind: "agent", id: `completion-source:${requirement.witness.adapterId}` },
       },
       source: "local",

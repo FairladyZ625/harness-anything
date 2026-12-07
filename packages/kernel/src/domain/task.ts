@@ -162,6 +162,20 @@ export interface TaskV2 extends BaseEntityPinState {
   readonly closeoutOverrides?: CloseoutOverridesV1;
   /** Set from the preset profile; a successful completion archives the package. */
   readonly archiveOnComplete?: boolean;
+  /** Current authoritative task owner after admin transfer; falls back to immutable createdBy when unset. */
+  readonly effectiveOwner?: ActorAxes;
+  /** Latest admin-controlled owner authority transfer audit record. */
+  readonly ownerTransfer?: TaskOwnerTransferV1;
+}
+/** Returns the current authoritative task owner (`effectiveOwner` if transferred, otherwise `createdBy`). */
+export function effectiveTaskOwner(task: Pick<TaskV2, "createdBy" | "effectiveOwner">): ActorAxes {
+  return task.effectiveOwner ?? task.createdBy;
+}
+export interface TaskOwnerTransferV1 {
+  readonly transferredAt: string;
+  readonly transferredBy: ActorAxes;
+  readonly previousOwner: ActorAxes;
+  readonly rationale: string;
 }
 const reviewDispatchIntentFields: readonly string[] = [
   "executionId",
@@ -232,6 +246,8 @@ export function validateTaskV2(value: unknown, allowUnknownFields = false): read
       "reviewDispatchFailure",
       "closeoutOverrides",
       "archiveOnComplete",
+      "effectiveOwner",
+      "ownerTransfer",
       "assignment",
       "executionArrangement",
       "presetSnapshotGap",
@@ -370,6 +386,32 @@ export function validateTaskV2(value: unknown, allowUnknownFields = false): read
     });
   if (value.archiveOnComplete !== undefined && typeof value.archiveOnComplete !== "boolean")
     issues.push({ code: "invalid_task", message: "archiveOnComplete must be a boolean" });
+  if (value.effectiveOwner !== undefined) {
+    issues.push(...validateActorAxes(value.effectiveOwner, allowUnknownFields));
+    if (isRecord(value.effectiveOwner) && value.effectiveOwner.executor !== null)
+      issues.push({ code: "invalid_task", message: "effectiveOwner must be a human principal (executor=null)" });
+  }
+  if (value.ownerTransfer !== undefined) {
+    const transfer = value.ownerTransfer;
+    if (
+      !isRecord(transfer) ||
+      !(allowUnknownFields ? hasRequiredFields : hasOnlyFields)(transfer, [
+        "transferredAt",
+        "transferredBy",
+        "previousOwner",
+        "rationale",
+      ]) ||
+      !isNonEmptyString(transfer.transferredAt) ||
+      !Number.isFinite(Date.parse(String(transfer.transferredAt))) ||
+      !isNonEmptyString(transfer.rationale)
+    )
+      issues.push({ code: "invalid_task", message: "ownerTransfer metadata is invalid" });
+    else
+      issues.push(
+        ...validateActorAxes(transfer.transferredBy, allowUnknownFields),
+        ...validateActorAxes(transfer.previousOwner, allowUnknownFields),
+      );
+  }
   issues.push(
     ...validateActorAxes(value.createdBy, allowUnknownFields),
     ...validateTaskGraph(value.graph, allowUnknownFields),

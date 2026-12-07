@@ -9,7 +9,8 @@
         "task-rework",
         "task-review-execution",
         "task-respond-review",
-        "task-submit"
+        "task-submit",
+        "task-transfer-owner"
       ],
       "authority": "packages/daemon/src/daemon-host/repo-cell.ts",
       "store": "packages/storage/src/store/task-event-store.ts",

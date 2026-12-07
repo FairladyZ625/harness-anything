@@ -165,6 +165,10 @@ export interface CompleteTaskIntent extends Intent<"CompleteTask"> {
   readonly resolution?: TaskResolution;
   readonly factRetirementAttestations?: readonly FactStillHoldsAttestation[];
 }
+export interface TransferTaskAuthorityIntent extends Intent<"TransferTaskAuthority"> {
+  readonly toPersonId: string;
+  readonly rationale: string;
+}
 export type TaskLifecycleCommandIntent =
   | RetireCompletionGenerationIntent
   | CreateReplayTaskIntent
@@ -178,7 +182,8 @@ export type TaskLifecycleCommandIntent =
   | RecordReviewIntent
   | RespondReviewIntent
   | RecordReviewConsentIntent
-  | CompleteTaskIntent;
+  | CompleteTaskIntent
+  | TransferTaskAuthorityIntent;
 export type NormalizedTaskLifecycleCommand<C extends TaskLifecycleCommandIntent = TaskLifecycleCommandIntent> = C &
   NormalizedCommandEnvelope<ActorAxes>;
 type Meta = {
@@ -199,6 +204,7 @@ export type RecordReviewCommand = NormalizedTaskLifecycleCommand<RecordReviewInt
 export type RespondReviewCommand = NormalizedTaskLifecycleCommand<RespondReviewIntent> & Meta;
 export type RecordReviewConsentCommand = NormalizedTaskLifecycleCommand<RecordReviewConsentIntent> & Meta;
 export type CompleteTaskCommand = NormalizedTaskLifecycleCommand<CompleteTaskIntent> & Meta;
+export type TransferTaskAuthorityCommand = NormalizedTaskLifecycleCommand<TransferTaskAuthorityIntent> & Meta;
 export type TaskLifecycleCommand =
   | RetireCompletionGenerationCommand
   | CreateReplayTaskCommand
@@ -212,7 +218,8 @@ export type TaskLifecycleCommand =
   | RecordReviewCommand
   | RespondReviewCommand
   | RecordReviewConsentCommand
-  | CompleteTaskCommand;
+  | CompleteTaskCommand
+  | TransferTaskAuthorityCommand;
 export interface CreateReplayTaskProof {
   readonly taskIdUnique: true;
   readonly actorBinding: ActorAxes;
@@ -285,6 +292,12 @@ export interface CompleteTaskProof {
    * cannot read Git, so the proof carries that observation. */
   readonly externalResolution?: { readonly commitSha: string; readonly factOnMain: true; readonly factRef: string };
 }
+export interface TransferTaskAuthorityProof {
+  readonly actorBinding: ActorAxes;
+  readonly newOwner: ActorAxes;
+  readonly capability: "task-transfer-owner@v1";
+  readonly capabilityRef: string;
+}
 export type ProofFor<C extends TaskLifecycleCommand> = C extends CreateReplayTaskCommand
   ? CreateReplayTaskProof
   : C extends AssignTaskCommand | UnassignTaskCommand
@@ -307,7 +320,9 @@ export type ProofFor<C extends TaskLifecycleCommand> = C extends CreateReplayTas
                     ? ReviewConsentProof
                     : C extends CompleteTaskCommand
                       ? CompleteTaskProof
-                      : never;
+                      : C extends TransferTaskAuthorityCommand
+                        ? TransferTaskAuthorityProof
+                        : never;
 export interface TransitionResult {
   readonly snapshot: TaskLifecycleSnapshot;
   readonly event: TaskEventV1;
