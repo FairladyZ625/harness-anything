@@ -8,6 +8,7 @@ import {
   closeoutReadiness,
   validFactStillHoldsAttestation,
   approvedReviewHistoryForExecution,
+  getExecutableEntityAction,
   reviewReverifyRoute,
   type CompletionReadinessContext,
   type FactRetirementAssessment,
@@ -311,19 +312,31 @@ export async function completeTask(
             "invalid_command",
             "--rationale only applies to an owner-verified review disposition.",
           );
-        const consent = await cell.lifecycleAction(
-          {
-            kind: "task-review-consent",
-            taskId,
-            executionId,
-            reviewId: review.reviewId,
-            ...(ownerVerifyReview ? { dispose: [review.reviewId], rationale: String(action.rationale).trim() } : {}),
-            commandType: "RecordReviewConsent",
-          },
-          binding.taskConsentAuthorizationDecision
-            ? { ...binding, authorizationDecision: binding.taskConsentAuthorizationDecision }
-            : binding,
-        );
+        const consentAction: RepoTaskAction = {
+          kind: "task-review-consent",
+          taskId,
+          executionId,
+          reviewId: review.reviewId,
+          ...(ownerVerifyReview ? { dispose: [review.reviewId], rationale: String(action.rationale).trim() } : {}),
+          commandType: "RecordReviewConsent",
+        };
+        let consent: WriteReceipt;
+        try {
+          consent = await cell.lifecycleAction(
+            consentAction,
+            binding.taskConsentAuthorizationDecision
+              ? { ...binding, authorizationDecision: binding.taskConsentAuthorizationDecision }
+              : binding,
+          );
+        } catch (error) {
+          consent = cell.failed(
+            cell.errorOperationId(error) ?? facadeOpId,
+            error,
+            getExecutableEntityAction("task-review-consent"),
+            consentAction,
+          );
+          consumeKnownError(error);
+        }
         steps.push(consent);
         if (consent.outcome === "applied") continue;
         return cell.completionSettlement(consent, current.snapshot, executionId, steps, "consent-settlement");
