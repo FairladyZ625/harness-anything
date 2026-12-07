@@ -1272,10 +1272,11 @@ export class OidcSessionService {
   async #authorityForSession(session: StoredSession): Promise<OidcLoginAuthority> {
     const authority = session.authority as KeycloakStoredAuthority | undefined;
     if (authority) {
-      const parsed = authorityForIssuer(session.issuer);
+      const parsed = authority.realm
+        ? { url: authority.url, realm: authority.realm, clientId: authority.clientId ?? "harness-center" }
+        : authorityForIssuer(authority.url);
       return {
         ...parsed,
-        ...(authority.realm ? { realm: authority.realm } : {}),
         ...(authority.clientId ? { clientId: authority.clientId } : {}),
         ...(authority.clientSecret ? { clientSecret: authority.clientSecret } : {}),
         ...(authority.certificate ? { certificate: authority.certificate } : {}),

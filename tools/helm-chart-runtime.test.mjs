@@ -190,15 +190,17 @@ if (readyFlag) writeAtomic(readyFlag, String(process.pid) + "\\n");
 const fs = require("node:fs");
 const path = require("node:path");
 const args = process.argv.slice(2);
-const stdin = args.includes("--client-secret-stdin") ? fs.readFileSync(0, "utf8") : null;
+const stdin = args.includes("--secret-stdin") ? fs.readFileSync(0, "utf8") : null;
 fs.appendFileSync(${JSON.stringify(cliLog)}, JSON.stringify({ args, stdin }) + "\\n");
 ${stubDaemonStatusCheck}
 if (args[0] === "bootstrap") {
   const rbacDir = path.join(process.env.HARNESS_DAEMON_USER_ROOT, "rbac");
   fs.mkdirSync(rbacDir, { recursive: true });
-  const url = args[args.indexOf("--url") + 1].replace(/\\/$/, "");
-  const realm = args[args.indexOf("--realm") + 1];
-  const clientId = args[args.indexOf("--client-id") + 1];
+  const authority = args[args.indexOf("--authority") + 1];
+  const match = /^(.+)\\/realms\\/([^/]+)\\/?$/.exec(authority);
+  const url = (match ? match[1] : authority).replace(/\\/$/, "");
+  const realm = match ? decodeURIComponent(match[2]) : "fleet";
+  const clientId = "harness-center";
   fs.writeFileSync(path.join(rbacDir, "config.json"), JSON.stringify({ schema: "harness-managed-rbac/v1", mode: "external", url, realm, clientId }) + "\\n");
   fs.writeFileSync(path.join(rbacDir, "center-client-secret"), (stdin || "").trim(), { mode: 0o600 });
   process.stdout.write(JSON.stringify({ ok: true, mode: "external" }) + "\\n");
@@ -474,9 +476,11 @@ if (args[0] === "bootstrap") {
   const rbacDir = path.join(process.env.HARNESS_DAEMON_USER_ROOT, "rbac");
   fs.mkdirSync(rbacDir, { recursive: true });
   const stdin = fs.readFileSync(0, "utf8").trim();
-  const url = args[args.indexOf("--url") + 1].replace(/\\/$/, "");
-  const realm = args[args.indexOf("--realm") + 1];
-  const clientId = args[args.indexOf("--client-id") + 1];
+  const authority = args[args.indexOf("--authority") + 1];
+  const match = /^(.+)\\/realms\\/([^/]+)\\/?$/.exec(authority);
+  const url = (match ? match[1] : authority).replace(/\\/$/, "");
+  const realm = match ? decodeURIComponent(match[2]) : "fleet";
+  const clientId = "harness-center";
   fs.writeFileSync(path.join(rbacDir, "config.json"), JSON.stringify({ schema: "harness-managed-rbac/v1", mode: "external", url, realm, clientId }) + "\\n");
   fs.writeFileSync(path.join(rbacDir, "center-client-secret"), stdin, { mode: 0o600 });
   if (mode === "pending") {

@@ -37,8 +37,8 @@ export function centerSessionFor<
 export function interactiveAuthorityFor<
   T extends { readonly url: string; readonly issuer?: string; readonly realm?: string; readonly clientId?: string },
 >(input: T) {
-  if (input.realm) return { ...input, realm: input.realm, clientId: input.clientId ?? "harness-center" };
-  const authority = authorityForIssuer(input.issuer ?? input.url);
+  if (input.realm) return { ...input, realm: input.realm, clientId: input.clientId ?? "harness-gui" };
+  const authority = authorityForIssuer(input.issuer ?? input.url, "harness-gui");
   return { ...input, realm: authority.realm, clientId: input.clientId ?? authority.clientId };
 }
 
