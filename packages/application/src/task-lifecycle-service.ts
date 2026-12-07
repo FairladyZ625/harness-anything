@@ -601,11 +601,15 @@ function operationIdentityFromCommand<C extends TaskLifecycleCommand>(command: C
     };
   if (command.type === "RetireCompletionGeneration")
     return { ...common, executionId: command.executionId, sourceGeneration: command.sourceGeneration };
+  if (command.type === "TransferTaskAuthority")
+    return { ...common, toPersonId: command.toPersonId, rationale: command.rationale };
   throw new TaskLifecycleOperationConflict("unsupported lifecycle command");
 }
 function operationIdentityFromEvent(event: TaskEventV1): unknown {
   const type =
-    event.type === "task_completion_generation_retired"
+    event.type === "task_authority_transferred"
+      ? "TransferTaskAuthority"
+      : event.type === "task_completion_generation_retired"
       ? "RetireCompletionGeneration"
       : event.type === "task_assigned"
         ? "AssignTask"
@@ -642,6 +646,12 @@ function operationIdentityFromEvent(event: TaskEventV1): unknown {
       ...common,
       executionId: event.payload.execution.executionId,
       sourceGeneration: event.payload.sourceGeneration,
+    };
+  if (event.type === "task_authority_transferred")
+    return {
+      ...common,
+      toPersonId: event.payload.newOwner.principal.personId,
+      rationale: event.payload.rationale,
     };
   if (event.type === "task_assigned") return { ...common, assignment: event.payload.task.assignment };
   if (event.type === "task_unassigned") return common;

@@ -289,7 +289,20 @@ test("task-transfer-owner enforces admin RBAC, keeps createdBy immutable, and pr
   assert.equal(deniedContrib.code, "authorization_denied", JSON.stringify(deniedContrib));
 
   // Admin succeeds and updates effectiveOwner without changing createdBy.
+  signIn("person_delegate", "maintainer");
   signIn("person_admin", "admin");
+  const unknownTarget = await host.run(
+    repoId,
+    {
+      kind: "task-transfer-owner",
+      taskId: "task_transfer_1",
+      to: "person_missing_from_realm",
+      rationale: "Negative target identity check",
+    },
+    auth,
+  );
+  assert.equal(unknownTarget.outcome, "op_rejected", JSON.stringify(unknownTarget));
+  assert.equal(unknownTarget.code, "entity_not_found", JSON.stringify(unknownTarget));
   const transferred = await host.run(
     repoId,
     {
@@ -505,6 +518,7 @@ test("readResidentCeoGateVerifiedTaskContext projects latest submission, review 
       }) as never,
     read: async () =>
       ({
+        status: "ready",
         taskId: "task_ctx_1",
         dispatches: [
           { role: "reviewer", executionId: "exe_1", lifecycle: { policy: { consentBlocked: true } } },
@@ -534,4 +548,36 @@ test("readResidentCeoGateVerifiedTaskContext projects latest submission, review 
     completionBlocker: { code: "consent_missing", gate: "consent" },
     taskReviewConsentInternal: true,
   });
+});
+
+test("pending dispatch reads remain unverified and cannot appear as zero unsettled dispatches", async () => {
+  const fakeHost: Pick<DaemonHost, "run" | "read"> = {
+    run: async () =>
+      ({
+        outcome: "applied",
+        evidence: JSON.stringify({
+          task: { taskId: "task_pending_dispatch", status: "in_review", currentNode: "review", iteration: 1 },
+          executions: [],
+        }),
+      }) as never,
+    read: async () => ({ status: "pending", taskId: "task_pending_dispatch", dispatches: [] }) as never,
+  };
+  const context = await readResidentCeoGateVerifiedTaskContext({
+    host: fakeHost,
+    repoId: "repo_1",
+    auth,
+    taskId: "task_pending_dispatch",
+  });
+
+  assert.equal(context?.reviewDispatchesVerified, false);
+  assert.equal(context?.unsettledReviewDispatchCount, null);
+  const state = buildResidentCeoApprovalGateState({
+    profile: makeProfile(),
+    proposal: makeProposal({ haCommand: { command: "task-complete", args: {}, riskTier: "low", senderTrust: "trusted", targetRef: "task/task_pending_dispatch" } }),
+    mode: "auto-promote",
+    verifiedTaskContext: context,
+  });
+  assert.match(state, /"reviewDispatchesVerified":false/u);
+  assert.match(state, /"unsettledReviewDispatchCount":null/u);
+  assert.match(state, /require_human_approval if reviewDispatchesVerified is false/u);
 });
