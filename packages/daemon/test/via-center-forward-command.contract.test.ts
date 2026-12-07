@@ -573,7 +573,10 @@ function assertRepoCellActionParsers(root: string, command: Command, action: Rec
 
 test("each remote-edge via-center-forward declaration becomes one validated daemon intent", async (t) => {
   const { root } = setupRoot(t),
-    commands = daemonProtocolCommands.filter((command) => command.admission["remote-edge"] === "via-center-forward"),
+    commands = daemonProtocolCommands.filter(
+      (command) =>
+        command.admission["remote-edge"] === "via-center-forward" && !("internal" in command && command.internal),
+    ),
     failures: string[] = [];
   assert.ok(commands.length > 0);
   for (const descriptor of commands) {

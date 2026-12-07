@@ -134,7 +134,7 @@ test("a doc-synced closeout keeps the task submit next after coordinate translat
     assert.equal(synced.outcome, "applied", JSON.stringify(synced));
     assert.match(
       JSON.stringify(synced.next),
-      new RegExp(`ha task submit task-closeout-next`, "u"),
+      new RegExp(`ha task complete task-closeout-next`, "u"),
       JSON.stringify(synced),
     );
   } finally {

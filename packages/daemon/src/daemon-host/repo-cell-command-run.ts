@@ -638,12 +638,14 @@ export function makeRepoCellCommandRunner(
                     false,
                   )) as WriteReceiptDraft;
             const submissionSteps: WriteReceipt[] = [];
+            const targetSnapshot =
+              action.kind === "task-complete" ? context.projection.read(action.taskId as string).snapshot : null;
             if (
               action.kind === "task-complete" &&
               authorization.outcome === "allowed" &&
-              !context.projection
-                .read(action.taskId as string)
-                .snapshot.executions.some((execution) => execution.state === "submitted" && execution.submission)
+              !action.resolvedBy &&
+              (targetSnapshot?.task?.status === "planned" || targetSnapshot?.task?.status === "active") &&
+              !targetSnapshot.executions.some((execution) => execution.state === "submitted" && execution.submission)
             ) {
               parseFactStillHoldsAttestations(context, action.factHolds);
               const settlementAction = { kind: "task-settle", taskId: action.taskId as string },
