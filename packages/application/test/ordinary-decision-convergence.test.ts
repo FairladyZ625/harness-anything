@@ -1,3 +1,4 @@
+// harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DecisionProjectionRow } from "@harness-anything/kernel";
@@ -227,8 +228,8 @@ test("planOrdinaryDecisionRetirements and settleOrdinaryDecisionRetirements enfo
   assert.equal(preview.planned.length, 1);
   assert.equal(preview.rejected.length, 1);
 
-  // Live run dispatches canonical decision-transition actions and surfaces failures without swallowing
-  const live = await settleOrdinaryDecisionRetirements({
+  // A failed transition preserves its original code and stops the batch for a fresh plan.
+  await assert.rejects(settleOrdinaryDecisionRetirements({
     projection,
     decisionIds: ["dec_CONVERGED", "dec_FAIL_AUTH", "dec_STANDING"],
     dryRun: false,
@@ -242,8 +243,10 @@ test("planOrdinaryDecisionRetirements and settleOrdinaryDecisionRetirements enfo
       }
       return { outcome: "applied", opId: `op_${action.decisionId}` };
     },
+  }), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, "actor_unauthorized");
+    return true;
   });
-  assert.equal(live.dryRun, false);
   assert.deepEqual(executed, [
     {
       kind: "decision-transition",
@@ -258,12 +261,4 @@ test("planOrdinaryDecisionRetirements and settleOrdinaryDecisionRetirements enfo
       reason: "Batch retirement after all tasks closed.",
     },
   ]);
-  assert.deepEqual(live.settled, [{ decisionId: "dec_CONVERGED", outcome: "applied", opId: "op_dec_CONVERGED" }]);
-  assert.deepEqual(live.failed, [
-    { decisionId: "dec_FAIL_AUTH", code: "actor_unauthorized", message: "actor unauthorized" },
-  ]);
-  assert.deepEqual(
-    live.rejected.map((item) => item.decisionId),
-    ["dec_STANDING"],
-  );
 });

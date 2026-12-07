@@ -49,7 +49,6 @@ export {
   materializationState,
   terminalDecisionMaterializationStates,
   type CanonicalMaterializationState,
-  type OrdinaryDecisionConvergence,
   type OrdinaryDecisionConvergenceReason,
 } from "./entity-relation.ts";
 export { taskIncludedByNodeMaterializationPolicy, type NodeTaskMaterializationPolicy } from "./task-wip-policy.ts";

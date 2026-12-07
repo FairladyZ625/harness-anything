@@ -1,17 +1,18 @@
 import {
-  consumeKnownError,
   evaluateOrdinaryDecisionConvergence,
   materializationEntityRef,
   type OrdinaryDecisionConvergenceReason,
+  type TaskProjectionQueries,
 } from "@harness-anything/kernel";
 import type {
   MaterializationEntityState,
   MaterializationRelation,
 } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
-import {
-  readOrdinaryDecisionConvergenceCandidates,
-  type OrdinaryDecisionConvergenceProjection,
-} from "../queries/ordinary-decision-convergence-read.ts";
+
+type OrdinaryDecisionConvergenceProjection = Pick<
+  TaskProjectionQueries,
+  "listDecisions" | "readDecisions" | "readRelationQuery" | "readTaskStatuses"
+>;
 
 export interface OrdinaryDecisionRetireTransitionAction {
   readonly kind: "decision-transition";
@@ -53,19 +54,12 @@ export interface SettledOrdinaryDecisionRetirement {
   readonly opId?: string;
 }
 
-export interface FailedOrdinaryDecisionRetirement {
-  readonly decisionId: string;
-  readonly code: string;
-  readonly message: string;
-}
-
 export interface OrdinaryDecisionRetirementSettlementResult {
   readonly schema: "ordinary-decision-retire-settlement/v1";
   readonly dryRun: boolean;
   readonly planned: readonly PlannedOrdinaryDecisionRetirement[];
   readonly rejected: readonly RejectedOrdinaryDecisionRetirement[];
   readonly settled: readonly SettledOrdinaryDecisionRetirement[];
-  readonly failed: readonly FailedOrdinaryDecisionRetirement[];
 }
 
 export interface SettleOrdinaryDecisionRetirementsInput extends OrdinaryDecisionRetirementPlanOptions {
@@ -92,29 +86,9 @@ export function planOrdinaryDecisionRetirements(
   options: OrdinaryDecisionRetirementPlanOptions = {},
 ): OrdinaryDecisionRetirementPlan {
   const reason = options.reason?.trim() || DEFAULT_RETIRE_REASON;
-  if (!options.decisionIds) {
-    const report = readOrdinaryDecisionConvergenceCandidates(projection, {
-      includeRetained: false,
-      ...(options.limit !== undefined ? { limit: options.limit } : {}),
-    });
-    return {
-      schema: "ordinary-decision-retire-plan/v1",
-      eligible: report.candidates.map((candidate) => ({
-        decisionId: candidate.decisionId,
-        title: candidate.title,
-        derivedTaskRefs: candidate.derivedTaskRefs,
-        action: {
-          kind: "decision-transition",
-          decisionId: candidate.decisionId,
-          targetState: "outcome_retired",
-          reason,
-        },
-      })),
-      rejected: [],
-    };
-  }
-
-  const uniqueIds = [...new Set(options.decisionIds)];
+  const uniqueIds = options.decisionIds
+    ? [...new Set(options.decisionIds)]
+    : collectInEffectDecisionIds(projection);
   const read = uniqueIds.length ? projection.readDecisions(uniqueIds, false) : { decisions: [] };
   const byId = new Map(read.decisions.map((decision) => [decision.decisionId, decision]));
   const relationRead = projection.readRelationQuery({ state: "active" });
@@ -225,31 +199,19 @@ export async function settleOrdinaryDecisionRetirements(
       planned: plan.eligible,
       rejected: plan.rejected,
       settled: [],
-      failed: [],
     };
   }
   if (!input.executeTransition) {
     throw new Error("settleOrdinaryDecisionRetirements requires executeTransition when dryRun is false.");
   }
   const settled: SettledOrdinaryDecisionRetirement[] = [];
-  const failed: FailedOrdinaryDecisionRetirement[] = [];
   for (const entry of plan.eligible) {
-    try {
-      const receipt = await input.executeTransition(entry.action);
-      settled.push({
-        decisionId: entry.decisionId,
-        outcome: receipt.outcome,
-        ...(receipt.opId ? { opId: receipt.opId } : {}),
-      });
-    } catch (error) {
-      consumeKnownError(error);
-      const coded = error as { readonly code?: unknown; readonly message?: unknown };
-      failed.push({
-        decisionId: entry.decisionId,
-        code: typeof coded?.code === "string" ? coded.code : "transition_failed",
-        message: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const receipt = await input.executeTransition(entry.action);
+    settled.push({
+      decisionId: entry.decisionId,
+      outcome: receipt.outcome,
+      ...(receipt.opId ? { opId: receipt.opId } : {}),
+    });
   }
   return {
     schema: "ordinary-decision-retire-settlement/v1",
@@ -257,8 +219,20 @@ export async function settleOrdinaryDecisionRetirements(
     planned: plan.eligible,
     rejected: plan.rejected,
     settled,
-    failed,
   };
+}
+
+function collectInEffectDecisionIds(projection: Pick<TaskProjectionQueries, "listDecisions">): string[] {
+  const decisionIds: string[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = projection.listDecisions({ state: "in_effect", withBody: false, limit: 500, ...(cursor ? { cursor } : {}) });
+    decisionIds.push(...page.decisions.map(({ decisionId }) => decisionId));
+    cursor = page.page?.nextCursor ?? undefined;
+    if (!cursor || seenCursors.has(cursor)) return decisionIds;
+    seenCursors.add(cursor);
+  }
 }
 
 function pushRelation(map: Map<string, MaterializationRelation[]>, key: string, edge: MaterializationRelation): void {

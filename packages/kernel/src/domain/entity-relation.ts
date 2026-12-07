@@ -106,7 +106,7 @@ export type OrdinaryDecisionConvergenceReason =
   | "active_materialization_holds"
   | "unsettled_derived_task";
 
-export interface OrdinaryDecisionConvergence {
+interface OrdinaryDecisionConvergence {
   readonly converged: boolean;
   readonly reason: OrdinaryDecisionConvergenceReason;
   readonly derivedTaskRefs: readonly string[];

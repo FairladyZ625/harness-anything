@@ -11,6 +11,7 @@ import type {
   MaterializationEntityState,
   MaterializationRelation,
 } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
+import type * as ProjectionStatus from "@harness-anything/kernel/internal/domain/task-read-set.ts";
 
 export type OrdinaryDecisionConvergenceProjection = Pick<
   TaskProjectionQueries,
@@ -41,7 +42,7 @@ export interface OrdinaryDecisionConvergenceSummary {
 
 export interface OrdinaryDecisionConvergenceReport {
   readonly schema: "ordinary-decision-convergence-report/v1";
-  readonly status: "ready" | "pending";
+  readonly status: ProjectionStatus.ReadSetProjectionCut["status"];
   readonly watermark: number;
   readonly sourceRevision: number;
   readonly candidates: readonly OrdinaryDecisionConvergenceEntry[];
@@ -214,7 +215,7 @@ function collectDecisionsByState(
   projection: Pick<TaskProjectionQueries, "listDecisions">,
   state: NonNullable<DecisionListFilters["state"]>,
 ): {
-  readonly status: "ready" | "pending";
+  readonly status: ProjectionStatus.ReadSetProjectionCut["status"];
   readonly watermark: number;
   readonly sourceRevision: number;
   readonly decisions: readonly DecisionProjectionRow[];
@@ -222,7 +223,7 @@ function collectDecisionsByState(
   const decisions: DecisionProjectionRow[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
-  let status: "ready" | "pending" = "ready";
+  let status: ProjectionStatus.ReadSetProjectionCut["status"] = "ready";
   let watermark = Number.POSITIVE_INFINITY;
   let sourceRevision = 0;
 
