@@ -87,6 +87,26 @@ export const taskCommandsWithoutDocumentChanges: ReadonlySet<string> = new Set([
   "task-escalation-resolve",
 ]);
 
+/**
+ * Determine whether a `task-complete` command should carry working-tree task document changes.
+ * Only direct auto-settlement of an unsubmitted `planned`/`active` task (without `--resolved-by`)
+ * publishes authored `docChanges` during completion; `in_review`, already-submitted, `--resolved-by`,
+ * and historical cleanup completions never publish dirty local task docs.
+ */
+export function taskCompleteCarriesDocumentChanges(
+  action: { readonly kind: string; readonly resolvedBy?: unknown },
+  snapshot: {
+    readonly task?: { readonly status?: string } | null;
+    readonly executions: readonly { readonly state?: string; readonly submission?: unknown }[];
+  } | null,
+): boolean {
+  if (action.kind !== "task-complete" || action.resolvedBy !== undefined || !snapshot?.task) return false;
+  return (
+    (snapshot.task.status === "planned" || snapshot.task.status === "active") &&
+    !snapshot.executions.some((execution) => execution.state === "submitted" && execution.submission)
+  );
+}
+
 function taskActionProtocolCommand(action: GeneratedTaskActionProtocolDeclaration) {
   const execution = action.execution;
   if (!execution?.topology) throw new Error(`Task Action ${action.id} has no command topology.`);

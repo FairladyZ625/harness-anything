@@ -1,6 +1,6 @@
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { readAgentEntityDeclarationSource } from "./agent-entities.ts";
-import { fleetMirrorTaskPaths } from "./fleet-edge-mirror.ts";
+import { fleetMirrorTaskPaths, readFleetMirrorTaskSnapshot } from "./fleet-edge-mirror.ts";
 import { readEdgeRuntimeRepository } from "./fleet-edge-runtime-read.ts";
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
@@ -17,7 +17,11 @@ import { daemonUserRoot } from "./client/local-daemon-target.ts";
 // base, and lifecycle transition as one serial command. A conflict rejects the
 // whole command and stages base/local/center into the local root's conflicts; an
 // applied outcome auto-pulls and reports the dual-axis mirror outcome.
-import { commandDescriptorForAction, taskCommandsWithoutDocumentChanges } from "./protocol/daemon-protocol-commands.ts";
+import {
+  commandDescriptorForAction,
+  taskCommandsWithoutDocumentChanges,
+  taskCompleteCarriesDocumentChanges,
+} from "./protocol/daemon-protocol-commands.ts";
 import { randomUUID } from "node:crypto";
 import { reviewReportRelativePath } from "./reviewer-artifact-publication.ts";
 import { lstatSync, readFileSync, statSync } from "node:fs";
@@ -880,6 +884,11 @@ export async function runFleetEdgeTask(
       entriesPrefix: `tasks/${taskId}`,
     });
     if (view === null) return null;
+    if (
+      action.kind === "task-complete" &&
+      !taskCompleteCarriesDocumentChanges(action, readFleetMirrorTaskSnapshot(view.viewDir, taskId))
+    )
+      return null;
     const packagePath = fleetExactTaskPackagePath(view, workspaceRoot, taskId);
     if (packagePath === null) return null;
     const preScan = scanEdgeTaskWorktrees({

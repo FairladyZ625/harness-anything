@@ -23,8 +23,12 @@ import { runtimeConfigProtocolCommands } from "./daemon-protocol-commands-runtim
 import { providerProtocolCommands } from "./daemon-protocol-commands-provider.ts";
 import { runtimeFleetProtocolCommands, scheduleProtocolCommands } from "./daemon-protocol-commands-runtime-fleet.ts";
 import { taskSurfaceProtocolCommands } from "./daemon-protocol-commands-task-surface.ts";
-import { taskCommandsWithoutDocumentChanges, taskExecutionProtocolCommands } from "./daemon-protocol-commands-task.ts";
-export { taskCommandsWithoutDocumentChanges };
+import {
+  taskCommandsWithoutDocumentChanges,
+  taskCompleteCarriesDocumentChanges,
+  taskExecutionProtocolCommands,
+} from "./daemon-protocol-commands-task.ts";
+export { taskCommandsWithoutDocumentChanges, taskCompleteCarriesDocumentChanges };
 import { peopleProtocolCommands } from "./daemon-protocol-commands-people.ts";
 import { relationProtocolCommands } from "./daemon-protocol-commands-relation.ts";
 import {
