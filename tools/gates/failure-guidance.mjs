@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { collectGuidanceRegistryIssues } from "./check-failure-guidance.mjs";
@@ -42,21 +42,16 @@ function decisionReference(gate) {
 }
 
 function firstLine(value) {
-  const line = value.replace(/\u001b\[[0-9;]*m/gu, "").split(/\r?\n/u).find((part) => part.trim());
+  const line = value
+    .replace(/\u001b\[[0-9;]*m/gu, "")
+    .split(/\r?\n/u)
+    .find((part) => part.trim());
   return line ? line.trim().slice(0, 240) : "门禁检查返回非零退出码";
 }
 
 function failureSummary(stderr, stdout) {
   if (stderr.trim()) return firstLine(stderr);
-  if (stdout.trim()) {
-    try {
-      const result = JSON.parse(stdout);
-      const finding = result.findings?.[0];
-      return finding?.reason ?? finding?.message ?? result.message ?? firstLine(stdout);
-    } catch {
-      return firstLine(stdout);
-    }
-  }
+  if (stdout.trim()) return firstLine(stdout);
   return "门禁检查返回非零退出码";
 }
 
@@ -71,6 +66,8 @@ export async function runGateWithGuidance(gateId, executeGate) {
   let stderr = "";
   let stdout = "";
   let exitCode = 1;
+  let executionError;
+  let hasExecutionError = false;
   process.stderr.write = function captureGateStderr(chunk, ...args) {
     if (stderr.length < MAX_SUMMARY_CHARS) {
       const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
@@ -92,26 +89,23 @@ export async function runGateWithGuidance(gateId, executeGate) {
       for (const issue of metadataIssues) console.error(issue);
       exitCode = 1;
     } else {
-      const result = await executeGate();
-      exitCode = typeof result === "number" ? result : (process.exitCode ?? 0);
+      const outcome = await Promise.resolve()
+        .then(executeGate)
+        .then(
+          (result) => ({ result }),
+          (error) => ({ error }),
+        );
+      if (Object.hasOwn(outcome, "error")) {
+        executionError = outcome.error;
+        hasExecutionError = true;
+        stderr += executionError instanceof Error ? executionError.message : String(executionError);
+      } else {
+        exitCode = typeof outcome.result === "number" ? outcome.result : (process.exitCode ?? 0);
+      }
     }
-  } catch (error) {
-    stderr += error instanceof Error ? error.message : String(error);
-    throw error;
   } finally {
     process.stderr.write = originalWrite;
     process.stdout.write = originalStdoutWrite;
-    try {
-      recordTelemetry({
-        schema: "harness-anything/gate-telemetry-event/v1",
-        runId,
-        gateId,
-        at: new Date().toISOString(),
-        outcome: exitCode === 0 ? "pass" : "hit",
-      });
-    } catch (error) {
-      originalWrite(`gate telemetry write failed: ${error instanceof Error ? error.message : String(error)}\n`);
-    }
     if (exitCode !== 0) {
       originalWrite(
         `[门禁 ${gateId}] 违反：${failureSummary(stderr, stdout)}\n` +
@@ -120,7 +114,15 @@ export async function runGateWithGuidance(gateId, executeGate) {
           `修复：${gate.command}\n`,
       );
     }
+    recordTelemetry({
+      schema: "harness-anything/gate-telemetry-event/v1",
+      runId,
+      gateId,
+      at: new Date().toISOString(),
+      outcome: exitCode === 0 ? "pass" : "hit",
+    });
   }
+  if (hasExecutionError) throw executionError;
   return exitCode;
 }
 
@@ -131,9 +133,7 @@ export function summarizeTelemetry(events, registry, now = Date.now(), days = 30
     const gateEvents = recent.filter((event) => event.gateId === id);
     const hits = gateEvents.filter((event) => event.outcome === "hit");
     const falsePositives = new Set(
-      recent
-        .filter((event) => event.gateId === id && event.outcome === "false-positive")
-        .map((event) => event.runId),
+      recent.filter((event) => event.gateId === id && event.outcome === "false-positive").map((event) => event.runId),
     );
     return {
       id,
@@ -147,16 +147,12 @@ export function summarizeTelemetry(events, registry, now = Date.now(), days = 30
 }
 
 export function readTelemetry(filePath = telemetryPath()) {
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8")).map((record) => ({
-      ...record.metrics,
-      gateId: record.metrics?.gateId,
-      outcome: record.metrics?.outcome ?? (record.result === "pass" ? "pass" : "hit"),
-    }));
-  } catch (error) {
-    if (error?.code === "ENOENT") return [];
-    throw error;
-  }
+  if (!existsSync(filePath)) return [];
+  return JSON.parse(readFileSync(filePath, "utf8")).map((record) => ({
+    ...record.metrics,
+    gateId: record.metrics?.gateId,
+    outcome: record.metrics?.outcome ?? (record.result === "pass" ? "pass" : "hit"),
+  }));
 }
 
 export function guidanceFor(gateId) {
@@ -167,7 +163,8 @@ export function guidanceFor(gateId) {
         id: guidance.id,
         command: gate.command,
         spec: guidance.spec,
-        positive_control: gate.positiveControl?.evidence?.find((evidence) => /\.(?:test|spec)\.[cm]?[jt]s$/u.test(evidence)) ?? null,
+        positive_control:
+          gate.positiveControl?.evidence?.find((evidence) => /\.(?:test|spec)\.[cm]?[jt]s$/u.test(evidence)) ?? null,
         delete_when: guidance.delete_when,
       }
     : null;

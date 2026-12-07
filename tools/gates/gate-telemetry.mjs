@@ -13,7 +13,9 @@ function writeSummary() {
   const summary = summarizeTelemetry(readTelemetry(telemetryPath()), loadRegistry());
   console.log("gate_id | runs | hits | false_positives | last_hit | last_hit_run_id");
   for (const row of summary) {
-    console.log(`${row.id} | ${row.runs} | ${row.hits} | ${row.falsePositives} | ${row.lastHitAt ?? "never"} | ${row.lastHitRunId ?? "-"}`);
+    console.log(
+      `${row.id} | ${row.runs} | ${row.hits} | ${row.falsePositives} | ${row.lastHitAt ?? "never"} | ${row.lastHitRunId ?? "-"}`,
+    );
   }
   const zeroHit = summary.filter((row) => row.hits === 0).map((row) => row.id);
   console.log(`zero_hit | ${zeroHit.length ? zeroHit.join(", ") : "none"}`);

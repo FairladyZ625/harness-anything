@@ -22,7 +22,13 @@ function fixtureData(spec = "docs/spec.md#live-anchor") {
   return {
     registry: { gates: [{ id: "example", spec, delete_when: "An equivalent guard and its controls pass." }] },
     manifest: {
-      gates: [{ id: "example", command: "node example.mjs", positiveControl: { status: "covered", evidence: ["tools/gates/test/example.test.mjs"] } }],
+      gates: [
+        {
+          id: "example",
+          command: "node example.mjs",
+          positiveControl: { status: "covered", evidence: ["tools/gates/test/example.test.mjs"] },
+        },
+      ],
     },
   };
 }
@@ -32,15 +38,24 @@ test("rejects missing Markdown anchors, missing positive controls, and duplicate
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
 
   const missingAnchor = fixtureData("docs/spec.md#dead-anchor");
-  assert.match(collectGuidanceRegistryIssues(missingAnchor.registry, missingAnchor.manifest, rootDir).join("\n"), /missing Markdown anchor/u);
+  assert.match(
+    collectGuidanceRegistryIssues(missingAnchor.registry, missingAnchor.manifest, rootDir).join("\n"),
+    /missing Markdown anchor/u,
+  );
 
   const duplicate = fixtureData();
   duplicate.registry.gates.push({ ...duplicate.registry.gates[0] });
-  assert.match(collectGuidanceRegistryIssues(duplicate.registry, duplicate.manifest, rootDir).join("\n"), /duplicate gate id/u);
+  assert.match(
+    collectGuidanceRegistryIssues(duplicate.registry, duplicate.manifest, rootDir).join("\n"),
+    /duplicate gate id/u,
+  );
 
   const missingPositive = fixtureData();
   missingPositive.manifest.gates[0].positiveControl.evidence = ["tools/gates/test/missing.test.mjs"];
-  assert.match(collectGuidanceRegistryIssues(missingPositive.registry, missingPositive.manifest, rootDir).join("\n"), /positive-control test does not exist/u);
+  assert.match(
+    collectGuidanceRegistryIssues(missingPositive.registry, missingPositive.manifest, rootDir).join("\n"),
+    /positive-control test does not exist/u,
+  );
 });
 
 test("keeps stdout JSON and exit status while appending four guidance lines to stderr", (t) => {
@@ -72,7 +87,10 @@ test("keeps stdout JSON and exit status while appending four guidance lines to s
   });
   assert.equal(jsonChild.status, 19);
   assert.equal(jsonChild.stdout, '{"findings":[{"reason":"forbidden ontology edge"}]}\n');
-  assert.match(jsonChild.stderr, /\[门禁 ontology-closure\] 违反：forbidden ontology edge/u);
+  assert.match(
+    jsonChild.stderr,
+    /\[门禁 ontology-closure\] 违反：\{"findings":\[\{"reason":"forbidden ontology edge"\}\]\}/u,
+  );
 });
 
 test("summarizes hits, zero-hit gates, and explicitly classified false positives", (t) => {
@@ -83,7 +101,17 @@ test("summarizes hits, zero-hit gates, and explicitly classified false positives
     { runId: "run-1", gateId: "example", at: new Date().toISOString(), outcome: "hit" },
     { runId: "run-2", gateId: "example", at: new Date().toISOString(), outcome: "pass" },
   ];
-  writeFileSync(filePath, JSON.stringify(events.map((event) => ({ gate: `telemetry:${event.gateId}:${event.runId}`, result: event.outcome, metrics: event }))), "utf8");
+  writeFileSync(
+    filePath,
+    JSON.stringify(
+      events.map((event) => ({
+        gate: `telemetry:${event.gateId}:${event.runId}`,
+        result: event.outcome,
+        metrics: event,
+      })),
+    ),
+    "utf8",
+  );
   annotateFalsePositive(filePath, "run-1", readTelemetry(filePath));
   const summary = summarizeTelemetry(readTelemetry(filePath), { gates: [{ id: "example" }, { id: "quiet" }] });
 

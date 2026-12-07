@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -39,17 +39,15 @@ export function collectGuidanceRegistryIssues(registry, manifest, rootDir) {
       const absolutePath = path.resolve(rootDir, relativePath);
       if (!absolutePath.startsWith(`${path.resolve(rootDir)}${path.sep}`)) {
         issues.push(`${entry.id}: spec path must stay inside the repository`);
+      } else if (!statSync(absolutePath, { throwIfNoEntry: false })?.isFile()) {
+        issues.push(`${entry.id}: Markdown file does not exist: ${relativePath}`);
       } else {
-        try {
-          const headings = readFileSync(absolutePath, "utf8")
-            .split(/\r?\n/u)
-            .filter((line) => /^#{1,6}\s/u.test(line))
-            .map(headingSlug);
-          if (!headings.includes(anchor.toLocaleLowerCase())) issues.push(`${entry.id}: missing Markdown anchor ${entry.spec}`);
-        } catch (error) {
-          if (error?.code === "ENOENT") issues.push(`${entry.id}: Markdown file does not exist: ${relativePath}`);
-          else throw error;
-        }
+        const headings = readFileSync(absolutePath, "utf8")
+          .split(/\r?\n/u)
+          .filter((line) => /^#{1,6}\s/u.test(line))
+          .map(headingSlug);
+        if (!headings.includes(anchor.toLocaleLowerCase()))
+          issues.push(`${entry.id}: missing Markdown anchor ${entry.spec}`);
       }
     }
 
@@ -68,13 +66,7 @@ export function collectGuidanceRegistryIssues(registry, manifest, rootDir) {
 }
 
 function readExists(rootDir, relativePath) {
-  try {
-    readFileSync(path.resolve(rootDir, relativePath));
-    return true;
-  } catch (error) {
-    if (error?.code === "ENOENT") return false;
-    throw error;
-  }
+  return statSync(path.resolve(rootDir, relativePath), { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 export function main() {
