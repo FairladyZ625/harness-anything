@@ -203,7 +203,12 @@ async function constrainDecisionByDevice(
   if (!limits) return decision;
   if (limits.forbiddenActions.includes(input.envelope.kind) || limits.forbiddenActions.includes(input.action))
     return deviceDenied(decision, "device_action_forbidden", `Ask the device owner to review the ${input.envelope.kind} device restriction.`);
-  if (input.resource.kind !== "fleet") {
+  if (input.resource.kind === "fleet") {
+    if (limits.allowedRepositories.length > 0)
+      return deviceDenied(decision, "device_repository_forbidden", "Run this action against a repository allowed by the device owner.");
+    if (limits.allowedWorkRefs.length > 0)
+      return deviceDenied(decision, "device_work_forbidden", "Run this action within a Work allowed by the device owner.");
+  } else {
     const repoId = input.resource.repoId;
     if (limits.allowedRepositories.length > 0 && !limits.allowedRepositories.includes(repoId))
       return deviceDenied(decision, "device_repository_forbidden", "Ask the device owner to allow this repository.");
