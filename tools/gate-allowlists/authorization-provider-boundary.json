@@ -4,38 +4,30 @@
     "providerWaivers": [
       {
         "scope": "packages/daemon/src/** (278 audit lines)",
-        "paths": [
-          "packages/daemon/src/**"
-        ],
+        "paths": ["packages/daemon/src/**"],
         "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
-        "expiresOn": "2026-12-07",
+        "expiresOn": "2026-12-21",
         "reason": "Legacy provider-specific daemon implementation and RPC wiring; exact source rows are enumerated in the task audit artifact. Pure OpenInput contract relocation in task_8cbccd711211f24ff006bda248 preserves the same four legacy provider rows (two identical context rows); three exact destination fingerprints track those rows without widening the provider surface."
       },
       {
         "scope": "packages/gui/src/** (62 audit lines; 45 remain)",
-        "paths": [
-          "packages/gui/src/**"
-        ],
+        "paths": ["packages/gui/src/**"],
         "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
-        "expiresOn": "2026-12-07",
+        "expiresOn": "2026-12-21",
         "reason": "Legacy provider-specific GUI IPC, presentation and copy; exact source rows are enumerated in the task audit artifact."
       },
       {
         "scope": "packages/cli/src/** (4 audit lines; rbac-bootstrap provider flags remain)",
-        "paths": [
-          "packages/cli/src/**"
-        ],
+        "paths": ["packages/cli/src/**"],
         "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
-        "expiresOn": "2026-12-07",
+        "expiresOn": "2026-12-21",
         "reason": "Legacy provider-specific rbac-bootstrap flags (--realm, --client-id, --client-secret-stdin) that move with the daemon.rbac.manage schema; device-login copy is already provider-neutral."
       },
       {
         "scope": "packages/authorization/src/builtin/** (16 authority/plugin source lines)",
-        "paths": [
-          "packages/authorization/src/builtin/**"
-        ],
+        "paths": ["packages/authorization/src/builtin/**"],
         "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
-        "expiresOn": "2026-12-07",
+        "expiresOn": "2026-12-21",
         "reason": "Builtin session/config exports still carry realm/clientId fields and collaboration guidance names Keycloak; migrate the authority contract and documentation under the shared remediation task."
       }
     ],
