@@ -76,7 +76,7 @@ export function projectFlags(
  * the JSON stays a number all the way to the schema that judges it; a malformed value is left as the caller's
  * own string so the action input validator names the field it rejected instead of the CLI guessing at intent.
  */
-function jsonContainerFlag(value: string, array: boolean): unknown {
+export function jsonContainerFlag(value: string, array: boolean): unknown {
   try {
     const parsed: unknown = JSON.parse(value);
     return parsed !== null && typeof parsed === "object" && Array.isArray(parsed) === array ? parsed : value;

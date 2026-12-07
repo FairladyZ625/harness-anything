@@ -5,14 +5,14 @@ import {
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { SafePath } from "@harness-anything/daemon/internal/protocol/daemon-protocol.contract";
-import { edgeJoinFields, edgeJoinOrigins } from "./thin-command-edge-join.ts";
+import { edgeJoinFields, parseEdgeJoin } from "./thin-command-edge-join.ts";
 import { parseDecision } from "./thin-command-decision.ts";
 import { parseDoc } from "./thin-command-doc.ts";
 import { parseFact } from "./thin-command-fact.ts";
 import { channelRouteParsers, peerRouteParsers } from "./thin-command-peer.ts";
 import { accepted, nonEmpty, optionalFlags, readFlags, rejected, rejectInput } from "./thin-command-flags.ts";
 import { parsePreset } from "./thin-command-preset.ts";
-import { parseProjected, projectFlags } from "./thin-command-projection.ts";
+import { jsonContainerFlag, parseProjected, projectFlags } from "./thin-command-projection.ts";
 import { parseRuntimeInstance } from "./thin-command-runtime-instance.ts";
 import { parseProvider } from "./thin-command-provider.ts";
 import { agentRunRecovery, parseRuntime } from "./thin-command-runtime.ts";
@@ -79,46 +79,10 @@ const dedicatedRouteParsers = new Map<string, RoutedParser>([
   ...channelRouteParsers,
 ]);
 
-function parseEdgeJoin(
-  args: readonly string[],
-  rootDir: SafePath,
-  json: boolean,
-  inputs: ThinCliInputDirectory,
-  method: string,
-): ThinParseResult {
-  const link = args[2];
-  if (!nonEmpty(link) || link.startsWith("--"))
-    return rejected("missing_field", "Use ha edge join <invite-link>.", json);
-  const flags = readFlags("edge-join", args.slice(3), inputs);
-  if (!flags.ok) return rejected(flags.code, flags.nextAction, json);
-  const origins = flags.many.get("--origin"),
-    originUrls = edgeJoinOrigins(origins);
-  if (origins && !originUrls)
-    return rejected(
-      "invalid_field",
-      "Supply one --origin <repoId=url> per invited repository (or <url> for a single repository).",
-      json,
-    );
-  return accepted(
-    rootDir,
-    undefined,
-    json,
-    {
-      kind: "rbac-bootstrap",
-      operation: "edge-join",
-      link,
-      ...(originUrls ? { originUrls } : {}),
-      ...(flags.one.get("--root") ? { workspaceRoot: path.resolve(flags.one.get("--root")!) } : {}),
-      ...(flags.one.get("--quota-bytes") ? { quotaBytes: Number(flags.one.get("--quota-bytes")) } : {}),
-    },
-    method,
-  );
-}
-
 const RBAC_STRING_FLAGS = (
   "--operation --mode --url --realm --client-id --backup-dir --expected-version --operation-id " +
   "--listen-address --hostname --certificate-file --certificate-key-file --certificate-mode " +
-  "--team-id --team-name --node-id --platform --person-id --group-id --resource --username --email --display-name"
+  "--team-id --team-name --node-id --platform --person-id --group-id --resource --username --email --display-name --limits"
 ).split(" ");
 
 function camelCaseFlag(flag: string): string {
@@ -153,6 +117,19 @@ function parseRbacBootstrap(
       "session-lifetime-set needs --expected-version. Run ha bootstrap --operation session-lifetime first and pass its version.",
       json,
     );
+  let parsedDeviceScope: unknown;
+  if (operation === "device-limits-set") {
+    const rawDeviceScope = f.one.get("--limits");
+    if (!f.one.get("--expected-version") || !f.one.get("--node-id") || !rawDeviceScope)
+      return rejected(
+        "missing_field",
+        "device-limits-set requires --node-id, --expected-version from device-list, and --limits <json>. Read current limits with ha bootstrap --operation device-list.",
+        json,
+      );
+    parsedDeviceScope = jsonContainerFlag(rawDeviceScope, false);
+    if (typeof parsedDeviceScope === "string")
+      return rejected("invalid_field", "--limits must be a JSON object.", json);
+  }
   const administratorFields = ["--username", "--email", "--display-name", "--person-id", "--password-file"];
   if (operation === "bootstrap-admin" && administratorFields.some((flag) => !f.one.get(flag)))
     return rejected("missing_field", `First administrator creation requires ${administratorFields.join(", ")}.`, json);
@@ -188,6 +165,7 @@ function parseRbacBootstrap(
       ...(f.one.get("--seconds") ? { sessionLifetimeSeconds: Number(f.one.get("--seconds")) } : {}),
       ...(f.one.get("--port") ? { port: Number(f.one.get("--port")) } : {}),
       ...(f.one.get("--password-file") ? { passwordFile: path.resolve(f.one.get("--password-file")!) } : {}),
+      ...(parsedDeviceScope === undefined ? {} : { limits: parsedDeviceScope }),
       // The daemon writes the file, so it is told where the caller's relative path points.
       ...(f.one.get("--credential-file") ? { credentialFile: path.resolve(f.one.get("--credential-file")!) } : {}),
       ...edgeJoinFields(f),

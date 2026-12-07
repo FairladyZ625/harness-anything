@@ -1170,6 +1170,7 @@ export const accessAdminOperations = Object.freeze([
   "device-pause",
   "device-resume",
   "device-remove",
+  "device-limits-set",
   "device-logout-all",
   "receipt-reconcile",
   "session-lifetime",

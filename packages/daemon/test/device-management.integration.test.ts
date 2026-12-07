@@ -159,6 +159,121 @@ test("a different verified device login transfers ownership and revokes only the
   assert.equal((await adapter.readNode("center-token", "B"))!.revision, 1);
 });
 
+test("device limits are stored with expectedVersion and only narrow center authorization", async (t) => {
+  const user = keycloakUserRoot(),
+    keycloak = fakeKeycloak();
+  t.after(user.cleanup);
+  keycloak.account("alice");
+  keycloak.node("limited", "alice");
+  keycloak.interactiveSession("alice", "limited", keycloakUrl, "device-limited");
+  keycloak.permit("alice", "repo-a", ["task-complete"]);
+  keycloak.permit("alice", "repo-a:task/task_1", ["task-complete"]);
+  keycloak.permit("alice", "@fleet", ["task-complete"]);
+  user.signIn("alice", []);
+  const oidc = createIdentitySession(user.root, { fetch: keycloak.fetch }),
+    adapter = new KeycloakPolicyAdapter(
+      { url: keycloakUrl, realm: keycloakRealm, resourceServerClientId: "harness-center" },
+      keycloak.fetch,
+    ),
+    admin = new AccessAdminService(oidc, user.root, { fetch: keycloak.fetch }),
+    auth = await oidc.bind({
+      transportKind: "fleet-tls",
+      nodePrincipal: { nodeId: "limited", personId: "alice" },
+      humanAccessToken: "device-limited",
+    }),
+    binding = await import("../src/daemon-host/daemon-host-binding.ts").then(async ({ binding }) => {
+      const resolved = await binding(user.root, auth),
+        center = async () => ({
+          url: keycloakUrl,
+          realm: keycloakRealm,
+          clientId: "harness-center",
+          accessToken: "center-token",
+          provider: adapter,
+        });
+      return {
+        ...resolved,
+        keycloakAuthorization: {
+          ...resolved.keycloakAuthorization!,
+          center,
+        },
+      };
+    }),
+    evaluate = () =>
+      import("../src/daemon-host/repo-cell-authorization.ts").then(({ evaluateRepoCellAction }) =>
+        evaluateRepoCellAction({
+          action: { kind: "task-complete", taskId: "task_1" },
+          binding,
+          actionId: "complete-limited-device",
+          repoId: "repo-a",
+          revision: 1,
+          now: "2026-12-07T00:00:00.000Z",
+          fetchPort: keycloak.fetch,
+        }),
+      );
+  const initialDecision = await evaluate();
+  assert.equal(initialDecision.outcome, "allowed", JSON.stringify(initialDecision));
+  const write = (expectedVersion: string, forbiddenActions: string[]) =>
+    admin.run({
+      operationId: randomUUID(),
+      operation: "device-limits-set",
+      nodeId: "limited",
+      expectedVersion,
+      limits: { forbiddenActions, allowedRepositories: [], allowedWorkRefs: [] },
+    });
+  const concurrent = await Promise.all([write("1", ["task-complete"]), write("1", [])]);
+  assert.equal(concurrent.filter((result) => result.outcome === "applied").length, 1);
+  assert.equal(concurrent.filter((result) => result.outcome === "version_conflict").length, 1);
+  const updated = await adapter.readNode("center-token", "limited");
+  assert.equal(updated?.revision, 2);
+  await write("2", ["task-complete"]);
+  assert.equal((await evaluate()).outcome, "denied");
+  const hostAction = await import("../src/daemon-host/host-action-authorization.ts").then(({ evaluateFleetAction }) =>
+    evaluateFleetAction({
+      kind: "task-complete",
+      binding,
+      actionId: "complete-limited-host-action",
+      evaluatedAtCut: "canonical:1",
+      repoId: "repo-a",
+      entityRef: "task/task_1",
+      fetchPort: keycloak.fetch,
+    }),
+  );
+  assert.equal(hostAction.outcome, "denied");
+  assert.ok(hostAction.reasonCodes.includes("device_action_forbidden"));
+  await admin.run({
+    operationId: randomUUID(),
+    operation: "device-limits-set",
+    nodeId: "limited",
+    expectedVersion: "3",
+    limits: { forbiddenActions: [], allowedRepositories: ["repo-b"], allowedWorkRefs: [] },
+  });
+  const unscopedHostAction = await import("../src/daemon-host/host-action-authorization.ts").then(
+    ({ evaluateFleetAction }) =>
+      evaluateFleetAction({
+        kind: "task-complete",
+        binding,
+        actionId: "complete-unscoped-host-action",
+        evaluatedAtCut: "canonical:1",
+        fetchPort: keycloak.fetch,
+      }),
+  );
+  assert.equal(unscopedHostAction.outcome, "denied");
+  assert.ok(unscopedHostAction.reasonCodes.includes("device_repository_forbidden"));
+  await assert.rejects(
+    admin.run(
+      {
+        operationId: randomUUID(),
+        operation: "device-limits-set",
+        nodeId: "limited",
+        expectedVersion: "2",
+        limits: { forbiddenActions: [], allowedRepositories: [], allowedWorkRefs: [] },
+      },
+      "alice",
+    ),
+    { code: "unattended_device_limits_forbidden" },
+  );
+});
+
 test("revocation failure blocks the device before settlement, and an explicit new request can finish it", async (t) => {
   const user = keycloakUserRoot(),
     keycloak = fakeKeycloak();

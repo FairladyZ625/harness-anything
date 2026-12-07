@@ -1127,6 +1127,7 @@ export const agentProtocolCommands = Object.freeze([
             "device-pause",
             "device-resume",
             "device-remove",
+            "device-limits-set",
             "device-logout-all",
             "edge-join-create",
             "edge-join-status",
@@ -1235,6 +1236,13 @@ export const agentProtocolCommands = Object.freeze([
       cliInput("--person-id", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "personId" }),
       cliInput("--group-id", "single", false, { code: "invalid_field" }, { pathKind: "non-path", field: "groupId" }),
       cliInput("--resource", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+      cliInput(
+        "--limits",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", field: "limits", description: "JSON device authorization limits" },
+      ),
       cliInput(
         "--credential-file",
         "single",

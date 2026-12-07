@@ -23,6 +23,7 @@ export interface AccessAdminRequest {
   readonly teamId?: string;
   readonly teamName?: string;
   readonly nodeId?: string;
+  readonly limits?: import("../domain/device-authorization-limits.ts").DeviceAuthorizationLimits;
   readonly systemName?: string;
   readonly platform?: string;
   readonly transport?: "direct" | "ssh-reverse";
