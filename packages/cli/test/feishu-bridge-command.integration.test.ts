@@ -194,7 +194,19 @@ test("ha channel feishu manages a detached bridge process across CLI invocations
   assert.notEqual(restarted.pid, first.pid);
   const witness = createConnection({ host: "127.0.0.1", port: restarted.port });
   await once(witness, "connect", { signal: AbortSignal.timeout(3_000) });
-  const exited = once(witness, "close", { signal: AbortSignal.timeout(3_000) });
+  const signal = AbortSignal.timeout(3_000);
+  const exited = new Promise<void>((resolve, reject) => {
+    const timeout = () => witness.destroy(new Error("Bridge crash did not close the control connection."));
+    signal.addEventListener("abort", timeout, { once: true });
+    witness.once("error", (error: NodeJS.ErrnoException) => {
+      // An abruptly terminated peer may reset the socket before the close event.
+      if (error.code !== "ECONNRESET") reject(error);
+    });
+    witness.once("close", () => {
+      signal.removeEventListener("abort", timeout);
+      resolve();
+    });
+  });
   process.kill(restarted.pid, "SIGKILL");
   await exited;
 
