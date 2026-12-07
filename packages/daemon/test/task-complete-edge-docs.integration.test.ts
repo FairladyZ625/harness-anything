@@ -52,11 +52,16 @@ function pushTaskBranchCommit(
     originUrl = git(repoDir, "remote", "get-url", "origin"),
     cloneDir = mkdtempSync(path.join(tmpdir(), `ha-edge-branch-`));
   try {
-    if (git(repoDir, "rev-list", "--count", `origin/${defaultBranch}..${defaultBranch}`) !== "0") {
-      git(repoDir, "push", "-q", "origin", defaultBranch);
-      if (defaultBranch !== "main") {
-        git(repoDir, "push", "-q", "origin", `${defaultBranch}:refs/heads/main`);
-      }
+    const headSha = git(repoDir, "rev-parse", defaultBranch);
+    if (git(repoDir, "rev-list", "--count", `origin/${defaultBranch}..${headSha}`) !== "0") {
+      git(
+        repoDir,
+        "push",
+        "-q",
+        "origin",
+        `${headSha}:refs/heads/${defaultBranch}`,
+        ...(defaultBranch === "main" ? [] : [`${headSha}:refs/heads/main`]),
+      );
     }
     execFileSync("git", ["clone", originUrl, cloneDir], { encoding: "utf8" });
     git(cloneDir, "config", "user.email", "test@example.com");
@@ -73,10 +78,13 @@ function pushTaskBranchCommit(
       git(cloneDir, "checkout", defaultBranch);
       git(cloneDir, "merge", "--no-ff", "-m", `Merge ${branchName}`, branchName);
       mergeSha = git(cloneDir, "rev-parse", "HEAD");
-      git(cloneDir, "push", "origin", defaultBranch);
-      if (defaultBranch !== "main") {
-        git(cloneDir, "push", "origin", `${defaultBranch}:refs/heads/main`);
-      }
+      git(
+        cloneDir,
+        "push",
+        "origin",
+        `${mergeSha}:refs/heads/${defaultBranch}`,
+        ...(defaultBranch === "main" ? [] : [`${mergeSha}:refs/heads/main`]),
+      );
     }
     git(repoDir, "fetch", "origin");
     if (mergeToMain) git(repoDir, "merge", "--no-edit", `origin/${defaultBranch}`);
