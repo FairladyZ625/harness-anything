@@ -15,6 +15,7 @@ import {
 import { readActiveDispatchLifecycle, type DispatchLifecycleReader } from "./runtime-dispatch-admission.ts";
 import { runtimeSpawnError } from "../runtime-engine/runtime-spawn-errors.ts";
 import { liveDispatchIn } from "./live-dispatch-worktree.ts";
+import { removeWorktreeAfterNodeModulesCleanup } from "./worktree-node-modules-cleanup.ts";
 
 /**
  * A git worktree Harness creates and reclaims itself — schedule occurrences, task checkouts and squad
@@ -300,12 +301,9 @@ export async function reclaimManagedWorktree(rootDir: string, worktree: ManagedW
         .filter((line) => line.startsWith("+")).length,
       archiveTag = unmergedCommits > 0 ? `archive/wt-${path.basename(worktree.cwd)}` : null;
     if (archiveTag) await git(worktree.cwd, "tag", archiveTag, "HEAD");
-    await git(
-      rootDir,
-      "worktree",
-      "remove",
-      ...((await hasInitializedSubmodules(worktree.cwd)) ? ["--force"] : []),
-      worktree.cwd,
+    const force = (await hasInitializedSubmodules(worktree.cwd)) ? ["--force"] : [];
+    await removeWorktreeAfterNodeModulesCleanup(worktree.cwd, () =>
+      git(rootDir, "worktree", "remove", ...force, worktree.cwd),
     );
     await git(rootDir, "branch", "-D", worktree.branch);
     return { outcome: "removed", archiveTag, unmergedCommits };

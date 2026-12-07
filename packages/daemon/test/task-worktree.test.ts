@@ -8,7 +8,9 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -410,6 +412,11 @@ test("the node-modules adapter mirrors the root store and removes its mirror bef
   const fixture = repositoryFixture(t);
   try {
     mkdirSync(path.join(fixture.root, "node_modules", "left-pad"), { recursive: true });
+    const scopedPackage = path.join(fixture.root, "node_modules", "@scope", "package");
+    mkdirSync(path.join(scopedPackage, "nested"), { recursive: true });
+    writeFileSync(path.join(scopedPackage, "index.js"), "module.exports = 'scoped';\n");
+    writeFileSync(path.join(scopedPackage, "nested", "data.txt"), "preserve scoped package data\n");
+    const sourceSnapshot = snapshotTree(path.join(fixture.root, "node_modules"));
     // Without the ignore rule the mirror would read as uncommitted work; the adapter's cleanup is what removes it.
     writeFileSync(path.join(fixture.root, ".gitignore"), ".worktrees\n");
     git(fixture.root, "commit", "-qam", "track node_modules visibility");
@@ -419,14 +426,34 @@ test("the node-modules adapter mirrors the root store and removes its mirror bef
     const cwd = path.join(fixture.root, binding.path);
     assert.equal(lstatSync(path.join(cwd, "node_modules")).isDirectory(), true);
     assert.equal(lstatSync(path.join(cwd, "node_modules", "left-pad")).isSymbolicLink(), true);
+    assert.equal(lstatSync(path.join(cwd, "node_modules", "@scope", "package")).isSymbolicLink(), true);
     task = boundTask("cancelled");
     const closed = await lifecycle(fixture.root, () => task, { kind: "task-transition", taskId }, {});
     assert.equal(closed.warnings, undefined);
     assert.equal(existsSync(cwd), false);
-    assert.equal(existsSync(path.join(fixture.root, "node_modules", "left-pad")), true, "the root store stays");
+    assert.deepEqual(snapshotTree(path.join(fixture.root, "node_modules")), sourceSnapshot);
   } finally {
     removeTempRepository(fixture.base);
   }
+});
+
+test("the node-modules adapter rejects a package link whose source is outside the repository", async (t) => {
+  const fixture = repositoryFixture(t),
+    outside = path.join(fixture.base, "outside-package"),
+    scope = path.join(fixture.root, "node_modules", "@runtime"),
+    worktree = path.join(fixture.root, ".worktrees", taskId);
+  mkdirSync(path.join(outside, "nested"), { recursive: true });
+  writeFileSync(path.join(outside, "nested", "keep.txt"), "external source stays\n");
+  mkdirSync(scope, { recursive: true });
+  symlinkSync(outside, path.join(scope, "shared"), process.platform === "win32" ? "junction" : "dir");
+  mkdirSync(worktree, { recursive: true });
+
+  await assert.rejects(
+    nodeModulesSetupAdapter.prepare({ rootDir: fixture.root, cwd: worktree }),
+    /outside repository root/u,
+  );
+  assert.equal(existsSync(path.join(worktree, "node_modules")), false, "the partial mirror is removed");
+  assert.equal(readFileSync(path.join(outside, "nested", "keep.txt"), "utf8"), "external source stays\n");
 });
 
 test("an edge workspace installs the worktree's own lockfile and never touches an ancestor tree", async (t) => {
@@ -973,6 +1000,22 @@ function addSubmodule(fixture: { readonly base: string; readonly root: string })
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+function snapshotTree(root: string): readonly (readonly [string, string | Buffer])[] {
+  const entries: [string, string | Buffer][] = [];
+  const visit = (directory: string, relative = ""): void => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const entryPath = path.join(directory, entry.name),
+        entryRelative = path.join(relative, entry.name),
+        metadata = lstatSync(entryPath);
+      if (metadata.isSymbolicLink()) entries.push([entryRelative, `link:${readlinkSync(entryPath)}`]);
+      else if (metadata.isDirectory()) visit(entryPath, entryRelative);
+      else entries.push([entryRelative, readFileSync(entryPath)]);
+    }
+  };
+  visit(root);
+  return entries.sort(([left], [right]) => left.localeCompare(right));
 }
 
 test("an explicit stack checkout preserves its anchor and refuses an unrelated existing task branch", async (t) => {

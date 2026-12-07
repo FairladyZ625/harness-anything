@@ -61,6 +61,7 @@ import {
   type WorktreeSetupResult,
   type WorktreeSetupSettings,
 } from "./worktree-setup.ts";
+import { removeWorktreeAfterNodeModulesCleanup } from "./worktree-node-modules-cleanup.ts";
 
 // dec_BBA713052997C3EF5F5D3DD952: a task's worktree binding follows from fields fixed at its creation; the node
 // that runs the task checks it out on first start or dispatch and reclaims it when the task closes. There is no
@@ -857,9 +858,9 @@ async function removeManagedReviewWorktreeDirectory(
     .then(() => unlinkWorktreeLedger(rootDir, current))
     .catch(() => undefined);
   await unlockTargetReviewWorktree(rootDir, current);
-  if (isLinkedWorktree(current)) {
-    await reviewWorktreeGit(rootDir, timeoutMs, "worktree", "remove", "--force", current).catch(() => undefined);
-  }
+  await removeWorktreeAfterNodeModulesCleanup(current, () =>
+    isLinkedWorktree(current) ? reviewWorktreeGit(rootDir, timeoutMs, "worktree", "remove", "--force", current) : null,
+  );
   const remaining = resolveManagedReviewWorktreePath(rootDir, current);
   if (remaining !== null) removeMirrorEntry(remaining, true);
   await reviewGit(rootDir, "worktree", "prune", "--expire=now");

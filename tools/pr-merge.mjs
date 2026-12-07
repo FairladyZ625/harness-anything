@@ -16,6 +16,7 @@ import {
   removeMirrorEntry,
   unlinkWorktreeLedger,
 } from "../packages/daemon/src/daemon-host/worktree-setup.ts";
+import { removeWorktreeAfterNodeModulesCleanup } from "../packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts";
 import {
   checkWorkspaceLinks,
   workspaceLinkFailure,
@@ -636,12 +637,16 @@ function cleanMergedTaskReviewWorktrees(branchName, root) {
     } catch (error) {
       consumeKnownError(error);
     }
-    if (isLinkedWorktree(entry.targetPath)) {
-      try {
-        output("git", ["-c", "core.longpaths=true", "worktree", "remove", "--force", entry.targetPath], { cwd: root });
-      } catch (error) {
-        consumeKnownError(error);
-      }
+    try {
+      removeWorktreeAfterNodeModulesCleanup(entry.targetPath, () => {
+        if (isLinkedWorktree(entry.targetPath))
+          output("git", ["-c", "core.longpaths=true", "worktree", "remove", "--force", entry.targetPath], {
+            cwd: root,
+          });
+      });
+    } catch (error) {
+      consumeKnownError(error);
+      continue;
     }
     const remaining = resolveManagedReviewWorktreePath(root, entry.targetPath);
     if (remaining !== null) removeMirrorEntry(remaining, true);
@@ -661,7 +666,9 @@ function cleanMergedTaskReviewWorktrees(branchName, root) {
 function removeLocalBranch(pr, prWorktree, root) {
   cleanMergedTaskReviewWorktrees(pr.headRefName, root);
   if (prWorktree) {
-    run("git", ["worktree", "remove", prWorktree.path], { cwd: root });
+    removeWorktreeAfterNodeModulesCleanup(prWorktree.path, () =>
+      run("git", ["worktree", "remove", prWorktree.path], { cwd: root }),
+    );
     console.log(`Removed worktree ${prWorktree.path}.`);
   }
 

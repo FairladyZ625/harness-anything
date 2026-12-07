@@ -21,8 +21,8 @@ import path from "node:path";
  * leaves the canonical root resolving into a path that no longer exists (the 2026-10-27 incident).
  *
  * npm writes workspace links relative (`@scope/pkg -> ../../packages/pkg`), so a relative link copied verbatim
- * resolves inside the new checkout's own `packages`. Only links that leave the repository stay absolute, and they
- * point at the shared store entry — which is the hoisting this mirror exists to reuse.
+ * resolves inside the new checkout's own `packages`. Every link source must resolve within this repository; a link
+ * into an ancestor runtime store is refused instead of being reused.
  *
  * Scope directories and `.bin` hold links of their own, so they are mirrored rather than linked.
  */
@@ -51,6 +51,8 @@ function mirrorStore(rootDir: string, checkoutDir: string, relative: string): vo
         !relativeToRoot.startsWith("..") &&
         !path.isAbsolute(relativeToRoot),
       type = statSync(source, { throwIfNoEntry: false })?.isDirectory() ? "junction" : "file";
+    if (canonicalTarget !== null && !inRepository)
+      throw new Error(`Cannot mirror node_modules link outside repository root ${canonicalRootDir}: ${source}`);
     if (type === "file" && process.platform === "win32") {
       // Ordinary Windows users cannot create file symlinks. The package store is immutable
       // for the checkout lifetime, so a byte copy is the usable equivalent for .bin entries.
