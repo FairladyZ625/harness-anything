@@ -295,12 +295,6 @@
         "order": 5
       },
       {
-        "candidateId": "action:packages/cli:packages/cli/src/daemon/client.ts#bootstrapParams:951b00391802c4dcc810216d6d4b0e85",
-        "route": "edge-join",
-        "role": "support",
-        "order": 1
-      },
-      {
         "candidateId": "action:packages/cli:packages/cli/src/daemon/client.ts#bootstrapParams:d85bbd853f42837c3c69bd7e37b4e096",
         "route": "edge-join",
         "role": "support",
@@ -311,6 +305,12 @@
         "route": "edge-join",
         "role": "support",
         "order": 4
+      },
+      {
+        "candidateId": "action:packages/cli:packages/cli/src/daemon/client.ts#bootstrapParams:ef59352e69fc67fb35cf3cc7f4a3afb9",
+        "route": "rbac-bootstrap",
+        "role": "support",
+        "order": 6
       },
       {
         "candidateId": "action:packages/cli:packages/cli/src/daemon/client.ts#bootstrapParams:fea22b4e3ddff1b9340eb777a9acc74c",

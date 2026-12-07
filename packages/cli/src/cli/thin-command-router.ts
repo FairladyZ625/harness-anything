@@ -80,7 +80,7 @@ const dedicatedRouteParsers = new Map<string, RoutedParser>([
 ]);
 
 const RBAC_STRING_FLAGS = (
-  "--operation --mode --url --realm --client-id --backup-dir --expected-version --operation-id " +
+  "--operation --mode --authority --backup-dir --expected-version --operation-id " +
   "--listen-address --hostname --certificate-file --certificate-key-file --certificate-mode " +
   "--team-id --team-name --node-id --platform --person-id --group-id --resource --username --email --display-name --limits"
 ).split(" ");
@@ -107,10 +107,10 @@ function parseRbacBootstrap(
       "A first node registration writes the node's machine credential into --credential-file <path>, a new file only you can read; nothing was registered.",
       json,
     );
-  if (mode === "external" && !f.booleans.has("--client-secret-stdin"))
-    return rejected("missing_field", "External configuration requires --client-secret-stdin.", json);
-  if (f.booleans.has("--client-secret-stdin") && mode !== "external")
-    return rejected("invalid_field", "--client-secret-stdin requires --mode external.", json);
+  if (mode === "external" && !f.booleans.has("--secret-stdin"))
+    return rejected("missing_field", "External configuration requires --secret-stdin.", json);
+  if (f.booleans.has("--secret-stdin") && mode !== "external")
+    return rejected("invalid_field", "--secret-stdin requires --mode external.", json);
   if (operation === "session-lifetime-set" && !f.one.get("--expected-version"))
     return rejected(
       "missing_field",
@@ -161,7 +161,7 @@ function parseRbacBootstrap(
       ),
       ...(f.booleans.has("--confirm") ? { confirm: true } : {}),
       ...(f.booleans.has("--force") ? { force: true } : {}),
-      ...(f.booleans.has("--client-secret-stdin") ? { clientSecretStdin: true } : {}),
+      ...(f.booleans.has("--secret-stdin") ? { secretStdin: true } : {}),
       ...(f.one.get("--seconds") ? { sessionLifetimeSeconds: Number(f.one.get("--seconds")) } : {}),
       ...(f.one.get("--port") ? { port: Number(f.one.get("--port")) } : {}),
       ...(f.one.get("--password-file") ? { passwordFile: path.resolve(f.one.get("--password-file")!) } : {}),

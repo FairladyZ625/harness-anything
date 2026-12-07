@@ -13,8 +13,6 @@ export interface IdentityAuthenticationContext {
     readonly accessToken: string;
     readonly authority: {
       readonly url: string;
-      readonly realm: string;
-      readonly clientId: string;
       /** Public CA root selected by the invitation; retained across worker boundaries for authority TLS requests. */
       readonly certificate?: string;
       readonly servername?: string;

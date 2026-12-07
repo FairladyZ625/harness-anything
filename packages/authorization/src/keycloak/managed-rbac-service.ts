@@ -1369,32 +1369,49 @@ export class ManagedRbacService {
   }
 
   async #configureExternal(request: ManagedRbacRequest): Promise<Record<string, unknown>> {
-    if (!request.url || !request.realm || !request.clientId || !request.clientSecret?.trim())
+    let urlValue = request.url,
+      realm = request.realm,
+      clientId = request.clientId,
+      clientSecret = request.clientSecret;
+    if (request.authority && request.secret) {
+      const issuer = new URL(request.authority),
+        match = /\/realms\/([^/]+)\/?$/u.exec(issuer.pathname);
+      if (match) {
+        realm = decodeURIComponent(match[1]);
+        issuer.pathname = issuer.pathname.slice(0, match.index) || "/";
+        issuer.search = "";
+        issuer.hash = "";
+        urlValue = issuer.toString().replace(/\/$/u, "");
+        clientId = "harness-center";
+        clientSecret = request.secret;
+      }
+    }
+    if (!urlValue || !realm || !clientId || !clientSecret?.trim())
       throw managedRbacError(
         "rbac_external_config_incomplete",
-        "External mode requires URL, realm, client ID and a write-only client secret.",
+        "External mode requires an issuer authority and a write-only secret.",
       );
-    if (request.clientId !== "harness-center")
+    if (clientId !== "harness-center")
       throw managedRbacError("rbac_external_client_invalid", "The fleet resource server must be harness-center.");
-    const url = new URL(request.url);
+    const url = new URL(urlValue);
     if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost")
       throw managedRbacError("rbac_external_url_insecure", "External Keycloak must use HTTPS unless it is loopback.");
     const normalizedUrl = url.toString().replace(/\/$/u, ""),
-      probe = await this.#ports.fetch(`${normalizedUrl}/realms/${encodeURIComponent(request.realm)}`);
+      probe = await this.#ports.fetch(`${normalizedUrl}/realms/${encodeURIComponent(realm)}`);
     if (!probe.ok)
       throw managedRbacError(
         "rbac_external_probe_failed",
         `External Keycloak realm probe returned HTTP ${probe.status}; configuration was not changed.`,
       );
     const tokenResponse = await this.#ports.fetch(
-      `${normalizedUrl}/realms/${encodeURIComponent(request.realm)}/protocol/openid-connect/token`,
+      `${normalizedUrl}/realms/${encodeURIComponent(realm)}/protocol/openid-connect/token`,
       {
         method: "POST",
         redirect: "error",
         body: new URLSearchParams({
           grant_type: "client_credentials",
-          client_id: request.clientId,
-          client_secret: request.clientSecret.trim(),
+          client_id: clientId,
+          client_secret: clientSecret.trim(),
         }),
       },
     );
@@ -1418,13 +1435,10 @@ export class ManagedRbacService {
         "External Keycloak omitted the service token; configuration was not changed.",
       );
     // Check the administration read used by first-admin bootstrap before persisting either value.
-    const admin = await this.#ports.fetch(
-      `${normalizedUrl}/admin/realms/${encodeURIComponent(request.realm)}/users?max=1`,
-      {
-        headers: { authorization: `Bearer ${token.access_token}` },
-        redirect: "error",
-      },
-    );
+    const admin = await this.#ports.fetch(`${normalizedUrl}/admin/realms/${encodeURIComponent(realm)}/users?max=1`, {
+      headers: { authorization: `Bearer ${token.access_token}` },
+      redirect: "error",
+    });
     if (!admin.ok)
       throw managedRbacError(
         "rbac_external_credentials_rejected",
@@ -1437,7 +1451,7 @@ export class ManagedRbacService {
     const secretFile = path.join(this.#root, "center-client-secret");
     /* @gate-identity state-store/runtime-instance.authorization-configuration */ writeFileSync(
       secretFile,
-      request.clientSecret.trim(),
+      clientSecret.trim(),
       {
         mode: 0o600,
       },
@@ -1447,11 +1461,11 @@ export class ManagedRbacService {
       schema: "harness-managed-rbac/v1",
       mode: "external",
       url: normalizedUrl,
-      realm: request.realm,
-      clientId: request.clientId,
+      realm,
+      clientId,
       versions: managedRbacVersions,
     });
-    return { ok: true, command: "rbac-configure", mode: "external", url: normalizedUrl, realm: request.realm };
+    return { ok: true, command: "rbac-configure", mode: "external", url: normalizedUrl, realm };
   }
 
   #requireRunningManagedServices(): void {
@@ -1766,7 +1780,7 @@ function supportedPlatform(platform: NodeJS.Platform, arch: string): SupportedPl
     "rbac_platform_unsupported",
     `Managed RBAC supports macOS arm64/x64, Linux x64, and Windows x64/arm64 (x64 runtime on arm64); received ${key}. ` +
       "Configure an external OIDC/Keycloak authority instead: " +
-      "ha bootstrap --mode external --url <https-url> --realm <realm> --client-id harness-center --client-secret-stdin < <protected-client-secret-file>.",
+      "ha bootstrap --mode external --authority <issuer-url> --secret-stdin < <protected-secret-file>.",
   );
 }
 

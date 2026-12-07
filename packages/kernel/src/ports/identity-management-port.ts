@@ -50,8 +50,10 @@ export interface ManagedRbacRequest extends AccessAdminRequest {
   readonly operation?: string;
   readonly mode?: "managed" | "external";
   readonly url?: string;
+  readonly authority?: string;
   readonly realm?: string;
   readonly clientId?: string;
+  readonly secret?: string;
   readonly clientSecret?: string;
   readonly loginUrl?: string;
   readonly loginRealm?: string;

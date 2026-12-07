@@ -11,6 +11,14 @@ export {
 export { keycloakLoginAttributes, keycloakLoginMappers } from "./keycloak-login-client.ts";
 
 export { OidcSessionService } from "./oidc-session-service.ts";
+export {
+  authorityForIssuer,
+  authoritySessionFor,
+  centerCredentialFor,
+  centerSessionFor,
+  interactiveAuthorityFor,
+  issuerForAuthority,
+} from "./issuer-authority.ts";
 export { openDeviceConfirmationGateway, type DeviceConfirmationGateway } from "./oidc-device-confirmation-gateway.ts";
 
 export { ManagedRbacService, type ManagedRbacPorts } from "./managed-rbac-service.ts";

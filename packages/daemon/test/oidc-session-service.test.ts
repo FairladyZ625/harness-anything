@@ -207,7 +207,7 @@ test("PKCE login validates state, keeps tokens daemon-side, and binds the Keyclo
       subject: "keycloak-subject",
       expiresAt: 55_000,
       accessToken: "<redacted>",
-      authority: { url: "http://127.0.0.1:8080", realm: "harness", clientId: "harness-center" },
+      authority: { url: "http://127.0.0.1:8080/realms/harness" },
     },
   );
   assert.equal((await service.requireSession()).personId, "person-zeyu");
@@ -484,7 +484,7 @@ test("repository actions fail closed without a live OIDC principal", () => {
           subject: "subject",
           expiresAt: Date.now() - 1,
           accessToken: "expired",
-          authority: { url: "http://127.0.0.1:8080", realm: "harness", clientId: "harness-center" },
+          authority: { url: "http://127.0.0.1:8080/realms/harness" },
         },
       }),
     { code: "authentication_required" },

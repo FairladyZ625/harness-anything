@@ -619,7 +619,7 @@ test("builtin collaboration entry points require the Keycloak plugin", async (t)
   const admin = new AccessAdminService(center, root, { edgeJoins: store });
   await assert.rejects(admin.run({ operation: "team-create", teamName: "Builders" }), (error: unknown) => {
     assert.equal((error as { code?: string }).code, "identity_plugin_required");
-    assert.match((error as Error).message, /Keycloak/);
+    assert.match((error as Error).message, /builtin-identity-provider\.md/);
     return true;
   });
   await assert.rejects(
@@ -630,7 +630,7 @@ test("builtin collaboration entry points require the Keycloak plugin", async (t)
     }),
     (error: unknown) => {
       assert.equal((error as { code?: string }).code, "identity_plugin_required");
-      assert.match((error as Error).message, /Keycloak/);
+      assert.match((error as Error).message, /builtin-identity-provider\.md/);
       return true;
     },
   );

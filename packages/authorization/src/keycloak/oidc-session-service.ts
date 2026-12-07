@@ -37,6 +37,7 @@ import {
   identityFleetPrincipalPolicy,
 } from "@harness-anything/kernel/internal/domain/managed-identity-policy.ts";
 import { openDeviceConfirmationGateway, type DeviceConfirmationGateway } from "./oidc-device-confirmation-gateway.ts";
+import { authorityForIssuer, issuerForAuthority } from "./issuer-authority.ts";
 
 export type { DeviceLoginRequest, OidcLoginAuthority, OidcSessionPorts } from "@harness-anything/kernel";
 
@@ -82,6 +83,12 @@ interface SessionUse {
   readonly rejected?: boolean;
   readonly expired?: boolean;
 }
+
+type KeycloakStoredAuthority = NonNullable<StoredSession["authority"]> & {
+  readonly realm?: string;
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+};
 
 interface CenterToken {
   readonly accessToken: string;
@@ -322,9 +329,10 @@ export class OidcSessionService {
 
   revokeDeviceSessions(nodeId: string): Promise<void> {
     return this.serialize(async () => {
-      const center = await this.center();
-      await new KeycloakPolicyAdapter({ ...center, resourceServerClientId: "harness-center" }, (input, init) =>
-        this.#fetchAuthority(center, input, init),
+      const center = await this.center(),
+        authority = authorityForIssuer(center.url);
+      await new KeycloakPolicyAdapter({ ...authority, resourceServerClientId: "harness-center" }, (input, init) =>
+        this.#fetchAuthority(authority, input, init),
       ).revokeNodeConsent(center.accessToken, nodeId);
     });
   }
@@ -567,7 +575,7 @@ export class OidcSessionService {
         this.#removeSessionStore(sessionStore);
       });
       if (session) {
-        const authority = session.authority?.clientId ? (session.authority as OidcLoginAuthority) : targetAuthority,
+        const authority = session.authority ? await this.#authorityForSession(session) : targetAuthority,
           response = await this.#fetchAuthority(
             authority,
             `${authority.url}/realms/${encodeURIComponent(authority.realm)}/protocol/openid-connect/revoke`,
@@ -598,8 +606,7 @@ export class OidcSessionService {
   /** Public metadata carried by new edge invitations; contains no secret or session token. */
   async interactiveAuthority(): Promise<{
     readonly url: string;
-    readonly realm: string;
-    readonly clientId: string;
+    readonly issuer?: string;
     readonly certificate?: string;
   }> {
     const authority = await this.#loginAuthority(),
@@ -613,8 +620,7 @@ export class OidcSessionService {
       );
     return {
       url,
-      realm: authority.realm,
-      clientId: authority.clientId,
+      issuer: issuerForAuthority(authority),
       ...(certificate ? { certificate } : {}),
     };
   }
@@ -719,7 +725,7 @@ export class OidcSessionService {
         );
       return cleanAuth;
     }
-    const authority = session.authority ?? (await this.#loginAuthority(session.loginTarget));
+    const authority = await this.#authorityForSession(session);
     return {
       ...cleanAuth,
       localSessionAccessToken: async () => {
@@ -742,9 +748,7 @@ export class OidcSessionService {
         expiresAt: session.expiresAt,
         accessToken: session.accessToken,
         authority: {
-          url: authority.url,
-          realm: authority.realm,
-          clientId: "harness-center",
+          url: issuerForAuthority(authority),
           ...(authority.certificate ? { certificate: authority.certificate } : {}),
           ...(authority.servername ? { servername: authority.servername } : {}),
         },
@@ -796,7 +800,7 @@ export class OidcSessionService {
 
   async requireAccessManagement(loginTarget?: string, withinWriter = false): Promise<StoredSession> {
     const session = await this.requireSession(loginTarget, withinWriter),
-      authority = session.authority ?? (await this.#loginAuthority(session.loginTarget)),
+      authority = await this.#authorityForSession(session),
       provider = new KeycloakPolicyAdapter({ ...authority, resourceServerClientId: "harness-center" }, (input, init) =>
         this.#fetchAuthority(authority, input, init),
       ),
@@ -817,7 +821,7 @@ export class OidcSessionService {
       session = withinWriter ? use?.session : await this.#live(sessionStore);
     if (use?.unavailable) throw use.unavailable;
     if (!session) throw coded("authentication_required", "Sign in with Keycloak first.");
-    const authority = session.authority ?? (await this.#loginAuthority(session.loginTarget)),
+    const authority = await this.#authorityForSession(session),
       response = await this.#fetchAuthority(
         authority,
         `${authority.url}/realms/${encodeURIComponent(authority.realm)}/protocol/openid-connect/userinfo`,
@@ -917,7 +921,6 @@ export class OidcSessionService {
 
   async center(rejectedAccessToken?: string): Promise<{
     readonly url: string;
-    readonly realm: string;
     readonly accessToken: string;
     readonly certificate?: string;
     readonly servername?: string;
@@ -925,10 +928,15 @@ export class OidcSessionService {
   }> {
     const config = this.#config();
     return {
-      ...config,
+      url: `${config.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(config.realm)}`,
+      ...(config.certificate ? { certificate: config.certificate } : {}),
+      ...(config.servername ? { servername: config.servername } : {}),
       accessToken: await this.#centerToken(rejectedAccessToken),
       provider: new KeycloakPolicyAdapter(
-        { ...config, resourceServerClientId: "harness-center" },
+        {
+          ...authorityForIssuer(`${config.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(config.realm)}`),
+          resourceServerClientId: "harness-center",
+        },
         (input, init) => this.#fetchAuthority(config, input, init),
         (rejected) => this.#centerToken(rejected),
       ),
@@ -1261,6 +1269,23 @@ export class OidcSessionService {
     return store;
   }
 
+  async #authorityForSession(session: StoredSession): Promise<OidcLoginAuthority> {
+    const authority = session.authority as KeycloakStoredAuthority | undefined;
+    if (authority) {
+      const parsed = authority.realm
+        ? { url: authority.url, realm: authority.realm, clientId: authority.clientId ?? "harness-center" }
+        : authorityForIssuer(authority.url);
+      return {
+        ...parsed,
+        ...(authority.clientId ? { clientId: authority.clientId } : {}),
+        ...(authority.clientSecret ? { clientSecret: authority.clientSecret } : {}),
+        ...(authority.certificate ? { certificate: authority.certificate } : {}),
+        ...(authority.servername ? { servername: authority.servername } : {}),
+      };
+    }
+    return this.#loginAuthority(session.loginTarget);
+  }
+
   async #fetchAuthority(
     authority: Pick<OidcLoginAuthority, "url" | "realm" | "certificate" | "servername">,
     input: string | URL | Request,
@@ -1310,7 +1335,7 @@ export class OidcSessionService {
     const session = this.#session(sessionStore);
     if (!session) return Promise.resolve({ session });
     this.#sessionStores.set(
-      this.#sessionStoreKeys.get(sessionStore) ?? `${session.issuer}\u0000${session.authority?.realm ?? ""}`,
+      this.#sessionStoreKeys.get(sessionStore) ?? `${session.issuer}\u0000${authorityForIssuer(session.issuer).realm}`,
       sessionStore,
     );
     this.#scheduleBackgroundRenewal();
@@ -1379,11 +1404,12 @@ export class OidcSessionService {
   }
 
   #lapsing(session: StoredSession): boolean {
+    const storedAuthority = session.authority as KeycloakStoredAuthority | undefined;
     const hasNodeClient =
-      session.sessionExpiresAt === null && session.authority?.clientId?.startsWith("harness-node-") === true;
+      session.sessionExpiresAt === null && storedAuthority?.clientId?.startsWith("harness-node-") === true;
     const hasLegacyNodeAuthority =
       session.sessionExpiresAt === null &&
-      session.authority?.clientId === undefined &&
+      storedAuthority?.clientId === undefined &&
       session.loginTarget !== undefined &&
       Boolean(this.#host.readFleetEdgeConfig(session.loginTarget));
     const baseMarginMs = hasNodeClient || hasLegacyNodeAuthority ? nodeRenewalMarginMs : renewalMarginMs;
@@ -1406,13 +1432,15 @@ export class OidcSessionService {
   ): Promise<SessionUse> {
     const generation = this.#sessionGeneration,
       edge = session.loginTarget ? this.#host.readFleetEdgeConfig(session.loginTarget) : null,
-      authority =
+      storedAuthority = session.authority as KeycloakStoredAuthority | undefined,
+      baseAuthority = await this.#authorityForSession(session),
+      authority: OidcLoginAuthority =
         edge &&
-        session.authority &&
-        (session.authority.clientId === undefined || session.authority.clientId.startsWith("harness-node-"))
-          ? { ...session.authority, clientId: `harness-node-${edge.nodeId}`, clientSecret: edge.credential }
-          : session.authority?.clientId
-            ? (session.authority as OidcLoginAuthority)
+        storedAuthority &&
+        (storedAuthority.clientId === undefined || storedAuthority.clientId.startsWith("harness-node-"))
+          ? { ...baseAuthority, clientId: `harness-node-${edge.nodeId}`, clientSecret: edge.credential }
+          : storedAuthority?.clientId
+            ? baseAuthority
             : await this.#loginAuthority(session.loginTarget),
       response = await this.#fetchAuthority(
         authority,
@@ -1532,12 +1560,12 @@ export class OidcSessionService {
       roles: realmRoles(decodeJwtPayload(accessToken)),
       ...(identity.loginTarget ? { loginTarget: identity.loginTarget } : {}),
       authority: {
-        url: authority.url,
-        realm: authority.realm,
+        url: issuerForAuthority(authority),
         clientId: authority.clientId,
+        ...(authority.clientSecret ? { clientSecret: authority.clientSecret } : {}),
         ...(authority.certificate ? { certificate: authority.certificate } : {}),
         ...(authority.servername ? { servername: authority.servername } : {}),
-      },
+      } as StoredSession["authority"],
     };
   }
 
@@ -1552,7 +1580,7 @@ export class OidcSessionService {
   #writeSession(session: StoredSession, sessionStore: OidcSessionStorePort): void {
     sessionStore.write(`${JSON.stringify(session)}\n`);
     this.#sessionStores.set(
-      this.#sessionStoreKeys.get(sessionStore) ?? `${session.issuer}\u0000${session.authority?.realm ?? ""}`,
+      this.#sessionStoreKeys.get(sessionStore) ?? `${session.issuer}\u0000${authorityForIssuer(session.issuer).realm}`,
       sessionStore,
     );
     this.#scheduleBackgroundRenewal();

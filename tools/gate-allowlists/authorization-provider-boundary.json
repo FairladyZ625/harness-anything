@@ -15,20 +15,6 @@
         "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
         "expiresOn": "2026-12-21",
         "reason": "Legacy provider-specific GUI IPC, presentation and copy; exact source rows are enumerated in the task audit artifact."
-      },
-      {
-        "scope": "packages/cli/src/** (4 audit lines; rbac-bootstrap provider flags remain)",
-        "paths": ["packages/cli/src/**"],
-        "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
-        "expiresOn": "2026-12-21",
-        "reason": "Legacy provider-specific rbac-bootstrap flags (--realm, --client-id, --client-secret-stdin) that move with the daemon.rbac.manage schema; device-login copy is already provider-neutral."
-      },
-      {
-        "scope": "packages/authorization/src/builtin/** (16 authority/plugin source lines)",
-        "paths": ["packages/authorization/src/builtin/**"],
-        "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
-        "expiresOn": "2026-12-21",
-        "reason": "Builtin session/config exports still carry realm/clientId fields and collaboration guidance names Keycloak; migrate the authority contract and documentation under the shared remediation task."
       }
     ],
     "lineFingerprints": []

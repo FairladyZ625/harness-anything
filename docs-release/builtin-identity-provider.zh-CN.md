@@ -26,8 +26,7 @@ npm install --global @harness-anything/authorization@0.1.0
 该包提供 Keycloak 身份 provider；部署仍需自行提供并配置 Keycloak 服务和 realm。daemon、GUI 和授权接口保持不变，只切换选中的身份 provider。然后显式切换到已有 Keycloak：
 
 ```bash
-ha bootstrap --mode external --url https://identity.example.com \
-  --realm fleet --client-id harness-center --client-secret-stdin < ./client-secret
+ha bootstrap --mode external --authority https://identity.example.com/realms/fleet --secret-stdin < ./client-secret
 ```
 
 切换不会自动迁移本地凭据或授权。请先在 Keycloak realm 中创建需要的账号和策略授权，再执行 `ha bootstrap --operation login`。全局访问管理要求 `access-manage @fleet`；`admin/@fleet` 策略授权包含该权限，旧 `access-admin` realm 角色不提供该权限。回切内置 provider 需要显式写入 `mode: builtin` 并重新登录。

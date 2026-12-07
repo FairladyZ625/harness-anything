@@ -10,6 +10,7 @@ import {
 } from "@harness-anything/kernel";
 import type { AuthorizationGrant, AuthorizationProvider } from "@harness-anything/kernel";
 import type { AccessAdminPorts, AccessAdminRequest } from "./access-admin-contract.ts";
+import { interactiveAuthorityFor } from "./authorization-provider.ts";
 import { coded, names, requiredUserId, text, uniqueSorted } from "./access-admin-utils.ts";
 import {
   admitEdgeJoin,
@@ -137,7 +138,7 @@ export class EdgeJoinAdminService {
     if (mode === "member-device") {
       await this.#assertMemberPermissions(session, accessToken, repoIds);
     }
-    const login = await this.#oidc.interactiveAuthority();
+    const login = interactiveAuthorityFor(await this.#oidc.interactiveAuthority());
     let createdNewUser = false;
     let temporaryPassword: string | undefined;
     try {

@@ -2,6 +2,7 @@ import type * as OperationalStatus from "@harness-anything/kernel/internal/domai
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { authoritySessionFor } from "./authorization-provider.ts";
 import { consumeKnownError } from "@harness-anything/kernel";
 import {
   configureLedgerMaintenance,
@@ -190,13 +191,13 @@ export function resolveRepoBootstrap(
       ? {}
       : {
           keycloakAuthorization: {
-            session: {
+            session: authoritySessionFor({
+              authority: auth.oidcPrincipal.authority,
               provider: auth.oidcPrincipal.provider,
               personId: auth.oidcPrincipal.personId,
               accessToken: auth.oidcPrincipal.accessToken,
               ...(auth.localSessionAccessToken ? { currentAccessToken: auth.localSessionAccessToken } : {}),
-              ...auth.oidcPrincipal.authority,
-            },
+            }),
           },
         }),
     repositoryPlan: compileRepoRepositoryScaffold(rootDir, settings),

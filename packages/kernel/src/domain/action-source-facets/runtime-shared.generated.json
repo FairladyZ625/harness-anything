@@ -603,10 +603,10 @@
           "order": 258
         },
         {
-          "candidateId": "action:packages/authorization:packages/authorization/src/builtin/collaboration.ts#identityPluginRequired:a79e2c194807ac42d56e54b5d4091291",
+          "candidateId": "action:packages/authorization:packages/authorization/src/builtin/collaboration.ts#identityPluginRequired:ad607bd27dcfc6eee8a4b65cadf8185e",
           "route": "daemon:bin",
           "role": "support",
-          "order": 264
+          "order": 269
         },
         {
           "candidateId": "action:packages/authorization:packages/authorization/src/builtin/state.ts#ensureBuiltinConfig:33f447ef05c55dbcde8762f7f9532175",
@@ -984,11 +984,11 @@
           "order": 315
         },
         {
-          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#ManagedRbacService:d6049d48ff7612397b51ef85b9689c35",
+          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#ManagedRbacService:bb8400601419f689b949d98e0e96fd33",
           "route": "daemon-local-state",
           "role": "technical-port",
           "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
-          "order": 327
+          "order": 331
         },
         {
           "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#ManagedRbacService:e718b811d8502f12277a7d393fecbac3",
@@ -1834,12 +1834,6 @@
           "order": 5
         },
         {
-          "candidateId": "action:packages/cli:packages/cli/src/daemon/client.ts#bootstrapParams:951b00391802c4dcc810216d6d4b0e85",
-          "route": "edge-join",
-          "role": "support",
-          "order": 1
-        },
-        {
           "candidateId": "action:packages/cli:packages/cli/src/daemon/client.ts#bootstrapParams:d85bbd853f42837c3c69bd7e37b4e096",
           "route": "edge-join",
           "role": "support",
@@ -1850,6 +1844,12 @@
           "route": "edge-join",
           "role": "support",
           "order": 4
+        },
+        {
+          "candidateId": "action:packages/cli:packages/cli/src/daemon/client.ts#bootstrapParams:ef59352e69fc67fb35cf3cc7f4a3afb9",
+          "route": "rbac-bootstrap",
+          "role": "support",
+          "order": 6
         },
         {
           "candidateId": "action:packages/cli:packages/cli/src/daemon/client.ts#bootstrapParams:fea22b4e3ddff1b9340eb777a9acc74c",

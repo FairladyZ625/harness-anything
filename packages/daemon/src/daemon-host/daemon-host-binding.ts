@@ -4,6 +4,7 @@ import { hostCodedError } from "./daemon-host-errors.ts";
 import { type RepoCellBinding } from "./repo-cell-types.ts";
 import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 import type { RuntimeOperatorSession } from "./runtime-online-binding.ts";
+import { authoritySessionFor } from "./authorization-provider.ts";
 import { withWriterEpochFenceDescriptor, type WriterEpochFenceDescriptor } from "@harness-anything/storage";
 
 export function localSystemBinding(
@@ -126,15 +127,15 @@ function withSessionEnvironment(binding: RepoCellBinding, auth: DaemonAuthentica
       ? {}
       : {
           keycloakAuthorization: {
-            session: {
+            session: authoritySessionFor({
+              authority: auth.oidcPrincipal.authority,
               provider: auth.oidcPrincipal.provider,
               personId: auth.oidcPrincipal.personId,
               accessToken: auth.oidcPrincipal.accessToken,
               ...(auth.oidcPrincipal.azp === undefined ? {} : { azp: auth.oidcPrincipal.azp }),
               ...(auth.oidcPrincipal.scopes === undefined ? {} : { scopes: auth.oidcPrincipal.scopes }),
               ...(auth.localSessionAccessToken ? { currentAccessToken: auth.localSessionAccessToken } : {}),
-              ...auth.oidcPrincipal.authority,
-            },
+            }),
           },
         }),
   };

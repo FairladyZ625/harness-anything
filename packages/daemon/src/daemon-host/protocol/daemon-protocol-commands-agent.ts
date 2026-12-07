@@ -1075,7 +1075,7 @@ export const agentProtocolCommands = Object.freeze([
     phase: "W3",
     path: ["bootstrap"],
     summary:
-      "Sign in without a local browser (--operation login), inspect session, or logout; install/configure Keycloak, manage its HTTPS listener, session lifetime and fleet node registrations. `session-lifetime` reports the Keycloak URL and realm it reads. To set the lifetime, first read its version and pass it with --expected-version. Configure external harness-center credentials with --client-secret-stdin (redirected input only). Create the first administrator with --operation bootstrap-admin and --password-file; credentials never belong in argv. A first node registration requires --credential-file for the machine credential it mints.",
+      "Sign in without a local browser (--operation login), inspect session, or logout; configure the identity authority, manage its HTTPS listener, session lifetime and fleet node registrations. `session-lifetime` reports the authority address it reads. To set the lifetime, first read its version and pass it with --expected-version. Configure external credentials with --secret-stdin (redirected input only). Create the first administrator with --operation bootstrap-admin and --password-file; credentials never belong in argv. A first node registration requires --credential-file for the machine credential it mints.",
     method: "daemon.rbac.manage",
     inputs: [
       cliInput(
@@ -1145,10 +1145,8 @@ export const agentProtocolCommands = Object.freeze([
         { code: "invalid_field" },
         { pathKind: "non-path", enum: ["managed", "external"] },
       ),
-      cliInput("--url", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
-      cliInput("--realm", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
-      cliInput("--client-secret-stdin", "boolean", false, { code: "invalid_field" }, { field: "clientSecretStdin" }),
-      cliInput("--client-id", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+      cliInput("--authority", "single", false, { code: "invalid_field" }, { field: "authority", pathKind: "non-path" }),
+      cliInput("--secret-stdin", "boolean", false, { code: "invalid_field" }, { field: "secretStdin" }),
       cliInput(
         "--backup-dir",
         "single",

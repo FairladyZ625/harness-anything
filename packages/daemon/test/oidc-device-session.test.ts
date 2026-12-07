@@ -241,8 +241,7 @@ test("invited login authority supplies a request-scoped TLS CA", async (t) => {
   const issuer = "https://identity.example.test/realms/harness",
     issued = JSON.parse(managedRbacSessionStore(root, issuer, "harness").read()!);
   assert.deepEqual(issued.authority, {
-    url: authority.url,
-    realm: authority.realm,
+    url: issuer,
     clientId: authority.clientId,
     certificate,
   });
