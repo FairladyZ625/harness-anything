@@ -88,15 +88,16 @@ export async function checkSchemaClosure(rootDir) {
   return validateSchemaClosure(rootDir, await loadContracts(rootDir, discoverContractFiles(rootDir)));
 }
 
-async function main() {
-  if (!process.argv.includes("--check")) throw new Error("usage: node tools/gates/schema-closure.mjs --check");
+export async function main(argv = process.argv.slice(2)) {
+  if (!argv.includes("--check")) throw new Error("usage: node tools/gates/schema-closure.mjs --check");
   const errors = await checkSchemaClosure(repoRoot());
   if (errors.length > 0) {
     console.error(errors.join("\n"));
-    process.exitCode = 1;
-  } else {
-    console.log("schema-closure: ok");
+    return 1;
   }
+  console.log("schema-closure: ok");
+  return 0;
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
+  process.exitCode = await main();

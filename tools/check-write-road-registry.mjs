@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findW3WriteAuthorityViolations } from "./check-write-coordinator-boundary.mjs";
 import { listWorktreeFiles } from "./gates/git.mjs";
 import { loadOntologyClosureSnapshot } from "./gates/ontology-gate-lib.mjs";
+import { readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const declarationPath = "packages/kernel/src/domain/action-declaration.ts";
 
@@ -98,7 +99,7 @@ export function findWriteRoadRegistryViolations(
     registryPath = path.join(rootDir, registryRelative);
   let registry;
   try {
-    registry = JSON.parse(readFileSync(registryPath, "utf8"));
+    registry = JSON.parse(readTextCachedSync(registryPath));
   } catch (error) {
     return [...violations, `${registryRelative}: ${error instanceof Error ? error.message : String(error)}`];
   }
@@ -199,17 +200,18 @@ function sqliteConstructionArguments(body, openParenIndex) {
   return null;
 }
 function read(file) {
-  return existsSync(file) ? readFileSync(file, "utf8") : "";
+  return existsSync(file) ? readTextCachedSync(file) : "";
 }
-function main() {
+export function main() {
   const violations = findWriteRoadRegistryViolations();
   if (violations.length > 0) {
     console.error("Write-road registry check failed:");
     for (const violation of violations) console.error(`- ${violation}`);
-    process.exitCode = 1;
-  } else
-    console.log(
-      "Write-road registry check passed: legacy roads absent and RepoCell/event store is the sole lifecycle write road.",
-    );
+    return 1;
+  }
+  console.log(
+    "Write-road registry check passed: legacy roads absent and RepoCell/event store is the sole lifecycle write road.",
+  );
+  return 0;
 }
-if (path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) main();
+if (path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) process.exitCode = main();

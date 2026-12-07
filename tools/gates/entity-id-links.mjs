@@ -23,12 +23,13 @@
  * 不变量内(没有详情页可去),由 artifacts 报告记录该语义边界。
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { writeCiGateResult } from "../ci-gate-result.mjs";
 import ts from "typescript";
 import { listWorktreeFiles, repoRoot } from "./git.mjs";
+import { parseSharedSourceFile, readTextCachedSync } from "./shared-scan-context.mjs";
 
 export const ENTITY_KINDS = Object.freeze(["task", "decision", "fact", "agent", "squad", "provider", "session"]);
 export const CANONICAL_REF_HEAD = new RegExp(`^(?:${ENTITY_KINDS.join("|")})/`, "u");
@@ -144,11 +145,9 @@ function collectFileLocals(sourceFile) {
  * 违规按(file, line, rendered)报告,rendered 里动态尾部以 … 截断。
  */
 export function findStaticRefViolations(sourceText, fileName = "inline.tsx") {
-  const sourceFile = ts.createSourceFile(
+  const sourceFile = parseSharedSourceFile(
     fileName,
     sourceText,
-    ts.ScriptTarget.Latest,
-    true,
     fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
   const locals = collectFileLocals(sourceFile);
@@ -222,7 +221,7 @@ export function auditBehavioralWiring(rootDir) {
 export function scanRendererTree(rootDir) {
   const violations = [];
   for (const file of walkRendererFiles(rootDir)) {
-    const text = readFileSync(path.join(rootDir, file), "utf8");
+    const text = readTextCachedSync(path.join(rootDir, file));
     violations.push(...findStaticRefViolations(text, file));
   }
   const problems = [];
@@ -230,7 +229,7 @@ export function scanRendererTree(rootDir) {
   if (!existsSync(primitivePath)) {
     problems.push(`${LINK_PRIMITIVE_PATH}: 被批准的实体链接原语不存在 —— 不变量没有统一的合法出口`);
   } else {
-    problems.push(...auditLinkPrimitive(readFileSync(primitivePath, "utf8")));
+    problems.push(...auditLinkPrimitive(readTextCachedSync(primitivePath)));
   }
   problems.push(...auditBehavioralWiring(rootDir));
   return { violations, problems };
@@ -259,7 +258,7 @@ function explain({ violations, problems }) {
   return lines.join("\n");
 }
 
-function main() {
+export function main() {
   const rootDir = repoRoot();
   const result = scanRendererTree(rootDir);
   const pass = result.violations.length === 0 && result.problems.length === 0;

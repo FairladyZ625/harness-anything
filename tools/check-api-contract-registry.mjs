@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const expectedMethods = Object.freeze([
   { method: "protocol.hello", requiresRepo: false },
@@ -183,7 +184,7 @@ export function evaluateApiContractRegistry(root = process.cwd()) {
 function checkPrincipalBindings(graph, violations) {
   const printer = ts.createPrinter({ removeComments: true });
   const modules = graph.map(({ path: filePath, source }) =>
-    ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true, scriptKind(filePath)),
+    parseSharedSourceFile(filePath, source, scriptKind(filePath)),
   );
   const syntax = (node, file) => printer.printNode(ts.EmitHint.Unspecified, node, file).replace(/\s+/gu, "");
   const nodes = (parent, predicate) => {
@@ -385,7 +386,7 @@ function resolveAuthorityPackageImport(authorityRoot, specifier) {
   if (!match) return undefined;
   const manifestPath = path.join(packageRoot, "package.json");
   if (!existsSync(manifestPath)) return undefined;
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const manifest = JSON.parse(readTextCachedSync(manifestPath));
   if (manifest.name !== match[1]) return undefined;
   const exportKey = match[2] ? `./${match[2]}` : ".";
   const target = exportTarget(manifest.exports?.[exportKey]);
@@ -470,7 +471,7 @@ function read(root, relativePath, violations) {
     violations.push(`${relativePath}: required W3 protocol authority is missing`);
     return "";
   }
-  return readFileSync(absolute, "utf8");
+  return readTextCachedSync(absolute);
 }
 
 export const actionExecutionProjectionPath = "packages/kernel/src/domain/action-execution-class.generated.ts";
@@ -497,7 +498,7 @@ export function actionExecutionProjectionDrift(content, declarations, artifactKi
     : [`${actionExecutionProjectionPath}: generated execution classes differ from Kernel ActionDeclaration`];
 }
 
-async function main() {
+export async function main() {
   const violations = evaluateApiContractRegistry();
   // dec_89D06D7360CBEC09795F7B12EC/CH3. The thin CLI imports this checked projection without loading the action domain.
   const { actionDeclarations, artifactActionIngressKinds } = await import(
@@ -508,10 +509,12 @@ async function main() {
   if (violations.length > 0) {
     console.error("API contract registry check failed:");
     for (const violation of violations) console.error(`- ${violation}`);
-    process.exitCode = 1;
-  } else
-    console.log(
-      "API contract registry check passed: the exact W3 daemon RPC catalog is transport-bound and capability-fallback free.",
-    );
+    return 1;
+  }
+  console.log(
+    "API contract registry check passed: the exact W3 daemon RPC catalog is transport-bound and capability-fallback free.",
+  );
+  return 0;
 }
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
+  process.exitCode = await main();

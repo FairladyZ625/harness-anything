@@ -1,7 +1,8 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";
+import { parseSharedSourceFile, readTextCached } from "./gates/shared-scan-context.mjs";
 
 const sourceExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const sourceCounterpartExtensions = new Map([
@@ -204,7 +205,7 @@ function addSpecifier(imports, sourceFile, moduleSpecifier, kind, resolutionMode
 }
 
 function importsFromSource(source, file) {
-  const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind(file));
+  const sourceFile = parseSharedSourceFile(file, source, scriptKind(file));
   const imports = [];
   for (const statement of sourceFile.statements) {
     if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) {
@@ -282,7 +283,7 @@ async function loadWorkspace(root) {
     const relative = normalizeRelative(path.relative(root, absolute));
     files.push(relative);
     if (path.posix.basename(relative) === "package.json") {
-      const packageJson = JSON.parse(await readFile(absolute, "utf8"));
+      const packageJson = JSON.parse(await readTextCached(absolute));
       if (typeof packageJson.name === "string")
         packages.push({
           name: packageJson.name,
@@ -555,7 +556,7 @@ function compareModel(modelText, modelPath) {
 
 async function readOptionalModel(root, absolute) {
   try {
-    return { path: normalizeRelative(path.relative(root, absolute)), text: await readFile(absolute, "utf8") };
+    return { path: normalizeRelative(path.relative(root, absolute)), text: await readTextCached(absolute) };
   } catch (error) {
     if (error?.code !== "ENOENT") throw error;
     return null;
@@ -716,10 +717,7 @@ export async function checkArchitecture(root = process.cwd(), options = {}) {
 
   const importedBySource = new Map();
   for (const file of workspace.sourceFiles) {
-    const { imports, parseDiagnostics } = importsFromSource(
-      await readFile(path.join(absoluteRoot, file), "utf8"),
-      file,
-    );
+    const { imports, parseDiagnostics } = importsFromSource(await readTextCached(path.join(absoluteRoot, file)), file);
     for (const diagnostic of parseDiagnostics) {
       const { line, character } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
       const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, " ");
@@ -833,7 +831,7 @@ function parseCliOptions(args) {
   return options;
 }
 
-async function main(args) {
+export async function main(args = []) {
   const cli = parseCliOptions(args);
   if (cli.help) {
     printHelp();

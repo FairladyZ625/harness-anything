@@ -15,10 +15,10 @@
  *   3. The single reverse query agrees with the canonical direction.
  *   4. No production source re-reads the retired invalidated-by alias.
  */
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const KERNEL_ALLOWLIST = "../packages/kernel/src/domain/entity-relation.ts";
 const KERNEL_DIRECTION = "../packages/kernel/src/domain/relation-direction.ts";
@@ -178,7 +178,7 @@ export function checkGuiMirrorAgreement(
 export function checkNoRetiredAliasReads(root = process.cwd(), findings = []) {
   for (const rel of listWorktreeFiles(root, ["packages"]).filter((file) => SOURCE_FILE.test(file))) {
     if (isTestOrFixturePath(rel)) continue;
-    if (RETIRED_ALIAS_COMPARISON.test(readFileSync(path.join(root, rel), "utf8"))) {
+    if (RETIRED_ALIAS_COMPARISON.test(readTextCachedSync(path.join(root, rel)))) {
       findings.push(
         `${rel}: reads or writes the retired invalidated-by alias; reverse questions must go through incomingRelations`,
       );
@@ -187,7 +187,7 @@ export function checkNoRetiredAliasReads(root = process.cwd(), findings = []) {
   return findings;
 }
 
-async function main() {
+export async function main() {
   const allowlist = await import(pathToFileURL(path.resolve(import.meta.dirname, KERNEL_ALLOWLIST)).href);
   const direction = await import(pathToFileURL(path.resolve(import.meta.dirname, KERNEL_DIRECTION)).href);
   const guiMirror = await import(pathToFileURL(path.resolve(import.meta.dirname, GUI_MIRROR)).href);
@@ -204,11 +204,12 @@ async function main() {
   if (findings.length > 0) {
     console.error("Canonical relation direction check failed:");
     for (const finding of findings) console.error(`- ${finding}`);
-    process.exit(1);
+    return 1;
   }
   console.log(
     "Canonical relation direction check passed (registry, allowlist, and reverse query agree; retired mirrors refused).",
   );
+  return 0;
 }
 
 function isTestOrFixturePath(rel) {
@@ -221,5 +222,5 @@ function isTestOrFixturePath(rel) {
 const invokedDirectly =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (invokedDirectly) {
-  await main();
+  process.exitCode = await main();
 }

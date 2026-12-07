@@ -1,14 +1,14 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const sourceRoot = "packages/cli/src";
 const contractPath = "packages/cli/src/cli/thin-command.ts";
 
 export function findCliErrorCodeViolations(rootDir = process.cwd()) {
-  const contract = readFileSync(path.join(rootDir, contractPath), "utf8");
+  const contract = readTextCachedSync(path.join(rootDir, contractPath));
   const codes = extractCodes(contract),
     violations = [];
   if (codes.length === 0)
@@ -18,7 +18,7 @@ export function findCliErrorCodeViolations(rootDir = process.cwd()) {
   const known = new Set(codes),
     sources = listWorktreeFiles(rootDir, [sourceRoot])
       .filter((file) => file.endsWith(".ts"))
-      .map((file) => readFileSync(path.join(rootDir, file), "utf8"));
+      .map((file) => readTextCachedSync(path.join(rootDir, file)));
   const usageSources = sources.map((source) =>
     source.replace(/thinCliLocalErrorCodes\s*=\s*Object\.freeze\(\[[^\]]*\]\)/u, ""),
   );
@@ -48,11 +48,11 @@ function literalReceiptCodes(source) {
   }
   return codes;
 }
-function main() {
+export function main() {
   const violations = findCliErrorCodeViolations();
-  if (violations.length === 0) return;
+  if (violations.length === 0) return 0;
   console.error("CLI error code gate failed:");
   for (const violation of violations) console.error(`- ${violation}`);
-  process.exitCode = 1;
+  return 1;
 }
-if (path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) main();
+if (path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) process.exitCode = main();

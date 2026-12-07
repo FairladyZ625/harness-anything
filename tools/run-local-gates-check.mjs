@@ -29,7 +29,7 @@
  * into one: no test tiers, no integration, no Docker, no packaging.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runCommand } from "./run-manifest-gates.mjs";
@@ -213,7 +213,22 @@ function parseArgs(args) {
   return options;
 }
 
-function main(argv) {
+async function loadSharedScanModules() {
+  const contextPath = path.join(import.meta.dirname, "gates/shared-scan-context.mjs");
+  const runnerPath = path.join(import.meta.dirname, "gates/shared-scan-runner.mjs");
+  if (!existsSync(contextPath) || !existsSync(runnerPath)) return null;
+  const [contextModule, runnerModule] = await Promise.all([
+    import(pathToFileURL(contextPath).href),
+    import(pathToFileURL(runnerPath).href),
+  ]);
+  return {
+    withSharedScanContext: contextModule.withSharedScanContext,
+    sharedScanCapable: runnerModule.sharedScanCapable,
+    evaluateSingleSharedScanGate: runnerModule.evaluateSingleSharedScanGate,
+  };
+}
+
+async function main(argv) {
   const options = parseArgs(argv);
   const manifest = readJson(manifestPath);
   const changedPaths = options.changed === null ? null : localChangedPaths(options.changed);
@@ -234,12 +249,37 @@ function main(argv) {
   }
 
   const totalStart = Date.now();
-  for (const entry of plan) {
-    if (!runCommand(entry.id, entry.command, null, { input: entry.input }).ok) {
-      console.error(`\nLocal static gate check stopped at: ${entry.id}. Fix it, then re-run.`);
-      process.exitCode = 1;
-      return;
+  const sharedScan = await loadSharedScanModules();
+  const sharedCount = sharedScan ? plan.filter((entry) => sharedScan.sharedScanCapable(entry)).length : 0;
+  let stoppedAt = null;
+  if (sharedScan && sharedCount > 1) {
+    const previousCwd = process.cwd();
+    if (repoRoot !== previousCwd) process.chdir(repoRoot);
+    try {
+      stoppedAt = await sharedScan.withSharedScanContext(repoRoot, async () => {
+        for (const entry of plan) {
+          const ok = sharedScan.sharedScanCapable(entry)
+            ? (await sharedScan.evaluateSingleSharedScanGate(entry)).ok
+            : runCommand(entry.id, entry.command, null, { input: entry.input }).ok;
+          if (!ok) return entry.id;
+        }
+        return null;
+      });
+    } finally {
+      if (process.cwd() !== previousCwd) process.chdir(previousCwd);
     }
+  } else {
+    for (const entry of plan) {
+      if (!runCommand(entry.id, entry.command, null, { input: entry.input }).ok) {
+        stoppedAt = entry.id;
+        break;
+      }
+    }
+  }
+  if (stoppedAt !== null) {
+    console.error(`\nLocal static gate check stopped at: ${stoppedAt}. Fix it, then re-run.`);
+    process.exitCode = 1;
+    return;
   }
   const totalS = ((Date.now() - totalStart) / 1000).toFixed(1);
   console.log(`\nLocal static gate check passed in ${totalS}s. CI still owns the full PR matrix.`);
@@ -247,7 +287,7 @@ function main(argv) {
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    main(process.argv.slice(2));
+    await main(process.argv.slice(2));
   } catch (error) {
     console.error(`Local static gate check failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;

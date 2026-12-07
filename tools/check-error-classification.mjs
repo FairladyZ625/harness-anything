@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const defaultScanRoots = ["packages/cli/src", "packages/kernel/src"];
 
@@ -39,7 +39,7 @@ export function findErrorClassificationViolations(rootDir = process.cwd(), scanR
     const files = listWorktreeFiles(rootDir, [scanRoot]).filter((file) => file.endsWith(".ts"));
     if (files.length === 0) throw new Error(`Error classification: required scan root ${scanRoot} has no source files`);
     for (const relativePath of files) {
-      const lines = readFileSync(path.join(rootDir, relativePath), "utf8").split(/\r?\n/u);
+      const lines = readTextCachedSync(path.join(rootDir, relativePath)).split(/\r?\n/u);
       lines.forEach((line, index) => {
         for (const forbidden of forbiddenPatterns) {
           if (forbidden.pattern.test(line)) {
@@ -58,19 +58,19 @@ export function findErrorClassificationViolations(rootDir = process.cwd(), scanR
   return violations;
 }
 
-function main() {
+export function main() {
   const violations = findErrorClassificationViolations();
-  if (violations.length === 0) return;
+  if (violations.length === 0) return 0;
 
   console.error("Error classification gate failed:");
   for (const violation of violations) {
     console.error(`- ${violation.file}:${violation.line} [${violation.rule}] ${violation.reason}`);
     console.error(`  ${violation.source}`);
   }
-  process.exitCode = 1;
+  return 1;
 }
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
-  main();
+  process.exitCode = main();
 }

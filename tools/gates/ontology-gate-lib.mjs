@@ -5,8 +5,13 @@ import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "./git.mjs";
 
+const sharedScanContextUrl = new URL("./shared-scan-context.mjs", import.meta.url);
+const sharedScanContext = existsSync(sharedScanContextUrl) ? await import(sharedScanContextUrl.href) : null;
+const activeSharedScanContext = (rootDir = null) => sharedScanContext?.activeSharedScanContext(rootDir) ?? null;
+
 export function readText(rootDir, relativePath) {
-  return readFileSync(path.join(rootDir, relativePath), "utf8");
+  const fullPath = path.join(rootDir, relativePath);
+  return sharedScanContext ? sharedScanContext.readTextCachedSync(fullPath) : readFileSync(fullPath, "utf8");
 }
 
 export function lineNumber(sourceFile, offset) {
@@ -16,6 +21,8 @@ export function lineNumber(sourceFile, offset) {
 export function parseTypeScript(rootDir, relativePath) {
   const body = readText(rootDir, relativePath);
   const kind = relativePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.sourceFile(relativePath, body, kind);
   return ts.createSourceFile(relativePath, body, ts.ScriptTarget.Latest, true, kind);
 }
 
@@ -112,6 +119,12 @@ export function exitCodeFor(mode, findingCount) {
 
 export function loadCatalogSnapshot(rootDir, fixture = null) {
   if (fixture) return JSON.parse(readFileSync(fixture, "utf8"));
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedSnapshot("catalog", () => loadCatalogSnapshotUncached(rootDir));
+  return loadCatalogSnapshotUncached(rootDir);
+}
+
+function loadCatalogSnapshotUncached(rootDir) {
   const modulePath = path.join(rootDir, "packages/kernel/src/domain/entity-kind-registry.ts");
   const declarationPath = path.join(rootDir, "packages/kernel/src/domain/action-declaration.ts");
   const script = [
@@ -141,6 +154,12 @@ export function withArtifactActionIngressDeclarations(actionDeclarations, artifa
 }
 
 export function loadOntologyClosureSnapshot(rootDir) {
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedSnapshot("ontology-closure", () => loadOntologyClosureSnapshotUncached(rootDir));
+  return loadOntologyClosureSnapshotUncached(rootDir);
+}
+
+function loadOntologyClosureSnapshotUncached(rootDir) {
   const modules = ["entity-kind-registry.ts", "action-declaration.ts"].map((file) =>
     path.join(rootDir, "packages/kernel/src/domain", file),
   );
@@ -164,6 +183,12 @@ export function loadOntologyClosureSnapshot(rootDir) {
  * (factory-made kinds included), ActionDeclarations, and the protocol ingress descriptors.
  */
 export function loadActionCoverageSnapshot(rootDir) {
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedSnapshot("action-coverage", () => loadActionCoverageSnapshotUncached(rootDir));
+  return loadActionCoverageSnapshotUncached(rootDir);
+}
+
+function loadActionCoverageSnapshotUncached(rootDir) {
   const modules = [
     "packages/kernel/src/domain/entity-kind-registry.ts",
     "packages/kernel/src/domain/action-declaration.ts",
@@ -192,6 +217,12 @@ export function loadActionCoverageSnapshot(rootDir) {
 }
 
 export function loadStateAuthoritySnapshot(rootDir) {
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedSnapshot("state-authority", () => loadStateAuthoritySnapshotUncached(rootDir));
+  return loadStateAuthoritySnapshotUncached(rootDir);
+}
+
+function loadStateAuthoritySnapshotUncached(rootDir) {
   const action = loadActionCoverageSnapshot(rootDir);
   const eventPath = path.join(rootDir, "packages/kernel/src/domain/doc-sync-canonical-events.ts");
   if (!existsSync(eventPath)) return { ...action, canonicalEvents: [] };

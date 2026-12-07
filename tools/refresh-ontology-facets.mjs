@@ -246,7 +246,7 @@ function parseCliArgs(argv) {
   return options;
 }
 
-async function main(argv) {
+export async function main(argv = process.argv.slice(2)) {
   const { mode, domain, rootDir, file } = parseCliArgs(argv);
   if (file) {
     if (!ontologyFacetShardFiles(domain).includes(file)) throw new Error(usage);

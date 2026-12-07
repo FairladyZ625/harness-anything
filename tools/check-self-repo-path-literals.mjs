@@ -18,12 +18,12 @@
  * tools/gate-allowlists/check-self-repo-path-literals.json. Every entry carries
  * ref+reason, and an exception that no longer fires is stale and fails here.
  */
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { loadGateAllowlist } from "./gate-allowlists/load-gate-allowlist.mjs";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { parseSharedSourceFile, readTextCached } from "./gates/shared-scan-context.mjs";
 import { visit } from "./gates/syntax-boundary-utils.mjs";
 
 const gateId = "check-self-repo-path-literals";
@@ -49,8 +49,8 @@ export async function scanSelfRepoPathLiterals(root = process.cwd()) {
   let allowlistedHits = 0;
 
   for (const relative of files) {
-    const text = await readFile(path.join(root, relative), "utf8");
-    const source = ts.createSourceFile(relative, text, ts.ScriptTarget.Latest, true, scriptKind(relative));
+    const text = await readTextCached(path.join(root, relative));
+    const source = parseSharedSourceFile(relative, text, scriptKind(relative));
     visit(source, (node) => {
       for (const part of literalParts(node, source)) {
         if (!namesDirectory(part.text)) continue;
@@ -162,23 +162,23 @@ function allowlistKey(file, prefix) {
   return `${file}\u0000${prefix}`;
 }
 
-async function main() {
+export async function main() {
   const result = await scanSelfRepoPathLiterals(process.cwd());
   if (result.violations.length > 0) {
     console.error("Repo-root directory literals found in product source:");
     for (const violation of result.violations) console.error(`- ${violation}`);
-    process.exitCode = 1;
-    return;
+    return 1;
   }
   console.log(
     `Self-repo path literal check passed (${result.scannedFiles} product source file(s), ` +
       `${result.allowlistedHits} allowlisted hit(s)).`,
   );
+  return 0;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    await main();
+    process.exitCode = await main();
   } catch (error) {
     console.error(`Self-repo path literal check failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;

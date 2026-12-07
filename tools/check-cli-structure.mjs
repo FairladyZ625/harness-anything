@@ -1,14 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
-const root = process.cwd();
-const violations = [];
-const cliFiles = listWorktreeFiles(root, ["packages/cli/src"]).filter(
-  (file) => file.endsWith(".ts") && !file.endsWith(".d.ts"),
-);
-const workspacePackages = readWorkspacePackages();
 const pureKernelProtocolLeaves = [
   // dec_89D06D7360CBEC09795F7B12EC/CH3: checked data-only projection, with no runtime domain imports.
   "packages/kernel/src/domain/action-execution-class.generated.ts",
@@ -79,19 +75,82 @@ const allowedStaticGraph = new Set([
   "packages/preset/src/task-create-projection.generated.ts",
 ]);
 
-checkFileLines(cliFiles, 700, "CLI source file");
-checkFunctions(cliFiles, { maxLines: 220, maxBranches: 40 });
-checkThinCliSurface();
-checkDistStaticImportGraph();
-checkDaemonTransportImportGraph();
+export function checkCliStructure(root = process.cwd()) {
+  const violations = [];
+  const relative = (file) => path.relative(root, file).split(path.sep).join("/");
+  const readSource = (file) => readTextCachedSync(path.join(root, file));
+  const parseTypeScript = (file) => parseSharedSourceFile(file, readSource(file), ts.ScriptKind.TS);
 
-if (violations.length > 0) {
-  console.error(violations.join("\n"));
-  process.exit(1);
+  const readWorkspacePackages = (relativeDir = "packages") => {
+    const result = new Map();
+    for (const manifestPath of listWorktreeFiles(root, [relativeDir]).filter((file) =>
+      file.endsWith("/package.json"),
+    )) {
+      const manifest = JSON.parse(readTextCachedSync(path.join(root, manifestPath)));
+      if (typeof manifest.name === "string")
+        result.set(manifest.name, {
+          directory: manifestPath.slice(0, -"/package.json".length),
+          exports: manifest.exports,
+        });
+    }
+    return result;
+  };
+
+  const cliFiles = listWorktreeFiles(root, ["packages/cli/src"]).filter(
+    (file) => file.endsWith(".ts") && !file.endsWith(".d.ts"),
+  );
+  const workspacePackages = readWorkspacePackages();
+  const workspacePackageName = (specifier) => {
+    const match = /^(@[^/]+\/[^/]+)(?:\/|$)/u.exec(specifier);
+    return match && workspacePackages.has(match[1]) ? match[1] : null;
+  };
+  const resolveWorkspaceExport = (packageName, suffix) => {
+    const workspacePackage = workspacePackages.get(packageName);
+    if (!workspacePackage) return null;
+    const subpath = suffix === "" ? "." : `.${suffix}`;
+    const exports = workspacePackage.exports;
+    const target =
+      typeof exports === "string" || !exports || !Object.keys(exports).some((key) => key.startsWith("."))
+        ? subpath === "."
+          ? exportTarget(exports)
+          : null
+        : exportMapTarget(exports, subpath);
+    return target?.startsWith("./") ? path.resolve(root, workspacePackage.directory, target) : null;
+  };
+  const resolveSourceImport = (fromFile, specifier) => {
+    const packageName = workspacePackageName(specifier);
+    const absolute = packageName
+      ? resolveWorkspaceExport(packageName, specifier.slice(packageName.length))
+      : path.resolve(root, path.dirname(fromFile), specifier);
+    if (absolute === null) return null;
+    const candidates = [absolute, absolute.replace(/\.js$/u, ".ts"), absolute.replace(/\.mjs$/u, ".mts")];
+    const match = candidates.find((candidate) => existsSync(candidate));
+    return match ? relative(match) : null;
+  };
+
+  checkFileLines(cliFiles, 700, "CLI source file", readSource, violations);
+  checkFunctions(cliFiles, { maxLines: 220, maxBranches: 40 }, parseTypeScript, violations);
+  checkThinCliSurface(readSource, parseTypeScript, violations);
+  checkDistStaticImportGraph(parseTypeScript, workspacePackageName, resolveSourceImport, violations);
+  checkDaemonTransportImportGraph(parseTypeScript, workspacePackageName, resolveSourceImport, violations);
+  return violations;
 }
-console.log("CLI structure check passed.");
 
-function checkThinCliSurface() {
+export function main() {
+  const violations = checkCliStructure();
+  if (violations.length > 0) {
+    console.error(violations.join("\n"));
+    return 1;
+  }
+  console.log("CLI structure check passed.");
+  return 0;
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  process.exitCode = main();
+}
+
+function checkThinCliSurface(readSource, parseTypeScript, violations) {
   const packageJson = JSON.parse(readSource("packages/cli/package.json"));
   const entry = "dist/cli/src/index.js";
   if (packageJson.bin?.ha !== entry || packageJson.bin?.["harness-anything"] !== entry) {
@@ -118,7 +177,7 @@ function checkThinCliSurface() {
   }
 }
 
-function checkDistStaticImportGraph() {
+function checkDistStaticImportGraph(parseTypeScript, workspacePackageName, resolveSourceImport, violations) {
   const pending = ["packages/cli/src/index.ts"],
     visited = new Set();
   while (pending.length > 0) {
@@ -163,7 +222,7 @@ function isCliProductionFile(file) {
 // the transitive runtime graph of the transport itself: only the enumerated pure kernel leaves
 // are admitted, never the barrel or other dependencies. A type-only barrel import stays legal (it is erased), which is why this
 // walks runtime imports.
-function checkDaemonTransportImportGraph() {
+function checkDaemonTransportImportGraph(parseTypeScript, workspacePackageName, resolveSourceImport, violations) {
   const allowed = new Set([
     "packages/daemon/src/daemon-host/client/local-json-rpc-client.ts",
     // Exact release hello reads its own marker; source runs use the same existing git reader.
@@ -279,49 +338,6 @@ function runtimeImportDeclaration(statement) {
   );
 }
 
-function resolveSourceImport(fromFile, specifier) {
-  const packageName = workspacePackageName(specifier);
-  const absolute = packageName
-    ? resolveWorkspaceExport(packageName, specifier.slice(packageName.length))
-    : path.resolve(root, path.dirname(fromFile), specifier);
-  if (absolute === null) return null;
-  const candidates = [absolute, absolute.replace(/\.js$/u, ".ts"), absolute.replace(/\.mjs$/u, ".mts")];
-  const match = candidates.find((candidate) => existsSync(candidate));
-  return match ? relative(match) : null;
-}
-
-function readWorkspacePackages(relativeDir = "packages") {
-  const result = new Map();
-  for (const manifestPath of listWorktreeFiles(root, [relativeDir]).filter((file) => file.endsWith("/package.json"))) {
-    const manifest = JSON.parse(readFileSync(path.join(root, manifestPath), "utf8"));
-    if (typeof manifest.name === "string")
-      result.set(manifest.name, {
-        directory: manifestPath.slice(0, -"/package.json".length),
-        exports: manifest.exports,
-      });
-  }
-  return result;
-}
-
-function workspacePackageName(specifier) {
-  const match = /^(@[^/]+\/[^/]+)(?:\/|$)/u.exec(specifier);
-  return match && workspacePackages.has(match[1]) ? match[1] : null;
-}
-
-function resolveWorkspaceExport(packageName, suffix) {
-  const workspacePackage = workspacePackages.get(packageName);
-  if (!workspacePackage) return null;
-  const subpath = suffix === "" ? "." : `.${suffix}`;
-  const exports = workspacePackage.exports;
-  const target =
-    typeof exports === "string" || !exports || !Object.keys(exports).some((key) => key.startsWith("."))
-      ? subpath === "."
-        ? exportTarget(exports)
-        : null
-      : exportMapTarget(exports, subpath);
-  return target?.startsWith("./") ? path.resolve(root, workspacePackage.directory, target) : null;
-}
-
 function exportMapTarget(exports, subpath) {
   if (Object.hasOwn(exports, subpath)) return exportTarget(exports[subpath]);
   for (const [key, value] of Object.entries(exports)) {
@@ -342,14 +358,14 @@ function exportTarget(value) {
   return exportTarget(value.default ?? value.import ?? value.types);
 }
 
-function checkFileLines(files, limit, label) {
+function checkFileLines(files, limit, label, readSource, violations) {
   for (const file of files) {
     const count = readSource(file).split(/\r?\n/u).length;
     if (count > limit) violations.push(`${file}: ${count} lines exceeds ${label} max ${limit}`);
   }
 }
 
-function checkFunctions(files, limits) {
+function checkFunctions(files, limits, parseTypeScript, violations) {
   for (const file of files) {
     const sourceFile = parseTypeScript(file);
     function visit(node) {
@@ -386,13 +402,4 @@ function functionName(node) {
 
 function countBranches(body) {
   return (body.match(/\b(?:if|for|while|case|catch|switch)\b/gu)?.length ?? 0) + (body.match(/\?/gu)?.length ?? 0);
-}
-function parseTypeScript(file) {
-  return ts.createSourceFile(file, readSource(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-}
-function readSource(file) {
-  return readFileSync(path.join(root, file), "utf8");
-}
-function relative(file) {
-  return path.relative(root, file).split(path.sep).join("/");
 }

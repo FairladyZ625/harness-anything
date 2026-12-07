@@ -9,7 +9,7 @@
  * their explicit `&&` short-circuit semantics.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { readTestQuarantine } from "./test-quarantine.mjs";
@@ -454,7 +454,7 @@ export function runCommandAsync(
   label,
   command,
   failureHint = null,
-  { cwd = repoRoot, githubGroups = false, input } = {},
+  { cwd = repoRoot, githubGroups = false, input, quiet = false } = {},
 ) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -471,19 +471,25 @@ export function runCommandAsync(
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      if (githubGroups) console.log(`::group::${label}`);
-      console.log(`\n▶ ${label}  (${command})`);
-      if (stdout.length > 0) console.log(stdout.replace(/\n$/u, ""));
-      if (stderr.length > 0) console.error(stderr.replace(/\n$/u, ""));
-      if (githubGroups) console.log("::endgroup::");
-      const elapsedS = ((Date.now() - started) / 1000).toFixed(1);
-      if (result.ok) {
-        console.log(`✓ ${label} (${elapsedS}s)`);
-      } else {
-        console.error(`✖ ${label} failed (${result.detail}) after ${elapsedS}s`);
-        if (failureHint) console.error(`↳ Fix: ${failureHint}`);
+      if (!quiet) {
+        if (githubGroups) console.log(`::group::${label}`);
+        console.log(`\n▶ ${label}  (${command})`);
+        if (stdout.length > 0) console.log(stdout.replace(/\n$/u, ""));
+        if (stderr.length > 0) console.error(stderr.replace(/\n$/u, ""));
+        if (githubGroups) console.log("::endgroup::");
+        const elapsedS = ((Date.now() - started) / 1000).toFixed(1);
+        if (result.ok) {
+          console.log(`✓ ${label} (${elapsedS}s)`);
+        } else {
+          console.error(`✖ ${label} failed (${result.detail}) after ${elapsedS}s`);
+          if (failureHint) console.error(`↳ Fix: ${failureHint}`);
+        }
       }
-      resolve({ ...result, durationMs: Date.now() - started });
+      resolve(
+        quiet
+          ? { ...result, stdout, stderr, durationMs: Date.now() - started }
+          : { ...result, durationMs: Date.now() - started },
+      );
     };
 
     let child;
@@ -554,6 +560,24 @@ export function runManifestGatePlan(plan, { execute, stopOnFailure = false, gith
   };
 }
 
+async function loadSharedScanRunner() {
+  const contextPath = path.join(import.meta.dirname, "gates/shared-scan-context.mjs");
+  const runnerPath = path.join(import.meta.dirname, "gates/shared-scan-runner.mjs");
+  if (!existsSync(contextPath) || !existsSync(runnerPath)) return null;
+  const [contextModule, runnerModule] = await Promise.all([
+    import(pathToFileURL(contextPath).href),
+    import(pathToFileURL(runnerPath).href),
+  ]);
+  return {
+    contextPath,
+    runnerPath,
+    withSharedScanContext: contextModule.withSharedScanContext,
+    sharedScanCapable: runnerModule.sharedScanCapable,
+    evaluateSingleSharedScanGate: runnerModule.evaluateSingleSharedScanGate,
+    resultPrefix: runnerModule.SHARED_SCAN_RESULT_PREFIX,
+  };
+}
+
 /**
  * Run a workflow job's gates with a bounded worker pool, then report every failure.
  *
@@ -566,16 +590,63 @@ export function runManifestGatePlan(plan, { execute, stopOnFailure = false, gith
  * @param {{ execute?: typeof runManifestGateAsync, concurrency?: number, githubGroups?: boolean }} [options]
  */
 export async function runManifestGatePlanParallel(plan, { execute, concurrency = 1, githubGroups = false } = {}) {
-  const run = execute ?? ((entry) => runManifestGateAsync(entry, githubGroups));
+  const sharedScan = execute || plan.length <= 1 ? null : await loadSharedScanRunner();
   const ordinaryIndices = [];
   const authorizationIndices = [];
   for (const [index, entry] of plan.entries()) {
     const indices = entry.id === "ontology-durable-action-authorization" ? authorizationIndices : ordinaryIndices;
     indices.push(index);
   }
-  const order = [...ordinaryIndices, ...authorizationIndices];
-  const workerCount = Math.min(Math.max(1, concurrency), ordinaryIndices.length);
+  const sharedIndices = sharedScan ? ordinaryIndices.filter((index) => sharedScan.sharedScanCapable(plan[index])) : [];
+  const batchShared = sharedIndices.length > 1;
+  const sharedLeadIndex = batchShared ? sharedIndices[0] : -1;
+  const sharedTailIndices = batchShared ? sharedIndices.slice(1) : [];
+  const sharedSet = batchShared ? new Set(sharedIndices) : null;
+  const scheduledOrdinaryIndices = batchShared
+    ? ordinaryIndices.filter((index) => !sharedSet.has(index) || index === sharedLeadIndex)
+    : ordinaryIndices;
   const results = new Array(plan.length);
+
+  async function runSharedScanBatch() {
+    const sharedIds = sharedIndices.map((index) => plan[index].id);
+    const groupFlag = githubGroups ? "--github-groups " : "";
+    const command = `node tools/gates/shared-scan-runner.mjs --gates ${sharedIds.join(",")} ${groupFlag}--emit-result-line`;
+    const batchResult = await runCommandAsync("shared-scan-batch", command, null, { quiet: true });
+    const lines = batchResult.stdout.split(/\r?\n/u);
+    let parsedResults = null;
+    const outputLines = [];
+    for (const line of lines) {
+      if (line.startsWith(sharedScan.resultPrefix)) {
+        try {
+          parsedResults = JSON.parse(line.slice(sharedScan.resultPrefix.length));
+        } catch {
+          parsedResults = null;
+        }
+      } else {
+        outputLines.push(line);
+      }
+    }
+    const cleanStdout = outputLines.join("\n").replace(/\n$/u, "");
+    if (cleanStdout.length > 0) console.log(cleanStdout);
+    if (batchResult.stderr.length > 0) console.error(batchResult.stderr.replace(/\n$/u, ""));
+    const byId = new Map(Array.isArray(parsedResults) ? parsedResults.map((item) => [item.id, item]) : []);
+    for (const index of sharedTailIndices) {
+      const entry = plan[index];
+      const recorded = byId.get(entry.id);
+      results[index] = recorded
+        ? { id: entry.id, ok: Boolean(recorded.ok), durationMs: recorded.durationMs ?? 0 }
+        : { id: entry.id, ok: false, durationMs: 0 };
+    }
+    const leadEntry = plan[sharedLeadIndex];
+    const leadRecorded = byId.get(leadEntry.id);
+    return leadRecorded
+      ? { ok: Boolean(leadRecorded.ok), durationMs: leadRecorded.durationMs ?? 0 }
+      : { ok: Boolean(batchResult.ok), durationMs: batchResult.durationMs };
+  }
+
+  const run = execute ?? ((entry) => runManifestGateAsync(entry, githubGroups));
+  const order = [...scheduledOrdinaryIndices, ...authorizationIndices];
+  const workerCount = Math.min(Math.max(1, concurrency), scheduledOrdinaryIndices.length);
   let nextIndex = 0;
 
   async function worker(endIndex) {
@@ -583,7 +654,11 @@ export async function runManifestGatePlanParallel(plan, { execute, concurrency =
       const index = order[nextIndex++];
       const entry = plan[index];
       try {
-        results[index] = { id: entry.id, ...(await run(entry)) };
+        if (!execute && batchShared && index === sharedLeadIndex) {
+          results[index] = { id: entry.id, ...(await runSharedScanBatch()) };
+        } else {
+          results[index] = { id: entry.id, ...(await run(entry)) };
+        }
       } catch (error) {
         console.error(`✖ ${entry.id} failed to run: ${error instanceof Error ? error.message : String(error)}`);
         results[index] = { id: entry.id, ok: false, durationMs: 0 };
@@ -591,12 +666,43 @@ export async function runManifestGatePlanParallel(plan, { execute, concurrency =
     }
   }
 
-  await Promise.all(Array.from({ length: workerCount }, () => worker(ordinaryIndices.length)));
+  await Promise.all(Array.from({ length: workerCount }, () => worker(scheduledOrdinaryIndices.length)));
   await worker(order.length);
   const completed = results.filter(Boolean);
   return {
     results: completed,
     failedGateIds: completed.filter((result) => !result.ok).map((result) => result.id),
+  };
+}
+
+async function runSequentialPlanWithSharedScan(plan, sharedScan, { stopOnFailure = false, githubGroups = false } = {}) {
+  const results = [];
+  const previousCwd = process.cwd();
+  if (repoRoot !== previousCwd) process.chdir(repoRoot);
+  try {
+    await sharedScan.withSharedScanContext(repoRoot, async () => {
+      for (const entry of plan) {
+        let result;
+        if (sharedScan.sharedScanCapable(entry)) {
+          result = await sharedScan.evaluateSingleSharedScanGate(entry, { githubGroups });
+        } else {
+          if (githubGroups) console.log(`::group::${entry.id}`);
+          try {
+            result = { id: entry.id, ...runManifestGate(entry) };
+          } finally {
+            if (githubGroups) console.log("::endgroup::");
+          }
+        }
+        results.push(result);
+        if (!result.ok && stopOnFailure) break;
+      }
+    });
+  } finally {
+    if (process.cwd() !== previousCwd) process.chdir(previousCwd);
+  }
+  return {
+    results,
+    failedGateIds: results.filter((result) => !result.ok).map((result) => result.id),
   };
 }
 
@@ -633,15 +739,24 @@ async function main(argv) {
   console.log(`Manifest gate runner (${selector}): ${plan.length} command(s).`);
   const useParallelPool = options.parallel > 1 && !options.packageSurface;
   if (useParallelPool) console.log(`Gate concurrency: ${options.parallel}.`);
+  const sequentialSharedScan = !useParallelPool && planWithHints.length > 1 ? await loadSharedScanRunner() : null;
+  const useSequentialSharedScan =
+    Boolean(sequentialSharedScan) &&
+    planWithHints.filter((entry) => sequentialSharedScan.sharedScanCapable(entry)).length > 1;
   const { failedGateIds } = useParallelPool
     ? await runManifestGatePlanParallel(planWithHints, {
         concurrency: options.parallel,
         githubGroups: options.githubGroups,
       })
-    : runManifestGatePlan(planWithHints, {
-        stopOnFailure: Boolean(options.packageSurface),
-        githubGroups: options.githubGroups,
-      });
+    : useSequentialSharedScan
+      ? await runSequentialPlanWithSharedScan(planWithHints, sequentialSharedScan, {
+          stopOnFailure: Boolean(options.packageSurface),
+          githubGroups: options.githubGroups,
+        })
+      : runManifestGatePlan(planWithHints, {
+          stopOnFailure: Boolean(options.packageSurface),
+          githubGroups: options.githubGroups,
+        });
   if (failedGateIds.length > 0) {
     console.error(`\nManifest gate runner failed (${selector}): ${failedGateIds.join(", ")}.`);
     process.exitCode = 1;

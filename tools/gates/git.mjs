@@ -1,6 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import path from "node:path";
+
+const sharedScanContextUrl = new URL("./shared-scan-context.mjs", import.meta.url);
+const sharedScanContext = existsSync(sharedScanContextUrl) ? await import(sharedScanContextUrl.href) : null;
 
 export function git(rootDir, args, options = {}) {
   return execFileSync("git", args, {
@@ -11,6 +14,14 @@ export function git(rootDir, args, options = {}) {
   });
 }
 
+function loadAllWorktreeFiles(rootDir) {
+  return git(rootDir, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+    .split("\0")
+    .filter(Boolean)
+    .filter((file) => lstatSync(path.join(rootDir, file), { throwIfNoEntry: false })?.isFile())
+    .sort();
+}
+
 // The single enumeration port for gates that select check inputs from repository
 // directories: tracked plus untracked-but-not-ignored files only. .gitignore is the
 // sole ignore authority, so gitignored build output (packages/gui/build-resources,
@@ -19,6 +30,11 @@ export function git(rootDir, args, options = {}) {
 // way Dirent-based walkers did; throwIfNoEntry skips index entries deleted from the
 // worktree without git rm, which ls-files --cached still reports.
 export function listWorktreeFiles(rootDir, pathspecs = []) {
+  const context = sharedScanContext?.activeSharedScanContext(rootDir) ?? null;
+  if (context) {
+    const cached = context.worktreeFiles(pathspecs, loadAllWorktreeFiles);
+    if (cached !== null) return cached;
+  }
   return git(rootDir, ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", ...pathspecs])
     .split("\0")
     .filter(Boolean)

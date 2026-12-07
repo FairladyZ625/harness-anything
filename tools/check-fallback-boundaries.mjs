@@ -1,6 +1,8 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { readTextCached } from "./gates/shared-scan-context.mjs";
 import {
   callName,
   exactSync,
@@ -13,13 +15,7 @@ import {
 
 const gateId = "check-fallback-boundaries";
 const allowlistPath = `tools/gate-allowlists/${gateId}.json`;
-const update = process.argv.includes("--update");
-const rootArg = process.argv.slice(2).find((argument) => argument !== "--update");
-const root = path.resolve(rootArg ?? process.cwd());
 const excluded = new Set(["tools/gates/syntax-boundary-utils.mjs", "tools/check-fallback-boundaries.mjs"]);
-const consume = new Set();
-const scans = new Set();
-const substitutions = new Set();
 const offlineMaintenanceFullHistoryReaders = new Set([
   "packages/storage/src/projection/rebuildable-task-projection-event-application.ts#catchUpRound",
   "packages/storage/src/store/ledger-backup.ts#readSqliteEvents",
@@ -120,27 +116,6 @@ function key(file, node) {
   return `${file}#${functionName(node)}`;
 }
 
-for (const entry of await productionSourceFiles(root, excluded)) {
-  const { source, relative } = await parsedSource(entry);
-  visit(source, (node) => {
-    if (ts.isCallExpression(node)) {
-      if (callName(node.expression) === "consumeKnownError") consume.add(key(relative, node));
-      if (isFullHistoryCall(node) && !offlineMaintenanceFullHistoryReaders.has(key(relative, node)))
-        scans.add(key(relative, node));
-    }
-    if (!ts.isCatchClause(node)) return;
-    visitCatchBody(node.block, (child) => {
-      const returnsCall =
-        ts.isReturnStatement(child) && child.expression !== undefined && ts.isCallExpression(child.expression);
-      const assignsCall =
-        ts.isBinaryExpression(child) &&
-        child.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        ts.isCallExpression(child.right);
-      if (returnsCall || assignsCall) substitutions.add(key(relative, node));
-    });
-  });
-}
-
 function splitKey(value) {
   const separator = value.lastIndexOf("#");
   return { file: value.slice(0, separator), function: value.slice(separator + 1) };
@@ -170,8 +145,37 @@ function formatDocument(document) {
   return lines.join("\n");
 }
 
-if (update) {
-  const document = {
+async function collectFallbackFindings(root) {
+  const consume = new Set();
+  const scans = new Set();
+  const substitutions = new Set();
+
+  for (const entry of await productionSourceFiles(root, excluded)) {
+    const { source, relative } = await parsedSource(entry);
+    visit(source, (node) => {
+      if (ts.isCallExpression(node)) {
+        if (callName(node.expression) === "consumeKnownError") consume.add(key(relative, node));
+        if (isFullHistoryCall(node) && !offlineMaintenanceFullHistoryReaders.has(key(relative, node)))
+          scans.add(key(relative, node));
+      }
+      if (!ts.isCatchClause(node)) return;
+      visitCatchBody(node.block, (child) => {
+        const returnsCall =
+          ts.isReturnStatement(child) && child.expression !== undefined && ts.isCallExpression(child.expression);
+        const assignsCall =
+          ts.isBinaryExpression(child) &&
+          child.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ts.isCallExpression(child.right);
+        if (returnsCall || assignsCall) substitutions.add(key(relative, node));
+      });
+    });
+  }
+
+  return { consume, scans, substitutions };
+}
+
+function buildAllowlistDocument({ consume, scans, substitutions }) {
+  return {
     schema: "harness-anything/gate-allowlist/v1",
     gateId,
     baseline:
@@ -185,29 +189,51 @@ if (update) {
       catchSubstitutions: [...substitutions].sort(),
     },
   };
-  await writeFile(path.join(root, allowlistPath), formatDocument(document));
 }
 
-const document = JSON.parse(await readFile(path.join(root, allowlistPath), "utf8"));
-const consumeEntries = document?.entries?.consumeKnownError;
-if (
-  !Array.isArray(consumeEntries) ||
-  consumeEntries.some((entry) => typeof entry !== "string" || !entry.includes("#"))
-) {
-  throw new Error("entries.consumeKnownError must contain file#function keys");
+async function verifyFallbackAllowlist(root, { consume, scans, substitutions }) {
+  const document = JSON.parse(await readTextCached(path.join(root, allowlistPath)));
+  const consumeEntries = document?.entries?.consumeKnownError;
+  if (
+    !Array.isArray(consumeEntries) ||
+    consumeEntries.some((entry) => typeof entry !== "string" || !entry.includes("#"))
+  ) {
+    throw new Error("entries.consumeKnownError must contain file#function keys");
+  }
+  const scanEntries = loadEntries(document, "fullHistoryScans", ["file", "function", "task", "reason"]);
+  const substitutionEntries = document?.entries?.catchSubstitutions;
+  if (
+    !Array.isArray(substitutionEntries) ||
+    substitutionEntries.some((entry) => typeof entry !== "string" || !entry.includes("#"))
+  ) {
+    throw new Error("entries.catchSubstitutions must contain file#function keys");
+  }
+  const keyOf = (entry) => (typeof entry === "string" ? entry : `${entry.file}#${entry.function}`);
+  exactSync(consume, consumeEntries, keyOf, allowlistPath);
+  exactSync(scans, scanEntries, keyOf, allowlistPath);
+  exactSync(substitutions, substitutionEntries, keyOf, allowlistPath);
+  console.log(
+    `${gateId}: consumeKnownError=${consume.size} fullHistoryScans=${scans.size} catchSubstitutions=${substitutions.size}`,
+  );
+  return 0;
 }
-const scanEntries = loadEntries(document, "fullHistoryScans", ["file", "function", "task", "reason"]);
-const substitutionEntries = document?.entries?.catchSubstitutions;
-if (
-  !Array.isArray(substitutionEntries) ||
-  substitutionEntries.some((entry) => typeof entry !== "string" || !entry.includes("#"))
-) {
-  throw new Error("entries.catchSubstitutions must contain file#function keys");
+
+export async function main(argv = process.argv.slice(2)) {
+  const rootArg = argv.find((argument) => argument !== "--update");
+  const root = path.resolve(rootArg ?? process.cwd());
+  const findings = await collectFallbackFindings(root);
+  return await verifyFallbackAllowlist(root, findings);
 }
-const keyOf = (entry) => (typeof entry === "string" ? entry : `${entry.file}#${entry.function}`);
-exactSync(consume, consumeEntries, keyOf, allowlistPath);
-exactSync(scans, scanEntries, keyOf, allowlistPath);
-exactSync(substitutions, substitutionEntries, keyOf, allowlistPath);
-console.log(
-  `${gateId}: consumeKnownError=${consume.size} fullHistoryScans=${scans.size} catchSubstitutions=${substitutions.size}`,
-);
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const argv = process.argv.slice(2);
+  const update = argv.includes("--update");
+  const rootArg = argv.find((argument) => argument !== "--update");
+  const root = path.resolve(rootArg ?? process.cwd());
+  const findings = await collectFallbackFindings(root);
+  if (update) {
+    const document = buildAllowlistDocument(findings);
+    await writeFile(path.join(root, allowlistPath), formatDocument(document));
+  }
+  process.exitCode = await verifyFallbackAllowlist(root, findings);
+}

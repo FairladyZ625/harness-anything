@@ -677,7 +677,7 @@ export function makeAuthorizationTracer(graph, anchors) {
     }
 
     function fixedCutOf(call, env, depth, seen) {
-      if (depth > 8) return null;
+      if (depth > 12) return null;
       const callee = unwrap(call.expression);
       if (ts.isPropertyAccessExpression(callee) && ["then", "catch", "finally"].includes(callee.name.text)) {
         const receiver = unwrap(callee.expression);
@@ -710,7 +710,7 @@ export function makeAuthorizationTracer(graph, anchors) {
 
     function cutIn(expression, env, depth, seen) {
       const node = unwrap(expression);
-      if (!node || depth > 8) return null;
+      if (!node || depth > 12) return null;
       if (ts.isConditionalExpression(node))
         return cutIn(node.whenTrue, env, depth + 1, seen) ?? cutIn(node.whenFalse, env, depth + 1, seen);
       if (ts.isCallExpression(node)) return fixedCutOf(node, env, depth + 1, seen);

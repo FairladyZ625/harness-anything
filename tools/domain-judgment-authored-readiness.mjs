@@ -14,10 +14,10 @@
  * not a filesystem call, so projection consumers are the negative control.
  */
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 export const SCOPES = Object.freeze(["packages/daemon/src", "packages/application/src", "packages/cli/src"]);
 export const AUTHORED_READ_KIND = "direct-authored-document-read";
@@ -39,7 +39,7 @@ export function scanAuthoredReadinessSites(root = process.cwd()) {
       !/(?:^|\/)(?:test|tests|fixtures)\//u.test(file) &&
       !/\.(?:test|spec|vitest)\.[cm]?[jt]sx?$/u.test(file),
   ))
-    sites.push(...scanFile(rel, readFileSync(path.join(root, rel), "utf8")));
+    sites.push(...scanFile(rel, readTextCachedSync(path.join(root, rel))));
   return sites.sort((left, right) => siteKey(left).localeCompare(siteKey(right)));
 }
 
@@ -47,7 +47,7 @@ export function scanAuthoredReadinessSites(root = process.cwd()) {
 export const scanAuthoredDocumentReads = scanAuthoredReadinessSites;
 
 function scanFile(rel, body) {
-  const source = ts.createSourceFile(rel, body, ts.ScriptTarget.Latest, true, scriptKind(rel));
+  const source = parseSharedSourceFile(rel, body, scriptKind(rel));
   const scopes = new Map(),
     directReadAliases = new Set(),
     workspaceTextAliases = new Set(WORKSPACE_TEXT_READS),

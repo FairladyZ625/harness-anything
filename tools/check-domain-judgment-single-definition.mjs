@@ -15,6 +15,7 @@ import { loadOntologyClosureSnapshot } from "./gates/ontology-gate-lib.mjs";
 import { judgmentImportResolver } from "./domain-judgment-consumers.mjs";
 import { authoredReadinessFindings } from "./domain-judgment-authored-readiness.mjs";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const DISPATCH_OBSERVATION_BASELINE = "tools/gate-allowlists/dispatch-lifecycle-observation.json",
   OBSERVATION_BASELINE_SCHEMA = "harness-anything/gate-allowlist/v1";
@@ -75,7 +76,7 @@ export function checkDomainJudgmentSingleDefinition(
         !/(?:^|\/)(?:test|tests|fixtures)\//u.test(rel) &&
         !/\.(?:test|spec|vitest)\.[cm]?[jt]sx?$/u.test(rel),
     );
-  const bodies = new Map(files.map((file) => [file, readFileSync(path.join(root, file), "utf8")])),
+  const bodies = new Map(files.map((file) => [file, readTextCachedSync(path.join(root, file))])),
     registered = kinds.flatMap((kind) =>
       (kind.judgments ?? []).map((judgment) => {
         const [canonical, symbol] = judgment.symbol.split("#");
@@ -85,7 +86,7 @@ export function checkDomainJudgmentSingleDefinition(
   const importsJudgment = judgmentImportResolver(root, bodies);
   const definitions = new Map();
   for (const [file, body] of bodies) {
-    const source = ts.createSourceFile(file, body, ts.ScriptTarget.Latest, true);
+    const source = parseSharedSourceFile(file, body);
     const visit = (node, parents = []) => {
       const name = node.name && ts.isIdentifier(node.name) ? node.name.text : "",
         named =
@@ -132,7 +133,7 @@ export function checkDomainJudgmentSingleDefinition(
   for (const judgment of registered) {
     for (const file of judgment.consumers) {
       const body = bodies.get(file) ?? "",
-        source = ts.createSourceFile(file, body, ts.ScriptTarget.Latest, true),
+        source = parseSharedSourceFile(file, body),
         names = new Set(file === judgment.canonical ? [judgment.symbol] : []);
       for (const node of source.statements) {
         if (!ts.isImportDeclaration(node) || node.importClause?.isTypeOnly) continue;
@@ -170,7 +171,7 @@ export function checkDomainJudgmentSingleDefinition(
       /^packages\/daemon\/src\/daemon-host\/protocol\//u.test(file)
     )
       continue;
-    if (REVERIFY_COMPARISON.test(readFileSync(path.join(root, file), "utf8")))
+    if (REVERIFY_COMPARISON.test(readTextCachedSync(path.join(root, file))))
       findings.push(`${file}: judges a finding's reverify outside the kernel reviewReverifyRoute`);
   }
   const taskAdapter = read(root, "packages/gui/src/renderer/task-adapter.ts"),
@@ -220,8 +221,8 @@ export function scanDispatchLifecycleObservationSites(root = process.cwd()) {
         !/\.(?:test|spec|vitest)\.[cm]?[jt]sx?$/u.test(rel),
     );
   for (const rel of files) {
-    const body = readFileSync(path.join(root, rel), "utf8"),
-      source = ts.createSourceFile(rel, body, ts.ScriptTarget.Latest, true, scriptKind(rel));
+    const body = readTextCachedSync(path.join(root, rel)),
+      source = parseSharedSourceFile(rel, body, scriptKind(rel));
     const pidProbes = new Set(["runtimePidIsAlive"]);
     for (const statement of source.statements) {
       const bindings = ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings : undefined;
@@ -976,22 +977,23 @@ function scriptKind(file) {
 
 function read(root, rel) {
   try {
-    return readFileSync(path.join(root, rel), "utf8");
+    return readTextCachedSync(path.join(root, rel));
   } catch {
     return "";
   }
 }
-async function main() {
+export async function main() {
   const findings = checkDomainJudgmentSingleDefinition();
   if (findings.length) {
     console.error("Domain judgment single-definition check failed:");
     for (const finding of findings) console.error(`- ${finding}`);
-    process.exit(1);
+    return 1;
   }
   console.log(
     "Domain judgment single-definition check passed (legacy and registry judgments resolve to their canonical domain services; authored-document reads use the projection port; dispatch observation boundary requires zero exemptions).",
   );
+  return 0;
 }
 const invokedDirectly =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
-if (invokedDirectly) await main();
+if (invokedDirectly) process.exitCode = await main();

@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { runGateWithGuidance } from "./failure-guidance.mjs";
+import { parseSharedSourceFile, readTextCachedSync } from "./shared-scan-context.mjs";
 import ts from "typescript";
 
 const FLEET_ROOTS = ["packages/daemon/src/daemon-host/fleet", "packages/daemon/src/fleet-sync/fleet"];
@@ -175,7 +176,7 @@ export function findFleetForwardingBypasses(sourceText, fileName = "inline.ts") 
   const file = portablePath(fileName);
   if (file === "packages/daemon/src/daemon-host/fleet/forwarding-port.ts") return [];
   const source = String(sourceText),
-    tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true),
+    tree = parseSharedSourceFile(file, source),
     violations = [];
   const add = (node, fingerprint) =>
     violations.push({
@@ -287,7 +288,7 @@ export function checkFleetTransferBoundary(rootDir) {
       errors.push(`${relative}: Fleet transport source is missing`);
       continue;
     }
-    const source = readFileSync(file, "utf8");
+    const source = readTextCachedSync(file);
     if (
       (relative.endsWith("peer.ts") || relative.endsWith("center-transport.ts")) &&
       !source.includes("encodeFleetFrames")
@@ -297,18 +298,20 @@ export function checkFleetTransferBoundary(rootDir) {
       errors.push(`${violation.file}:${violation.line}: ${violation.reason}`);
   }
   for (const relative of forwardingSources(rootDir))
-    for (const violation of findFleetForwardingBypasses(readFileSync(path.join(rootDir, relative), "utf8"), relative))
+    for (const violation of findFleetForwardingBypasses(readTextCachedSync(path.join(rootDir, relative)), relative))
       errors.push(`${violation.file}:${violation.line}: ${violation.reason}`);
   return errors;
 }
 
-async function main() {
-  if (!process.argv.includes("--check")) throw new Error("usage: node tools/gates/fleet-transfer-boundary.mjs --check");
+export async function main(argv = process.argv.slice(2)) {
+  if (!argv.includes("--check")) throw new Error("usage: node tools/gates/fleet-transfer-boundary.mjs --check");
   const errors = checkFleetTransferBoundary(process.cwd());
   if (errors.length) {
     console.error(errors.join("\n"));
-    process.exitCode = 1;
-  } else console.log("fleet-transfer-boundary: ok");
+    return 1;
+  }
+  console.log("fleet-transfer-boundary: ok");
+  return 0;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
