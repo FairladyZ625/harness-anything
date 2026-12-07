@@ -27,12 +27,12 @@
  * fail the gate so debt can only shrink).
  */
 import { existsSync, readdirSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { loadGateAllowlist } from "./gate-allowlists/load-gate-allowlist.mjs";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { parseSharedSourceFile, readTextCached } from "./gates/shared-scan-context.mjs";
 
 const GATE_ID = "check-windows-portability";
 const SCAN_ROOTS = ["packages", "tools"];
@@ -121,7 +121,7 @@ export async function scanWindowsPortability(root = process.cwd(), options = {})
   const hits = [];
   for (let offset = 0; offset < files.length; offset += READ_BATCH_SIZE) {
     const batch = files.slice(offset, offset + READ_BATCH_SIZE);
-    const contents = await Promise.all(batch.map((relativePath) => readFile(path.join(root, relativePath), "utf8")));
+    const contents = await Promise.all(batch.map((relativePath) => readTextCached(path.join(root, relativePath))));
     for (let index = 0; index < batch.length; index += 1) {
       const relativePath = batch[index];
       const text = contents[index];
@@ -146,7 +146,7 @@ export async function scanWindowsPortability(root = process.cwd(), options = {})
         continue;
       }
 
-      const source = ts.createSourceFile(relativePath, text, ts.ScriptTarget.Latest, true, scriptKindFor(relativePath));
+      const source = parseSharedSourceFile(relativePath, text, scriptKindFor(relativePath));
       const win32Flags =
         checkCmdSpawn || checkModeAssert || scanPosixShell || scanSignalAssert
           ? collectWin32Flags(source)
@@ -907,29 +907,29 @@ function printAllowlistSkeleton(hits) {
   );
 }
 
-async function main() {
-  const rootArg = process.argv.find((arg, index) => index >= 2 && !arg.startsWith("--"));
+export async function main(argv = process.argv.slice(2)) {
+  const rootArg = argv.find((arg) => !arg.startsWith("--"));
   const root = rootArg ? path.resolve(rootArg) : process.cwd();
-  const printBaseline = process.argv.includes("--print-allowlist");
+  const printBaseline = argv.includes("--print-allowlist");
   const result = await scanWindowsPortability(root, { report: !printBaseline });
   if (printBaseline) {
     printAllowlistSkeleton(result.hits);
-    return;
+    return 0;
   }
   if (!result.ok) {
     console.error(`Windows portability check failed (${result.violations.length} violation(s)):`);
     for (const violation of result.violations) console.error(`- ${violation}`);
-    process.exitCode = 1;
-    return;
+    return 1;
   }
   console.log(
     `Windows portability check passed (${result.scannedFiles} file(s) scanned, ${result.allowlistedHits} frozen baseline hit(s), 0 violations).`,
   );
+  return 0;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    await main();
+    process.exitCode = await main();
   } catch (error) {
     console.error(`Windows portability check failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 2;

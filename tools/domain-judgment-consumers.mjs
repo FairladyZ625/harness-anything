@@ -1,13 +1,13 @@
 import ts from "typescript";
 import { createSourceImportResolver } from "./affected-tests.mjs";
+import { parseSharedSourceFile } from "./gates/shared-scan-context.mjs";
 
 /** Follow runtime exports, so renderer consumers can use the enforced browser/API boundary. */
 export function judgmentImportResolver(root, sources) {
   const resolveImport = createSourceImportResolver(root, new Set(sources.keys()));
   const parsed = new Map();
   function source(file) {
-    if (!parsed.has(file))
-      parsed.set(file, ts.createSourceFile(file, sources.get(file) ?? "", ts.ScriptTarget.Latest, true));
+    if (!parsed.has(file)) parsed.set(file, parseSharedSourceFile(file, sources.get(file) ?? ""));
     return parsed.get(file);
   }
   function exported(file, name, canonical, symbol, seen = new Set()) {

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const legacyProductionPath =
   /^(?:packages\/(?:kernel|storage)\/src\/(?:ports\/(?:artifact-store-writer|current-session-probe|lifecycle-engine|lock-registry|write-coordinator)\.ts|store\/(?:content-addressed-blob-store|daemon-runtime(?:-queue)?|ledger-materializer|local-lock-registry|write-journal[^/]*)\.ts|write-coordination\/)|packages\/cli\/src\/daemon\/(?:command-service|doc-sync-service|queued-write-coordinator)\.ts|packages\/application\/src\/(?:current-session-probe|decision-write-service|doc-sync|fact-write-service|provenance-binding|provenance-session-exporter|runtime-event-ledger-service|runtime-session-logs|session-entity-reader|task-write-route-policy)\.ts)$/u;
@@ -81,7 +82,7 @@ export function findW3WriteAuthorityViolations(rootDir = process.cwd()) {
   const consumers = files
     .filter((file) => file.endsWith(".ts") && !file.includes("/test/"))
     .filter((file) => {
-      const body = readFileSync(path.join(rootDir, file), "utf8");
+      const body = readTextCachedSync(path.join(rootDir, file));
       return /(?<!function\s)\bmakeTaskEventStore\s*\(/u.test(body);
     });
   if (consumers.length !== 1 || consumers[0] !== cellPath)
@@ -91,10 +92,10 @@ export function findW3WriteAuthorityViolations(rootDir = process.cwd()) {
   for (const file of files.filter(
     (candidate) => candidate.startsWith("packages/cli/src/") && candidate.endsWith(".ts"),
   )) {
-    const body = readFileSync(path.join(rootDir, file), "utf8");
+    const body = readTextCachedSync(path.join(rootDir, file));
     // dec_499E4E98A3D4754132B3BCA1E6: shared vocabulary types are erased; runtime
     // imports (including side effects and inline type specifiers) still load authority.
-    const syntax = ts.createSourceFile(file, body, ts.ScriptTarget.Latest, true);
+    const syntax = parseSharedSourceFile(file, body);
     const importedSpecifiers = syntax.statements
       .filter(
         (node) =>
@@ -142,15 +143,16 @@ function source(rootDir, relative, violations) {
     violations.push(`${relative}: required W3 authority file is missing`);
     return "";
   }
-  return readFileSync(file, "utf8");
+  return readTextCachedSync(file);
 }
-function main() {
+export function main() {
   const violations = findW3WriteAuthorityViolations();
   if (violations.length > 0) {
     console.error("W3 write authority boundary check failed:");
     for (const violation of violations) console.error(`- ${violation}`);
-    process.exitCode = 1;
-  } else
-    console.log("W3 write authority boundary check passed: RepoCell -> event store is the sole production write road.");
+    return 1;
+  }
+  console.log("W3 write authority boundary check passed: RepoCell -> event store is the sole production write road.");
+  return 0;
 }
-if (path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) main();
+if (path.resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) process.exitCode = main();

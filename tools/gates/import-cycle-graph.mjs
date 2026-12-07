@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { parseSharedSourceFile } from "./shared-scan-context.mjs";
 
 // Runtime import-cycle graph for the import-boundary gate.
 //
@@ -317,7 +318,7 @@ export function analyzeRuntimeImportCycles({ files, readSource, resolveImport })
   const sourceFileFor = (file) => {
     let sourceFile = sourceFiles.get(file);
     if (!sourceFile) {
-      sourceFile = ts.createSourceFile(file, readSource(file), ts.ScriptTarget.Latest, true, scriptKind(file));
+      sourceFile = parseSharedSourceFile(file, readSource(file), scriptKind(file));
       sourceFiles.set(file, sourceFile);
     }
     return sourceFile;

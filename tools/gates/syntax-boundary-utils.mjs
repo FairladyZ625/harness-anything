@@ -1,7 +1,7 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import ts from "typescript";
 import { listWorktreeFiles } from "./git.mjs";
+import { parseSharedSourceFile, readTextCached } from "./shared-scan-context.mjs";
 
 const extensions = /\.(?:ts|tsx|mts|js|jsx|mjs)$/u;
 
@@ -24,13 +24,13 @@ function isTest(relative) {
 }
 
 export async function parsedSource(entry) {
-  const text = await readFile(entry.file, "utf8");
+  const text = await readTextCached(entry.file);
   const kind = /\.tsx$/u.test(entry.file)
     ? ts.ScriptKind.TSX
     : /\.ts$/u.test(entry.file)
       ? ts.ScriptKind.TS
       : ts.ScriptKind.JS;
-  return { ...entry, text, source: ts.createSourceFile(entry.file, text, ts.ScriptTarget.Latest, true, kind) };
+  return { ...entry, text, source: parseSharedSourceFile(entry.file, text, kind) };
 }
 
 export function visit(node, callback) {

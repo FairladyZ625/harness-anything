@@ -4,6 +4,7 @@ import path from "node:path";
 import ts from "typescript";
 import { listWorktreeFiles } from "./git.mjs";
 import { lineNumber } from "./ontology-gate-lib.mjs";
+import { activeSharedScanContext } from "./shared-scan-context.mjs";
 
 const effects = new Set([
   "append",
@@ -573,6 +574,12 @@ export function scanOntologyText(file, textOrSource, onCandidate = () => {}) {
 }
 
 export function scanOntologySources(rootDir) {
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedOntologyScan(() => scanOntologySourcesUncached(rootDir, context));
+  return scanOntologySourcesUncached(rootDir, null);
+}
+
+function scanOntologySourcesUncached(rootDir, context) {
   // Exclude acceptance-test roots only; similarly named product src must stay closed.
   const files = listWorktreeFiles(rootDir, ["packages", "tools"]).filter(
     (file) =>
@@ -584,6 +591,10 @@ export function scanOntologySources(rootDir) {
   );
   return {
     filesScanned: files.length,
-    candidates: files.flatMap((file) => scanOntologyText(file, readFileSync(path.join(rootDir, file), "utf8"))),
+    candidates: files.flatMap((file) => {
+      const fullPath = path.join(rootDir, file);
+      const text = context ? context.readTextSync(fullPath) : readFileSync(fullPath, "utf8");
+      return scanOntologyText(file, context ? context.sourceFile(file, text) : text);
+    }),
   };
 }

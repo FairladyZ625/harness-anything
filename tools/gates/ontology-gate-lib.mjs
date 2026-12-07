@@ -4,9 +4,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "./git.mjs";
+import { activeSharedScanContext, parseSharedSourceFile, readTextCachedSync } from "./shared-scan-context.mjs";
 
 export function readText(rootDir, relativePath) {
-  return readFileSync(path.join(rootDir, relativePath), "utf8");
+  return readTextCachedSync(path.join(rootDir, relativePath));
 }
 
 export function lineNumber(sourceFile, offset) {
@@ -16,7 +17,7 @@ export function lineNumber(sourceFile, offset) {
 export function parseTypeScript(rootDir, relativePath) {
   const body = readText(rootDir, relativePath);
   const kind = relativePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  return ts.createSourceFile(relativePath, body, ts.ScriptTarget.Latest, true, kind);
+  return parseSharedSourceFile(path.join(rootDir, relativePath), body, kind);
 }
 
 export function unwrapExpression(node) {
@@ -112,6 +113,12 @@ export function exitCodeFor(mode, findingCount) {
 
 export function loadCatalogSnapshot(rootDir, fixture = null) {
   if (fixture) return JSON.parse(readFileSync(fixture, "utf8"));
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedSnapshot("catalog", () => loadCatalogSnapshotUncached(rootDir));
+  return loadCatalogSnapshotUncached(rootDir);
+}
+
+function loadCatalogSnapshotUncached(rootDir) {
   const modulePath = path.join(rootDir, "packages/kernel/src/domain/entity-kind-registry.ts");
   const declarationPath = path.join(rootDir, "packages/kernel/src/domain/action-declaration.ts");
   const script = [
@@ -141,6 +148,12 @@ export function withArtifactActionIngressDeclarations(actionDeclarations, artifa
 }
 
 export function loadOntologyClosureSnapshot(rootDir) {
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedSnapshot("ontology-closure", () => loadOntologyClosureSnapshotUncached(rootDir));
+  return loadOntologyClosureSnapshotUncached(rootDir);
+}
+
+function loadOntologyClosureSnapshotUncached(rootDir) {
   const modules = ["entity-kind-registry.ts", "action-declaration.ts"].map((file) =>
     path.join(rootDir, "packages/kernel/src/domain", file),
   );
@@ -164,6 +177,12 @@ export function loadOntologyClosureSnapshot(rootDir) {
  * (factory-made kinds included), ActionDeclarations, and the protocol ingress descriptors.
  */
 export function loadActionCoverageSnapshot(rootDir) {
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedSnapshot("action-coverage", () => loadActionCoverageSnapshotUncached(rootDir));
+  return loadActionCoverageSnapshotUncached(rootDir);
+}
+
+function loadActionCoverageSnapshotUncached(rootDir) {
   const modules = [
     "packages/kernel/src/domain/entity-kind-registry.ts",
     "packages/kernel/src/domain/action-declaration.ts",
@@ -192,6 +211,12 @@ export function loadActionCoverageSnapshot(rootDir) {
 }
 
 export function loadStateAuthoritySnapshot(rootDir) {
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.cachedSnapshot("state-authority", () => loadStateAuthoritySnapshotUncached(rootDir));
+  return loadStateAuthoritySnapshotUncached(rootDir);
+}
+
+function loadStateAuthoritySnapshotUncached(rootDir) {
   const action = loadActionCoverageSnapshot(rootDir);
   const eventPath = path.join(rootDir, "packages/kernel/src/domain/doc-sync-canonical-events.ts");
   if (!existsSync(eventPath)) return { ...action, canonicalEvents: [] };

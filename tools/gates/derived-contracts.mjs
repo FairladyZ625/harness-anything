@@ -234,16 +234,17 @@ export async function checkDerivedContracts(rootDir) {
   return validateDerivedContracts(rootDir, await loadContracts(rootDir, files));
 }
 
-async function main() {
-  if (!process.argv.includes("--check")) throw new Error("usage: node tools/gates/derived-contracts.mjs --check");
+export async function main(argv = process.argv.slice(2)) {
+  if (!argv.includes("--check")) throw new Error("usage: node tools/gates/derived-contracts.mjs --check");
   const rootDir = repoRoot();
   const errors = await checkDerivedContracts(rootDir);
   if (errors.length > 0) {
     console.error(errors.join("\n"));
-    process.exitCode = 1;
-  } else {
-    console.log(`derived-contracts: ok (${discoverContractFiles(rootDir).length} declarations)`);
+    return 1;
   }
+  console.log(`derived-contracts: ok (${discoverContractFiles(rootDir).length} declarations)`);
+  return 0;
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
+  process.exitCode = await main();

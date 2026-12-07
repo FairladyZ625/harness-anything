@@ -35,7 +35,6 @@
  *      whose declaration disappeared, or whose anchor is now registered is
  *      refused (the baseline only shrinks).
  */
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { daemonStatusVocabularyProjectionFinding } from "./generate-daemon-status-vocabulary.mjs";
@@ -45,6 +44,7 @@ import {
 } from "./gate-allowlists/status-vocabulary-baseline.mjs";
 import { entityKindContracts } from "../packages/kernel/src/domain/entity-kind-registry.ts";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const REGISTER = "../packages/kernel/src/domain/status-vocabulary.ts";
 const PACKAGE_SCOPES = ["packages"];
@@ -767,7 +767,7 @@ function readSources(root, scopes) {
     ) {
       continue;
     }
-    sources.set(rel, readFileSync(path.join(root, rel), "utf8").replaceAll("\r\n", "\n"));
+    sources.set(rel, readTextCachedSync(path.join(root, rel)).replaceAll("\r\n", "\n"));
   }
   return sources;
 }
@@ -792,7 +792,7 @@ export function collectStatusVocabularyFindings({ register, sourcesByFile, sites
   ];
 }
 
-async function main() {
+export async function main() {
   const root = process.cwd();
   const register = await import(pathToFileURL(path.resolve(import.meta.dirname, REGISTER)).href);
   const sourcesByFile = readSources(root, PACKAGE_SCOPES);
@@ -812,15 +812,16 @@ async function main() {
   if (findings.length > 0) {
     console.error("Status vocabulary check failed:");
     for (const finding of findings) console.error(`- ${finding}`);
-    process.exit(1);
+    return 1;
   }
   console.log(
     "Status vocabulary check passed (register, all package status vocabularies, owner stores, view-local scopes, frozen baseline, generated daemon mirrors, and GUI mirrors agree).",
   );
+  return 0;
 }
 
 const invokedDirectly =
   process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (invokedDirectly) {
-  await main();
+  process.exitCode = await main();
 }

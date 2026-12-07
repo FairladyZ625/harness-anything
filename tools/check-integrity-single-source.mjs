@@ -1,7 +1,8 @@
-import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { parseSharedSourceFile, readTextCached } from "./gates/shared-scan-context.mjs";
 
 // Authorities are declared where the canonical implementations live: a
 // `// @canonical-substrate <symbol> ...` marker line in each authority file
@@ -11,68 +12,76 @@ import { listWorktreeFiles } from "./gates/git.mjs";
 const markerTag = "@canonical-substrate";
 const markerLinePattern = /\/\/\s*@canonical-substrate\b([^\n]*)/gu;
 const identifierPattern = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
-
-const root = process.cwd();
 const sourceFile = /\.(?:ts|tsx|mts|js|jsx|mjs)$/;
-const violations = [];
 
-const scannedFiles = listWorktreeFiles(root, ["packages"]).filter((file) => sourceFile.test(file));
-if (scannedFiles.length === 0)
-  throw new Error("check-integrity-single-source: required scan root packages has no source files");
+export async function checkIntegritySingleSource(root = process.cwd()) {
+  const violations = [];
+  const scannedFiles = listWorktreeFiles(root, ["packages"]).filter((file) => sourceFile.test(file));
+  if (scannedFiles.length === 0)
+    throw new Error("check-integrity-single-source: required scan root packages has no source files");
 
-const fileTexts = new Map();
-for (const rel of scannedFiles) fileTexts.set(rel, await readFile(path.join(root, rel), "utf8"));
+  const fileTexts = new Map();
+  for (const rel of scannedFiles) fileTexts.set(rel, await readTextCached(path.join(root, rel)));
 
-const authorities = collectMarkerAuthorities();
-if (authorities.size === 0) {
-  throw new Error(
-    `check-integrity-single-source: no ${markerTag} declarations found under packages; ` +
-      "removing every marker would silently drop single-source protection",
-  );
-}
-
-for (const [symbol, claims] of authorities) {
-  if (claims.size > 1) {
-    violations.push(`${markerTag} claims for ${symbol} in multiple files: ${[...claims].sort().join(", ")}`);
+  const authorities = collectMarkerAuthorities(scannedFiles, fileTexts, violations);
+  if (authorities.size === 0) {
+    throw new Error(
+      `check-integrity-single-source: no ${markerTag} declarations found under packages; ` +
+        "removing every marker would silently drop single-source protection",
+    );
   }
-  for (const claim of claims) {
-    if (!findDefinedSymbols(fileTexts.get(claim), new Set([symbol])).has(symbol)) {
-      violations.push(`${claim}: ${markerTag} marker does not define ${symbol} in this file`);
+
+  for (const [symbol, claims] of authorities) {
+    if (claims.size > 1) {
+      violations.push(`${markerTag} claims for ${symbol} in multiple files: ${[...claims].sort().join(", ")}`);
+    }
+    for (const claim of claims) {
+      if (!findDefinedSymbols(claim, fileTexts.get(claim), new Set([symbol])).has(symbol)) {
+        violations.push(`${claim}: ${markerTag} marker does not define ${symbol} in this file`);
+      }
     }
   }
-}
 
-const allSymbols = new Set(authorities.keys());
-for (const rel of scannedFiles) {
-  const text = fileTexts.get(rel);
-  const candidates = new Set([...allSymbols].filter((symbol) => text.includes(symbol)));
-  if (candidates.size > 0) {
-    for (const symbol of findDefinedSymbols(text, candidates)) {
-      if (authorities.get(symbol).has(rel)) continue;
+  const allSymbols = new Set(authorities.keys());
+  for (const rel of scannedFiles) {
+    const text = fileTexts.get(rel);
+    const candidates = new Set([...allSymbols].filter((symbol) => text.includes(symbol)));
+    if (candidates.size > 0) {
+      for (const symbol of findDefinedSymbols(rel, text, candidates)) {
+        if (authorities.get(symbol).has(rel)) continue;
+        violations.push(
+          `${rel}: duplicate ${symbol} implementation; import from ${[...authorities.get(symbol)].sort()[0]}`,
+        );
+      }
+    }
+    // Structural duplicate detection independent of names: the stable payload
+    // hash pipeline may only be spelled out in the stableStringify authority.
+    const hashAuthority = authorities.get("stableStringify");
+    if (!hashAuthority?.has(rel) && /createHash\(\s*["']sha256["']\s*\)\.update\(\s*stableStringify\(/u.test(text)) {
       violations.push(
-        `${rel}: duplicate ${symbol} implementation; import from ${[...authorities.get(symbol)].sort()[0]}`,
+        `${rel}: duplicate stable payload hash implementation; import from packages/kernel/src/integrity/stable-hash.ts`,
       );
     }
   }
-  // Structural duplicate detection independent of names: the stable payload
-  // hash pipeline may only be spelled out in the stableStringify authority.
-  const hashAuthority = authorities.get("stableStringify");
-  if (!hashAuthority?.has(rel) && /createHash\(\s*["']sha256["']\s*\)\.update\(\s*stableStringify\(/u.test(text)) {
-    violations.push(
-      `${rel}: duplicate stable payload hash implementation; import from packages/kernel/src/integrity/stable-hash.ts`,
-    );
+  return violations;
+}
+
+export async function main() {
+  const violations = await checkIntegritySingleSource();
+  if (violations.length > 0) {
+    console.error("Integrity single-source violations found:");
+    for (const violation of violations) console.error(`- ${violation}`);
+    return 1;
   }
+  console.log("Integrity single-source check passed.");
+  return 0;
 }
 
-if (violations.length > 0) {
-  console.error("Integrity single-source violations found:");
-  for (const violation of violations) console.error(`- ${violation}`);
-  process.exit(1);
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  process.exitCode = await main();
 }
 
-console.log("Integrity single-source check passed.");
-
-function collectMarkerAuthorities() {
+function collectMarkerAuthorities(scannedFiles, fileTexts, violations) {
   const claims = new Map();
   for (const rel of scannedFiles) {
     for (const match of fileTexts.get(rel).matchAll(markerLinePattern)) {
@@ -104,9 +113,9 @@ function collectMarkerAuthorities() {
 // `sha256Bytes` counter), shorthand forwarding (`{ stablePayloadHash }`) and
 // field-to-field forwarding (`stableStringify = this.forwarded`) bind the name
 // without implementing it, so they stay legal.
-function findDefinedSymbols(text, symbols) {
+function findDefinedSymbols(rel, text, symbols) {
   const defined = new Set();
-  const source = ts.createSourceFile("gate-scan.ts", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const source = parseSharedSourceFile(rel, text);
   visit(source);
   return defined;
 

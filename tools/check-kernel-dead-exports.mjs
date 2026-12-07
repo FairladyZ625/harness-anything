@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { entryValues, loadGateAllowlist } from "./gate-allowlists/load-gate-allowlist.mjs";
 import { listWorktreeFiles } from "./gates/git.mjs";
+import { readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const root = process.cwd();
 const kernelEntry = "packages/kernel/src/index.ts";
@@ -11,55 +12,66 @@ const sourceFilePattern = /\.(?:ts|tsx|mts|js|jsx|mjs)$/u;
 const importPattern =
   /\b(?:import|export)\s+(?:type\s+)?(?:[^"']*?\s+from\s+)?["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|\brequire\s*\(\s*["']([^"']+)["']\s*\)/g;
 
-const allowlist = loadGateAllowlist("check-kernel-dead-exports", {
-  requiredSections: ["zeroConsumptionExports"],
-});
-const allowedZeroExports = new Set(entryValues(allowlist.zeroConsumptionExports));
+export function checkKernelDeadExports(targetRoot = root) {
+  const allowlist = loadGateAllowlist("check-kernel-dead-exports", {
+    requiredSections: ["zeroConsumptionExports"],
+  });
+  const allowedZeroExports = new Set(entryValues(allowlist.zeroConsumptionExports));
 
-const exportedNames = collectKernelExports();
-const consumedNames = collectConsumedKernelNames();
-const zeroConsumptionExports = exportedNames.filter((name) => !consumedNames.has(name));
-const findings = [];
+  const exportedNames = collectKernelExports(targetRoot);
+  const consumedNames = collectConsumedKernelNames(targetRoot);
+  const zeroConsumptionExports = exportedNames.filter((name) => !consumedNames.has(name));
+  const findings = [];
 
-for (const entry of allowlist.zeroConsumptionExports) {
-  const until = parseUntil(entry.until);
-  if (until === null) {
-    findings.push(`allowlist entry ${entry.value} must have a valid YYYY-MM-DD until date`);
-  } else if (until < currentUtcDate()) {
-    findings.push(`allowlist entry ${entry.value} expired on ${entry.until}`);
+  for (const entry of allowlist.zeroConsumptionExports) {
+    const until = parseUntil(entry.until);
+    if (until === null) {
+      findings.push(`allowlist entry ${entry.value} must have a valid YYYY-MM-DD until date`);
+    } else if (until < currentUtcDate()) {
+      findings.push(`allowlist entry ${entry.value} expired on ${entry.until}`);
+    }
   }
+
+  for (const name of zeroConsumptionExports) {
+    if (!allowedZeroExports.has(name)) {
+      findings.push(`kernel export ${name} has zero non-test consumers and is not allowlisted`);
+    }
+  }
+
+  for (const name of allowedZeroExports) {
+    if (!zeroConsumptionExports.includes(name)) {
+      findings.push(`allowlist entry ${name} is stale because the export now has a consumer or no longer exists`);
+    }
+  }
+
+  return { findings, zeroConsumptionExports, consumedCount: consumedNames.size };
 }
 
-for (const name of zeroConsumptionExports) {
-  if (!allowedZeroExports.has(name)) {
-    findings.push(`kernel export ${name} has zero non-test consumers and is not allowlisted`);
+export function main() {
+  const result = checkKernelDeadExports();
+  if (result.findings.length > 0) {
+    console.error("Kernel dead-export check failed:");
+    for (const finding of result.findings) console.error(`- ${finding}`);
+    return 1;
   }
-}
-
-for (const name of allowedZeroExports) {
-  if (!zeroConsumptionExports.includes(name)) {
-    findings.push(`allowlist entry ${name} is stale because the export now has a consumer or no longer exists`);
-  }
-}
-
-if (findings.length > 0) {
-  console.error("Kernel dead-export check failed:");
-  for (const finding of findings) console.error(`- ${finding}`);
-  process.exitCode = 1;
-} else {
   console.log(
-    `Kernel dead-export check passed (${zeroConsumptionExports.length} allowlisted zero-consumption export(s), ${consumedNames.size} consumed export(s)).`,
+    `Kernel dead-export check passed (${result.zeroConsumptionExports.length} allowlisted zero-consumption export(s), ${result.consumedCount} consumed export(s)).`,
   );
+  return 0;
 }
 
-function collectKernelExports() {
-  const configPath = path.join(root, "packages/kernel/tsconfig.json");
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  process.exitCode = main();
+}
+
+function collectKernelExports(targetRoot) {
+  const configPath = path.join(targetRoot, "packages/kernel/tsconfig.json");
   if (!configPath) throw new Error("tsconfig.json not found");
   const config = ts.readConfigFile(configPath, ts.sys.readFile);
   if (config.error) throw new Error(ts.flattenDiagnosticMessageText(config.error.messageText, "\n"));
   const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(configPath));
   const program = ts.createProgram(parsed.fileNames, parsed.options);
-  const source = program.getSourceFile(path.join(root, kernelEntry));
+  const source = program.getSourceFile(path.join(targetRoot, kernelEntry));
   if (!source) throw new Error(`${kernelEntry} is not in the TypeScript program`);
   const checker = program.getTypeChecker();
   const symbol = checker.getSymbolAtLocation(source);
@@ -87,16 +99,16 @@ function currentUtcDate() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function collectConsumedKernelNames() {
-  const files = listWorktreeFiles(root, ["packages", "tools"])
+function collectConsumedKernelNames(targetRoot) {
+  const files = listWorktreeFiles(targetRoot, ["packages", "tools"])
     .filter(
       (rel) => sourceFilePattern.test(rel) && !isTestOrFixturePath(rel) && !rel.startsWith("packages/kernel/src/"),
     )
-    .map((rel) => path.join(root, rel));
+    .map((rel) => path.join(targetRoot, rel));
   const consumed = new Set();
 
   for (const file of files) {
-    const text = readFileSync(file, "utf8");
+    const text = readTextCachedSync(file);
     for (const match of text.matchAll(importPattern)) {
       const specifier = match[1] ?? match[2] ?? match[3];
       if (!specifier || !isKernelImport(file, specifier)) continue;

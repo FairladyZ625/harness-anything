@@ -8,10 +8,11 @@
  * so in-process SQLite handles are closed and Windows transient EPERM/EBUSY
  * errors are retried cleanly.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
+import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 const DEFAULT_ROOT = process.cwd();
 const TEST_FILE_PATTERN = /\.(?:ts|tsx|js|mjs)$/u;
@@ -71,9 +72,9 @@ export function checkTestTempCleanup(root = DEFAULT_ROOT) {
       if (!existsSync(testDir)) continue;
       for (const filePath of walkTestFiles(testDir).sort()) {
         filesScanned += 1;
-        const source = readFileSync(filePath, "utf8");
+        const source = readTextCachedSync(filePath);
         if (!source.includes("rmSync")) continue;
-        const sf = ts.createSourceFile(filePath, source, ts.ScriptTarget.Latest, true);
+        const sf = parseSharedSourceFile(filePath, source);
         const relPath = path.relative(root, filePath).split(path.sep).join("/");
 
         const visit = (node) => {
@@ -96,15 +97,20 @@ export function checkTestTempCleanup(root = DEFAULT_ROOT) {
   };
 }
 
-if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const rootArg = process.argv[2];
+export function main(argv = process.argv.slice(2)) {
+  const rootArg = argv[0];
   const result = checkTestTempCleanup(rootArg ? path.resolve(rootArg) : DEFAULT_ROOT);
   if (!result.ok) {
     console.error(`Test temp cleanup check failed (${result.counts.violations} violation(s)):`);
     for (const finding of result.findings) {
       console.error(`  - ${finding}`);
     }
-    process.exit(1);
+    return 1;
   }
   console.log(`Test temp cleanup check passed (${result.counts.filesScanned} test files scanned, 0 violations).`);
+  return 0;
+}
+
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
+  process.exitCode = main();
 }

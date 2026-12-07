@@ -21,12 +21,12 @@
  * publication (dec_6B912A63D279A922FA1288536D CH2). Its constructor is owned by
  * the document aggregate; it receives the same writer-only check.
  */
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "./gates/git.mjs";
 import { loadStateAuthoritySnapshot } from "./gates/ontology-gate-lib.mjs";
+import { parseSharedSourceFile, readTextCachedSync } from "./gates/shared-scan-context.mjs";
 
 export const AUTHORED_DOCUMENT_EVENT_FAMILY = Object.freeze({
   schema: "authored-document-event/v1",
@@ -98,8 +98,8 @@ export function scanAggregateEventConstructionSites(root, families) {
   if (files.length === 0)
     throw new Error("Aggregate event construction: required scan root packages has no source files");
   for (const rel of files) {
-    const body = readFileSync(path.join(root, rel), "utf8"),
-      source = ts.createSourceFile(rel, body, ts.ScriptTarget.Latest, true, scriptKind(rel));
+    const body = readTextCachedSync(path.join(root, rel)),
+      source = parseSharedSourceFile(rel, body, scriptKind(rel));
     const add = (node, schema, form, eventType) => {
       const point = source.getLineAndCharacterOfPosition(node.getStart(source));
       sites.push({ schema, path: rel, form, eventType, line: point.line + 1, column: point.character + 1 });
@@ -290,18 +290,18 @@ function isTestOrFixturePath(rel) {
   );
 }
 
-async function main() {
+export async function main() {
   const families = loadAggregateEventFamilies(),
     sites = scanAggregateEventConstructionSites(process.cwd(), families);
   const findings = checkAggregateEventConstructionSites(sites, { families });
   if (findings.length) {
     console.error("Aggregate event construction check failed:");
     for (const finding of findings) console.error(`- ${finding}`);
-    process.exitCode = 1;
-    return;
+    return 1;
   }
   console.log(`Aggregate event construction check passed (${sites.length} sites, no exemptions).`);
+  return 0;
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href)
-  await main();
+  process.exitCode = await main();
