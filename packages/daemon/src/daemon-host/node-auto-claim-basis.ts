@@ -10,15 +10,22 @@ import {
   type TaskProjectionQueries,
 } from "@harness-anything/kernel";
 import type { BlockingRelation, BlockingTask } from "@harness-anything/kernel/internal/domain/task-blocking.ts";
+import {
+  hasDeviceSpendLimit,
+  type DeviceSpendLimit,
+  type DeviceSpendStatus,
+} from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { nodeAutoClaimLeaseKey } from "./node-auto-claim.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
+import { runtimeDeviceSpendStatus } from "./runtime-spend-cap.ts";
 import type { RepoCellAutoClaimAssignment } from "./repo-cell-types.ts";
 
 export interface NodeAutoClaimTaskBasisQuery {
   readonly repoId: string;
   readonly nodeId: string;
   readonly candidateTaskIds: readonly string[];
+  readonly deviceSpendLimit?: DeviceSpendLimit;
 }
 
 export interface NodeAutoClaimTaskBasis {
@@ -26,6 +33,7 @@ export interface NodeAutoClaimTaskBasis {
   readonly heldTaskIds: readonly string[];
   readonly parkedActiveTaskIds: readonly string[];
   readonly blockedTaskIds: readonly string[];
+  readonly deviceSpendStatus?: DeviceSpendStatus;
 }
 
 /**
@@ -71,6 +79,15 @@ type CandidateBlockingProjection = Partial<
   Pick<TaskProjectionQueries, "readTaskRelationsBySources" | "readTaskStatuses">
 >;
 
+function supportsRuntimeDispatchRead(
+  projection: Partial<Pick<TaskProjection, "readRuntimeDispatchPage" | "readRuntimeSessionEventsByType">>,
+): projection is Pick<TaskProjection, "readRuntimeDispatchPage" | "readRuntimeSessionEventsByType"> {
+  return (
+    typeof projection.readRuntimeDispatchPage === "function" &&
+    typeof projection.readRuntimeSessionEventsByType === "function"
+  );
+}
+
 /**
  * Single projection-cut read backing `repo.tasks.autoClaimCandidates` across SQLite and PostgreSQL:
  * - Hydrates only the pre-filtered `candidateTaskIds` point set (0 task scans when empty).
@@ -80,11 +97,16 @@ type CandidateBlockingProjection = Partial<
 export function readNodeAutoClaimTaskBasisFromProjection(
   projection: Pick<TaskProjectionQueries, "readCut" | "list"> &
     ParkedActiveTaskProjection &
-    CandidateBlockingProjection,
+    CandidateBlockingProjection &
+    Partial<Pick<TaskProjection, "readRuntimeDispatchPage" | "readRuntimeSessionEventsByType">>,
   query: NodeAutoClaimTaskBasisQuery,
 ): NodeAutoClaimTaskBasis {
   const pageLimit = storageReadPolicy.defaultValue.pageSizes.standard;
-  const uniqueCandidateIds = [...new Set(query.candidateTaskIds)];
+  const deviceSpendStatus =
+    query.deviceSpendLimit && hasDeviceSpendLimit(query.deviceSpendLimit) && supportsRuntimeDispatchRead(projection)
+      ? runtimeDeviceSpendStatus(projection, query.nodeId, query.deviceSpendLimit)
+      : undefined;
+  const uniqueCandidateIds = deviceSpendStatus?.exceeded ? [] : [...new Set(query.candidateTaskIds)];
   let candidates: ReturnType<TaskProjection["list"]>;
   if (uniqueCandidateIds.length === 0) {
     const cut = projection.readCut();
@@ -149,7 +171,13 @@ export function readNodeAutoClaimTaskBasisFromProjection(
     cursor = page.page?.nextCursor ?? undefined;
   } while (cursor !== undefined);
 
-  return { candidates, heldTaskIds, parkedActiveTaskIds, blockedTaskIds };
+  return {
+    candidates,
+    heldTaskIds,
+    parkedActiveTaskIds,
+    blockedTaskIds,
+    ...(deviceSpendStatus ? { deviceSpendStatus } : {}),
+  };
 }
 
 function selectBlockedCandidateTaskIds(

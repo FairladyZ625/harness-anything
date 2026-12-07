@@ -23,7 +23,13 @@ import {
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
+import {
+  evaluateSubmissionCircuitBreaker,
+  submissionCircuitBreakerWindowFromSettings,
+} from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
+import { submissionCircuitBreakerAwaitAction } from "@harness-anything/application/internal/commands/submission-circuit-breaker.ts";
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
+import { readEffectiveReviewReturnBudget } from "./repo-cell-settings-state.ts";
 import { decisionLifecycleProtocolCommands } from "./protocol/daemon-protocol-commands-decision-lifecycle.ts";
 import { isAgentDeclarationInvalid, readAgentDeclarationResolution } from "./agent-entities.ts";
 import { agentDeclaresExplicitModels } from "./agent-runtime-contract.ts";
@@ -94,6 +100,28 @@ function cutReverifyRoute(
   return reviewReverifyRoute({ reviews: snapshot.reviews, reviewResponses: snapshot.reviewResponses, execution });
 }
 
+function cutSubmissionCircuitBreaker(
+  cell: RepoCellOperationalContext,
+  taskId: string,
+  snapshot: Pick<ReturnType<RepoCellOperationalContext["projection"]["read"]>["snapshot"], "executions" | "reviews">,
+  executionId: string,
+) {
+  const settings = cell.settings?.readRepository?.(),
+    returnBudget =
+      typeof cell.projection.getEntity === "function"
+        ? readEffectiveReviewReturnBudget(cell.projection)
+        : (settings?.reviewReturnBudget ?? 2);
+  return evaluateSubmissionCircuitBreaker({
+    taskId,
+    executions: snapshot.executions,
+    reviews: snapshot.reviews,
+    returnBudget,
+    currentSubmittedExecutionId: executionId,
+    nowIso: typeof cell.now === "function" ? cell.now() : new Date().toISOString(),
+    window: submissionCircuitBreakerWindowFromSettings(settings?.review),
+  });
+}
+
 export const centerReviewFailurePrefix = "Center review fallback:";
 
 export function nodeReviewDispatchCandidate(
@@ -123,6 +151,7 @@ export function nodeReviewDispatchCandidate(
   if (centerFallback && intent?.targetNodeId) return null;
   // An owner-verify cut waits on the owner, not a reviewer; only an explicit owner request dispatches one.
   if (reverify.kind === "owner-verify" && !intent) return null;
+  if (!intent && cutSubmissionCircuitBreaker(cell, input.taskId, snapshot, execution.executionId).tripped) return null;
   const selection = intent
     ? {
         kind: "seat" as const,
@@ -1267,6 +1296,28 @@ export async function dispatchInReviewCutReview(
       `Task ${taskId}'s previous blocking findings are all owner-verify and adopted; no reviewer was dispatched. ` +
       `The task owner verifies the fixes and continues with ha task complete ${taskId} --consent ` +
       `--rationale <what was verified>.`;
+    return {
+      step: {
+        ...receipt,
+        warnings: [...((receipt as { readonly warnings?: readonly string[] }).warnings ?? []), warning],
+      } as WriteReceiptDraft,
+      warnings: [warning],
+    };
+  }
+  const breaker = cutSubmissionCircuitBreaker(cell, taskId, current.snapshot, execution.executionId);
+  if (breaker.tripped && typeof action.reviewer !== "string") {
+    const awaitAction =
+      typeof cell.projection.readRelationEdge === "function"
+        ? submissionCircuitBreakerAwaitAction({
+            projection: cell.projection,
+            taskId,
+            ownerPersonId: current.snapshot.task.createdBy.principal.personId,
+            evaluation: breaker,
+          })
+        : null;
+    if (awaitAction !== null && enqueuePublication)
+      await enqueuePublication({ ...awaitAction, kind: "relation-relate" }, binding);
+    const warning = breaker.message!;
     return {
       step: {
         ...receipt,
