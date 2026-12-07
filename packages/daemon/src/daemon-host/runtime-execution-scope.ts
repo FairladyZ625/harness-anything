@@ -153,6 +153,8 @@ const repositoryWriteActions = new Set(["entity-pin", "entity-unpin", "settings-
 const readOnlyLedgerQueries = new Set([
   "work-list",
   "work-show",
+  "work-receipt",
+  "work-watch",
   "task-list",
   "task-show",
   "agenda",

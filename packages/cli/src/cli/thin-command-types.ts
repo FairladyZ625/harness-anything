@@ -13,6 +13,8 @@ export interface ThinCommand {
   readonly pathCoordinate?: "workspace" | "task-artifact";
   /** Directory for `ha task artifact read --out`. Stays off the daemon payload. */
   readonly artifactExportDir?: string;
+  /** CLI-only watch controls, stripped from the daemon read action. */
+  readonly workWatch?: { readonly once: boolean; readonly timeoutMs?: number; readonly intervalMs?: number };
   /** CLI-only label for the `--plan-file` source the CLI already read; names it in diagnostics. */
   readonly planSource?: string;
   readonly method: string;

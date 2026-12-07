@@ -13,6 +13,8 @@ export {
   workListFromProjection,
   workReceiptLine,
   workShowFromProjection,
+  workSettlementReceiptFromProjection,
+  workWatchSnapshotFromProjection,
   type WorkIndexRow,
   type WorkListRow,
 } from "./work-read.ts";

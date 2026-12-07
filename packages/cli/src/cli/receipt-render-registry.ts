@@ -198,6 +198,19 @@ function renderCliReceiptBase(
     return { stream: receipt.ok === true ? "stdout" : "stderr", text: renderLedgerAuditVerifyReceipt(receipt) };
   const schemaRenderer = typeof receipt.schema === "string" ? schemaRenderers.get(receipt.schema) : undefined;
   if (schemaRenderer) return { stream: "stdout", text: schemaRenderer(receipt, explainRequestRefs) };
+  if (receipt.schema === "work-settlement-receipt/v1" && isRecord(receipt.work) && Array.isArray(receipt.tasks)) {
+    const work = receipt.work;
+    return {
+      stream: "stdout",
+      text: [
+        `work ${String(work.taskId)} [${String(work.status)}] ${String(work.title)}`,
+        `tasks ${String(work.counts && isRecord(work.counts) ? work.counts.open : 0)} open · ${String(work.settled === true ? "settled" : "in progress")}`,
+        ...receipt.tasks
+          .filter(isRecord)
+          .map((task) => `${String(task.taskId)} [${String(task.status)}] ${String(task.title)}`),
+      ].join("\n"),
+    };
+  }
   if (receipt.command === "edge-join" && Array.isArray(receipt.repositories))
     return {
       stream: receipt.state === "synced" ? "stdout" : "stderr",

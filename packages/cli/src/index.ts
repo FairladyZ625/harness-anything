@@ -176,6 +176,18 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
   // failure path. The flag keeps that shape while stopping the catch from adding the dispatch
   // window a second time when the throw came from the renderer rather than the dispatcher.
   const dispatchStartedAt = cliPhaseStart();
+  if (typedCommand.workWatch) {
+    try {
+      const { runWorkWatch } = await import("./cli-work-watch.ts");
+      const exitCode = await runWorkWatch(typedCommand);
+      finishTimingWithoutChangingOutcome(argv, exitCode);
+      return exitCode;
+    } catch (error) {
+      emit(cliFailure("work-watch", cliDispatchFailureCode(error), cliErrorMessage(error)), false);
+      finishTimingWithoutChangingOutcome(argv, 1);
+      return 1;
+    }
+  }
   let dispatchMeasured = false;
   let returnedReceipt: Record<string, unknown> | undefined;
   try {
