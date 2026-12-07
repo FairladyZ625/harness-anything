@@ -56,7 +56,7 @@ test("Work watcher emits one valid snapshot for once mode and releases without t
       return {
         ok: true,
         schema: "work-watch-snapshot/v1",
-        work: { taskId: "work-1", settled: false },
+        work: { taskId: "work-1", settled: true },
         tasks: [],
         sourceRevision: 3,
       };

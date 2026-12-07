@@ -24,11 +24,11 @@ export async function runWorkWatch(
     throw new Error(`Work watch could not read its initial snapshot: ${initial.code ?? "invalid_snapshot"}.`);
   let previous = initial as WatchSnapshot;
   emitFrame({ type: "snapshot", ...previous });
+  if (options.once) return 0;
   if (previous.work.settled) {
     emitFrame({ type: "work_settled", receipt: settlementReceipt(previous) });
     return 0;
   }
-  if (options.once) return 0;
   const started = now(),
     deadline = options.timeoutMs === undefined ? Infinity : started + options.timeoutMs;
   while (true) {
