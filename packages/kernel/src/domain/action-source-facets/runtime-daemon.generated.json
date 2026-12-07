@@ -1687,6 +1687,22 @@
           "order": 0
         }
       ],
+      "daemon-fleet-edge-backup-pull": [
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/disaster-backup-client.ts#runEdgeDisasterBackup:7b1042e7ce7b15540cc3a97bb70a201a:2",
+          "route": "daemon-fleet-edge-backup-pull",
+          "role": "support",
+          "order": 0
+        }
+      ],
+      "daemon-fleet-edge-backup-restore": [
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/disaster-backup-client.ts#runEdgeDisasterBackup:7b1042e7ce7b15540cc3a97bb70a201a",
+          "route": "daemon-fleet-edge-backup-restore",
+          "role": "support",
+          "order": 0
+        }
+      ],
       "daemon-local-state": [
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-center-admission.ts#syncFleetEdgeMirror.advise:5e760bf72f2e4e84a5d8c4f6eddc5d65",
@@ -2555,20 +2571,6 @@
           "role": "technical-port",
           "port": "node_modules/@types/node/crypto.d.ts#crypto.Hash.update",
           "order": 596
-        },
-        {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/disaster-backup-store.ts#pruneObjects:e46d2a8ac6d69132665fa9828e3b8383",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
-          "order": 1317
-        },
-        {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/disaster-backup-store.ts#stageDisasterBackupRestore:254b8b0b318018013890bec03e5f8964",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/@types/node/fs/promises.d.ts#fs/promises.rm",
-          "order": 1318
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/edge-join-admission.ts#restoreEdgeJoinStore.onChange:2265f269d222b964b9f21aff902fff6d",

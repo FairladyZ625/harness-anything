@@ -436,6 +436,15 @@ export function removeFileDurably(file: string, withFence?: WriteFence): void {
   syncDirectory(path.dirname(file));
 }
 
+/** Delete one private directory tree and durably publish the parent directory entry change. */
+export function removeDirectoryDurably(directory: string): void {
+  /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ rmSync(directory, {
+    recursive: true,
+    force: true,
+  });
+  syncDirectory(path.dirname(directory));
+}
+
 /** Private replay scratch: never published, removed on close and discarded on interrupted sessions. */
 export function openTemporaryFile(file: string) {
   /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ mkdirSync(

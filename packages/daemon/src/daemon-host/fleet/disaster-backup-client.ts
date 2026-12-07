@@ -91,7 +91,7 @@ export async function runEdgeDisasterBackup(input: {
   try {
     if (request.operation === "restore") {
       const result = await stageDisasterBackupRestore({ ...store, ...request });
-      return { schema: "command-receipt/v2", ok: true, command, outcome: "applied", ...result };
+      return Object.assign({ schema: "command-receipt/v2", ok: true, command, outcome: "applied" }, result);
     }
     const peer = await openPeer({
       hostname: edge.host,
@@ -110,7 +110,7 @@ export async function runEdgeDisasterBackup(input: {
         retentionCount: settings.retentionCount,
         source: backupSource(peer, edge.repoId),
       });
-      return { schema: "command-receipt/v2", ok: true, command, outcome: "applied", ...result };
+      return Object.assign({ schema: "command-receipt/v2", ok: true, command, outcome: "applied" }, result);
     } finally {
       peer.close();
     }

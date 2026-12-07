@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
+import { lstat, mkdtemp, readdir } from "node:fs/promises";
 import path from "node:path";
 import {
   decodeFleetBackupCut,
@@ -7,7 +7,7 @@ import {
   type FleetBackupObject,
 } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
 import { consumeKnownError, sha256Bytes, sha256Text } from "@harness-anything/kernel";
-import { removeFileDurably, writeFileDurablyStream } from "@harness-anything/storage";
+import { removeDirectoryDurably, removeFileDurably, writeFileDurablyStream } from "@harness-anything/storage";
 import { acquireDaemonProcessLock } from "../daemon-singleton.ts";
 import { openBackupBytes, sealBackupBytes, verifyBackupBytes } from "./disaster-backup-crypto.ts";
 
@@ -112,9 +112,7 @@ async function pruneObjects(root: string, live: ReadonlySet<string>): Promise<vo
     for (const suffix of await listNames(bucket)) {
       const digest = `${prefix}${suffix}`;
       if (fleetBackupDigestPattern.test(digest) && !live.has(digest))
-        await /* @gate-identity state-store/settings.fleet-disaster-backups */ rm(path.join(bucket, suffix), {
-          force: true,
-        });
+        /* @gate-identity state-store/settings.fleet-disaster-backups */ removeFileDurably(path.join(bucket, suffix));
     }
   }
 }
@@ -218,10 +216,11 @@ export async function stageDisasterBackupRestore(
       );
       return { directory, manifestSha256: cutName.exec(name)![2]!, revision: cut.revision, headDigest: cut.headDigest };
     } catch (error) {
-      await /* @gate-identity state-store/settings.fleet-disaster-backups */ rm(directory, {
-        recursive: true,
-        force: true,
-      }).catch(consumeKnownError);
+      try {
+        /* @gate-identity state-store/settings.fleet-disaster-backups */ removeDirectoryDurably(directory);
+      } catch (cleanupError) {
+        consumeKnownError(cleanupError);
+      }
       throw error;
     }
   });
