@@ -138,11 +138,11 @@ test("external credentials enter through CLI stdin, failed replacement preserves
     assert.equal(
       (
         await cli(
-          configArgs.map((value) => (value === "harness-center" ? "other-client" : value)),
+          configArgs.map((value) => (value === `${url}/realms/fleet` ? `${url}/invalid-authority` : value)),
           secret,
         )
       ).receipt.code,
-      "rbac_external_client_invalid",
+      "rbac_external_config_incomplete",
     );
     assert.equal(readFileSync(configFile, "utf8"), before);
     assert.equal(readFileSync(secretFile, "utf8") === secret, true);

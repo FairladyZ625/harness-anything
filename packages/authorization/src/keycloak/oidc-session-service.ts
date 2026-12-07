@@ -84,6 +84,12 @@ interface SessionUse {
   readonly expired?: boolean;
 }
 
+type KeycloakStoredAuthority = NonNullable<StoredSession["authority"]> & {
+  readonly realm?: string;
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+};
+
 interface CenterToken {
   readonly accessToken: string;
   readonly expiresAt: number;
@@ -569,9 +575,7 @@ export class OidcSessionService {
         this.#removeSessionStore(sessionStore);
       });
       if (session) {
-        const authority = session.authority
-            ? { ...authorityForIssuer(session.issuer), ...session.authority }
-            : targetAuthority,
+        const authority = session.authority ? await this.#authorityForSession(session) : targetAuthority,
           response = await this.#fetchAuthority(
             authority,
             `${authority.url}/realms/${encodeURIComponent(authority.realm)}/protocol/openid-connect/revoke`,
@@ -1266,8 +1270,18 @@ export class OidcSessionService {
   }
 
   async #authorityForSession(session: StoredSession): Promise<OidcLoginAuthority> {
-    const authority = session.authority;
-    if (authority) return { ...authorityForIssuer(session.issuer), ...authority };
+    const authority = session.authority as KeycloakStoredAuthority | undefined;
+    if (authority) {
+      const parsed = authorityForIssuer(session.issuer);
+      return {
+        ...parsed,
+        ...(authority.realm ? { realm: authority.realm } : {}),
+        ...(authority.clientId ? { clientId: authority.clientId } : {}),
+        ...(authority.clientSecret ? { clientSecret: authority.clientSecret } : {}),
+        ...(authority.certificate ? { certificate: authority.certificate } : {}),
+        ...(authority.servername ? { servername: authority.servername } : {}),
+      };
+    }
     return this.#loginAuthority(session.loginTarget);
   }
 
@@ -1389,11 +1403,15 @@ export class OidcSessionService {
   }
 
   #lapsing(session: StoredSession): boolean {
+    const storedAuthority = session.authority as KeycloakStoredAuthority | undefined;
     const hasNodeClient =
+      session.sessionExpiresAt === null && storedAuthority?.clientId?.startsWith("harness-node-") === true;
+    const hasLegacyNodeAuthority =
       session.sessionExpiresAt === null &&
+      storedAuthority?.clientId === undefined &&
       session.loginTarget !== undefined &&
       Boolean(this.#host.readFleetEdgeConfig(session.loginTarget));
-    const baseMarginMs = hasNodeClient ? nodeRenewalMarginMs : renewalMarginMs;
+    const baseMarginMs = hasNodeClient || hasLegacyNodeAuthority ? nodeRenewalMarginMs : renewalMarginMs;
     const lifespanMs = session.accessTokenLifespanMs;
     const marginMs =
       hasNodeClient && typeof lifespanMs === "number" && Number.isFinite(lifespanMs) && lifespanMs > 0
@@ -1413,10 +1431,16 @@ export class OidcSessionService {
   ): Promise<SessionUse> {
     const generation = this.#sessionGeneration,
       edge = session.loginTarget ? this.#host.readFleetEdgeConfig(session.loginTarget) : null,
+      storedAuthority = session.authority as KeycloakStoredAuthority | undefined,
       baseAuthority = await this.#authorityForSession(session),
-      authority = edge
-        ? { ...baseAuthority, clientId: `harness-node-${edge.nodeId}`, clientSecret: edge.credential }
-        : baseAuthority,
+      authority: OidcLoginAuthority =
+        edge &&
+        storedAuthority &&
+        (storedAuthority.clientId === undefined || storedAuthority.clientId.startsWith("harness-node-"))
+          ? { ...baseAuthority, clientId: `harness-node-${edge.nodeId}`, clientSecret: edge.credential }
+          : storedAuthority?.clientId
+            ? baseAuthority
+            : await this.#loginAuthority(session.loginTarget),
       response = await this.#fetchAuthority(
         authority,
         `${authority.url}/realms/${encodeURIComponent(authority.realm)}/protocol/openid-connect/token`,
@@ -1536,9 +1560,11 @@ export class OidcSessionService {
       ...(identity.loginTarget ? { loginTarget: identity.loginTarget } : {}),
       authority: {
         url: issuerForAuthority(authority),
+        clientId: authority.clientId,
+        ...(authority.clientSecret ? { clientSecret: authority.clientSecret } : {}),
         ...(authority.certificate ? { certificate: authority.certificate } : {}),
         ...(authority.servername ? { servername: authority.servername } : {}),
-      },
+      } as StoredSession["authority"],
     };
   }
 

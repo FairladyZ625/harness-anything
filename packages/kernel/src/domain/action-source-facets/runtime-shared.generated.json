@@ -1432,12 +1432,6 @@
           "order": 37
         },
         {
-          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#ManagedRbacService:bb8400601419f689b949d98e0e96fd33",
-          "route": "rbac-bootstrap",
-          "role": "support",
-          "order": 38
-        },
-        {
           "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#ManagedRbacService:e68658f239154f468bda7e145f6570d2",
           "route": "rbac-bootstrap",
           "role": "support",
