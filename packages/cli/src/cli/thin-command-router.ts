@@ -5,7 +5,7 @@ import {
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { SafePath } from "@harness-anything/daemon/internal/protocol/daemon-protocol.contract";
-import { edgeJoinBootstrapRejection, edgeJoinFields, edgeJoinOrigins } from "./thin-command-edge-join.ts";
+import { edgeJoinFields, parseEdgeJoin } from "./thin-command-edge-join.ts";
 import { parseDecision } from "./thin-command-decision.ts";
 import { parseDoc } from "./thin-command-doc.ts";
 import { parseFact } from "./thin-command-fact.ts";
@@ -30,8 +30,30 @@ type RoutedParser = (
   inputs: ThinCliInputDirectory,
 ) => ThinParseResult;
 
+type SuccessfulFlags = Extract<ReturnType<typeof readFlags>, { ok: true }>;
 const parseProviderRoute: RoutedParser = (route, args, rootDir, _repoId, json, inputs) =>
   parseProvider(route, args, rootDir, json, inputs);
+
+function validateEdgeJoinBootstrap(f: SuccessfulFlags, json: boolean): ThinParseResult | undefined {
+  const operation = f.one.get("--operation");
+  if (operation === "edge-join-create") {
+    // The daemon decides whether username, email, and display name are needed: only a person
+    // who is not a member yet creates an account, and the daemon alone knows the difference.
+    if (
+      !f.many.get("--join-repo")?.length ||
+      (f.one.get("--join-mode") !== "member-device" &&
+        (!f.one.get("--person-id") || !f.many.get("--join-group")?.length))
+    )
+      return rejected(
+        "missing_field",
+        "Edge invitations require --person-id and at least one --join-repo and --join-group.",
+        json,
+      );
+  }
+  if (["edge-join-status", "edge-join-revoke"].includes(operation ?? "") && !f.one.get("--join-id"))
+    return rejected("missing_field", "Edge join status and revoke require --join-id.", json);
+  return undefined;
+}
 
 const dedicatedRouteParsers = new Map<string, RoutedParser>([
   [
@@ -56,42 +78,6 @@ const dedicatedRouteParsers = new Map<string, RoutedParser>([
   ...peerRouteParsers,
   ...channelRouteParsers,
 ]);
-
-function parseEdgeJoin(
-  args: readonly string[],
-  rootDir: SafePath,
-  json: boolean,
-  inputs: ThinCliInputDirectory,
-  method: string,
-): ThinParseResult {
-  const link = args[2];
-  if (!nonEmpty(link) || link.startsWith("--"))
-    return rejected("missing_field", "Use ha edge join <invite-link>.", json);
-  const flags = readFlags("edge-join", args.slice(3), inputs);
-  if (!flags.ok) return rejected(flags.code, flags.nextAction, json);
-  const origins = flags.many.get("--origin"),
-    originUrls = edgeJoinOrigins(origins);
-  if (origins && !originUrls)
-    return rejected(
-      "invalid_field",
-      "Supply one --origin <repoId=url> per invited repository (or <url> for a single repository).",
-      json,
-    );
-  return accepted(
-    rootDir,
-    undefined,
-    json,
-    {
-      kind: "rbac-bootstrap",
-      operation: "edge-join",
-      link,
-      ...(originUrls ? { originUrls } : {}),
-      ...(flags.one.get("--root") ? { workspaceRoot: path.resolve(flags.one.get("--root")!) } : {}),
-      ...(flags.one.get("--quota-bytes") ? { quotaBytes: Number(flags.one.get("--quota-bytes")) } : {}),
-    },
-    method,
-  );
-}
 
 const RBAC_STRING_FLAGS = (
   "--operation --mode --url --realm --client-id --backup-dir --expected-version --operation-id " +
@@ -147,7 +133,7 @@ function parseRbacBootstrap(
   const administratorFields = ["--username", "--email", "--display-name", "--person-id", "--password-file"];
   if (operation === "bootstrap-admin" && administratorFields.some((flag) => !f.one.get(flag)))
     return rejected("missing_field", `First administrator creation requires ${administratorFields.join(", ")}.`, json);
-  const edgeJoinError = edgeJoinBootstrapRejection(f, json);
+  const edgeJoinError = validateEdgeJoinBootstrap(f, json);
   if (edgeJoinError) return edgeJoinError;
   if (
     operation !== "bootstrap-admin" &&

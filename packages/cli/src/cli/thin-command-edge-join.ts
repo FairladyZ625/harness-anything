@@ -1,28 +1,42 @@
-import { rejected } from "./thin-command-flags.ts";
-import type { ThinParseResult } from "./thin-command-types.ts";
+import path from "node:path";
+import type { SafePath } from "@harness-anything/daemon/internal/protocol/daemon-protocol.contract";
+import { accepted, nonEmpty, readFlags, rejected } from "./thin-command-flags.ts";
+import type { ThinCliInputDirectory, ThinParseResult } from "./thin-command-types.ts";
 
-export function edgeJoinBootstrapRejection(
-  f: { readonly one: ReadonlyMap<string, string>; readonly many: ReadonlyMap<string, string[]> },
+export function parseEdgeJoin(
+  args: readonly string[],
+  rootDir: SafePath,
   json: boolean,
-): ThinParseResult | undefined {
-  const operation = f.one.get("--operation");
-  if (operation === "edge-join-create") {
-    // The daemon decides whether username, email, and display name are needed: only a person
-    // who is not a member yet creates an account, and the daemon alone knows the difference.
-    if (
-      !f.many.get("--join-repo")?.length ||
-      (f.one.get("--join-mode") !== "member-device" &&
-        (!f.one.get("--person-id") || !f.many.get("--join-group")?.length))
-    )
-      return rejected(
-        "missing_field",
-        "Edge invitations require --person-id and at least one --join-repo and --join-group.",
-        json,
-      );
-  }
-  if (["edge-join-status", "edge-join-revoke"].includes(operation ?? "") && !f.one.get("--join-id"))
-    return rejected("missing_field", "Edge join status and revoke require --join-id.", json);
-  return undefined;
+  inputs: ThinCliInputDirectory,
+  method: string,
+): ThinParseResult {
+  const link = args[2];
+  if (!nonEmpty(link) || link.startsWith("--"))
+    return rejected("missing_field", "Use ha edge join <invite-link>.", json);
+  const flags = readFlags("edge-join", args.slice(3), inputs);
+  if (!flags.ok) return rejected(flags.code, flags.nextAction, json);
+  const origins = flags.many.get("--origin"),
+    originUrls = edgeJoinOrigins(origins);
+  if (origins && !originUrls)
+    return rejected(
+      "invalid_field",
+      "Supply one --origin <repoId=url> per invited repository (or <url> for a single repository).",
+      json,
+    );
+  return accepted(
+    rootDir,
+    undefined,
+    json,
+    {
+      kind: "rbac-bootstrap",
+      operation: "edge-join",
+      link,
+      ...(originUrls ? { originUrls } : {}),
+      ...(flags.one.get("--root") ? { workspaceRoot: path.resolve(flags.one.get("--root")!) } : {}),
+      ...(flags.one.get("--quota-bytes") ? { quotaBytes: Number(flags.one.get("--quota-bytes")) } : {}),
+    },
+    method,
+  );
 }
 
 export function edgeJoinOrigins(values: readonly string[] | undefined): Record<string, string> | undefined {

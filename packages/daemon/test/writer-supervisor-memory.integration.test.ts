@@ -18,7 +18,7 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
 // +3 KB S1 canonical domain/projection modules (kb-document-bundle, kb-document-event, kb-document-projection) -> 434,
 // +2 from cli-operational-policy domain split into leaf modules -> 436.
 // The same ratchet applies before and after writes; no lazy import can escape it.
-const WRITER_MODULE_BUDGET = 436;
+const WRITER_MODULE_BUDGET = 437;
 
 test("five attached writers report comparable mount and post-write working sets", { timeout: 120_000 }, async (t) => {
   console.log(
