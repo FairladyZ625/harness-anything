@@ -76,7 +76,8 @@ test("retired People mutations are absent from the durable authorization invento
   // task_204f69de81190a1cfe94bc04aa adds host-local edge-auto-upgrade (195 -> 196).
   // task_ea455c1073c11c23c40de1fafb adds host-local ceo-reset-session (196 -> 197).
   // task_9e36029863da238e2854384992 adds host-local fleet disaster backup pull/restore (197 -> 199).
-  assert.equal(durablePolicyActions.length, 199);
+  // task_4e9b55c24da575cbf64ec8d3c9 adds admin task-transfer-owner (199 -> 200).
+  assert.equal(durablePolicyActions.length, 200);
   assert.equal(durablePolicyActions.includes("squad-run"), false);
   assert.equal(durablePolicyActions.includes("squad-cancel"), false);
   for (const kind of ["cli-local-effects", "package-assets-build", "daemon-local-state", "preset-convert-local"]) {

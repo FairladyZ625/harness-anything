@@ -252,7 +252,7 @@ function withFixture(run) {
     write(
       root,
       "packages/cli/src/cli/thin-command.ts",
-      `const actions = ["task-create", "task-submit", "task-review-execution", "task-respond-review", "task-rework", "task-complete", "repo-bootstrap"];\n`,
+      `const actions = ["task-create", "task-submit", "task-review-execution", "task-respond-review", "task-rework", "task-complete", "task-transfer-owner", "repo-bootstrap"];\n`,
     );
     write(
       root,
@@ -285,6 +285,7 @@ function withFixture(run) {
                 "task-review-execution",
                 "task-respond-review",
                 "task-submit",
+                "task-transfer-owner",
               ],
               authority: "packages/daemon/src/daemon-host/repo-cell.ts",
               store: "packages/storage/src/store/task-event-store.ts",

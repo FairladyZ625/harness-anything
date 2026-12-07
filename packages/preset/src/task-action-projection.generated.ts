@@ -557,5 +557,41 @@ export const taskActionDescriptorProjection = {
         },
       },
     },
+    {
+      id: "transfer-owner",
+      input: {
+        schema: "entity-action-input/v1",
+        fields: [
+          { field: "taskId", type: "string", required: true },
+          { field: "expectedVersion", type: "number", required: false },
+          {
+            field: "to",
+            type: "string",
+            required: true,
+            cli: { name: "--to", kind: "single", error: "missing_field" },
+          },
+          {
+            field: "rationale",
+            type: "string",
+            required: true,
+            cli: { name: "--rationale", kind: "single", error: "missing_field" },
+          },
+          { field: "commandType", type: "string", required: false, enum: ["TransferTaskAuthority"] },
+        ],
+        exactlyOneOf: [],
+      },
+      explain: "Admin-only transfer of a non-terminal Task's effective owner while keeping createdBy immutable.",
+      execution: {
+        ingress: "task-transfer-owner",
+        topology: "ledger-write",
+        remoteEdgeAdmission: "via-center-forward",
+        lifecycle: {
+          transitionId: "transfer_task_authority",
+          commandType: "TransferTaskAuthority",
+          targetIdField: "executionId",
+          coordination: "execute",
+        },
+      },
+    },
   ],
 } as const satisfies GeneratedTaskActionProtocolProjection;

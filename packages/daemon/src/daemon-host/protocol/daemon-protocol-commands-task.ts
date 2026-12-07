@@ -71,6 +71,7 @@ const advancedTaskLifecycleIngresses = new Set([
   "task-review-execution",
   "task-respond-review",
   "task-rework",
+  "task-transfer-owner",
 ]);
 
 /**
@@ -82,6 +83,7 @@ export const taskCommandsWithoutDocumentChanges: ReadonlySet<string> = new Set([
   "task-create",
   "task-review-consent",
   "task-rework",
+  "task-transfer-owner",
   "task-annotate",
   "task-attest",
   "task-escalation-resolve",

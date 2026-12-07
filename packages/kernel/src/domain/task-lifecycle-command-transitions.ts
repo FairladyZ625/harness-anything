@@ -14,7 +14,7 @@ import {
   validateSubmissionV1,
 } from "./execution.ts";
 import type { ExecutionV1, LeaseV1 } from "./execution.ts";
-import { taskClasses } from "./task.ts";
+import { effectiveTaskOwner, taskClasses } from "./task.ts";
 import { taskAmendment } from "./task-lifecycle-event.ts";
 import type { ContractValidationIssue, TaskV2 } from "./task.ts";
 import { validateTaskGraph } from "./task-graph.ts";
@@ -24,6 +24,7 @@ import type {
   ExecutionStartedEvent,
   ExecutionSubmittedEvent,
   SubmissionReturnedEvent,
+  TaskAuthorityTransferredEvent,
   TaskCreatedEvent,
   TaskMutationEvent,
 } from "./task-lifecycle-event.ts";
@@ -43,6 +44,8 @@ import type {
   StartExecutionProof,
   SubmitExecutionCommand,
   SubmitExecutionProof,
+  TransferTaskAuthorityCommand,
+  TransferTaskAuthorityProof,
   ReworkTaskCommand,
   ReworkTaskProof,
   TaskLifecycleSnapshot,
@@ -450,7 +453,7 @@ function validateSubmitExecution(
     current = execution(snapshot, command.executionId),
     lease = snapshot.lease,
     amendment = command.amend === true,
-    ownerAmendment = command.asOwner === true && task !== null && isSamePerson(task.createdBy, command.actor);
+    ownerAmendment = command.asOwner === true && task !== null && isSamePerson(effectiveTaskOwner(task), command.actor);
   issues.push(...submitExecutionStateIssues(snapshot, command, command.submission));
   if (amendment) {
     if (
@@ -670,7 +673,7 @@ export const rework: Transition = {
       proof.capability !== "task-rework@v1" ||
       !isNonEmptyString(proof.capabilityRef) ||
       !task ||
-      !isSamePerson(task.createdBy, command.actor)
+      !isSamePerson(effectiveTaskOwner(task), command.actor)
     )
       issues.push(lifecycleContractIssue("invalid_proof", "only the task-owning principal may return a cut to rework"));
     return issues;
@@ -733,3 +736,73 @@ export function isCutReturningRework(
     )
   );
 }
+
+export const transferAuthority: Transition = {
+  actionId: "transfer-owner",
+  matches: (command) => command.type === "TransferTaskAuthority",
+  validate: (snapshot, raw, rawProof) => {
+    const command = raw as TransferTaskAuthorityCommand,
+      proof = rawProof as Partial<TransferTaskAuthorityProof>,
+      issues = revisionIssues(snapshot, command),
+      task = snapshot.task;
+    if (!task || ["done", "cancelled"].includes(task.status))
+      issues.push(lifecycleContractIssue("invalid_transition", "Task authority transfer requires a non-terminal task"));
+    if (command.actor.executor !== null)
+      issues.push(
+        lifecycleContractIssue(
+          "invalid_proof",
+          "Task authority transfer requires a human admin principal without an executor",
+        ),
+      );
+    if (!isNonEmptyString(command.toPersonId))
+      issues.push(lifecycleContractIssue("missing_field", "Task authority transfer requires --to <person-id>"));
+    if (!isNonEmptyString(command.rationale))
+      issues.push(lifecycleContractIssue("missing_field", "Task authority transfer requires a non-empty --rationale"));
+    if (
+      task &&
+      isNonEmptyString(command.toPersonId) &&
+      effectiveTaskOwner(task).principal.personId === command.toPersonId
+    )
+      issues.push(
+        lifecycleContractIssue("invalid_transition", `Task authority is already owned by ${command.toPersonId}`),
+      );
+    if (
+      !proof.actorBinding ||
+      !isSameExecution(proof.actorBinding, command.actor) ||
+      proof.capability !== "task-transfer-owner@v1" ||
+      !isNonEmptyString(proof.capabilityRef) ||
+      !proof.newOwner ||
+      proof.newOwner.executor !== null ||
+      proof.newOwner.principal.personId !== command.toPersonId
+    )
+      issues.push(
+        lifecycleContractIssue("invalid_proof", "Task authority transfer requires a verified admin authority proof"),
+      );
+    return issues;
+  },
+  reduce: (snapshot, raw, rawProof) => {
+    const command = raw as TransferTaskAuthorityCommand,
+      proof = rawProof as TransferTaskAuthorityProof,
+      current = snapshot.task as TaskV2,
+      previousOwner = effectiveTaskOwner(current),
+      nextTask: TaskV2 = {
+        ...current,
+        effectiveOwner: proof.newOwner,
+        ownerTransfer: {
+          transferredAt: command.occurredAt,
+          transferredBy: command.actor,
+          previousOwner,
+          rationale: command.rationale,
+        },
+      };
+    return {
+      snapshot: { ...snapshot, revision: command.workspaceRevision, task: nextTask },
+      event: createTaskEvent<TaskAuthorityTransferredEvent>(command, "task_authority_transferred", {
+        task: nextTask,
+        previousOwner,
+        newOwner: proof.newOwner,
+        rationale: command.rationale,
+      }),
+    };
+  },
+};

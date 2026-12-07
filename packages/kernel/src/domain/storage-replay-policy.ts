@@ -2,6 +2,7 @@ import type { TaskLifecycleSnapshot } from "./task-lifecycle.contract.ts";
 import type { TaskProgressEventV1 } from "./task-progress-event.ts";
 import type { RuntimeSession } from "./agent-runtime.ts";
 import { isSamePerson } from "./actor-domain-services.ts";
+import { effectiveTaskOwner } from "./task.ts";
 import type { OntologyPolicyDeclaration, OntologyJudgmentDeclaration } from "./ontology-source.ts";
 
 export const storageReplayPolicy = {
@@ -21,7 +22,7 @@ export const storageReplayPolicy = {
   sources: [
     "policy:packages/kernel:packages/kernel/src/domain/storage-replay-policy.ts#storageReplayPolicy.defaultValue.runtime.allowPreSessionTerminal:34eece318cfaa4bd36b70efd9e5efdf9",
     "policy:packages/kernel:packages/kernel/src/domain/storage-replay-policy.ts#storageReplayPolicy.defaultValue.frontmatter.tolerateInvalidArrays:86295cca9ed826b10d9b3750cf89a6fe",
-    "policy:packages/kernel:packages/kernel/src/domain/storage-replay-policy.ts#assertTaskProgressReferences:238f6854ccf4d19e85e7b6a5bef77079",
+    "policy:packages/kernel:packages/kernel/src/domain/storage-replay-policy.ts#assertTaskProgressReferences:f3eea61fe8ddf3c803c6829dda07e85c",
     "policy:packages/kernel:packages/kernel/src/domain/agent-runtime.ts#reduceRuntimeSession:515f1a99032cbc019b1fec4a12a57d45",
     "policy:packages/kernel:packages/kernel/src/markdown/flow-frontmatter.ts#parseStringArray:3e2a4a9c785f6d383eeecf5cf49c4e63",
   ].map((candidateId) => ({ candidateId, route: "storageReplayPolicy" })),
@@ -39,7 +40,7 @@ export function assertTaskProgressReferences(
   if (
     snapshot.task === null ||
     !(event.payload.executionId === ""
-      ? snapshot.task.taskClass === "work" && isSamePerson(snapshot.task.createdBy, event.actor)
+      ? snapshot.task.taskClass === "work" && isSamePerson(effectiveTaskOwner(snapshot.task), event.actor)
       : snapshot.executions.some((execution) => execution.executionId === event.payload.executionId)) ||
     !packagePath ||
     claim.path !== `${packagePath}/progress.md` ||
@@ -60,7 +61,7 @@ export const storageReplayJudgments = [
     sources: [
       {
         candidateId:
-          "judgment:packages/kernel:packages/kernel/src/domain/storage-replay-policy.ts#assertTaskProgressReferences:5b5ebce493ee6c2344100afded86f644",
+          "judgment:packages/kernel:packages/kernel/src/domain/storage-replay-policy.ts#assertTaskProgressReferences:7f69e43c45f93b0bc4fd69cda56a7a35",
         route: "storage-replay-policy",
       },
     ],
@@ -191,7 +192,7 @@ export const canonicalContractDecodePolicy = {
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:66ad672c90a6e310f9746432a561d197",
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:376bdb624b1dbf6571d73db4a1331074",
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:c40bb554e0fd03060f778200d1072f8b",
-    "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:c92fbb60d7cb219789b841551d6200aa",
+    "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:c4605d80f496ea72cefc552f46ceb2b2",
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:067212e326a26a201492fc80f10b44ad",
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validLifecycleClaim:2426a61a9ae7a68373f47e23ca64bdfd",
     "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateEdge:9d9f3be413acd8849dd9081647d7641f",
@@ -202,6 +203,7 @@ export const canonicalContractDecodePolicy = {
     "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:243f60f019a5175180da9ff21101012b",
     "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:ccffae3eddb0033ccba60c65f06982c8",
     "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:067e74e7080666738e23f7bb65d0855b",
+    "policy:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:85c1da492560fafcd33e911847d680ac",
     "policy:packages/kernel:packages/kernel/src/domain/task.ts#metadataIssue:d6b597a4af42ba49549a3195a695bd91",
     "policy:packages/kernel:packages/kernel/src/domain/vertical-declaration.ts#validateVerticalDeclarationEventFields:76cea6d00e794b3605ee70b8120127ed",
     "policy:packages/kernel:packages/kernel/src/domain/write-chain.contract.ts#validateEventEnvelopeIdentity:3714b78379973ebc7ec038b1f4842e5a",

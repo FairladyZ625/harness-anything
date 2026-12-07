@@ -601,33 +601,37 @@ function operationIdentityFromCommand<C extends TaskLifecycleCommand>(command: C
     };
   if (command.type === "RetireCompletionGeneration")
     return { ...common, executionId: command.executionId, sourceGeneration: command.sourceGeneration };
+  if (command.type === "TransferTaskAuthority")
+    return { ...common, toPersonId: command.toPersonId, rationale: command.rationale };
   throw new TaskLifecycleOperationConflict("unsupported lifecycle command");
 }
 function operationIdentityFromEvent(event: TaskEventV1): unknown {
   const type =
-    event.type === "task_completion_generation_retired"
-      ? "RetireCompletionGeneration"
-      : event.type === "task_assigned"
-        ? "AssignTask"
-        : event.type === "task_unassigned"
-          ? "UnassignTask"
-          : event.type === "task_created"
-            ? "CreateReplayTask"
-            : event.type === "execution_started"
-              ? "StartExecution"
-              : event.type === "lease_renewed"
-                ? "RenewLease"
-                : event.type === "task_transitioned"
-                  ? "TransitionTask"
-                  : event.type === "execution_submitted"
-                    ? "SubmitExecution"
-                    : event.type === "submission_forwarded" || event.type === "submission_returned"
-                      ? "AdjudicateSubmission"
-                      : event.type === "review_recorded"
-                        ? "RecordReview"
-                        : event.type === "review_consent_recorded" || event.type === "review_consent_overridden"
-                          ? "RecordReviewConsent"
-                          : "CompleteTask";
+    event.type === "task_authority_transferred"
+      ? "TransferTaskAuthority"
+      : event.type === "task_completion_generation_retired"
+        ? "RetireCompletionGeneration"
+        : event.type === "task_assigned"
+          ? "AssignTask"
+          : event.type === "task_unassigned"
+            ? "UnassignTask"
+            : event.type === "task_created"
+              ? "CreateReplayTask"
+              : event.type === "execution_started"
+                ? "StartExecution"
+                : event.type === "lease_renewed"
+                  ? "RenewLease"
+                  : event.type === "task_transitioned"
+                    ? "TransitionTask"
+                    : event.type === "execution_submitted"
+                      ? "SubmitExecution"
+                      : event.type === "submission_forwarded" || event.type === "submission_returned"
+                        ? "AdjudicateSubmission"
+                        : event.type === "review_recorded"
+                          ? "RecordReview"
+                          : event.type === "review_consent_recorded" || event.type === "review_consent_overridden"
+                            ? "RecordReviewConsent"
+                            : "CompleteTask";
   const common = {
     type,
     taskId: event.taskId,
@@ -642,6 +646,12 @@ function operationIdentityFromEvent(event: TaskEventV1): unknown {
       ...common,
       executionId: event.payload.execution.executionId,
       sourceGeneration: event.payload.sourceGeneration,
+    };
+  if (event.type === "task_authority_transferred")
+    return {
+      ...common,
+      toPersonId: event.payload.newOwner.principal.personId,
+      rationale: event.payload.rationale,
     };
   if (event.type === "task_assigned") return { ...common, assignment: event.payload.task.assignment };
   if (event.type === "task_unassigned") return common;

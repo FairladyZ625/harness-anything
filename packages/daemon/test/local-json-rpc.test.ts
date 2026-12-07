@@ -792,7 +792,9 @@ test("non-read protocol, Policy, receipt, residency, and entity catalogs close o
   // task_204f69de81190a1cfe94bc04aa: host-local edge-auto-upgrade (201 -> 202).
   // task_ea455c1073c11c23c40de1fafb: host-local CEO reset-session action (202 -> 203).
   // task_9e36029863da238e2854384992: Fleet disaster backup pull/restore (203 -> 205).
-  assert.equal(actionDeclarations.length, 205);
+  // task_4e9b55c24da575cbf64ec8d3c9 adds admin task authority transfer (205 -> 206).
+  assert.equal(actionDeclarations.length, 206);
+  assert.equal(actionDeclarations.find(({ kind }) => kind === "task-transfer-owner")?.policyTier, "admin");
   for (const kind of ["task-escalate", "task-escalation-resolve", "edge-auto-upgrade"])
     assert.ok(
       actionDeclarations.some((declaration) => declaration.kind === kind),
@@ -1168,6 +1170,7 @@ test("protocol descriptors preserve topology metadata without authorizing action
     "task-review-execution": "arbiter",
     "task-review-consent": "repo-write",
     "task-complete": "repo-write",
+    "task-transfer-owner": "repo-write",
     "task-show": "repo-read",
     "receipt-show": "repo-read",
     "event-list": "repo-read",

@@ -1233,7 +1233,7 @@ export const entityKindContracts = withBaseEntityActions(withDeclaredEntityActio
       explain: "Submission admission belongs to the task aggregate; the daemon evaluates its snapshot-only checks before delivery preparation.",
       consumers: ["packages/kernel/src/domain/task-lifecycle-command-transitions.ts"],
       sources: [{
-        candidateId: "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#validateSubmitExecution:10b201310af5449294f8c4687cbf7b35",
+        candidateId: "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#validateSubmitExecution:85ff7d26e84dcb79465b2e5b2917df42",
         route: "submitTask → shared snapshot checks; applyTransition → submit.validate → validateSubmitExecution",
       }],
     }],

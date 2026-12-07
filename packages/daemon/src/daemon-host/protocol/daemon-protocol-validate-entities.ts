@@ -325,6 +325,8 @@ export function task(value: unknown): boolean {
       "reviewDispatchFailure",
       "closeoutOverrides",
       "archiveOnComplete",
+      "effectiveOwner",
+      "ownerTransfer",
       "presetSnapshotGap",
     ];
   const assignment = isJsonObject(value) ? value.assignment : undefined,
@@ -340,6 +342,15 @@ export function task(value: unknown): boolean {
     ["implementation", "review"].includes(String(value.currentNode)) &&
     iteration(value.iteration) &&
     actor(value.createdBy) &&
+    (value.effectiveOwner === undefined ||
+      (actor(value.effectiveOwner) && isJsonObject(value.effectiveOwner) && value.effectiveOwner.executor === null)) &&
+    (value.ownerTransfer === undefined ||
+      (exactRecord(value.ownerTransfer, ["transferredAt", "transferredBy", "previousOwner", "rationale"]) &&
+        nonEmpty(value.ownerTransfer.transferredAt) &&
+        Number.isFinite(Date.parse(value.ownerTransfer.transferredAt)) &&
+        actor(value.ownerTransfer.transferredBy) &&
+        actor(value.ownerTransfer.previousOwner) &&
+        nonEmpty(value.ownerTransfer.rationale))) &&
     stringArray(value.completionGateIds) &&
     (value.presetSnapshotDigest === null || digest(value.presetSnapshotDigest)) &&
     // Offline acceptance history (b1ddb2cb42): historical snapshots carry the gap marker the kernel

@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   completionEvidenceBasis,
   currentGateRun,
+  effectiveTaskOwner,
   gateAppliesToSubmission,
   isHumanAttestationWitness,
   isSamePerson,
@@ -150,10 +151,10 @@ export function attestGateWitness(
   if (mode === "override") {
     if (!requirement.allowOverride)
       throw cell.cellCodedError("invalid_command", `Gate ${gateId} does not allow override in its frozen contract.`);
-    if (!isSamePerson(snapshot.task.createdBy, binding.actor))
+    if (!isSamePerson(effectiveTaskOwner(snapshot.task), binding.actor))
       throw cell.cellCodedError(
         "actor_unauthorized",
-        `Override requires the task owner principal (personId=${snapshot.task.createdBy.principal.personId}).`,
+        `Override requires the task owner principal (personId=${effectiveTaskOwner(snapshot.task).principal.personId}).`,
       );
     const waivable =
       execution.schema === "execution/v1"

@@ -381,6 +381,13 @@ export function buildCommand(
           }
         : {}),
     });
+  if (lifecycleAction?.commandType === "TransferTaskAuthority")
+    return normalizeTaskLifecycleCommand(bound, {
+      type: "TransferTaskAuthority",
+      taskId,
+      toPersonId: requiredCellText(action.to, "to"),
+      rationale: requiredCellText(action.rationale, "rationale"),
+    });
   throw cellCodedError(
     "unsupported_command",
     "No domain contract exists for this write command; run the leaf --help and select a supported repair command.",

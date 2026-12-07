@@ -78,7 +78,6 @@ export async function prepareSqlBaseBackup(
 
         const tracker = createHotSetTracker({
           coldThresholdBytes: input.hotSetThresholdBytes,
-          requireTextDocumentsHot: true,
         });
         const priorSqliteBaseBackupDirectory =
           input.priorSqliteBaseBackupDirectory ??

@@ -5,9 +5,15 @@ import { replayGateRunChange } from "./gate-run-publication.ts";
 import { executionAnnotationKinds, isNativeExecution, submissionDigest, submissionId } from "./execution.ts";
 import type { ExecutionAnnotationKind, ExecutionAnnotationV1, ExecutionV1, LeaseV1 } from "./execution.ts";
 import { reviewDigest } from "./review.ts";
-import { currentTaskForWrite, type ActorAxes, type ContractValidationIssue, type TaskV2 } from "./task.ts";
+import {
+  currentTaskForWrite,
+  effectiveTaskOwner,
+  type ActorAxes,
+  type ContractValidationIssue,
+  type TaskV2,
+} from "./task.ts";
 import { validateTaskGraph } from "./task-graph.ts";
-import { isNonEmptyString } from "./write-chain.contract.ts";
+import { isNonEmptyString, sameActorIdentity } from "./write-chain.contract.ts";
 import type { WriteSource } from "./write-chain.contract.ts";
 import { stableStringify } from "../integrity/stable-hash.ts";
 import { TaskLifecycleContractError, supersededTaskState, validateTaskEvent } from "./task-lifecycle-event.ts";
@@ -676,7 +682,8 @@ function assertReplay(snapshot: TaskLifecycleSnapshot, event: TaskEventV1, next:
         submissionId(current.submission) === submissionId(event.payload.execution.submission) ||
         !sameReplayTask(event.payload.task, snapshot.task ? clearExecutionArrangement(snapshot.task) : null) ||
         stableStringify(event.payload.execution) !== stableStringify(expected) ||
-        (!isSameExecution(current.actor, event.actor) && !isSamePerson(snapshot.task.createdBy, event.actor)) ||
+        (!isSameExecution(current.actor, event.actor) &&
+          !isSamePerson(effectiveTaskOwner(snapshot.task), event.actor)) ||
         event.payload.edge !== undefined ||
         next.lease !== null
       )
@@ -946,7 +953,8 @@ function assertReplay(snapshot: TaskLifecycleSnapshot, event: TaskEventV1, next:
         event.payload.review.iteration !== event.payload.execution.iteration ||
         event.payload.review.submissionDigest !== findingRuling.targetDigest ||
         event.payload.disposition.submissionDigest !== findingRuling.targetDigest ||
-        snapshot.task?.createdBy.principal.personId !== event.payload.disposition.actor.principal.personId ||
+        !snapshot.task ||
+        effectiveTaskOwner(snapshot.task).principal.personId !== event.payload.disposition.actor.principal.personId ||
         finding === undefined ||
         finding.category === undefined ||
         !snapshot.reviews.some((review) => stableStringify(review) === stableStringify(event.payload.review)) ||
@@ -1019,6 +1027,24 @@ function assertReplay(snapshot: TaskLifecycleSnapshot, event: TaskEventV1, next:
       lifecycleContractIssue("invalid_proof", "replayed checker witness is not bound to the execution cut"),
     ]);
   if (
+    event.type === "task_authority_transferred" &&
+    (!snapshot.task ||
+      ["done", "cancelled"].includes(snapshot.task.status) ||
+      event.payload.task.taskId !== event.taskId ||
+      !sameActorIdentity(event.payload.task.createdBy, snapshot.task.createdBy) ||
+      !sameActorIdentity(event.payload.previousOwner, effectiveTaskOwner(snapshot.task)) ||
+      !event.payload.task.effectiveOwner ||
+      !sameActorIdentity(event.payload.task.effectiveOwner, event.payload.newOwner) ||
+      event.payload.newOwner.executor !== null ||
+      isSamePerson(event.payload.previousOwner, event.payload.newOwner))
+  )
+    throw new TaskLifecycleContractError("invalid_transition", [
+      lifecycleContractIssue(
+        "invalid_transition",
+        "replayed task authority transfer must preserve createdBy and update effectiveOwner for a non-terminal task",
+      ),
+    ]);
+  if (
     event.type === "task_completed" &&
     (event.payload.siblingResolution || event.payload.externalResolution) &&
     (!snapshot.task ||
@@ -1031,6 +1057,24 @@ function assertReplay(snapshot: TaskLifecycleSnapshot, event: TaskEventV1, next:
       lifecycleContractIssue(
         "invalid_transition",
         "replayed resolution completion requires an open task without a lease",
+      ),
+    ]);
+  if (
+    event.type === "task_authority_transferred" &&
+    (!snapshot.task ||
+      ["done", "cancelled"].includes(snapshot.task.status) ||
+      event.payload.task.taskId !== event.taskId ||
+      !sameActorIdentity(event.payload.task.createdBy, snapshot.task.createdBy) ||
+      !sameActorIdentity(event.payload.previousOwner, effectiveTaskOwner(snapshot.task)) ||
+      !event.payload.task.effectiveOwner ||
+      !sameActorIdentity(event.payload.task.effectiveOwner, event.payload.newOwner) ||
+      event.payload.newOwner.executor !== null ||
+      isSamePerson(event.payload.previousOwner, event.payload.newOwner))
+  )
+    throw new TaskLifecycleContractError("invalid_transition", [
+      lifecycleContractIssue(
+        "invalid_transition",
+        "replayed task authority transfer must preserve createdBy and update effectiveOwner for a non-terminal task",
       ),
     ]);
   if (

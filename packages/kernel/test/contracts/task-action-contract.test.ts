@@ -66,6 +66,7 @@ test("all public Task writes are complete executable Action contracts", () => {
       "rework",
       "consent",
       "complete",
+      "transfer-owner",
       "release",
       "amend",
       "annotate",
@@ -163,6 +164,7 @@ test("all public Task writes are complete executable Action contracts", () => {
     "rework",
     "consent",
     "complete",
+    "transfer-owner",
     "release",
     "amend",
     "annotate",
@@ -353,6 +355,17 @@ test("named lifecycle specifications preserve every execution metadata field", (
         eventType: "task_completed",
         proof: ["ownerOrCommander", "reviewConsent", "typedGateReceipts", "noActiveLease"],
       },
+      {
+        id: "transfer-owner",
+        ingress: "task-transfer-owner",
+        commandType: "TransferTaskAuthority",
+        transitionId: "transfer_task_authority",
+        implementation: "task-lifecycle",
+        topology: "ledger-write",
+        coordination: "execute",
+        eventType: "task_authority_transferred",
+        proof: ["humanAdminActor", "task-transfer-owner@v1", "targetPerson", "auditableReason"],
+      },
     ],
   );
 });
@@ -368,7 +381,7 @@ test("every lifecycle Action declares an invocation validator among its own crit
         ? [{ id: action.id, refs: action.criteria.map(({ ref }) => ref), declared }]
         : [];
     });
-  assert.equal(lifecycle.length, 9);
+  assert.equal(lifecycle.length, 10);
   assert.deepEqual(
     lifecycle.filter(({ declared }) => declared === null).map(({ id }) => id),
     ["create"],

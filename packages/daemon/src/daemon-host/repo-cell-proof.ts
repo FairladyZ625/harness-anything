@@ -6,6 +6,7 @@ import {
   closeoutReadiness,
   consumeKnownError,
   consentedApprovedReviewForExecution,
+  effectiveTaskOwner,
   evaluateTaskActionCapability,
   gateResults,
   heldLeaseForExecutionActor,
@@ -436,7 +437,7 @@ export async function proofFor(
   if (command.type === "ReworkTask") {
     const authorizationDecision = requiredAuthorizationDecision(binding),
       task = snapshot.task;
-    if (!task || !isSamePerson(task.createdBy, command.actor))
+    if (!task || !isSamePerson(effectiveTaskOwner(task), command.actor))
       throw cellCriterionError(
         "invalid_proof",
         "Only the task-owning principal may return a cut to rework.",
@@ -448,6 +449,56 @@ export async function proofFor(
     return {
       actorBinding: command.actor,
       capability: "task-rework@v1",
+      capabilityRef: authorizationDecision.policyRef,
+      authorizationDecision,
+    } as TaskLifecycleServiceProof<typeof command>;
+  }
+  if (command.type === "TransferTaskAuthority") {
+    const authorizationDecision = requiredAuthorizationDecision(binding),
+      task = snapshot.task;
+    if (binding.executionPrincipal || command.actor.executor !== null)
+      throw cellCriterionError(
+        "invalid_proof",
+        "Task authority transfer requires a human admin principal outside an agent runtime.",
+        "transfer-owner",
+        "repo-cell-proof/proofFor.TransferTaskAuthority",
+        [`ha task transfer-owner ${command.taskId} --to <person-id> --rationale <why>`],
+      );
+    if (!task || ["done", "cancelled"].includes(task.status))
+      throw cellCriterionError(
+        "invalid_transition",
+        "Task authority transfer requires an existing non-terminal task.",
+        "transfer-owner",
+        "repo-cell-proof/proofFor.TransferTaskAuthority",
+      );
+    const toPersonId = typeof command.toPersonId === "string" ? command.toPersonId.trim() : "",
+      rationale = typeof command.rationale === "string" ? command.rationale.trim() : "";
+    if (!toPersonId || !rationale)
+      throw cellCriterionError(
+        "invalid_command",
+        "Task authority transfer requires non-empty --to and --rationale values.",
+        "transfer-owner",
+        "repo-cell-proof/proofFor.TransferTaskAuthority",
+        [`ha task transfer-owner ${command.taskId} --to <person-id> --rationale <why>`],
+      );
+    if (effectiveTaskOwner(task).principal.personId === toPersonId)
+      throw cellCriterionError(
+        "invalid_transition",
+        `Task authority is already owned by ${toPersonId}.`,
+        "transfer-owner",
+        "repo-cell-proof/proofFor.TransferTaskAuthority",
+      );
+    if (!binding.personIdentityWitnesses?.has(toPersonId))
+      throw cellCriterionError(
+        "entity_not_found",
+        `Person ${toPersonId} was not found in the current identity directory.`,
+        "transfer-owner",
+        "repo-cell-proof/proofFor.TransferTaskAuthority",
+      );
+    return {
+      actorBinding: command.actor,
+      newOwner: { principal: { personId: toPersonId }, executor: null },
+      capability: "task-transfer-owner@v1",
       capabilityRef: authorizationDecision.policyRef,
       authorizationDecision,
     } as TaskLifecycleServiceProof<typeof command>;

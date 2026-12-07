@@ -3,7 +3,7 @@ import type { RuntimeSession } from "./agent-runtime.ts";
 import { isSameExecution, isSamePerson } from "./actor-domain-services.ts";
 import type { LeaseV1 } from "./execution.ts";
 import { decideReadableTaskLease } from "./task-lease-policy.ts";
-import type { TaskV2 } from "./task.ts";
+import { effectiveTaskOwner, type TaskV2 } from "./task.ts";
 import type { ActorIdentity, WriteSource } from "./write-chain.contract.ts";
 import type { TaskLifecycleSnapshot } from "./task-lifecycle-contract-internal-types.ts";
 
@@ -111,12 +111,12 @@ export function isHistoricalTaskCleanupAction(action: {
  */
 export function canEdgeSelfCleanHistoricalTask(input: {
   readonly action: { readonly kind: string; readonly status?: unknown; readonly resolvedBy?: unknown };
-  readonly task: Pick<TaskV2, "createdBy"> | null;
+  readonly task: Pick<TaskV2, "createdBy" | "effectiveOwner"> | null;
   readonly lease: LeaseV1 | null;
   readonly actor: ActorIdentity;
 }): boolean {
   if (!isHistoricalTaskCleanupAction(input.action)) return false;
-  if (input.task === null || !isSamePerson(input.task.createdBy, input.actor)) return false;
+  if (input.task === null || !isSamePerson(effectiveTaskOwner(input.task), input.actor)) return false;
   const activeLease = decideReadableTaskLease(input.lease);
   if (activeLease === null) return true;
   return activeLease.phase === "orphaned" && isSamePerson(activeLease.actor, input.actor);

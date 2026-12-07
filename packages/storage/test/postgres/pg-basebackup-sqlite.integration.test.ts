@@ -12,6 +12,7 @@ import {
 } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { DOC_CODEC_ID, DOC_POLICY_ID } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import {
+  OPAQUE_TEXTUAL_POLICY_ID,
   RAW_ARTIFACT_MEDIA_TYPE,
   RAW_ARTIFACT_POLICY_ID,
 } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
@@ -471,9 +472,11 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
   const repoId = "repo-sqlite-rich";
   const planBody = Buffer.from("# Plan\n", "utf8");
   const decisionBody = Buffer.from("# Decision STORE\n", "utf8");
+  const smallColdBody = Buffer.from('{"ok":true}\n', "utf8");
   const coldBody = Buffer.from(`# Cold\n${"y".repeat(COLD_BLOB_SIZE_THRESHOLD_BYTES)}\n`, "utf8");
   const planSha = sha256Bytes(planBody);
   const decisionSha = sha256Bytes(decisionBody);
+  const smallColdSha = sha256Bytes(smallColdBody);
   const coldSha = sha256Bytes(coldBody);
   const future = {
     schema: "task-event/v1",
@@ -507,6 +510,13 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
             size: coldBody.length,
             policyId: RAW_ARTIFACT_POLICY_ID,
             mediaType: RAW_ARTIFACT_MEDIA_TYPE,
+          },
+          {
+            path: "tasks/task_arch-slug/artifacts/small.json",
+            sha256: smallColdSha,
+            size: smallColdBody.length,
+            policyId: OPAQUE_TEXTUAL_POLICY_ID,
+            mediaType: "application/json",
           },
         ],
       }),
@@ -590,6 +600,7 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
     blobs: [
       { sha256: planSha, body: planBody },
       { sha256: decisionSha, body: decisionBody },
+      { sha256: smallColdSha, body: smallColdBody },
       { sha256: coldSha, body: coldBody },
     ],
   });
@@ -597,11 +608,13 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
     { sha256: planSha, size: planBody.length },
     { sha256: decisionSha, size: decisionBody.length },
     { sha256: coldSha, size: coldBody.length },
+    { sha256: smallColdSha, size: smallColdBody.length },
   ];
   const expectedV4 = [
     { sha256: planSha, size: planBody.length, tier: "hot" },
     { sha256: decisionSha, size: decisionBody.length, tier: "hot" },
     { sha256: coldSha, size: coldBody.length, tier: "cold" },
+    { sha256: smallColdSha, size: smallColdBody.length, tier: "cold" },
   ];
   const digests = new Map<string, string>();
   let fullPayload = "";
@@ -649,7 +662,7 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
         assert.deepEqual(objects, format === "v4" ? expectedV4 : expectedV3);
       } else {
         assert.equal(existsSync(path.join(payload, "objects.json")), false);
-        assert.deepEqual(listObjectHashes(generationDir), [coldSha, decisionSha, planSha].sort());
+        assert.deepEqual(listObjectHashes(generationDir), [coldSha, decisionSha, planSha, smallColdSha].sort());
         fullPayload = payload;
       }
       const ledger = openSqliteEventStore({

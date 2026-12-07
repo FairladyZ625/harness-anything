@@ -16,7 +16,7 @@ import { reviewsForExecution, type ReviewDispositionV1, type ReviewV1 } from "./
 import { disposedReviewIdsForSubmission } from "./review-consent-validity.ts";
 import { reviewReverifyRoute } from "./review-reverify.ts";
 import { submissionDigest, type ExecutionV1 } from "./execution.ts";
-import { isWorkRoot, type ActorAxes, type TaskV2 } from "./task.ts";
+import { effectiveTaskOwner, isWorkRoot, type ActorAxes, type TaskV2 } from "./task.ts";
 import { taskLeaseGuidance } from "./task-lease-guidance.ts";
 
 export type CompletionBlockerCode =
@@ -223,7 +223,9 @@ function evaluateCompletion(
           gate,
           next: {
             ...completionGuidance(snapshot, executionId, action, reason),
-            ...(gate === "consent" ? { authority: task?.createdBy.principal.personId ?? "task owner" } : {}),
+            ...(gate === "consent"
+              ? { authority: (task ? effectiveTaskOwner(task).principal.personId : undefined) ?? "task owner" }
+              : {}),
           },
         },
       ] as const;
@@ -239,7 +241,7 @@ function evaluateCompletion(
       "actor_unauthorized",
       "authority",
       `ha task complete ${task.taskId}`,
-      `Ask task owner ${task.createdBy.principal.personId} to run completion with the required authority.`,
+      `Ask task owner ${effectiveTaskOwner(task).principal.personId} to run completion with the required authority.`,
     );
   const contractGap = completionContractGap(task);
   if (contractGap) return one(contractGap.code, contractGap.gate, contractGap.action, contractGap.reason);
@@ -636,7 +638,7 @@ export function completionGuidance(
     authority:
       snapshot.lease?.actor.executor?.id ??
       snapshot.lease?.actor.principal.personId ??
-      snapshot.task?.createdBy.principal.personId ??
+      (snapshot.task ? effectiveTaskOwner(snapshot.task).principal.personId : undefined) ??
       "task owner",
     readCut: {
       revision: snapshot.revision,

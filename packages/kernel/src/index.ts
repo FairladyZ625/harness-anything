@@ -102,6 +102,7 @@ export type {
 export {
   canonicalizeContractValue,
   currentTaskForWrite,
+  effectiveTaskOwner,
   isWorkRoot,
   retiredTaskClassRestatements,
   reviewDispatchFailureWarning,

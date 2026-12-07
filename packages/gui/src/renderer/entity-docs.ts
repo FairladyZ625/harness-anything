@@ -388,6 +388,7 @@ export const KERNEL_ENTITY_CONTRACT = Object.freeze({
       "rework",
       "consent",
       "complete",
+      "transfer-owner",
       "release",
       "amend",
       "annotate",

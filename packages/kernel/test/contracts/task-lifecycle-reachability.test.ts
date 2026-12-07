@@ -26,6 +26,8 @@ const owner: ActorAxes = {
     principal: { personId: "person-owner" },
     executor: { kind: "agent", id: "owner-agent" },
   },
+  humanAdmin: ActorAxes = { principal: { personId: "person-admin" }, executor: null },
+  delegateOwner: ActorAxes = { principal: { personId: "person-delegate" }, executor: null },
   reviewer: ActorAxes = {
     principal: { personId: "person-reviewer" },
     executor: { kind: "agent", id: "reviewer-agent" },
@@ -195,6 +197,23 @@ function candidates(snapshot: TaskLifecycleSnapshot): readonly { command: TaskLi
         closeoutGates: { review: true, consent: true, factDisposition: true },
         gateReceipts: [],
       },
+    ),
+    transferredDelegate = snapshot.task?.effectiveOwner?.principal.personId === "person-delegate",
+    transferTarget = transferredDelegate ? { principal: { personId: "person-owner" }, executor: null } : delegateOwner,
+    transferOwner = make(
+      humanAdmin,
+      {
+        type: "TransferTaskAuthority",
+        taskId,
+        toPersonId: transferTarget.principal.personId,
+        rationale: "Reachability transfer",
+      },
+      {
+        actorBinding: humanAdmin,
+        newOwner: transferTarget,
+        capability: "task-transfer-owner@v1",
+        capabilityRef: "cap-transfer",
+      },
     );
   return [
     make(
@@ -218,6 +237,7 @@ function candidates(snapshot: TaskLifecycleSnapshot): readonly { command: TaskLi
     respond,
     consent,
     complete,
+    transferOwner,
   ];
 }
 
