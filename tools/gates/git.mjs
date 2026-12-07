@@ -1,7 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import path from "node:path";
-import { activeSharedScanContext } from "./shared-scan-context.mjs";
+
+const sharedScanContextUrl = new URL("./shared-scan-context.mjs", import.meta.url);
+const sharedScanContext = existsSync(sharedScanContextUrl) ? await import(sharedScanContextUrl.href) : null;
 
 export function git(rootDir, args, options = {}) {
   return execFileSync("git", args, {
@@ -28,7 +30,7 @@ function loadAllWorktreeFiles(rootDir) {
 // way Dirent-based walkers did; throwIfNoEntry skips index entries deleted from the
 // worktree without git rm, which ls-files --cached still reports.
 export function listWorktreeFiles(rootDir, pathspecs = []) {
-  const context = activeSharedScanContext(rootDir);
+  const context = sharedScanContext?.activeSharedScanContext(rootDir) ?? null;
   if (context) {
     const cached = context.worktreeFiles(pathspecs, loadAllWorktreeFiles);
     if (cached !== null) return cached;

@@ -1,5 +1,12 @@
+import { existsSync } from "node:fs";
 import ts from "typescript";
-import { parseSharedSourceFile } from "./shared-scan-context.mjs";
+
+const sharedScanContextUrl = new URL("./shared-scan-context.mjs", import.meta.url);
+const sharedScanContext = existsSync(sharedScanContextUrl) ? await import(sharedScanContextUrl.href) : null;
+const parseSharedSourceFile = (filePath, text, kind) =>
+  sharedScanContext
+    ? sharedScanContext.parseSharedSourceFile(filePath, text, kind)
+    : ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, kind);
 
 // Runtime import-cycle graph for the import-boundary gate.
 //

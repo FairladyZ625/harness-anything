@@ -329,3 +329,21 @@ test("shared-scan-context imports without node_modules installed (pr-body-adviso
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.equal(result.stdout.trim(), "function");
 });
+
+test("tools/gates/git.mjs imports cleanly when copied standalone without shared-scan-context.mjs", (t) => {
+  const isolatedDir = mkdtempSync(path.join(tmpdir(), "shared-scan-standalone-git-"));
+  t.after(() => rmSync(isolatedDir, { recursive: true, force: true }));
+  const copiedGit = path.join(isolatedDir, "git.mjs");
+  copyFileSync(path.join(repoRoot, "tools/gates/git.mjs"), copiedGit);
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import(${JSON.stringify(pathToFileURL(copiedGit).href)}).then((m) => console.log(typeof m.listWorktreeFiles))`,
+    ],
+    { cwd: isolatedDir, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.stdout.trim(), "function");
+});

@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { listWorktreeFiles } from "./git.mjs";
 import { lineNumber } from "./ontology-gate-lib.mjs";
-import { activeSharedScanContext } from "./shared-scan-context.mjs";
+
+const sharedScanContextUrl = new URL("./shared-scan-context.mjs", import.meta.url);
+const sharedScanContext = existsSync(sharedScanContextUrl) ? await import(sharedScanContextUrl.href) : null;
+const activeSharedScanContext = (rootDir = null) => sharedScanContext?.activeSharedScanContext(rootDir) ?? null;
 
 const effects = new Set([
   "append",

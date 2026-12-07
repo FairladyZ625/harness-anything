@@ -4,10 +4,14 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "./git.mjs";
-import { activeSharedScanContext, readTextCachedSync } from "./shared-scan-context.mjs";
+
+const sharedScanContextUrl = new URL("./shared-scan-context.mjs", import.meta.url);
+const sharedScanContext = existsSync(sharedScanContextUrl) ? await import(sharedScanContextUrl.href) : null;
+const activeSharedScanContext = (rootDir = null) => sharedScanContext?.activeSharedScanContext(rootDir) ?? null;
 
 export function readText(rootDir, relativePath) {
-  return readTextCachedSync(path.join(rootDir, relativePath));
+  const fullPath = path.join(rootDir, relativePath);
+  return sharedScanContext ? sharedScanContext.readTextCachedSync(fullPath) : readFileSync(fullPath, "utf8");
 }
 
 export function lineNumber(sourceFile, offset) {
