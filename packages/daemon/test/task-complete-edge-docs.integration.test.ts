@@ -23,6 +23,7 @@ async function createStrictOriginFixture(
   t: Parameters<typeof fleetNodeClaimFixture>[0],
 ): Promise<Awaited<ReturnType<typeof fleetNodeClaimFixture>>> {
   return fleetNodeClaimFixture(t, undefined, undefined, undefined, undefined, false, {}, async (repo) => {
+    const defaultBranch = git(repo, "rev-parse", "--abbrev-ref", "HEAD");
     writeFileSync(
       path.join(repo, "harness/harness.yaml"),
       "schema: harness-anything/v1\nname: lease\nsettings:\n  closeout:\n    profile: strict\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
@@ -32,7 +33,11 @@ async function createStrictOriginFixture(
     const origin = path.join(path.dirname(repo), "origin.git");
     git(path.dirname(repo), "clone", "--bare", "--no-local", repo, origin);
     git(repo, "remote", "add", "origin", origin);
+    if (defaultBranch !== "main") {
+      git(repo, "push", "-q", "origin", `${defaultBranch}:refs/heads/main`);
+    }
     git(repo, "fetch", "origin");
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   });
 }
 
@@ -43,11 +48,15 @@ function pushTaskBranchCommit(
   content: string,
   mergeToMain = false,
 ): { readonly commitSha: string; readonly mergeSha: string | null } {
-  const originUrl = git(repoDir, "remote", "get-url", "origin"),
+  const defaultBranch = git(repoDir, "rev-parse", "--abbrev-ref", "HEAD"),
+    originUrl = git(repoDir, "remote", "get-url", "origin"),
     cloneDir = mkdtempSync(path.join(tmpdir(), `ha-edge-branch-`));
   try {
-    if (git(repoDir, "rev-list", "--count", "origin/main..main") !== "0") {
-      git(repoDir, "push", "-q", "origin", "main");
+    if (git(repoDir, "rev-list", "--count", `origin/${defaultBranch}..${defaultBranch}`) !== "0") {
+      git(repoDir, "push", "-q", "origin", defaultBranch);
+      if (defaultBranch !== "main") {
+        git(repoDir, "push", "-q", "origin", `${defaultBranch}:refs/heads/main`);
+      }
     }
     execFileSync("git", ["clone", originUrl, cloneDir], { encoding: "utf8" });
     git(cloneDir, "config", "user.email", "test@example.com");
@@ -61,13 +70,16 @@ function pushTaskBranchCommit(
     git(cloneDir, "push", "-u", "origin", branchName);
     let mergeSha: string | null = null;
     if (mergeToMain) {
-      git(cloneDir, "checkout", "main");
+      git(cloneDir, "checkout", defaultBranch);
       git(cloneDir, "merge", "--no-ff", "-m", `Merge ${branchName}`, branchName);
       mergeSha = git(cloneDir, "rev-parse", "HEAD");
-      git(cloneDir, "push", "origin", "main");
+      git(cloneDir, "push", "origin", defaultBranch);
+      if (defaultBranch !== "main") {
+        git(cloneDir, "push", "origin", `${defaultBranch}:refs/heads/main`);
+      }
     }
     git(repoDir, "fetch", "origin");
-    if (mergeToMain) git(repoDir, "merge", "--no-edit", "origin/main");
+    if (mergeToMain) git(repoDir, "merge", "--no-edit", `origin/${defaultBranch}`);
     return { commitSha, mergeSha };
   } finally {
     removeTempRepository(cloneDir);
@@ -360,9 +372,8 @@ test(
       (await f.command("node-one", { kind: "task-start", taskId: "task-n1-in-review", executionId: "exe-n1" })).outcome,
       "applied",
     );
-    git(f.repo, "checkout", "-B", "task-n1-in-review", r1Commit);
-    git(f.repo, "push", "-u", "origin", "task-n1-in-review");
-    git(f.repo, "checkout", "-");
+    git(f.repo, "branch", "-f", "task-n1-in-review", r1Commit);
+    git(f.repo, "push", "origin", "task-n1-in-review");
     writeCloseoutFiles(path.join(f.repo, "harness"), n1Pkg, `Merged ${mergeSha}.`);
     assert.equal(
       (
