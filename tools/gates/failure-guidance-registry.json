@@ -1,0 +1,45 @@
+{
+  "schema": "harness-anything/gate-guidance-registry/v1",
+  "gates": [
+    {
+      "id": "ontology-closure",
+      "spec": "docs-release/learn/zh/01-three-primitive-kernel.md#三个原语",
+      "delete_when": "Retire only after an equivalent gate blocks the same forbidden ontology closure and the positive and negative fixtures still pass."
+    },
+    {
+      "id": "ontology-kind-authority",
+      "spec": "docs-release/learn/zh/01-three-primitive-kernel.md#三个原语",
+      "delete_when": "Retire only after canonical kind ownership is enforced elsewhere and the positive kind-authority control still passes."
+    },
+    {
+      "id": "ontology-durable-action-authorization",
+      "spec": "docs-release/actor-attribution.zh-CN.md#actor-kind-与-source",
+      "delete_when": "Retire only after equivalent durable-action authorization coverage exists and both authorized and unauthorized controls pass."
+    },
+    {
+      "id": "ontology-event-read-truth",
+      "spec": "docs-release/architecture/zh/06-provenance-and-events.md#各部分如何相连",
+      "delete_when": "Retire only after event-backed read truth has equivalent enforcement and the old-truth negative control remains rejected."
+    },
+    {
+      "id": "ontology-explain-executable-actions",
+      "spec": "docs-release/entity-actions-explain.zh-CN.md#能力发现",
+      "delete_when": "Retire only after executable-action explanation constraints have equivalent enforcement and both runnable and unavailable controls pass."
+    },
+    {
+      "id": "ontology-action-concurrency",
+      "spec": "docs-release/architecture/zh/02-write-path.md#唯一写路径",
+      "delete_when": "Retire only after equivalent action-concurrency enforcement exists and concurrent and unconstrained positive controls pass."
+    },
+    {
+      "id": "migration-boundary",
+      "spec": "docs-release/data-format-migrations.md#persisted-format-migrations",
+      "delete_when": "Retire only after migration parsing is confined to the approved migration boundary and old bypass plus valid migration controls pass."
+    },
+    {
+      "id": "fleet-transfer-boundary",
+      "spec": "docs-release/architecture/zh/02-write-path.md#唯一写路径",
+      "delete_when": "Retire only after every Fleet payload write has equivalent transfer-boundary enforcement and bypass and valid-frame controls pass."
+    }
+  ]
+}

@@ -4,7 +4,7 @@
 
 Harness Anything 是 AI agent 的问责层（accountability layer）。它把你的
 agent 产生的**决策（decision）、任务（task）和事实（fact）**变成隔离的私有
-账本 git 仓里的一级记录——可查询、可回滚、可重用——而不是丢失在聊天记录里。
+账本里的一级记录，可以查询历史、回溯和复用。
 
 重点不是把笔记记得更漂亮。Agent 很擅长做事，却很不擅长为自己的工作负责：
 它们会忘记上下文，会偏离已经定下的决策，也会因为你无法手工检查每件事而
@@ -52,9 +52,8 @@ $ ha status
 ok command=status path=.harness/cache/projections.sqlite rows=1
 ```
 
-每个任务、每个决策、每条记录的事实都以纯 Markdown 落在 `harness/` 里。
-这个目录是独立的私有嵌套 git 仓，所以审查账本 diff 要用 `git -C harness diff`，
-不是外层项目仓的 git diff。
+单机 SQLite 把台账文档发布到 `harness/` 下的私有 Git 仓，可用 `git -C harness diff` 查看改动。
+Fleet 模式由中心数据库托管台账，各节点按物化策略在 `harness/` 写出文档。
 
 ![demo](../assets/demo.gif)
 

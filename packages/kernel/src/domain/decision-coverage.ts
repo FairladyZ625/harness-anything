@@ -1,12 +1,13 @@
 import { supersededFactRefs } from "./fact-liveness.ts";
 import { relationIsCurrent, type RelationStrength } from "./entity-relation.ts";
 import type { RelationFreshness } from "./entity-freshness.ts";
+import { decisionScopeHasBindings, type DecisionProposalPayload } from "./decision-event-types.ts";
 
 export interface CoverageDecision {
   readonly ref: string;
   readonly state: string;
   readonly decisionClass: string;
-  readonly appliesTo: { readonly modules: readonly string[]; readonly productLines: readonly string[] };
+  readonly appliesTo: DecisionProposalPayload["appliesTo"];
   readonly claims: readonly {
     readonly ref: string;
     readonly loadBearing: boolean;
@@ -121,7 +122,7 @@ function coveragePath(
       covered:
         decision.state === "in_effect" &&
         decision.decisionClass === "standing_policy" &&
-        decision.appliesTo.modules.length + decision.appliesTo.productLines.length > 0,
+        decisionScopeHasBindings(decision.appliesTo),
       path: [decision.ref],
     };
   if (mode === "delivered") {

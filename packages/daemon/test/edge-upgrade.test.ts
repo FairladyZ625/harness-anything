@@ -9,6 +9,7 @@ import test from "node:test";
 import { resolveHarnessLayout, sha256Text } from "@harness-anything/kernel";
 import { applyCanonicalTree, registerDaemonRepo } from "@harness-anything/storage";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { sourceDependencyDigest } from "../../../scripts/install-source-dependency-digest.mjs";
 import {
   checkEdgeUpgradeStatus,
   commitsMatch,
@@ -20,6 +21,9 @@ import {
   type EdgeUpgradeInstallerInvocation,
   type EdgeUpgradeProgress,
 } from "../src/daemon-host/client/edge-upgrade.ts";
+import { DEFAULT_SYNC_TIMEOUT_MS } from "../src/daemon-host/client/edge-upgrade-support.ts";
+import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
+import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import {
   applyEdgeAutoUpgradeOperation,
   edgeAutoUpgradeLockPath,
@@ -32,6 +36,30 @@ import type { JsonObject } from "../src/daemon-host/protocol/json-rpc-types.ts";
 const COMMIT_A = "a".repeat(40);
 const COMMIT_B = "b".repeat(40);
 const COMMIT_C = "c".repeat(40);
+
+test("source dependency digest ignores package scripts and tracks dependency declarations", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-source-dependency-digest-"));
+  t.after(() => removeTempRepository(root));
+  mkdirSync(path.join(root, "packages", "cli"), { recursive: true });
+  writeFileSync(path.join(root, "package-lock.json"), '{"lockfileVersion":3}\n');
+  writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "root", scripts: { build: "old" }, dependencies: { effect: "1.0.0" } }),
+  );
+  const workspaceManifestPath = path.join(root, "packages", "cli", "package.json");
+  writeFileSync(workspaceManifestPath, JSON.stringify({ name: "cli", scripts: { test: "old" } }));
+  const initial = sourceDependencyDigest(root);
+
+  writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify({ name: "root", scripts: { build: "new" }, dependencies: { effect: "1.0.0" } }),
+  );
+  writeFileSync(workspaceManifestPath, JSON.stringify({ name: "cli", scripts: { test: "new" } }));
+  assert.equal(sourceDependencyDigest(root), initial);
+
+  writeFileSync(workspaceManifestPath, JSON.stringify({ name: "cli", dependencies: { "@types/node": "24.0.0" } }));
+  assert.notEqual(sourceDependencyDigest(root), initial);
+});
 
 function createCheckoutFixture(t: test.TestContext): {
   readonly root: string;
@@ -196,6 +224,117 @@ test("runEdgeUpgrade discovers center commit, delegates to install-source, waits
   assert.equal(saved?.previousCommit, COMMIT_A);
   assert.equal(saved?.targetCommit, COMMIT_B);
   assert.equal(saved?.outcome, "upgraded");
+});
+
+test("runEdgeUpgrade scopes center discovery to --repo, including unknown repositories", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  let installerCalled = false;
+  const upgrade = (repoId: string) =>
+    runEdgeUpgrade({
+      installRoot: fixture.installRoot,
+      userRoot: fixture.userRoot,
+      daemonId: "test-daemon",
+      repoId,
+      env: {},
+      readDiskBuildId: () => COMMIT_A,
+      runGit: async (_root, args) => {
+        if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${COMMIT_A}\n`, stderr: "" };
+        if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+        if (args[0] === "status") return { stdout: "", stderr: "" };
+        if (args[0] === "rev-parse" && args[1] === "--verify") return { stdout: `${COMMIT_A}\n`, stderr: "" };
+        return { stdout: "", stderr: "" };
+      },
+      runInstaller: async () => {
+        installerCalled = true;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      requestDaemonRpc: async (_socket, method) => {
+        if (method === "daemon.status")
+          return {
+            ok: true,
+            pid: 1001,
+            fleetVersionWarnings: [`[repoId=lab-next role=remote-edge] center build=${COMMIT_B}`],
+            build: { commit: COMMIT_A, loadedBuildId: COMMIT_A, diskBuildId: COMMIT_A, drifted: false },
+          };
+        if (method === "repo.fleet.overview.read") return { ok: true, center: null, nodes: [] };
+        throw new Error(`unexpected RPC ${method}`);
+      },
+    });
+  const receipt = await upgrade(fixture.repoId);
+  assert.equal(receipt.ok, false, JSON.stringify(receipt));
+  assert.equal(receipt.code, "edge_center_version_unavailable");
+  const unknown = await upgrade("unknown-repo");
+  assert.equal(unknown.code, "edge_repo_not_found", JSON.stringify(unknown));
+  assert.equal(installerCalled, false);
+});
+
+test("runEdgeUpgrade refreshes origin/main and resolves a short SHA before invoking install-source", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  const shortCommit = COMMIT_B.slice(0, 12);
+  let head = COMMIT_A;
+  let daemonBuild = COMMIT_A;
+  let drifted = false;
+  let fetchedMain = false;
+  const gitCalls: string[][] = [];
+  const installerCalls: EdgeUpgradeInstallerInvocation[] = [];
+
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    rootDir: fixture.repoRoot,
+    toRef: shortCommit,
+    env: {},
+    pollIntervalMs: 5,
+    handoffTimeoutMs: 2_000,
+    readDiskBuildId: () => head,
+    runGit: async (_root, args) => {
+      gitCalls.push([...args]);
+      if (args[0] === "fetch" && args[1] === "origin" && args[2] === "main") {
+        fetchedMain = true;
+        return { stdout: "", stderr: "" };
+      }
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${head}\n`, stderr: "" };
+      if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+      if (args[0] === "status") return { stdout: "", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "--verify") {
+        const ref = args.at(-1)!.replace(/\^\{commit\}$/u, "");
+        if (ref === shortCommit) {
+          if (!fetchedMain) throw new Error("short SHA not present before origin/main fetch");
+          return { stdout: `${COMMIT_B}\n`, stderr: "" };
+        }
+        if (ref === COMMIT_A || ref === COMMIT_B) return { stdout: `${ref}\n`, stderr: "" };
+        throw new Error("not found");
+      }
+      if (args[0] === "checkout") {
+        head = args.at(-1)!;
+        return { stdout: "", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async (invocation) => {
+      installerCalls.push(invocation);
+      head = invocation.ref;
+      drifted = true;
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    },
+    requestDaemonRpc: async (_socket, method) => {
+      if (method === "daemon.status") {
+        if (drifted) {
+          drifted = false;
+          daemonBuild = head;
+          return { ok: true, pid: 2002, build: { commit: daemonBuild, loadedBuildId: daemonBuild, drifted: false } };
+        }
+        return { ok: true, pid: 1001, build: { commit: daemonBuild, loadedBuildId: daemonBuild, drifted: false } };
+      }
+      if (method === "daemon.fleet.edge.sync") return { ok: true, ackCut: 42, lagRevisions: 0, mirrorOutcome: "clean" };
+      throw new Error(`unexpected RPC ${method}`);
+    },
+  });
+
+  assert.equal(receipt.ok, true, JSON.stringify(receipt));
+  assert.ok(gitCalls.some((args) => args[0] === "fetch" && args[1] === "origin" && args[2] === "main"));
+  assert.equal(installerCalls[0]?.ref, COMMIT_B);
 });
 
 test("runEdgeUpgrade returns already_current idempotently without re-running installer", async (t) => {
@@ -680,12 +819,13 @@ test("runEdgeUpgrade --auto records circuit break after rollback so second trigg
     policy: loaded.policy,
     policyDiagnostic: loaded.diagnostic,
     localBuildCommit: COMMIT_A,
-    warnings: [{ repoId: fixture.repoId, centerBuildCommit: COMMIT_B, localBuildCommit: COMMIT_A }],
+    centerBuilds: [{ repoId: fixture.repoId, centerBuildCommit: COMMIT_B }],
     firstDriftObservedAtMs: null,
     observedTargetCommit: null,
     nowMs: Date.now(),
     activity: { activeRuntimeCount: 0, activeDispatchStreamCount: 0 },
     lockHeld: false,
+    targetAncestry: () => false,
   });
   assert.equal(nextDecision.decision, "circuit_broken");
 });
@@ -794,4 +934,139 @@ test("runEdgeUpgrade first-sync does not roll back when Windows symlink material
   assert.equal(receipt.outcome, "upgraded");
   assert.equal(receipt.rolledBack, false);
   assert.equal(readFileSync(path.join(layout.authoredRoot, ...linkLogical.split("/")), "utf8"), linkTarget);
+});
+
+test("daemon.fleet.edge.sync is a daemon control that never blocks on local sessionPrincipal while rejecting execution credentials", async () => {
+  let sessionPrincipalCalls = 0;
+  let edgeSyncCalls = 0;
+  const server = createJsonRpcProtocolServer({
+    protocolVersion: currentDaemonProtocolVersion,
+    authContext: { transportKind: "unix-socket" },
+    sessionPrincipal: async () => {
+      sessionPrincipalCalls += 1;
+      throw new Error("local managed Keycloak startup must not gate daemon.fleet.edge.sync");
+    },
+    host: {
+      fleet: {
+        edgeSync: async () => {
+          edgeSyncCalls += 1;
+          return { ok: true, outcome: "applied", ackCut: 320758, lagRevisions: 0, mirrorOutcome: "applied" };
+        },
+      },
+    } as never,
+  });
+
+  const hello = await server.handle({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "protocol.hello",
+    params: { protocolVersion: currentDaemonProtocolVersion },
+  });
+  assert.ok(hello && !Array.isArray(hello) && "result" in hello, JSON.stringify(hello));
+  assert.equal((hello.result as Record<string, unknown>).ok, true, JSON.stringify(hello.result));
+
+  const syncPayload = {
+    host: "127.0.0.1",
+    port: 4443,
+    caPath: "/tmp/ca.pem",
+    nodeId: "abfb4d23-8398-4132-a0c5-561d85e269a2",
+    credential: "test-node-secret",
+    repoId: "canonical",
+    viewRoot: "/tmp/views",
+    quotaBytes: 64 * 1024 * 1024,
+    workspaceRoot: "/tmp/canonical",
+    timeoutMs: 180_000,
+  };
+
+  const sync = await server.handle({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "daemon.fleet.edge.sync",
+    params: { payload: syncPayload },
+  });
+  assert.ok(sync && !Array.isArray(sync) && "result" in sync, JSON.stringify(sync));
+  assert.equal((sync.result as Record<string, unknown>).ok, true, JSON.stringify(sync.result));
+  assert.equal(sessionPrincipalCalls, 0, "normal daemon.fleet.edge.sync must not wait on local sessionPrincipal");
+  assert.equal(edgeSyncCalls, 1);
+
+  const scopedHello = await server.handle({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "protocol.hello",
+    params: {
+      protocolVersion: currentDaemonProtocolVersion,
+      executionCredential: "dispatch_0123456789abcdef01234567:secret",
+    },
+  });
+  assert.ok(scopedHello && !Array.isArray(scopedHello) && "result" in scopedHello, JSON.stringify(scopedHello));
+  assert.equal((scopedHello.result as Record<string, unknown>).ok, true, JSON.stringify(scopedHello.result));
+
+  const scoped = await server.handle({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "daemon.fleet.edge.sync",
+    params: { payload: syncPayload },
+  });
+  assert.ok(scoped && !Array.isArray(scoped) && "result" in scoped, JSON.stringify(scoped));
+  assert.equal((scoped.result as Record<string, unknown>).code, "execution_credential_rejected");
+  assert.equal(edgeSyncCalls, 1, "execution credentials must remain rejected on daemon.fleet.edge.sync");
+});
+
+test("runEdgeUpgrade uses measured large-ledger default sync timeout (180s sync / 190s RPC) rather than premature 70s rollback", async (t) => {
+  const fixture = createCheckoutFixture(t);
+  let head = COMMIT_A;
+  let daemonBuild = COMMIT_A;
+  let drifted = false;
+  const observedTimeouts: Array<{ readonly payloadTimeoutMs: unknown; readonly rpcTimeoutMs: number | undefined }> = [];
+
+  assert.equal(DEFAULT_SYNC_TIMEOUT_MS, 180_000);
+  const receipt = await runEdgeUpgrade({
+    installRoot: fixture.installRoot,
+    userRoot: fixture.userRoot,
+    daemonId: "test-daemon",
+    rootDir: fixture.repoRoot,
+    toRef: COMMIT_B,
+    offline: true,
+    env: {},
+    pollIntervalMs: 5,
+    handoffTimeoutMs: 2_000,
+    readDiskBuildId: () => head,
+    runGit: async (_root, args) => {
+      if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: `${head}\n`, stderr: "" };
+      if (args[0] === "symbolic-ref") return { stdout: "main\n", stderr: "" };
+      if (args[0] === "status") return { stdout: "", stderr: "" };
+      if (args[0] === "rev-parse" && args[1] === "--verify") {
+        const ref = args.at(-1)!.replace(/\^\{commit\}$/u, "");
+        return { stdout: `${ref === "main" ? COMMIT_A : ref}\n`, stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    },
+    runInstaller: async (invocation) => {
+      head = invocation.ref;
+      drifted = true;
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    },
+    requestDaemonRpc: async (_socket, method, params, _connectMs, responseTimeoutMs) => {
+      if (method === "daemon.status") {
+        if (drifted) {
+          drifted = false;
+          daemonBuild = head;
+        }
+        return {
+          ok: true,
+          pid: 2002,
+          build: { commit: daemonBuild, loadedBuildId: daemonBuild, diskBuildId: head, drifted: false },
+        };
+      }
+      if (method === "daemon.fleet.edge.sync") {
+        const payload = params.payload as Record<string, unknown>;
+        observedTimeouts.push({ payloadTimeoutMs: payload.timeoutMs, rpcTimeoutMs: responseTimeoutMs });
+        return { ok: true, ackCut: 320758, lagRevisions: 0, mirrorOutcome: "applied" };
+      }
+      throw new Error(`unexpected RPC ${method}`);
+    },
+  });
+
+  assert.equal(receipt.ok, true, JSON.stringify(receipt));
+  assert.deepEqual(observedTimeouts, [{ payloadTimeoutMs: 180_000, rpcTimeoutMs: 190_000 }]);
 });

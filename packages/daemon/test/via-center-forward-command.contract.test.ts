@@ -8,12 +8,17 @@ import { INITIAL_SETTINGS_V1, getExecutableEntityAction } from "@harness-anythin
 import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
 import { serializeFleetAction } from "@harness-anything/cli/internal/daemon/fleet-payload-serializer";
 import { daemonProtocolCommands } from "../src/daemon-host/protocol/daemon-protocol-commands.ts";
+import {
+  declaredFleetActionFields,
+  type FleetCommandFieldSource,
+} from "../src/daemon-host/protocol/daemon-protocol-fleet-validation.ts";
 import { parseFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
 import { parseDaemonRpcParams } from "../src/daemon-host/protocol/daemon-protocol-rpc-validation.ts";
 import { forwardingIntentForAction, forwardingIntentIssue } from "../src/daemon-host/fleet/forwarding-intent.ts";
 import { decisionProposalAction, taskCreateAction } from "../src/daemon-host/repo-cell-action-parse.ts";
 import type { RepoTaskAction } from "../src/daemon-host/repo-cell-types.ts";
 import { readAgentEntityDeclarationSource } from "../src/daemon-host/agent-entities.ts";
+import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 type Command = (typeof daemonProtocolCommands)[number];
@@ -131,6 +136,7 @@ function regexCandidate(pattern: string): string {
     "task/task-one@abcdef123456",
     "refs/heads/main",
     "2026-11-07T00:00:00.000Z",
+    "cli",
     "100",
     "0",
     "none",
@@ -226,7 +232,6 @@ function candidate(command: Command, input: CliInput): string {
     mode: "detect",
     inputPath: "tasks/task-one/context/input.md",
     candidatePath: "tasks/task-one/context/candidate.md",
-    statement: "Probe claim",
     claimId: "C1",
     operation: "claim",
     answer: "Probe answer",
@@ -234,6 +239,9 @@ function candidate(command: Command, input: CliInput): string {
     effort: "low",
     recommendation: "Probe recommendation",
     observedAt: "2026-11-07T00:00:00.000Z",
+    consentBy: "person-one",
+    consentAt: "2026-11-07T00:00:00.000Z",
+    supersedes: "fact/F-0000EDGE",
     reportRef: "tasks/task-one/artifacts/report.md",
   };
   const value = values[fieldFor(input)] ?? values[input.name.slice(2)] ?? "probe";
@@ -274,6 +282,30 @@ function scenarios(command: Command): readonly Scenario[] {
     for (const body of inputs.filter((value) => ["--body", "--body-file"].includes(value.name)))
       if (!body.conflictsWith?.includes(source.name) && !source.conflictsWith?.includes(body.name))
         result.push({ label: `${source.name} + ${body.name}`, packetInput: source.name, extraInputs: [body.name] });
+  const seenRequiresGroups = new Set<string>(),
+    defaultPacketInput = sourceInputs(command).find((source) => source.name === "--from-file")?.name;
+  for (const input of inputs) {
+    if (input.required || !input.requires?.length) continue;
+    const closure = new Set<string>([input.name]),
+      queue = [...input.requires];
+    while (queue.length > 0) {
+      const next = queue.shift()!;
+      if (!next.startsWith("--") || closure.has(next)) continue;
+      const declared = inputs.find((entry) => entry.name === next);
+      if (!declared) continue;
+      closure.add(next);
+      for (const peer of declared.requires ?? []) queue.push(peer);
+    }
+    const members = [...closure].sort(),
+      label = members.join(" + ");
+    if (seenRequiresGroups.has(label)) continue;
+    seenRequiresGroups.add(label);
+    result.push({
+      label,
+      ...(defaultPacketInput ? { packetInput: defaultPacketInput } : {}),
+      extraInputs: members,
+    });
+  }
   return result;
 }
 
@@ -439,12 +471,16 @@ function setupRoot(t: { after(callback: () => void): void }) {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "ha-via-center-forward-"))),
     userRoot = path.join(root, "user");
   mkdirSync(userRoot);
-  const edgeConfigDir = path.join(userRoot, "fleet", "edge", "probe-repo");
-  mkdirSync(edgeConfigDir, { recursive: true });
-  writeFileSync(
-    path.join(edgeConfigDir, "fleet-edge.json"),
-    `${JSON.stringify({ schema: "fleet-edge-config/v1", repoId: "probe-repo", host: "center", port: 7443, caPath: "/fleet/ca.pem", nodeId: "edge-one", credential: "fixture-credential", viewRoot: "/view", quotaBytes: 65_536 })}\n`,
-  );
+  writeFleetEdgeConfig(userRoot, "probe-repo", {
+    repoId: "probe-repo",
+    host: "center",
+    port: 7443,
+    caPath: "/fleet/ca.pem",
+    nodeId: "edge-one",
+    credential: "fixture-credential",
+    viewRoot: "/view",
+    quotaBytes: 65_536,
+  });
   writeFileSync(
     path.join(userRoot, "registry.json"),
     `${JSON.stringify({ schema: "harness-daemon-registry/v2", connections: [{ id: "local", kind: "local", displayName: "Fixture", state: "enabled" }], repos: [{ repoId: "probe-repo", canonicalRoot: root, displayName: "Fixture", authoredBranch: "main", mode: "remote-edge", connectionId: "local", state: "enabled", registeredAt: "2026-11-01T00:00:00.000Z" }] })}\n`,
@@ -537,7 +573,10 @@ function assertRepoCellActionParsers(root: string, command: Command, action: Rec
 
 test("each remote-edge via-center-forward declaration becomes one validated daemon intent", async (t) => {
   const { root } = setupRoot(t),
-    commands = daemonProtocolCommands.filter((command) => command.admission["remote-edge"] === "via-center-forward"),
+    commands = daemonProtocolCommands.filter(
+      (command) =>
+        command.admission["remote-edge"] === "via-center-forward" && !("internal" in command && command.internal),
+    ),
     failures: string[] = [];
   assert.ok(commands.length > 0);
   for (const descriptor of commands) {
@@ -664,4 +703,77 @@ test("a registry declaration without a CLI parser is reported as a matrix failur
   assert.equal(parsed.ok, false);
   if (!parsed.ok) t.diagnostic(`${added.id} is caught by the CLI leg: ${parsed.code}: ${parsed.nextAction}`);
   assert.throws(() => wireFrame({ kind: added.actionKind }), /not a via-center-forward command/u);
+});
+
+test("declaredFleetActionFields admits >512-char structured and prose fields across edge serializer and center frame parser", (t) => {
+  const { root } = setupRoot(t);
+  const chosen = [
+    {
+      id: "CH1",
+      text: `Edge action serializer and center frame admission derive from one contract — ${"a".repeat(260)}`,
+    },
+    { id: "CH2", text: `Remote-edge doc sync resolves center sha256 when omitted from marker — ${"b".repeat(260)}` },
+    { id: "CH3", text: `Offline retro tools read live replica generation and fail closed — ${"c".repeat(240)}` },
+  ];
+  const longProse = "Long markdown and review explanation crossing the edge-to-center Fleet wire. ".repeat(12);
+  writeFileSync(
+    path.join(root, "long-proposal.json"),
+    JSON.stringify({
+      title: "Long edge proposal",
+      question: "Do edge propose and amend accept identical structured chosen payloads?",
+      riskTier: "low",
+      urgency: "medium",
+      decisionClass: "ordinary",
+      chosen,
+      rejected: [{ id: "RJ1", text: "Truncate at 512 chars", whyNot: "Breaks multi-clause Decision amendments." }],
+      claims: [],
+    }),
+  );
+  writeFileSync(path.join(root, "long-summary.md"), longProse);
+  writeFileSync(
+    path.join(root, "long-decision-review.json"),
+    JSON.stringify({
+      reviewId: "review-long",
+      reviewContentDigest: digest,
+      verdict: "approved",
+      reason: longProse,
+      findings: [],
+      evidenceChecked: [],
+      reportRef: "task/task-one/artifacts/review.md",
+    }),
+  );
+
+  for (const argv of [
+    ["decision", "propose", "--from-file", "long-proposal.json"],
+    ["decision", "amend", decisionId, "--reason", "Sync chosen clauses", "--set", `chosen:${JSON.stringify(chosen)}`],
+    ["decision", "amend", decisionId, "--reason", "Append clause", "--append", `chosen:${JSON.stringify(chosen[0])}`],
+    ["decision", "amend", decisionId, "--reason", "Update body", "--body", longProse],
+    ["decision", "claim", "add", decisionId, "--id", "C1", "--text", longProse],
+    ["runtime", "report", "--task", taskId, "--kind", "milestone", "--summary-file", "long-summary.md"],
+    ["decision", "review", decisionId, "--from-file", "long-decision-review.json"],
+  ] as const) {
+    const parsed = parseThinCommand([...argv], root);
+    assert.equal(parsed.ok, true, `CLI rejected ${argv.slice(0, 3).join(" ")}`);
+    if (!parsed.ok) continue;
+    const serialized = serializeFleetAction(parsed.command) as Record<string, unknown>;
+    const frame = wireFrame(serialized) as { readonly action: Record<string, unknown> };
+    assert.deepEqual(frame.action, jsonWire(serialized));
+  }
+
+  for (const descriptor of daemonProtocolCommands) {
+    if (
+      descriptor.method !== "repo.task.run" ||
+      descriptor.admission["remote-edge"] !== "via-center-forward" ||
+      descriptor.path[0] === "schedule"
+    )
+      continue;
+    const entity = getExecutableEntityAction(descriptor.actionKind ?? descriptor.id);
+    const fields = declaredFleetActionFields(descriptor as unknown as FleetCommandFieldSource, {
+      ...(entity ? { entityFields: entity.input.fields, targetKind: entity.targetKind } : {}),
+    });
+    assert.ok(
+      fields.some((field) => field.field === "pathCoordinate"),
+      `${descriptor.id} lost pathCoordinate`,
+    );
+  }
 });

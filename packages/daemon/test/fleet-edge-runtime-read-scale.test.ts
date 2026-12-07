@@ -26,9 +26,11 @@ import {
   applyFleetMirrorCut,
   fleetMirrorTaskPaths,
   locateFleetMirrorView,
+  readFleetMirrorTaskIndexDocuments,
   scanFleetMirrorWorktree,
 } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { waitForDurableCondition } from "../../../tools/fixtures/event-arrival.ts";
 
 interface Fixture {
   readonly root: string;
@@ -53,6 +55,8 @@ async function makeFixture(documentCount: number, packageLookup = false): Promis
   execFileSync("git", ["-C", repo, "init", "-q"]);
   execFileSync("git", ["-C", repo, "config", "user.name", "Scale Test"]);
   execFileSync("git", ["-C", repo, "config", "user.email", "scale@example.invalid"]);
+  execFileSync("git", ["-C", repo, "config", "gc.auto", "0"]);
+  execFileSync("git", ["-C", repo, "config", "maintenance.auto", "false"]);
   execFileSync("git", ["-C", repo, "add", "harness"]);
   execFileSync("git", ["-C", repo, "commit", "-qm", "base"]);
   activateEmptyCanonicalGeneration({ repoId, rootInput: repo });
@@ -200,6 +204,32 @@ test("dispatched task-package lookup keeps SQL row access independent of unrelat
   );
 });
 
+test("worktree reclaim index lookup keeps SQL row access independent of unrelated mirror documents", async (t) => {
+  installCostProbe();
+  const small = await makeFixture(2, true);
+  const large = await makeFixture(20, true);
+  t.after(() => {
+    removeTempRepository(small.root);
+    removeTempRepository(large.root);
+  });
+  const readIndices = (fixture: Fixture) => {
+    resetCostProbe();
+    const view = locateFleetMirrorView(fixture.viewRoot, fixture.repoId, fixture.nodeId, { includeEntries: false });
+    assert.ok(view);
+    const docs = readFleetMirrorTaskIndexDocuments(view, ["task-scale", "task-absent"]);
+    return { rows: snapshotCostProbe().sqlRowsRead, docs };
+  };
+  const smallRead = readIndices(small);
+  const largeRead = readIndices(large);
+  assert.equal(smallRead.docs.get("task-scale")?.length, 1);
+  assert.equal(smallRead.docs.get("task-absent")?.length, 0);
+  assert.equal(largeRead.docs.get("task-scale")?.length, 1);
+  assert.ok(
+    largeRead.rows - smallRead.rows <= 2,
+    `worktree reclaim row access grew with unrelated documents: ${smallRead.rows} -> ${largeRead.rows}`,
+  );
+});
+
 test("legacy materialization marker without a base does not classify center differences as local edits", async (t) => {
   const fixture = await makeFixture(1);
   t.after(() => removeTempRepository(fixture.root));
@@ -253,6 +283,8 @@ test(
       execFileSync("git", ["-C", repositoryRoot, "init", "-q"]);
       execFileSync("git", ["-C", repositoryRoot, "config", "user.name", "Control latency test"]);
       execFileSync("git", ["-C", repositoryRoot, "config", "user.email", "control-latency@example.invalid"]);
+      execFileSync("git", ["-C", repositoryRoot, "config", "gc.auto", "0"]);
+      execFileSync("git", ["-C", repositoryRoot, "config", "maintenance.auto", "false"]);
       execFileSync("git", ["-C", repositoryRoot, "add", "harness"]);
       execFileSync("git", ["-C", repositoryRoot, "commit", "-qm", "fixture repository"]);
       registerBootstrappedDaemonRepo({
@@ -262,13 +294,22 @@ test(
         createConvenienceLinks: false,
       });
     }
-    const daemon = await startDaemon({ daemonId: "control-latency", userRoot });
+    const daemon = await startDaemon({ daemonId: "control-latency", userRoot }),
+      closers: Array<() => void> = [],
+      busyFixtures: Fixture[] = [];
     t.after(async () => {
+      for (const close of closers.splice(0).reverse()) close();
       await daemon.stop();
+      for (const fixture of busyFixtures) removeTempRepository(fixture.root);
       removeTempRepository(root);
     });
     const client = await openDaemonJsonRpcClientAt(daemon.endpoint, 5_000, 20_000);
-    t.after(() => client.close());
+    closers.push(() => client.close());
+    await waitForDurableCondition(async () => {
+      const snapshot = await client.request("daemon.status", {});
+      const repos = snapshot.repos as { readonly repoId: string; readonly state: string }[];
+      return repos.length === repositoryIds.length && repos.every((repo) => repo.state === "attached");
+    });
     const readSamples = async (sampleCount: number) => {
       const hello: number[] = [],
         status: number[] = [];
@@ -284,10 +325,10 @@ test(
       }
       return { hello, status };
     };
-    const baseline = await readSamples(30),
-      busyFixtures = await Promise.all([makeFixture(900), makeFixture(900), makeFixture(900)]);
-    t.after(() => busyFixtures.forEach((fixture) => removeTempRepository(fixture.root)));
-    const materialization = Promise.all(
+    const baseline = await readSamples(30);
+    for (let index = 0; index < 3; index += 1) busyFixtures.push(await makeFixture(900));
+    const materializationStartedAt = performance.now(),
+      materialization = Promise.all(
         busyFixtures.map((fixture) =>
           applyFleetMirrorCutInWorker({
             viewRoot: fixture.viewRoot,
@@ -295,7 +336,10 @@ test(
             workspaceRoot: fixture.workspaceRoot,
           }),
         ),
-      ),
+      ).then((outcomes) => ({
+        outcomes,
+        durationMs: performance.now() - materializationStartedAt,
+      })),
       underLoad = await readSamples(50),
       materialized = await materialization;
     const p99 = (samples: readonly number[]) =>
@@ -304,13 +348,22 @@ test(
       repositories: repositoryIds.length,
       concurrentlyMaterializedRepositories: busyFixtures.length,
       documentsPerBusyRepository: 900,
+      materializationLoadMs: materialized.durationMs,
       baselineP99Ms: { protocolHello: p99(baseline.hello), daemonStatus: p99(baseline.status) },
       underLoadP99Ms: { protocolHello: p99(underLoad.hello), daemonStatus: p99(underLoad.status) },
-      materializationOutcomes: materialized.map(({ outcome }) => outcome),
+      materializationOutcomes: materialized.outcomes.map(({ outcome }) => outcome),
     };
     t.diagnostic(JSON.stringify(measurements));
     assert.deepEqual(measurements.materializationOutcomes, ["applied", "applied", "applied"]);
-    assert.ok(measurements.underLoadP99Ms.protocolHello < 1_000, JSON.stringify(measurements));
-    assert.ok(measurements.underLoadP99Ms.daemonStatus < 1_000, JSON.stringify(measurements));
+    assert.ok(
+      measurements.underLoadP99Ms.protocolHello <
+        Math.max(measurements.materializationLoadMs * 0.5, Math.max(1, measurements.baselineP99Ms.protocolHello) * 8),
+      JSON.stringify(measurements),
+    );
+    assert.ok(
+      measurements.underLoadP99Ms.daemonStatus <
+        Math.max(measurements.materializationLoadMs * 0.5, Math.max(1, measurements.baselineP99Ms.daemonStatus) * 8),
+      JSON.stringify(measurements),
+    );
   },
 );

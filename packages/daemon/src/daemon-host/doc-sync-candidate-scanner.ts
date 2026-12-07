@@ -139,15 +139,25 @@ export function scanDocCandidates(input: {
       : input.observedGitPaths === undefined
         ? discoverDocCandidateGitPaths(input)
         : input.observedGitPaths,
+    // A worker's copied package overlays the center's materialized files. Unchanged mirror
+    // entries are omitted from that inventory, so local edits at the center still need a scan.
+    inventoryOnly =
+      observedGitPaths === null &&
+      input.inventory !== undefined &&
+      !(
+        input.source === "local" &&
+        taskPrefix !== null &&
+        existsSync(path.join(layout.localRoot, "fleet-materialized.json"))
+      ),
     candidates = selected?.length
       ? [...new Set(selected)]
       : [
           ...new Set([
             ...(observedGitPaths ??
-              (input.inventory
+              (inventoryOnly
                 ? []
                 : [...authoredTreePaths(layout, enumerationScope), ...materializedPaths(layout.localRoot)])),
-            ...(observedGitPaths === null && input.inventory ? [] : conflictsByPath.keys()),
+            ...(inventoryOnly ? [] : conflictsByPath.keys()),
             ...(input.inventory?.rows.map((row) => row.path) ?? []),
           ]),
         ].filter((value) => value.startsWith(enumerationScope)),

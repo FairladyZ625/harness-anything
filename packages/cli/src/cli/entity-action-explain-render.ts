@@ -23,6 +23,7 @@ export function renderEntityActionExplanation(
           ? `${subject.ref} @ revision ${String(subject.revision)}`
           : `${subject.kind ?? "entity"} catalog`,
         actions = subject.actions.flatMap((row) => {
+          if (subject.kind === "task" && row.action.id === "consent") return [];
           const state = row.available === null ? "not evaluated" : row.available ? "available" : "unavailable";
           return [
             `  ${row.action.id}: ${state} — ${row.action.explain}`,

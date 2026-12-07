@@ -380,9 +380,11 @@ test("a stale humanClientId cannot override the node-derived azp during edge syn
       assert.ok(response && !Array.isArray(response), JSON.stringify(response));
       return "result" in response ? (response.result as Record<string, unknown>) : {};
     };
+  const { viewRoot: _viewRoot, ...connectionOnly } = connection;
+  writeFleetEdgeConfig(e.edgeUser, "lease-repo", connection);
   writeFileSync(
     fleetEdgeConfigPath(e.edgeUser, "lease-repo"),
-    JSON.stringify({ schema: "fleet-edge-config/v1", ...connection, humanClientId: "harness-gui" }),
+    JSON.stringify({ schema: "fleet-edge-config/v2", ...connectionOnly, humanClientId: "harness-gui" }),
   );
   const synced = await sync();
   assert.equal(observedAzp[0], "harness-node-node-one");

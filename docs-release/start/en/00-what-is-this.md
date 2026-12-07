@@ -4,8 +4,7 @@
 
 Harness Anything is the accountability layer for AI agents. It turns the
 **decisions, tasks, and facts** your agents produce into first-class records in
-an isolated private ledger git repository — queryable, reversible, and reusable
-— instead of losing them inside a chat transcript.
+a private ledger with a queryable history.
 
 The point is not nicer note-taking. Agents are good at doing work and bad at
 being accountable for it: they forget context, drift from settled decisions, and
@@ -56,9 +55,9 @@ $ ha status
 ok command=status path=.harness/cache/projections.sqlite rows=1
 ```
 
-Every task, every decision, every recorded fact lands as plain Markdown inside
-`harness/`. That directory is its own private nested git repository, so review
-ledger diffs with `git -C harness diff`, not the outer project git diff.
+Standalone SQLite publishes ledger documents to a private Git repository under
+`harness/`. Review its changes with `git -C harness diff`. In a fleet, the center
+stores the ledger and each node materializes documents according to its policy.
 
 ![demo](../assets/demo.gif)
 

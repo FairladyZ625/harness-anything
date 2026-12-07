@@ -614,7 +614,7 @@ test("agy uses the operator environment, OAuth-only auth, and a closed effort en
       "--output-format",
       "stream-json",
       "--print-timeout",
-      "120m",
+      "0",
       "--model",
       "gemini-3.1-pro-low",
       "--dangerously-skip-permissions",

@@ -1581,7 +1581,7 @@
         ],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/receipt-acceptance.ts#validateReceiptAcceptance:e7b0d442be434bcba88836e07c2ee6aa",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/receipt-acceptance.ts#validateReceiptAcceptance:dc5edce22ad948ad1e2b89f1a96b0e35",
             "route": "domain"
           }
         ],
@@ -1990,6 +1990,18 @@
         "order": 5
       },
       {
+        "id": "kernel/src/domain/review.ts#ReviewV1.validateReviewDecisionChecks",
+        "symbol": "packages/kernel/src/domain/review.ts#validateReviewDecisionChecks",
+        "explain": "ReviewV1: Decision checks bind unique refs and require a rationale for not_applicable.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/review.ts#validateReviewDecisionChecks:1cb694866c72cb02eb496fcfaf8328ad",
+            "route": "packages/kernel/src/domain/review.ts#validateReviewDecisionChecks"
+          }
+        ],
+        "order": 6
+      },
+      {
         "id": "kernel/src/domain/review.ts#ReviewV1.validateReviewDispositionV1",
         "symbol": "packages/kernel/src/domain/review.ts#validateReviewDispositionV1",
         "explain": "ReviewV1: Review, consent, finding, response and resolution document codecs.",
@@ -2031,7 +2043,7 @@
         "explain": "ReviewV1: Review, consent, finding, response and resolution document codecs.",
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/review.ts#validateReviewV1:d0dec9f916df59396ef081c13c6a6b62",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/review.ts#validateReviewV1:bdbd602e5094f46c91b6c76761f5e2a3",
             "route": "packages/kernel/src/domain/review.ts#validateReviewV1"
           }
         ],
@@ -2676,11 +2688,11 @@
         "failureCodes": [
           "invalid_transition"
         ],
-        "explain": "Canonical block.validate aggregate transition eligibility; preserves the existing validation issues and error wording.",
+        "explain": "Canonical block.validate aggregate transition eligibility; validation behavior is unchanged while recovery guidance uses the single completion entry.",
         "consumers": [],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#block.validate:cd02abfb79e4a02e89ec7eb0b3f2a663",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#block.validate:7f01c44a608d2e8d8d915cce9609e9ed",
             "route": "domain"
           }
         ],
@@ -2804,11 +2816,11 @@
           "invalid_transition",
           "invalid_proof"
         ],
-        "explain": "Canonical consent.validate aggregate transition eligibility; preserves the existing validation issues and error wording.",
+        "explain": "Canonical consent.validate aggregate transition eligibility; owner recovery guidance directs conflicting reviews to rework or supersession.",
         "consumers": [],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-review-transitions.ts#consent.validate:8057178ac0bdc619bbaf482aea7c477c",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-review-transitions.ts#consent.validate:ad0f34dae484185510a8c399441bc4f4",
             "route": "domain"
           }
         ],
@@ -3139,11 +3151,11 @@
         "failureCodes": [
           "invalid_transition"
         ],
-        "explain": "Canonical unblock.validate aggregate transition eligibility; preserves the existing validation issues and error wording.",
+        "explain": "Canonical unblock.validate aggregate transition eligibility; validation behavior is unchanged while recovery guidance uses the single completion entry.",
         "consumers": [],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#unblock.validate:a906af53ce9565a37f3f66c482c558dd",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#unblock.validate:501dd963988d0cb6d62ec9c68a0218bc",
             "route": "domain"
           }
         ],

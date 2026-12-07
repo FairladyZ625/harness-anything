@@ -114,6 +114,8 @@ export function createJsonRpcProtocolServer(options: {
   readonly buildDrainStatus?: () => DaemonBuildDrainStatus;
   /** True after build drift closes normal RPC admission and until the old daemon exits. */
   readonly buildDraining?: () => boolean;
+  /** A local incumbent can keep serving the stale build when its successor fails to start. */
+  readonly reportInactiveBuildDrift?: () => boolean;
   readonly stopping?: () => boolean;
   readonly onRequestStarted?: (method: string) => void;
   readonly onRequestSettled?: (method: string) => void;
@@ -128,6 +130,12 @@ export function createJsonRpcProtocolServer(options: {
     helloReservationHeld = false,
     helloContinuationAdmitted = false;
   const drainActive = (): boolean => options.stopping?.() === true || options.buildDraining?.() === true;
+  const staleBuildNotice = (includeInactive = false) => {
+    const draining = options.buildDraining?.() !== false;
+    return draining || (includeInactive && options.reportInactiveBuildDrift?.())
+      ? daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus, draining)
+      : null;
+  };
   const releaseHello = (): void => {
     if (!helloPending) return;
     helloPending = false;
@@ -278,7 +286,7 @@ export function createJsonRpcProtocolServer(options: {
       executionCredential = params.executionCredential;
       Reflect.deleteProperty(options.authContext, "executionPrincipal");
       Reflect.deleteProperty(options.authContext, "executionCredential");
-      const warning = daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus);
+      const warning = staleBuildNotice(true);
       recoverableStreamsEnabled = supportsRecoverableStreams(params.protocolVersion);
       handshaken = true;
       return reply(method, {
@@ -301,7 +309,9 @@ export function createJsonRpcProtocolServer(options: {
       options.stopping?.() === true || (options.buildDraining?.() === true && !admittedBeforeBuildDrain),
     );
     if (stoppingRefusal) return reply(method, stoppingRefusal);
-    // These daemon controls use the transport boundary, so center startup cannot block them.
+    // These daemon controls use the transport boundary (localOnly) and never consume local
+    // authorization-provider sessionPrincipal, so local center RBAC startup cannot stall them.
+    // Execution credentials are still rejected on the line immediately below.
     const daemonControl =
       method === "daemon.status" ||
       method === "daemon.stop" ||
@@ -309,7 +319,7 @@ export function createJsonRpcProtocolServer(options: {
       method === "daemon.edgeAutoUpgrade.configure" ||
       method === "daemon.fleet.edge.backup.pull" ||
       method === "daemon.fleet.edge.backup.restore" ||
-      (method === "daemon.fleet.edge.sync" && params.payload.repoint === true);
+      method === "daemon.fleet.edge.sync";
     if (daemonControl && executionCredential !== undefined)
       return reply(method, protocolFailure(method, executionCredentialRejected()));
     markDaemonOperationPhase("authorization");
@@ -417,7 +427,7 @@ export function createJsonRpcProtocolServer(options: {
       }
     }
     if (request.method === "daemon.status") {
-      const warning = daemonBuildStaleNotice(options.buildObserver, options.buildDrainStatus);
+      const warning = staleBuildNotice();
       return reply("daemon.status", { ok: true, ...withDaemonDrainSummary(options.host.status(), warning, options) });
     }
     if (request.method === "daemon.nodeAutoClaim.configure" && method === request.method) {

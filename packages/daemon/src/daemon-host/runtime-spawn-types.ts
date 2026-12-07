@@ -272,7 +272,7 @@ export type ActiveRuntime = {
   lastProgressAtMs: number;
   /** Latest stdout chunk or progress clock. Streaming does not write a canonical event. */
   lastOutputAtMs: number;
-  /** Last bounded canonical liveness heartbeat published for flowing output. */
+  /** Last canonical liveness event published by this runtime owner. */
   lastCanonicalActivityAtMs: number;
   /** Last provider or workspace event that was real progress; reconnect attempts stay out so the
    * provider-unreachable judgment and the reconnect stamp share one clock. */

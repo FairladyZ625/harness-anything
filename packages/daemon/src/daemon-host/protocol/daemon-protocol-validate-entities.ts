@@ -4,8 +4,10 @@ import {
   leasePhaseWords,
   packageDispositionWords,
   reviewFindingCategoryWords,
+  reviewDecisionCheckStatusWords,
   reviewFindingDispositionWords,
   reviewFindingLabelWords,
+  reviewModeWords,
   reviewReverifyModeWords,
   reviewVerdictWords,
   taskStatusWords,
@@ -508,7 +510,14 @@ export function review(value: unknown): boolean {
     "contentDigest",
     "reviewedAt",
   ];
-  const optionalFields = ["submissionDigest", "findings", "resolutions"];
+  const optionalFields = [
+    "submissionDigest",
+    "findings",
+    "resolutions",
+    "decisionChecks",
+    "reviewMode",
+    "reviewModeReason",
+  ];
   const validFinding = (finding: unknown): boolean => {
     if (!isJsonObject(finding)) return false;
     const fields = ["findingId", "blocking", "text"],
@@ -539,6 +548,13 @@ export function review(value: unknown): boolean {
     nonEmpty(resolution.reviewId) &&
     nonEmpty(resolution.findingId) &&
     (resolution.resolution === "upheld" || resolution.resolution === "withdrawn");
+  const validDecisionCheck = (check: unknown): boolean =>
+    isJsonObject(check) &&
+    exactRecord(check, check.rationale === undefined ? ["ref", "status"] : ["ref", "status", "rationale"]) &&
+    nonEmpty(check.ref) &&
+    reviewDecisionCheckStatusWords.includes(check.status as (typeof reviewDecisionCheckStatusWords)[number]) &&
+    (check.status !== "not_applicable" || nonEmpty(check.rationale)) &&
+    (check.rationale === undefined || nonEmpty(check.rationale));
   return (
     recordWith(value, fields) &&
     Object.keys(value).every((field) => fields.includes(field) || optionalFields.includes(field)) &&
@@ -559,7 +575,13 @@ export function review(value: unknown): boolean {
     digest(value.contentDigest) &&
     (value.submissionDigest === undefined || digest(value.submissionDigest)) &&
     (value.findings === undefined || (Array.isArray(value.findings) && value.findings.every(validFinding))) &&
-    (value.resolutions === undefined || (Array.isArray(value.resolutions) && value.resolutions.every(validResolution)))
+    (value.resolutions === undefined ||
+      (Array.isArray(value.resolutions) && value.resolutions.every(validResolution))) &&
+    (value.decisionChecks === undefined ||
+      (Array.isArray(value.decisionChecks) && value.decisionChecks.every(validDecisionCheck))) &&
+    (value.reviewMode === undefined ||
+      reviewModeWords.includes(value.reviewMode as (typeof reviewModeWords)[number])) &&
+    (value.reviewModeReason === undefined || (value.reviewMode === "full" && nonEmpty(value.reviewModeReason)))
   );
 }
 

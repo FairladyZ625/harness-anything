@@ -147,7 +147,7 @@ test("an executable ledger entry is copied with the sibling modules it imports",
 
   // A script is executed from its directory: `./helper.mjs` is part of the entry, so a copy that
   // takes only run.mjs is not a runnable entry. This is the isolated-test dispatcher's failure
-  // shape (dispatch-isolated-test.mjs next to test-resources.mjs and the queue/server files).
+  // shape (dispatch-isolated-test.mjs next to test-resources.mjs and the queue files).
   const workerEntry = workerLedgerPath(root, worktree.cwd, canonicalEntry);
   assert.notEqual(workerEntry, canonicalEntry);
   assert.equal(readFileSync(workerEntry, "utf8"), 'import "./helper.mjs";\n');

@@ -10,7 +10,7 @@ stateful workflow.
 
 | Command | What it does |
 |---|---|
-| `ha init` | Create the `harness/` ledger layout and its private nested git repository. |
+| `ha init` | Create the `harness/` ledger layout. Standalone SQLite initializes a private nested Git repository; Fleet materializes the ledger without one. |
 | `ha task create --title <title>` | Create a new task package. Add `--work <id>` to file it under a work. |
 | `ha task list` | List task packages, with status / search / parent filters. |
 | `ha task show <id>` | Show one task with projected status, metadata, hierarchy, relation edges, and fact anchors. |
@@ -197,7 +197,7 @@ A dispatched worker in that worktree publishes through the daemon, not with a
 personal Git login:
 
 ```bash
-ha task submit <task-id>      # freeze the delivery before publication
+ha task complete <task-id>    # prepare the delivery, review, and completion state
 ha task push <task-id> --body-file <path> # create/update the PR with repository-authored Markdown
 gh pr checks <task-id> --watch  # block until the PR head's checks settle
 ```

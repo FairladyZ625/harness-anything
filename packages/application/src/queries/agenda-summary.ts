@@ -60,6 +60,8 @@ export function renderAgendaSummary(
     | "answeredForYou"
     | "attentionItems"
     | "inFlight"
+    | "surfaceOverlaps"
+    | "surfaceOverlapsTruncated"
     | "awaitingRestart"
     | "awaitingRework"
     | "awaitingAdjudication"
@@ -115,9 +117,8 @@ export function renderAgendaSummary(
           (row.options.length
             ? `\n  选项: ${row.options.map((option, index) => `${String(index + 1)}. ${option}`).join("；")}`
             : "") +
-          // 有选项的是 worker ruling，答复走续跑；无选项的是事故回执，人工裁决也可显式关闭。
-          (row.options.length
-            ? `\n  下一步: ha agent run <agent-id> --resume-dispatch ${row.dispatchId} --prompt "<答复>"`
+          (row.rulingPath
+            ? `\n  下一步: ha task escalation resolve ${row.taskId} --dispatch-id ${row.dispatchId} --answer "<答复>"`
             : `\n  下一步: ha agent run <agent-id> --resume-dispatch ${row.dispatchId} --prompt "<答复>"` +
               `；或关闭: ha runtime incident-dismiss ${row.dispatchId} --reason "<理由>"`),
     section = (title: string, filter: string, rows: readonly string[], total = rows.length) =>
@@ -185,6 +186,19 @@ export function renderAgendaSummary(
       "无人值守派工的提问需要裁决；守卫升级不是提问，按 reason 里的 Next 命令重派或换身份",
       (groups.awaitingRuling ?? []).map(rulingLine),
     ),
+    ...((groups.surfaceOverlaps?.length ?? 0) > 0
+      ? [
+          section(
+            "在制写面重叠",
+            "active 任务的 task_plan 写面相交；路径与置信度来自有界只读摘要",
+            groups.surfaceOverlaps!.map(
+              (row) =>
+                `- ${row.taskId} ${row.title} ↔ ${row.targetTaskId} ${row.targetTitle}（${row.confidence}: ${row.paths.join(", ")}）`,
+            ),
+          ),
+        ]
+      : []),
+    ...(groups.surfaceOverlapsTruncated ? ["在制写面重叠已截断：仅显示有界候选与结果。"] : []),
     section(
       "在飞线",
       "status=active 且（有 lease，或 active execution 上仍有存活 dispatch/runtime）；只需等",
@@ -207,7 +221,7 @@ export function renderAgendaSummary(
     ),
     section(
       "评审中",
-      "status=in_review 且有未被 approved 覆盖的 submitted execution；评审报告就绪后 ha task review-consent，评审未出只需等",
+      "status=in_review 且有未被 approved 覆盖的 submitted execution；评审报告就绪后 ha task complete <id> --consent，评审未出只需等待",
       groups.underReview.map(executionLine),
     ),
     section(

@@ -118,7 +118,6 @@ test(
     git(edgeRoot, "config", "user.name", "Fleet Test");
     git(edgeRoot, "config", "user.email", "fleet@example.invalid");
     const config = {
-      schema: "fleet-edge-config/v1",
       host: "127.0.0.1",
       port: center.port,
       caPath: f.certFile,
@@ -956,15 +955,7 @@ test(
       packet,
     ]);
     assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
-    const consent = await reviewCli([
-      "task",
-      "review-consent",
-      taskId,
-      "--execution-id",
-      f.subject.executionId,
-      "--review-id",
-      `review-${reviewDispatch}`,
-    ]);
+    const consent = await reviewCli(["task", "complete", taskId, "--consent"]);
     assert.equal(consent.code, "execution_credential_rejected", JSON.stringify(consent));
     writeFileSync(path.join(f.root, `${reviewRuntime}.finish`), "finish");
     const reviewSettled = await waitForArrival(async () => {

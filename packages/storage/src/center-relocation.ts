@@ -407,7 +407,7 @@ function bundleSidecarEntry(entryPath: string): boolean {
 }
 
 export function stageCenterRelocation(input: StageCenterRelocationInput): LedgerBackupStage {
-  return stageLedgerBackup({ rootInput: input.rootInput, backupDir: input.bundleDir });
+  return stageLedgerBackup({ fleetView: true, rootInput: input.rootInput, backupDir: input.bundleDir });
 }
 
 export async function exportCenterRelocation(
@@ -421,9 +421,10 @@ export async function exportCenterRelocation(
     payloadRoot = path.join(resolvedBundleDir, "payload");
   if (input.userRoot) enterCenterMigrating(input.userRoot, input.repoId, input.writerEpoch, input.now);
   try {
-    // Phase 2 (inside CENTER_MIGRATING freeze): drain RepoCell + Git outbox, then capture delta + VACUUM INTO.
+    // Phase 2 (inside CENTER_MIGRATING freeze): drain the repository writer, then capture delta + VACUUM INTO.
     await input.freezeAndDrain?.();
     createLedgerBackup({
+      fleetView: true,
       rootInput: input.rootInput,
       backupDir: resolvedBundleDir,
       stage,
@@ -553,7 +554,9 @@ export async function importCenterRelocation(input: ImportCenterRelocationInput)
   }
 
   const restoredRoot = path.resolve(input.destinationRoot),
-    workspaceEntries = manifest.files.filter((entry) => !bundleSidecarEntry(entry.path));
+    workspaceEntries = manifest.files.filter(
+      (entry) => !bundleSidecarEntry(entry.path) && !entry.path.toLowerCase().split("/").includes(".git"),
+    );
   let copiedSlotsPath: string | null = null;
   localLedgerBackupFileSystem.mkdir(restoredRoot, { recursive: true });
   try {

@@ -1,9 +1,15 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
+import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
+import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
+import { defaultLifecycleTaskProjectionPath, makeTaskProjection } from "@harness-anything/storage/projection";
+import { removeTempRepository } from "../../fixtures/remove-temp-repository.ts";
 import { runAudit, runAuditCli } from "../audit.mjs";
 import { runCli } from "../cli.mjs";
 import { findRetroPrivateLeakage } from "../lib/sanitize.mjs";
@@ -414,4 +420,162 @@ test("cli.mjs wires audit and prune help and fail-closed invalid argument codes"
     2,
     "missing --audit file must exit 2",
   );
+});
+
+function seedTaskProjectionDb(rootDir, projectionPath, events) {
+  mkdirSync(path.dirname(projectionPath), { recursive: true });
+  const head =
+    events.length > 0
+      ? { revision: events.length, eventDigest: `sha256:${String(events.length).padStart(64, "a")}` }
+      : null;
+  const projection = makeTaskProjection({
+    rootDir,
+    projectionPath,
+    eventStore: {
+      readHead: () => head,
+      readBatch: () => ({ events: [], nextCursor: null, hasMore: false, head }),
+      readEventsByRevisions: () => new Map(),
+    },
+  });
+  try {
+    for (const event of events) projection.apply(event);
+  } finally {
+    projection.close();
+  }
+}
+
+function makeTaskCreatedEvent(revision, taskId, status) {
+  return {
+    schema: "task-event/v1",
+    eventId: `event-${revision}`,
+    workspaceRevision: revision,
+    opId: `op-${revision}`,
+    taskId,
+    type: "task_created",
+    actor: { principal: { personId: "person-1" }, executor: { kind: "agent", id: "codex" } },
+    source: "local",
+    occurredAt: "2026-11-24T12:00:00.000Z",
+    payload: {
+      task: {
+        schema: "task/v2",
+        taskId,
+        title: `Projection task ${taskId}`,
+        taskClass: "standard",
+        status,
+        graph: REPLAY_TASK_GRAPH,
+        currentNode: "implementation",
+        iteration: 1,
+        createdBy: { principal: { personId: "person-1" }, executor: { kind: "agent", id: "codex" } },
+        createdAt: "2026-11-24T10:00:00.000Z",
+        ...(status === "done" ? { completedAt: "2026-11-24T12:00:00.000Z" } : {}),
+        completionGateIds: [],
+        presetSnapshotDigest: null,
+        pinned: false,
+      },
+    },
+  };
+}
+
+test("remote-edge audit reads live replica generation instead of stale local cache and fails closed when current.json is absent", async () => {
+  const dir = makeTempDir("ha-retro-audit-edge-");
+  const priorUserRoot = process.env.HARNESS_DAEMON_USER_ROOT;
+  try {
+    const parentRoot = path.join(dir, "parent-workspace");
+    mkdirSync(path.join(parentRoot, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(parentRoot, "harness/harness.yaml"),
+      "schema: harness-anything/v1\nname: parent\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    );
+    const repoRoot = path.join(parentRoot, "edge-repo");
+    createFakeRepo(repoRoot);
+    mkdirSync(path.join(repoRoot, "harness"), { recursive: true });
+    writeFileSync(
+      path.join(repoRoot, "harness/harness.yaml"),
+      "schema: harness-anything/v1\nname: edge\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
+    );
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: repoRoot }).status, 0);
+
+    const staleTaskId = "task_" + "1".repeat(26);
+    const liveTaskId = "task_" + "2".repeat(26);
+    // Stale pre-migration local cache: marks liveTaskId absent and staleTaskId done.
+    seedTaskProjectionDb(repoRoot, defaultLifecycleTaskProjectionPath(repoRoot), [
+      makeTaskCreatedEvent(1, staleTaskId, "done"),
+    ]);
+
+    const userRoot = path.join(dir, "user-root");
+    process.env.HARNESS_DAEMON_USER_ROOT = userRoot;
+    writeDaemonRegistryRepo({
+      userRoot,
+      canonicalRoot: repoRoot,
+      repoId: "retro-edge-repo",
+      mode: "remote-edge",
+      authoredBranch: "main",
+      createConvenienceLinks: false,
+    });
+
+    const viewRoot = path.join(parentRoot, "canonical-view");
+    const replicaViews = path.join(userRoot, "fleet", "replica-views");
+    mkdirSync(replicaViews, { recursive: true });
+    writeFileSync(
+      path.join(replicaViews, "retro-edge-repo.json"),
+      JSON.stringify({
+        schema: "fleet-edge-replica-view/v1",
+        repoId: "retro-edge-repo",
+        nodeId: "node-edge",
+        viewRoot,
+      }),
+    );
+
+    const viewDir = path.join(viewRoot, "repos", "retro-edge-repo", "views", "node-edge");
+    const generationRoot = path.join(viewDir, "generations", "gen-live-001");
+    seedTaskProjectionDb(generationRoot, path.join(generationRoot, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite"), [
+      makeTaskCreatedEvent(1, staleTaskId, "active"),
+      makeTaskCreatedEvent(2, liveTaskId, "done"),
+    ]);
+    const pointerPath = path.join(viewDir, "current.json");
+    writeFileSync(pointerPath, JSON.stringify({ id: "gen-live-001", metadata: { schema: "fleet-basebackup/v4" } }));
+
+    const quarantinePath = path.join(dir, "quarantine.json");
+    writeFileSync(
+      quarantinePath,
+      JSON.stringify({
+        tests: [
+          { test: "packages/daemon/test/live.test.ts", ownerTask: liveTaskId, quarantinedAt: "2026-11-20" },
+          { test: "packages/daemon/test/stale.test.ts", ownerTask: staleTaskId, quarantinedAt: "2026-11-20" },
+        ],
+      }),
+    );
+
+    const liveAudit = await runAudit({
+      repoRoot,
+      quarantinePath,
+      now: "2026-11-25T00:00:00.000Z",
+      sinceDays: 7,
+    });
+    assert.deepEqual(
+      liveAudit.report.quarantineAudit.closedOwnerTasks.map((entry) => entry.ownerTask),
+      [liveTaskId],
+      "audit must read live replica statuses (liveTaskId=done, staleTaskId=active) instead of stale local cache",
+    );
+    assert.equal(liveAudit.report.taskBaselines.completedCount, 1);
+
+    // Fail-closed negative control: removing current.json on remote-edge must fail closed rather than
+    // falling back to repoRoot/.harness/cache/task.sqlite.
+    rmSync(pointerPath);
+    assert.throws(
+      () => runAudit({ repoRoot, quarantinePath, now: "2026-11-25T00:00:00.000Z", sinceDays: 7 }),
+      (error) => error?.code === "projection_not_found",
+    );
+    assert.equal(
+      await runAuditCli(["--repo-root", repoRoot, "--quarantine-path", quarantinePath], {
+        stdout: () => {},
+        stderr: () => {},
+      }),
+      2,
+    );
+  } finally {
+    if (priorUserRoot === undefined) delete process.env.HARNESS_DAEMON_USER_ROOT;
+    else process.env.HARNESS_DAEMON_USER_ROOT = priorUserRoot;
+    removeTempRepository(dir);
+  }
 });

@@ -706,248 +706,255 @@ test("PG and SQLite projections agree on lifecycle judgments, graphs, entities, 
     await withTempStoreAsync(async (rootDir) => {
       initRepo(rootDir);
       writeFileSync(join(rootDir, "harness", "harness.yaml"), QUERY_SETTINGS_BASE);
-      const sqliteEvents = makeTaskEventStore({ repoId: "projection-parity", rootDir });
-      for (const value of canonicalBundles) sqliteEvents.append(value);
-      const sqliteProjection = makeTaskProjection({ rootDir, eventStore: sqliteEvents });
-      sqliteProjection.catchUp();
-      const pgRoot = join(rootDir, "postgres-only");
-      const queryReader = makeTaskProjectionReader({
-        rootDir: pgRoot,
-        repoId,
-        storage: { backend: "postgres", connectionString: runtimeConnectionString, scope: projectionScope },
-      });
-      const allQueries = makeTaskProjectionReader({
-        repoId,
-        storage: {
-          backend: "postgres",
-          connectionString: runtimeConnectionString,
-          scope: { ...projectionScope, readers: [] },
-        },
-      });
+      const sqliteEvents = makeTaskEventStore({ repoId: "projection-parity", rootDir }),
+        sqliteProjection = makeTaskProjection({ rootDir, eventStore: sqliteEvents });
       try {
-        queryReader.withSession((queries) => assertRuntimeQueryParity(queries, sqliteProjection));
-        allQueries.withSession((queries) => assertTaskIndexQueryParity(queries, sqliteProjection));
-        allQueries.withSession((queries) => assertRelationQueryParity(queries, sqliteProjection));
-        allQueries.withSession((queries) => assertTaskEventQueryParity(queries, sqliteProjection));
-        allQueries.withSession((queries) => assertValueQueryParity(queries, sqliteProjection));
-        allQueries.withSession((queries) => assertCompleteQueryParity(queries, sqliteProjection));
-        await withPostgresTransaction(
-          runtimePool,
-          async (client) => {
-            const { rows } = await client.query<{ event_json: string }>(
-              "SELECT event_json FROM ha_events WHERE op_id='operation-legacy-review-0'",
-            );
-            assert.equal(
-              JSON.parse(rows[0]!.event_json).payload.dispatchKey,
-              `task-review:task-parity:execution-parity:2:sha256:${"a".repeat(64)}`,
-            );
-          },
-          projectionScope,
-        );
-        await assertPgReaderBridge(
-          queryReader,
-          sqliteProjection,
-          runtimePool,
-          runtimeConnectionString,
-          projectionScope,
+        for (const value of canonicalBundles) sqliteEvents.append(value);
+        sqliteProjection.catchUp();
+        const pgRoot = join(rootDir, "postgres-only");
+        const queryReader = makeTaskProjectionReader({
+          rootDir: pgRoot,
           repoId,
-        );
-        queryReader.withSession((queries) => assertRecoveryQueryContract(queries));
-        assertRecoveryQueryContract(sqliteProjection);
-        assert.equal(existsSync(pgRoot), false);
-        const leaseCase = leaseCases[0]!;
-        const pgRead = queryReader.withSession((queries) => ({
-          cut: queries.readCut(),
-          snapshot: queries.read("task-parity").snapshot,
-          tasks: queries.list({ taskIds: ["task-parity"] }).rows,
-          decision: queries.readDecision("dec_PG_PARITY"),
-          fact: queries.readFact("F-11111111"),
-          decisions: queries.readDecisions(["dec_PG_PARITY"]),
-          decisionList: queries.listDecisions({}),
-          facts: queries.searchFacts({ query: "alpha" }),
-          agenda: queries.listDecisionAgendaPage({ state: "in_effect", limit: 10 }),
-          taskLease: queries.currentLease(leaseCase.taskId, "2026-08-11T00:30:00.000Z"),
-          executionLease: queries.currentLeaseForExecution(leaseCase.executionId, "2026-08-11T00:30:00.000Z"),
-          canonicalEvents: queries.readCanonicalEvents(0, 500),
-          scheduleEvents: queries.readScheduleEvents(),
-          reckoningEvents: queries.readReckoningEvents({
-            type: "fact_recorded",
-            after: "2026-01-01T00:00:00.000Z",
-            before: "2026-12-31T23:59:59.999Z",
-          }),
-          scheduleOutputEvents: queries.readScheduleOutputEvents(["missing-runtime-session"]),
-          runtimeSessionEvents: queries.readRuntimeSessionEvents("missing-runtime-session", 0, 50),
-          eventList: queries.readEventList({
-            type: event.type,
-            actor: event.actor.principal.personId,
-            after: event.occurredAt,
-            limit: 10,
-          }),
-          eventListByExecutor: queries.readEventList({ actor: event.actor.executor!.id, limit: 10 }),
-          eventListByFullEntityRef: queries.readEventList({ entity: `task/${event.taskId}`, limit: 10 }),
-          eventListByEntityId: queries.readEventList({ entity: event.taskId, limit: 10 }),
-          eventWitness: queries.readEventWitness(event.workspaceRevision),
-          eventSummaries: queries.readEventSummaries(0, expectedRevision),
-          operation: queries.readOperation(event.opId),
-          taskOperation: queries.readTaskOperation(event.opId),
-        }));
-        assert.deepEqual(pgRead.cut, sqliteProjection.readCut());
-        assert.deepEqual(pgRead.snapshot, sqliteProjection.read("task-parity").snapshot);
-        assert.deepEqual(pgRead.tasks, sqliteProjection.list({ taskIds: ["task-parity"] }).rows);
-        assert.deepEqual(pgRead.decision, sqliteProjection.readDecision("dec_PG_PARITY"));
-        assert.deepEqual(pgRead.fact, sqliteProjection.readFact("F-11111111"));
-        assert.deepEqual(pgRead.decisions, sqliteProjection.readDecisions(["dec_PG_PARITY"]));
-        assert.deepEqual(pgRead.decisionList, sqliteProjection.listDecisions({}));
-        assert.deepEqual(pgRead.facts, sqliteProjection.searchFacts({ query: "alpha" }));
-        assert.deepEqual(pgRead.agenda, sqliteProjection.listDecisionAgendaPage({ state: "in_effect", limit: 10 }));
-        assert.deepEqual(pgRead.taskLease, sqliteProjection.currentLease(leaseCase.taskId, "2026-08-11T00:30:00.000Z"));
-        assert.deepEqual(
-          pgRead.executionLease,
-          sqliteProjection.currentLeaseForExecution(leaseCase.executionId, "2026-08-11T00:30:00.000Z"),
-        );
-        const sqliteCanonicalEvents = sqliteProjection.readCanonicalEvents(0, 500);
-        assert.deepEqual(pgRead.canonicalEvents, sqliteCanonicalEvents);
-        assert.deepEqual(pgRead.scheduleEvents, sqliteProjection.readScheduleEvents());
-        assert.deepEqual(
-          pgRead.reckoningEvents,
-          sqliteProjection.readReckoningEvents({
-            type: "fact_recorded",
-            after: "2026-01-01T00:00:00.000Z",
-            before: "2026-12-31T23:59:59.999Z",
-          }),
-        );
-        assert.deepEqual(
-          pgRead.scheduleOutputEvents,
-          sqliteProjection.readScheduleOutputEvents(["missing-runtime-session"]),
-        );
-        assert.deepEqual(
-          pgRead.runtimeSessionEvents,
-          sqliteProjection.readRuntimeSessionEvents("missing-runtime-session", 0, 50),
-        );
-        assert.deepEqual(
-          pgRead.eventList,
-          sqliteProjection.readEventList({
-            type: event.type,
-            actor: event.actor.principal.personId,
-            after: event.occurredAt,
-            limit: 10,
-          }),
-        );
-        assert.deepEqual(
-          pgRead.eventListByExecutor,
-          sqliteProjection.readEventList({ actor: event.actor.executor!.id, limit: 10 }),
-        );
-        assert.deepEqual(
-          pgRead.eventListByFullEntityRef,
-          sqliteProjection.readEventList({ entity: `task/${event.taskId}`, limit: 10 }),
-        );
-        assert.deepEqual(
-          pgRead.eventListByEntityId,
-          sqliteProjection.readEventList({ entity: event.taskId, limit: 10 }),
-        );
-        assert.deepEqual(pgRead.eventWitness, sqliteProjection.readEventWitness(event.workspaceRevision));
-        assert.deepEqual(pgRead.eventSummaries, sqliteProjection.readEventSummaries(0, expectedRevision));
-        assert.deepEqual(pgRead.operation, sqliteProjection.readOperation(event.opId));
-        assert.deepEqual(pgRead.taskOperation, sqliteProjection.readTaskOperation(event.opId));
-      } finally {
-        allQueries.close();
-        queryReader.close();
-      }
-      const sqliteEntities = createEntityStore(sqliteEvents),
-        sqliteSnapshots = sqliteProjection.list({
-          taskIds: postgresSnapshotsBeforeRebuild.rows.map((row) => row.taskId),
+          storage: { backend: "postgres", connectionString: runtimeConnectionString, scope: projectionScope },
         });
-      await assertLifecycleParity(source, sqliteProjection, "task-parity");
-      await assertLifecycleParity(source, sqliteProjection, "task-gated-parity");
-      assert.equal((await source.readSnapshot("task-gated-parity"))!.gateWitnesses.length, 1);
-      const unrestrictedSource = createPgTaskProjectionSource({
-        pool: runtimePool,
-        repoId,
-        scope: { ...projectionScope, readers: [] },
-      });
-      const relationsPg = await unrestrictedSource.readRelations(),
-        relationsSqlite = sqliteProjection.readRelationQuery({});
-      assert.deepEqual(relationsPg.rows, relationsSqlite.rows);
-      assert.deepEqual(
-        (await source.readRelations({ taskOwned: true })).rows,
-        sqliteProjection.readTaskRelations().rows,
-      );
-      assert.deepEqual(
-        blockingOf(
-          [
-            { taskId: "task-blocked", status: (await source.readSnapshot("task-blocked"))!.task!.status },
-            { taskId: "task-blocker", status: (await source.readSnapshot("task-blocker"))!.task!.status },
-          ],
-          relationsPg.rows,
-        ),
-        blockingOf(
-          [
-            { taskId: "task-blocked", status: sqliteProjection.read("task-blocked").snapshot.task!.status },
-            { taskId: "task-blocker", status: sqliteProjection.read("task-blocker").snapshot.task!.status },
-          ],
-          relationsSqlite.rows,
-        ),
-      );
-      await unrestrictedSource.close();
-      assert.deepEqual(await source.list(), {
-        ...sqliteSnapshots,
-        status: "ready",
-        watermark: expectedRevision - 1,
-        sourceRevision: expectedRevision - 1,
-      });
-      assert.deepEqual(
-        (await source.list({ taskIds: ["task-work-root"], presentationStatus: true })).rows,
-        sqliteProjection.list({ taskIds: ["task-work-root"], presentationStatus: true }).rows,
-      );
-      assert.deepEqual((await source.searchFacts({})).facts, sqliteProjection.searchFacts({}).facts);
-      assert.deepEqual(
-        (await source.searchFacts({ memoryClass: "semantic" })).facts,
-        sqliteProjection.searchFacts({ memoryClass: "semantic" }).facts,
-      );
-      assert.deepEqual(await source.readDecision("dec_PG_PARITY"), sqliteProjection.readDecision("dec_PG_PARITY"));
-      assert.deepEqual(
-        (await source.listDecisionAgendaPage({ state: "in_effect", limit: 10 })).decisions,
-        sqliteProjection.listDecisionAgendaPage({ state: "in_effect", limit: 10 }).decisions,
-      );
-      const pgAgent = await entities.get("agent", "replay-agent");
-      const { extensionMetadata: _extensionMetadata, ...canonicalPgAgent } = pgAgent!;
-      assert.deepEqual(sqliteEntities.get("agent", "replay-agent"), canonicalPgAgent);
-      assert.equal(await sqliteEntities.get("agent", "deleted-agent"), null);
-      assert.equal((await sqliteEntities.get("agent", "retired-agent"))?.value.lifecycleState, "retired");
-      const { extensionMetadata: _retiredMetadata, ...retiredPgAgent } = (await entities.get(
-        "agent",
-        "retired-agent",
-      ))!;
-      assert.deepEqual(sqliteEntities.get("agent", "retired-agent"), retiredPgAgent);
-      assert.equal(
-        (await source.list({ taskIds: ["task-parity"], updatedAfter: "2026-08-11T00:00:00.000Z" })).rows.length,
-        1,
-      );
-      assert.deepEqual(
-        (await source.list({ limit: 2, pinnedFirst: true })).rows.map((row) => row.taskId),
-        sqliteProjection.list({ limit: 2, pinnedFirst: true }).rows.map((row) => row.taskId),
-      );
-      assert.deepEqual(
-        (await source.list({ limit: 2, pinnedFirst: true })).page,
-        sqliteProjection.list({ limit: 2, pinnedFirst: true }).page,
-      );
-      assert.throws(() => sqliteProjection.list({ limit: 0 }), /query page limit must be an integer/u);
-      assert.throws(() => sqliteProjection.list({ limit: 1.5 }), /query page limit must be an integer/u);
-      process.stdout.write(
-        "PG_SQLITE_PARITY snapshots gateWitnesses reviews consents closeoutReadiness taskBoardPlacement blockingOf equal\n",
-      );
-      releasedLeases = canonicalLeaseOracle(sqliteProjection, leaseCases);
-      await t.test("R10 canonical submit, release, renewal, amendment and retirement agree", () =>
-        assertCanonicalLeaseReads(source, releasedLeases),
-      );
-      await t.test("R10 lease phases and explicit time agree", () =>
-        assertLeaseQueryParity(source, sqliteProjection, runtimePool, projectionScope),
-      );
-      await t.test("R11 literal Unicode text search agrees", () => assertTextQueryParity(source, sqliteProjection));
-      await t.test("R12 agenda ordering, cursors and limits agree", () =>
-        assertAgendaQueryParity(source, sqliteProjection),
-      );
-      sqliteProjection.close();
+        const allQueries = makeTaskProjectionReader({
+          repoId,
+          storage: {
+            backend: "postgres",
+            connectionString: runtimeConnectionString,
+            scope: { ...projectionScope, readers: [] },
+          },
+        });
+        try {
+          queryReader.withSession((queries) => assertRuntimeQueryParity(queries, sqliteProjection));
+          allQueries.withSession((queries) => assertTaskIndexQueryParity(queries, sqliteProjection));
+          allQueries.withSession((queries) => assertRelationQueryParity(queries, sqliteProjection));
+          allQueries.withSession((queries) => assertTaskEventQueryParity(queries, sqliteProjection));
+          allQueries.withSession((queries) => assertValueQueryParity(queries, sqliteProjection));
+          allQueries.withSession((queries) => assertCompleteQueryParity(queries, sqliteProjection));
+          await withPostgresTransaction(
+            runtimePool,
+            async (client) => {
+              const { rows } = await client.query<{ event_json: string }>(
+                "SELECT event_json FROM ha_events WHERE op_id='operation-legacy-review-0'",
+              );
+              assert.equal(
+                JSON.parse(rows[0]!.event_json).payload.dispatchKey,
+                `task-review:task-parity:execution-parity:2:sha256:${"a".repeat(64)}`,
+              );
+            },
+            projectionScope,
+          );
+          await assertPgReaderBridge(
+            queryReader,
+            sqliteProjection,
+            runtimePool,
+            runtimeConnectionString,
+            projectionScope,
+            repoId,
+          );
+          queryReader.withSession((queries) => assertRecoveryQueryContract(queries));
+          assertRecoveryQueryContract(sqliteProjection);
+          assert.equal(existsSync(pgRoot), false);
+          const leaseCase = leaseCases[0]!;
+          const pgRead = queryReader.withSession((queries) => ({
+            cut: queries.readCut(),
+            snapshot: queries.read("task-parity").snapshot,
+            tasks: queries.list({ taskIds: ["task-parity"] }).rows,
+            decision: queries.readDecision("dec_PG_PARITY"),
+            fact: queries.readFact("F-11111111"),
+            decisions: queries.readDecisions(["dec_PG_PARITY"]),
+            decisionList: queries.listDecisions({}),
+            facts: queries.searchFacts({ query: "alpha" }),
+            agenda: queries.listDecisionAgendaPage({ state: "in_effect", limit: 10 }),
+            taskLease: queries.currentLease(leaseCase.taskId, "2026-08-11T00:30:00.000Z"),
+            executionLease: queries.currentLeaseForExecution(leaseCase.executionId, "2026-08-11T00:30:00.000Z"),
+            canonicalEvents: queries.readCanonicalEvents(0, 500),
+            scheduleEvents: queries.readScheduleEvents(),
+            reckoningEvents: queries.readReckoningEvents({
+              type: "fact_recorded",
+              after: "2026-01-01T00:00:00.000Z",
+              before: "2026-12-31T23:59:59.999Z",
+            }),
+            scheduleOutputEvents: queries.readScheduleOutputEvents(["missing-runtime-session"]),
+            runtimeSessionEvents: queries.readRuntimeSessionEvents("missing-runtime-session", 0, 50),
+            eventList: queries.readEventList({
+              type: event.type,
+              actor: event.actor.principal.personId,
+              after: event.occurredAt,
+              limit: 10,
+            }),
+            eventListByExecutor: queries.readEventList({ actor: event.actor.executor!.id, limit: 10 }),
+            eventListByFullEntityRef: queries.readEventList({ entity: `task/${event.taskId}`, limit: 10 }),
+            eventListByEntityId: queries.readEventList({ entity: event.taskId, limit: 10 }),
+            eventWitness: queries.readEventWitness(event.workspaceRevision),
+            eventSummaries: queries.readEventSummaries(0, expectedRevision),
+            operation: queries.readOperation(event.opId),
+            taskOperation: queries.readTaskOperation(event.opId),
+          }));
+          assert.deepEqual(pgRead.cut, sqliteProjection.readCut());
+          assert.deepEqual(pgRead.snapshot, sqliteProjection.read("task-parity").snapshot);
+          assert.deepEqual(pgRead.tasks, sqliteProjection.list({ taskIds: ["task-parity"] }).rows);
+          assert.deepEqual(pgRead.decision, sqliteProjection.readDecision("dec_PG_PARITY"));
+          assert.deepEqual(pgRead.fact, sqliteProjection.readFact("F-11111111"));
+          assert.deepEqual(pgRead.decisions, sqliteProjection.readDecisions(["dec_PG_PARITY"]));
+          assert.deepEqual(pgRead.decisionList, sqliteProjection.listDecisions({}));
+          assert.deepEqual(pgRead.facts, sqliteProjection.searchFacts({ query: "alpha" }));
+          assert.deepEqual(pgRead.agenda, sqliteProjection.listDecisionAgendaPage({ state: "in_effect", limit: 10 }));
+          assert.deepEqual(
+            pgRead.taskLease,
+            sqliteProjection.currentLease(leaseCase.taskId, "2026-08-11T00:30:00.000Z"),
+          );
+          assert.deepEqual(
+            pgRead.executionLease,
+            sqliteProjection.currentLeaseForExecution(leaseCase.executionId, "2026-08-11T00:30:00.000Z"),
+          );
+          const sqliteCanonicalEvents = sqliteProjection.readCanonicalEvents(0, 500);
+          assert.deepEqual(pgRead.canonicalEvents, sqliteCanonicalEvents);
+          assert.deepEqual(pgRead.scheduleEvents, sqliteProjection.readScheduleEvents());
+          assert.deepEqual(
+            pgRead.reckoningEvents,
+            sqliteProjection.readReckoningEvents({
+              type: "fact_recorded",
+              after: "2026-01-01T00:00:00.000Z",
+              before: "2026-12-31T23:59:59.999Z",
+            }),
+          );
+          assert.deepEqual(
+            pgRead.scheduleOutputEvents,
+            sqliteProjection.readScheduleOutputEvents(["missing-runtime-session"]),
+          );
+          assert.deepEqual(
+            pgRead.runtimeSessionEvents,
+            sqliteProjection.readRuntimeSessionEvents("missing-runtime-session", 0, 50),
+          );
+          assert.deepEqual(
+            pgRead.eventList,
+            sqliteProjection.readEventList({
+              type: event.type,
+              actor: event.actor.principal.personId,
+              after: event.occurredAt,
+              limit: 10,
+            }),
+          );
+          assert.deepEqual(
+            pgRead.eventListByExecutor,
+            sqliteProjection.readEventList({ actor: event.actor.executor!.id, limit: 10 }),
+          );
+          assert.deepEqual(
+            pgRead.eventListByFullEntityRef,
+            sqliteProjection.readEventList({ entity: `task/${event.taskId}`, limit: 10 }),
+          );
+          assert.deepEqual(
+            pgRead.eventListByEntityId,
+            sqliteProjection.readEventList({ entity: event.taskId, limit: 10 }),
+          );
+          assert.deepEqual(pgRead.eventWitness, sqliteProjection.readEventWitness(event.workspaceRevision));
+          assert.deepEqual(pgRead.eventSummaries, sqliteProjection.readEventSummaries(0, expectedRevision));
+          assert.deepEqual(pgRead.operation, sqliteProjection.readOperation(event.opId));
+          assert.deepEqual(pgRead.taskOperation, sqliteProjection.readTaskOperation(event.opId));
+        } finally {
+          allQueries.close();
+          queryReader.close();
+        }
+        const sqliteEntities = createEntityStore(sqliteEvents),
+          sqliteSnapshots = sqliteProjection.list({
+            taskIds: postgresSnapshotsBeforeRebuild.rows.map((row) => row.taskId),
+          });
+        await assertLifecycleParity(source, sqliteProjection, "task-parity");
+        await assertLifecycleParity(source, sqliteProjection, "task-gated-parity");
+        assert.equal((await source.readSnapshot("task-gated-parity"))!.gateWitnesses.length, 1);
+        const unrestrictedSource = createPgTaskProjectionSource({
+          pool: runtimePool,
+          repoId,
+          scope: { ...projectionScope, readers: [] },
+        });
+        const relationsPg = await unrestrictedSource.readRelations(),
+          relationsSqlite = sqliteProjection.readRelationQuery({});
+        assert.deepEqual(relationsPg.rows, relationsSqlite.rows);
+        assert.deepEqual(
+          (await source.readRelations({ taskOwned: true })).rows,
+          sqliteProjection.readTaskRelations().rows,
+        );
+        assert.deepEqual(
+          blockingOf(
+            [
+              { taskId: "task-blocked", status: (await source.readSnapshot("task-blocked"))!.task!.status },
+              { taskId: "task-blocker", status: (await source.readSnapshot("task-blocker"))!.task!.status },
+            ],
+            relationsPg.rows,
+          ),
+          blockingOf(
+            [
+              { taskId: "task-blocked", status: sqliteProjection.read("task-blocked").snapshot.task!.status },
+              { taskId: "task-blocker", status: sqliteProjection.read("task-blocker").snapshot.task!.status },
+            ],
+            relationsSqlite.rows,
+          ),
+        );
+        await unrestrictedSource.close();
+        assert.deepEqual(await source.list(), {
+          ...sqliteSnapshots,
+          status: "ready",
+          watermark: expectedRevision - 1,
+          sourceRevision: expectedRevision - 1,
+        });
+        assert.deepEqual(
+          (await source.list({ taskIds: ["task-work-root"], presentationStatus: true })).rows,
+          sqliteProjection.list({ taskIds: ["task-work-root"], presentationStatus: true }).rows,
+        );
+        assert.deepEqual((await source.searchFacts({})).facts, sqliteProjection.searchFacts({}).facts);
+        assert.deepEqual(
+          (await source.searchFacts({ memoryClass: "semantic" })).facts,
+          sqliteProjection.searchFacts({ memoryClass: "semantic" }).facts,
+        );
+        assert.deepEqual(await source.readDecision("dec_PG_PARITY"), sqliteProjection.readDecision("dec_PG_PARITY"));
+        assert.deepEqual(
+          (await source.listDecisionAgendaPage({ state: "in_effect", limit: 10 })).decisions,
+          sqliteProjection.listDecisionAgendaPage({ state: "in_effect", limit: 10 }).decisions,
+        );
+        const pgAgent = await entities.get("agent", "replay-agent");
+        const { extensionMetadata: _extensionMetadata, ...canonicalPgAgent } = pgAgent!;
+        assert.deepEqual(sqliteEntities.get("agent", "replay-agent"), canonicalPgAgent);
+        assert.equal(await sqliteEntities.get("agent", "deleted-agent"), null);
+        assert.equal((await sqliteEntities.get("agent", "retired-agent"))?.value.lifecycleState, "retired");
+        const { extensionMetadata: _retiredMetadata, ...retiredPgAgent } = (await entities.get(
+          "agent",
+          "retired-agent",
+        ))!;
+        assert.deepEqual(sqliteEntities.get("agent", "retired-agent"), retiredPgAgent);
+        assert.equal(
+          (await source.list({ taskIds: ["task-parity"], updatedAfter: "2026-08-11T00:00:00.000Z" })).rows.length,
+          1,
+        );
+        assert.deepEqual(
+          (await source.list({ limit: 2, pinnedFirst: true })).rows.map((row) => row.taskId),
+          sqliteProjection.list({ limit: 2, pinnedFirst: true }).rows.map((row) => row.taskId),
+        );
+        assert.deepEqual(
+          (await source.list({ limit: 2, pinnedFirst: true })).page,
+          sqliteProjection.list({ limit: 2, pinnedFirst: true }).page,
+        );
+        assert.throws(() => sqliteProjection.list({ limit: 0 }), /query page limit must be an integer/u);
+        assert.throws(() => sqliteProjection.list({ limit: 1.5 }), /query page limit must be an integer/u);
+        process.stdout.write(
+          "PG_SQLITE_PARITY snapshots gateWitnesses reviews consents closeoutReadiness taskBoardPlacement blockingOf equal\n",
+        );
+        releasedLeases = canonicalLeaseOracle(sqliteProjection, leaseCases);
+        await t.test("R10 canonical submit, release, renewal, amendment and retirement agree", () =>
+          assertCanonicalLeaseReads(source, releasedLeases),
+        );
+        await t.test("R10 lease phases and explicit time agree", () =>
+          assertLeaseQueryParity(source, sqliteProjection, runtimePool, projectionScope),
+        );
+        await t.test("R11 literal Unicode text search agrees", () => assertTextQueryParity(source, sqliteProjection));
+        await t.test("R12 agenda ordering, cursors and limits agree", () =>
+          assertAgendaQueryParity(source, sqliteProjection),
+        );
+      } finally {
+        sqliteProjection.close();
+        await sqliteEvents.drain();
+      }
     });
 
     await withPostgresTransaction(

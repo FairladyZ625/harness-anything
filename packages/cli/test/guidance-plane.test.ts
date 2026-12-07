@@ -282,6 +282,18 @@ test("accepted_durable receipts affirm success, attribute the git outbox, and se
   );
 });
 
+test("fleet acceptance reports projection progress without a ledger Git facet", () => {
+  const rendered = renderCliReceipt({
+    ok: true,
+    command: "task-submit",
+    status: "accepted_durable",
+    outcome: "applied",
+    summary: "task-submit: submitted",
+    projection: { state: "verified", cut: null },
+  });
+  assert.equal(rendered.text, "task-submit: submitted\nacceptance: accepted_durable; projection: verified");
+});
+
 test("guidance plane renders all eight descriptor-derived task-create messages exactly", () => {
   const physicalRoot = mkdtempSync(path.join(realpathSync(tmpdir()), "ha-guidance-golden-"));
   try {
@@ -882,7 +894,7 @@ test("task show renders lifecycle status before the secondary graph cursor", () 
   assert.deepEqual(rendered.text.split("\n"), [
     "status: done",
     "graph cursor: review",
-    "execution: execution-1 (submitted) (pass as --execution-id to review/review-consent/complete)",
+    "execution: execution-1 (submitted) (pass as --execution-id to review/complete)",
     "expected-version: 161530 (pass as --expected-version to assign/unassign/transition)",
     "completion gates: none",
     "packageDisposition: archived",
@@ -928,7 +940,7 @@ test("task show renders the completion blocker as an appended completion gate", 
 
 test("task show renders the same blocker hint and next command task complete reports", () => {
   const reason = "The owner's verdict accepts the latest approved review, pinned to its reviewed content.",
-    action = "ha task review-consent task-1 --execution-id execution-1 --review-id review-execution",
+    action = "ha task complete task-1 --consent",
     rendered = renderCliReceipt({
       ok: true,
       command: "task-show",

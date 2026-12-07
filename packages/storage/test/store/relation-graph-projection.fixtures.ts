@@ -327,7 +327,7 @@ export function compileCurrent(fixture: ReturnType<typeof projectionFixture>, ev
   const { projection } = fixture,
     current = projection.readDecision(event.decisionId).decision,
     path = `decisions/decision-${event.decisionId}/decision.md`,
-    document = projection.readDocument(path).document,
+    document = projection.readDocument(path).document ?? projection.readDocumentHistory(path).document,
     relations = projection
       .readDecisionGraph()
       .edges.filter((edge) => edge.ownerRef === `decision/${event.decisionId}`)

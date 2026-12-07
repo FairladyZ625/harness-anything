@@ -71,7 +71,20 @@ const advancedTaskLifecycleIngresses = new Set([
   "task-review-execution",
   "task-respond-review",
   "task-rework",
+]);
+
+/**
+ * Task write commands that carry no authored document changes. Both the edge forwarder (which skips
+ * scanning/uploading local dirty files) and the center dispatch boundary (which recycles and strips
+ * any docChanges attached by N-1 edge builds) read this single authoritative set.
+ */
+export const taskCommandsWithoutDocumentChanges: ReadonlySet<string> = new Set([
+  "task-create",
   "task-review-consent",
+  "task-rework",
+  "task-annotate",
+  "task-attest",
+  "task-escalation-resolve",
 ]);
 
 function taskActionProtocolCommand(action: GeneratedTaskActionProtocolDeclaration) {
@@ -117,14 +130,19 @@ function taskActionProtocolCommand(action: GeneratedTaskActionProtocolDeclaratio
 }
 
 export const derivedTaskActionProtocolCommands = Object.freeze(
-  generatedTaskActionProtocolDeclarations.map(taskActionProtocolCommand),
+  generatedTaskActionProtocolDeclarations.map((action) => ({
+    ...taskActionProtocolCommand(action),
+    ...(action.execution?.ingress === "task-review-consent" ? { internal: true } : {}),
+  })),
 );
 
 export const taskActionHelpRows = Object.freeze(
-  generatedTaskActionProtocolDeclarations.map((action) => {
-    const { usage, summary, help } = taskActionProtocolCommand(action);
-    return Object.freeze({ usage, summary, help });
-  }),
+  generatedTaskActionProtocolDeclarations
+    .filter((action) => action.execution?.ingress !== "task-review-consent")
+    .map((action) => {
+      const { usage, summary, help } = taskActionProtocolCommand(action);
+      return Object.freeze({ usage, summary, help });
+    }),
 );
 
 export const taskExecutionProtocolCommands = Object.freeze([

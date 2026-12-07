@@ -6,6 +6,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { isTaskEvent, upsertCloseoutSubmissionFacts } from "@harness-anything/kernel";
+import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
+import { serializeFleetAction } from "@harness-anything/cli/internal/daemon/fleet-payload-serializer";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { waitForDurableValue } from "../../../tools/fixtures/event-arrival.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -35,7 +37,6 @@ test(
   { timeout: 90_000 },
   async (t) => {
     const probeRoot = mkdtempSync(path.join(tmpdir(), "ha-fleet-submit-probe-"));
-    t.after(() => removeTempRepository(probeRoot));
     const installation = {
         installationId: definition.installationId,
         kindId: definition.kindId,
@@ -46,7 +47,7 @@ test(
       f = await fleetFixture(t, ["tasks", "agents"], [installation], "local", undefined, undefined, false),
       { repoId, nodeId } = f.subject,
       taskId = "task-edge-submit-review";
-    t.after(() => f.close());
+    f.track(() => removeTempRepository(probeRoot));
     await registerFixtureRuntimeInstance(f.host, repoId, localAuthFixture(), {
       instanceId: definition.instanceId,
       name: "Edge review fixture",
@@ -116,7 +117,7 @@ test(
     await catchUpReplica(replica);
     assert.equal(applyFleetMirrorCut(viewRoot, repoId, edgeRoot, "pull").outcome, "applied");
     const sync = startResidentReplicaSync(replica);
-    t.after(() => sync.close());
+    f.track(() => sync.close());
     let executionCredential: string | undefined;
     const runtime = openFleetEdgeRuntime({
       readBinding: () => f.owners.binding(nodeId),
@@ -141,7 +142,7 @@ test(
         };
       },
     });
-    t.after(() => runtime.close());
+    f.track(() => runtime.close());
     const spawned = await runtime.run("repo.agentRuntime.spawn", {
       taskId,
       runtimeInstanceId: definition.instanceId,
@@ -157,6 +158,55 @@ test(
     );
     mkdirSync(path.join(edgeRoot, "harness", packagePath, "artifacts"), { recursive: true });
     writeFileSync(path.join(edgeRoot, "harness", packagePath, "artifacts", "delivery.md"), "Edge delivery evidence.\n");
+    const firstFactParsed = parseThinCommand(
+      ["fact", "record", "--task", taskId, "--statement", "Initial edge observation.", "--source", "test:edge-initial"],
+      edgeRoot,
+    );
+    assert.equal(firstFactParsed.ok, true);
+    if (!firstFactParsed.ok) return;
+    const firstFact = await runFleetEdgeTask(
+      {
+        payload: {
+          ...channel,
+          executionCredential,
+          action: serializeFleetAction(firstFactParsed.command),
+        },
+      },
+      readAccessToken,
+    );
+    assert.equal(firstFact.outcome, "applied", JSON.stringify(firstFact));
+    const firstFactId = String(firstFact.factId);
+    assert.match(firstFactId, /^F-[0-9A-HJKMNP-TV-Z]{8}$/u);
+    const supersedeFactParsed = parseThinCommand(
+      [
+        "fact",
+        "record",
+        "--task",
+        taskId,
+        "--statement",
+        "Updated edge observation with superseding rationale.",
+        "--source",
+        "test:edge-supersede",
+        "--supersedes",
+        `fact/${firstFactId}`,
+        "--rationale",
+        "Replaces initial edge observation while task package prose is dirty.",
+      ],
+      edgeRoot,
+    );
+    assert.equal(supersedeFactParsed.ok, true);
+    if (!supersedeFactParsed.ok) return;
+    const supersededFact = await runFleetEdgeTask(
+      {
+        payload: {
+          ...channel,
+          executionCredential,
+          action: serializeFleetAction(supersedeFactParsed.command),
+        },
+      },
+      readAccessToken,
+    );
+    assert.equal(supersededFact.outcome, "applied", JSON.stringify(supersededFact));
     const submitted = await runFleetEdgeTask(
       { payload: { ...channel, executionCredential, action: { kind: "task-submit", taskId } } },
       readAccessToken,
@@ -185,7 +235,7 @@ test(
         assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
       },
     });
-    t.after(() => autoDispatchLoop.close());
+    f.track(() => autoDispatchLoop.close());
     await autoDispatchLoop.trigger("edge-submit");
     const reader = makeTaskEventReader({ repoId, rootDir: f.repo });
     const events = reader.read().events,
@@ -253,7 +303,6 @@ test(
   { timeout: 120_000 },
   async (t) => {
     const probeRoot = mkdtempSync(path.join(tmpdir(), "ha-fleet-submit-probe-"));
-    t.after(() => removeTempRepository(probeRoot));
     const installation = {
         installationId: definition.installationId,
         kindId: definition.kindId,
@@ -267,6 +316,7 @@ test(
       repoId = "lease-repo",
       taskId = "task-real-replica-review",
       executionId = "execution-real-replica-review";
+    f.track(() => removeTempRepository(probeRoot));
     await registerFixtureRuntimeInstance(f.host, repoId, localAuthFixture(), {
       instanceId: definition.instanceId,
       name: "Replica review fixture",
@@ -535,7 +585,7 @@ test(
     await catchUpReplica(replica);
     assert.equal(applyFleetMirrorCut(viewRoot, repoId, edgeRoot, "pull").outcome, "applied");
     const sync = startResidentReplicaSync(replica);
-    t.after(() => sync.close());
+    f.track(() => sync.close());
     let credential: string | undefined,
       frozen = "",
       visibleHead = previous,
@@ -597,7 +647,7 @@ test(
         };
       },
     });
-    t.after(() => runtime.close());
+    f.track(() => runtime.close());
     const worker = await runtime.run("repo.agentRuntime.spawn", {
       taskId,
       runtimeInstanceId: definition.instanceId,
@@ -742,7 +792,7 @@ test(
       },
       onSuccess: () => persistFailure(null),
     });
-    t.after(() => loop.close());
+    f.track(() => loop.close());
     await assert.rejects(loop.trigger("edge-submit-stale-head"), /PR head.*does not match the frozen delivery/u);
     assert.equal(reviewerStarts, 0, "a stale hosted head must not launch any reviewer");
     assert.equal(prExists, true, "the first node review creates its PR before validating its head");
@@ -892,7 +942,7 @@ test(
     await catchUpReplica(replica);
     assert.equal(applyFleetMirrorCut(viewRoot, repoId, edgeRoot, "pull").outcome, "applied");
     const sync = startResidentReplicaSync(replica);
-    t.after(() => sync.close());
+    f.track(() => sync.close());
 
     const started = await runFleetEdgeTask(
       { payload: { ...channel, action: { kind: "task-start", taskId } } },
@@ -1032,7 +1082,7 @@ test(
         };
       },
     });
-    t.after(() => runtime.close());
+    f.track(() => runtime.close());
     const readCandidate = async () => {
       const snapshot = parseNodeAutoDispatchSnapshot(
         await readFleetOperationalClient({

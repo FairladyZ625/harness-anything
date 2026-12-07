@@ -167,6 +167,9 @@ export function createActiveRuntime(base: ActiveRuntimeBase): ActiveRuntime {
 
 type RuntimeObservationHandles = {
   timer: NodeJS.Timeout | null;
+  livenessTimer: NodeJS.Timeout | null;
+  pendingProcessState: "alive" | "unknown" | null;
+  pendingLivenessOpId: string | null;
   monitor: ReturnType<typeof openRuntimeWorkspaceMonitor> | null;
   disposed: boolean;
   flushOnExit: boolean;
@@ -181,6 +184,7 @@ function releaseActiveRuntimeObservations(active: ActiveRuntime, flushOnExit: bo
   handles.flushOnExit = flushOnExit;
   handles.disposed = true;
   if (handles.timer) clearTimeout(handles.timer);
+  if (handles.livenessTimer) clearTimeout(handles.livenessTimer);
   active.recordProviderProgress = null;
   active.recordWorkspaceProgress = null;
   observationHandles.delete(active);
@@ -285,7 +289,15 @@ function armStallDeadline(
 }
 
 function attachRuntimeObservations(context: RuntimeSpawnerContext, active: ActiveRuntime): void {
-  const handles: RuntimeObservationHandles = { timer: null, monitor: null, disposed: false, flushOnExit: false };
+  const handles: RuntimeObservationHandles = {
+    timer: null,
+    livenessTimer: null,
+    pendingProcessState: null,
+    pendingLivenessOpId: null,
+    monitor: null,
+    disposed: false,
+    flushOnExit: false,
+  };
   observationHandles.set(active, handles);
   const observe = (work: () => void | Promise<void>, workspace = false): void => {
     context.input.schedule(() => {
@@ -380,13 +392,22 @@ function activityHeartbeatIntervalMs(): number {
   return Math.max(1, Math.floor(daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs / 2));
 }
 
+const runtimeLivenessDebounceMs = 15_000;
+
 /** Canonical `lastObservedAt` does not move on stream output. Publish `live` at a bounded rate while it does. */
 async function publishActivityHeartbeat(
   context: RuntimeSpawnerContext,
   active: ActiveRuntime,
   observedAtMs: number,
 ): Promise<void> {
-  if (!Number.isFinite(observedAtMs) || active.cancelRequested || active.stalledAt !== null || active.exitSettlement)
+  if (
+    !Number.isFinite(observedAtMs) ||
+    active.cancelRequested ||
+    active.stalledAt !== null ||
+    active.exitSettlement ||
+    context.exiting?.has(active.runtimeSessionId) === true ||
+    typeof context.publishRuntimeEvent !== "function"
+  )
     return;
   const intervalMs = activityHeartbeatIntervalMs();
   if (!Number.isFinite(active.lastCanonicalActivityAtMs)) {
@@ -394,10 +415,7 @@ async function publishActivityHeartbeat(
     return;
   }
   if (observedAtMs - active.lastCanonicalActivityAtMs < intervalMs) return;
-  if (context.exiting?.has(active.runtimeSessionId) === true || typeof context.publishRuntimeEvent !== "function")
-    return;
   const previous = active.lastCanonicalActivityAtMs;
-  active.lastCanonicalActivityAtMs = observedAtMs;
   try {
     await context.publishRuntimeEvent(
       "runtime_session_liveness_changed",
@@ -405,6 +423,7 @@ async function publishActivityHeartbeat(
       `runtime-activity-${active.runtimeSessionId}-${Math.floor(observedAtMs / intervalMs)}`,
       active.binding,
     );
+    active.lastCanonicalActivityAtMs = observedAtMs;
   } catch (error) {
     active.lastCanonicalActivityAtMs = previous;
     consumeKnownError(error);
@@ -412,6 +431,76 @@ async function publishActivityHeartbeat(
       code: "RUNTIME_ACTIVITY_HEARTBEAT_FAILED",
     });
   }
+}
+
+/** Publish a cloud liveness change only after it survives the debounce window. */
+async function publishStableCloudLiveness(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  targetProcessState: "alive" | "unknown",
+  observedAtMs: number,
+  opId: string,
+): Promise<void> {
+  if (
+    !Number.isFinite(observedAtMs) ||
+    active.cancelRequested ||
+    active.stalledAt !== null ||
+    active.exitSettlement ||
+    context.exiting?.has(active.runtimeSessionId) === true ||
+    typeof context.publishRuntimeEvent !== "function"
+  )
+    return;
+  const lifecycle = await readDispatchLifecycle(context, { by: "dispatch", dispatchIds: [active.dispatchId] });
+  if (lifecycle.status !== "ready") throw dispatchLifecyclePendingError(lifecycle, context.runtimeSpawnError);
+  const attempt = lifecycle.rows.find(({ attempt: current }) => current.runtimeSessionId === active.runtimeSessionId);
+  if (!attempt || attempt.policy.attemptSettled) return;
+  if (attempt.attempt.process === targetProcessState) {
+    if (
+      targetProcessState !== "alive" ||
+      observedAtMs - active.lastCanonicalActivityAtMs < activityHeartbeatIntervalMs()
+    )
+      return;
+  }
+  await context.publishRuntimeEvent(
+    "runtime_session_liveness_changed",
+    { runtimeSessionId: active.runtimeSessionId, liveness: targetProcessState === "alive" ? "live" : "unknown" },
+    opId,
+    active.binding,
+  );
+  active.lastCanonicalActivityAtMs = observedAtMs;
+}
+
+/** Fold repeated state observations and publish a stable flip or a cooling heartbeat. */
+async function observeCanonicalLiveness(
+  context: RuntimeSpawnerContext,
+  active: ActiveRuntime,
+  targetProcessState: "alive" | "unknown",
+  observedAtMs: number,
+): Promise<void> {
+  if (!Number.isFinite(observedAtMs) || active.exitSettlement) return;
+  const handles = observationHandles.get(active);
+  if (!handles || handles.disposed) return;
+  if (handles.pendingProcessState === targetProcessState) return;
+  if (handles.livenessTimer) clearTimeout(handles.livenessTimer);
+  handles.pendingProcessState = targetProcessState;
+  handles.pendingLivenessOpId = `runtime-observation-${active.dispatchId}-${randomUUID()}`;
+  handles.livenessTimer = setTimeout(() => {
+    handles.livenessTimer = null;
+    context.input.schedule(async () => {
+      if (
+        handles.disposed ||
+        context.closed?.() ||
+        handles.pendingProcessState !== targetProcessState ||
+        active.exitSettlement
+      )
+        return;
+      const eventOpId = handles.pendingLivenessOpId;
+      handles.pendingProcessState = null;
+      handles.pendingLivenessOpId = null;
+      if (eventOpId) await publishStableCloudLiveness(context, active, targetProcessState, Date.now(), eventOpId);
+    }, active.binding);
+  }, runtimeLivenessDebounceMs);
+  handles.livenessTimer.unref();
 }
 
 /** Local process table fact. Streaming output lives here; canonical `lastObservedAt` does not. */
@@ -529,12 +618,7 @@ export function attachActiveRuntime(
   active.process.cloud?.onLiveness((live) =>
     context.input.schedule(async () => {
       if (active.exitSettlement || context.closed?.()) return;
-      await context.publishRuntimeEvent(
-        "runtime_session_liveness_changed",
-        { runtimeSessionId, liveness: live ? "live" : "unknown" },
-        `runtime-observation-${active.dispatchId}-${randomUUID()}`,
-        active.binding,
-      );
+      await observeCanonicalLiveness(context, active, live ? "alive" : "unknown", Date.now());
     }, active.binding),
   );
   if (resumeObservation) resumeObservation.activate(handlers);

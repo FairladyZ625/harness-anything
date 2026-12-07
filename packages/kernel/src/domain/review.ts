@@ -8,6 +8,9 @@ import { hasRequiredFields, validateWriteSource } from "./write-chain.contract.t
 import { sha256Text, stableStringify } from "../integrity/stable-hash.ts";
 import { timestamp } from "./timestamp.ts";
 import { disposedReviewIdsForSubmission, reviewConsentConflicts } from "./review-consent-validity.ts";
+import { parseEntityRef } from "./entity-ref.ts";
+import { relationIsCurrent } from "./entity-relation.ts";
+import type { CoverageRelation } from "./decision-coverage.ts";
 export const reviewFindingCategories = [
   "correctness",
   "completeness",
@@ -38,6 +41,8 @@ export const reviewFindingDispositions = ["blocker", "non_blocking", "nit", "pre
 export type ReviewFindingDisposition = (typeof reviewFindingDispositions)[number];
 export const reviewVerdicts = ["approved", "changes_requested", "dismissed"] as const;
 export type ReviewVerdict = (typeof reviewVerdicts)[number];
+export const reviewModes = ["full", "incremental_diff"] as const;
+export type ReviewMode = (typeof reviewModes)[number];
 export type ReviewResponseDisposition = "adopt" | "rebut";
 export const REVIEW_FINDING_V1_OPTIONAL_FIELD_CONTRACTS = Object.freeze({
   anchor: { kind: "non-empty-string" },
@@ -74,6 +79,12 @@ export interface ReviewResolutionV1 {
   readonly findingId: string;
   readonly resolution: "upheld" | "withdrawn";
 }
+export const reviewDecisionCheckStatuses = ["satisfied", "not_applicable"] as const;
+export interface ReviewDecisionCheckV1 {
+  readonly ref: string;
+  readonly status: (typeof reviewDecisionCheckStatuses)[number];
+  readonly rationale?: string;
+}
 export interface TaskReviewResponseV1 {
   readonly reviewId: string;
   readonly findingId: string;
@@ -100,6 +111,12 @@ export interface ReviewV1 {
   /** These arrays are absent only on historical records. New records always write both. */
   readonly findings?: readonly ReviewFindingV1[];
   readonly resolutions?: readonly ReviewResolutionV1[];
+  /** Explicit clause-level checks for effective Decisions linked to the reviewed task. */
+  readonly decisionChecks?: readonly ReviewDecisionCheckV1[];
+  /** Dispatch-time scope selected by the fail-closed incremental re-review guard. */
+  readonly reviewMode?: ReviewMode;
+  /** Why dispatch fell back to full review, when it did. */
+  readonly reviewModeReason?: string;
 }
 export interface ReviewConsentV1 {
   readonly schema: "review-consent/v1";
@@ -215,6 +232,7 @@ export const REVIEW_V1_SCHEMA = Object.freeze({
     "findings",
     "resolutions",
   ]),
+  optional: Object.freeze(["decisionChecks", "reviewMode", "reviewModeReason"] as const),
   verdicts: reviewVerdicts,
   inputRequired: Object.freeze(["verdict", "reason", "evidenceChecked"] as const),
 });
@@ -250,12 +268,13 @@ export function validateAdmittedReviewV1(value: unknown): readonly ContractValid
 }
 export function validateReviewV1(value: unknown, allowUnknownFields = false): readonly ContractValidationIssue[] {
   const historicalFields = REVIEW_V1_HISTORICAL_REQUIRED_FIELDS,
-    allowedFields = REVIEW_V1_SCHEMA.required;
+    allowedFields = [...REVIEW_V1_SCHEMA.required, ...REVIEW_V1_SCHEMA.optional];
   if (
     !isRecord(value) ||
     !(allowUnknownFields
       ? hasRequiredFields(value, historicalFields)
-      : hasRequiredFields(value, allowedFields) && Object.keys(value).every((field) => allowedFields.includes(field)))
+      : hasRequiredFields(value, REVIEW_V1_SCHEMA.required) &&
+        Object.keys(value).every((field) => allowedFields.includes(field)))
   )
     return [invalidReviewIssue("Review/v1 fields are incomplete or unknown")];
   const issues: ContractValidationIssue[] = [];
@@ -282,8 +301,85 @@ export function validateReviewV1(value: unknown, allowUnknownFields = false): re
     issues.push(invalidReviewIssue("review content cut, evidence, commit, or iteration is invalid"));
   if (value.findings !== undefined) issues.push(...validateReviewFindings(value.findings, allowUnknownFields));
   if (value.resolutions !== undefined) issues.push(...validateReviewResolutions(value.resolutions, allowUnknownFields));
+  if (value.decisionChecks !== undefined) issues.push(...validateReviewDecisionChecks(value.decisionChecks));
+  issues.push(...validateReviewModeFields(value));
   issues.push(...validateActorAxes(value.actor, allowUnknownFields));
   return issues;
+}
+
+export function validateReviewModeFields(value: Record<string, unknown>): readonly ContractValidationIssue[] {
+  if (value.reviewMode !== undefined && !reviewModes.includes(value.reviewMode as ReviewMode))
+    return [invalidReviewIssue("review mode must be full or incremental_diff")];
+  if (value.reviewModeReason !== undefined && !isNonEmptyString(value.reviewModeReason))
+    return [invalidReviewIssue("review mode reason must be a non-empty string")];
+  if (value.reviewModeReason !== undefined && value.reviewMode !== "full")
+    return [invalidReviewIssue("only full review mode may carry a fallback reason")];
+  return [];
+}
+
+export function validateReviewDecisionChecks(value: unknown): readonly ContractValidationIssue[] {
+  if (!Array.isArray(value)) return [invalidReviewIssue("review decisionChecks must be an array")];
+  const issues: ContractValidationIssue[] = [],
+    seen = new Set<string>();
+  for (const check of value) {
+    if (!isRecord(check) || Object.keys(check).some((field) => !["ref", "status", "rationale"].includes(field))) {
+      issues.push(invalidReviewIssue("review decisionChecks require only ref, status, and optional rationale"));
+      continue;
+    }
+    if (
+      typeof check.ref !== "string" ||
+      reviewDecisionRef(check.ref) === null ||
+      seen.has(check.ref) ||
+      !reviewDecisionCheckStatuses.includes(check.status as ReviewDecisionCheckV1["status"]) ||
+      (check.status === "not_applicable" && !isNonEmptyString(check.rationale)) ||
+      (check.rationale !== undefined && !isNonEmptyString(check.rationale))
+    ) {
+      issues.push(
+        invalidReviewIssue(
+          "review decisionChecks require unique refs, a valid status, and a reason for not_applicable",
+        ),
+      );
+      continue;
+    }
+    seen.add(check.ref);
+  }
+  return issues;
+}
+
+function reviewDecisionRef(ref: string) {
+  const parsed = parseEntityRef(ref);
+  return parsed?.kind === "decision" && !parsed.externalHarness ? parsed : null;
+}
+
+export function reviewDecisionLinks(relations: readonly CoverageRelation[], taskId: string) {
+  return relations.flatMap((relation) => {
+    if (relation.targetRef !== `task/${taskId}` || relation.relationType !== "derives" || !relationIsCurrent(relation))
+      return [];
+    const ref = reviewDecisionRef(relation.sourceRef);
+    return ref === null ? [] : [ref];
+  });
+}
+
+export function missingReviewDecisionChecks(
+  links: ReturnType<typeof reviewDecisionLinks>,
+  decisions: readonly {
+    readonly decisionId: string;
+    readonly state: string;
+    readonly chosen: readonly { readonly id: string }[];
+  }[],
+  checks: readonly ReviewDecisionCheckV1[],
+): readonly string[] {
+  const byId = new Map(decisions.map((decision) => [decision.decisionId, decision])),
+    provided = new Set(checks.map(({ ref }) => ref)),
+    required = new Set<string>();
+  for (const link of links) {
+    const decision = byId.get(link.id);
+    if (decision?.state !== "in_effect") continue;
+    if (link.anchor === undefined && decision.chosen.length > 0) {
+      for (const { id } of decision.chosen) required.add(`${link.raw}/${id}`);
+    } else required.add(link.raw);
+  }
+  return [...required].filter((ref) => !provided.has(ref)).toSorted();
 }
 
 export function validateReviewFindings(value: unknown, allowUnknownFields = false): readonly ContractValidationIssue[] {

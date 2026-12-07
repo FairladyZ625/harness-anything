@@ -218,6 +218,8 @@ export interface WriteReceiptDraft extends Partial<Omit<ReceiptAcceptanceFields,
   };
   /** Present when an edge answered from its replica of the center cut. */
   readonly freshness?: EdgeReadFreshness;
+  readonly reviewMode?: "full" | "incremental_diff";
+  readonly reviewFallbackReason?: string;
 }
 /** Public durable-write receipt framed at the center's canonical cut. */
 export interface WriteReceipt extends Omit<WriteReceiptDraft, keyof ReceiptAcceptanceFields>, ReceiptAcceptanceFields {
@@ -233,11 +235,11 @@ export const WRITE_RECEIPT_SCHEMA = Object.freeze({
     "status",
     "acceptance",
     "projection",
-    "git",
     "worktree",
     "replica",
   ]),
   optional: Object.freeze([
+    "git",
     "wait",
     "revision",
     "expectedVersion",
@@ -262,6 +264,8 @@ export const WRITE_RECEIPT_SCHEMA = Object.freeze({
     "cut",
     "freshness",
     "next",
+    "reviewMode",
+    "reviewFallbackReason",
   ]),
 });
 export function validateWriteReceipt(value: unknown): readonly string[] {
@@ -276,6 +280,7 @@ export function validateWriteReceipt(value: unknown): readonly string[] {
   if (unaccepted && "proof" in value) errors.push("unaccepted receipt must not carry committed proof");
   if (!(WRITE_RECEIPT_SCHEMA.outcomes as readonly unknown[]).includes(value.outcome))
     errors.push("receipt outcome is invalid");
+  errors.push(...validateReviewReceiptModeFields(value));
   if (!isNonEmptyString(value.opId)) errors.push("opId is required");
   if ("revision" in value && !cut(value.revision)) errors.push("revision must be a non-negative integer");
   if ("expectedVersion" in value && !cut(value.expectedVersion))
@@ -440,6 +445,17 @@ export function validateWriteReceipt(value: unknown): readonly string[] {
   if (!isNonEmptyString(value.evidence) && (value.outcome !== "indeterminate" || value.origin !== "N/A"))
     errors.push("evidence-free receipt must be N/A indeterminate");
   return errors;
+}
+
+export function validateReviewReceiptModeFields(value: Record<string, unknown>): readonly string[] {
+  if (value.reviewMode !== undefined && value.reviewMode !== "full" && value.reviewMode !== "incremental_diff")
+    return ["review mode or fallback reason is invalid"];
+  if (
+    value.reviewFallbackReason !== undefined &&
+    (value.reviewMode !== "full" || !isNonEmptyString(value.reviewFallbackReason))
+  )
+    return ["review mode or fallback reason is invalid"];
+  return [];
 }
 
 function validTaskRiskTierAdvice(value: unknown): value is TaskRiskTierAdviceV1 {

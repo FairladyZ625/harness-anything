@@ -22,6 +22,7 @@ import {
   executionRuntimeBudgetPolicy,
   executionRuntimeBudgetJudgment,
 } from "./task-submission-policy.ts";
+import { taskReviewModeJudgments } from "./task-review-mode-contract.ts";
 import {
   daemonResidentCeoPolicySources,
   daemonRuntimeSessionPolicySources,
@@ -1094,6 +1095,26 @@ const daemonRuntimeSessionPolicy = daemonDomainPolicy("runtime-session", daemonR
   "packages/daemon/test/agent-runtime-session-groups.contract.test.ts",
   "packages/daemon/test/agent-runtime-token-usage.test.ts",
 ]);
+const fleetEdgeRuntimeRetryPolicy = {
+  id: "fleet-edge-runtime-retry-delay",
+  ownerRef: "runtime-session",
+  unit: "milliseconds between consecutive pending runtime work failures",
+  bounds:
+    "The first network failure delays 2,000ms, each consecutive failure doubles the delay, the delay caps at 60,000ms, and an observed Center success clears the delay state.",
+  defaultValue: { baseDelayMs: 2_000, maximumDelayMs: 60_000, growth: "double", reset: "successful Center call" },
+  version: 1,
+  scope: "fleet edge pending runtime work queue",
+  reason:
+    "Keep offline Center polling bounded while allowing queued work to resume promptly after a verified Center response.",
+  fixtures: ["packages/daemon/test/fleet-edge-runtime-work-queue.test.ts"],
+  sources: [
+    {
+      candidateId:
+        "policy:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-runtime-read.ts#createFleetEdgeRuntimeWorkQueue.retryDelayMs:874f30e76a8a0b2413db5755a46462db",
+      route: "fleet edge pending runtime work exponential retry delay",
+    },
+  ],
+} as const satisfies import("./ontology-source.ts").OntologyPolicyDeclaration;
 const daemonResidentCeoPolicy = daemonDomainPolicy("resident-ceo", daemonResidentCeoPolicySources, [
   "packages/daemon/test/resident-ceo.integration.test.ts",
   "packages/daemon/test/resident-ceo-phase2.integration.test.ts",
@@ -1203,7 +1224,7 @@ export const entityKindContracts = withBaseEntityActions(withDeclaredEntityActio
     relations: relationsFor("task"),
     canonicalProjection: null,
     stateStores: stateStoresForKind("task"),
-    judgments: [...taskLeasePolicyJudgments, completionGateOverrideJudgment, returnToPlannedJudgment, {
+    judgments: [...taskReviewModeJudgments, ...taskLeasePolicyJudgments, completionGateOverrideJudgment, returnToPlannedJudgment, {
       id: "submit-validation",
       symbol: "packages/kernel/src/domain/task-lifecycle-command-transitions.ts#validateSubmitExecution",
       inputs: ["TaskLifecycleSnapshot", "SubmitExecutionCommand", "SubmitExecutionProof"],
@@ -1390,7 +1411,7 @@ export const entityKindContracts = withBaseEntityActions(withDeclaredEntityActio
         sources: [
           {
             candidateId:
-              "judgment:packages/kernel:packages/kernel/src/domain/decision-coverage.ts#coveragePath:3fc54b7fb52e46ff07f7c1cabb3ef861",
+              "judgment:packages/kernel:packages/kernel/src/domain/decision-coverage.ts#coveragePath:be8851f64a96a18fb6959195c5c19b5f",
             route: "domain",
           },
         ],
@@ -1591,7 +1612,13 @@ export const entityKindContracts = withBaseEntityActions(withDeclaredEntityActio
       },
     ],
     actionCatalog: runtimeSessionCatalog,
-    policies: [...dispatchLifecyclePolicies, daemonRuntimeSessionPolicy, daemonResidentCeoPolicy, ...inboxPolicies],
+    policies: [
+      ...dispatchLifecyclePolicies,
+      daemonRuntimeSessionPolicy,
+      fleetEdgeRuntimeRetryPolicy,
+      daemonResidentCeoPolicy,
+      ...inboxPolicies,
+    ],
     judgments: [dispatchLifecycleJudgment, ...inboxJudgments],
     entityStore: null,
     authoring: { kind: "agent-runtime-event", contractRef: "agent-runtime-event/v1" },

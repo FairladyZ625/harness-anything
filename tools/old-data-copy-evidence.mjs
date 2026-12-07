@@ -42,7 +42,7 @@ import { nodeMaterializationPolicyForMode } from "../packages/kernel/src/domain/
 import { resolveHarnessLayout } from "../packages/kernel/src/layout/index.ts";
 import { writeFileDurably } from "../packages/storage/src/durable-file.ts";
 import { cloneImmutableTree } from "../packages/storage/src/immutable-tree-clone.ts";
-import { locateFleetEdgeConfig } from "../packages/daemon/src/daemon-host/client/fleet-edge-config.ts";
+import { readFleetEdgeReplicaView } from "../packages/daemon/src/daemon-host/client/fleet-edge-config.ts";
 import {
   formatWindowsDefenderAdvisory,
   probeWindowsDefenderExclusions,
@@ -326,11 +326,11 @@ export function copyLayout(sourceRoot) {
   };
 }
 
-/** On a remote-edge mirror (registered as `remote-edge` with `<userRoot>/fleet/edge/<repoId>/fleet-edge.json`),
+/** On a remote-edge mirror (registered as `remote-edge` with `<userRoot>/fleet/replica-views/<repoId>.json`),
  *  the workspace's own `<localRoot>` carries no replicated ledger (or only an empty pre-sync shell); the live
  *  generation-3 ledger, content-addressed objects, and warm projection live inside `<viewRoot>/repos/<repoId>/views/<nodeId>`
  *  under the published `fleet-basebackup/v3` or `fleet-basebackup/v4` pointer (`current.json`). Resolve that store
- *  read-only without ever reading, copying, or logging the edge machine credential. */
+ *  read-only through `readFleetEdgeReplicaView` without ever reading, copying, or logging `fleet-edge.json` credentials. */
 export function resolveSourceDataRoot(
   sourceProjectRoot,
   localRoot,
@@ -347,22 +347,10 @@ export function resolveSourceDataRoot(
           resolvedSource,
     );
   if (!edgeRepo) return { dataLocalRoot: localRoot, replica: null };
-  const edgeConfigPath = locateFleetEdgeConfig(userRoot, edgeRepo.repoId, resolvedSource);
-  if (!edgeConfigPath) return { dataLocalRoot: localRoot, replica: null };
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync(edgeConfigPath, "utf8"));
-  } catch (error) {
-    throw new Error(
-      `fleet-edge.json at ${edgeConfigPath} is not JSON: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
-  const repoId = typeof parsed?.repoId === "string" && parsed.repoId.length > 0 ? parsed.repoId : null,
-    nodeId = typeof parsed?.nodeId === "string" && parsed.nodeId.length > 0 ? parsed.nodeId : null,
-    viewRootRel = typeof parsed?.viewRoot === "string" && parsed.viewRoot.length > 0 ? parsed.viewRoot : null;
-  if (parsed?.schema !== "fleet-edge-config/v1" || !repoId || !nodeId || !viewRootRel)
-    throw new Error(`fleet-edge.json at ${edgeConfigPath} is not a valid fleet-edge-config/v1`);
-  const viewRoot = path.resolve(sourceProjectRoot, viewRootRel),
+  const replicaView = readFleetEdgeReplicaView(userRoot, edgeRepo.repoId, resolvedSource);
+  if (!replicaView) return { dataLocalRoot: localRoot, replica: null };
+  const { repoId, nodeId, viewRoot: viewRootRel } = replicaView,
+    viewRoot = path.resolve(sourceProjectRoot, viewRootRel),
     viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId),
     pointerPath = path.join(viewDir, "current.json");
   if (!existsSync(pointerPath))
@@ -389,7 +377,7 @@ export function resolveSourceDataRoot(
       : null;
   if (pointerRepoId !== repoId)
     throw new Error(
-      `replica pointer at ${pointerPath} repoId (${String(pointerRepoId ?? "missing")}) does not match fleet-edge.json repoId (${repoId})`,
+      `replica pointer at ${pointerPath} repoId (${String(pointerRepoId ?? "missing")}) does not match replica view repoId (${repoId})`,
     );
   const ledgerGeneration = pointer?.metadata?.ledgerGeneration;
   if (ledgerGeneration !== 3)

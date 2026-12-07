@@ -4,6 +4,7 @@ import {
   parseVerticalScriptAction,
   parseVerticalScriptPlan,
   resolveHarnessLayout,
+  type LedgerCutIdentity,
   type VerticalScriptActionV1,
   type VerticalScriptPlanV1,
 } from "@harness-anything/kernel";
@@ -27,12 +28,13 @@ export class BuiltinVerticalScriptError extends Error {
   }
 }
 
-export function prepareBuiltinVerticalScriptExecution(input: {
-  readonly rootDir: string;
-  readonly action: unknown;
-  readonly commitSha: string;
-  readonly verticalId: string;
-}): PreparedBuiltinVerticalScript {
+export function prepareBuiltinVerticalScriptExecution(
+  input: {
+    readonly rootDir: string;
+    readonly action: unknown;
+    readonly verticalId: string;
+  } & ({ readonly commitSha: string } | { readonly ledgerCut: LedgerCutIdentity }),
+): PreparedBuiltinVerticalScript {
   const action = parseVerticalScriptAction(input.action),
     layout = resolveHarnessLayout(input.rootDir),
     assetsRoot = resolveVerticalAssetsRoot(input.verticalId, input.rootDir),
@@ -94,7 +96,7 @@ export function prepareBuiltinVerticalScriptExecution(input: {
     inputs: { ...declaration.inputs, ...action.inputs },
     paths,
     outputRoot,
-    repository: { commitSha: input.commitSha },
+    repository: "ledgerCut" in input ? { cut: input.ledgerCut } : { commitSha: input.commitSha },
   };
   return {
     action,

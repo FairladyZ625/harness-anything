@@ -451,7 +451,7 @@ export const docFactProtocolCommands = Object.freeze([
         required: false,
         fields: [
           { field: "factRef", type: "string", required: true },
-          { field: "rationale", type: "string", required: true },
+          { field: "rationale", type: "string", required: true, regex: "^[\\s\\S]{1,199}$" },
         ],
       },
       { field: "rationale", type: "string", required: false, wire: { omit: true } },

@@ -8,9 +8,9 @@ export const taskActionDescriptorProjection = {
     "status",
     "acceptance",
     "projection",
-    "git",
     "worktree",
     "replica",
+    "git",
     "wait",
     "revision",
     "expectedVersion",
@@ -35,6 +35,8 @@ export const taskActionDescriptorProjection = {
     "cut",
     "freshness",
     "next",
+    "reviewMode",
+    "reviewFallbackReason",
   ],
   actions: [
     {
@@ -215,6 +217,11 @@ export const taskActionDescriptorProjection = {
           },
           { field: "reason", type: "string", required: false },
           { field: "evidenceChecked", type: "string-array", required: false },
+          { field: "findings", type: "json-object-array", required: false },
+          { field: "resolutions", type: "json-object-array", required: false },
+          { field: "reviewMode", type: "string", required: false, enum: ["full", "incremental_diff"] },
+          { field: "reviewModeReason", type: "string", required: false },
+          { field: "decisionChecks", type: "json-object-array", required: false },
           {
             field: "fromFile",
             type: "string",
@@ -226,8 +233,20 @@ export const taskActionDescriptorProjection = {
               kind: "single",
               error: "invalid_field",
               jsonFields: ["verdict", "reason", "evidenceChecked", "findings"],
-              jsonAllowedFields: ["verdict", "reason", "evidenceChecked", "findings", "resolutions"],
-              jsonEnums: { verdict: ["approved", "changes_requested", "dismissed"] },
+              jsonAllowedFields: [
+                "verdict",
+                "reason",
+                "evidenceChecked",
+                "findings",
+                "resolutions",
+                "reviewMode",
+                "reviewModeReason",
+                "decisionChecks",
+              ],
+              jsonEnums: {
+                verdict: ["approved", "changes_requested", "dismissed"],
+                reviewMode: ["full", "incremental_diff"],
+              },
             },
           },
           {
@@ -242,8 +261,20 @@ export const taskActionDescriptorProjection = {
               kind: "single",
               error: "invalid_field",
               jsonFields: ["verdict", "reason", "evidenceChecked", "findings"],
-              jsonAllowedFields: ["verdict", "reason", "evidenceChecked", "findings", "resolutions"],
-              jsonEnums: { verdict: ["approved", "changes_requested", "dismissed"] },
+              jsonAllowedFields: [
+                "verdict",
+                "reason",
+                "evidenceChecked",
+                "findings",
+                "resolutions",
+                "reviewMode",
+                "reviewModeReason",
+                "decisionChecks",
+              ],
+              jsonEnums: {
+                verdict: ["approved", "changes_requested", "dismissed"],
+                reviewMode: ["full", "incremental_diff"],
+              },
             },
           },
           { field: "commandType", type: "string", required: false, enum: ["RecordReview"] },
@@ -251,7 +282,11 @@ export const taskActionDescriptorProjection = {
         exactlyOneOf: [["fromFile", "jsonInput"]],
       },
       explain:
-        "Record an independent, content-pinned review; changes_requested below the rework budget reopens rework.",
+        "Record an independent, content-pinned review. An approved review must cover each linke" +
+        'd in_effect Decision clause in decisionChecks, for example {"ref":"decision/dec_exa' +
+        'mple/CH1","status":"satisfied"}. Use not_applicable with a non-empty rationale. A' +
+        " whole Decision link covers every chosen clause, or the Decision ref if it has no chos" +
+        "en clauses. changes_requested below the rework budget reopens rework.",
       execution: {
         ingress: "task-review-execution",
         topology: "local-arbiter",
@@ -452,6 +487,24 @@ export const taskActionDescriptorProjection = {
             required: false,
             cli: { name: "--execution-id", kind: "single", error: "invalid_field" },
           },
+          {
+            field: "consent",
+            type: "boolean",
+            required: false,
+            cli: { name: "--consent", kind: "boolean", error: "invalid_field" },
+          },
+          {
+            field: "rationale",
+            type: "string",
+            required: false,
+            cli: { name: "--rationale", kind: "single", error: "invalid_field" },
+          },
+          {
+            field: "reviewer",
+            type: "string",
+            required: false,
+            cli: { name: "--reviewer", kind: "single", error: "invalid_field" },
+          },
           { field: "ci", type: "string", required: false },
           {
             field: "resolvedBy",
@@ -490,7 +543,8 @@ export const taskActionDescriptorProjection = {
         exactlyOneOf: [],
       },
       explain:
-        "Complete; --resolved-by with rationale + Fact resolves a sibling or merged commit, replacing cancel + relate.",
+        "Advance the closeout state machine; --consent explicitly accepts a ready approved revi" +
+        "ew, while --resolved-by resolves a sibling or merged commit.",
       execution: {
         ingress: "task-complete",
         topology: "ledger-write",

@@ -1,6 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
@@ -33,9 +34,12 @@ for (const { gitFollower, materialize } of [
         authorityConnectionString: pg.managementConnectionString,
         ...(gitFollower ? { gitFollower } : {}),
         materialize,
+        nodeTaskMaterializationPolicy: "include_done" as const,
         scope: { tenantId: "tenant", projectId: "project", readers: ["person-owner", "person-local"], policyEpoch: 1 },
       };
-      const fixture = await fleetReplicationFixture(t, { storage, replicationKeepaliveMs: 100 }),
+      const fixture = await fleetReplicationFixture(t, { mode: "remote-center", storage, replicationKeepaliveMs: 100 }),
+        projectHead = () => execFileSync("git", ["-C", fixture.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+        initialHead = gitFollower ? projectHead() : null,
         source = openFleetStorage({ rootDir: fixture.repo, repoId: replicationRepoId, storage }),
         failures: unknown[] = [],
         streams: { stop: () => Promise<void> }[] = [];
@@ -266,14 +270,17 @@ for (const { gitFollower, materialize } of [
         } finally {
           reader.close();
         }
-        if (gitFollower) {
-          await fixture.host.settleMaterialization(replicationRepoId, "PG fixture publication");
-          const replay = await fixture.centerRun({ kind: "receipt-show", opId: cut.opId });
-          assert.equal(replay.commitSha, null);
-          assert.equal(replay.git.state, "verified");
-          assert.match(replay.git.commitSha ?? "", /^[0-9a-f]{40}$/u);
-        }
+        // dec_C68A9B5C29E1A9A4A6190A7830 CH1 also covers a previously configured follower.
+        await fixture.host.settleMaterialization(replicationRepoId, "PG worktree settlement");
+        const replay = await fixture.centerRun({ kind: "receipt-show", opId: cut.opId });
+        assert.equal(replay.commitSha, null);
+        assert.equal(replay.status, "accepted_durable");
+        assert.equal(Object.hasOwn(replay, "git"), false);
+        assert.equal(Object.hasOwn(cut, "git"), false);
+        for (const root of [fixture.repo, one.workspaceRoot, two.workspaceRoot])
+          assert.equal(existsSync(path.join(root, "harness", ".git")), false);
         assert.equal(existsSync(path.join(fixture.repo, ".git")), gitFollower !== undefined);
+        if (gitFollower) assert.equal(projectHead(), initialHead, "no ledger commit in the project repository");
         if (!materialize)
           assert.equal(
             existsSync(path.join(fixture.repo, "harness")),
@@ -290,7 +297,7 @@ for (const { gitFollower, materialize } of [
             [],
           );
         console.log(
-          `PG_DAEMON_LIFECYCLE status=done Git=${gitFollower ? "configured" : "unconfigured"} centerTree=${materialize ? "enabled" : "disabled"} submit=remoteRPC centerSQLiteFiles=0`,
+          `PG_DAEMON_LIFECYCLE status=done Git=${gitFollower ? "configured" : "unconfigured"} centerTree=${materialize ? "enabled" : "disabled"} submit=remoteRPC ledgerGitDirs=0 gitReceiptField=absent centerSQLiteFiles=0`,
         );
 
         await converge(restarted);
@@ -311,3 +318,43 @@ for (const { gitFollower, materialize } of [
       }
     },
   );
+
+test("SQLite fleet writes materialize without advancing project or ledger Git", async (t) => {
+  const fixture = await fleetReplicationFixture(t, {
+    mode: "remote-center",
+    storage: { backend: "sqlite", nodeTaskMaterializationPolicy: "include_done" },
+  });
+  const head = () => execFileSync("git", ["-C", fixture.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const before = head();
+  const ledgerRoot = path.join(fixture.repo, "harness");
+  const legacyGit = (...args: string[]) =>
+    execFileSync("git", ["-C", ledgerRoot, ...args], { encoding: "utf8" }).trim();
+  legacyGit("init", "-q", "-b", "legacy");
+  legacyGit(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "--allow-empty",
+    "-qm",
+    "archived ledger",
+  );
+  const legacyHead = legacyGit("rev-parse", "HEAD");
+  const receipt = await fixture.centerRun({
+    kind: "task-create",
+    taskId: "task-sqlite-fleet",
+    title: "SQLite fleet write",
+    presetId: "docs-task",
+    riskTier: "low",
+  });
+  assert.equal(receipt.status, "accepted_durable", JSON.stringify(receipt));
+  assert.equal(Object.hasOwn(receipt, "git"), false);
+  await fixture.host.settleMaterialization(replicationRepoId, "SQLite fleet acceptance");
+  assert.equal(existsSync(path.join(ledgerRoot, String(receipt.packagePath), "task_plan.md")), true);
+  assert.equal(legacyGit("rev-parse", "HEAD"), legacyHead);
+  assert.equal(head(), before);
+  console.log(
+    "SQLITE_FLEET acceptance=accepted_durable projectHEAD=unchanged oldLedgerHEAD=unchanged taskPlan=visible gitReceiptField=absent",
+  );
+});

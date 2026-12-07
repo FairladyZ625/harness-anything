@@ -139,6 +139,17 @@ test("legacy copy -> initialized repository -> migration import -> reconciliatio
     assert.match(String(applied.idMapPath), /^migrations\//u);
     assert.match(String(applied.summary), /Authored directory audit \(informational\): complete/u);
     assert.deepEqual(snapshot(source), sourceBefore);
+    const migratedDecision = makeTaskEventReader({ repoId: "migration-target", rootDir: destination })
+      .read()
+      .events.find(
+        (event) =>
+          event.schema === "migration-import-event/v1" &&
+          event.payload.entity.kind === "decision" &&
+          event.payload.entity.decision.decisionId === "dec_LEGACY",
+      );
+    assert.ok(migratedDecision?.schema === "migration-import-event/v1");
+    assert.ok(migratedDecision.payload.entity.kind === "decision");
+    assert.deepEqual(migratedDecision.payload.entity.decision.appliesTo.actions, ["task-submit"]);
     assert.ok(
       makeTaskEventReader({
         repoId: "migration-target",
@@ -886,7 +897,7 @@ test("task hierarchy and task-side relations replay into the event stream", asyn
       withPolicyGroup({ actor, source: "local" }, "admin"),
     )) as Record<string, unknown>;
     assert.equal(applied.exitCode, 0, JSON.stringify(applied));
-    const events = makeTaskEventStore({
+    const events = makeTaskEventReader({
       repoId: "migration-hierarchy-target",
       rootDir: destination,
     })
@@ -959,7 +970,7 @@ test("each ratified legacy relation type replays canonically and reruns idempote
         withPolicyGroup({ actor, source: "local" }, "admin"),
       )) as Record<string, unknown>;
     assert.equal(applied.exitCode, 0, JSON.stringify(applied));
-    const store = makeTaskEventStore({
+    const store = makeTaskEventReader({
         repoId: "migration-relation-type-target",
         rootDir: destination,
       }),
@@ -1020,7 +1031,7 @@ test("a canonical relation snapshot wins over its later retired legacy alias", a
       withPolicyGroup({ actor, source: "local" }, "admin"),
     )) as Record<string, unknown>;
     assert.equal(applied.exitCode, 0, JSON.stringify(applied));
-    const events = makeTaskEventStore({
+    const events = makeTaskEventReader({
         repoId: "migration-relation-collision-target",
         rootDir: destination,
       }).read().events,
@@ -1149,7 +1160,7 @@ test("migrated entities keep the actor recorded in the source repository, not th
       String(applied.summary),
     );
     assert.match(String(applied.summary), /\| source-authority-attribution \| excluded \| 1 \| PASS \|/u);
-    const events = makeTaskEventStore({
+    const events = makeTaskEventReader({
       repoId: "migration-attribution-target",
       rootDir: destination,
     })

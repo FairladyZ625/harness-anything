@@ -14,6 +14,21 @@ const defaultMaxBytes = 8 * 1024 * 1024;
 const defaultKeptDays = 7;
 // Backstop for a wedged disk: an observability line may be lost; request handling may not stall.
 const maxPendingLines = 10_000;
+const defaultSummaryWindowMs = 60_000;
+const defaultSlowRequestMs = 1_000;
+const routineMethods = new Set([
+  "protocol.dispatchLifecycle.enable",
+  "daemon.status",
+  "repo.task.read",
+  "repo.trace.read",
+  "repo.events.read",
+  "repo.tasks.runtimeContext.read",
+  "repo.reckoning.signals.read",
+  "repo.policy.metadata.read",
+  "repo.residentCeo.status",
+  "repo.residentCeo.history",
+  "repo.residentCeo.proposals",
+]);
 
 export interface DaemonConnLogOptions {
   readonly userRoot: string;
@@ -21,6 +36,8 @@ export interface DaemonConnLogOptions {
   readonly maxBytes?: number;
   readonly keptDays?: number;
   readonly now?: () => Date;
+  readonly summaryWindowMs?: number;
+  readonly slowRequestMs?: number;
   readonly onFailure?: (error: unknown) => void;
 }
 
@@ -78,6 +95,8 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
     stem = daemonConnLogFileStem(options.daemonId),
     maxBytes = options.maxBytes ?? defaultMaxBytes,
     keptDays = options.keptDays ?? defaultKeptDays,
+    summaryWindowMs = options.summaryWindowMs ?? defaultSummaryWindowMs,
+    slowRequestMs = options.slowRequestMs ?? defaultSlowRequestMs,
     now = options.now ?? (() => new Date()),
     pid = process.pid;
   let chain: Promise<void> = Promise.resolve(),
@@ -93,7 +112,11 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
     active = 0;
   const seqByConnId = new Map<string, number>(),
     openedAt = new Map<number, number>(),
-    requestsByConn = new Map<number, number>();
+    requestsByConn = new Map<number, number>(),
+    summaries = new Map<
+      string,
+      { entry: DaemonTrafficLogEntry; count: number; maxDurationMs: number; lastAt: number }
+    >();
   const append = (record: Record<string, unknown>): void => {
     if (settled) return;
     const lines = [
@@ -146,66 +169,35 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
     request: (entry) => {
       const seq = seqOf(entry.conn);
       if (seq !== null) requestsByConn.set(seq, (requestsByConn.get(seq) ?? 0) + 1);
-      const frameReceivedAt = entry.frameReceivedAt ?? entry.startedAt,
-        handlerStartedAt = entry.handlerStartedAt ?? entry.startedAt,
-        repliedAt = entry.repliedAt ?? entry.startedAt + entry.durationMs,
-        dispatchDelayMs = entry.dispatchDelayMs ?? Math.max(0, handlerStartedAt - frameReceivedAt),
-        serviceMs = entry.serviceMs ?? entry.durationMs;
-      append({
-        event: "request",
-        conn: entry.conn,
-        transport: entry.transport,
-        method: entry.method,
-        repoId: entry.repoId ?? null,
-        command: entry.command ?? entry.method,
-        actor: entry.actor ?? null,
-        ...(entry.wait === true ? { wait: true } : {}),
-        at: new Date(entry.startedAt).toISOString(),
-        frameReceivedAt: new Date(frameReceivedAt).toISOString(),
-        handlerStartedAt: new Date(handlerStartedAt).toISOString(),
-        repliedAt: new Date(repliedAt).toISOString(),
-        atEnd: new Date(repliedAt).toISOString(),
-        dispatchDelayMs,
-        ...(entry.eventLoopStallMs !== undefined && entry.eventLoopStallMs > 0
-          ? { eventLoopStallMs: entry.eventLoopStallMs }
-          : {}),
-        requestBytes: entry.requestBytes ?? 0,
-        replyBytes: entry.replyBytes ?? 0,
-        nodeId: entry.nodeId ?? null,
-        ...(entry.traceId ? { traceId: entry.traceId, spanId: entry.spanId ?? null } : {}),
-        ...(entry.phases && entry.phases.length > 0 ? { phases: entry.phases } : {}),
-        ...(entry.queueMs === undefined ? {} : { queueMs: entry.queueMs }),
-        ...(entry.writeExecutionMs === undefined ? {} : { writeExecutionMs: entry.writeExecutionMs }),
-        ...(entry.queueHead === undefined ? {} : { queueHead: entry.queueHead }),
-        ...(entry.traceId
-          ? {
-              otel: {
-                traceId: entry.traceId,
-                spanId: entry.spanId ?? null,
-                name: entry.method ?? "unknown",
-                kind: "SERVER",
-                startTimeUnixNano: unixNano(entry.startedAt),
-                endTimeUnixNano: unixNano(repliedAt),
-                status: { code: entry.ok ? 0 : 2 },
-                attributes: [
-                  { key: "daemon.method", value: { stringValue: entry.method ?? "unknown" } },
-                  { key: "daemon.repo_id", value: { stringValue: entry.repoId ?? "" } },
-                  { key: "daemon.node_id", value: { stringValue: entry.nodeId ?? "" } },
-                  { key: "daemon.ok", value: { boolValue: entry.ok } },
-                  { key: "daemon.request_bytes", value: { intValue: String(entry.requestBytes ?? 0) } },
-                  { key: "daemon.reply_bytes", value: { intValue: String(entry.replyBytes ?? 0) } },
-                ],
-              },
-            }
-          : {}),
-        serviceMs,
-        durationMs: entry.durationMs,
-        ok: entry.ok,
-        code: entry.code,
-        ...(!entry.ok ? { detail: entry.detail ?? "Unknown request failure." } : {}),
+      const key = summaryKey(entry),
+        bucket = Math.floor(entry.startedAt / summaryWindowMs),
+        previous = summaries.get(key),
+        eligible = routineMethods.has(entry.method ?? "") && entry.ok && entry.durationMs <= slowRequestMs;
+      flushSummaries((summary) => Math.floor(summary.entry.startedAt / summaryWindowMs) < bucket);
+      if (previous && Math.floor(previous.entry.startedAt / summaryWindowMs) !== bucket)
+        flushSummaries((summary) => summary === previous);
+      if (!eligible) {
+        flushSummaries((summary) => summaryKey(summary.entry) === key);
+        appendRequest(entry);
+        return;
+      }
+      const current = summaries.get(key);
+      if (current) {
+        current.count += 1;
+        current.maxDurationMs = Math.max(current.maxDurationMs, entry.durationMs);
+        current.lastAt = entry.startedAt;
+        return;
+      }
+      summaries.set(key, {
+        entry,
+        count: 1,
+        maxDurationMs: entry.durationMs,
+        lastAt: entry.startedAt,
       });
+      appendRequest(entry);
     },
     settle: async () => {
+      flushSummaries();
       settled = true;
       let tail: Promise<void>;
       do {
@@ -216,6 +208,104 @@ export function openDaemonConnLog(options: DaemonConnLogOptions): DaemonConnLog 
       await chain;
     },
   };
+  function appendRequest(entry: DaemonTrafficLogEntry): void {
+    const frameReceivedAt = entry.frameReceivedAt ?? entry.startedAt,
+      handlerStartedAt = entry.handlerStartedAt ?? entry.startedAt,
+      repliedAt = entry.repliedAt ?? entry.startedAt + entry.durationMs,
+      dispatchDelayMs = entry.dispatchDelayMs ?? Math.max(0, handlerStartedAt - frameReceivedAt),
+      serviceMs = entry.serviceMs ?? entry.durationMs;
+    append({
+      event: "request",
+      conn: entry.conn,
+      transport: entry.transport,
+      method: entry.method,
+      repoId: entry.repoId ?? null,
+      command: entry.command ?? entry.method,
+      actor: entry.actor ?? null,
+      ...(entry.wait === true ? { wait: true } : {}),
+      at: new Date(entry.startedAt).toISOString(),
+      frameReceivedAt: new Date(frameReceivedAt).toISOString(),
+      handlerStartedAt: new Date(handlerStartedAt).toISOString(),
+      repliedAt: new Date(repliedAt).toISOString(),
+      atEnd: new Date(repliedAt).toISOString(),
+      dispatchDelayMs,
+      ...(entry.eventLoopStallMs !== undefined && entry.eventLoopStallMs > 0
+        ? { eventLoopStallMs: entry.eventLoopStallMs }
+        : {}),
+      requestBytes: entry.requestBytes ?? 0,
+      replyBytes: entry.replyBytes ?? 0,
+      nodeId: entry.nodeId ?? null,
+      ...(entry.traceId ? { traceId: entry.traceId, spanId: entry.spanId ?? null } : {}),
+      ...(entry.phases && entry.phases.length > 0 ? { phases: entry.phases } : {}),
+      ...(entry.queueMs === undefined ? {} : { queueMs: entry.queueMs }),
+      ...(entry.writeExecutionMs === undefined ? {} : { writeExecutionMs: entry.writeExecutionMs }),
+      ...(entry.queueHead === undefined ? {} : { queueHead: entry.queueHead }),
+      ...(entry.traceId
+        ? {
+            otel: {
+              traceId: entry.traceId,
+              spanId: entry.spanId ?? null,
+              name: entry.method ?? "unknown",
+              kind: "SERVER",
+              startTimeUnixNano: unixNano(entry.startedAt),
+              endTimeUnixNano: unixNano(repliedAt),
+              status: { code: entry.ok ? 0 : 2 },
+              attributes: [
+                { key: "daemon.method", value: { stringValue: entry.method ?? "unknown" } },
+                { key: "daemon.repo_id", value: { stringValue: entry.repoId ?? "" } },
+                { key: "daemon.node_id", value: { stringValue: entry.nodeId ?? "" } },
+                { key: "daemon.ok", value: { boolValue: entry.ok } },
+                { key: "daemon.request_bytes", value: { intValue: String(entry.requestBytes ?? 0) } },
+                { key: "daemon.reply_bytes", value: { intValue: String(entry.replyBytes ?? 0) } },
+              ],
+            },
+          }
+        : {}),
+      serviceMs,
+      durationMs: entry.durationMs,
+      ok: entry.ok,
+      code: entry.code,
+      ...(!entry.ok ? { detail: entry.detail ?? "Unknown request failure." } : {}),
+    });
+  }
+  function flushSummaries(
+    predicate: (summary: {
+      entry: DaemonTrafficLogEntry;
+      count: number;
+      maxDurationMs: number;
+      lastAt: number;
+    }) => boolean = () => true,
+  ): void {
+    for (const [key, summary] of summaries) {
+      if (!predicate(summary)) continue;
+      summaries.delete(key);
+      if (summary.count < 2) continue;
+      append({
+        event: "request_summary",
+        transport: summary.entry.transport,
+        method: summary.entry.method,
+        repoId: summary.entry.repoId ?? null,
+        command: summary.entry.command ?? summary.entry.method,
+        actor: summary.entry.actor ?? null,
+        count: summary.count - 1,
+        firstAt: new Date(summary.entry.startedAt).toISOString(),
+        lastAt: new Date(summary.lastAt).toISOString(),
+        maxDurationMs: summary.maxDurationMs,
+        ok: true,
+      });
+    }
+  }
+  function summaryKey(entry: DaemonTrafficLogEntry): string {
+    return [
+      entry.transport,
+      entry.method,
+      entry.repoId ?? "",
+      entry.command ?? "",
+      entry.actor ?? "",
+      entry.nodeId ?? "",
+    ].join("\u0000");
+  }
+
   async function writeLine(line: string): Promise<void> {
     try {
       const day = dayStamp(now());

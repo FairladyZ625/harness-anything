@@ -66,7 +66,6 @@ export function parseTask(
     id === "task-witness-rerun" ||
     id === "task-start" ||
     id === "task-submit" ||
-    id === "task-settle" ||
     id === "task-review-execution" ||
     id === "task-respond-review" ||
     id === "task-rework" ||
@@ -119,11 +118,6 @@ export function parseTask(
         })
       : rejected(f.code, f.nextAction, json);
   }
-  if (id === "task-review-consent")
-    return parseProjected(id, args.slice(3), rootDir, repoId, json, inputs, {
-      taskId,
-      commandType: "RecordReviewConsent",
-    });
   return rejected(
     "unsupported_command",
     renderCliGuidance("run-help", { helpCommand: inputs.get(id)!.helpCommand }),

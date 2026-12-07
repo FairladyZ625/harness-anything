@@ -112,8 +112,21 @@ function inlineJson(value) {
 function readableJson(value, depth = 0) {
   const indentation = "  ".repeat(depth),
     inline = inlineJson(value);
-  // Only composites reflow across lines; a plain value (notably a long string) must stay itself —
-  // falling through would run Object.entries over a string and emit a char-index map.
+  if (typeof value === "string" && indentation.length + inline.length > 120) {
+    const chunks = [];
+    let chunk = "";
+    for (const character of value) {
+      if (JSON.stringify(`${chunk}${character}`).length > 88 && chunk) {
+        chunks.push(chunk);
+        chunk = character;
+      } else {
+        chunk += character;
+      }
+    }
+    if (chunk) chunks.push(chunk);
+    const childIndentation = "  ".repeat(depth + 1);
+    return `(${chunks.map((part) => `${childIndentation}${JSON.stringify(part)}`).join(" +\n")}\n${indentation})`;
+  }
   if (value === null || typeof value !== "object" || indentation.length + inline.length <= 120) return inline;
   const childIndentation = "  ".repeat(depth + 1);
   if (Array.isArray(value))

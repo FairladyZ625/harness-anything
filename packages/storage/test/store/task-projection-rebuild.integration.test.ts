@@ -306,6 +306,7 @@ test("cold rebuild reads a real ledger containing all four retired event shapes"
     );
     replicaProjection.close();
     await replicaReader.drain();
+    await eventStore.drain();
   });
 });
 test("cold rebuild replays retired code/doc events that claimed their anchor file", async () => {
@@ -397,23 +398,27 @@ test("cold rebuild replays retired code/doc events that claimed their anchor fil
       eventStore,
       projectionPath: path.join(rootDir, ".harness/cache/retired-code-doc.sqlite"),
     });
-    const rebuilt = projection.rebuild();
-    assert.equal(rebuilt.watermark, 4);
-    // The retired envelope claimed three paths; a lost anchor path makes this cold rebuild throw
-    // `lifecycle document paths mismatch` before any projection row is readable.
-    assert.deepEqual(
-      lifecycleDocumentPaths(retired, packagePath),
-      claims.map((claim) => claim.path),
-    );
-    for (const [claimPath, body] of bodies)
-      assert.equal(projection.readDocument(claimPath).document?.body, body, claimPath);
-    assert.deepEqual(reduceTaskEvent(submitted, retired), {
-      ...submitted,
-      revision: 4,
-      task,
-      executions: [execution],
-    });
-    projection.close();
+    try {
+      const rebuilt = projection.rebuild();
+      assert.equal(rebuilt.watermark, 4);
+      // The retired envelope claimed three paths; a lost anchor path makes this cold rebuild throw
+      // `lifecycle document paths mismatch` before any projection row is readable.
+      assert.deepEqual(
+        lifecycleDocumentPaths(retired, packagePath),
+        claims.map((claim) => claim.path),
+      );
+      for (const [claimPath, body] of bodies)
+        assert.equal(projection.readDocument(claimPath).document?.body, body, claimPath);
+      assert.deepEqual(reduceTaskEvent(submitted, retired), {
+        ...submitted,
+        revision: 4,
+        task,
+        executions: [execution],
+      });
+    } finally {
+      projection.close();
+      await eventStore.drain();
+    }
   });
 });
 test("task/doc reducers share one SQLite transaction and L2 rebuild restores exact document bytes", async () => {

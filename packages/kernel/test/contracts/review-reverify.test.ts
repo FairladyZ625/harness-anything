@@ -155,7 +155,7 @@ test("all owner-verify findings adopted: no reviewer is owed and owner consent c
   assert.equal(next.blocker?.code, "review_pending");
   assert.equal(next.blocker?.gate, "consent");
   assert.equal(next.next?.authority, "person-owner");
-  assert.match(next.next?.action ?? "", /--review-id 'review-round-one' --dispose 'review-round-one'/u);
+  assert.match(next.next?.action ?? "", /^ha task complete task-two-round --consent --rationale /u);
 
   const consented = applyTransition(snapshot, ownerVerifyConsent(snapshot, executionId), consentProof);
   assert.equal(consented.event.type, "review_consent_overridden");

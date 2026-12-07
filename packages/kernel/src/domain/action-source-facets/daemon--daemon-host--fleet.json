@@ -418,7 +418,7 @@
         "order": 536
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#<module>:592a89b41bdf4c42f9ffb9e59a9a8896",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-mirror-materialization-worker.ts#<module>:389eb30bf8779b1958faed204388645a",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/worker_threads.d.ts#worker_threads.MessagePort.on",
@@ -815,13 +815,6 @@
         "role": "technical-port",
         "port": "packages/daemon/src/daemon-host/fleet/center-transport.ts#serve.dispatch",
         "order": 582
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/command-protocol.ts#declaredActionFields.add:0b27a6e0a07f0301b68223e092535d8a",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
-        "order": 593
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/command-protocol.ts#measureFleetTransferPayload.count:8b72c96f7861d8ea23311416e19f2829",

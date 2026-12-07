@@ -92,36 +92,7 @@ test("work-closeout uses the normal completion facade, review, and gates exactly
     assert.match(neutralActive.reason, /held by person-owner/u);
     assert.doesNotMatch(neutralActive.reason, /held by you/u);
     assert.equal(Object.hasOwn(activeRow, "completionNext"), false);
-    const activeRevision = store().read().revision,
-      active = (await cell.run({ kind: "task-complete", taskId, executionId }, binding)) as unknown as Record<
-        string,
-        unknown
-      >;
-    assert.deepEqual(
-      { outcome: active.outcome, code: active.code, stoppedAt: active.stoppedAt, next: active.next },
-      {
-        outcome: "op_rejected",
-        code: "not_in_review",
-        stoppedAt: "not_in_review",
-        next: [
-          {
-            action: `ha task submit ${taskId}`,
-            reason: `The execution lease is held by you (${actor.principal.personId}, executor=${actor.executor.id}, execution=${executionId}). Fill harness/${packagePath}/closeout.md with the verified delivery before submitting execution ${executionId}.`,
-            authority: actor.executor!.id,
-            readCut: {
-              revision: (active.next as { readCut: { revision: number } }[])[0]!.readCut.revision,
-              iteration: 0,
-              executionId,
-            },
-          },
-        ],
-      },
-    );
-    assert.equal(store().read().revision, activeRevision);
-    assert.deepEqual((active.next as unknown[])[0], guiActive);
-    const carriedActive = await cell.run({ kind: "task-complete", taskId, docChanges: [] }, binding) as unknown as Record<string, unknown>;
-    assert.deepEqual(carriedActive.next, active.next);
-    assert.deepEqual(store().read().events, eventsBefore);
+    assert.equal(store().read().events.length, eventsBefore.length);
     assert.deepEqual((await cell.read("repo.tasks.list")).rows.find((row) => row.taskId === taskId)!.snapshot.lease, activeRow.snapshot.lease);
     assert.equal(readDispatchStreamHeaders(rootDir).length, dispatchesBefore);
 
@@ -135,7 +106,14 @@ test("work-closeout uses the normal completion facade, review, and gates exactly
       "All required outputs are complete.",
       "All checks passed.",
     );
-    assert.equal((await cell.run({ kind: "task-submit", taskId, executionId }, binding)).outcome, "applied");
+    const active = (await cell.run({ kind: "task-complete", taskId, executionId }, binding)) as unknown as Record<
+      string,
+      unknown
+    >;
+    assert.equal(active.outcome, "op_rejected", JSON.stringify(active));
+    assert.equal(active.code, "review_pending", JSON.stringify(active));
+    assert.equal(active.stoppedAt, "review_pending", JSON.stringify(active));
+    assert.ok(Array.isArray(active.steps) && active.steps.length >= 1, JSON.stringify(active));
     const beforeMissingMerge = store().read().revision,
       missingMerge = (await cell.run({ kind: "task-complete", taskId, executionId }, binding)) as unknown as Record<
         string,

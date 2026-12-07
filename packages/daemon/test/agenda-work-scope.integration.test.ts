@@ -1,7 +1,7 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -32,6 +32,7 @@ const RELEASE_LANES = ["task_work_release_a", "task_work_release_b", "task_work_
 async function withInterleavedWorks(
   name: string,
   run: (read: (payload?: Record<string, unknown>) => Promise<DaemonAgendaResult>) => Promise<void>,
+  sharedWriteSurface = false,
 ): Promise<void> {
   const rootDir = mkdtempSync(path.join(tmpdir(), `${name}-`)),
     lanePackages = new Map<string, string>();
@@ -70,6 +71,23 @@ async function withInterleavedWorks(
       await realizeTaskPlanFixture(rootDir, lanePackages.get(lane)!, (planPath) =>
         cell.run({ kind: "doc-submit", paths: [planPath] }, binding),
       );
+      if (sharedWriteSurface && RELEASE_LANES.includes(lane as (typeof RELEASE_LANES)[number])) {
+        const packagePath = lanePackages.get(lane)!;
+        const authoredPath = path.join(rootDir, "harness", packagePath.replace(/^harness\//u, ""), "task_plan.md");
+        const plan = readFileSync(authoredPath, "utf8");
+        writeFileSync(
+          authoredPath,
+          plan.replace(
+            "Keep every write inside the fixture repository and its task package.",
+            "packages/shared-work-surface.ts",
+          ),
+        );
+        const submitted = await cell.run(
+          { kind: "doc-submit", paths: [packagePath.replace(/^harness\//u, "") + "/task_plan.md"] },
+          binding,
+        );
+        assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
+      }
       const started = await cell.run({ kind: "task-start", taskId: lane, executionId: `exe_${lane}` }, binding);
       assert.equal(started.outcome, "applied", `task-start ${lane}`);
     }
@@ -79,6 +97,32 @@ async function withInterleavedWorks(
     removeTempRepository(rootDir);
   }
 }
+
+test("work-scoped overlap alerts cover peers across limit-one cursor pages", async () => {
+  await withInterleavedWorks(
+    "agenda-work-overlap-cursor",
+    async (read) => {
+      const pages: DaemonAgendaResult[] = [];
+      let cursor: string | undefined;
+      for (;;) {
+        const page = await read({ work: RELEASE_WORK, limit: 1, cursor });
+        pages.push(page);
+        if (page.page.nextCursor === null) break;
+        cursor = page.page.nextCursor!;
+      }
+
+      const terminalPage = pages.at(-1)!;
+      assert.deepEqual(
+        terminalPage.surfaceOverlaps?.map(({ taskId, targetTaskId }) => [taskId, targetTaskId].join("\0")).sort(),
+        RELEASE_LANES.flatMap((taskId) =>
+          RELEASE_LANES.filter((peerId) => peerId !== taskId).map((peerId) => [taskId, peerId].join("\0")),
+        ).sort(),
+      );
+      assert.equal(terminalPage.surfaceOverlapsTruncated, undefined);
+    },
+    true,
+  );
+});
 
 test("a work-scoped agenda serves that work's in-flight rows at a small limit", async () => {
   await withInterleavedWorks("agenda-work-small-limit", async (read) => {

@@ -12,6 +12,7 @@ import { availableParallelism, totalmem } from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
+import { runGateWithGuidance } from "./failure-guidance.mjs";
 import { isMainThread, MessageChannel, parentPort, Worker, workerData } from "node:worker_threads";
 import ts from "typescript";
 import { shareAuthorizationTypes, readAuthorizationTypes } from "./authorization-shared-types.mjs";
@@ -1170,4 +1171,4 @@ if (!isMainThread && workerData?.durableAuthorizationShard) {
   graph.releaseQueries();
   parentPort.postMessage(proof);
 } else if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href)
-  process.exitCode = await main();
+  process.exitCode = await runGateWithGuidance("ontology-durable-action-authorization", main);

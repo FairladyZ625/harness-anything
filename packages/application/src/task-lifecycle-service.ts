@@ -1,4 +1,5 @@
 import type * as ReadSet from "@harness-anything/kernel/internal/domain/task-read-set.ts";
+import { missingReviewDecisionChecks, reviewDecisionLinks } from "@harness-anything/kernel/internal/domain/review.ts";
 import { createTaskEvent } from "@harness-anything/kernel";
 // @slice-activation P4 W2 is composed by tests; W3 owns daemon and production publication cutover.
 import {
@@ -16,19 +17,23 @@ import {
   type ExecutionV1,
   type FrozenWritePlan,
   type ProofFor,
+  type ReceiptDiagnostic,
   type TaskEventV1,
   type TaskLifecycleCommand,
   type TaskLifecycleSnapshot,
+  type TaskProjectionQueries,
   type WriteOperationReceipt,
   type WriteTarget,
 } from "@harness-anything/kernel";
 
 export class TaskLifecycleOperationConflict extends Error {
   readonly code: string;
-  constructor(message: string, code = "service_rejected") {
+  readonly diagnostic?: ReceiptDiagnostic;
+  constructor(message: string, code = "service_rejected", diagnostic?: ReceiptDiagnostic) {
     super(message);
     this.name = "TaskLifecycleOperationConflict";
     this.code = code;
+    if (diagnostic !== undefined) this.diagnostic = diagnostic;
   }
 }
 export type TaskLifecycleKillpoint = "after_store_commit" | "before_response_write" | "after_response_write";
@@ -60,6 +65,7 @@ interface ProjectionPort {
     plan?: FrozenWritePlan,
   ) => { readonly metrics: { readonly reducedItems: number } };
   readonly read: (taskId: string) => TaskLifecycleServiceRead;
+  readonly readDecisions: TaskProjectionQueries["readDecisions"];
   readonly readDocument: (path: string) => {
     readonly document: { readonly path: string; readonly body: string; readonly blobSha256: string } | null;
   };
@@ -159,8 +165,10 @@ export function makeTaskLifecycleService(options: {
       command.type === "StartExecution"
         ? planClaim(options.projection, command, proof as TaskLifecycleServiceProof<StartCommand>)
         : null;
-    const transition = applyTransition(current.snapshot, command, (claim?.proof ?? proof) as ProofFor<C>),
-      paths = current.packagePath ? lifecycleDocumentPaths(transition.event, current.packagePath) : [],
+    const transition = applyTransition(current.snapshot, command, (claim?.proof ?? proof) as ProofFor<C>);
+    if (command.type === "RecordReview" && command.verdict === "approved")
+      reviewDecisionCoverage(options.projection, current, command);
+    const paths = current.packagePath ? lifecycleDocumentPaths(transition.event, current.packagePath) : [],
       compiled = compileTaskLifecycleWrite({
         event: transition.event,
         snapshot: transition.snapshot,
@@ -239,6 +247,44 @@ export function makeTaskLifecycleService(options: {
       documents: TaskCarriedDocuments,
     ) => executeInternal(command, proof, documents),
   };
+}
+
+function reviewDecisionCoverage(
+  projection: Pick<ProjectionPort, "readDecisions">,
+  current: TaskLifecycleServiceRead,
+  command: Extract<TaskLifecycleCommand, { readonly type: "RecordReview" }>,
+): void {
+  const links = reviewDecisionLinks(current.snapshot.decisionRelations ?? [], command.taskId);
+  if (links.length === 0) return;
+  const ids = [...new Set(links.map(({ id }) => id))],
+    read = projection.readDecisions(ids, false);
+  if (read.status !== "ready" || read.watermark !== current.watermark || read.sourceRevision !== current.sourceRevision)
+    throw new TaskLifecycleOperationConflict(
+      "Task relations and linked Decisions must be available at the same projection cut. Retry the review.",
+      "decision_projection_unavailable",
+    );
+  const observed = new Set(read.decisions.map(({ decisionId }) => decisionId)),
+    unavailable = ids.filter((id) => !observed.has(id));
+  if (unavailable.length > 0)
+    throw new TaskLifecycleOperationConflict(
+      `Linked Decisions are unavailable at this projection cut: ${unavailable.toSorted().join(", ")}.`,
+      "decision_projection_unavailable",
+    );
+  const missing = missingReviewDecisionChecks(links, read.decisions, command.decisionChecks ?? []);
+  if (missing.length === 0) return;
+  const expectation =
+    'Add decisionChecks entries with the listed ref and status "satisfied", or status "not_applicable" and a non-empty rationale.';
+  throw new TaskLifecycleOperationConflict(
+    `Missing Decision fulfillment checks: ${missing.join(", ")}. ${expectation}`,
+    "decision_fulfillment_missing",
+    {
+      kind: "validation",
+      entity: `task/${command.taskId}`,
+      field: "decisionChecks",
+      actual: missing.join(", "),
+      expectation,
+    },
+  );
 }
 
 async function renewTaskLease(
@@ -529,6 +575,7 @@ function operationIdentityFromCommand<C extends TaskLifecycleCommand>(command: C
       verdict: command.verdict,
       reason: command.reason,
       evidenceChecked: command.evidenceChecked,
+      decisionChecks: command.decisionChecks,
       ...(command.externalCompletionAnchor === undefined
         ? {}
         : {
@@ -666,6 +713,7 @@ function operationIdentityFromEvent(event: TaskEventV1): unknown {
       verdict: review.verdict,
       reason: review.reason,
       evidenceChecked: review.evidenceChecked,
+      decisionChecks: review.decisionChecks,
       commitSha: review.commitSha,
       iteration: review.iteration,
       contentDigest: review.contentDigest,

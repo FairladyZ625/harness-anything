@@ -15,9 +15,10 @@ import {
 import { runtimeEffortValues } from "@harness-anything/kernel/runtime-effort";
 import { daemonProtocolCommands } from "../protocol/daemon-protocol-commands.ts";
 import {
+  declaredFleetActionFields,
   FLEET_ACTION_PAGE_ROWS,
-  FLEET_PATH_COORDINATE_FIELD,
   fleetActionPayloadIssue,
+  type FleetCommandFieldSource,
 } from "../protocol/daemon-protocol-fleet-validation.ts";
 import { isUtcTimestamp } from "../protocol/json-rpc-types.ts";
 import type { FleetBackupObject } from "@harness-anything/kernel/internal/domain/fleet-backup-cut.ts";
@@ -811,8 +812,7 @@ const optionalShape =
 /* The command declaration is the fleet surface: admission chooses the route and
  * its input contract closes the wire object. Adding a command never requires a
  * second fleet list or validator. */
-const fieldName = (name: string) => name.slice(2).replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase()),
-  isFleetForwardCommand = (command: (typeof daemonProtocolCommands)[number]) =>
+const isFleetForwardCommand = (command: (typeof daemonProtocolCommands)[number]) =>
     (command.admission["remote-edge"] === "via-center-forward" && command.path[0] !== "schedule") ||
     // Execution-bound doc-show resolves frozen submission blobs at the center.
     command.id === "doc-show" ||
@@ -842,85 +842,10 @@ const fieldName = (name: string) => name.slice(2).replace(/-([a-z])/gu, (_, lett
       ];
     const command = fleetCommand(kind);
     if (!command) return null;
-    const fields = new Map<string, EntityActionInputField>(),
-      entity = getExecutableEntityAction(kind);
-    const add = (field: EntityActionInputField) => {
-      if (field.wire?.omit) {
-        fields.set(field.field, field);
-        return;
-      }
-      if (field.cli?.jsonSchema) {
-        fields.delete(field.field);
-        for (const nested of field.cli.jsonSchema.fields) fields.set(nested.field, nested);
-      } else {
-        const prior = fields.get(field.field);
-        fields.set(field.field, { ...prior, ...field, wire: { ...prior?.wire, ...field.wire } });
-      }
-    };
-    for (const input of command.inputs) {
-      const declaration = input as typeof input & {
-        readonly field?: string;
-        readonly projection?: string;
-        readonly codec?: string;
-        readonly maxLength?: number;
-        readonly wire?: EntityActionInputField["wire"];
-      };
-      if (declaration.jsonAllowedFields) {
-        add({
-          field: declaration.field ?? fieldName(input.name),
-          type: "string",
-          required: false,
-          wire: { omit: true },
-        });
-        continue;
-      }
-      add({
-        field: declaration.field ?? fieldName(input.name),
-        type:
-          input.kind === "boolean" || declaration.projection === "boolean"
-            ? "boolean"
-            : declaration.projection === "number"
-              ? "number"
-              : input.kind === "repeated"
-                ? "string-array"
-                : declaration.projection === "json-object" || declaration.codec === "json"
-                  ? "json-object"
-                  : "string",
-        required: input.required,
-        ...(input.enum ? { enum: input.enum } : {}),
-        ...(input.regex && declaration.projection !== "number" ? { regex: input.regex } : {}),
-        wire: {
-          ...(declaration.maxLength === undefined ? {} : { maxLength: declaration.maxLength }),
-          ...declaration.wire,
-        },
-      });
-    }
-    for (const input of entity?.input.fields ?? []) add(input);
-    if ("payloadFields" in command)
-      for (const field of command.payloadFields as readonly EntityActionInputField[]) add(field);
-    const positional = "positional" in command && typeof command.positional === "string" ? command.positional : null;
-    if ("positionalFields" in command && Array.isArray(command.positionalFields))
-      for (const field of command.positionalFields) add({ field, type: "string", required: true });
-    else if (positional) add({ field: positional, type: "string", required: true });
-    for (const token of command.syntaxPath ?? command.path) {
-      const match = token.match(/^<([a-z][a-z0-9-]*)>$/u);
-      if (match) {
-        const name =
-          positional ?? (match[1] === "id" && entity ? `${entity.target.kind}Id` : fieldName(`--${match[1]}`));
-        if (!fields.has(name)) add({ field: name, type: "string", required: true });
-      }
-    }
-    if ("actionDefaults" in command && command.actionDefaults)
-      for (const [field, value] of Object.entries(command.actionDefaults))
-        if (typeof value === "string") add({ field, type: "string", required: false, enum: [value] });
-        else if (value === null) add({ field, type: "string", required: false, wire: { nullable: true } });
-        else if (record(value)) add({ field, type: "json-object", required: false });
-        else if (typeof value === "boolean") add({ field, type: "boolean", required: false });
-    // The CLI marks a caller-typed path selection with its coordinate. It is a transport
-    // marker rather than a user input: the closed fleet frame must carry it so the center
-    // translates the selection exactly as a local daemon call does.
-    fields.set(FLEET_PATH_COORDINATE_FIELD.field, FLEET_PATH_COORDINATE_FIELD);
-    return [...fields.values()].filter((field) => !field.wire?.omit);
+    const entity = getExecutableEntityAction(kind);
+    return declaredFleetActionFields(command as unknown as FleetCommandFieldSource, {
+      ...(entity ? { entityFields: entity.input.fields, targetKind: entity.target.kind } : {}),
+    });
   };
 const checkFields = (fields: readonly EntityActionInputField[], value: RecordValue): boolean =>
   fleetActionPayloadIssue(fields, value) === null;

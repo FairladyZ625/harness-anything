@@ -769,6 +769,7 @@ export async function submitTask(
     unsynchronized = syncDetail ? [...syncDetail.unresolvedTouches, ...syncDetail.deletions] : [],
     anchorDriftWarnings = [
       ...derived.warnings,
+      ...((action as PreparedSubmissionAction)[preparedSubmission]?.preflightWarnings ?? []),
       ...(unsynchronized.length
         ? [
             `Task package has unsynchronized changes: ${unsynchronized.map(({ path }) => path).join(", ")}. ` +
@@ -860,7 +861,7 @@ export async function submitTask(
 }
 
 /**
- * `ha task settle`: the deterministic half of post-delivery work, assembled once. Lease
+ * The deterministic closeout submission step, assembled once. Lease
  * admission rides the ordinary task-start catalog entry; the delivery itself is exactly one
  * `submitTask` call — no second doc-submit or evidence-preparation pipeline exists here.
  * Anything needing judgment (missing closeout prose, a foreign holder, a cut that differs

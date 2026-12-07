@@ -132,6 +132,18 @@ test(
     await first.attachmentsSettled();
     const a = await first.fleet.startCenter({ ...f.request, stateRoot: path.join(f.root, "a") }, auth),
       otherPort = await unusedPort();
+    const projectHead = () =>
+      execFileSync("git", ["-C", path.join(f.root, "repo"), "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const before = projectHead();
+    const receipt = await first.run(
+      f.request.repoId,
+      { kind: "task-create", taskId: "task-listener-rollover", title: "First fleet write" },
+      auth,
+    );
+    assert.equal(receipt.status, "accepted_durable", JSON.stringify(receipt));
+    assert.equal(Object.hasOwn(receipt, "git"), false);
+    await first.settleMaterialization(f.request.repoId, "first fleet write");
+    assert.equal(projectHead(), before);
     // Both identities share one canonical repository, whose writer belongs to only one host at a time.
     await first.close();
     const second = await f.open("a?b");

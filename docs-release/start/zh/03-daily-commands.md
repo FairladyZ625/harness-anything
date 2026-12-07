@@ -9,7 +9,7 @@
 
 | 命令 | 做什么 |
 |---|---|
-| `ha init` | 创建 `harness/` 账本布局及其私有嵌套 git 仓。 |
+| `ha init` | 创建 `harness/` 账本布局。单机 SQLite 会初始化私有嵌套 Git 仓；Fleet 将台账物化到该目录，不创建 Git 仓。 |
 | `ha task create --title <title>` | 创建一个新任务包。加 `--work <id>` 把它归入一个工作。 |
 | `ha task list` | 列出任务包，带状态/搜索/父任务过滤。 |
 | `ha task show <id>` | 查看单个任务的投影状态、元数据、层级、关系边和事实锚。 |
@@ -123,7 +123,7 @@ ha settings read                                               # 查看 settings
 工作树里的被派工 worker 经 daemon 发布分支，不用个人 Git 登录：
 
 ```bash
-ha task submit <task-id>      # 发布前冻结交付 cut
+ha task complete <task-id>    # 准备交付、评审并推进销账状态
 ha task push <task-id> --body-file <path> # 经 daemon 创建或更新 PR，并提交仓库正文
 gh pr checks <task-id> --watch  # 阻塞到 PR head 的检查出结论
 ```

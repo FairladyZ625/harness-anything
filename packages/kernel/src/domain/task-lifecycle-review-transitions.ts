@@ -4,7 +4,12 @@ import { isNativeCommitSha, submissionDigest } from "./execution.ts";
 import { digest } from "./digest.ts";
 import type { ExecutionV1 } from "./execution.ts";
 import { reviewDigest } from "./review.ts";
-import { validateReviewFindings, validateReviewResolutions, validateTaskReviewResponseV1 } from "./review.ts";
+import {
+  validateReviewDecisionChecks,
+  validateReviewFindings,
+  validateReviewResolutions,
+  validateTaskReviewResponseV1,
+} from "./review.ts";
 import type { ReviewConsentV1, ReviewDispositionV1, ReviewV1, TaskReviewResponseV1 } from "./review.ts";
 import { describeReviewConsentConflicts, reviewConsentConflicts } from "./review-consent-validity.ts";
 import { reviewFindingReverifyIssues, reviewReverifyRoute } from "./review-reverify.ts";
@@ -86,6 +91,7 @@ function reviewIssues(
       ),
     );
   const resolutionIssues = command.resolutions === undefined ? [] : validateReviewResolutions(command.resolutions);
+  if (command.decisionChecks !== undefined) issues.push(...validateReviewDecisionChecks(command.decisionChecks));
   if (!Array.isArray(command.findings))
     return [
       ...issues,
@@ -139,6 +145,9 @@ function reviewFrom(command: RecordReviewCommand, proof: ReviewProof): ReviewV1 
     reviewedAt: command.occurredAt,
     findings: [...(command.findings ?? [])],
     resolutions: [...(command.resolutions ?? [])],
+    ...(command.decisionChecks === undefined ? {} : { decisionChecks: [...command.decisionChecks] }),
+    ...(command.reviewMode === undefined ? {} : { reviewMode: command.reviewMode }),
+    ...(command.reviewModeReason === undefined ? {} : { reviewModeReason: command.reviewModeReason }),
   };
 }
 export const review: Transition = {
@@ -468,10 +477,7 @@ export const consent: Transition = {
       issues.push(
         lifecycleContractIssue(
           "invalid_proof",
-          `review consent conflicts: ${describeReviewConsentConflicts(conflicts)}; dispose the conflicting review(s) ` +
-            `with ha task review-consent ${command.taskId} --execution-id ${command.executionId} ` +
-            `--review-id ${command.reviewId} ${conflicts.map((value) => `--dispose ${value.reviewId}`).join(" ")} ` +
-            "--rationale <why>",
+          `review consent conflicts: ${describeReviewConsentConflicts(conflicts)}; the owner must return the cut for rework or supersede the task`,
         ),
       );
     if (

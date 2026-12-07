@@ -180,6 +180,11 @@ export interface TaskWorktreeCheckoutOptions {
    * fetching it again. A remote edge does so in its workspace preflight, which also verifies it against the center.
    */
   readonly defaultBranchFetched?: boolean;
+  /**
+   * Timeout budget in milliseconds for detached review worktree materialization (`git worktree add --detach`)
+   * and cleanup (`git worktree remove --force`). Defaults to `DEFAULT_REVIEW_WORKTREE_CHECKOUT_TIMEOUT_MS`.
+   */
+  readonly reviewCheckoutTimeoutMs?: number;
 }
 
 export async function checkoutTaskWorktree(
@@ -206,21 +211,22 @@ export async function checkoutTaskWorktree(
     // reclaim on the review path itself so a settling review cannot remove the snapshot
     // while a successor review is preparing or verifying it.
     const reviewCwd = pinnedReviewWorktreePath(rootDir, taskId, pinnedCommit),
-      turnKey = canonicalWorktreeTurnKey(reviewCwd);
+      turnKey = canonicalWorktreeTurnKey(reviewCwd),
+      checkoutTimeoutMs = options.reviewCheckoutTimeoutMs ?? DEFAULT_REVIEW_WORKTREE_CHECKOUT_TIMEOUT_MS;
     bumpReviewWorktreeGeneration(turnKey);
     return inWorktreeTurn(reviewCwd, async () => {
       bumpReviewWorktreeGeneration(turnKey);
       await ensurePinnedCommit(rootDir, binding.branch, pinnedCommit);
       let fresh = lstatSync(reviewCwd, { throwIfNoEntry: false }) === undefined;
       if (!fresh && (await pinnedReviewWorktreeDefect(rootDir, reviewCwd, pinnedCommit)) !== null) {
-        await removeManagedReviewWorktreeDirectory(rootDir, reviewCwd);
+        await removeManagedReviewWorktreeDirectory(rootDir, reviewCwd, checkoutTimeoutMs);
         fresh = true;
       }
       if (fresh) {
         try {
-          await addPinnedReviewWorktree(rootDir, reviewCwd, pinnedCommit);
+          await addPinnedReviewWorktree(rootDir, reviewCwd, pinnedCommit, checkoutTimeoutMs);
         } catch (error) {
-          await removeManagedReviewWorktreeDirectory(rootDir, reviewCwd).catch(consumeKnownError);
+          await cleanupInterruptedPinnedReviewWorktree(rootDir, reviewCwd, checkoutTimeoutMs).catch(consumeKnownError);
           throw error;
         }
       }
@@ -430,14 +436,102 @@ export async function fetchPinnedReviewCommitFromOrigin(rootDir: string, commit:
   }
 }
 
+export const DEFAULT_REVIEW_WORKTREE_CHECKOUT_TIMEOUT_MS = 180_000;
+
 /** The reviewer's immutable checkout is separate from the task's mutable delivery worktree. */
 function pinnedReviewWorktreePath(rootDir: string, taskId: string, commit: string): string {
   return path.join(rootDir, ".worktrees", ".review", taskId, commit);
 }
 
-async function addPinnedReviewWorktree(rootDir: string, cwd: string, commit: string): Promise<void> {
+function containedReviewLeafTurnKey(rootDir: string, cwd: string): string | null {
+  const reviewRoot = path.join(rootDir, ".worktrees", ".review"),
+    base = path.basename(cwd),
+    taskDir = path.dirname(cwd),
+    taskName = path.basename(taskDir);
+  if (
+    !base ||
+    base === "." ||
+    base === ".." ||
+    !taskName ||
+    taskName === "." ||
+    taskName === ".." ||
+    path.dirname(taskDir) !== reviewRoot
+  )
+    return null;
+  if (existsSync(reviewRoot)) {
+    const resolvedReviewRoot = resolveContainedPath(reviewRoot, ".");
+    if (resolvedReviewRoot === null) return null;
+    if (existsSync(taskDir)) {
+      const resolvedTaskDir = resolveContainedPath(reviewRoot, path.relative(reviewRoot, taskDir));
+      if (resolvedTaskDir === null || path.dirname(resolvedTaskDir) !== resolvedReviewRoot) return null;
+    }
+  }
+  return canonicalWorktreeTurnKey(cwd);
+}
+
+interface RegisteredReviewWorktreeStanza {
+  readonly worktreePath: string;
+  readonly locked: boolean;
+}
+
+async function registeredReviewWorktreeStanzas(
+  rootDir: string,
+  targetTurnKey: string,
+): Promise<readonly RegisteredReviewWorktreeStanza[]> {
+  const raw = await reviewGit(rootDir, "worktree", "list", "--porcelain", "-z"),
+    matched: RegisteredReviewWorktreeStanza[] = [];
+  for (const stanza of raw.split("\0\0")) {
+    const records = stanza.split("\0").filter(Boolean),
+      first = records[0];
+    if (!first?.startsWith("worktree ")) continue;
+    const worktreePath = first.slice("worktree ".length);
+    if (canonicalWorktreeTurnKey(worktreePath) !== targetTurnKey) continue;
+    matched.push({
+      worktreePath,
+      locked: records.some((record) => record === "locked" || record.startsWith("locked ")),
+    });
+  }
+  return matched;
+}
+
+async function unlockTargetReviewWorktree(rootDir: string, cwd: string): Promise<boolean> {
+  const targetTurnKey = containedReviewLeafTurnKey(rootDir, cwd);
+  if (targetTurnKey === null) return false;
+  const matched = await registeredReviewWorktreeStanzas(rootDir, targetTurnKey);
+  for (const entry of matched) {
+    if (entry.locked) await reviewGit(rootDir, "worktree", "unlock", entry.worktreePath);
+  }
+  return matched.length > 0;
+}
+
+async function pruneStaleReviewWorktreeRegistration(rootDir: string, cwd: string): Promise<void> {
+  if (lstatSync(cwd, { throwIfNoEntry: false }) !== undefined) return;
+  if (await unlockTargetReviewWorktree(rootDir, cwd)) {
+    await reviewGit(rootDir, "worktree", "prune", "--expire=now");
+  }
+}
+
+async function addPinnedReviewWorktree(
+  rootDir: string,
+  cwd: string,
+  commit: string,
+  timeoutMs = DEFAULT_REVIEW_WORKTREE_CHECKOUT_TIMEOUT_MS,
+): Promise<void> {
   /* @gate-identity non-state/environment-io.1933a00ec3702ddb */ mkdirSync(path.dirname(cwd), { recursive: true });
-  await reviewGit(rootDir, "worktree", "add", "--detach", cwd, commit);
+  await pruneStaleReviewWorktreeRegistration(rootDir, cwd);
+  await reviewWorktreeGit(rootDir, timeoutMs, "worktree", "add", "--detach", cwd, commit);
+}
+
+function reviewWorktreeGit(rootDir: string, timeoutMs: number, ...args: string[]): Promise<string> {
+  return runProcessTextAsync(
+    "git",
+    ["-C", rootDir, "-c", "core.longpaths=true", ...args],
+    undefined,
+    { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    undefined,
+    undefined,
+    { timeoutMs },
+  ).then((output) => output.trim());
 }
 
 function reviewGit(rootDir: string, ...args: string[]): Promise<string> {
@@ -742,15 +836,29 @@ export function fallbackReviewWorktreeDefect(rootDir: string, cwd: string, commi
   ]);
 }
 
-async function removeManagedReviewWorktreeDirectory(rootDir: string, target: string): Promise<void> {
+async function cleanupInterruptedPinnedReviewWorktree(
+  rootDir: string,
+  target: string,
+  timeoutMs = DEFAULT_REVIEW_WORKTREE_CHECKOUT_TIMEOUT_MS,
+): Promise<void> {
+  await removeManagedReviewWorktreeDirectory(rootDir, target, timeoutMs);
+  await pruneStaleReviewWorktreeRegistration(rootDir, target);
+}
+
+async function removeManagedReviewWorktreeDirectory(
+  rootDir: string,
+  target: string,
+  timeoutMs = DEFAULT_REVIEW_WORKTREE_CHECKOUT_TIMEOUT_MS,
+): Promise<void> {
   const current = resolveManagedReviewWorktreePath(rootDir, target);
   if (current === null) return;
   await cleanupWorktreeSetup(current, rootDir).catch(() => undefined);
   await Promise.resolve()
     .then(() => unlinkWorktreeLedger(rootDir, current))
     .catch(() => undefined);
+  await unlockTargetReviewWorktree(rootDir, current);
   if (isLinkedWorktree(current)) {
-    await reviewGit(rootDir, "worktree", "remove", "--force", current).catch(() => undefined);
+    await reviewWorktreeGit(rootDir, timeoutMs, "worktree", "remove", "--force", current).catch(() => undefined);
   }
   const remaining = resolveManagedReviewWorktreePath(rootDir, current);
   if (remaining !== null) removeMirrorEntry(remaining, true);

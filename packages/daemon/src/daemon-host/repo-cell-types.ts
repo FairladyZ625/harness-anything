@@ -226,6 +226,8 @@ export interface RepoCellBinding {
   readonly delegatedExecutionToken?: DelegatedExecutionToken;
   /** Center-issued decision for the one Action currently executing; transport never supplies this. */
   readonly authorizationDecision?: AuthorizationDecision;
+  /** Separately authorized owner-consent capability carried by task complete's explicit --consent. */
+  readonly taskConsentAuthorizationDecision?: AuthorizationDecision;
   /** Keycloak-resolved Person identity and per-action decisions prepared before a synchronous read cut. */
   readonly personExplanation?: {
     readonly existsIds: ReadonlySet<string>;
@@ -742,6 +744,7 @@ export interface RepoCellApiContext {
   readonly extracted: RepoCellOperationalContext;
   readonly mode: DaemonRepoMode;
   readonly input: {
+    readonly ledgerMode?: DaemonRepoMode;
     readonly repoId: string;
     readonly userRoot?: string;
     readonly runtimeDaemonRoute?: import("./runtime-spawn.ts").RuntimeDaemonRoute;
@@ -824,6 +827,7 @@ export interface RepoCellOpenInput {
   /** Supervisor-owned generation for physical isolate replacement, independent of wall-clock steps. */
   readonly writerGeneration?: number;
   readonly mode?: DaemonRepoMode;
+  readonly ledgerMode?: DaemonRepoMode;
   readonly authoredBranch?: string;
   readonly cloudRuntime?: import("./runtime-spawn-types.ts").RuntimeSpawnerInput["cloudRuntime"];
   readonly runtimeLaunch?: RuntimeLauncher;

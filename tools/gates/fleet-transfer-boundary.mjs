@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { runGateWithGuidance } from "./failure-guidance.mjs";
 import ts from "typescript";
 
 const FLEET_ROOTS = ["packages/daemon/src/daemon-host/fleet", "packages/daemon/src/fleet-sync/fleet"];
@@ -310,4 +311,5 @@ async function main() {
   } else console.log("fleet-transfer-boundary: ok");
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
+  process.exitCode = await runGateWithGuidance("fleet-transfer-boundary", main);

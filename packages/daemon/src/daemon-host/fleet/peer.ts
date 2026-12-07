@@ -139,6 +139,7 @@ export interface FleetReplicaStreamOptions extends FleetPeerOptions {
     changedPaths?: readonly string[],
   ) => void | Promise<void>;
   readonly onVersionWarning?: (warning: FleetVersionWarning | null) => void;
+  readonly onCenterBuildCommit?: (centerBuildCommit: string | null) => void;
 }
 export interface FleetVersionWarning {
   readonly centerBuildCommit: string;
@@ -308,6 +309,11 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
                 if (frame.schema === "fleet.error/v1") throw new FleetRemoteError(frame);
                 if (frame.schema !== "fleet.session.ready/v1") continue;
                 const localBuildCommit = daemonBuildStamp().commit;
+                const centerBuildCommit =
+                  typeof frame.centerBuildCommit === "string" && frame.centerBuildCommit.trim().length > 0
+                    ? frame.centerBuildCommit.trim().toLowerCase()
+                    : null;
+                options.onCenterBuildCommit?.(centerBuildCommit);
                 options.onVersionWarning?.(
                   frame.versionWarning && frame.centerBuildCommit && localBuildCommit
                     ? {
@@ -1070,9 +1076,10 @@ export async function openPeer(options: Omit<FleetPeerOptions, "repoId">) {
         "request",
         "repoId" in frame && typeof frame.repoId === "string" ? frame.repoId : "transport",
         (repoId, bytes) =>
-          budget.reserve(
+          budget.acquire(
             { nodeId: options.nodeId, sessionId: prefix, repoId },
             { memoryBytes: bytes, bulkTransfers: 1 },
+            signal ?? options.signal,
           ),
       )) {
         if (!socket.write(`${JSON.stringify(encoded)}\n`)) await waitForSocketDrain(socket, signal ?? options.signal);

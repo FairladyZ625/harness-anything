@@ -93,7 +93,8 @@ export async function fleetNodeClaimFixture(
     repoIds: ["lease-repo"],
     localPersonId: "lease-owner",
   });
-  const hosts: DaemonHost[] = [],
+  const closers: Array<() => unknown> = [],
+    hosts: DaemonHost[] = [],
     centers: FleetTlsCenter[] = [];
   const openCenter = async (
     host: DaemonHost,
@@ -143,9 +144,15 @@ export async function fleetNodeClaimFixture(
     await host.close();
   };
   const closeFixtures = async () => {
-    const centerResults = await Promise.allSettled(centers.splice(0).map((target) => target.close())),
+    const trackedResults = await Promise.allSettled(
+        closers
+          .splice(0)
+          .reverse()
+          .map((close) => Promise.resolve().then(close)),
+      ),
+      centerResults = await Promise.allSettled(centers.splice(0).map((target) => target.close())),
       hostResults = await Promise.allSettled(hosts.splice(0).map((target) => target.close())),
-      results = [...centerResults, ...hostResults];
+      results = [...trackedResults, ...centerResults, ...hostResults];
     await owners.close();
     // A Windows tree can still hold a file open for a moment after the hosts close, and
     // a throwing hook skips every later fixture's after hook (node:test stops the queue),
@@ -251,6 +258,9 @@ export async function fleetNodeClaimFixture(
     openCenter,
     closeHost,
     eventCount,
+    track: (close: () => unknown) => {
+      closers.push(close);
+    },
     close: closeFixtures,
   };
 }

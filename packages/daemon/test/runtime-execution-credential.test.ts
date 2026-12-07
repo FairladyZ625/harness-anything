@@ -265,6 +265,9 @@ test("execution requests exclude other tasks, repos, controls, and human consent
   assert.doesNotThrow(() => request("task-show"));
   assert.doesNotThrow(() => request("task-read-set"));
   assert.doesNotThrow(() => requireExecutionActionScope(p, { kind: "task-submit", taskId: p.taskId }));
+  assert.throws(() => requireExecutionActionScope(p, { kind: "task-complete", taskId: p.taskId }), {
+    code: "execution_credential_rejected",
+  });
   assert.throws(() => requireExecutionActionScope(p, { kind: "task-submit", taskId: "task-other" }), {
     code: "execution_credential_rejected",
   });

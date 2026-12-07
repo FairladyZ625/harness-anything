@@ -334,6 +334,141 @@ test("progress publication survives an interruption after SQLite commit and retr
   }
 });
 
+test("owner-backfilled progress on an archived task replays cleanly across both legacy null base and historical base", async () => {
+  const rootDir = workspace();
+  let projection: ReturnType<typeof makeTaskProjection> | undefined,
+    store: ReturnType<typeof makeTaskEventStore> | undefined;
+  try {
+    const initial = bootstrapAndStart(rootDir);
+    store = initial.store;
+    projection = initial.projection;
+    const first = compileTaskProgress({
+      ...domainFixture(),
+      text: "Initial active progress entry.",
+      eventId: "event-progress-active-1",
+      opId: "op-progress-active-1",
+      workspaceRevision: 3,
+      occurredAt: "2026-08-13T00:02:00.000Z",
+      expectedBaseSha256: null,
+      currentDocument: null,
+      activeLease: initial.start.payload.lease,
+    });
+    store.append(first);
+    projection.apply(first.event, first.plan);
+
+    // Release the active lease and cancel/archive the task so progress.md moves to document_history.
+    const beforeRelease = projection.read("task-progress").snapshot,
+      releaseCommand = {
+        ...normalizeTaskLifecycleCommand(
+          { workspaceId: "progress", actor, source, expectedRevision: beforeRelease.revision },
+          {
+            type: "ReleaseRuntimeLease",
+            taskId: "task-progress",
+            executionId: "execution-progress",
+            leaseVersion: 0,
+            reason: "release before archive",
+          },
+        ),
+        eventId: "event-release",
+        workspaceRevision: 4,
+        occurredAt: "2026-08-13T00:03:00.000Z",
+      },
+      released = applyTransition(beforeRelease, releaseCommand, {
+        actorBinding: actor,
+      }).event;
+    store.append(taskBundle(released));
+    projection.apply(released);
+
+    const beforeCancel = projection.read("task-progress").snapshot,
+      cancelCommand = {
+        ...normalizeTaskLifecycleCommand(
+          { workspaceId: "progress", actor, source, expectedRevision: beforeCancel.revision },
+          {
+            type: "TransitionTask",
+            taskId: "task-progress",
+            status: "cancelled",
+            reason: "archived for backfill replay test",
+            force: true,
+          },
+        ),
+        eventId: "event-cancel",
+        workspaceRevision: 5,
+        occurredAt: "2026-08-13T00:03:30.000Z",
+      },
+      cancelled = applyTransition(beforeCancel, cancelCommand, {
+        actorBinding: actor,
+      }).event;
+    store.append(taskBundle(cancelled));
+    projection.apply(cancelled);
+    assert.equal(projection.readDocument(progressPath).document, null);
+    assert.ok(projection.readDocumentHistory(progressPath).document);
+
+    // Legacy owner backfill recorded baseDocumentSha256: null when active progress.md was archived.
+    const releasedLease = { ...initial.start.payload.lease, phase: "released" as const },
+      legacyBackfill = compileTaskProgress({
+        ...domainFixture(),
+        text: "Legacy post-archive owner backfill.",
+        eventId: "event-progress-backfill-legacy",
+        opId: "op-progress-backfill-legacy",
+        workspaceRevision: 6,
+        occurredAt: "2026-08-13T00:04:00.000Z",
+        expectedBaseSha256: null,
+        currentDocument: null,
+        activeLease: releasedLease,
+        startRecoveryAvailable: false,
+        asOwner: true,
+        taskCreatedBy: actor,
+      });
+    store.append(legacyBackfill);
+    projection.apply(legacyBackfill.event, legacyBackfill.plan);
+    assert.equal(projection.readDocument(progressPath).document, null);
+    assert.match(
+      projection.readDocumentHistory(progressPath).document?.body ?? "",
+      /Legacy post-archive owner backfill/u,
+    );
+
+    // Subsequent owner backfill reads document_history and preserves prior bytes with matching base sha.
+    const archivedDoc = projection.readDocumentHistory(progressPath).document!;
+    const chainedBackfill = compileTaskProgress({
+      ...domainFixture(),
+      text: "Chained post-archive owner backfill.",
+      eventId: "event-progress-backfill-chained",
+      opId: "op-progress-backfill-chained",
+      workspaceRevision: 7,
+      occurredAt: "2026-08-13T00:05:00.000Z",
+      expectedBaseSha256: archivedDoc.blobSha256,
+      currentDocument: {
+        path: progressPath,
+        blobSha256: archivedDoc.blobSha256,
+        body: archivedDoc.body,
+      },
+      activeLease: releasedLease,
+      startRecoveryAvailable: false,
+      asOwner: true,
+      taskCreatedBy: actor,
+    });
+    store.append(chainedBackfill);
+    projection.apply(chainedBackfill.event, chainedBackfill.plan);
+    await store.settlePendingMaterialization();
+
+    projection.close();
+    rmSync(projection.path, { force: true });
+    assert.equal(projection.rebuild().watermark, 7);
+    assert.equal(projection.readDocument(progressPath).document, null);
+    const rebuiltBody = projection.readDocumentHistory(progressPath).document?.body ?? "";
+    assert.match(rebuiltBody, /Legacy post-archive owner backfill/u);
+    assert.match(rebuiltBody, /Chained post-archive owner backfill/u);
+    assert.deepEqual(
+      projection.readProgress("task-progress").rows.map((row) => row.payload.text),
+      ["Initial active progress entry.", "Legacy post-archive owner backfill.", "Chained post-archive owner backfill."],
+    );
+  } finally {
+    projection?.close();
+    await store?.drain();
+    removeTempRepository(rootDir);
+  }
+});
+
 function bootstrapAndStart(rootDir: string) {
   const store = makeTaskEventStore({ repoId: "progress", rootDir }),
     projection = makeTaskProjection({ rootDir, eventStore: store }),

@@ -1,8 +1,10 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
 import path from "node:path";
 import test from "node:test";
 import { registerDaemonRepo } from "@harness-anything/storage";
@@ -11,8 +13,9 @@ import {
   applyEdgeAutoUpgradeOperation,
   readEdgeAutoUpgradePolicy,
 } from "../src/daemon-host/edge-auto-upgrade-config.ts";
-import { openEdgeAutoUpgradeLoop } from "../src/daemon-host/edge-auto-upgrade.ts";
+import { defaultCommitIsAncestor, openEdgeAutoUpgradeLoop } from "../src/daemon-host/edge-auto-upgrade.ts";
 import { runEdgeUpgrade, type EdgeUpgradeInstallerInvocation } from "../src/daemon-host/client/edge-upgrade.ts";
+import { requestDaemonJsonRpcAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { daemonProcessAlive } from "../src/daemon-host/daemon-singleton.ts";
 import { startDaemon, type RunningDaemon } from "../src/daemon-host/runtime.ts";
@@ -83,7 +86,7 @@ function terminateWorker(worker: ChildProcess | undefined): void {
   }
 }
 
-function setupEdgeWorkspace(root: string, userRoot: string, repoId: string): string {
+async function setupEdgeWorkspace(root: string, userRoot: string, repoId: string): Promise<string> {
   const repoRoot = path.join(root, "edge-workspace");
   mkdirSync(path.join(repoRoot, "harness"), { recursive: true });
   git(repoRoot, ["init", "-b", "main"]);
@@ -97,12 +100,17 @@ function setupEdgeWorkspace(root: string, userRoot: string, repoId: string): str
   signInPolicyTestUser(userRoot, "operator", [repoId], "admin");
   registerDaemonRepo({ canonicalRoot: repoRoot, repoId, userRoot, mode: "remote-edge" });
   const caPath = path.join(userRoot, "fleet", "edge", repoId, "fleet-center-ca.pem");
+  const probe = createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const address = probe.address();
+  assert.ok(address && typeof address === "object");
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
   mkdirSync(path.dirname(caPath), { recursive: true });
   writeFileSync(caPath, "-----BEGIN CERTIFICATE-----\nTEST\n-----END CERTIFICATE-----\n");
   writeFleetEdgeConfig(userRoot, repoId, {
     repoId,
     host: "127.0.0.1",
-    port: 7545,
+    port: address.port,
     caPath,
     nodeId: "edge-vm-1",
     credential: "machine-cred-1",
@@ -121,7 +129,7 @@ test(
     const repoId = "edge-handoff";
     const daemonId = "edge-handoff-daemon";
     const checkout = createRealCheckout(parent);
-    const repoRoot = setupEdgeWorkspace(parent, userRoot, repoId);
+    const repoRoot = await setupEdgeWorkspace(parent, userRoot, repoId);
     const worker = spawnDetachedInFlightWorker();
     const adoptedInGenerations: string[] = [];
     const syncCalls: string[] = [];
@@ -160,7 +168,16 @@ test(
       return started;
     };
 
-    activeDaemon = await startGeneration();
+    const daemon = (activeDaemon = await startGeneration());
+    // A source install outside edge upgrade must not authorize a daemon handoff.
+    writeFileSync(checkout.buildIdPath, `${checkout.commitB}\n`);
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const status = await requestDaemonJsonRpcAt(daemon.endpoint, "daemon.status", {}, 1_000, 5_000, undefined, true);
+      assert.equal((status.build as { loadedBuildId: string }).loadedBuildId, checkout.commitA);
+      assert.equal(status.daemonBuild, undefined, "an unmanaged edge build must not announce a drain");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(generation, 1, "unmanaged disk build must not replace a remote-edge daemon");
     const installerInvocations: EdgeUpgradeInstallerInvocation[] = [];
 
     const receipt = await runEdgeUpgrade({
@@ -186,7 +203,6 @@ test(
           syncCalls.push(currentBuild);
           return { ok: true, ackCut: 108, lagRevisions: 0, mirrorOutcome: "materialized" };
         }
-        const { requestDaemonJsonRpcAt } = await import("../src/daemon-host/client/local-json-rpc-client.ts");
         return requestDaemonJsonRpcAt(
           socketPath,
           method,
@@ -227,7 +243,7 @@ test(
     const repoId = "edge-rollback";
     const daemonId = "edge-rollback-daemon";
     const checkout = createRealCheckout(parent);
-    const repoRoot = setupEdgeWorkspace(parent, userRoot, repoId);
+    const repoRoot = await setupEdgeWorkspace(parent, userRoot, repoId);
     const worker = spawnDetachedInFlightWorker();
     let activeDaemon: RunningDaemon | undefined;
     let generation = 0;
@@ -324,7 +340,7 @@ test(
     const daemonId = "edge-auto-e2e-daemon";
     const checkout = createRealCheckout(parent);
     git(checkout.installRoot, ["update-ref", "refs/remotes/origin/main", checkout.commitB]);
-    const repoRoot = setupEdgeWorkspace(parent, userRoot, repoId);
+    const repoRoot = await setupEdgeWorkspace(parent, userRoot, repoId);
     applyEdgeAutoUpgradeOperation(userRoot, "enable", { stabilizeDelayMs: 0 });
     let activeDaemon: RunningDaemon | undefined;
     let generation = 0;
@@ -360,7 +376,9 @@ test(
       daemonId,
       now: () => new Date().toISOString(),
       localBuildCommit: () => checkout.commitA,
-      warnings: () => [{ repoId, centerBuildCommit: checkout.commitB, localBuildCommit: checkout.commitA }],
+      centerBuilds: () => [{ repoId, centerBuildCommit: checkout.commitB }],
+      commitIsAncestor: (target, local) =>
+        defaultCommitIsAncestor(target, local, { installRoot: checkout.installRoot }),
       activity: () => ({ activeRuntimeCount: 0, activeDispatchStreamCount: 0 }),
       launchUpgrade: async (req) => {
         launchedTargets.push(req.targetCommit);

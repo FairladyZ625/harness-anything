@@ -44,10 +44,12 @@ export type { DecisionCapabilityId, DecisionCapabilityReason } from "./decision-
 export { isTerminalDecisionState } from "./decision-board-projection.ts";
 export {
   activeMaterializationHolds,
+  evaluateOrdinaryDecisionConvergence,
   materializationEntityRef,
   materializationState,
   terminalDecisionMaterializationStates,
   type CanonicalMaterializationState,
+  type OrdinaryDecisionConvergenceReason,
 } from "./entity-relation.ts";
 export { taskIncludedByNodeMaterializationPolicy, type NodeTaskMaterializationPolicy } from "./task-wip-policy.ts";
 export { actionReceiptGuidance } from "./entity-action-descriptor.ts";
@@ -74,7 +76,7 @@ export {
   reviewsForExecution,
   reviewVerdicts,
 } from "./review.ts";
-export type { ReviewFindingV1, ReviewV1 } from "./review.ts";
+export type { ReviewDecisionCheckV1, ReviewFindingV1, ReviewV1 } from "./review.ts";
 
 export { reviewFindingLabels, reviewFindingCategories, reviewReverifyModes } from "./review.ts";
 export type { ReviewFindingCategory, ReviewFindingLabel, ReviewReverifyMode } from "./review.ts";

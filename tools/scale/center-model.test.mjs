@@ -1,10 +1,10 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { extractTrafficModel, replaySchedule, summarizeRequests } from "./center-model.mjs";
+import { countRecordedTraffic, extractTrafficModel, replaySchedule, summarizeRequests } from "./center-model.mjs";
 import { runCenterBenchmark, markdownReport, defaultTrafficModel } from "./center-bench.mjs";
 import { replayTraffic, syntheticParams } from "./center-replay.mjs";
 import { validateDaemonRpcCall } from "../../packages/daemon/src/daemon-host/protocol/daemon-protocol-rpc-validation.ts";
@@ -40,6 +40,48 @@ test("traffic extraction preserves request composition, sorted arrival offsets a
   );
   assert.equal(model.connections, 2);
   assert.doesNotMatch(JSON.stringify(model), /private-repo|private-actor|"pid"|"conn"/u);
+});
+
+test("recorded traffic counts request summaries alongside tagged requests", async (t) => {
+  const scratch = mkdtempSync(path.join(tmpdir(), "ha-center-model-summary-"));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const file = path.join(scratch, "traffic.jsonl");
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({
+        schema: "daemon-conn-log/v1",
+        event: "request",
+        method: "protocol.dispatchLifecycle.enable",
+        command: "center-bench-trace-1",
+      }),
+      JSON.stringify({
+        schema: "daemon-conn-log/v1",
+        event: "request_summary",
+        method: "protocol.dispatchLifecycle.enable",
+        command: "center-bench-trace-1",
+        count: 11,
+        ok: true,
+      }),
+      JSON.stringify({
+        schema: "daemon-conn-log/v1",
+        event: "request_summary",
+        method: "repo.task.run",
+        command: "center-bench-trace-2",
+        count: 4,
+        ok: true,
+      }),
+      JSON.stringify({ schema: "daemon-conn-log/v1", event: "dropped_lines", count: 2 }),
+    ].join("\n") + "\n",
+  );
+
+  assert.deepEqual(await countRecordedTraffic([file]), {
+    tagged: {
+      "center-bench-trace-1": { "protocol.dispatchLifecycle.enable": 12 },
+      "center-bench-trace-2": { "repo.task.run": 4 },
+    },
+    droppedLines: 2,
+  });
 });
 
 test("one-times replay keeps every method and arrival interval, while N nodes multiply the same trace", () => {

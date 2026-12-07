@@ -94,6 +94,24 @@ export interface MaterializationEntityState {
   readonly ref: string;
   readonly state: string;
   readonly kind: "fact" | "decision" | "task";
+  readonly decisionClass?: "ordinary" | "standing_policy";
+}
+
+export type OrdinaryDecisionConvergenceReason =
+  | "converged_all_derived_tasks_terminal"
+  | "not_decision"
+  | "not_in_effect"
+  | "standing_policy_exempt"
+  | "no_derived_tasks"
+  | "active_materialization_holds"
+  | "unsettled_derived_task";
+
+interface OrdinaryDecisionConvergence {
+  readonly converged: boolean;
+  readonly reason: OrdinaryDecisionConvergenceReason;
+  readonly derivedTaskRefs: readonly string[];
+  readonly activeHoldCount: number;
+  readonly activeHoldRefs: readonly string[];
 }
 
 /** Returns only active holds using the registered direction, endpoint kinds, and lifecycle states. */
@@ -157,6 +175,91 @@ function activeTask(state: string | undefined): boolean {
   return ["planned", "active", "blocked", "submitted", "in_review"].includes(state ?? "");
 }
 
+function terminalTask(state: string | undefined): boolean {
+  return state === "done" || state === "cancelled" || state === "archived";
+}
+
+/**
+ * Evaluate whether an `in_effect` ordinary Decision has converged on its derived/implementing work.
+ * Guards against premature dematerialization:
+ * - `standing_policy` (or unspecified class) is always exempt;
+ * - newly accepted `ordinary` decisions with zero derived/implementing tasks are never converged;
+ * - any active hold (active derived/implementing task or active downstream decision) blocks convergence;
+ * - missing/unknown derived task state fails closed as unsettled.
+ */
+export function evaluateOrdinaryDecisionConvergence(
+  entity: MaterializationEntityState,
+  relations: readonly MaterializationRelation[],
+  states: ReadonlyMap<string, MaterializationEntityState>,
+): OrdinaryDecisionConvergence {
+  const empty = (reason: OrdinaryDecisionConvergenceReason): OrdinaryDecisionConvergence => ({
+    converged: false,
+    reason,
+    derivedTaskRefs: [],
+    activeHoldCount: 0,
+    activeHoldRefs: [],
+  });
+  if (entity.kind !== "decision") return empty("not_decision");
+  if (entity.state !== "in_effect") return empty("not_in_effect");
+  if (entity.decisionClass !== "ordinary") return empty("standing_policy_exempt");
+
+  const ref = materializationEntityRef(entity.ref);
+  const derivedTasks = new Set<string>();
+  for (const relation of relations) {
+    if (relation.state !== "active") continue;
+    const source = materializationEntityRef(relation.source),
+      target = materializationEntityRef(relation.target),
+      sourceKind = materializationEntityKind(source),
+      targetKind = materializationEntityKind(target),
+      canonical = canonicalRelationDirections.some(
+        (direction) =>
+          direction.type === relation.type &&
+          direction.sourceKind === sourceKind &&
+          direction.targetKind === targetKind,
+      );
+    if (!canonical) continue;
+    if (source === ref && relation.type === "derives" && targetKind === "task") derivedTasks.add(target);
+    if (target === ref && relation.type === "implements" && sourceKind === "task") derivedTasks.add(source);
+  }
+  const derivedTaskRefs = [...derivedTasks].sort();
+  const holds = activeMaterializationHolds(entity, relations, states);
+  if (holds.length > 0) {
+    const activeHoldRefs = [
+      ...new Set(
+        holds.map((edge) => {
+          const source = materializationEntityRef(edge.source),
+            target = materializationEntityRef(edge.target);
+          return source === ref ? target : source;
+        }),
+      ),
+    ].sort();
+    return {
+      converged: false,
+      reason: "active_materialization_holds",
+      derivedTaskRefs,
+      activeHoldCount: holds.length,
+      activeHoldRefs,
+    };
+  }
+  if (derivedTaskRefs.length === 0) return empty("no_derived_tasks");
+  if (derivedTaskRefs.some((taskRef) => !terminalTask(states.get(taskRef)?.state))) {
+    return {
+      converged: false,
+      reason: "unsettled_derived_task",
+      derivedTaskRefs,
+      activeHoldCount: 0,
+      activeHoldRefs: [],
+    };
+  }
+  return {
+    converged: true,
+    reason: "converged_all_derived_tasks_terminal",
+    derivedTaskRefs,
+    activeHoldCount: 0,
+    activeHoldRefs: [],
+  };
+}
+
 function isTerminalMaterializationState(entity: Pick<MaterializationEntityState, "kind" | "state">): boolean {
   return entity.kind === "fact"
     ? (terminalFactMaterializationStates as readonly string[]).includes(entity.state)
@@ -170,7 +273,9 @@ export function materializationState(
   relations: readonly MaterializationRelation[] = [],
   states: ReadonlyMap<string, MaterializationEntityState> = new Map([[materializationEntityRef(entity.ref), entity]]),
 ): "materialized" | "dematerialized_terminal" {
-  return isTerminalMaterializationState(entity) && activeMaterializationHolds(entity, relations, states).length === 0
+  return (isTerminalMaterializationState(entity) ||
+    evaluateOrdinaryDecisionConvergence(entity, relations, states).converged) &&
+    activeMaterializationHolds(entity, relations, states).length === 0
     ? canonicalMaterializationStates[1]
     : canonicalMaterializationStates[0];
 }

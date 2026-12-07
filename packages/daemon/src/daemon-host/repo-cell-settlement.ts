@@ -50,7 +50,9 @@ export function completionSettlement(
     state = `${snapshot.task?.status ?? "missing"}/${snapshot.task?.currentNode ?? "missing"}`;
   return {
     ...receipt,
-    ...(receipt.outcome === "pending" || receipt.outcome === "indeterminate" ? { unmetCriteria: [] } : {}),
+    ...(receipt.outcome === "pending" || receipt.outcome === "indeterminate" || stoppedAt !== "complete-settlement"
+      ? { unmetCriteria: [] }
+      : {}),
     taskId: snapshot.task?.taskId,
     executionId,
     reviewId: selectedReviewId(snapshot, executionId),
@@ -98,7 +100,10 @@ export function completionStopped(
       to: `${snapshot.task?.status ?? "missing"}/${snapshot.task?.currentNode ?? "missing"}`,
     },
     gateChecks: gateChecks(snapshot, executionId),
-    next: [blocker.next],
+    next:
+      blocker.code === "consent_missing"
+        ? [{ ...blocker.next, action: `ha task complete ${String(snapshot.task?.taskId ?? "<task-id>")} --consent` }]
+        : [blocker.next],
     steps,
     stoppedAt: blocker.code,
   } as WriteReceipt;

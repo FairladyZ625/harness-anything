@@ -140,8 +140,8 @@ export const taskCompletionRoutes = Object.freeze([
     "task-complete",
     shape({ taskId: "string", executionId: "string?" }),
   ),
-  // The owner's verdict accept onto the same `task-review-consent` action as the CLI. The
-  // execution is a stated id (the reviewed cut's own execution), never an inferred one.
+  // The GUI owner consent uses the internal `task-review-consent` action. The execution is a
+  // stated id (the reviewed cut's own execution), never an inferred one.
   actionRpc(
     "task.consent",
     "repo.task.consent",

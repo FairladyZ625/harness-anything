@@ -15,13 +15,13 @@ generation-1 前先验证转换计划。中断后从同一来源续传；完整�
 零待处理历史重写，并在数据库旁记录 `ledger.sqlite.activation.json`。后续打开保留固定前缀，
 允许已接受的新后缀。没有来源证据的非空 generation 会被拒绝。
 
-Git 文档与 segment manifest follower 完成后执行：
+单机 SQLite 已配置的 Git 文档与 segment manifest follower 完成后执行：
 
 ```sh
 ha ledger reconcile --generation 1
 ```
 
-对账比较不可变来源及 metadata、行 digest、command outcomes、objects 和实际 Git 回读。
+对账比较不可变来源及 metadata、行 digest、command outcomes 与 objects。单机 SQLite 启用 Git follower 时还需检查实际 Git 回读。
 保留 `matches=true` 与两次一致的 cold rebuild 作为切换证据，按已批准 runbook 备份、切换
 daemon、验证 canary 回执及回滚。没有在线原地历史重写恢复入口。
 

@@ -13,6 +13,7 @@ import { readHomeOverview } from "./home/home-overview-read.ts";
 import {
   readFleetCenterCertificatePaths,
   readFleetCenterConfig,
+  ledgerRepoMode,
   resolveFleetCursorSecret,
 } from "./fleet-center-config.ts";
 import { restoreSavedFleetCenter } from "./daemon-host-fleet-center-restore.ts";
@@ -261,7 +262,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     startedAt = input.startedAt ?? new Date().toISOString(),
     now = input.now ?? (() => new Date().toISOString()),
     initialRegistry = readDaemonRegistry({ userRoot: input.userRoot }),
-    buildObserver = observeDaemonBuild(input.runtimeFile),
+    buildObserver = input.buildObserver ?? observeDaemonBuild(input.runtimeFile),
     // Process/adoption owners only: location and identity are resolved per operation.
     edgeRuntimeOwners = new Map<string, ReturnType<typeof openFleetEdgeRuntime>>(),
     fleetVersionWarnings = new Map<string, FleetVersionWarning>(),
@@ -408,7 +409,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     now,
     closeSignal: closeController.signal,
     cells,
-    fleetVersionWarnings,
     edgeRuntimeOwners,
     binding: hostBinding,
     oidc,
@@ -568,9 +568,12 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       startReplicaSyncs();
     }
   }
+  let fleetCenter: FleetTlsCenter | null = null;
   const scheduleScheduler = makeScheduleScheduler({
     cells,
     now,
+    nodeId: (_repoId, rootDir) => readFleetEdgeConfigForRoot(input.userRoot, rootDir)?.nodeId ?? null,
+    assignedNodeOnline: (_repoId, nodeId) => fleetCenter?.inspectNode(nodeId).online ?? false,
     // A node without an enabled, kind-compatible runtime instance would burn the occurrence with
     // agent_runtime_unavailable; it yields so a capable node claims it. An unreadable declaration
     // is not a missing runtime, so it stays eligible and surfaces its own error at dispatch.
@@ -626,7 +629,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     },
   });
   let latestControl: DaemonControlReceipt | null = null,
-    fleetCenter: FleetTlsCenter | null = null,
     fleetCenterRestoreFailed = false,
     initialAttachments: Promise<void> | null = null,
     initialAttachmentsSettled = false,
@@ -794,13 +796,16 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       storage: input.storage?.[id],
       hostCodedError,
     });
-    const registered = registerDaemonRepo({
-      canonicalRoot: root,
-      repoId,
-      mode,
-      userRoot: input.userRoot,
-      createConvenienceLinks: false,
-    });
+    const registered = registerDaemonRepo(
+      {
+        canonicalRoot: root,
+        repoId,
+        mode,
+        userRoot: input.userRoot,
+        createConvenienceLinks: false,
+      },
+      ledgerRepoMode(input.userRoot, input.daemonId, mode),
+    );
     const loaded = cells.get(repoId);
     if (loaded && loaded.status().mode !== registered.repo.mode) await closeCell(repoId);
     if (registered.repo.canonicalRoot === null)
@@ -1461,6 +1466,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           }
         }
         setFleetVersionWarning(repo.repoId, null);
+        edgeAutoUpgradeService.observeCenterBuild(repo.repoId, null);
         continue;
       }
       activeRemoteEdges.add(repo.repoId);
@@ -1472,6 +1478,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       if (!stagedConfig && autoRepointCoordinator.isLatched(repo.repoId, connection)) continue;
       if (running?.config === connection) continue;
       setFleetVersionWarning(repo.repoId, null);
+      edgeAutoUpgradeService.observeCenterBuild(repo.repoId, null);
       running?.controller.abort();
       const controller = new AbortController(),
         replicaSync = { controller, config: connection, task: Promise.resolve() };
@@ -1512,6 +1519,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         diskQuotaBytes: config.quotaBytes,
         signal: controller.signal,
         shutdownSignal: closeController.signal,
+        onCenterBuildCommit: (commit) => edgeAutoUpgradeService.observeCenterBuild(repo.repoId, commit),
         onVersionWarning: (warning) => setFleetVersionWarning(repo.repoId, warning),
         onRevoked: () => {
           revokeFleetMirrorTree(rootDir);
@@ -1579,6 +1587,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
               meta?.heartbeatOnly === true
                 ? []
                 : [
+                    () => scheduleScheduler.refresh(),
                     () => {
                       extracted.onAutoClaimTrigger("replica-confirmed");
                       return Promise.resolve();
@@ -1630,6 +1639,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       standbyCandidateAnnouncer.clear(repoId);
       autoRepointCoordinator.clearLatch(repoId);
       setFleetVersionWarning(repoId, null);
+      edgeAutoUpgradeService.observeCenterBuild(repoId, null);
       runtimeRecoveryWatch.observeConfirm(repoId, null, now());
     }
   };

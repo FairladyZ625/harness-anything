@@ -1872,10 +1872,7 @@ test(
     try {
       await f.install();
       const planned = "task-completion-review-planned";
-      const plannedPackage = await f.createPlannedTask(planned);
-      await realizeTaskPlanFixture(f.root, plannedPackage, (planPath) =>
-        f.run({ kind: "doc-submit", paths: [planPath] }),
-      );
+      await f.createPlannedTask(planned);
       assert.equal(
         (await f.run({ kind: "task-start", taskId: planned, executionId: "execution-planned" })).outcome,
         "applied",

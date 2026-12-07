@@ -69,8 +69,8 @@ CH2);交付缺陷以 `invalid_submission` 拒绝。已提交的 cut 内容变化
 Review 是针对某个 submitted Execution 的独立不可变文件,schema `review/v1`
 (`packages/kernel/src/domain/review.ts`):`verdict` 取值 `approved`、
 `changes_requested`、`dismissed`,必须带非空 `reason` 与 `evidenceChecked[]`,并按
-`submissionDigest` 绑定到那一轮提交。`review-consent/v1` 再把同意钉在同一份
-review 与 submission digest 上(`ha task review-consent`)。
+`submissionDigest` 绑定到那一轮提交。`review-consent/v1` 把 owner consent 钉在同一份
+review 与 submission digest 上；owner 通过 `ha task complete <id> --consent` 显式提交同意。
 
 ## decision 文件
 

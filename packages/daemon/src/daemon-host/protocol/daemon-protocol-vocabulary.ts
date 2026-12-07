@@ -7,6 +7,7 @@ import type {
   DecisionProviderVendor,
   MaterializationState,
   ReviewFindingCategory,
+  ReviewDecisionCheckV1,
   ReviewFindingLabel,
   ReviewReverifyMode,
   TaskBoardColumnId,
@@ -101,6 +102,16 @@ export const reviewFindingCategoryWords = Object.freeze([
 ] as const satisfies readonly ReviewFindingCategory[]);
 export const reviewFindingCategoryWordsAreExact: [ReviewFindingCategory] extends [
   (typeof reviewFindingCategoryWords)[number],
+]
+  ? true
+  : never = true;
+
+export const reviewDecisionCheckStatusWords = Object.freeze([
+  "satisfied",
+  "not_applicable",
+] as const satisfies readonly ReviewDecisionCheckV1["status"][]);
+export const reviewDecisionCheckStatusWordsAreExact: [ReviewDecisionCheckV1["status"]] extends [
+  (typeof reviewDecisionCheckStatusWords)[number],
 ]
   ? true
   : never = true;
@@ -372,6 +383,7 @@ export const decisionCapabilityReasonWordsAreExact: [DecisionCapabilityReason] e
   : never = true;
 
 export const reviewVerdictWords = ["approved", "changes_requested", "dismissed"] as const;
+export const reviewModeWords = ["full", "incremental_diff"] as const;
 
 export const receiptOutcomeWords = [
   "applied",

@@ -5,6 +5,7 @@ import {
   verifyBareProviderSessionResumeIdentity,
   type PriorProviderSessionIdentity,
 } from "@harness-anything/kernel";
+import { validateReviewReceiptModeFields } from "@harness-anything/kernel/internal/domain/receipt-domain-registry.ts";
 import { daemonMethodPayloadFields } from "./protocol/daemon-protocol-commands.ts";
 import { unknownFieldViolation } from "./protocol/json-rpc-types.ts";
 import { readHandoffCheckpoint } from "./runtime-handoff-store.ts";
@@ -430,6 +431,8 @@ const runtimeSpawnInternalFields = Object.freeze([
   "arrangementId",
   "squadRun",
   "executionId",
+  "reviewMode",
+  "reviewFallbackReason",
   "preferredRuntimeInstanceId",
   "preferredModel",
   "avoidVendor",
@@ -451,6 +454,14 @@ export function resolveRuntimeResume(
     unknownField = unknownFieldViolation(payload, allowed);
   if (unknownField)
     throw runtimeSpawnError("invalid_runtime_spawn", `Runtime spawn payload contains an ${unknownField}`);
+  // These fields describe the server-selected task review scope. The public RPC does not accept them.
+  if (
+    (payload.reviewMode !== undefined || payload.reviewFallbackReason !== undefined) &&
+    (payload.role !== "reviewer" ||
+      typeof payload.taskId !== "string" ||
+      validateReviewReceiptModeFields(payload).length > 0)
+  )
+    throw runtimeSpawnError("invalid_runtime_spawn", "Runtime spawn has invalid task review mode metadata.");
   if (payload.squadRun !== undefined && !validSquadDispatchContext(payload.squadRun))
     throw runtimeSpawnError("invalid_runtime_spawn", "Runtime spawn squadRun must be a valid Squad dispatch context.");
   if (payload.providerSessionId !== undefined && (payload.dispatchId !== undefined || handoff !== undefined))

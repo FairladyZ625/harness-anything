@@ -42,6 +42,10 @@ test("help, explain, and the router describe one Task Action catalog", () => {
     const usage = row.action.syntax.usage,
       command = daemonProtocolCommands.find((entry) => entry.usage === usage);
     assert.ok(command, `${row.action.id}: explain usage "${usage}" matches no router command declaration`);
+    if (command.internal === true) {
+      assert.ok(!helpRows.has(usage), `${row.action.id}: internal command must not appear in domain help`);
+      continue;
+    }
     if (hiddenSince(command) === null) {
       assert.ok(
         helpRows.has(usage),

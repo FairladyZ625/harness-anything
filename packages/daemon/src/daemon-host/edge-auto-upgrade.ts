@@ -1,8 +1,15 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { consumeKnownError } from "@harness-anything/kernel";
 import type { EdgeAutoUpgradePhase } from "@harness-anything/kernel/internal/domain/operational-status.ts";
 import { daemonBuildStamp } from "./build-identity.ts";
-import { commitsMatch, DAEMON_RUNTIME_SCOPED_ENV_KEYS, resolveEdgeInstallRoot } from "./client/edge-upgrade-support.ts";
+import {
+  captureAsync,
+  commitsMatch,
+  DAEMON_RUNTIME_SCOPED_ENV_KEYS,
+  defaultRunGit,
+  resolveEdgeInstallRoot,
+} from "./client/edge-upgrade-support.ts";
 import { localDefaultBinding, localSystemActionBinding } from "./daemon-host-binding.ts";
 import { localOnly } from "./daemon-host-status.ts";
 import { observeDaemonOperation } from "./daemon-operation.ts";
@@ -17,7 +24,6 @@ import {
   type EdgeAutoUpgradePersistedDiagnostic,
   type EdgeAutoUpgradePolicy,
 } from "./edge-auto-upgrade-config.ts";
-import type { FleetVersionWarning } from "./fleet/peer.ts";
 import { requireAuthorizedHostAction } from "./host-action-authorization.ts";
 import { startDetachedProcessChecked } from "./process-port.ts";
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
@@ -25,10 +31,9 @@ import type { DaemonAuthenticationContext } from "./transport/auth-context.ts";
 
 const FULL_COMMIT_HEX_PATTERN = /^[0-9a-f]{40}$/u;
 
-export interface EdgeAutoUpgradeWarningSignal {
+export interface EdgeAutoUpgradeCenterBuildSignal {
   readonly repoId: string;
   readonly centerBuildCommit: string;
-  readonly localBuildCommit: string;
 }
 
 export interface EdgeAutoUpgradeRuntimeActivity {
@@ -40,12 +45,13 @@ export interface EdgeAutoUpgradeDecisionInput {
   readonly policy: EdgeAutoUpgradePolicy;
   readonly policyDiagnostic: EdgeAutoUpgradeDiagnostic;
   readonly localBuildCommit: string | null;
-  readonly warnings: readonly EdgeAutoUpgradeWarningSignal[];
+  readonly centerBuilds: readonly EdgeAutoUpgradeCenterBuildSignal[];
   readonly firstDriftObservedAtMs: number | null;
   readonly observedTargetCommit: string | null;
   readonly nowMs: number;
   readonly activity: EdgeAutoUpgradeRuntimeActivity;
   readonly lockHeld: boolean;
+  readonly targetAncestry: (targetCommit: string, localCommit: string) => boolean | null | "pending";
 }
 
 export interface EdgeAutoUpgradeDecision {
@@ -84,8 +90,9 @@ export interface EdgeAutoUpgradeLoopInput {
   readonly daemonId: string;
   readonly now: () => string;
   readonly localBuildCommit: () => string | null;
-  readonly warnings: () => readonly EdgeAutoUpgradeWarningSignal[];
+  readonly centerBuilds: () => readonly EdgeAutoUpgradeCenterBuildSignal[];
   readonly activity: () => EdgeAutoUpgradeRuntimeActivity;
+  readonly commitIsAncestor?: (targetCommit: string, localCommit: string) => Promise<boolean | null>;
   readonly isLockHeld?: (userRoot: string) => boolean;
   readonly launchUpgrade?: (request: EdgeAutoUpgradeLaunchRequest) => Promise<void>;
   readonly onPauseCleared?: () => void;
@@ -108,6 +115,72 @@ function codedAutoUpgradeError(message: string, code: string): Error & { readonl
 
 const PAUSING_AUTO_CLAIM_PHASES = new Set<EdgeAutoUpgradePhase>(["draining", "launch"]);
 
+export async function defaultCommitIsAncestor(
+  targetCommit: string,
+  localCommit: string,
+  options?: { readonly installRoot?: string; readonly env?: NodeJS.ProcessEnv },
+): Promise<boolean | null> {
+  const normalizedTarget = targetCommit.trim().toLowerCase();
+  const normalizedLocal = localCommit.trim().toLowerCase();
+  if (!FULL_COMMIT_HEX_PATTERN.test(normalizedTarget) || !FULL_COMMIT_HEX_PATTERN.test(normalizedLocal)) {
+    return null;
+  }
+  if (normalizedTarget === normalizedLocal) return true;
+  const installRoot = options?.installRoot ?? resolveEdgeInstallRoot({ env: options?.env });
+  if (!installRoot) return null;
+
+  // A shallow boundary hides parents even when both commit objects are present.
+  const cloneDepthResult = await captureAsync(() =>
+    defaultRunGit(installRoot, ["rev-parse", "--is-shallow-repository"]),
+  );
+  if (!cloneDepthResult.ok || cloneDepthResult.value.stdout.trim() !== "false") return null;
+
+  const hasLocal = await captureAsync(() =>
+    defaultRunGit(installRoot, ["rev-parse", "--verify", "--quiet", `${normalizedLocal}^{commit}`]),
+  );
+  if (!hasLocal.ok) return null;
+
+  const hasTarget = await captureAsync(() =>
+    defaultRunGit(installRoot, ["rev-parse", "--verify", "--quiet", `${normalizedTarget}^{commit}`]),
+  );
+  if (!hasTarget.ok) {
+    return gitExitedWithOne(hasTarget.error) ? false : null;
+  }
+
+  const ancestorCheck = await captureAsync(() =>
+    defaultRunGit(installRoot, ["merge-base", "--is-ancestor", normalizedTarget, normalizedLocal]),
+  );
+  if (ancestorCheck.ok) return true;
+  return gitExitedWithOne(ancestorCheck.error) ? false : null;
+}
+
+function gitExitedWithOne(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === 1;
+}
+
+function summarizeCenterBuildTargets(
+  centerBuilds: readonly EdgeAutoUpgradeCenterBuildSignal[],
+  localBuildCommit: string | null,
+):
+  | { readonly kind: "up_to_date" }
+  | { readonly kind: "conflict"; readonly targets: readonly string[] }
+  | { readonly kind: "invalid"; readonly targetCommit: string }
+  | { readonly kind: "drifted"; readonly targetCommit: string; readonly localCommit: string | null } {
+  const distinctTargets = new Set<string>();
+  for (const signal of centerBuilds) {
+    const candidate = signal.centerBuildCommit.trim().toLowerCase();
+    if (!candidate) continue;
+    distinctTargets.add(candidate);
+  }
+  if (distinctTargets.size === 0) return { kind: "up_to_date" };
+  if (distinctTargets.size > 1) return { kind: "conflict", targets: [...distinctTargets].sort() };
+  const targetCommit = [...distinctTargets][0]!;
+  const localCommit = localBuildCommit?.trim().toLowerCase() || null;
+  if (localCommit && commitsMatch(targetCommit, localCommit)) return { kind: "up_to_date" };
+  if (!FULL_COMMIT_HEX_PATTERN.test(targetCommit)) return { kind: "invalid", targetCommit };
+  return { kind: "drifted", targetCommit, localCommit };
+}
+
 function evaluateEdgeAutoUpgradePhase(input: EdgeAutoUpgradeDecisionInput): {
   readonly decision: EdgeAutoUpgradePhase;
   readonly targetCommit: string | null;
@@ -122,15 +195,8 @@ function evaluateEdgeAutoUpgradePhase(input: EdgeAutoUpgradeDecisionInput): {
     };
   }
 
-  const driftedTargets = new Set<string>();
-  for (const warning of input.warnings) {
-    const localCommit = input.localBuildCommit ?? warning.localBuildCommit;
-    const candidate = warning.centerBuildCommit.trim().toLowerCase();
-    if (!candidate || commitsMatch(candidate, localCommit)) continue;
-    driftedTargets.add(candidate);
-  }
-
-  if (driftedTargets.size === 0) {
+  const summary = summarizeCenterBuildTargets(input.centerBuilds, input.localBuildCommit);
+  if (summary.kind === "up_to_date") {
     return {
       decision: "up_to_date",
       targetCommit: null,
@@ -138,8 +204,8 @@ function evaluateEdgeAutoUpgradePhase(input: EdgeAutoUpgradeDecisionInput): {
     };
   }
 
-  if (driftedTargets.size > 1) {
-    const targets = [...driftedTargets].sort().map((commit) => commit.slice(0, 12));
+  if (summary.kind === "conflict") {
+    const targets = summary.targets.map((commit) => commit.slice(0, 12));
     return {
       decision: "deferred_conflict",
       targetCommit: null,
@@ -147,12 +213,28 @@ function evaluateEdgeAutoUpgradePhase(input: EdgeAutoUpgradeDecisionInput): {
     };
   }
 
-  const targetCommit = [...driftedTargets][0]!;
-  if (!FULL_COMMIT_HEX_PATTERN.test(targetCommit)) {
+  if (summary.kind === "invalid") {
     return {
       decision: "circuit_broken",
-      targetCommit,
+      targetCommit: summary.targetCommit,
       reason: "invalid_target_commit_sha",
+    };
+  }
+
+  const { targetCommit, localCommit } = summary;
+  const ancestry = localCommit ? input.targetAncestry(targetCommit, localCommit) : null;
+  if (ancestry === true) {
+    return {
+      decision: "up_to_date",
+      targetCommit: null,
+      reason: "local_build_ahead_of_center",
+    };
+  }
+  if (ancestry !== false) {
+    return {
+      decision: "waiting_delay",
+      targetCommit: null,
+      reason: ancestry === "pending" ? "checking_commit_ancestry" : "commit_ancestry_unresolved",
     };
   }
 
@@ -288,6 +370,8 @@ export function openEdgeAutoUpgradeLoop(input: EdgeAutoUpgradeLoopInput): EdgeAu
     reason: "not_evaluated",
   };
   let lastRecordedSignature: string | null = null;
+  const ancestryCache = new Map<string, boolean | null>();
+  const commitIsAncestor = input.commitIsAncestor ?? defaultCommitIsAncestor;
 
   const clearScheduledTimer = (): void => {
     if (scheduledTimer !== null) {
@@ -320,12 +404,17 @@ export function openEdgeAutoUpgradeLoop(input: EdgeAutoUpgradeLoopInput): EdgeAu
       policy: loaded.policy,
       policyDiagnostic: loaded.diagnostic,
       localBuildCommit: input.localBuildCommit(),
-      warnings: input.warnings(),
+      centerBuilds: input.centerBuilds(),
       firstDriftObservedAtMs,
       observedTargetCommit,
       nowMs,
       activity,
       lockHeld,
+      targetAncestry: (targetCommit, localCommit) => {
+        if (!FULL_COMMIT_HEX_PATTERN.test(localCommit)) return null;
+        const cacheKey = `${targetCommit}:${localCommit}`;
+        return ancestryCache.has(cacheKey) ? ancestryCache.get(cacheKey)! : "pending";
+      },
     });
     return { loaded, activity, lockHeld, nowMs, decision };
   };
@@ -333,6 +422,19 @@ export function openEdgeAutoUpgradeLoop(input: EdgeAutoUpgradeLoopInput): EdgeAu
   const scan = async (_reason: string): Promise<void> => {
     if (closed) return;
     clearScheduledTimer();
+    for (;;) {
+      const summary = summarizeCenterBuildTargets(input.centerBuilds(), input.localBuildCommit());
+      if (summary.kind !== "drifted" || !summary.localCommit || !FULL_COMMIT_HEX_PATTERN.test(summary.localCommit)) {
+        break;
+      }
+      const cacheKey = `${summary.targetCommit}:${summary.localCommit}`;
+      if (ancestryCache.get(cacheKey) != null) break;
+      const isAncestor = await commitIsAncestor(summary.targetCommit, summary.localCommit);
+      if (closed) return;
+      if (ancestryCache.size >= 64) ancestryCache.clear();
+      ancestryCache.set(cacheKey, isAncestor);
+      if (isAncestor === null) break;
+    }
     const previousPause = lastDecision.shouldPauseAutoClaim;
     const { decision, nowMs } = evaluateCurrent();
     lastDecision = decision;
@@ -479,29 +581,26 @@ export function openDaemonEdgeAutoUpgradeService(input: {
   readonly userRoot: string;
   readonly daemonId: string;
   readonly now: () => string;
-  readonly fleetVersionWarnings: ReadonlyMap<string, FleetVersionWarning>;
   readonly edgeRuntimeOwners: ReadonlyMap<string, { readonly activeRuntimeCount: () => number }>;
   readonly remoteEdgeRoots: () => readonly string[];
   readonly autoClaimInFlightCount: () => number;
   readonly onAutoClaimResume: () => void;
 }) {
-  const readWarnings = (): readonly EdgeAutoUpgradeWarningSignal[] => {
-    const warnings: EdgeAutoUpgradeWarningSignal[] = [];
-    for (const [repoId, warning] of input.fleetVersionWarnings) {
-      warnings.push({
-        repoId,
-        centerBuildCommit: warning.centerBuildCommit,
-        localBuildCommit: warning.localBuildCommit,
-      });
+  const observedCenterBuilds = new Map<string, string | null>();
+  const readCenterBuilds = (): readonly EdgeAutoUpgradeCenterBuildSignal[] => {
+    const centerBuilds: EdgeAutoUpgradeCenterBuildSignal[] = [];
+    for (const [repoId, centerBuildCommit] of observedCenterBuilds) {
+      if (!centerBuildCommit) continue;
+      centerBuilds.push({ repoId, centerBuildCommit });
     }
-    return warnings;
+    return centerBuilds;
   };
   const loop = openEdgeAutoUpgradeLoop({
     userRoot: input.userRoot,
     daemonId: input.daemonId,
     now: input.now,
     localBuildCommit: () => daemonBuildStamp().commit,
-    warnings: readWarnings,
+    centerBuilds: readCenterBuilds,
     activity: () => {
       let activeRuntimes = input.autoClaimInFlightCount();
       for (const owner of input.edgeRuntimeOwners.values()) {
@@ -518,6 +617,14 @@ export function openDaemonEdgeAutoUpgradeService(input: {
   });
   return {
     loop,
+    observeCenterBuild: (repoId: string, centerBuildCommit: string | null): void => {
+      const normalized = centerBuildCommit?.trim().toLowerCase() || null;
+      const previous = observedCenterBuilds.get(repoId) ?? null;
+      observedCenterBuilds.set(repoId, normalized);
+      if (previous !== normalized) {
+        void loop.trigger("center-build").catch(consumeKnownError);
+      }
+    },
     configure: async (request: unknown, auth: DaemonAuthenticationContext): Promise<JsonObject> => {
       localOnly(auth);
       return await executeEdgeAutoUpgradeConfigure({

@@ -6,6 +6,7 @@ import type {
   RelationCoverageRow,
   RelationFactRow,
   RelationGraphEdgeRow,
+  TaskIndexProjectionRow,
   TaskProjection,
   TaskWipRootRow,
 } from "@harness-anything/kernel";
@@ -410,6 +411,17 @@ export type DaemonAgendaResult = {
   /** Dashboard region weights derived from the same attention scores. */
   readonly regionWeights: AgendaRegionWeights;
   readonly inFlight: readonly AgendaTaskRow[];
+  /** Symmetric active-task write-surface matches, capped by the overlap reader. */
+  readonly surfaceOverlaps?: readonly {
+    readonly taskId: string;
+    readonly title: string;
+    readonly status: TaskIndexProjectionRow["status"];
+    readonly targetTaskId: string;
+    readonly targetTitle: string;
+    readonly paths: readonly string[];
+    readonly confidence: "high" | "medium" | "low";
+  }[];
+  readonly surfaceOverlapsTruncated?: boolean;
   /** Active tasks with neither a live lease nor activity in the last seven days. */
   readonly stalled: readonly AgendaTaskRow[];
   /** active execution 的 lease 已释放且无存活 dispatch/runtime；`next` 与 ha task show 同源。 */
@@ -418,7 +430,7 @@ export type DaemonAgendaResult = {
   readonly awaitingRework: readonly AgendaTaskRow[];
   /** 无自动评审要求或历史待转交的 submitted execution；按冻结契约处理。 */
   readonly awaitingAdjudication: readonly AgendaExecutionRow[];
-  /** 评审中/等 consent:task 状态 in_review、未被 approved 评审了结的 execution 行;报告就绪后 `ha task review-consent`。 */
+  /** 评审中/等 consent:task 状态 in_review、未被 approved 评审了结的 execution 行;报告就绪后 `ha task complete <id> --consent`。 */
   readonly underReview: readonly AgendaExecutionRow[];
   /** 当前切面已有在飞 reviewer；下一步等待或查看 runtime。 */
   readonly decisionReviewInProgress: readonly AgendaDecisionReviewRow[];
@@ -427,7 +439,7 @@ export type DaemonAgendaResult = {
   /** 待裁 decision 行;下一步 `ha decision accept|reject|defer`。 */
   readonly awaitingDecision: readonly AgendaDecisionRow[];
   /**
-   * 无人值守派工停下等业主裁决;下一步按选项答复后用 `ha agent run --resume-dispatch` 续派。
+   * 无人值守派工停下等业主裁决。用 `ha task escalation resolve` 写入答复。
    * 可选:daemon 现在总是发出它,而更早的 agenda 读者不认识这个键——声明为可选让两侧都不必
    * 为一个新增分组升级读契约(读方按 `?? []` 处理缺席)。
    */

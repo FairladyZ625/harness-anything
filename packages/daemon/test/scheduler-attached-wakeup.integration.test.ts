@@ -5,12 +5,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createScheduleV1 } from "@harness-anything/kernel";
-import { performOpenRegistered } from "../src/daemon-host/daemon-host-registry.ts";
+import { closeCell, performOpenRegistered } from "../src/daemon-host/daemon-host-registry.ts";
 import type { DaemonHostRegistryContext } from "../src/daemon-host/daemon-host-context.ts";
 import type { RepoCell, RepoCellStatus } from "../src/daemon-host/repo-cell-types.ts";
 import { makeScheduleScheduler } from "../src/daemon-host/schedule-scheduler.ts";
 import { rosterRepo } from "./daemon-host-recovery.fixture.ts";
-import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
+import {
+  openBootstrappedRepoCell,
+  registerBootstrappedDaemonRepo as registerDaemonRepo,
+} from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 test("A: registry attached recovery wakes a skipped due builtin without refreshing duplicate status", async (t) => {
@@ -404,6 +407,68 @@ test("performOpenRegistered closes discarded cells safely and preserves the orig
       /discard close failed/u,
     );
     assert.equal(closeCalls, 1, "discard close failure must not trigger a second close in catch");
+  } finally {
+    removeTempRepository(parent);
+  }
+});
+
+test("RepoCell runtime outcome delivered during close does not settle against the closed cell", async () => {
+  const parent = realpathSync.native(mkdtempSync(path.join(tmpdir(), "ha-runtime-outcome-close-"))),
+    rootDir = path.join(parent, "repo"),
+    userRoot = path.join(parent, "user"),
+    repoId = "runtime-outcome-close";
+  rosterRepo(rootDir, repoId);
+  const registered = registerDaemonRepo({
+    canonicalRoot: rootDir,
+    repoId,
+    userRoot,
+    createConvenienceLinks: false,
+  }).repo;
+  let runtimeOutcome!: (event: never) => void;
+  let settlements = 0;
+  const cells = new Map<string, RepoCell>();
+  const context = {
+    input: { daemonId: "runtime-outcome-close-test", userRoot },
+    cells,
+    openings: new Map(),
+    warming: new Map(),
+    unavailable: new Map(),
+    closing: false,
+    scheduleScheduler: { refresh: async () => undefined },
+    writerEpochFence: () => undefined,
+    runtimePorts: {},
+    settleWarming: () => undefined,
+    decisionPointExecutorFor: () => ({
+      settle: async () => {
+        settlements += 1;
+      },
+    }),
+    openCell: async (input: Parameters<DaemonHostRegistryContext["openCell"]>[0]) => {
+      runtimeOutcome = input.onRuntimeOutcome! as (event: never) => void;
+      return openBootstrappedRepoCell(input);
+    },
+  } as unknown as DaemonHostRegistryContext;
+
+  try {
+    await performOpenRegistered(context, {
+      repoId: registered.repoId,
+      canonicalRoot: rootDir,
+      authoredBranch: registered.authoredBranch!,
+      mode: "local",
+    });
+    const outcome = {
+      schema: "agent-runtime-event/v1",
+      type: "runtime_session_outcome_observed",
+      occurredAt: "2026-12-06T00:00:00.000Z",
+      payload: { runtimeSessionId: "runtime-close-race" },
+    } as never;
+    const closing = closeCell(context, repoId);
+    runtimeOutcome(outcome);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.equal(settlements, 0, "closed RepoCell must not receive a runtime outcome settlement");
+    await closing;
+    assert.equal(cells.has(repoId), false);
   } finally {
     removeTempRepository(parent);
   }

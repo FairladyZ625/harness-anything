@@ -8,6 +8,7 @@ import type {
   ReviewFindingV1,
   ReviewResponseDisposition,
   ReviewV1,
+  ReviewDecisionCheckV1,
   ReviewVerdict,
   TaskReviewResponseV1,
 } from "./review.ts";
@@ -132,6 +133,9 @@ export interface RecordReviewIntent extends Intent<"RecordReview"> {
     readonly findingId: string;
     readonly resolution: "upheld" | "withdrawn";
   }[];
+  readonly decisionChecks?: readonly ReviewDecisionCheckV1[];
+  readonly reviewMode?: import("./review.ts").ReviewMode;
+  readonly reviewModeReason?: string;
 }
 export interface RespondReviewIntent extends Intent<"RespondReview"> {
   readonly executionId: string;

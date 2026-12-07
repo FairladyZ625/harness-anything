@@ -17,7 +17,7 @@ import { daemonUserRoot } from "./client/local-daemon-target.ts";
 // base, and lifecycle transition as one serial command. A conflict rejects the
 // whole command and stages base/local/center into the local root's conflicts; an
 // applied outcome auto-pulls and reports the dual-axis mirror outcome.
-import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.ts";
+import { commandDescriptorForAction, taskCommandsWithoutDocumentChanges } from "./protocol/daemon-protocol-commands.ts";
 import { randomUUID } from "node:crypto";
 import { reviewReportRelativePath } from "./reviewer-artifact-publication.ts";
 import { lstatSync, readFileSync, statSync } from "node:fs";
@@ -28,6 +28,7 @@ import { writeFileDurably } from "@harness-anything/storage";
 import {
   classifyTextualArtifactPath,
   consumeKnownError,
+  getExecutableEntityAction,
   isHistoricalTaskCleanupAction,
   RAW_ARTIFACT_MAX_BYTES,
   RAW_ARTIFACT_POLICY_ID,
@@ -78,8 +79,6 @@ import {
 } from "./fleet-delivery-bundle.ts";
 import { readEdgeRepository } from "./fleet-edge-task-read.ts";
 import { runFleetEdgeDocSubmit } from "./fleet-edge-doc-submit.ts";
-
-const taskCommandsWithoutDocumentChanges = new Set(["task-review-consent", "task-rework", "task-annotate"]);
 
 export interface FleetEdgeTaskRequest {
   /** Daemon-close lifetime: aborting cancels in-flight center attempts and their retry budget. */
@@ -284,6 +283,10 @@ function rememberAppliedCut(
   const key = edgeReadStateKey(viewRoot, repoId, nodeId),
     previous = recentAppliedCuts.get(key);
   if (!previous || cut.revision >= previous.revision) recentAppliedCuts.set(key, cut);
+}
+
+export function recentAppliedCutForEdge(viewRoot: string, repoId: string, nodeId: string): EdgeWriteCut | undefined {
+  return recentAppliedCuts.get(edgeReadStateKey(viewRoot, repoId, nodeId));
 }
 
 // Conservative task-path predicate for the unresolved-conflict gate. It
@@ -866,6 +869,9 @@ export async function runFleetEdgeTask(
     if (
       taskId === null ||
       workspaceRoot === null ||
+      (action.kind !== "task-progress-append" &&
+        action.kind !== "task-transition" &&
+        getExecutableEntityAction(action.kind)?.execution?.lifecycle === undefined) ||
       taskCommandsWithoutDocumentChanges.has(action.kind) ||
       isHistoricalTaskCleanupAction(action)
     )

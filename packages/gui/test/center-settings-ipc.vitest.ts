@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { IpcMainInvokeEvent } from "electron";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
+import { writeFleetEdgeConfig } from "@harness-anything/daemon/internal/client/fleet-edge-config";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { registerCenterSettingsIpc } from "../src/main/center-settings-ipc.ts";
 import { createCenterSwitchPort } from "../src/main/center-switch-port.ts";
@@ -340,28 +341,18 @@ describe("center settings IPC", () => {
         createConvenienceLinks: false,
       });
       const edgeDir = path.join(userRoot, "fleet", "edge", "offline-repo");
-      mkdirSync(edgeDir, { recursive: true });
       const viewRoot = path.join(userRoot, "fleet", "views");
-      writeFileSync(
-        path.join(edgeDir, "fleet-edge.json"),
-        JSON.stringify(
-          {
-            schema: "fleet-edge-config/v1",
-            repoId: "offline-repo",
-            host: "127.0.0.1",
-            port: 1,
-            caPath: path.join(edgeDir, "fleet-center-ca.pem"),
-            nodeId: "edge-offline-01",
-            credential: "machine-secret-do-not-expose",
-            writerEpoch: 5,
-            viewRoot,
-            quotaBytes: 64 * 1024 * 1024,
-          },
-          null,
-          2,
-        ),
-        "utf8",
-      );
+      writeFleetEdgeConfig(userRoot, "offline-repo", {
+        repoId: "offline-repo",
+        host: "127.0.0.1",
+        port: 1,
+        caPath: path.join(edgeDir, "fleet-center-ca.pem"),
+        nodeId: "edge-offline-01",
+        credential: "machine-secret-do-not-expose",
+        writerEpoch: 5,
+        viewRoot,
+        quotaBytes: 64 * 1024 * 1024,
+      });
       const port = createCenterSwitchPort({ userRoot: () => userRoot, readOnly: () => false });
       const state = await port.edgeLocalState("offline-repo");
       expect(state).toEqual({

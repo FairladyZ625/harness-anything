@@ -280,6 +280,45 @@ export function fleetMirrorCutFile(view: FleetMirrorView, logical: string): Buff
     return existsSync(file) ? readFileSync(file) : null;
   });
 }
+
+/**
+ * Read mirrored INDEX.md contents for a bounded set of taskIds inside one projection session,
+ * avoiding a full document-table scan when reconciling edge worktrees on large ledgers.
+ */
+export function readFleetMirrorTaskIndexDocuments(
+  view: Pick<FleetMirrorView, "viewDir">,
+  taskIds: readonly string[],
+): ReadonlyMap<string, readonly string[]> {
+  if (taskIds.length === 0) return new Map();
+  return withReplicaGeneration(view.viewDir, (generation) => {
+    if (!generation) throw new FleetMirrorError("replica_unavailable", "Replica generation is unavailable.");
+    const reader = makeTaskProjectionReader({
+      rootDir: generation.rootDir,
+      projectionPath: generation.projectionPath,
+    });
+    try {
+      return reader.withSession((projection) => {
+        const result = new Map<string, readonly string[]>();
+        for (const taskId of taskIds) {
+          const docs = projection
+            .readDocuments(`tasks/${taskId}`)
+            .documents.filter((doc) => {
+              const folder = /^tasks\/([^/]+)\/INDEX\.md$/u.exec(doc.path)?.[1];
+              return folder === taskId || folder?.startsWith(`${taskId}-`);
+            })
+            .map((doc) => {
+              const file = objectPath(generation, doc.blobSha256);
+              return existsSync(file) ? readFileSync(file, "utf8") : "";
+            });
+          result.set(taskId, docs);
+        }
+        return result;
+      });
+    } finally {
+      reader.close();
+    }
+  });
+}
 export function scanFleetMirrorWorktree(
   view: FleetMirrorView,
   workspaceRoot: string,
@@ -333,7 +372,7 @@ export function scanFleetMirrorWorktree(
     //
     // The shared inspector owns route attribution, candidate membership, persisted-policy handling,
     // and the path-specific read cap for both the center and this edge.
-    const originalSha = hasMaterializationBaseline ? (marker.entries?.[logical] ?? null) : (base?.sha256 ?? null),
+    const originalSha = (hasMaterializationBaseline ? marker.entries?.[logical] : undefined) ?? base?.sha256 ?? null,
       unchanged =
         inspection.bytes !== null &&
         (sha256Bytes(inspection.bytes) === originalSha ||

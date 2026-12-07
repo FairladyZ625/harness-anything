@@ -58,6 +58,7 @@ import { runRuntimeCollectAction, runRuntimeReportAction } from "./runtime-repor
 import { readWork } from "@harness-anything/application/internal/queries/work-read.ts";
 import { runAssignmentMigrationAction } from "@harness-anything/application/internal/commands/assignment-migration-action.ts";
 import { readVerticalKindAction } from "./vertical-kind-read.ts";
+import { taskCommandsWithoutDocumentChanges } from "./protocol/daemon-protocol-commands-task.ts";
 import {
   parseRulingArtifact,
   runtimeRulingPath,
@@ -291,17 +292,22 @@ export function executeRepoAction(
   enforceTaskActionStewardshipFence(cell, action, binding);
   if (action.kind === "task-submit") return submitTask(cell, action, binding);
   if (Array.isArray(action.docChanges)) {
-    const cleanupCatalogAction =
-      (action.kind === "task-release" || action.kind === "task-archive") &&
-      binding.executionPrincipal === undefined &&
-      typeof action.taskId === "string" &&
-      canEdgeSelfCleanHistoricalTask({
-        action,
-        task: cell.projection.read(action.taskId).snapshot.task,
-        lease: cell.projection.currentLease(action.taskId, cell.now()),
-        actor: binding.actor,
-      });
-    if (cleanupCatalogAction) {
+    // Non-document task commands (such as task-review-consent, task-rework, task-annotate) never
+    // publish working-tree edits even when an N-1 edge build attaches local dirty docChanges.
+    // Recycle any staged claims and strip the carried document fields at this single center
+    // decision boundary so lifecycle and human-only consent checks run without failing lease scope.
+    const nonDocumentTaskAction = taskCommandsWithoutDocumentChanges.has(action.kind),
+      cleanupCatalogAction =
+        (action.kind === "task-release" || action.kind === "task-archive") &&
+        binding.executionPrincipal === undefined &&
+        typeof action.taskId === "string" &&
+        canEdgeSelfCleanHistoricalTask({
+          action,
+          task: cell.projection.read(action.taskId).snapshot.task,
+          lease: cell.projection.currentLease(action.taskId, cell.now()),
+          actor: binding.actor,
+        });
+    if (nonDocumentTaskAction || cleanupCatalogAction) {
       if (action.docChanges.length > 0) {
         const intent = parseDocWriteIntent(
           {
@@ -791,8 +797,9 @@ async function resolveTaskEscalation(
         );
   if (resolved.outcome !== "applied") return resolved;
   // A later explicit Task transition supersedes restoration, and a Task that is already out of
-  // `blocked` (e.g. manually unblocked/started before answering an old escalation) must never be
-  // forced back to `planned`. Replaying an old answer must also not reopen a newer owner block;
+  // `blocked` (e.g. manually unblocked/started before answering an old escalation) needs no
+  // transition. Unblocking preserves the iteration and the stopped worker's recovery fence.
+  // Replaying an old answer must also not reopen a newer owner block;
   // the indexed latest transition is bounded to this Task.
   const transitionType = "task_transitioned",
     laterTransition =
@@ -807,7 +814,7 @@ async function resolveTaskEscalation(
       (laterTransition && laterTransition.workspaceRevision > accepted.workspaceRevision) || alreadyUnblocked
         ? resolved
         : await cell.lifecycleAction(
-            { kind: "task-transition", taskId, status: "planned", reason: `Owner answered escalation ${dispatchId}.` },
+            { kind: "task-transition", taskId, status: "active", reason: `Owner answered escalation ${dispatchId}.` },
             binding,
           ),
     // A nested task-transition rejection carries criteria from task.transition (such as

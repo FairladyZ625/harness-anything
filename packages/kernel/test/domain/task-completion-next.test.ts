@@ -71,13 +71,13 @@ test("completion observes an already dispatched reviewer and preserves dispatch 
   assert.equal(activeRetry.next?.action, "ha task dispatches task-1");
 });
 
-// A task whose work already happened outside Harness has no execution to submit: the blocker
-// must hand over the settle chain instead of reading as a dead end (task_b6896bab owner-done).
+// A task whose work already happened outside Harness has no execution to submit: completion
+// starts the lifecycle and carries it through submission (task_b6896bab owner-done).
 test("a never-started task names the evidence-and-settle chain, a started one keeps the plain message", () => {
   const neverStarted = taskCompletionNext(at(1), context);
   assert.equal(neverStarted.blocker?.code, "not_in_review");
   assert.match(neverStarted.next!.reason, /No execution has started/u);
-  assert.match(neverStarted.next!.reason, /ha task settle task-1/u);
+  assert.match(neverStarted.next!.reason, /ha task complete task-1/u);
   assert.match(neverStarted.next!.reason, /closeout\.md/u);
   // A round that returned to planned still has its executions: the plain submission message stands.
   const returned = { ...at(2), lease: null, task: { ...at(2).task!, status: "planned" as const } };
@@ -90,7 +90,7 @@ test("completion next is one pure judgment across lifecycle and unavailable-inpu
     ready = at(5);
   const cases = [
     ["planned", at(1), context, "not_in_review", "ha task start task-1"],
-    ["active own lease", active, context, "not_in_review", "ha task submit task-1"],
+    ["active own lease", active, context, "not_in_review", "ha task complete task-1"],
     [
       "active other lease",
       {
@@ -105,7 +105,7 @@ test("completion next is one pure judgment across lifecycle and unavailable-inpu
       },
       context,
       "not_in_review",
-      "ha task submit task-1",
+      "ha task complete task-1",
     ],
     [
       "planned work root derives its status instead of starting an execution",
@@ -154,13 +154,13 @@ test("completion next is one pure judgment across lifecycle and unavailable-inpu
       "review_pending",
       "ha task dispatch-review task-1",
     ],
-    ["approved awaits the owner's verdict", at(4), context, "consent_missing", "ha task review-consent task-1"],
+    ["approved awaits the owner's verdict", at(4), context, "consent_missing", "ha task complete task-1 --consent"],
     [
       "multiple approved reviews await the owner's verdict",
       { ...at(4), reviews: [...at(4).reviews, { ...at(4).reviews[0]!, reviewId: "review-additional" }] },
       context,
       "consent_missing",
-      "ha task review-consent task-1",
+      "ha task complete task-1 --consent",
     ],
     ["done", at(6), context, null, null],
     [
@@ -377,10 +377,10 @@ test("a recorded changes_requested review guides the owner's disposition instead
     },
     result = taskCompletionNext(changesRequested, context);
   assert.equal(result.blocker?.code, "review_rejected");
-  // The owner may return the cut or explicitly dispose the adverse verdict alongside consent.
+  // An adverse verdict returns to implementation or is resolved by superseding the task.
   assert.equal(
     result.next?.action,
-    "ha task rework task-1 --reason <why the owner is returning this cut>; or ha task review-consent task-1 --execution-id execution-1 --review-id review-changes --dispose review-changes --rationale <why the adverse verdict is overruled>",
+    "ha task rework task-1 --reason <why the owner is returning this cut>; or supersede the task",
   );
   assert.equal(result.next?.authority, "person-owner");
   assert.doesNotMatch(result.next!.reason, /no recorded review/u);
@@ -391,10 +391,7 @@ test("a recorded changes_requested review guides the owner's disposition instead
     paths: ["tasks/task-1/INDEX.md"],
     currentDocuments: [],
   })[0]!.body;
-  assert.match(
-    index,
-    /ha task review-consent task-1 --execution-id execution-1 --review-id review-changes --dispose review-changes/u,
-  );
+  assert.match(index, /ha task rework task-1/u);
   assert.doesNotMatch(index, /dispatch-review/u);
   // Without any recorded review the dispatch guidance stands.
   assert.equal(taskCompletionNext(at(3), context).next?.action, "ha task dispatch-review task-1");
@@ -433,10 +430,7 @@ test("completion readiness asks only for consent when an approved review has fin
     result = taskCompletionNext(escalated, context);
 
   assert.equal(result.blocker?.code, "consent_missing");
-  assert.equal(
-    result.next!.action,
-    "ha task review-consent task-1 --execution-id execution-1 --review-id review-execution",
-  );
+  assert.equal(result.next!.action, "ha task complete task-1 --consent");
   assert.doesNotMatch(result.next!.action, /finding-id|finding-disposition/u);
 });
 
@@ -467,10 +461,7 @@ test("completion readiness does not enumerate findings when consent is missing",
     result = taskCompletionNext(escalated, context);
 
   assert.equal(result.blocker?.code, "consent_missing");
-  assert.equal(
-    result.next!.action,
-    "ha task review-consent task-1 --execution-id execution-1 --review-id review-execution",
-  );
+  assert.equal(result.next!.action, "ha task complete task-1 --consent");
   assert.doesNotMatch(result.next!.action, /finding-id|finding-disposition/u);
 });
 
@@ -491,10 +482,7 @@ test("completion readiness does not require whole-review disposal for unclassifi
     result = taskCompletionNext(unclassified, context);
 
   assert.equal(result.blocker?.code, "consent_missing");
-  assert.equal(
-    result.next!.action,
-    "ha task review-consent task-1 --execution-id execution-1 --review-id review-execution",
-  );
+  assert.equal(result.next!.action, "ha task complete task-1 --consent");
   assert.doesNotMatch(result.next!.action, /dispose|finding-id/u);
 });
 
@@ -509,15 +497,14 @@ test("a changes request on the current cut comes before missing merge evidence",
   assert.equal(result.blocker?.code, "review_rejected");
   assert.equal(
     result.next?.action,
-    "ha task rework task-1 --reason <why the owner is returning this cut>; or ha task review-consent task-1 --execution-id execution-1 --review-id review-changes --dispose review-changes --rationale <why the adverse verdict is overruled>",
+    "ha task rework task-1 --reason <why the owner is returning this cut>; or supersede the task",
   );
   // Without the changes request, the old frozen CI gate is interpreted through merge evidence.
   assert.equal(taskCompletionNext(reviewed, { ...context, delivery }).blocker?.code, "delivery_missing");
 });
 
-// Consent guidance names the execution and the review explicitly: a sole candidate is never
-// selected implicitly, so an exploratory run of the printed command can never write a consent.
-test("consent guidance names both ids for one candidate and for each of several", () => {
+// The command derives execution and review ids from the current task cut.
+test("consent guidance uses the completion state machine regardless of review count", () => {
   const single = at(4),
     multiple = { ...single, reviews: [...single.reviews, { ...single.reviews[0]!, reviewId: "review-additional" }] },
     index = (snapshot: typeof single) =>
@@ -527,22 +514,11 @@ test("consent guidance names both ids for one candidate and for each of several"
         paths: ["tasks/task-1/INDEX.md"],
         currentDocuments: [],
       })[0]!.body;
-  assert.equal(
-    taskCompletionNext(single, context).next?.action,
-    "ha task review-consent task-1 --execution-id execution-1 --review-id review-execution",
-  );
-  assert.match(
-    index(single),
-    /`ha task review-consent task-1 --execution-id execution-1 --review-id review-execution`/u,
-  );
+  assert.equal(taskCompletionNext(single, context).next?.action, "ha task complete task-1 --consent");
+  assert.match(index(single), /`ha task complete task-1 --consent`/u);
   const several = taskCompletionNext(multiple, context).next!.action;
-  assert.doesNotMatch(several, /<review-id>/u);
-  assert.equal(
-    several,
-    "ha task review-consent task-1 --execution-id execution-1 --review-id review-execution or " +
-      "ha task review-consent task-1 --execution-id execution-1 --review-id review-additional",
-  );
-  assert.match(index(multiple), /--review-id review-execution or .*--review-id review-additional`/u);
+  assert.equal(several, "ha task complete task-1 --consent");
+  assert.match(index(multiple), /`ha task complete task-1 --consent`/u);
 });
 
 // The completion gate reads the same dispositions review-consent recorded: a changes_requested
@@ -593,11 +569,10 @@ test("an undisposed changes request prevents an approved review from reaching co
     },
     result = taskCompletionNext(conflicted, context);
   assert.equal(result.blocker?.code, "review_rejected");
-  // An approved review does exist on this cut, so the consent command names it and disposes the
-  // adverse verdict beside it.
+  // Consent cannot dispose a changes request as part of completion.
   assert.equal(
     result.next?.action,
-    "ha task rework task-1 --reason <why the owner is returning this cut>; or ha task review-consent task-1 --execution-id execution-1 --review-id review-execution --dispose review-changes --rationale <why the adverse verdict is overruled>",
+    "ha task rework task-1 --reason <why the owner is returning this cut>; or supersede the task",
   );
 });
 

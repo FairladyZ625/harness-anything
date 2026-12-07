@@ -281,7 +281,7 @@ test(
         canonicalRoot: newCenterRoot,
         repoId,
         userRoot: newUserRoot,
-        mode: "local",
+        mode: "remote-center",
         createConvenienceLinks: false,
       });
 
@@ -326,6 +326,8 @@ test(
         oldCenter.owners.auth({ nodeId: "center-node" }),
       );
       assert.equal(importedWrite.outcome, "applied", JSON.stringify(importedWrite));
+      assert.equal(Object.hasOwn(importedWrite, "git"), false);
+      assert.equal(existsSync(path.join(newCenterRoot, "harness", ".git")), false);
       const importedCenterLedger = openSqliteEventStore({ rootInput: newCenterRoot, repoId, readOnly: true });
       let activatedEpoch: number, importedSequence: number;
       try {

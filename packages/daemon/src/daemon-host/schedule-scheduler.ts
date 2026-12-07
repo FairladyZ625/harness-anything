@@ -68,6 +68,8 @@ export function makeScheduleScheduler(input: {
     rootDir: string,
     action: JsonObject,
   ) => Promise<Readonly<Record<string, unknown>>>;
+  readonly nodeId?: (repoId: string, rootDir: string) => string | null;
+  readonly assignedNodeOnline?: (repoId: string, nodeId: string) => boolean;
   /**
    * Whether this node can launch the agent: an enabled, kind-compatible local runtime instance
    * exists. A node that cannot must yield the claim so a capable node can take the occurrence.
@@ -339,11 +341,36 @@ export function makeScheduleScheduler(input: {
           }
         }
         if (schedule.state === "invalid") continue;
-        // A builtin occurrence executes on the node holding the canonical cell; a remote-edge
-        // mirror must never claim one (the kernel also rejects assignment-sourced claims). Every
-        // other occurrence executes where its runtime lives, which is never a remote-center.
-        const builtin = schedule.spec.target.kind === "builtin";
-        if (mode === "remote-edge" ? builtin : mode === "remote-center" && !builtin) continue;
+        // Builtins execute on the node holding the canonical cell. Agent assignments can select
+        // which remote-edge mirror is allowed to claim the occurrence.
+        const builtin = schedule.spec.target.kind === "builtin",
+          key = `${repoId}:${schedule.scheduleId}`;
+        if (mode === "remote-edge" && builtin) continue;
+        if (mode === "remote-center" && !builtin) {
+          if (
+            schedule.spec.target.kind === "agent" &&
+            schedule.assignedNodeId &&
+            input.assignedNodeOnline?.(repoId, schedule.assignedNodeId) === false
+          ) {
+            const failureKey = `assignment:${key}:${schedule.assignedNodeId}`,
+              failures = (unreachable.get(failureKey) ?? 0) + 1;
+            stillUnreachable.set(failureKey, failures);
+            if (failures === 1) {
+              console.warn(
+                `[schedule-scheduler] ${key} not routed: assigned edge node ${schedule.assignedNodeId} is offline ` +
+                  `(schedule_assigned_node_unavailable).`,
+              );
+            }
+          }
+          continue;
+        }
+        if (
+          mode === "remote-edge" &&
+          schedule.spec.target.kind === "agent" &&
+          schedule.assignedNodeId &&
+          input.nodeId?.(repoId, cell.status().rootDir) !== schedule.assignedNodeId
+        )
+          continue;
         if (
           builtin &&
           schedule.status.activeRun &&

@@ -540,7 +540,7 @@ test("agy defaults to bypass and distinguishes persisted restrictions from a dis
       "--output-format",
       "stream-json",
       "--print-timeout",
-      "120m",
+      "0",
       "--model",
       "gemini-3.1-pro-low",
       "--dangerously-skip-permissions",

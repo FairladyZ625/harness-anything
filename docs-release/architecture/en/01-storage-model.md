@@ -85,8 +85,8 @@ A Review is a separate immutable file for one submitted Execution, schema
 `review/v1` (`packages/kernel/src/domain/review.ts`): `verdict` is one of
 `approved`, `changes_requested`, `dismissed`, with a non-empty `reason` and
 `evidenceChecked[]`, bound to that round by `submissionDigest`.
-`review-consent/v1` then pins consent to the same review and submission digest
-(`ha task review-consent`).
+`review-consent/v1` pins owner consent to the same review and submission digest.
+The owner supplies that consent with `ha task complete <id> --consent`.
 
 ## The decision file
 

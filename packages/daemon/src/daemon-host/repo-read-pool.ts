@@ -85,6 +85,7 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
       userRoot: input.userRoot ?? input.runtimeDaemonRoute?.userRoot ?? daemonUserRoot(),
       storage: input.storage,
       mode: input.mode,
+      ledgerMode: input.ledgerMode,
       authoredBranch: input.authoredBranch,
     };
   let closed = false;

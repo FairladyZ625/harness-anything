@@ -137,6 +137,50 @@ export const taskReviewAttributionPolicy = {
 // dec_7E44897ECDCAEF2B92EC66A260/CH1: task aggregate rules declared at their existing kernel owners.
 export const taskKernelPolicies = [
   {
+    id: "incremental-review-admission",
+    ownerRef: "task/review",
+    unit: "review baseline and submitted diff",
+    bounds:
+      "Incremental review requires an earlier full changes-requested review, a reachable ancestor baseline, low assessed risk with no specialist path, and a diff bounded to 10 files, 200 changed lines and 60,000 characters. Any failed check selects full review with a reason.",
+    defaultValue: { maxFiles: 10, maxChangedLines: 200, maxDiffCharacters: 60_000 },
+    version: 1,
+    scope: "task re-review dispatch and review packet construction",
+    reason: "Declare the fail-closed incremental review boundary and its deterministic diff budget.",
+    fixtures: ["packages/daemon/test/task-review-mode.test.ts", "packages/daemon/test/task-review-dispatch.test.ts"],
+    sources: [
+      {
+        candidateId:
+          "policy:packages/daemon:packages/daemon/src/daemon-host/task-review-mode.ts#resolveReviewMode:420f677ae18c123b7b9d2e9283c9c4e6",
+        route: "review mode admission",
+      },
+      {
+        candidateId:
+          "policy:packages/daemon:packages/daemon/src/daemon-host/task-review-mode.ts#runGit.timeoutMs:e7081fc1e347ae791f97369495842bd2",
+        route: "bounded Git inspection for review admission",
+      },
+      {
+        candidateId:
+          "policy:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#spawnCutReviewDispatch.reviewMode.reviewMode:4eb8b38b3f5464650995104d73f5f3c3",
+        route: "persist the admitted review mode on the dispatch payload",
+      },
+      {
+        candidateId:
+          "policy:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#spawnCutReviewDispatch.reviewMode:b96936cd74aab68871cc87660b3980b2",
+        route: "restore persisted review mode from existing dispatches",
+      },
+      {
+        candidateId:
+          "policy:packages/daemon:packages/daemon/src/daemon-host/review-packet-prompt.ts#reviewDispatchPrompt:3d5f4ab6838400a97d45ac29bf69661f",
+        route: "high-risk reviews inspect the full submitted delivery",
+      },
+      {
+        candidateId:
+          "policy:packages/daemon:packages/daemon/src/daemon-host/review-packet-prompt.ts#reviewDispatchPrompt:c504f0a00ee4082c41de61c21fe1442c",
+        route: "medium-risk reviews apply the declared functional-review scope",
+      },
+    ],
+  },
+  {
     id: "task-review-completion",
     ownerRef: "task",
     unit: "review consent / completion override / return budgets",
@@ -188,8 +232,8 @@ export const taskKernelPolicies = [
       "policy:packages/kernel:packages/kernel/src/domain/lifecycle-status.ts#explainStatusTransition.allowed:d3583fbbe4fa23918ff42c68ae84c60d",
       "policy:packages/kernel:packages/kernel/src/domain/lifecycle-status.ts#explainStatusTransition.allowed:d3583fbbe4fa23918ff42c68ae84c60d:2",
       "policy:packages/kernel:packages/kernel/src/domain/lifecycle-status.ts#explainStatusTransition.allowed:f0ce3ef598574b1ebe708af042563f87",
-      "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#block.validate:0d2653ace56ef051d0e46cb12990af45",
-      "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#unblock.validate:2a003ff1b0c7caf9d44f0e6d19a5ae05",
+      "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#block.validate:0c955fac44add3b5699fbf651fc96be2",
+      "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#unblock.validate:2a67b6b6aa15199f24b3b270728374f9",
       "policy:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#cancel.validate:914f6222d9e61c4faca6f533cc2e353d",
     ].map((candidateId) => ({ candidateId, route: "explainStatusTransition" })),
   },

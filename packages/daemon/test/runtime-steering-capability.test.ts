@@ -101,6 +101,8 @@ for (const [kindId, supported] of [
             replica: pending,
           };
         assert.deepEqual(validateRuntimeSpawnReceipt(wire), []);
+        const { git: _omittedGit, ...noGitReceipt } = wire;
+        assert.deepEqual(validateRuntimeSpawnReceipt(noGitReceipt), []);
         const { steerSupported: _newField, ...previousReceipt } = wire;
         assert.deepEqual(validateRuntimeSpawnReceipt(previousReceipt), []);
         assert.deepEqual(validateRuntimeSpawnReceipt({ ...wire, steerSupported: "false" }), [

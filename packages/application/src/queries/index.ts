@@ -24,20 +24,37 @@ export * from "./task-delivery-certificate.ts";
 export * from "./repo-cell-graph-view.ts";
 export * from "./file-trace-read.ts";
 export {
+  readOrdinaryDecisionConvergenceCandidates,
+  type OrdinaryDecisionConvergenceEntry,
+  type OrdinaryDecisionConvergenceProjection,
+  type OrdinaryDecisionConvergenceQueryOptions,
+  type OrdinaryDecisionConvergenceReport,
+  type OrdinaryDecisionConvergenceSummary,
+} from "./ordinary-decision-convergence-read.ts";
+export {
   buildStandingPolicyIndex,
+  buildConstitutionDigest,
+  matchStandingPoliciesByAction,
   matchStandingPolicyDiff,
+  readConstitutionDigest,
   standingPolicyTopicKeywords,
 } from "./standing-policy-index.ts";
 export type {
   StandingPolicyDiffMatches,
+  ConstitutionDigestOptions,
+  ConstitutionDigest,
+  ConstitutionDigestEntry,
   StandingPolicyIndex,
   StandingPolicyIndexRow,
   StandingPolicyMatch,
   StandingPolicyMatchReason,
 } from "./standing-policy-index.ts";
 export {
+  findConcurrentTaskSurfaceOverlaps,
   findCrossTaskSurfaceOverlaps,
   MAX_OVERLAP_CANDIDATE_TASKS,
+  type ConcurrentTaskSurfaceOverlap,
+  type ConcurrentTaskSurfaceOverlapRead,
   type CrossTaskSurfaceOverlap,
   type CrossTaskSurfaceOverlapRead,
   type TaskOverlapProjection,

@@ -1,19 +1,26 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { prepareTaskSubmission } from "./submission-preparation.ts";
-import { currentSubmittedExecutions, type WriteReceiptDraft } from "@harness-anything/kernel";
+import {
+  currentSubmittedExecutions,
+  type TaskProjectionQueries,
+  type WriteReceiptDraft,
+} from "@harness-anything/kernel";
 import { artifactImportSourceResolution, prepareArtifactEntityImportSource } from "./artifact-entity-action.ts";
 import type { RepoCellApiContext } from "./repo-cell-types.ts";
-import { taskWorktreeInput } from "./task-worktree.ts";
+import { inWorktreeTurn, taskWorktreeInput } from "./task-worktree.ts";
 import { startExecutionId } from "./repo-cell-command.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 import { resolveStackedTaskBaseline } from "./stacked-task-start.ts";
 import { prepareTaskStartWorktree, presetSnapshotReader, taskWorktreeBinding } from "./task-worktree.ts";
-import { workerPushFailureCode } from "./runtime-worker-push.ts";
+import { readPublishedTaskCut, workerPushFailureCode } from "./runtime-worker-push.ts";
 import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
-import { publishTaskWorkerBranch } from "./runtime-task-publication.ts";
+import { publishTaskPullRequest, publishTaskWorkerBranch } from "./runtime-task-publication.ts";
 import { taskPrBodyRenderer } from "./task-pr-body-render.ts";
 import { detectHostingProvider } from "./hosting-provider.ts";
-import { resolvePublicationGitEnvironment } from "./runtime-github-credentials.ts";
+import { resolvePublicationGitEnvironment, type PublicationCredentialInstance } from "./runtime-github-credentials.ts";
+import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
+import { scrubProviderValue } from "./dispatch-stream.ts";
 
 type QueuedPublication = ((
   action: RepoTaskAction,
@@ -76,7 +83,13 @@ export function readBeforeWriteQueue(
   binding: RepoCellBinding,
   beforeReadWrite?: Parameters<typeof prepareTaskSubmission>[3],
 ): Promise<QueuedPublication> | null {
-  if (action.kind === "task-submit" || action.kind === "task-settle")
+  if (
+    action.kind === "task-submit" ||
+    action.kind === "task-settle" ||
+    (action.kind === "task-complete" &&
+      typeof action.taskId === "string" &&
+      currentSubmittedExecutions(context.projection.read(action.taskId).snapshot).length === 0)
+  )
     return prepareTaskSubmission(context, action, binding, beforeReadWrite!);
   const baseline =
     action.kind === "task-start" && typeof action.taskId === "string"
@@ -122,107 +135,204 @@ export function readBeforeWriteQueue(
     // Everything, including the preflight, runs inside the async body: the caller turns a rejection
     // into an `op_rejected` receipt (`failAction`), while a synchronous throw would escape `run` as a
     // raw transport error — the operator would get no receipt, no code and no next action.
-    return (async () => {
-      const taskId = typeof action.taskId === "string" ? action.taskId : null;
-      if (taskId === null) throw context.cellCodedError("invalid_command", "Task branch push requires a task id.");
-      const snapshot = context.projection.read(taskId).snapshot,
-        task = snapshot.task,
-        worktree = taskWorktreeBinding(task, presetSnapshotReader(context.projection));
-      if (!worktree)
-        throw context.cellCodedError(
-          "delivery_publish_failed",
-          `Task ${taskId} has no Harness-managed repository worktree branch to publish.`,
-        );
-      const cwd = path.join(context.rootDir, worktree.path);
-      if (binding.executionPrincipal)
-        requireCurrentExecutionScope({
-          action,
-          binding,
-          projection: context.projection,
-          now: context.now(),
-        });
-      const instanceId = binding.executionPrincipal
-          ? context.projection.readRuntimeDispatch(binding.executionPrincipal.runtimeSessionId)?.payload.instanceId
-          : undefined,
-        hosting = await detectHostingProvider(context.rootDir, undefined, true),
-        daemonGitEnvironment = hosting
-          ? await resolvePublicationGitEnvironment({
-              provider: hosting.kind,
-              repoId: context.input.repoId,
-              ...(typeof instanceId === "string" ? { instanceId } : {}),
-              instances: context.input.runtimeInstances?.(),
-              prepareInstanceEnvironment: context.input.prepareDaemonGitEnvironment,
-            })
-          : undefined;
-      const gitEnvironment = daemonGitEnvironment
-        ? {
-            ...daemonGitEnvironment,
-            GIT_ASKPASS: path.join(context.rootDir, "tools", "git-hooks", "git-askpass"),
-            HARNESS_TASK_BOUND: "1",
-          }
-        : undefined;
-      return async (_action: RepoTaskAction, executionBinding: RepoCellBinding) => {
-        const latest = context.projection.read(taskId).snapshot,
-          executionId = binding.executionPrincipal?.executionId,
-          executions = executionId
-            ? latest.executions.filter((execution) => execution.executionId === executionId)
-            : currentSubmittedExecutions(latest);
-        if (executions.length > 1)
-          throw context.cellCodedError(
-            "ambiguous_execution",
-            "Publish from the worker bound to the intended submitted execution.",
-          );
-        const submission = executions[0]?.submission,
-          renderBody = submission
-            ? await taskPrBodyRenderer({
-                rootDir: context.rootDir,
-                projection: context.projection,
-                taskId,
-                submission,
-              })
-            : undefined,
-          publication = await publishTaskWorkerBranch({
-            cwd,
-            canonicalRoot: context.rootDir,
-            taskId,
-            personId: executionBinding.actor.principal.personId,
-            ...(submission?.commitSha ? { submittedCommitSha: submission.commitSha } : {}),
-            ...(gitEnvironment ? { env: gitEnvironment } : {}),
-            ...(hosting && submission?.commitSha
-              ? {
-                  pullRequest: {
-                    hosting,
-                    repoId: context.input.repoId,
-                    taskTitle: latest.task?.title ?? taskId,
-                    submission,
-                    ...(typeof action.body === "string" ? { body: action.body } : {}),
-                    ...(renderBody ? { renderBody } : {}),
-                  },
-                }
-              : {}),
-          }),
-          pushed = publication.push;
-        if (!pushed.attempted || !pushed.ok)
-          throw context.cellCodedError(
-            workerPushFailureCode(pushed),
-            pushed.attempted ? pushed.detail : `Task branch push refused: ${pushed.reason}.`,
-          );
-        const evidence =
-          `Worker branch pushed: ${pushed.branch} @ ${pushed.pushedCommit}.` +
-          (publication.pullRequest
-            ? ` Pull request: ${publication.pullRequest.url}.`
-            : submission?.commitSha
-              ? " Origin is not a supported PR host."
-              : " Submit the delivery before publishing its pull request.");
-        return context.withHumanSummary({
-          outcome: "applied",
-          opId: `task-push:${taskId}:${pushed.pushedCommit}`,
-          revision: context.store.readHead()?.revision ?? 0,
-          evidence,
-          summary: evidence,
-        } as WriteReceiptDraft);
-      };
-    })();
+    return prepareTaskPushExecution(
+      {
+        rootDir: context.rootDir,
+        repoId: context.input.repoId,
+        now: () => context.now(),
+        withProjection: (read) => read(context.projection),
+        readRevision: () => context.store.readHead()?.revision ?? 0,
+        runtimeInstances: context.input.runtimeInstances,
+        prepareDaemonGitEnvironment: context.input.prepareDaemonGitEnvironment,
+        cellCodedError: context.cellCodedError,
+        withHumanSummary: context.withHumanSummary,
+      },
+      action,
+      binding,
+    );
   }
   return null;
+}
+
+export interface TaskPushExecutionPort {
+  readonly rootDir: string;
+  readonly repoId: string;
+  readonly now: () => string;
+  readonly withProjection: <T>(read: (projection: TaskProjectionQueries) => T) => T;
+  readonly readRevision: () => number;
+  readonly runtimeInstances?: () => readonly PublicationCredentialInstance[];
+  readonly prepareDaemonGitEnvironment?: (
+    instanceId: string,
+    provider: "github" | "gitlab",
+    repoId: string,
+  ) => Promise<NodeJS.ProcessEnv | null>;
+  readonly cellCodedError: (code: string, message: string) => Error;
+  readonly withHumanSummary?: (receipt: WriteReceiptDraft) => WriteReceiptDraft;
+}
+
+export async function prepareTaskPushExecution(
+  port: TaskPushExecutionPort,
+  action: RepoTaskAction,
+  binding: RepoCellBinding,
+): Promise<QueuedPublication> {
+  const taskId = typeof action.taskId === "string" ? action.taskId : null;
+  if (taskId === null) throw port.cellCodedError("invalid_command", "Task branch push requires a task id.");
+  const { worktree, instanceId } = port.withProjection((projection) => {
+    const snapshot = projection.read(taskId).snapshot,
+      resolvedWorktree = taskWorktreeBinding(snapshot.task, presetSnapshotReader(projection));
+    if (!resolvedWorktree)
+      throw port.cellCodedError(
+        "delivery_publish_failed",
+        `Task ${taskId} has no Harness-managed repository worktree branch to publish.`,
+      );
+    if (binding.executionPrincipal)
+      requireCurrentExecutionScope({
+        action,
+        binding,
+        projection,
+        now: port.now(),
+      });
+    const resolvedInstanceId = binding.executionPrincipal
+      ? projection.readRuntimeDispatch(binding.executionPrincipal.runtimeSessionId)?.payload.instanceId
+      : undefined;
+    return { worktree: resolvedWorktree, instanceId: resolvedInstanceId };
+  });
+  const cwd = path.join(port.rootDir, worktree.path),
+    hosting = await detectHostingProvider(port.rootDir, undefined, true),
+    daemonGitEnvironment = hosting
+      ? await resolvePublicationGitEnvironment({
+          provider: hosting.kind,
+          repoId: port.repoId,
+          ...(typeof instanceId === "string" ? { instanceId } : {}),
+          instances: port.runtimeInstances?.(),
+          prepareInstanceEnvironment: port.prepareDaemonGitEnvironment,
+        })
+      : undefined;
+  const gitEnvironment = daemonGitEnvironment
+    ? {
+        ...daemonGitEnvironment,
+        GIT_ASKPASS: path.join(port.rootDir, "tools", "git-hooks", "git-askpass"),
+        HARNESS_TASK_BOUND: "1",
+      }
+    : undefined;
+  const projectionProxy = new Proxy({} as TaskProjectionQueries, {
+    get:
+      (_target, property) =>
+      (...args: unknown[]) =>
+        port.withProjection((projection) => {
+          const fn = Reflect.get(projection, property) as (...callArgs: unknown[]) => unknown;
+          return fn.apply(projection, args);
+        }),
+  });
+  return async (_action: RepoTaskAction, executionBinding: RepoCellBinding) => {
+    const latest = port.withProjection((projection) => projection.read(taskId).snapshot),
+      executionId = binding.executionPrincipal?.executionId,
+      executions = executionId
+        ? latest.executions.filter((execution) => execution.executionId === executionId)
+        : currentSubmittedExecutions(latest);
+    if (executions.length > 1)
+      throw port.cellCodedError(
+        "ambiguous_execution",
+        "Publish from the worker bound to the intended submitted execution.",
+      );
+    const submission = executions[0]?.submission,
+      renderBody = submission
+        ? await taskPrBodyRenderer({
+            rootDir: port.rootDir,
+            projection: projectionProxy,
+            taskId,
+            submission,
+          })
+        : undefined,
+      pullRequest =
+        hosting && submission?.commitSha
+          ? {
+              hosting,
+              repoId: port.repoId,
+              taskTitle: latest.task?.title ?? taskId,
+              submission,
+              ...(typeof action.body === "string" ? { body: action.body } : {}),
+              ...(renderBody ? { renderBody } : {}),
+            }
+          : undefined,
+      hasLocalWorktree = existsSync(cwd),
+      publishedRemoteCommit =
+        !hasLocalWorktree && submission?.commitSha
+          ? await readPublishedTaskCut(port.rootDir, worktree.branch, gitEnvironment)
+          : "";
+    const publication =
+        !hasLocalWorktree && submission?.commitSha && publishedRemoteCommit === submission.commitSha
+          ? await (async () => {
+              if (!pullRequest)
+                return {
+                  push: {
+                    attempted: true as const,
+                    ok: true as const,
+                    branch: worktree.branch,
+                    head: submission.commitSha,
+                    pushedCommit: submission.commitSha,
+                  },
+                };
+              try {
+                const pr = await inWorktreeTurn(port.rootDir, () =>
+                  publishTaskPullRequest(worktree.branch, pullRequest, gitEnvironment),
+                );
+                return {
+                  push: {
+                    attempted: true as const,
+                    ok: true as const,
+                    branch: worktree.branch,
+                    head: submission.commitSha,
+                    pushedCommit: submission.commitSha,
+                  },
+                  pullRequest: pr,
+                };
+              } catch (error) {
+                const detail = String(scrubProviderValue(error instanceof Error ? error.message : String(error))).slice(
+                    0,
+                    512,
+                  ),
+                  code =
+                    runtimeErrorCode(error) === "runtime_credential_unavailable"
+                      ? "runtime_credential_unavailable"
+                      : "delivery_publish_failed";
+                const failure: Error & { code?: string } = new Error(
+                  `Branch pushed; PR publication failed: ${detail} Retry: ha task push ${taskId}.`,
+                  { cause: error },
+                );
+                failure.code = code;
+                throw failure;
+              }
+            })()
+          : await publishTaskWorkerBranch({
+              cwd,
+              canonicalRoot: port.rootDir,
+              taskId,
+              personId: executionBinding.actor.principal.personId,
+              ...(submission?.commitSha ? { submittedCommitSha: submission.commitSha } : {}),
+              ...(gitEnvironment ? { env: gitEnvironment } : {}),
+              ...(pullRequest ? { pullRequest } : {}),
+            }),
+      pushed = publication.push;
+    if (!pushed.attempted || !pushed.ok)
+      throw port.cellCodedError(
+        workerPushFailureCode(pushed),
+        pushed.attempted ? pushed.detail : `Task branch push refused: ${pushed.reason}.`,
+      );
+    const evidence =
+      `Worker branch pushed: ${pushed.branch} @ ${pushed.pushedCommit}.` +
+      (publication.pullRequest
+        ? ` Pull request: ${publication.pullRequest.url}.`
+        : submission?.commitSha
+          ? " Origin is not a supported PR host."
+          : " Submit the delivery before publishing its pull request.");
+    const draft = {
+      outcome: "applied",
+      opId: `task-push:${taskId}:${pushed.pushedCommit}`,
+      revision: port.readRevision(),
+      evidence,
+      summary: evidence,
+    } as WriteReceiptDraft;
+    return port.withHumanSummary ? port.withHumanSummary(draft) : draft;
+  };
 }

@@ -793,6 +793,7 @@ test("Fleet transport union round-trips every closed wire variant", () => {
       executionId: "exe_abc",
     },
     { kind: "task-complete", taskId: "task_abc" },
+    { kind: "task-complete", taskId: "task_abc", consent: true },
     {
       kind: "task-review-execution",
       taskId: "task_abc",
@@ -915,7 +916,6 @@ test("Fleet codec rejects unknown provenance, nested fields, malformed values, a
     },
     { ...taskCommand, action: { kind: "task-start", taskId: "task_abc", actor: { principal: { personId: "spoof" } } } },
     { ...taskCommand, action: { kind: "task-complete", taskId: "task_abc", consentId: "old" } },
-    { ...taskCommand, action: { kind: "task-complete", taskId: "task_abc", consent: true } },
     { ...taskCommand, action: { kind: "task-review-consent", taskId: "task_abc", jsonInput: "{}" } },
     { ...taskCommand, action: { kind: "task-review-consent", taskId: "task_abc", fromFile: "packet.json" } },
     // Consent's target ids are required at the wire: an id-less frame never reaches the center.

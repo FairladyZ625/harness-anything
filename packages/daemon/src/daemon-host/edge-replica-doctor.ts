@@ -5,7 +5,7 @@ import {
   fleetEdgeCaPath,
   fleetEdgeConfigDir,
   fleetEdgeConfigPath,
-  readFleetEdgeConfig,
+  readFleetEdgeReplicaView,
 } from "./client/fleet-edge-config.ts";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
 import { locateFleetMirrorView } from "./fleet-edge-mirror.ts";
@@ -71,12 +71,12 @@ export function edgeReplicaDoctor(
     authorizationShapeDigest: null as string | null,
   };
   try {
-    const config = readFleetEdgeConfig(userRoot, repoId);
-    if (!config || config.repoId !== repoId)
+    const replicaView = readFleetEdgeReplicaView(userRoot, repoId);
+    if (!replicaView || replicaView.repoId !== repoId)
       throw Object.assign(new Error("Replica configuration is unavailable"), { code: "fleet_edge_config_invalid" });
-    const viewRoot = path.resolve(rootDir, config.viewRoot),
-      viewDir = path.join(viewRoot, "repos", repoId, "views", config.nodeId);
-    const view = locateFleetMirrorView(viewRoot, repoId, config.nodeId, { includeEntries: false });
+    const viewRoot = path.resolve(rootDir, replicaView.viewRoot),
+      viewDir = path.join(viewRoot, "repos", repoId, "views", replicaView.nodeId);
+    const view = locateFleetMirrorView(viewRoot, repoId, replicaView.nodeId, { includeEntries: false });
     if (view) {
       replica.currentCut = { revision: view.revision, headDigest: view.headDigest };
       replica.authorizationShapeDigest = view.authorizationShapeDigest;

@@ -150,7 +150,6 @@ async function makeFixture(documentCount: number): Promise<EdgeScaleFixture> {
     }),
   );
   const config: FleetEdgeConfig = {
-    schema: "fleet-edge-config/v1",
     repoId,
     host: "127.0.0.1",
     port: 0,

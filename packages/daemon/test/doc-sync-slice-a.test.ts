@@ -313,6 +313,7 @@ test("scanner routes multi-megabyte JSONL to artifact add without reading it and
       [prose, secondLog, firstLog],
       "unsupported JSONL remains visible with a reason without loading its bytes",
     );
+    await cell.settlePendingMaterialization("scanner fixture bootstrap before mutating manifest");
     write(rootDir, "events/segments/manifest.json", "{}\n");
     const taskPlan = path.join(rootDir, "harness", packagePath, "task_plan.md");
     writeFileSync(taskPlan, `${readFileSync(taskPlan, "utf8")}\n## Authored drift\n`);
@@ -924,6 +925,7 @@ test("retired people files are ordinary documents while typed writable routes re
       "schema: harness-anything/v1\nname: hand-edited\n",
     );
     // A route-owned path with no canonical document to rebuild from still reports its owner.
+    await cell.settlePendingMaterialization("owned-route fixture before mutating manifest");
     write(rootDir, "events/segments/manifest.json", "{}\n");
     const stray = await cell.run({ kind: "doc-status", paths: ["events/segments/manifest.json"] }, binding),
       strayRow = rows(stray.evidence)[0] as { readonly state: string; readonly reason?: string } | undefined;

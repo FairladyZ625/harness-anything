@@ -105,6 +105,8 @@ export function initRepo(rootDir: string): void {
   git(rootDir, "init", "-q");
   git(rootDir, "config", "user.name", "Doc A Test");
   git(rootDir, "config", "user.email", "doc-a@example.invalid");
+  git(rootDir, "config", "gc.auto", "0");
+  git(rootDir, "config", "maintenance.auto", "false");
   write(
     rootDir,
     "harness.yaml",
@@ -137,10 +139,14 @@ export function initNestedLedgerRepo(rootDir: string): void {
   git(rootDir, "init", "-q");
   git(rootDir, "config", "user.name", "Doc A Test");
   git(rootDir, "config", "user.email", "doc-a@example.invalid");
+  git(rootDir, "config", "gc.auto", "0");
+  git(rootDir, "config", "maintenance.auto", "false");
   mkdirSync(ledger, { recursive: true });
   git(ledger, "init", "-q");
   git(ledger, "config", "user.name", "Doc A Test");
   git(ledger, "config", "user.email", "doc-a@example.invalid");
+  git(ledger, "config", "gc.auto", "0");
+  git(ledger, "config", "maintenance.auto", "false");
   write(
     rootDir,
     "harness.yaml",

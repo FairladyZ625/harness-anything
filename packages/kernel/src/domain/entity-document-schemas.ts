@@ -1,7 +1,12 @@
 import taskFrontmatterJsonSchema from "../../schemas/json/task-frontmatter.schema.json" with { type: "json" };
 import decisionPackageJsonSchema from "../../schemas/json/decision-package.schema.json" with { type: "json" };
 import factEventJsonSchema from "../../schemas/json/fact-event.schema.json" with { type: "json" };
-import { REVIEW_FINDING_V1_OPTIONAL_FIELD_CONTRACTS, REVIEW_V1_SCHEMA } from "./review.ts";
+import {
+  REVIEW_FINDING_V1_OPTIONAL_FIELD_CONTRACTS,
+  REVIEW_V1_SCHEMA,
+  reviewDecisionCheckStatuses,
+  reviewModes,
+} from "./review.ts";
 import { requireEntityTypeContract } from "./base-entity.ts";
 import {
   type EntityDocumentJsonSchema,
@@ -153,6 +158,8 @@ export const reviewSchema: EntityDocumentJsonSchema = {
     contentDigest: { type: "string", pattern: "^sha256:[0-9a-f]{64}$" },
     submissionDigest: { type: "string", pattern: "^sha256:[0-9a-f]{64}$" },
     reviewedAt: { type: "string", minLength: 1 },
+    reviewMode: { type: "string", enum: reviewModes },
+    reviewModeReason: { type: "string", minLength: 1 },
     findings: {
       type: "array",
       items: {
@@ -181,9 +188,21 @@ export const reviewSchema: EntityDocumentJsonSchema = {
         additionalProperties: false,
       },
     },
+    decisionChecks: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          ref: { type: "string", minLength: 1 },
+          status: { type: "string", enum: reviewDecisionCheckStatuses },
+          rationale: { type: "string", minLength: 1 },
+        },
+        required: ["ref", "status"],
+        additionalProperties: false,
+      },
+    },
   },
-  // Findings and resolutions were added after Review/v1 launched; retaining them as
-  // optional here keeps historical reviews readable while new records still carry them.
+  // Findings and resolutions stay optional here for historical reviews.
   required: REVIEW_V1_SCHEMA.required.filter((field) => field !== "findings" && field !== "resolutions"),
   additionalProperties: false,
 };

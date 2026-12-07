@@ -1,18 +1,24 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_TIMEOUT_MS,
   DEFAULT_BUDGET_THRESHOLDS,
+  DEFAULT_EARLY_INTERVENTION_THRESHOLDS,
   PROBE_MAX_BUFFER_BYTES,
   probeInvocation,
+  parseDispatchTranscript,
   KNOWN_HOLDS_V1_SCHEMA,
   MAX_OUTPUT_BYTES,
   SNAPSHOT_SCHEMA,
   buildSnapshot,
   defaultProbes,
+  resolveEarlyInterventionThresholds,
   resolveBudgetThresholds,
   runJsonProbe,
 } from "./fleet-efficiency-snapshot.mjs";
@@ -445,6 +451,10 @@ test("task dispatch metrics aggregate without reporting missing token telemetry 
       totalTokens: 200,
       telemetryUnavailableCount: 0,
       longestRunMinutes: 0,
+      lastActiveAt: null,
+      idleMinutes: null,
+      stepCount: null,
+      commandCount: null,
       reportCount: 0,
       status: "available",
     },
@@ -457,6 +467,10 @@ test("task dispatch metrics aggregate without reporting missing token telemetry 
       totalTokens: null,
       telemetryUnavailableCount: 1,
       longestRunMinutes: null,
+      lastActiveAt: null,
+      idleMinutes: null,
+      stepCount: null,
+      commandCount: null,
       reportCount: null,
       status: "unavailable",
     },
@@ -469,10 +483,359 @@ test("task dispatch metrics aggregate without reporting missing token telemetry 
       totalTokens: null,
       telemetryUnavailableCount: 1,
       longestRunMinutes: null,
+      lastActiveAt: null,
+      idleMinutes: null,
+      stepCount: null,
+      commandCount: null,
       reportCount: 0,
       status: "available",
     },
   ]);
+});
+
+test("agy step_update transcript supplies active counters and settled usage", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "fleet-snapshot-agy-"));
+  const transcriptPath = path.join(directory, "agy.jsonl");
+  const transcript = [
+    {
+      event: "step_update",
+      step_update: { step_index: 1, step_type: "agent_response", state: "DONE", text_delta: "done" },
+    },
+    { event: "step_update", step_update: { step_index: 2, step_type: "tool", state: "ACTIVE", tool_name: "bash" } },
+    { event: "step_update", step_update: { step_index: 2, step_type: "tool", state: "DONE", tool_name: "bash" } },
+    {
+      event: "result",
+      result: {
+        status: "SUCCESS",
+        usage: { input_tokens: 12, output_tokens: 3, cache_read_tokens: 2 },
+      },
+    },
+  ]
+    .map((frame) => JSON.stringify(frame))
+    .join("\n");
+  const runningTranscript = transcript.split("\n").slice(0, 3).join("\n");
+  const runningTranscriptPath = path.join(directory, "agy-running.jsonl");
+
+  try {
+    writeFileSync(transcriptPath, transcript);
+    writeFileSync(runningTranscriptPath, runningTranscript);
+    const transcriptPathUrl = "file:agy.jsonl";
+    const runningTranscriptPathUrl = "file:agy-running.jsonl";
+    const parsed = parseDispatchTranscript(transcript);
+    assert.deepEqual(parsed, { stepCount: 2, commandCount: 1, totalTokens: 17 });
+
+    const snapshot = buildSnapshot({
+      cwd: directory,
+      probes: {
+        ...healthyProbes(),
+        tasks: {
+          status: "ok",
+          value: [
+            {
+              taskId: "agy-active",
+              status: "active",
+              reworkCount: 0,
+              dispatches: {
+                status: "ok",
+                value: [
+                  {
+                    dispatchId: "agy-run",
+                    status: "running",
+                    startedAt: "2026-12-03T22:59:00.000Z",
+                    activityObservedAt: "2026-12-03T23:56:00.000Z",
+                    eventStreamRef: runningTranscriptPathUrl,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      now: NOW,
+    });
+
+    assert.deepEqual(snapshot.taskTelemetry[0], {
+      taskId: "agy-active",
+      dispatchCount: 1,
+      reworkCount: 0,
+      failedDispatchCount: 0,
+      consecutiveFailedDispatchCount: 0,
+      totalTokens: null,
+      telemetryUnavailableCount: 1,
+      longestRunMinutes: 61,
+      lastActiveAt: "2026-12-03T23:56:00.000Z",
+      idleMinutes: 4,
+      stepCount: 2,
+      commandCount: 1,
+      reportCount: 0,
+      status: "available",
+    });
+    assert.equal(snapshot.earlyInterventionAlerts[0].elapsedMinutes, 61);
+    assert.equal(snapshot.earlyInterventionAlerts[0].idleMinutes, 4);
+
+    const completedSnapshot = buildSnapshot({
+      cwd: directory,
+      probes: {
+        ...healthyProbes(),
+        tasks: {
+          status: "ok",
+          value: [
+            {
+              taskId: "agy-completed",
+              status: "active",
+              dispatches: {
+                status: "ok",
+                value: [
+                  {
+                    dispatchId: "agy-completed-run",
+                    status: "succeeded",
+                    startedAt: "2026-12-03T22:59:00.000Z",
+                    endedAt: "2026-12-03T23:59:00.000Z",
+                    activityObservedAt: "2026-12-03T23:56:00.000Z",
+                    eventStreamRef: transcriptPathUrl,
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      now: NOW,
+    });
+    assert.equal(completedSnapshot.taskTelemetry[0].totalTokens, 17);
+    assert.equal(completedSnapshot.taskTelemetry[0].telemetryUnavailableCount, 0);
+    assert.equal(completedSnapshot.taskTelemetry[0].stepCount, 2);
+    assert.equal(completedSnapshot.taskTelemetry[0].commandCount, 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("Codex item.completed transcripts count unique items and executed commands", () => {
+  const directory = mkdtempSync(path.join(tmpdir(), "fleet-snapshot-codex-"));
+  const transcriptPath = path.join(directory, "codex.jsonl");
+  const transcript = [
+    { type: "item.completed", item: { id: "cmd-1", type: "command_execution", status: "completed" } },
+    { type: "item.completed", item: { id: "cmd-1", type: "command_execution", status: "completed" } },
+    { type: "item.completed", item: { id: "message-1", type: "agent_message" } },
+    { type: "item.started", item: { id: "cmd-2", type: "command_execution" } },
+  ]
+    .map((frame) => JSON.stringify(frame))
+    .join("\n");
+
+  try {
+    writeFileSync(transcriptPath, transcript);
+    const parsed = parseDispatchTranscript(transcript);
+    assert.deepEqual(parsed, { stepCount: 2, commandCount: 1, totalTokens: null });
+
+    const snapshot = buildSnapshot({
+      cwd: directory,
+      probes: {
+        ...healthyProbes(),
+        tasks: {
+          status: "ok",
+          value: [
+            {
+              taskId: "codex-active",
+              status: "active",
+              dispatches: {
+                status: "ok",
+                value: [
+                  {
+                    dispatchId: "codex-run",
+                    status: "running",
+                    startedAt: "2026-12-03T23:55:00.000Z",
+                    activityObservedAt: "2026-12-03T23:58:00.000Z",
+                    eventStreamRef: "file:codex.jsonl",
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      },
+      now: NOW,
+    });
+    assert.equal(snapshot.taskTelemetry[0].stepCount, 2);
+    assert.equal(snapshot.taskTelemetry[0].commandCount, 1);
+    assert.equal(snapshot.taskTelemetry[0].lastActiveAt, "2026-12-03T23:58:00.000Z");
+    assert.equal(snapshot.taskTelemetry[0].idleMinutes, 2);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("early intervention alerts cover only running implementation and rework thresholds", () => {
+  const runningTask = (taskId, startedAt, reworkCount = 0) => ({
+    taskId,
+    status: "active",
+    reworkCount,
+    dispatches: {
+      status: "ok",
+      value: [
+        {
+          dispatchId: `${taskId}-run`,
+          status: "running",
+          startedAt,
+          activityObservedAt: "2026-12-03T23:56:00.000Z",
+        },
+      ],
+    },
+  });
+  const snapshot = buildSnapshot({
+    cwd: process.cwd(),
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          runningTask("implementation-over", "2026-12-03T22:59:00.000Z"),
+          runningTask("implementation-at-limit", "2026-12-03T23:00:00.000Z"),
+          runningTask("rework-over", "2026-12-03T23:33:00.000Z", 1),
+          runningTask("rework-at-limit", "2026-12-03T23:35:00.000Z", 1),
+          {
+            ...runningTask("submitted", "2026-12-03T22:30:00.000Z"),
+            currentNode: "review",
+          },
+          {
+            ...runningTask("not-running", "2026-12-03T22:00:00.000Z"),
+            dispatches: {
+              status: "ok",
+              value: [{ dispatchId: "not-running-run", status: "succeeded", startedAt: "2026-12-03T22:00:00.000Z" }],
+            },
+          },
+        ],
+      },
+    },
+    now: NOW,
+  });
+
+  assert.deepEqual(
+    snapshot.earlyInterventionAlerts.map(({ taskId, kind, elapsedMinutes, thresholdMinutes }) => ({
+      taskId,
+      kind,
+      elapsedMinutes,
+      thresholdMinutes,
+    })),
+    [
+      {
+        taskId: "implementation-over",
+        kind: "implementation_over_threshold",
+        elapsedMinutes: 61,
+        thresholdMinutes: 60,
+      },
+      { taskId: "rework-over", kind: "rework_over_threshold", elapsedMinutes: 27, thresholdMinutes: 25 },
+    ],
+  );
+  assert.deepEqual(snapshot.earlyInterventionThresholds, DEFAULT_EARLY_INTERVENTION_THRESHOLDS);
+  assert.equal(snapshot.tokenWasteAlerts.length, 0);
+  assert.equal(snapshot.budgetThresholds.longRunningMinutes, 240);
+  assert.equal(snapshot.alertTriggered, true);
+});
+
+test("production-shaped worker dispatches classify a new execution as rework", () => {
+  const snapshot = buildSnapshot({
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          {
+            taskId: "production-rework",
+            status: "active",
+            dispatches: {
+              status: "ok",
+              value: [
+                {
+                  dispatchId: "first-worker",
+                  executionId: "execution-a",
+                  status: "succeeded",
+                  startedAt: "2026-12-03T20:00:00.000Z",
+                  endedAt: "2026-12-03T20:10:00.000Z",
+                },
+                {
+                  dispatchId: "reviewer",
+                  executionId: "execution-a",
+                  role: "reviewer",
+                  status: "succeeded",
+                  startedAt: "2026-12-03T20:10:00.000Z",
+                  endedAt: "2026-12-03T20:12:00.000Z",
+                },
+                {
+                  dispatchId: "rework-worker",
+                  executionId: "execution-b",
+                  status: "running",
+                  startedAt: "2026-12-03T23:34:00.000Z",
+                  activityObservedAt: "2026-12-03T23:59:00.000Z",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    now: NOW,
+  });
+
+  assert.equal(snapshot.taskTelemetry[0].reworkCount, 1);
+  assert.deepEqual(snapshot.earlyInterventionAlerts, [
+    {
+      taskId: "production-rework",
+      dispatchId: "rework-worker",
+      kind: "rework_over_threshold",
+      elapsedMinutes: 26,
+      thresholdMinutes: 25,
+      idleMinutes: 1,
+      action: "及时检查阻塞，收敛当前执行并准备提交",
+    },
+  ]);
+});
+
+test("early intervention thresholds can be overridden without changing the legacy budget thresholds", () => {
+  const thresholds = resolveEarlyInterventionThresholds({
+    args: ["--implementation-early-intervention-minutes", "90", "--rework-early-intervention-minutes", "35"],
+    env: {},
+  });
+
+  assert.deepEqual(thresholds, { implementationMinutes: 90, reworkMinutes: 35 });
+  assert.equal(DEFAULT_BUDGET_THRESHOLDS.longRunningMinutes, 240);
+  assert.deepEqual(
+    resolveEarlyInterventionThresholds({
+      env: {
+        HA_FLEET_IMPLEMENTATION_EARLY_INTERVENTION_MINUTES: "75",
+        HA_FLEET_REWORK_EARLY_INTERVENTION_MINUTES: "30",
+      },
+    }),
+    { implementationMinutes: 75, reworkMinutes: 30 },
+  );
+
+  const snapshot = buildSnapshot({
+    probes: {
+      ...healthyProbes(),
+      tasks: {
+        status: "ok",
+        value: [
+          {
+            taskId: "configured-threshold",
+            status: "active",
+            reworkCount: 0,
+            dispatches: {
+              status: "ok",
+              value: [
+                {
+                  status: "running",
+                  startedAt: "2026-12-03T22:30:00.000Z",
+                },
+              ],
+            },
+          },
+        ],
+      },
+    },
+    now: NOW,
+    earlyInterventionThresholds: thresholds,
+  });
+  assert.deepEqual(snapshot.earlyInterventionAlerts, []);
 });
 
 test("budget soft cap alerts only when task telemetry exceeds the configured token cap", () => {

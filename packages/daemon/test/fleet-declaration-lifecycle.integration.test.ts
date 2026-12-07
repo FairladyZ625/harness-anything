@@ -350,7 +350,7 @@ test(
     writeFileSync(path.join(edgeRoot, "review.json"), readFileSync(path.join(reviewerRoot, "review.json")));
     const selfReview = await invoke(review, 1);
     assert.match(JSON.stringify(selfReview), /actor_unauthorized/u);
-    const consent = ["task", "review-consent", taskId, "--execution-id", executionId, "--review-id", "review-edge-cli"];
+    const consent = ["task", "complete", taskId, "--consent"];
     signOutAt(edgeUser);
     const unsignedConsent = await invoke(consent, 1);
     assert.match(JSON.stringify(unsignedConsent), /authentication_required/u);

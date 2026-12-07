@@ -328,6 +328,14 @@ test("wait returns when the follower settles instead of polling out the deadline
   assert.equal(reads, 2, "read the receipt before and after that settlement");
 });
 
+test("fleet receipts cannot wait for a Git publication", async () => {
+  const { git: _git, ...fleet } = accepted;
+  await assert.rejects(
+    waitForReceiptAcceptance(() => ({ outcome: "applied", opId: "command", ...fleet }), ["git_verified"], 0),
+    { code: "unsupported_wait_condition" },
+  );
+});
+
 test("wait honors the deadline when the follower settlement never resolves", async () => {
   const startedAt = performance.now(),
     receipt = await waitForReceiptAcceptance(

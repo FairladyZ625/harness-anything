@@ -1,6 +1,10 @@
 import type { DaemonRuntimePorts } from "./daemon-host-context.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import {
+  findCrossTaskSurfaceOverlaps,
+  type TaskOverlapProjection,
+} from "@harness-anything/application/internal/queries/task-overlap-read.ts";
 import { enrichCausalContextWithLocalWorktrees } from "./repo-cell-trace-view.ts";
 import { timeDispatchStage, withDispatchStageClock } from "./dispatch-stage-clock.ts";
 import { readAllTaskDispatchPages } from "./dispatch-read.ts";
@@ -25,6 +29,7 @@ import {
   readEdgeRuntimeRepository,
   readEdgeRuntimeSessions,
   readFleetRuntimeSessionsPaged,
+  waitForLocalReplicaChange,
 } from "./fleet-edge-runtime-read.ts";
 import { repositoryRuntimeReads } from "./repository-runtime-reads.ts";
 export { createFleetEdgeRuntimeWorkQueue, readEdgeRuntimeSessions, readFleetRuntimeSessionsPaged };
@@ -53,7 +58,7 @@ import {
 import { executionCredentialRejected } from "./runtime-execution-credential.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, watch } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   assertTransitionDocumentReady,
@@ -72,13 +77,14 @@ import { resolveSquadDispatch } from "./agent-entities.ts";
 import { readProjectedAgentDeclaration } from "./agent-declaration-resolution.ts";
 import { mergeRepositoryLocalSettings, readLocalState } from "./repo-cell-settings-state.ts";
 import {
-  readFleetRepositoryMetadataClient,
+  readFleetRepositoryMetadataClient as peerReadFleetRepositoryMetadataClient,
+  runFleetEdgeRetry,
   runFleetEdgeRuntimeArchiveClient,
   runFleetRuntimeEventClient,
-  readFleetOperationalClient,
+  readFleetOperationalClient as peerReadFleetOperationalClient,
   runFleetScheduleCommandClient,
   runFleetTaskCommandClient,
-  runFleetEdgeUploadClient,
+  runFleetEdgeUploadClient as peerRunFleetEdgeUploadClient,
   runFleetEdgeTaskCommand,
 } from "./fleet-edge-write.ts";
 import { applyFleetMirrorCut, locateFleetMirrorView } from "./fleet-edge-mirror.ts";
@@ -97,9 +103,10 @@ import {
   forwardFleetEdgeRemoteRuntimeControl,
 } from "./fleet-edge-runtime-control-bridge.ts";
 import type { ReviewerReviewRecoveryInput, RuntimeAgent } from "./runtime-spawn-types.ts";
-import type { JsonObject } from "./protocol/json-rpc-types.ts";
+import { isJsonObject, type JsonObject } from "./protocol/json-rpc-types.ts";
 import { readReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
-import { runFleetEdgeWrite, transientFleetReceipt } from "./fleet-edge-write.ts";
+import { waitForFleetReplicaRevision } from "./fleet/replica-sync.ts";
+import { runFleetEdgeWrite as peerRunFleetEdgeWrite, transientFleetReceipt } from "./fleet-edge-write.ts";
 import { readScheduleAction, dispatchClaimedSchedule } from "./schedule-action-runtime.ts";
 import { orchestrateRuntimeSessionsAwait } from "./runtime-orchestration.ts";
 import { prepareScheduleOccurrenceWorkspace, scheduleSettlementDetail } from "./schedule-occurrence-workspace.ts";
@@ -138,53 +145,6 @@ export interface FleetEdgeRuntimeRequest {
 type FleetRuntimeLocation = Omit<FleetEdgeRuntimeRequest["payload"], "method" | "action">;
 type RuntimePorts = Omit<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds"> &
   Partial<Pick<DaemonRuntimePorts, "runtimeProviderHealth" | "listRuntimeTempSessionIds">>;
-const localReplicaWaitBackstopMs = daemonProtocolFleetPolicy.defaultValue.fleet.localReplicaWaitBackstopMs;
-
-/**
- * Replica changes are a wake hint; each wake re-reads settlement from the edge view.
- */
-function waitForLocalReplicaChange(
-  viewRoot: string,
-  repoId: string,
-  nodeId: string,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (signal?.aborted)
-    return Promise.reject(signal.reason ?? new Error("The connection that parked this wait closed."));
-  const viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
-  return new Promise<void>((resolve, reject) => {
-    let settled = false;
-    let watcher: ReturnType<typeof watch> | undefined;
-    const cleanup = (): void => {
-      clearTimeout(timer);
-      watcher?.close();
-      signal?.removeEventListener("abort", onAbort);
-    };
-    const finish = (error?: unknown): void => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (error === undefined) resolve();
-      else reject(error);
-    };
-    const onAbort = (): void => finish(signal?.reason ?? new Error("The connection that parked this wait closed."));
-    const timer = setTimeout(() => finish(), localReplicaWaitBackstopMs);
-    timer.unref?.();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    if (existsSync(viewDir)) {
-      try {
-        watcher = watch(viewDir, { persistent: false }, (_event, filename) => {
-          if (filename === undefined || String(filename) === "current.json") finish();
-        });
-        watcher.on("error", () => finish());
-      } catch (error) {
-        cleanup();
-        throw error;
-      }
-    }
-  });
-}
-
 export function openFleetEdgeRuntime(input: {
   readonly resolveLocation: () => FleetRuntimeLocation;
   readonly readAccessToken: (
@@ -257,12 +217,26 @@ export function openFleetEdgeRuntime(input: {
       if (Date.parse(execution.expiresAt) <= nowMs) executionCredentials.delete(runtimeSessionId);
   };
   const trustedScheduleAgents = new Map<string, RuntimeAgent>();
-  const workQueue = createFleetEdgeRuntimeWorkQueue((error) => {
-    console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
-    ready = null;
-    adoptedOnce = false;
-  });
-  const schedule = workQueue.schedule;
+  const workQueue = createFleetEdgeRuntimeWorkQueue(
+    (error, report) => {
+      if (report) console.error("[fleet-edge-runtime] Pending runtime work failed:", error);
+      ready = null;
+      adoptedOnce = false;
+    },
+    {
+      onRecovered: (failures) => {
+        console.info(`[fleet-edge-runtime] Pending runtime work recovered after ${failures} failure(s).`);
+      },
+    },
+  );
+  const { schedule, centerCall } = workQueue;
+  const runFleetEdgeWrite: typeof peerRunFleetEdgeWrite = (options) => centerCall(peerRunFleetEdgeWrite(options));
+  const readFleetOperationalClient: typeof peerReadFleetOperationalClient = (options) =>
+    centerCall(peerReadFleetOperationalClient(options));
+  const readFleetRepositoryMetadataClient: typeof peerReadFleetRepositoryMetadataClient = (options) =>
+    centerCall(peerReadFleetRepositoryMetadataClient(options));
+  const runFleetEdgeUploadClient: typeof peerRunFleetEdgeUploadClient = (options) =>
+    centerCall(peerRunFleetEdgeUploadClient(options));
   const runScheduleCommand: typeof runFleetScheduleCommandClient = async (options) => {
     const { request, centerWriteWaitMs } = context();
 
@@ -450,7 +424,7 @@ export function openFleetEdgeRuntime(input: {
     const result = await runFleetEdgeTaskCommand({
       timeoutMs: centerWriteWaitMs + daemonProtocolFleetPolicy.defaultValue.fleet.taskContentTimeoutMs,
       readOnly: false,
-      write: taskCommand,
+      write: () => centerCall(taskCommand()),
       settle: () =>
         runFleetEdgeWrite({
           viewRoot: request.viewRoot,
@@ -731,14 +705,25 @@ export function openFleetEdgeRuntime(input: {
           taskId,
         );
         assertTransitionDocumentReady(requireTransitionDocumentKind("runtime.run"), plan, planContract);
-        const causalContext = await timeDispatchStage("worktree_collision_scan", () =>
-            enrichCausalContextWithLocalWorktrees(runtimeContext.causalContext, {
+        const causalContext = await timeDispatchStage("worktree_collision_scan", async () => {
+            const surfaceOverlaps =
+              review !== undefined || purpose === "settlement"
+                ? undefined
+                : await readRuntimeProjection(request, (projection) =>
+                    findCrossTaskSurfaceOverlaps({
+                      projection: projection as TaskOverlapProjection,
+                      taskId,
+                      planMarkdown: plan,
+                    }),
+                  );
+            return enrichCausalContextWithLocalWorktrees(runtimeContext.causalContext, {
               workspaceRoot: request.workspaceRoot,
               plan,
               taskId,
               skip: review !== undefined || purpose === "settlement",
-            }),
-          ),
+              surfaceOverlaps,
+            });
+          }),
           priorIteration = current.task && current.task.iteration > 0 ? current.task.iteration - 1 : null,
           ownerReturnBody =
             [
@@ -999,17 +984,24 @@ export function openFleetEdgeRuntime(input: {
       },
       archive: async (archive) => {
         const { request, centerWriteWaitMs, writePeer } = context();
+        const opId = randomUUID();
 
-        const response = await runFleetEdgeWrite({
-          viewRoot: request.viewRoot,
-          repoId: request.repoId,
-          nodeId: request.nodeId,
+        const response = await runFleetEdgeRetry({
           timeoutMs: centerWriteWaitMs,
           write: () =>
-            runFleetEdgeRuntimeArchiveClient({
-              ...writePeer,
+            runFleetEdgeWrite({
+              viewRoot: request.viewRoot,
               repoId: request.repoId,
-              archive: archive as unknown as Readonly<Record<string, unknown>>,
+              nodeId: request.nodeId,
+              timeoutMs: centerWriteWaitMs,
+              write: () =>
+                runFleetEdgeRuntimeArchiveClient({
+                  ...writePeer,
+                  repoId: request.repoId,
+                  opId,
+                  timeoutMs: centerWriteWaitMs,
+                  archive: archive as unknown as Readonly<Record<string, unknown>>,
+                }),
             }),
         });
         return response.receipt as { readonly outcome: string };
@@ -1552,7 +1544,8 @@ export function openFleetEdgeRuntime(input: {
               ),
           });
         if (method === "repo.agentRuntime.spawn") {
-          const prepared = action.recovery === undefined ? null : await prepareEdgeRecoverySpawn(action);
+          const prepared =
+            action.recovery === undefined ? null : await prepareEdgeRecoverySpawn(action, connectionSignal);
           if (prepared?.replay) return prepared.replay;
           const spawnPayload = prepared?.payload ?? action;
           const receipt = await withExecutionSignal(connectionSignal, (connectionSignal) =>
@@ -1587,6 +1580,7 @@ export function openFleetEdgeRuntime(input: {
             connectionSignal,
             readAccessToken: input.readAccessToken,
             refreshRejectedToken,
+            readOperational: readFleetOperationalClient,
           });
         }
         return (await readFleetOperationalClient({
@@ -1609,7 +1603,10 @@ export function openFleetEdgeRuntime(input: {
     activeRuntimeCount: () => spawner.activeRuntimeCount(),
   };
 
-  async function prepareEdgeRecoverySpawn(action: JsonObject): Promise<
+  async function prepareEdgeRecoverySpawn(
+    action: JsonObject,
+    connectionSignal?: AbortSignal,
+  ): Promise<
     | { readonly replay: JsonObject; readonly payload?: undefined; readonly recovery?: undefined }
     | {
         readonly replay?: undefined;
@@ -1617,7 +1614,19 @@ export function openFleetEdgeRuntime(input: {
         readonly recovery: Exclude<ReturnType<typeof admitTaskDispatch>, { kind: "replay" }>["recovery"];
       }
   > {
-    const { request } = context();
+    const { request, centerWriteWaitMs } = context(),
+      expectedVersion = isJsonObject(action.recovery) ? action.recovery.expectedVersion : undefined;
+    // The owner can read the resolved task on the center before the resident stream applies it here.
+    if (typeof expectedVersion === "number" && Number.isSafeInteger(expectedVersion) && expectedVersion > 0) {
+      const timeout = AbortSignal.timeout(centerWriteWaitMs);
+      await timeDispatchStage("replica_wait", () =>
+        waitForFleetReplicaRevision(
+          request,
+          expectedVersion,
+          connectionSignal ? AbortSignal.any([connectionSignal, timeout]) : timeout,
+        ),
+      );
+    }
     await pullRuntimeReplica();
     const admitted = await readRuntimeProjection(request, (projection) =>
       admitTaskDispatch({
