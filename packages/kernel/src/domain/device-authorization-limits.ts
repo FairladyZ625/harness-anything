@@ -12,7 +12,7 @@ const repositoryId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const workRef = /^work\/[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const declaredActions = new Set(actionDeclarations.map(({ kind }) => kind));
 
-export function validateDeviceAuthorizationLimits(value: unknown): DeviceAuthorizationLimits {
+export function parseDeviceAuthorizationLimits(value: unknown): DeviceAuthorizationLimits {
   if (!isRecord(value)) throw new Error("Device limits must be an object.");
   if (Object.keys(value).some((key) => !["forbiddenActions", "allowedRepositories", "allowedWorkRefs"].includes(key)))
     throw new Error("Device limits contain an unsupported field.");

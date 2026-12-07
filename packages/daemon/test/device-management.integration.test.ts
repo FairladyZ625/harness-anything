@@ -247,14 +247,15 @@ test("device limits are stored with expectedVersion and only narrow center autho
     expectedVersion: "3",
     limits: { forbiddenActions: [], allowedRepositories: ["repo-b"], allowedWorkRefs: [] },
   });
-  const unscopedHostAction = await import("../src/daemon-host/host-action-authorization.ts").then(({ evaluateFleetAction }) =>
-    evaluateFleetAction({
-      kind: "task-complete",
-      binding,
-      actionId: "complete-unscoped-host-action",
-      evaluatedAtCut: "canonical:1",
-      fetchPort: keycloak.fetch,
-    }),
+  const unscopedHostAction = await import("../src/daemon-host/host-action-authorization.ts").then(
+    ({ evaluateFleetAction }) =>
+      evaluateFleetAction({
+        kind: "task-complete",
+        binding,
+        actionId: "complete-unscoped-host-action",
+        evaluatedAtCut: "canonical:1",
+        fetchPort: keycloak.fetch,
+      }),
   );
   assert.equal(unscopedHostAction.outcome, "denied");
   assert.ok(unscopedHostAction.reasonCodes.includes("device_repository_forbidden"));

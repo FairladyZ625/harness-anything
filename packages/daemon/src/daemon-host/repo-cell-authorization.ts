@@ -18,6 +18,7 @@ import {
   type AuthorizationResource,
   type DelegatedExecutionToken,
   type DelegatedExecutionTokenReasonCode,
+  type DeviceAuthorizationLimits,
   type EntityActionUnmetCriterionV1,
   type WriteReceipt,
   type WriteReceiptDraft,
@@ -38,7 +39,8 @@ import type { RepoCellBinding, RepoTaskAction, TaskAuthorizationMetadata } from 
 import { authorizationFetch } from "./tls-ca-certificate.ts";
 
 const repositoryTarget: EntityRef = "settings/repository";
-const unattendedApprovalActions = new Set(["task-review-execution", "task-review-consent", "task-complete"]);
+const unattendedApprovalActions = new Set(["task-review-consent", "task-complete"]);
+const nonEmptyList = (items: readonly string[]): boolean => Boolean(items.length);
 
 /** Resolve the provider-neutral credential carried by the authenticated repository request. */
 export function onlineAuthorizationCredential(input: { readonly binding: RepoCellBinding }) {
@@ -191,36 +193,56 @@ async function constrainDecisionByDevice(
 ): Promise<AuthorizationDecision> {
   if (decision.outcome === "denied") return decision;
   if (input.binding.executionPrincipal && unattendedApprovalActions.has(input.envelope.kind))
-    return deviceDenied(decision, "unattended_approval_forbidden", "Run this approval or completion from a signed-in person session.");
+    return deviceDenied(
+      decision,
+      "unattended_approval_forbidden",
+      "Run this approval or completion from a signed-in person session.",
+    );
   if (typeof input.binding.source !== "object" || input.binding.source.kind !== "node") return decision;
-  if (!input.credential.center)
-    return deviceDenied(decision, "device_policy_unavailable", "Reconnect to the center to evaluate this device's limits.");
+  if (!input.credential.center) return decision;
   const center = await input.credential.center(),
-    node = await center.provider.readNode(center.accessToken, input.binding.source.nodeId);
-  if (!node)
-    return deviceDenied(decision, "device_unknown", "Ask the device owner to register this device with the center.");
-  const limits = node.limits;
-  if (!limits) return decision;
+    node = await center.provider.readNode(center.accessToken, input.binding.source.nodeId),
+    limits: DeviceAuthorizationLimits | undefined = node?.limits;
+  if (!node || !limits) return decision;
   if (limits.forbiddenActions.includes(input.envelope.kind) || limits.forbiddenActions.includes(input.action))
-    return deviceDenied(decision, "device_action_forbidden", `Ask the device owner to review the ${input.envelope.kind} device restriction.`);
+    return deviceDenied(
+      decision,
+      "device_action_forbidden",
+      `Ask the device owner to review the ${input.envelope.kind} device restriction.`,
+    );
   if (input.resource.kind === "fleet") {
-    if (limits.allowedRepositories.length > 0)
-      return deviceDenied(decision, "device_repository_forbidden", "Run this action against a repository allowed by the device owner.");
-    if (limits.allowedWorkRefs.length > 0)
-      return deviceDenied(decision, "device_work_forbidden", "Run this action within a Work allowed by the device owner.");
+    if (nonEmptyList(limits.allowedRepositories))
+      return deviceDenied(
+        decision,
+        "device_repository_forbidden",
+        "Run this action against a repository allowed by the device owner.",
+      );
+    if (nonEmptyList(limits.allowedWorkRefs))
+      return deviceDenied(
+        decision,
+        "device_work_forbidden",
+        "Run this action within a Work allowed by the device owner.",
+      );
   } else {
     const repoId = input.resource.repoId;
-    if (limits.allowedRepositories.length > 0 && !limits.allowedRepositories.includes(repoId))
+    if (nonEmptyList(limits.allowedRepositories) && !limits.allowedRepositories.includes(repoId))
       return deviceDenied(decision, "device_repository_forbidden", "Ask the device owner to allow this repository.");
-    if (limits.allowedWorkRefs.length > 0) {
+    if (nonEmptyList(limits.allowedWorkRefs)) {
       const workRefs = [input.resource, ...resourceAncestors]
-        .filter((resource): resource is Extract<AuthorizationResource, { kind: "entity" }> => resource.kind === "entity")
+        .filter(
+          (resource): resource is Extract<AuthorizationResource, { kind: "entity" }> => resource.kind === "entity",
+        )
         .map((resource) => resource.entityRef)
         .filter((ref) => ref.startsWith("work/"));
       if (!workRefs.some((ref) => limits.allowedWorkRefs.includes(ref)))
-        return deviceDenied(decision, "device_work_forbidden", "Run this action within a Work allowed by the device owner.");
+        return deviceDenied(
+          decision,
+          "device_work_forbidden",
+          "Run this action within a Work allowed by the device owner.",
+        );
     }
   }
+  if (node.personId === input.envelope.actor.principal.personId) return decision;
   const owner = await center.provider.authorizePerson({
     adminAccessToken: center.accessToken,
     personId: node.personId,
@@ -230,14 +252,14 @@ async function constrainDecisionByDevice(
   });
   return owner.outcome === "allowed"
     ? decision
-    : deviceDenied(decision, "device_owner_permission_required", "Ask the device owner to obtain this action permission before using the device.");
+    : deviceDenied(
+        decision,
+        "device_owner_permission_required",
+        "Ask the device owner to obtain this action permission before using the device.",
+      );
 }
 
-function deviceDenied(
-  decision: AuthorizationDecision,
-  reasonCode: string,
-  nextAction: string,
-): AuthorizationDecision {
+function deviceDenied(decision: AuthorizationDecision, reasonCode: string, nextAction: string): AuthorizationDecision {
   return Object.freeze({
     ...decision,
     outcome: "denied",

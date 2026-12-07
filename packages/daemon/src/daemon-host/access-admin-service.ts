@@ -9,7 +9,7 @@ import {
   encodeAuthorizationResource,
   stableStringify,
   sha256Text,
-  validateDeviceAuthorizationLimits,
+  parseDeviceAuthorizationLimits,
 } from "@harness-anything/kernel";
 import type {
   AuthorizationProvider,
@@ -1033,7 +1033,7 @@ ${JSON.stringify(planned.preview, null, 2)}`,
         revision: node.revision + 1,
         ...(request.operation === "device-rename" ? { displayName: text(request.displayName, "displayName") } : {}),
         ...(request.operation === "device-limits-set"
-          ? { limits: validateDeviceAuthorizationLimits(request.limits) }
+          ? { limits: parseDeviceAuthorizationLimits(request.limits) }
           : {}),
       };
     return {

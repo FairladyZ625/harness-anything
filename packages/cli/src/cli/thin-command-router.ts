@@ -5,14 +5,14 @@ import {
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type { SafePath } from "@harness-anything/daemon/internal/protocol/daemon-protocol.contract";
-import { edgeJoinFields, edgeJoinOrigins } from "./thin-command-edge-join.ts";
+import { edgeJoinBootstrapRejection, edgeJoinFields, edgeJoinOrigins } from "./thin-command-edge-join.ts";
 import { parseDecision } from "./thin-command-decision.ts";
 import { parseDoc } from "./thin-command-doc.ts";
 import { parseFact } from "./thin-command-fact.ts";
 import { channelRouteParsers, peerRouteParsers } from "./thin-command-peer.ts";
 import { accepted, nonEmpty, optionalFlags, readFlags, rejected, rejectInput } from "./thin-command-flags.ts";
 import { parsePreset } from "./thin-command-preset.ts";
-import { parseProjected, projectFlags } from "./thin-command-projection.ts";
+import { jsonContainerFlag, parseProjected, projectFlags } from "./thin-command-projection.ts";
 import { parseRuntimeInstance } from "./thin-command-runtime-instance.ts";
 import { parseProvider } from "./thin-command-provider.ts";
 import { agentRunRecovery, parseRuntime } from "./thin-command-runtime.ts";
@@ -30,30 +30,8 @@ type RoutedParser = (
   inputs: ThinCliInputDirectory,
 ) => ThinParseResult;
 
-type SuccessfulFlags = Extract<ReturnType<typeof readFlags>, { ok: true }>;
 const parseProviderRoute: RoutedParser = (route, args, rootDir, _repoId, json, inputs) =>
   parseProvider(route, args, rootDir, json, inputs);
-
-function validateEdgeJoinBootstrap(f: SuccessfulFlags, json: boolean): ThinParseResult | undefined {
-  const operation = f.one.get("--operation");
-  if (operation === "edge-join-create") {
-    // The daemon decides whether username, email, and display name are needed: only a person
-    // who is not a member yet creates an account, and the daemon alone knows the difference.
-    if (
-      !f.many.get("--join-repo")?.length ||
-      (f.one.get("--join-mode") !== "member-device" &&
-        (!f.one.get("--person-id") || !f.many.get("--join-group")?.length))
-    )
-      return rejected(
-        "missing_field",
-        "Edge invitations require --person-id and at least one --join-repo and --join-group.",
-        json,
-      );
-  }
-  if (["edge-join-status", "edge-join-revoke"].includes(operation ?? "") && !f.one.get("--join-id"))
-    return rejected("missing_field", "Edge join status and revoke require --join-id.", json);
-  return undefined;
-}
 
 const dedicatedRouteParsers = new Map<string, RoutedParser>([
   [
@@ -153,24 +131,23 @@ function parseRbacBootstrap(
       "session-lifetime-set needs --expected-version. Run ha bootstrap --operation session-lifetime first and pass its version.",
       json,
     );
-  let deviceLimits: unknown;
+  let parsedDeviceScope: unknown;
   if (operation === "device-limits-set") {
-    if (!f.one.get("--expected-version") || !f.one.get("--node-id") || !f.one.get("--limits"))
+    const rawDeviceScope = f.one.get("--limits");
+    if (!f.one.get("--expected-version") || !f.one.get("--node-id") || !rawDeviceScope)
       return rejected(
         "missing_field",
         "device-limits-set requires --node-id, --expected-version from device-list, and --limits <json>. Read current limits with ha bootstrap --operation device-list.",
         json,
       );
-    try {
-      deviceLimits = JSON.parse(f.one.get("--limits")!);
-    } catch {
+    parsedDeviceScope = jsonContainerFlag(rawDeviceScope, false);
+    if (typeof parsedDeviceScope === "string")
       return rejected("invalid_field", "--limits must be a JSON object.", json);
-    }
   }
   const administratorFields = ["--username", "--email", "--display-name", "--person-id", "--password-file"];
   if (operation === "bootstrap-admin" && administratorFields.some((flag) => !f.one.get(flag)))
     return rejected("missing_field", `First administrator creation requires ${administratorFields.join(", ")}.`, json);
-  const edgeJoinError = validateEdgeJoinBootstrap(f, json);
+  const edgeJoinError = edgeJoinBootstrapRejection(f, json);
   if (edgeJoinError) return edgeJoinError;
   if (
     operation !== "bootstrap-admin" &&
@@ -202,7 +179,7 @@ function parseRbacBootstrap(
       ...(f.one.get("--seconds") ? { sessionLifetimeSeconds: Number(f.one.get("--seconds")) } : {}),
       ...(f.one.get("--port") ? { port: Number(f.one.get("--port")) } : {}),
       ...(f.one.get("--password-file") ? { passwordFile: path.resolve(f.one.get("--password-file")!) } : {}),
-      ...(deviceLimits === undefined ? {} : { limits: deviceLimits }),
+      ...(parsedDeviceScope === undefined ? {} : { limits: parsedDeviceScope }),
       // The daemon writes the file, so it is told where the caller's relative path points.
       ...(f.one.get("--credential-file") ? { credentialFile: path.resolve(f.one.get("--credential-file")!) } : {}),
       ...edgeJoinFields(f),

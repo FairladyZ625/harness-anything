@@ -3,7 +3,7 @@ export { commandInterceptionIssues } from "./command-interceptions.ts";
 export { validateRetiredCiRunObservationEvent } from "./ci-run-observation-retired-event.ts";
 export type { ActionEnvelope } from "./action-envelope.ts";
 export type { AuthorizationDecision } from "./receipt-frame.ts";
-export { validateDeviceAuthorizationLimits } from "./device-authorization-limits.ts";
+export { parseDeviceAuthorizationLimits } from "./device-authorization-limits.ts";
 export type { DeviceAuthorizationLimits } from "./device-authorization-limits.ts";
 export { decisionProviderVendors } from "./decision-provider.ts";
 export type {
