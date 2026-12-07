@@ -156,7 +156,7 @@ function makeDocEvent(input: {
   } as unknown as PersistedCanonicalEventV1;
 }
 
-test("createHotSetTracker deterministically separates hot set from >=64 KiB terminal-task cold artifacts", () => {
+test("createHotSetTracker cold-classifies terminal artifacts and superseded documents while preserving hot heads", () => {
   const tracker = createHotSetTracker();
   const smallArchivedArtifact = sha256("small-archived-artifact");
   const largeArchivedArtifact = sha256("large-archived-artifact");
@@ -207,23 +207,95 @@ test("createHotSetTracker deterministically separates hot set from >=64 KiB term
           sha256: sharedHotAndCold,
           size: COLD_BLOB_SIZE_THRESHOLD_BYTES + 128,
         },
+        {
+          path: "decisions/dec_002.md",
+          sha256: sha256("superseded-decision"),
+          size: 4096,
+        },
+        {
+          path: "decisions/dec_003.md",
+          sha256: sha256("historical-only"),
+          size: 4096,
+        },
+      ],
+    }),
+  );
+  tracker.observeEvent(
+    makeDocEvent({
+      repoId: "repo-hotset",
+      revision: 4,
+      changes: [
+        {
+          path: "decisions/dec_002.md",
+          sha256: sha256("current-decision"),
+          size: 4096,
+        },
+        {
+          path: "facts/fact_002.md",
+          sha256: sha256("superseded-decision"),
+          size: 4096,
+        },
+        {
+          path: "decisions/dec_003.md",
+          sha256: sha256("current-only"),
+          size: 4096,
+        },
       ],
     }),
   );
   tracker.observeEvent(makeTaskCompletedEvent(4, "task_done1"));
 
   const result = tracker.finalize();
-  assert.equal(result.coldCount, 1);
-  assert.equal(result.hotCount, 5);
+  assert.equal(result.coldCount, 3);
+  assert.equal(result.hotCount, 7);
   const byHash = new Map(result.entries.map((entry) => [entry.sha256, entry.tier]));
   assert.equal(byHash.get(largeArchivedArtifact), "cold");
-  assert.equal(byHash.get(smallArchivedArtifact), "hot");
+  assert.equal(byHash.get(smallArchivedArtifact), "cold");
   assert.equal(byHash.get(largeActiveArtifact), "hot");
   assert.equal(byHash.get(largeCorePlan), "hot");
   assert.equal(byHash.get(largeDecision), "hot");
   assert.equal(byHash.get(sharedHotAndCold), "hot");
-  assert.equal(result.entries.at(-1)?.sha256, largeArchivedArtifact);
+  assert.equal(byHash.get(sha256("superseded-decision")), "hot");
+  assert.equal(byHash.get(sha256("current-decision")), "hot");
+  assert.equal(byHash.get(sha256("historical-only")), "cold");
+  assert.equal(byHash.get(sha256("current-only")), "hot");
+  assert.equal(result.entries.at(-1)?.sha256, sha256("historical-only"));
   assert.equal(result.entries.at(-1)?.tier, "cold");
+});
+
+test("createHotSetTracker preserves explicitly configured legacy options", () => {
+  const tracker = createHotSetTracker({
+    coldThresholdBytes: COLD_BLOB_SIZE_THRESHOLD_BYTES,
+    requireTextDocumentsHot: true,
+  });
+  const smallArtifact = sha256("small-explicit-threshold-artifact");
+  const textArtifact = sha256("text-explicit-hot-artifact");
+  tracker.observeEvent(makeTaskCreatedEvent(1, "task_compat"));
+  tracker.observeEvent(
+    makeDocEvent({
+      repoId: "repo-hotset-compat",
+      revision: 2,
+      changes: [
+        {
+          path: "tasks/task_compat-slug/artifacts/small.bin",
+          sha256: smallArtifact,
+          size: 128,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        },
+        {
+          path: "tasks/task_compat-slug/artifacts/text.md",
+          sha256: textArtifact,
+          size: COLD_BLOB_SIZE_THRESHOLD_BYTES + 1,
+          policyId: DOC_POLICY_ID,
+        },
+      ],
+    }),
+  );
+  tracker.observeEvent(makeTaskCompletedEvent(3, "task_compat"));
+
+  const byHash = new Map(tracker.finalize().entries.map((entry) => [entry.sha256, entry.tier]));
+  assert.equal(byHash.get(smallArtifact), "hot");
+  assert.equal(byHash.get(textArtifact), "hot");
 });
 
 test("startBaseBackup produces zstd fleet-basebackup/v4 archives with hot/cold split metadata and preserves v3", async (t) => {
