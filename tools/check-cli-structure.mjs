@@ -14,6 +14,12 @@ const pureKernelProtocolLeaves = [
   "packages/kernel/src/domain/action-execution-class.generated.ts",
   // dec_7E44897ECDCAEF2B92EC66A260/CH1: shared defaults, with no runtime imports.
   "packages/kernel/src/domain/cli-operational-policy.ts",
+  // Split policy leaves remain pure runtime data reachable through the compatibility barrel.
+  "packages/kernel/src/domain/cli-operational-policy/cli-policy.ts",
+  "packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts",
+  "packages/kernel/src/domain/cli-operational-policy/daemon-protocol-policy.ts",
+  "packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts",
+  "packages/kernel/src/domain/cli-operational-policy/dossier-policy.ts",
   "packages/kernel/src/domain/contract-validation.ts",
   "packages/kernel/src/domain/lifecycle-status.ts",
   "packages/kernel/src/domain/query-payload-validation.ts",
