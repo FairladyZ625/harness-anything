@@ -35,6 +35,8 @@ export const taskActionDescriptorProjection = {
     "cut",
     "freshness",
     "next",
+    "reviewMode",
+    "reviewFallbackReason",
   ],
   actions: [
     {
@@ -217,6 +219,8 @@ export const taskActionDescriptorProjection = {
           { field: "evidenceChecked", type: "string-array", required: false },
           { field: "findings", type: "json-object-array", required: false },
           { field: "resolutions", type: "json-object-array", required: false },
+          { field: "reviewMode", type: "string", required: false, enum: ["full", "incremental_diff"] },
+          { field: "reviewModeReason", type: "string", required: false },
           { field: "decisionChecks", type: "json-object-array", required: false },
           {
             field: "fromFile",
@@ -229,8 +233,20 @@ export const taskActionDescriptorProjection = {
               kind: "single",
               error: "invalid_field",
               jsonFields: ["verdict", "reason", "evidenceChecked", "findings"],
-              jsonAllowedFields: ["verdict", "reason", "evidenceChecked", "findings", "resolutions", "decisionChecks"],
-              jsonEnums: { verdict: ["approved", "changes_requested", "dismissed"] },
+              jsonAllowedFields: [
+                "verdict",
+                "reason",
+                "evidenceChecked",
+                "findings",
+                "resolutions",
+                "reviewMode",
+                "reviewModeReason",
+                "decisionChecks",
+              ],
+              jsonEnums: {
+                verdict: ["approved", "changes_requested", "dismissed"],
+                reviewMode: ["full", "incremental_diff"],
+              },
             },
           },
           {
@@ -245,8 +261,20 @@ export const taskActionDescriptorProjection = {
               kind: "single",
               error: "invalid_field",
               jsonFields: ["verdict", "reason", "evidenceChecked", "findings"],
-              jsonAllowedFields: ["verdict", "reason", "evidenceChecked", "findings", "resolutions", "decisionChecks"],
-              jsonEnums: { verdict: ["approved", "changes_requested", "dismissed"] },
+              jsonAllowedFields: [
+                "verdict",
+                "reason",
+                "evidenceChecked",
+                "findings",
+                "resolutions",
+                "reviewMode",
+                "reviewModeReason",
+                "decisionChecks",
+              ],
+              jsonEnums: {
+                verdict: ["approved", "changes_requested", "dismissed"],
+                reviewMode: ["full", "incremental_diff"],
+              },
             },
           },
           { field: "commandType", type: "string", required: false, enum: ["RecordReview"] },

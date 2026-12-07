@@ -6,10 +6,7 @@ import {
   reviewDispatchFailureWarning,
   completionGateIds,
   consumeKnownError,
-  EXECUTION_DELIVERY_BASELINE_NOTE,
-  gateAppliesToSubmission,
   currentSubmittedExecutions,
-  historicalReadConclusions,
   resolveHarnessLayout,
   runtimeSessionIdFromActor,
   submissionDigest,
@@ -27,7 +24,6 @@ import {
 } from "@harness-anything/kernel";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import type * as OperationalStatus from "@harness-anything/kernel/internal/domain/operational-status.ts";
-import { derivedTaskActionProtocolCommands } from "./protocol/daemon-protocol-commands-task.ts";
 import { decisionLifecycleProtocolCommands } from "./protocol/daemon-protocol-commands-decision-lifecycle.ts";
 import { isAgentDeclarationInvalid, readAgentDeclarationResolution } from "./agent-entities.ts";
 import { agentDeclaresExplicitModels } from "./agent-runtime-contract.ts";
@@ -36,20 +32,17 @@ import { reviewDispatchKey, reviewResumeFallbackDispatchKey } from "./review-dis
 import { activeCutReviewDispatches, reviewDispatchGroupSettled } from "./review-dispatch-state.ts";
 
 export { reviewDispatchKey } from "./review-dispatch-key.ts";
+export { reviewDispatchPrompt };
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
-import {
-  reviewFindingCategoryPrompt,
-  reviewFindingReverifyPrompt,
-  reviewFindingScopePrompt,
-  riskAssessmentGuidancePrompt,
-  scopedReReviewPrompt,
-} from "./review-prompt-guidance.ts";
+import { reviewFindingCategoryPrompt, reviewFindingScopePrompt } from "./review-prompt-guidance.ts";
+import { reviewDispatchPrompt } from "./review-packet-prompt.ts";
 import { selectReviewSeat, type ReviewSeat, type ReviewSeatSelection } from "./review-panel.ts";
 import { reviewPathSeatPrompt } from "./review-path-matching.ts";
 import { runtimeKindForId, runtimeVendorForKind } from "../runtime-engine/runtime-inventory.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { worktreeAuthoredRelative } from "./worktree-setup.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
+import { resolveReviewMode } from "./task-review-mode.ts";
 import { requiredCellText } from "./repo-cell-settlement.ts";
 import { DecisionReviewContentConflictError } from "./repo-cell-errors.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
@@ -218,12 +211,15 @@ export function nodeReviewDispatchCandidate(
         implementationNodeId: placement.nodeId,
         ...(!centerFallback ? { reviewerNodeId } : {}),
         reverify,
+        reviewModeContext: { reviewMode: "full", fallbackReason: "diff_unavailable" },
       }) + seatPrompt,
     ...selectionHints,
     ...(intent?.runtimeInstanceId ? { runtimeInstanceId: intent.runtimeInstanceId } : {}),
     ...(intent?.model ? { model: intent.model } : {}),
     ...(intent?.effort ? { effort: intent.effort } : {}),
     ...(intent?.fast === undefined ? {} : { fast: intent.fast }),
+    reviewMode: "full",
+    reviewFallbackReason: "diff_unavailable",
   } satisfies JsonObject;
   return {
     repoId: cell.input.repoId,
@@ -777,118 +773,6 @@ function reviewArtifactRoot(cell: RepoCellOperationalContext): string {
   return path.posix.join(workerRootPathToken, worktreeAuthoredRelative(layout).replaceAll("\\", "/"));
 }
 
-/** The review packet prompt every reviewer dispatch carries; each dispatch owns exactly one task. */
-export function reviewDispatchPrompt(input: {
-  readonly taskId: string;
-  readonly packagePath: string;
-  readonly dispatchId: string;
-  readonly execution: ExecutionV1;
-  readonly gates: readonly string[];
-  readonly ownerNote?: string;
-  /** Authored root inside the reviewer's checkout; rendered from `workerRootPathToken` at launch. */
-  readonly artifactRoot?: string;
-  /** Relative authored root for a reviewer in a different node's checkout. */
-  readonly artifactPrefix?: string;
-  /** Physical node facts used by the fleet placement contract; absent means canonical-local. */
-  readonly implementationNodeId?: string;
-  readonly reviewerNodeId?: string;
-  /** The kernel reverify route of this cut; a `re-review` route scopes the mission to its findings. */
-  readonly reverify?: ReviewReverifyRoute;
-}): string {
-  const { taskId, packagePath, dispatchId, execution, gates } = input,
-    inapplicable = (execution.submission?.completionContract?.gates ?? [])
-      .filter((gate) => !gateAppliesToSubmission(gate, execution.submission!))
-      .map((gate) => gate.gateId),
-    report = `${packagePath}/artifacts/reports/${dispatchId}.md`,
-    packet = `${packagePath}/artifacts/reports/${dispatchId}.json`,
-    reportFile = input.artifactRoot
-      ? path.posix.join(input.artifactRoot.replaceAll("\\", "/"), report)
-      : path.posix.join((input.artifactPrefix ?? "harness").replaceAll("\\", "/"), report),
-    packetFile = input.artifactRoot
-      ? path.posix.join(input.artifactRoot.replaceAll("\\", "/"), packet)
-      : path.posix.join((input.artifactPrefix ?? "harness").replaceAll("\\", "/"), packet),
-    riskReasonsPrompt = riskAssessmentGuidancePrompt(execution.submission?.riskTierAssessment);
-  return [
-    `Independently review task ${taskId}, execution ${execution.executionId}, ` + `iteration ${execution.iteration}.`,
-    ...(input.ownerNote
-      ? [
-          "Owner adjudication context (independently verify it against the frozen contract and evidence; " +
-            "it does not waive permissions or gates):\n" +
-            input.ownerNote,
-        ]
-      : []),
-    `The exact submission digest is ${submissionDigest(execution.submission!)}.`,
-    `Implementation node: ${input.implementationNodeId ?? "canonical-local"}. Reviewer node: ${input.reviewerNodeId ?? "canonical-local"}. ` +
-      "Keep these identities separate from the reviewer principal, Agent, instance, or model.",
-    `Read ha task show ${taskId} --json and select execution ${execution.executionId} from executions. ` +
-      "Its submission contains the authoritative delivery, frozen completion contract, and complete artifact anchors. " +
-      "The prompt references that submission; it does not inline evidence or enumerate anchors.",
-    "Read that task show's reviewAttribution index before attributing actions. Each recorded actor identifies " +
-      "the ledger action only; an artifact's author or submitter does not identify actors described inside it. " +
-      `Follow page.nextCursor with ha event list --entity task/${taskId} --cursor <cursor> --json, ` +
-      "and use ha event show <opId> --json for the original event and its target. " +
-      `Use ha task dispatches ${taskId} --json to corroborate runtime/execution bindings. ` +
-      "A shared principal, task membership, or model/agent name never establishes executor identity or permission. " +
-      "For an authorization finding, establish who performed which action, the constraints/authorization at that " +
-      "time, and why the action exceeded them. An execution lease does not authorize external publication. " +
-      "Owner read-only API activity must not be attributed to the worker; a worker's action is not excused by " +
-      "sharing the owner's principal. External statements and unknown actors remain asserted/unverified until " +
-      "corroborated by original service evidence (time, actor, method/endpoint and authorization). " +
-      "An unknown actor is an evidence gap; a proven shared invariant violation may still block the delivery " +
-      "without claiming worker misconduct.",
-    "For every evidence source, record its node and whether you observed it directly. Frozen canonical artifacts may be " +
-      "verified from the center projection; live device or Lab data from another node is unverified when that node is " +
-      "unreachable. Mark the item `unverified` and name the missing node/source instead of treating a cross-node " +
-      "difference as a contradiction. Only same-node, same-cut evidence checked from the named source can establish " +
-      "a conflicting finding.",
-    "For re-review, read the previous registered reviews and reports, this submission's frozen reviewResponses " +
-      "and their referenced attribution evidence. Verify corrections against the exact cut; a rebuttal does not " +
-      "waive unrelated findings. Responses must come from the current authorized implementation identity, " +
-      "never by impersonating an old worker.",
-    `The execution-frozen delivery baseline is ${JSON.stringify(execution.deliveryBaseline ?? null)}; it is ` +
-      `${EXECUTION_DELIVERY_BASELINE_NOTE}. The delivered head is the submission's commitSha ` +
-      "(null for artifact-only cuts); treat the baseline and the submission delivery as authoritative. " +
-      "Read the G33 production-delta result for this cut " +
-      "when frozen facts are present. Historical read conclusion: " +
-      `${historicalReadConclusions[0]!.conclusion} ` +
-      "Use the shared Kernel readSubmissionFacts result for legacy paths; do not reject a legacy cut solely for " +
-      "absent frozen facts or compare either machine-derived value against closeout prose.",
-    `Effective completion gates: ${gates.length ? gates.join(", ") : "none"}.`,
-    "These are task completion requirements. Follow the repository's ordering of source review, " +
-      "pre-merge checks, and post-merge verification. Distinguish observed check failures from pending " +
-      "evidence: a witness produced only after merge is not a source defect merely because this review " +
-      "runs before merge. Report unverified evidence without claiming a gate passed or waiving it.",
-    ...(execution.submission?.riskTierAssessment?.effectiveTier === "medium"
-      ? [
-          "This is a medium-risk functional review. Request changes only for a behavior defect, data-loss or data-integrity risk, " +
-            "or security risk. Treat wording, formatting, explanation quality, and missing narrative/evidence as non-blocking notes; " +
-            "do not return the cut for those issues.",
-        ]
-      : execution.submission?.riskTierAssessment?.effectiveTier === "high"
-        ? ["This is a high-risk review; inspect the full delivery and apply the complete reviewer declaration."]
-        : []),
-    ...(riskReasonsPrompt ? [riskReasonsPrompt] : []),
-    ...(inapplicable.length ? [`Declared gates not applicable to this delivery: ${inapplicable.join(", ")}.`] : []),
-    "Read the task plan, closeout, and submitted delivery yourself. " +
-      `${input.reverify?.kind === "re-review" ? scopedReReviewPrompt(input.reverify) : reviewFindingScopePrompt("first")} ` +
-      `${reviewFindingCategoryPrompt} ${reviewFindingReverifyPrompt} ` +
-      "For an approved Task review, inspect its current derives relations. For every relation to an in_effect Decision, " +
-      "include a decisionChecks entry for each linked clause. A whole Decision link requires every chosen clause, " +
-      "or its Decision ref when it has no chosen clauses. Use status satisfied, or not_applicable with a rationale. " +
-      'Use { ref: "decision/<id>/CH1", status: "satisfied" } or ' +
-      '{ ref: "decision/<id>/CH1", status: "not_applicable", rationale: "..." }. ' +
-      "Record approved or changes_requested through RecordReview; never infer approval from provider success.",
-    `Write this execution's review report to ${reportFile} and review input to ${packetFile}. ` +
-      "These dispatch-specific paths replace any shared report path in your declaration.",
-    derivedTaskActionProtocolCommands.find((command) => command.id === "task-review-execution")!.help,
-    `Register with ha task review-execution ${taskId} --execution-id ${execution.executionId} ` +
-      `--review-id review-${dispatchId} --from-file ${packetFile}.`,
-    "Do not submit, consent, or complete. If the submitted cut changes, stop and report it; " +
-      "do not review the replacement under this dispatch. If ha task review-execution returns error code " +
-      "review_cut_superseded, the cut has been replaced; this error is terminal and must not be retried.",
-  ].join("\n");
-}
-
 type DispatchStep = {
   readonly taskId: string;
   readonly executionId?: string;
@@ -903,6 +787,8 @@ type DispatchStep = {
   readonly outcome: OperationalStatus.ReviewDispatchStepOutcome;
   readonly error?: string;
   readonly reviewDispatchFailure?: TaskReviewDispatchFailureV1;
+  readonly reviewMode?: string;
+  readonly reviewFallbackReason?: string;
 };
 
 function readReviewAgent(cell: RepoCellOperationalContext, reviewerId: string, verticalId?: string) {
@@ -1056,7 +942,13 @@ export async function spawnCutReviewDispatch(
         "Installed reviewer overrides must not select an instance default model.",
     };
   const extras = input.extras ?? {},
-    reverify = cutReverifyRoute(cell.projection.read(input.taskId).snapshot, input.execution),
+    reviewSnapshot = cell.projection.read(input.taskId).snapshot,
+    reverify = cutReverifyRoute(reviewSnapshot, input.execution),
+    reviewModeContext = await resolveReviewMode({
+      rootDir: cell.rootDir,
+      execution: input.execution,
+      reverify,
+    }),
     continuation = previousReviewerContinuation(cell, {
       taskId: input.taskId,
       reviewerId: input.reviewerId,
@@ -1097,6 +989,7 @@ export async function spawnCutReviewDispatch(
           ),
           artifactRoot: reviewArtifactRoot(cell),
           reverify,
+          reviewModeContext,
         })
       }${continuationNote ? `\n${continuationNote}` : ""}`,
     selectionHints = taskReviewSelectionHints(cell, {
@@ -1127,6 +1020,8 @@ export async function spawnCutReviewDispatch(
       ...(typeof extras.model === "string" ? { model: extras.model } : {}),
       ...(typeof extras.effort === "string" ? { effort: extras.effort } : {}),
       ...(extras.fast === true ? { fast: true } : {}),
+      reviewMode: reviewModeContext.reviewMode,
+      ...(reviewModeContext.fallbackReason ? { reviewFallbackReason: reviewModeContext.fallbackReason } : {}),
       prompt: missionPrompt(ids.dispatchId),
     },
     enqueuePublication = async (
@@ -1258,7 +1153,11 @@ export async function spawnCutReviewDispatch(
       return { outcome: "failed", error: error instanceof Error ? error.message : String(error) };
     }
   }
-  return { outcome: alreadyDispatched ? "already_dispatched" : "dispatched", ids, warnings: spawnWarnings };
+  return {
+    outcome: alreadyDispatched ? "already_dispatched" : "dispatched",
+    ids,
+    warnings: spawnWarnings,
+  };
 }
 
 function readReviewAttemptDispatch(cell: RepoCellOperationalContext, key: string) {
@@ -1355,6 +1254,11 @@ export async function dispatchInReviewCutReview(
   if (submissionOpId && cell.projection.readTaskSubmissionOperation(taskId, execution.executionId) !== submissionOpId)
     return null;
   const reverify = cutReverifyRoute(current.snapshot, execution);
+  const reviewModeContext = await resolveReviewMode({
+    rootDir: cell.rootDir,
+    execution,
+    reverify,
+  });
   // dec_BEFCF7D0484E901F187C2C8EC6 CH2: a resubmission whose previous blocking findings are all
   // owner-verify and adopted waits on the owner's verification; only an explicit reviewer selection
   // dispatches one.
@@ -1457,6 +1361,7 @@ export async function dispatchInReviewCutReview(
                 ...(typeof action.reason === "string" ? { ownerNote: action.reason } : {}),
                 artifactRoot: reviewArtifactRoot(cell),
                 reverify,
+                reviewModeContext,
               })}\n${reviewPathSeatPrompt({ seat })}`,
           }
         : {}),
@@ -1485,6 +1390,8 @@ export async function dispatchInReviewCutReview(
             agentId: reviewerId,
             dispatchId: dispatch.ids.dispatchId,
             runtimeSessionId: dispatch.ids.runtimeSessionId,
+            reviewMode: reviewModeContext.reviewMode,
+            ...(reviewModeContext.fallbackReason ? { reviewFallbackReason: reviewModeContext.fallbackReason } : {}),
           } as WriteReceiptDraft);
   return {
     seat,
@@ -1736,7 +1643,13 @@ export async function prepareTaskReviewDispatch(
       steps.push({ ...target, kind: "node", nodeId, intent, failure });
       continue;
     }
-    const seatPrompt = seat.source === "path" ? reviewPathSeatPrompt({ seat }) : null,
+    const reverify = cutReverifyRoute(snapshot, execution),
+      reviewModeContext = await resolveReviewMode({
+        rootDir: cell.rootDir,
+        execution,
+        reverify,
+      }),
+      seatPrompt = seat.source === "path" ? reviewPathSeatPrompt({ seat }) : null,
       selectionHints = taskReviewSelectionHints(cell, {
         taskId,
         executionId: execution.executionId,
@@ -1763,6 +1676,8 @@ export async function prepareTaskReviewDispatch(
         ...(typeof action.model === "string" ? { model: action.model } : {}),
         ...(typeof action.effort === "string" ? { effort: action.effort } : {}),
         ...(typeof action.fast === "boolean" ? { fast: action.fast } : {}),
+        reviewMode: reviewModeContext.reviewMode,
+        ...(reviewModeContext.fallbackReason ? { reviewFallbackReason: reviewModeContext.fallbackReason } : {}),
         prompt:
           reviewDispatchPrompt({
             taskId,
@@ -1771,6 +1686,8 @@ export async function prepareTaskReviewDispatch(
             execution,
             gates: completionGateIds(snapshot.task!.completionGateIds, execution.submission),
             artifactRoot: reviewArtifactRoot(cell),
+            reverify,
+            reviewModeContext,
           }) + (seatPrompt === null ? "" : `\n${seatPrompt}`),
       };
     const decision = await authorizeTaskReviewSpawn(cell, payload, binding, ids.dispatchOpId);
@@ -1948,6 +1865,10 @@ export async function dispatchTaskReview(
         agentId: payload.agentId,
         ...(dispatched === undefined ? {} : { instanceId: dispatched.payload.instanceId }),
         outcome: "dispatched",
+        reviewMode: typeof payload.reviewMode === "string" ? payload.reviewMode : undefined,
+        ...(typeof payload.reviewFallbackReason === "string"
+          ? { reviewFallbackReason: payload.reviewFallbackReason }
+          : {}),
       });
     } catch (error) {
       consumeKnownError(error);

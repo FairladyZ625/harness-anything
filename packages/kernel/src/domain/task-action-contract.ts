@@ -57,6 +57,8 @@ const reviewPacketFields = Object.freeze([
   ...reviewFields,
   field("findings", "json-object-array", true),
   field("resolutions", "json-object-array", false),
+  field("reviewMode", "string", false, ["full", "incremental_diff"]),
+  field("reviewModeReason", "string", false),
   {
     ...field("decisionChecks", "json-object-array"),
     value: {

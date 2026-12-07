@@ -383,6 +383,7 @@ export const decisionCapabilityReasonWordsAreExact: [DecisionCapabilityReason] e
   : never = true;
 
 export const reviewVerdictWords = ["approved", "changes_requested", "dismissed"] as const;
+export const reviewModeWords = ["full", "incremental_diff"] as const;
 
 export const receiptOutcomeWords = [
   "applied",

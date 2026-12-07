@@ -22,6 +22,7 @@ import {
   executionRuntimeBudgetPolicy,
   executionRuntimeBudgetJudgment,
 } from "./task-submission-policy.ts";
+import { taskReviewModeJudgments } from "./task-review-mode-contract.ts";
 import {
   daemonResidentCeoPolicySources,
   daemonRuntimeSessionPolicySources,
@@ -1223,7 +1224,7 @@ export const entityKindContracts = withBaseEntityActions(withDeclaredEntityActio
     relations: relationsFor("task"),
     canonicalProjection: null,
     stateStores: stateStoresForKind("task"),
-    judgments: [...taskLeasePolicyJudgments, completionGateOverrideJudgment, returnToPlannedJudgment, {
+    judgments: [...taskReviewModeJudgments, ...taskLeasePolicyJudgments, completionGateOverrideJudgment, returnToPlannedJudgment, {
       id: "submit-validation",
       symbol: "packages/kernel/src/domain/task-lifecycle-command-transitions.ts#validateSubmitExecution",
       inputs: ["TaskLifecycleSnapshot", "SubmitExecutionCommand", "SubmitExecutionProof"],

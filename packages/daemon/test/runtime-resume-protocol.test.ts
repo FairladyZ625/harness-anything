@@ -254,6 +254,37 @@ test("resolveRuntimeResume derives its wire allowlist from the protocol contract
   );
 });
 
+test("runtime spawn accepts task review mode metadata only on the internal reviewer request", () => {
+  const input = { rootDir: process.cwd(), repoId: "protocol-probe", now: () => "2026-11-17T00:00:00.000Z" },
+    payload = { agentId: "reviewer", taskId: "task-1", dispatchKey: "review-key", role: "reviewer" };
+  assert.doesNotThrow(() => resolveRuntimeResume(input, { ...payload, reviewMode: "incremental_diff" }));
+  assert.doesNotThrow(() =>
+    resolveRuntimeResume(input, { ...payload, reviewMode: "full", reviewFallbackReason: "diff_unavailable" }),
+  );
+  for (const invalid of [
+    { reviewMode: "partial" },
+    { reviewFallbackReason: "diff_unavailable" },
+    { reviewMode: "full", reviewFallbackReason: "" },
+    { reviewMode: "incremental_diff", reviewFallbackReason: "diff_unavailable" },
+    { reviewMode: "full", role: undefined },
+    { reviewMode: "full", taskId: null },
+  ]) {
+    assert.throws(() => resolveRuntimeResume(input, { ...payload, ...invalid }), {
+      code: "invalid_runtime_spawn",
+      message: "Runtime spawn has invalid task review mode metadata.",
+    });
+  }
+  const repo = { repoId: "canonical" };
+  assert.equal(parseDaemonRpcParams("repo.agentRuntime.spawn", { repo, payload }).ok, true);
+  for (const field of ["reviewMode", "reviewFallbackReason"]) {
+    assert.ok(!daemonMethodPayloadFields("repo.agentRuntime.spawn").includes(field));
+    assert.equal(
+      parseDaemonRpcParams("repo.agentRuntime.spawn", { repo, payload: { ...payload, [field]: "full" } }).ok,
+      false,
+    );
+  }
+});
+
 // dec_89D06D7360CBEC09795F7B12EC/CH3: the two former steering registrations now resolve one codec.
 test("runtime control handlers and the single steering registration align with daemonMethodPayloadFields", async () => {
   const steeringRoutes = [...daemonProtocolMethods, ...daemonActionRoutes].filter(

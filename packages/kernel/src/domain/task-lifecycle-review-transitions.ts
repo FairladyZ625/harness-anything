@@ -146,6 +146,8 @@ function reviewFrom(command: RecordReviewCommand, proof: ReviewProof): ReviewV1 
     findings: [...(command.findings ?? [])],
     resolutions: [...(command.resolutions ?? [])],
     ...(command.decisionChecks === undefined ? {} : { decisionChecks: [...command.decisionChecks] }),
+    ...(command.reviewMode === undefined ? {} : { reviewMode: command.reviewMode }),
+    ...(command.reviewModeReason === undefined ? {} : { reviewModeReason: command.reviewModeReason }),
   };
 }
 export const review: Transition = {
