@@ -6905,7 +6905,8 @@
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts#removeWorktreeAfterNodeModulesCleanup:94abc94cda7165d2eec0d56330477bc5",
           "route": "daemon-local-state",
-          "role": "support",
+          "role": "technical-port",
+          "port": "packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts#removeWorktreeAfterNodeModulesCleanup.remove",
           "order": 465
         },
         {
