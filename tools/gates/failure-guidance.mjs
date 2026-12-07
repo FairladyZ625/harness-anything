@@ -60,7 +60,7 @@ function failureSummary(stderr, stdout) {
   return "门禁检查返回非零退出码";
 }
 
-export async function runGateWithGuidance(gateId, run) {
+export async function runGateWithGuidance(gateId, executeGate) {
   const guidance = readRegistry().gates.find((entry) => entry.id === gateId);
   const gate = readGateManifest().gates.find((entry) => entry.id === gateId);
   if (!guidance || !gate) throw new Error(`gate guidance is not registered: ${gateId}`);
@@ -92,7 +92,7 @@ export async function runGateWithGuidance(gateId, run) {
       for (const issue of metadataIssues) console.error(issue);
       exitCode = 1;
     } else {
-      const result = await run();
+      const result = await executeGate();
       exitCode = typeof result === "number" ? result : (process.exitCode ?? 0);
     }
   } catch (error) {
