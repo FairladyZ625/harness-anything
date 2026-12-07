@@ -478,7 +478,7 @@ export function workSettlementReceiptFromProjection(projection: TaskProjection, 
       };
     }),
     counts = {
-      open: leaves.filter(({ status }) => ["planned", "active", "submitted", "in_review"].includes(status)).length,
+      open: leaves.filter(({ status }) => !["done", "cancelled"].includes(status)).length,
       done: leaves.filter(({ status }) => status === "done").length,
       blocked: leaves.filter(({ status }) => status === "blocked").length,
       cancelled: leaves.filter(({ status }) => status === "cancelled").length,

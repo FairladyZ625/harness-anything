@@ -25,6 +25,7 @@ import { runLedgerAuditExport, runLedgerAuditVerify, runTaskDeliveryCertificate 
 import { parseBackupRetentionInvocation, runBackupRetention } from "./cli/thin-command-backup-retention.ts";
 import { runDoctorHealth } from "./cli/thin-command-doctor-health.ts";
 import { renderCliReceipt } from "./cli/receipt-render-registry.ts";
+import { runWorkWatch } from "./cli-work-watch.ts";
 import { exportSubmissionArtifacts } from "./cli/submission-artifact-export.ts";
 import { presentTaskList } from "./cli/task-list-presentation.ts";
 import { withFactStatementGuidance, withTitleFocusGuidance } from "./cli/guidance-plane.ts";
@@ -178,12 +179,14 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
   const dispatchStartedAt = cliPhaseStart();
   if (typedCommand.workWatch) {
     try {
-      const { runWorkWatch } = await import("./cli-work-watch.ts");
       const exitCode = await runWorkWatch(typedCommand);
       finishTimingWithoutChangingOutcome(argv, exitCode);
       return exitCode;
     } catch (error) {
-      emit(cliFailure("work-watch", cliDispatchFailureCode(error), cliErrorMessage(error)), false);
+      emit(
+        cliFailure("work-watch", cliDispatchFailureCode(error) ?? "work_watch_failed", cliErrorMessage(error)),
+        false,
+      );
       finishTimingWithoutChangingOutcome(argv, 1);
       return 1;
     }

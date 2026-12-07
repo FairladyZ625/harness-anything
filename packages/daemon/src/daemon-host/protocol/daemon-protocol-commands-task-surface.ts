@@ -629,10 +629,22 @@ export const taskSurfaceProtocolCommands = Object.freeze([
     summary: "Read a Work subtree snapshot for the NDJSON event watcher.",
     method: "repo.task.read",
     inputs: [
-      cliInput("--once", "boolean", false, { code: "invalid_field" }, { wire: { omit: true } }),
       cliInput("--ndjson", "boolean", true, { code: "missing_field" }, { wire: { omit: true } }),
-      cliInput("--timeout-ms", "single", false, { code: "invalid_field" }, { wire: { omit: true } }),
-      cliInput("--interval-ms", "single", false, { code: "invalid_field" }, { wire: { omit: true } }),
+      cliInput("--once", "boolean", false, { code: "invalid_field" }, { wire: { omit: true } }),
+      cliInput(
+        "--timeout-ms",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", wire: { omit: true } },
+      ),
+      cliInput(
+        "--interval-ms",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", wire: { omit: true } },
+      ),
     ],
   }),
   defineEdgeReplicaQueryOnlyReadCommand({

@@ -45,12 +45,13 @@ test("Work watcher emits one valid snapshot for once mode and releases without t
   const command = parseThinCommand(["work", "watch", "work-1", "--ndjson", "--once"]);
   assert.equal(command.ok, true);
   if (!command.ok) return;
-  const frames: Record<string, unknown>[] = [];
+  const output: string[] = [],
+    originalLog = console.log;
+  console.log = (...args: unknown[]) => output.push(args.map(String).join(" "));
   let reads = 0;
-  const exitCode = await runWorkWatch(
-    command.command,
-    (frame) => frames.push(frame),
-    async () => {
+  let exitCode: number;
+  try {
+    exitCode = await runWorkWatch(command.command, undefined, async () => {
       reads += 1;
       return {
         ok: true,
@@ -59,13 +60,14 @@ test("Work watcher emits one valid snapshot for once mode and releases without t
         tasks: [],
         sourceRevision: 3,
       };
-    },
-  );
+    });
+  } finally {
+    console.log = originalLog;
+  }
   assert.equal(exitCode, 0);
   assert.equal(reads, 1);
-  assert.equal(frames.length, 1);
-  assert.equal(frames[0]?.type, "snapshot");
-  assert.doesNotThrow(() => JSON.parse(JSON.stringify(frames[0])));
+  assert.equal(output.length, 1);
+  assert.equal(JSON.parse(output[0]!).type, "snapshot");
 });
 
 test("Work watcher emits changed task delta, settlement and timeout frames", async () => {
@@ -87,9 +89,17 @@ test("Work watcher emits changed task delta, settlement and timeout frames", asy
     {
       ok: true,
       schema: "work-watch-snapshot/v1",
+      work: { taskId: "work-1", settled: false },
+      tasks: [{ taskId: "task-1", status: "active", updatedAt: "newer" }],
+      sourceRevision: 4,
+    },
+    { ok: true, schema: "canonical-event-page/v1", events: [{ workspaceRevision: 5 }], sourceRevision: 5 },
+    {
+      ok: true,
+      schema: "work-watch-snapshot/v1",
       work: { taskId: "work-1", settled: true },
       tasks: [{ taskId: "task-1", status: "done" }],
-      sourceRevision: 4,
+      sourceRevision: 5,
     },
   ];
   const exitCode = await runWorkWatch(

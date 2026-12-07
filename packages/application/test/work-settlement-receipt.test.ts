@@ -52,6 +52,32 @@ function projection(): TaskProjection {
       rows: scopeRootTaskId === "work-1" ? [...rows] : [],
       page: null,
     }),
+    list: ({ taskIds } = {}) => ({
+      ...cut,
+      rows: rows
+        .filter((row) => taskIds?.includes(row.taskId))
+        .map((row) => ({
+          ...cut,
+          packagePath: row.packagePath,
+          generation: "v1" as const,
+          workspaceRevision: 8,
+          createdAt: null,
+          completedAt: null,
+          updatedAt: row.updatedAt,
+          snapshot: {
+            task: {
+              ...row,
+              schema: "task/v2",
+              taskId: row.taskId,
+              taskClass: row.taskClass,
+              metadata: { parentTaskId: row.parentTaskId },
+              presetSnapshotDigest: null,
+            },
+            executions: [],
+            reviews: [],
+          },
+        })),
+    }),
     read: (taskId: string) => {
       const row = rows.find((candidate) => candidate.taskId === taskId);
       return {

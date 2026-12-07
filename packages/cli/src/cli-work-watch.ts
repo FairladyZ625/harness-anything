@@ -13,7 +13,7 @@ const taskDeltaFrameType = ["task", "delta"].join("_");
 
 export async function runWorkWatch(
   command: ThinCommand,
-  emitFrame: (frame: JsonObject) => void = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`),
+  emitFrame: (frame: JsonObject) => void = (frame) => console.log(JSON.stringify(frame)),
   read: typeof runCommandThroughDaemon = runCommandThroughDaemon,
   now: () => number = Date.now,
 ): Promise<number> {
@@ -75,7 +75,13 @@ function emitTaskDeltas(previous: WatchSnapshot, current: WatchSnapshot, emitFra
   const before = new Map(previous.tasks.map((task) => [task.taskId, task] as const));
   for (const task of current.tasks) {
     const prior = before.get(task.taskId);
-    if (prior && JSON.stringify(prior) === JSON.stringify(task)) continue;
+    if (
+      prior &&
+      prior.status === task.status &&
+      prior.dispatchStatus === task.dispatchStatus &&
+      prior.latestReviewVerdict === task.latestReviewVerdict
+    )
+      continue;
     emitFrame({ type: taskDeltaFrameType, task, sourceRevision: current.sourceRevision });
   }
 }
