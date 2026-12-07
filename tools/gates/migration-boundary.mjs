@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { runGateWithGuidance } from "./failure-guidance.mjs";
 
 const SOURCE_ROOTS = ["packages/storage/src", "packages/kernel/src", "packages/application/src"];
 const MIGRATION_ROOT = "packages/storage/src/migration/";
@@ -162,12 +163,13 @@ export function formatMigrationBoundaryErrors(violations) {
   return violations.map(({ file, line, reason }) => `${file}:${line}: ${reason}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const errors = checkMigrationBoundary(process.cwd());
-  if (errors.length > 0) {
-    console.error(formatMigrationBoundaryErrors(errors).join("\n"));
-    process.exitCode = 1;
-  } else {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href)
+  process.exitCode = await runGateWithGuidance("migration-boundary", async () => {
+    const errors = checkMigrationBoundary(process.cwd());
+    if (errors.length > 0) {
+      console.error(formatMigrationBoundaryErrors(errors).join("\n"));
+      return 1;
+    }
     console.log("migration-boundary: no historical compatibility implementations leaked into production paths");
-  }
-}
+    return 0;
+  });
