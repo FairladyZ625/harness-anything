@@ -36,7 +36,6 @@ import { identityPluginRequired } from "./collaboration.ts";
 
 export interface BuiltinPolicyAdapterConfig {
   readonly userRoot: string;
-  readonly resourceServerClientId?: string;
   readonly mode?: "builtin";
   /** Canonical accepted Artifact scopes, read from durable declarations in another process. */
   readonly readArtifactActionScopes?: () => Promise<readonly string[]>;

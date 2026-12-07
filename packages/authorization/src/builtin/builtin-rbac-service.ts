@@ -67,9 +67,7 @@ export class BuiltinIdentityManagement implements IdentityManagementPort {
       downloaded: [],
     };
   }
-  #config():
-    | { readonly mode?: string; readonly url?: string; readonly realm?: string; readonly clientId?: string }
-    | undefined {
+  #config(): { readonly mode?: string; readonly url?: string } | undefined {
     const file = path.join(this.#root, "rbac", "config.json");
     return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { readonly mode?: string }) : undefined;
   }
@@ -80,8 +78,6 @@ export class BuiltinIdentityManagement implements IdentityManagementPort {
       ready: true,
       mode: config?.mode ?? "builtin",
       url: config?.url ?? "builtin://local",
-      realm: config?.realm ?? "local",
-      clientId: config?.clientId ?? "harness-center",
       downloaded: [],
     };
   }

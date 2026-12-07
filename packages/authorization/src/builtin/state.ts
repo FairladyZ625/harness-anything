@@ -36,8 +36,6 @@ export interface BuiltinConfig {
   readonly schema: "harness-builtin-rbac/v1";
   readonly mode: "builtin";
   readonly url: string;
-  readonly realm: "local";
-  readonly clientId: "harness-center";
 }
 
 export const builtinSessionLifetimeBounds = Object.freeze({
@@ -49,8 +47,6 @@ export const builtinConfig = (userRoot: string): BuiltinConfig => ({
   schema: "harness-builtin-rbac/v1",
   mode: "builtin",
   url: builtinAuthorityUrl(userRoot),
-  realm: "local",
-  clientId: "harness-center",
 });
 export function builtinAuthorityUrl(userRoot: string): string {
   return `builtin://local/${Buffer.from(path.resolve(userRoot), "utf8").toString("base64url")}`;

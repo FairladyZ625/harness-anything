@@ -69,7 +69,7 @@ Authorization Services configuration. Browser login uses `harness-gui`.
 Configure it before the first-administrator commands above:
 
 ```bash
-ha bootstrap --mode external --url https://identity.example.com --realm fleet --client-id harness-center --client-secret-stdin < /path/to/protected-client-secret
+ha bootstrap --mode external --authority https://identity.example.com/realms/fleet --secret-stdin < /path/to/protected-client-secret
 ```
 
 The secret is accepted only through redirected stdin and the original local

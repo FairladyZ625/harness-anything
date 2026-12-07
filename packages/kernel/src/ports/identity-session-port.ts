@@ -29,8 +29,7 @@ export interface IdentitySessionPort {
   /** Public metadata carried by new edge invitations; contains no secret or session token. */
   interactiveAuthority(): Promise<{
     readonly url: string;
-    readonly realm: string;
-    readonly clientId: string;
+    readonly issuer?: string;
     readonly certificate?: string;
   }>;
   /** Whether a Keycloak authority exists at all; without one no request can ever authorize, so callers guide to ha bootstrap. */
@@ -70,7 +69,6 @@ export interface IdentitySessionPort {
   ): Promise<T>;
   center(rejectedAccessToken?: string): Promise<{
     readonly url: string;
-    readonly realm: string;
     readonly certificate?: string;
     readonly servername?: string;
     readonly accessToken: string;

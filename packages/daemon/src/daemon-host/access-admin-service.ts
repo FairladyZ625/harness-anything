@@ -3,6 +3,7 @@ import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/dom
 import { readPolicyMetadata } from "@harness-anything/application/queries";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
+import { centerCredentialFor, centerSessionFor } from "./authorization-provider.ts";
 import {
   decodeAuthorizationResource,
   effectivePolicyGroupScopes,
@@ -79,8 +80,7 @@ interface MutationAdmission {
   readonly retainReply?: () => void;
 }
 
-const resourceServerClientId = "harness-center",
-  receiptListLimit = daemonProtocolFleetPolicy.defaultValue.access.receiptListLimit;
+const receiptListLimit = daemonProtocolFleetPolicy.defaultValue.access.receiptListLimit;
 
 interface PermissionRequest {
   readonly requestId: string;
@@ -1072,12 +1072,12 @@ ${JSON.stringify(planned.preview, null, 2)}`,
   }
 
   async #session(): Promise<Session> {
-    const center = await this.#oidc.center(),
-      authority = { url: center.url, realm: center.realm, clientId: resourceServerClientId },
+    const center = centerSessionFor(await this.#oidc.center()),
+      authority = centerCredentialFor(center),
       adapter = center.provider.withFetchPort?.(this.#ports.fetch) ?? center.provider;
     return {
       authority,
-      realmAdmin: center,
+      realmAdmin: authority,
       token: center.accessToken,
       adapter,
     };

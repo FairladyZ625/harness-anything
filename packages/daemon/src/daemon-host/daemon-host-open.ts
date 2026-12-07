@@ -173,6 +173,7 @@ import { createFleetReplicaAccessTokenReader } from "./fleet/replica-token.ts";
 import type { FleetVersionWarning } from "./fleet/peer.ts";
 import { migrateFleetEdgeWorkspace } from "./fleet-edge-workspace-migration.ts";
 import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.ts";
+import { authoritySessionFor, centerCredentialFor } from "./authorization-provider.ts";
 
 export async function openDaemonHost(input: DaemonHostOpenInput): Promise<DaemonHost> {
   const attachTimeoutMs = configuredDaemonAttachTimeoutMs(input.attachTimeoutMs);
@@ -290,7 +291,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   };
   const keycloakCenter: KeycloakCenterAuthority = async (rejectedAccessToken) => {
     await ensureRbacResumed();
-    return { ...(await oidc.center(rejectedAccessToken)), clientId: "harness-center" };
+    return centerCredentialFor(await oidc.center(rejectedAccessToken));
   };
   const keycloakSession = async (rootDir: string) => {
     await ensureRbacResumed();
@@ -298,12 +299,12 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
     const principal = bound.oidcPrincipal;
     if (!principal) throw hostCodedError("authentication_required", "Sign in before continuing a runtime.");
-    return {
+    return authoritySessionFor({
       provider: principal.provider,
       personId: principal.personId,
       accessToken: principal.accessToken,
-      ...principal.authority,
-    };
+      authority: principal.authority,
+    });
   };
   const decisionPointExecutorFor = openDecisionPointExecutorFactory({
     providers: { list: decisionProviders.list, port: decisionProviders.port },
@@ -1174,7 +1175,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             session: async (rootDir) => {
               const bound = await oidc.bind(auth, rootDir);
               if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-              return bound.oidcPrincipal;
+              const principal = bound.oidcPrincipal;
+              if (!principal) return undefined;
+              const session = authoritySessionFor({
+                accessToken: principal.accessToken,
+                authority: principal.authority,
+              });
+              return { accessToken: session.accessToken, authority: session };
             },
             beginLogin: (authority, rootDir) => oidc.beginDevice(rootDir, authority),
             register: (rootDir, repoId) => host.admin({ kind: "register", rootDir, repoId, mode: "remote-edge" }, auth),

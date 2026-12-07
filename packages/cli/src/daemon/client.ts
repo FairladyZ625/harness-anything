@@ -478,23 +478,23 @@ async function prepareCommandPayload(command: ThinCommand, remoteEdge: unknown):
 }
 
 async function bootstrapParams(action: ThinCommand["action"], socketPath: string): Promise<JsonObject> {
-  const { kind: _kind, passwordFile, passwordStdin, clientSecretStdin, ...params } = action;
+  const { kind: _kind, passwordFile, passwordStdin, secretStdin, ...params } = action;
   if (params.mode === "external") {
     if (socketPath.startsWith("tcp://"))
       throw Object.assign(new Error("External configuration requires the center's original local socket."), {
         code: "invalid_field",
       });
-    if (!clientSecretStdin || process.stdin.isTTY)
-      throw Object.assign(new Error("--client-secret-stdin requires redirected input."), { code: "invalid_field" });
-    let clientSecret: string;
+    if (!secretStdin || process.stdin.isTTY)
+      throw Object.assign(new Error("--secret-stdin requires redirected input."), { code: "invalid_field" });
+    let secret: string;
     try {
-      clientSecret = readFileSync(0, "utf8").trim();
+      secret = readFileSync(0, "utf8").trim();
     } catch {
       throw Object.assign(new Error("The center client secret could not be read from stdin."), {
         code: "invalid_field",
       });
     }
-    return { ...params, clientSecret } as JsonObject;
+    return { ...params, secret } as JsonObject;
   }
   if (["access-password-change", "access-password-reset"].includes(String(params.operation))) {
     const { readPasswordInput } = await import("./password-input.ts");

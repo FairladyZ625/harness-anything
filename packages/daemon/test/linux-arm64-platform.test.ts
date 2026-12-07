@@ -78,7 +78,7 @@ for (const operation of ["bootstrap", "upgrade"] as const) {
         const message = error instanceof Error ? error.message : String(error);
         assert.match(message, /linux-arm64/u);
         assert.match(message, /ha bootstrap --mode external/u);
-        assert.match(message, /--client-secret-stdin < /u);
+        assert.match(message, /--secret-stdin < /u);
         return true;
       });
       assert.equal(fetches, 0, "unsupported platform must fail before issuing any download request");

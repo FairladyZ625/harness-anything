@@ -2,6 +2,11 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { defaultAssets } from "@harness-anything/preset/internal/preset-resolver-common";
 import {
+  authoritySessionFor as sessionAuthorityAdapter,
+  authorityForIssuer as parseAuthorityIssuer,
+  centerCredentialFor as centerAuthorityAdapter,
+  centerSessionFor as centerSessionAdapter,
+  interactiveAuthorityFor as interactiveAuthorityAdapter,
   KeycloakPolicyAdapter,
   keycloakLoginAttributes,
   keycloakLoginMappers,
@@ -21,6 +26,12 @@ import {
   type AuthorizationProvider,
 } from "@harness-anything/kernel";
 import { decodeVerticalDefinition, parseVerticalDeclarationDocument } from "@harness-anything/kernel/schemas";
+
+export const authoritySessionFor = sessionAuthorityAdapter,
+  authorityForIssuer = parseAuthorityIssuer,
+  centerCredentialFor = centerAuthorityAdapter,
+  centerSessionFor = centerSessionAdapter,
+  interactiveAuthorityFor = interactiveAuthorityAdapter;
 
 /** Default implementation selection. Only process/service composition roots import this module. */
 export type AuthorizationProviderConfig = KeycloakPolicyAdapterConfig & {

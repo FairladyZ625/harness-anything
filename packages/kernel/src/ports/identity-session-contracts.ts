@@ -63,8 +63,6 @@ export interface StoredSession {
   /** The Keycloak issuer this session was issued by; binding a request reads it instead of asking the center. */
   readonly authority?: {
     readonly url: string;
-    readonly realm: string;
-    readonly clientId?: string;
     readonly certificate?: string;
     readonly servername?: string;
   };

@@ -237,7 +237,7 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
     if (external) return external.bootstrapStatus();
     return { ok: true, required: !this.#adapter.owner() };
   }
-  async interactiveAuthority(): Promise<{ readonly url: string; readonly realm: string; readonly clientId: string }> {
+  async interactiveAuthority(): Promise<{ readonly url: string }> {
     const external = this.#externalSession();
     if (external) return external.interactiveAuthority();
     throw identityPluginRequired();
@@ -296,7 +296,7 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
         subject: session.subject,
         expiresAt: session.expiresAt,
         accessToken: session.accessToken,
-        authority: { url: builtinAuthorityUrl(this.#root), realm: "local", clientId: "harness-center" },
+        authority: { url: builtinAuthorityUrl(this.#root) },
       },
     };
   }
@@ -351,7 +351,6 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
   }
   async center(): Promise<{
     readonly url: string;
-    readonly realm: string;
     readonly accessToken: string;
     readonly provider: AuthorizationProvider;
   }> {
@@ -360,7 +359,7 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
     ensureBuiltinConfig(this.#root);
     const accessToken = this.#centerToken ?? this.#adapter.issueCenterToken();
     this.#centerToken = accessToken;
-    return { url: builtinAuthorityUrl(this.#root), realm: "local", accessToken, provider: this.#adapter };
+    return { url: builtinAuthorityUrl(this.#root), accessToken, provider: this.#adapter };
   }
 
   bootstrapAdmin(input: {
@@ -621,7 +620,7 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
         expiresAt: sessionExpiresAt,
         sessionExpiresAt,
         roles: [],
-        authority: { url: builtinAuthorityUrl(this.#root), realm: "local", clientId: "harness-center" },
+        authority: { url: builtinAuthorityUrl(this.#root) },
       };
     this.#adapter.registerSession(accessToken, {
       personId: session.personId,
@@ -638,8 +637,6 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
       ready: true,
       mode: "builtin",
       url: builtinAuthorityUrl(this.#root),
-      realm: "local",
-      clientId: "harness-center",
     };
   }
 }

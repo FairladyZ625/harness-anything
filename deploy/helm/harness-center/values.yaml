@@ -60,7 +60,7 @@ storage:
 
 # External OIDC / Keycloak identity authority.
 # When mode=external and both issuerUrl and existingClientSecret are set, start-center.sh
-# invokes `ha bootstrap --mode external --client-secret-stdin` against the local daemon socket.
+# invokes `ha bootstrap --mode external --secret-stdin` against the local daemon socket.
 identity:
   mode: external
   issuerUrl: ""

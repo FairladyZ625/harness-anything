@@ -37,7 +37,7 @@ ha bootstrap --operation node-register --operation-id <unique-id> --node-id <nod
 在中心主机上，准备已有 fleet realm、`harness-center` 机密服务账号客户端，以及 Harness 所需的 realm-management 权限和 Authorization Services 配置。浏览器登录使用 `harness-gui`。先配置凭据，再执行上面的首管理员命令：
 
 ```bash
-ha bootstrap --mode external --url https://identity.example.com --realm fleet --client-id harness-center --client-secret-stdin < /path/to/protected-client-secret
+ha bootstrap --mode external --authority https://identity.example.com/realms/fleet --secret-stdin < /path/to/protected-client-secret
 ```
 
 密钥只从重定向 stdin 输入并经中心原始本地 socket 传输，保存在中心 user root 中仅所有者可读的文件；health/status 和回执不读回密钥。realm 或凭据校验失败保留旧配置。其他 client ID 会被拒绝。首管理员已存在后，更换配置必须先在当前权威登录，并持有 `access-manage @fleet` 策略授权。

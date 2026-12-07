@@ -414,7 +414,7 @@ data:
               "). This pod will exit before starting the daemon. To rotate external OIDC safely: " +
               "(1) roll back Helm values/Secret so the pod starts with its persisted OIDC config, " +
               "(2) exec into that running pod and run `ha bootstrap --operation login` followed by " +
-              "`ha bootstrap --mode external --url <new-issuer> --realm <new-realm> --client-id <new-id> --client-secret-stdin`, " +
+              "`ha bootstrap --mode external --authority <new-issuer-url> --secret-stdin`, " +
               "(3) update the Kubernetes Secret and run `helm upgrade` with matching identity.* values.",
           );
           process.exit(2);
@@ -536,10 +536,8 @@ data:
     rm -f "$BOOTSTRAP_OUT"
     node "$CLI_ENTRY" bootstrap --json \
       --mode external \
-      --url "${HARNESS_OIDC_ISSUER_URL}" \
-      --realm "${HARNESS_OIDC_REALM:-fleet}" \
-      --client-id "${HARNESS_OIDC_CLIENT_ID:-harness-center}" \
-      --client-secret-stdin < "${HARNESS_OIDC_CLIENT_SECRET_FILE}" > "$BOOTSTRAP_OUT" &
+      --authority "${HARNESS_OIDC_ISSUER_URL%/}/realms/${HARNESS_OIDC_REALM:-fleet}" \
+      --secret-stdin < "${HARNESS_OIDC_CLIENT_SECRET_FILE}" > "$BOOTSTRAP_OUT" &
     CHILD_PID=$!
     wait_for_pid "$CHILD_PID"
     BOOTSTRAP_RC="$WAIT_RC"

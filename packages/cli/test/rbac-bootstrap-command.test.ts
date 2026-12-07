@@ -151,7 +151,7 @@ test("ha bootstrap login/session/logout share the daemon entry without credentia
     assert.equal(parsed.ok, true, operation);
     if (!parsed.ok) continue;
     assert.equal(parsed.command.method, "daemon.rbac.manage");
-    assert.deepEqual(parsed.command.action, { kind: "rbac-bootstrap", operation, rootDir: "/repo" });
+    assert.deepEqual(parsed.command.action, { kind: "rbac-bootstrap", operation, rootDir: path.resolve("/repo") });
   }
   assert.equal(parseThinCommand(["bootstrap", "--operation", "login", "--access-token", "secret"], "/repo").ok, false);
 });
@@ -427,32 +427,19 @@ test("edge join only exits successfully after syncing and renders partial reposi
   assert.match(withDefender.text, /Elevated PowerShell: Add-MpPreference -ExclusionPath/u);
 });
 
-test("ha bootstrap parses one external Keycloak through the same command", () => {
+test("ha bootstrap accepts provider-neutral external authority credentials", () => {
   const parsed = parseThinCommand(
-    [
-      "bootstrap",
-      "--mode",
-      "external",
-      "--url",
-      "https://id.example",
-      "--realm",
-      "fleet",
-      "--client-id",
-      "harness-center",
-      "--client-secret-stdin",
-    ],
+    ["bootstrap", "--mode", "external", "--authority", "https://id.example/realms/fleet", "--secret-stdin"],
     "/repo",
   );
   assert.equal(parsed.ok, true);
   if (!parsed.ok) return;
   assert.deepEqual(parsed.command.action, {
     kind: "rbac-bootstrap",
-    rootDir: "/repo",
+    rootDir: path.resolve("/repo"),
     mode: "external",
-    url: "https://id.example",
-    realm: "fleet",
-    clientId: "harness-center",
-    clientSecretStdin: true,
+    authority: "https://id.example/realms/fleet",
+    secretStdin: true,
   });
 });
 

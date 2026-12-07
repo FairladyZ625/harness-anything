@@ -1,4 +1,4 @@
-import { createAuthorizationProvider } from "./authorization-provider.ts";
+import { createAuthorizationProvider, authorityForIssuer } from "./authorization-provider.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { Worker } from "node:worker_threads";
@@ -278,7 +278,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
                   ).then((data) => ({
                     ...data,
                     provider: createAuthorizationProvider(
-                      { ...data, resourceServerClientId: data.clientId },
+                      { ...data, ...authorityForIssuer(data.url), resourceServerClientId: "harness-center" },
                       undefined,
                       async (token) =>
                         ((await asyncCapability("keycloakCenter", token)) as { accessToken: string }).accessToken,
@@ -815,7 +815,11 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
       ...revivedCenter,
       session: {
         ...data,
-        provider: createAuthorizationProvider({ ...data, resourceServerClientId: data.clientId }),
+        provider: createAuthorizationProvider({
+          ...data,
+          ...authorityForIssuer(data.url),
+          resourceServerClientId: "harness-center",
+        }),
         ...(required ? { currentAccessToken } : {}),
       },
     };
@@ -832,7 +836,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     return {
       ...data,
       provider: createAuthorizationProvider(
-        { ...data, resourceServerClientId: data.clientId },
+        { ...data, ...authorityForIssuer(data.url), resourceServerClientId: "harness-center" },
         undefined,
         async (token) => (await refresh(token)).accessToken,
       ),

@@ -113,17 +113,7 @@ test("external credentials enter through CLI stdin, failed replacement preserves
     assert.equal(output.text.includes(secret) || output.text.includes(password), false, "CLI never echoes credentials");
     return { ...output, receipt: JSON.parse(output.text) };
   };
-  const configArgs = [
-    "--mode",
-    "external",
-    "--url",
-    url,
-    "--realm",
-    "fleet",
-    "--client-id",
-    "harness-center",
-    "--client-secret-stdin",
-  ];
+  const configArgs = ["--mode", "external", "--authority", `${url}/realms/fleet`, "--secret-stdin"];
   try {
     const configured = await cli(configArgs, secret);
     assert.equal(configured.code, 0, configured.text);
@@ -139,7 +129,7 @@ test("external credentials enter through CLI stdin, failed replacement preserves
     assert.equal(
       (
         await cli(
-          configArgs.map((value) => (value === "fleet" ? "wrong" : value)),
+          configArgs.map((value) => (value === `${url}/realms/fleet` ? `${url}/realms/wrong` : value)),
           secret,
         )
       ).receipt.code,

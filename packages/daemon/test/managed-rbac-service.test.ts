@@ -104,6 +104,29 @@ test("external Keycloak writes the connection contract only after probing the re
   }
 });
 
+test("provider-neutral issuer credentials map to the external provider configuration", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-rbac-neutral-authority-"));
+  selectIdentityMode(root, "external");
+  try {
+    const service = createIdentityManagement(root, {
+      fetch: (async () => Response.json({ access_token: "test-token" })) as typeof fetch,
+    });
+    await service.run({
+      mode: "external",
+      authority: "https://identity.example.test/realms/fleet",
+      secret: "test-secret",
+    });
+    const config = JSON.parse(readFileSync(path.join(root, "rbac", "config.json"), "utf8"));
+    assert.deepEqual(
+      { url: config.url, realm: config.realm, clientId: config.clientId },
+      { url: "https://identity.example.test", realm: "fleet", clientId: "harness-center" },
+    );
+    assert.equal(readFileSync(path.join(root, "rbac", "center-client-secret"), "utf8"), "test-secret");
+  } finally {
+    removeTempRepository(root);
+  }
+});
+
 for (const failure of ["token", "malformed", "missing", "admin"] as const) {
   test(`external ${failure} refusal preserves the configured credentials without response disclosure`, async () => {
     const root = mkdtempSync(path.join(tmpdir(), "ha-external-refusal-"));
