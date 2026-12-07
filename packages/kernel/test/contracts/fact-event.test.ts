@@ -29,6 +29,7 @@ import { assertFactAdmissionAtCut } from "../../src/domain/fact-admission.ts";
 import { assertDecisionAdmissionAtCut } from "../../src/domain/decision-admission.ts";
 import {
   activeMaterializationHolds,
+  evaluateOrdinaryDecisionConvergence,
   materializationState,
   type MaterializationEntityState,
   type MaterializationRelation,
@@ -517,6 +518,120 @@ test("cancelled Tasks remain materialized while an active Task depends on them",
     "dematerialized_terminal",
   );
   assert.equal(materializationState({ ...target, state: "done" }, [], states), "materialized");
+});
+
+test("evaluateOrdinaryDecisionConvergence and materializationState enforce ordinary convergence and all guards", () => {
+  const ordinary: MaterializationEntityState = {
+      ref: "decision/dec_ORD",
+      kind: "decision",
+      state: "in_effect",
+      decisionClass: "ordinary",
+    },
+    standing: MaterializationEntityState = {
+      ref: "decision/dec_STANDING",
+      kind: "decision",
+      state: "in_effect",
+      decisionClass: "standing_policy",
+    },
+    doneTask: MaterializationEntityState = { ref: "task/task_done", kind: "task", state: "done" },
+    cancelledTask: MaterializationEntityState = { ref: "task/task_cancelled", kind: "task", state: "cancelled" },
+    activeTask: MaterializationEntityState = { ref: "task/task_active", kind: "task", state: "active" },
+    activeChild: MaterializationEntityState = { ref: "decision/dec_CHILD", kind: "decision", state: "in_effect" },
+    retiredChild: MaterializationEntityState = {
+      ref: "decision/dec_CHILD",
+      kind: "decision",
+      state: "outcome_retired",
+    },
+    edge = (source: string, target: string, type: string): MaterializationRelation => ({
+      source,
+      target,
+      type: type as never,
+      state: "active",
+    });
+
+  // 1. Zero derived tasks -> protected (not converged, stays materialized)
+  const zeroTasks = evaluateOrdinaryDecisionConvergence(ordinary, [], new Map([[ordinary.ref, ordinary]]));
+  assert.equal(zeroTasks.converged, false);
+  assert.equal(zeroTasks.reason, "no_derived_tasks");
+  assert.equal(materializationState(ordinary, [], new Map([[ordinary.ref, ordinary]])), "materialized");
+
+  // 2. Active derived/implementing task -> rejected (stays materialized)
+  const withActiveTask = evaluateOrdinaryDecisionConvergence(
+    ordinary,
+    [edge("decision/dec_ORD/CH1", doneTask.ref, "derives"), edge(activeTask.ref, ordinary.ref, "implements")],
+    new Map([
+      [ordinary.ref, ordinary],
+      [doneTask.ref, doneTask],
+      [activeTask.ref, activeTask],
+    ]),
+  );
+  assert.equal(withActiveTask.converged, false);
+  assert.equal(withActiveTask.reason, "active_materialization_holds");
+  assert.deepEqual(withActiveTask.activeHoldRefs, [activeTask.ref]);
+
+  // 3. Active downstream decision -> rejected (stays materialized)
+  const withActiveChild = evaluateOrdinaryDecisionConvergence(
+    ordinary,
+    [edge("decision/dec_ORD/CH1", doneTask.ref, "derives"), edge(activeChild.ref, ordinary.ref, "refines")],
+    new Map([
+      [ordinary.ref, ordinary],
+      [doneTask.ref, doneTask],
+      [activeChild.ref, activeChild],
+    ]),
+  );
+  assert.equal(withActiveChild.converged, false);
+  assert.equal(withActiveChild.reason, "active_materialization_holds");
+  assert.deepEqual(withActiveChild.activeHoldRefs, [activeChild.ref]);
+
+  // 4. Standing policy -> always exempt even when all derived tasks are terminal
+  const standingVerdict = evaluateOrdinaryDecisionConvergence(
+    standing,
+    [edge("decision/dec_STANDING/CH1", doneTask.ref, "derives")],
+    new Map([
+      [standing.ref, standing],
+      [doneTask.ref, doneTask],
+    ]),
+  );
+  assert.equal(standingVerdict.converged, false);
+  assert.equal(standingVerdict.reason, "standing_policy_exempt");
+  assert.equal(
+    materializationState(
+      standing,
+      [edge("decision/dec_STANDING/CH1", doneTask.ref, "derives")],
+      new Map([
+        [standing.ref, standing],
+        [doneTask.ref, doneTask],
+      ]),
+    ),
+    "materialized",
+  );
+
+  // 5. All derived/implementing tasks terminal and no active holds -> converged & dematerialized_terminal
+  const convergedStates = new Map([
+    [ordinary.ref, ordinary],
+    [doneTask.ref, doneTask],
+    [cancelledTask.ref, cancelledTask],
+    [retiredChild.ref, retiredChild],
+  ]);
+  const convergedEdges = [
+    edge("decision/dec_ORD/CH1", doneTask.ref, "derives"),
+    edge(cancelledTask.ref, "decision/dec_ORD/C1", "implements"),
+    edge(retiredChild.ref, ordinary.ref, "refines"),
+  ];
+  const converged = evaluateOrdinaryDecisionConvergence(ordinary, convergedEdges, convergedStates);
+  assert.equal(converged.converged, true);
+  assert.equal(converged.reason, "converged_all_derived_tasks_terminal");
+  assert.deepEqual(converged.derivedTaskRefs, [cancelledTask.ref, doneTask.ref]);
+  assert.equal(materializationState(ordinary, convergedEdges, convergedStates), "dematerialized_terminal");
+
+  // 6. Missing task state fails closed as unsettled_derived_task
+  const unknownTask = evaluateOrdinaryDecisionConvergence(
+    ordinary,
+    [edge("decision/dec_ORD/CH1", "task/task_unknown", "derives")],
+    new Map([[ordinary.ref, ordinary]]),
+  );
+  assert.equal(unknownTask.converged, false);
+  assert.equal(unknownTask.reason, "unsettled_derived_task");
 });
 
 test("active canonical holds defer terminal document retirement without blocking admissions", () => {

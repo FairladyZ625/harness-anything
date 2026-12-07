@@ -7,6 +7,7 @@ import {
 } from "@harness-anything/kernel/internal/domain/decision-admission.ts";
 import {
   activeMaterializationHolds,
+  evaluateOrdinaryDecisionConvergence,
   materializationEntityRef,
   type MaterializationEntityState,
   type MaterializationRelation,
@@ -31,7 +32,16 @@ export function assertDecisionAdmission(db: DatabaseSync, event: DecisionEventV1
   );
 }
 
-export function decisionMaterializationHeld(db: DatabaseSync, decisionId: string, state: string): boolean {
+function loadDecisionMaterializationNeighborhood(
+  db: DatabaseSync,
+  decisionId: string,
+  state: string,
+  decisionClass?: "ordinary" | "standing_policy",
+): {
+  readonly ref: string;
+  readonly relations: readonly MaterializationRelation[];
+  readonly states: ReadonlyMap<string, MaterializationEntityState>;
+} {
   const ref = `decision/${decisionId}`,
     pattern = `${ref}/*`,
     source = queryRows<{
@@ -72,7 +82,9 @@ export function decisionMaterializationHeld(db: DatabaseSync, decisionId: string
     ],
     decisionIds = endpointRefs.flatMap((endpoint) => endpoint.match(/^decision\/([^/]+)$/u)?.[1] ?? []),
     taskIds = endpointRefs.flatMap((endpoint) => endpoint.match(/^task\/(.+)$/u)?.[1] ?? []),
-    states = new Map<string, MaterializationEntityState>([[ref, { ref, state, kind: "decision" }]]);
+    states = new Map<string, MaterializationEntityState>([
+      [ref, { ref, state, kind: "decision", ...(decisionClass ? { decisionClass } : {}) }],
+    ]);
   if (decisionIds.length)
     for (const row of queryRows<{ readonly decision_id: string; readonly state: string }>(
       db,
@@ -91,7 +103,27 @@ export function decisionMaterializationHeld(db: DatabaseSync, decisionId: string
       const endpoint = `task/${row.task_id}`;
       states.set(endpoint, { ref: endpoint, state: row.status, kind: "task" });
     }
+  return { ref, relations, states };
+}
+
+export function decisionMaterializationHeld(db: DatabaseSync, decisionId: string, state: string): boolean {
+  const { ref, relations, states } = loadDecisionMaterializationNeighborhood(db, decisionId, state);
   return activeMaterializationHolds({ ref, state, kind: "decision" }, relations, states).length > 0;
+}
+
+export function ordinaryDecisionConverged(
+  db: DatabaseSync,
+  decisionId: string,
+  state: string,
+  decisionClass: string,
+): boolean {
+  if (state !== "in_effect" || decisionClass !== "ordinary") return false;
+  const { ref, relations, states } = loadDecisionMaterializationNeighborhood(db, decisionId, state, "ordinary");
+  return evaluateOrdinaryDecisionConvergence(
+    { ref, state, kind: "decision", decisionClass: "ordinary" },
+    relations,
+    states,
+  ).converged;
 }
 
 function hasActiveSupersedesRelation(db: DatabaseSync, decisionId: string): boolean {

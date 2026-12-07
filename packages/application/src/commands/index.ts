@@ -1,6 +1,7 @@
 export type * from "./command-ports.ts";
 export * from "./entity-action-write-helpers.ts";
 export * from "./decision-surface-actions.ts";
+export * from "./ordinary-decision-retire-settlement.ts";
 export * from "./fact-supersede-document.ts";
 export * from "./fact-archive-document.ts";
 export * from "./entity-pin-action.ts";

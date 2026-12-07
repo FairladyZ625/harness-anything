@@ -32,7 +32,11 @@ import {
   refreshDecisionDocumentSearch,
 } from "./decision-event-projection.ts";
 import { factMaterializationHeld, reduceFactEvent } from "./fact-event-projection.ts";
-import { decisionMaterializationHeld, refreshMaterializationHolds } from "./decision-projection-admission.ts";
+import {
+  decisionMaterializationHeld,
+  ordinaryDecisionConverged,
+  refreshMaterializationHolds,
+} from "./decision-projection-admission.ts";
 import { terminalDecisionMaterializationStates } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
 import { refreshTaskRelationProjection } from "./task-query-projection.ts";
 import type { EventStreamPort } from "@harness-anything/kernel/internal/ports/task-projection-source.ts";
@@ -357,20 +361,26 @@ function settleTerminalMaterialization(db: DatabaseSync, candidates: readonly st
           ).length > 0;
       if (row) settleDocumentPrefix(db, `facts/${fact}.md`, revision, !terminal || held(ref), false, !!terminal);
     } else if (decision) {
-      const state = queryRows<{ readonly state: string }>(
+      const row = queryRows<{ readonly state: string; readonly decision_class: string }>(
         db,
-        "SELECT state FROM decision WHERE decision_id=?",
+        "SELECT state, decision_class FROM decision WHERE decision_id=?",
         decision,
       )[0];
-      if (state)
+      if (row) {
+        const isTerminalState = (terminalDecisionMaterializationStates as readonly string[]).includes(row.state),
+          isHeld = held(ref),
+          convergedOrdinary =
+            !isTerminalState && !isHeld && ordinaryDecisionConverged(db, decision, row.state, row.decision_class),
+          dematerialize = (isTerminalState && !isHeld) || convergedOrdinary;
         settleDocumentPrefix(
           db,
           `decisions/decision-${decision}/`,
           revision,
-          !(terminalDecisionMaterializationStates as readonly string[]).includes(state.state) || held(ref),
+          !dematerialize,
           true,
-          (terminalDecisionMaterializationStates as readonly string[]).includes(state.state),
+          isTerminalState || convergedOrdinary,
         );
+      }
     } else if (taskId) {
       const task = readSnapshot(db, taskId).task,
         packagePath = queryRows(db, "SELECT package_path FROM task_package WHERE task_id=?", taskId)[0]?.package_path;
@@ -849,6 +859,24 @@ export function initializeTerminalMaterialization(
       db,
       "INSERT INTO projection_maintenance(key,completed_at) VALUES (?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
       key,
+    );
+  }
+  const ordinaryKey = "ordinary-decision-convergence-v1";
+  if (!queryRows(db, "SELECT 1 FROM projection_maintenance WHERE key=?", ordinaryKey).length) {
+    const refs = queryRows<{ ref: string }>(
+      db,
+      "SELECT 'decision/'||decision_id AS ref FROM decision WHERE state='in_effect' AND decision_class='ordinary'",
+    ).map(({ ref }) => ref);
+    if (refs.length) {
+      const revision = Number(
+        queryRows(db, "SELECT watermark FROM projection_meta WHERE singleton=1")[0]?.watermark ?? 0,
+      );
+      settleTerminalMaterialization(db, refs, revision);
+    }
+    runSql(
+      db,
+      "INSERT INTO projection_maintenance(key,completed_at) VALUES (?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+      ordinaryKey,
     );
   }
   const historyKey = "terminal-materialization-history-v1";

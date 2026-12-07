@@ -44,10 +44,13 @@ export type { DecisionCapabilityId, DecisionCapabilityReason } from "./decision-
 export { isTerminalDecisionState } from "./decision-board-projection.ts";
 export {
   activeMaterializationHolds,
+  evaluateOrdinaryDecisionConvergence,
   materializationEntityRef,
   materializationState,
   terminalDecisionMaterializationStates,
   type CanonicalMaterializationState,
+  type OrdinaryDecisionConvergence,
+  type OrdinaryDecisionConvergenceReason,
 } from "./entity-relation.ts";
 export { taskIncludedByNodeMaterializationPolicy, type NodeTaskMaterializationPolicy } from "./task-wip-policy.ts";
 export { actionReceiptGuidance } from "./entity-action-descriptor.ts";

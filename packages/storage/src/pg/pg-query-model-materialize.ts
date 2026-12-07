@@ -68,6 +68,7 @@ import type { PgProjectionEventInput, PgProjectionScope } from "./pg-task-event-
 import type { TaskLifecycleSnapshot } from "@harness-anything/kernel";
 import {
   activeMaterializationHolds,
+  evaluateOrdinaryDecisionConvergence,
   materializationEntityRef,
   terminalDecisionMaterializationStates,
   type MaterializationEntityState,
@@ -558,11 +559,18 @@ async function pgMaterializationEntityState(
   const [kind, id] = ref.split("/"),
     parameters = [scope.tenantId, scope.projectId, scope.policyEpoch, id];
   if (kind === "decision") {
-    const result = await client.query<{ state: string }>(
-      "SELECT value->>'state' AS state FROM ha_decisions WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND decision_id=$4",
+    const result = await client.query<{ state: string; decision_class: string }>(
+      "SELECT value->>'state' AS state, COALESCE(value->>'decisionClass', 'ordinary') AS decision_class FROM ha_decisions WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND decision_id=$4",
       parameters,
     );
-    return result.rows[0] ? { ref, kind, state: result.rows[0].state } : null;
+    return result.rows[0]
+      ? {
+          ref,
+          kind,
+          state: result.rows[0].state,
+          decisionClass: result.rows[0].decision_class as "ordinary" | "standing_policy",
+        }
+      : null;
   }
   if (kind === "task") {
     const taskBuffer = getActivePgTaskSnapshotBuffer(client, scope);
@@ -616,7 +624,11 @@ async function pgIncidentMaterializationRelations(client: PoolClient, scope: PgP
   }));
 }
 
-async function pgMaterializationHeld(client: PoolClient, scope: PgProjectionScope, entity: MaterializationEntityState) {
+async function pgMaterializationNeighborhood(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  entity: MaterializationEntityState,
+) {
   const relations = await pgIncidentMaterializationRelations(client, scope, entity.ref),
     states = new Map<string, MaterializationEntityState>([[entity.ref, entity]]);
   for (const ref of new Set(
@@ -626,7 +638,21 @@ async function pgMaterializationHeld(client: PoolClient, scope: PgProjectionScop
     const state = await pgMaterializationEntityState(client, scope, ref);
     if (state) states.set(ref, state);
   }
+  return { relations, states };
+}
+
+async function pgMaterializationHeld(client: PoolClient, scope: PgProjectionScope, entity: MaterializationEntityState) {
+  const { relations, states } = await pgMaterializationNeighborhood(client, scope, entity);
   return activeMaterializationHolds(entity, relations, states).length > 0;
+}
+
+async function pgOrdinaryDecisionConverged(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  entity: MaterializationEntityState,
+) {
+  const { relations, states } = await pgMaterializationNeighborhood(client, scope, entity);
+  return evaluateOrdinaryDecisionConvergence(entity, relations, states).converged;
 }
 
 /** Endpoint lifecycle and relation updates unlock only their indexed neighborhood, in the accepting transaction. */
@@ -776,13 +802,21 @@ async function settlePgMaterializationCandidates(
   for (const ref of candidates) {
     const state = knownStates?.get(ref) ?? (await pgMaterializationEntityState(client, scope, ref));
     if (!state) continue;
-    const terminal =
-      state.kind === "fact"
-        ? ["archived", "superseded_fact"].includes(state.state)
-        : state.kind === "decision"
-          ? (terminalDecisionMaterializationStates as readonly string[]).includes(state.state)
-          : ["archived", "cancelled"].includes(state.state);
-    if (!terminal && !restoreNonterminal && !(state.kind === "task" && state.state === "done")) continue;
+    const terminalState =
+        state.kind === "fact"
+          ? ["archived", "superseded_fact"].includes(state.state)
+          : state.kind === "decision"
+            ? (terminalDecisionMaterializationStates as readonly string[]).includes(state.state)
+            : ["archived", "cancelled"].includes(state.state),
+      candidateOrdinary =
+        state.kind === "decision" && state.state === "in_effect" && state.decisionClass === "ordinary";
+    if (
+      !terminalState &&
+      !candidateOrdinary &&
+      !restoreNonterminal &&
+      !(state.kind === "task" && state.state === "done")
+    )
+      continue;
     const held = tracker
       ? tracker.hasHoldForOwner(ref)
       : (
@@ -791,6 +825,8 @@ async function settlePgMaterializationCandidates(
             [scope.tenantId, scope.projectId, scope.policyEpoch, ref],
           )
         ).rows.length > 0;
+    const terminal =
+      terminalState || (candidateOrdinary && !held && (await pgOrdinaryDecisionConverged(client, scope, state)));
     const active = !terminal || held,
       model = active ? "document-history" : "document",
       needsDocumentRevisionRefresh = active && (terminal || (state.kind === "task" && state.state === "done"));
