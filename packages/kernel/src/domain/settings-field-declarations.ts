@@ -171,6 +171,7 @@ export const decisionReviewRequirementLevels = ["off", "high", "medium_and_high"
 export type DecisionReviewRequirement = (typeof decisionReviewRequirementLevels)[number];
 export const rolePreferenceFields = ["defaultWorker", "defaultCommander", "defaultReviewer"] as const;
 export const DEFAULT_RESTORE_DRILL_RETENTION = 3;
+const DEFAULT_FLEET_BACKUP_RETENTION = 3;
 /** Archived dispatch streams are kept this many days by default; 0 disables age-based pruning. */
 const DEFAULT_DISPATCH_ARCHIVE_RETENTION_DAYS = 60;
 /** One worktree setup step may run this long before it fails and refuses the start (20 minutes). */
@@ -189,11 +190,12 @@ export const DEFAULT_GUI_REQUEST_TIMEOUT_MS = 30_000;
 export const settingsDefaultsPolicy = {
   id: "settings-defaults",
   ownerRef: "settings",
-  unit: "drills / days / milliseconds",
+  unit: "drills / backups / days / milliseconds",
   bounds:
-    "restoreDrillRetention defaults to 3 (minimum 1); dispatchArchive.retentionDays to 60 (0 disables age deletion); runtime.providerHandshakeTimeoutMs to 30000 (minimum 1000); gui.connectTimeoutMs to 2000 (minimum 100); gui.requestTimeoutMs to 30000 (minimum 1000). Repository or machine settings override each default.",
+    "restoreDrillRetention and fleetBackup.retentionCount default to 3 (minimum 1 each); dispatchArchive.retentionDays to 60 (0 disables age deletion); runtime.providerHandshakeTimeoutMs to 30000 (minimum 1000); gui.connectTimeoutMs to 2000 (minimum 100); gui.requestTimeoutMs to 30000 (minimum 1000). Repository or machine settings override each default.",
   defaultValue: {
     restoreDrills: DEFAULT_RESTORE_DRILL_RETENTION,
+    fleetBackups: DEFAULT_FLEET_BACKUP_RETENTION,
     dispatchArchiveDays: DEFAULT_DISPATCH_ARCHIVE_RETENTION_DAYS,
     providerHandshakeMs: DEFAULT_PROVIDER_HANDSHAKE_TIMEOUT_MS,
     guiConnectMs: DEFAULT_GUI_CONNECT_TIMEOUT_MS,
@@ -209,6 +211,8 @@ export const settingsDefaultsPolicy = {
   ],
   sources: [
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_RESTORE_DRILL_RETENTION:f65d4c03fdb23816ffc6f1153afe26bb",
+    "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_FLEET_BACKUP_RETENTION:8bb86bb78c7570a529df80eee34edf7e",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/fleet/disaster-backup-store.ts#pullDisasterBackup:7c11c5327959e3da0a4d879999b8148f",
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_DISPATCH_ARCHIVE_RETENTION_DAYS:99044643ea5103c4d70c595b2ab8312e",
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_PROVIDER_HANDSHAKE_TIMEOUT_MS:40d13c1ad89cc55da9a028bd8b3cb724",
     "policy:packages/kernel:packages/kernel/src/domain/settings-field-declarations.ts#DEFAULT_GUI_CONNECT_TIMEOUT_MS:f10559f5268a3f8d142490901ca1b9d1",
@@ -1053,6 +1057,42 @@ export const SETTINGS_FIELD_DECLARATIONS = Object.freeze([
     group: "storage-backup",
     action: { field: "storageBackupExecutionLimitMs", type: "number" },
     cli: { name: "--storage-backup-execution-limit-ms", kind: "single", regex: "^[1-9][0-9]{4,}$" },
+  }),
+  defineSettingsField({
+    path: ["fleetBackup", "enabled"],
+    ownership: local,
+    valueKind: "boolean",
+    defaultValue: false,
+    description: "Whether this node is configured for the Fleet backup role.",
+    effect: "Records the role on this node and repository only.",
+    group: "storage-backup",
+    action: { field: "fleetBackupEnabled", type: "boolean" },
+    cli: { name: "--fleet-backup-enabled", kind: "single", enum: ["true", "false"] },
+  }),
+  defineSettingsField({
+    path: ["fleetBackup", "retentionCount"],
+    ownership: local,
+    valueKind: "integer",
+    defaultValue: DEFAULT_FLEET_BACKUP_RETENTION,
+    minimum: 1,
+    description: "Number of complete Fleet backup cuts to retain on this node.",
+    effect: "Stores this node's desired retention count.",
+    group: "storage-backup",
+    action: { field: "fleetBackupRetentionCount", type: "number" },
+    cli: { name: "--fleet-backup-retention-count", kind: "single", regex: "^[1-9][0-9]*$" },
+  }),
+  defineSettingsField({
+    path: ["fleetBackup", "encryptionKeyEnv"],
+    ownership: local,
+    valueKind: "string",
+    defaultValue: undefined,
+    optional: true,
+    pattern: "^[A-Za-z_][A-Za-z0-9_]*$",
+    description: "Name of the environment variable for this node's Fleet backup key.",
+    effect: "Stores the variable name on this node.",
+    group: "storage-backup",
+    action: { field: "fleetBackupEncryptionKeyEnv", type: "string" },
+    cli: { name: "--fleet-backup-encryption-key-env", kind: "single" },
   }),
   defineSettingsField({
     path: ["restoreDrillRetention"],

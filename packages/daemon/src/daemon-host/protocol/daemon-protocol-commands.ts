@@ -1571,6 +1571,22 @@ export { interactiveRpcMethods, providerMethods, runtimeInstanceAuthMethods, run
 
 export const fleetProtocolMethods = Object.freeze([
   {
+    id: "daemon.fleet.edge.backup.pull",
+    phase: "Fleet-Wiring",
+    method: "daemon.fleet.edge.backup.pull",
+    requiresRepo: false,
+    params: shape({ payload: shape({ repoId: "string", workspaceRoot: "string" }) }),
+  },
+  {
+    id: "daemon.fleet.edge.backup.restore",
+    phase: "Fleet-Wiring",
+    method: "daemon.fleet.edge.backup.restore",
+    requiresRepo: false,
+    params: shape({
+      payload: shape({ repoId: "string", workspaceRoot: "string", isolationRoot: "string", manifestSha256: "string?" }),
+    }),
+  },
+  {
     id: "daemon.fleet.center.start",
     phase: "Fleet-Wiring",
     method: "daemon.fleet.center.start",

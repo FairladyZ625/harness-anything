@@ -137,6 +137,29 @@ test("Settings CLI forwards --gates-from-document as a boolean action field", ()
   assert.equal(parseThinCommand(["settings", "update", "--gates-from-document", "ci"]).ok, false);
 });
 
+test("Settings CLI parses the node-local Fleet backup fields", () => {
+  const parsed = parseThinCommand([
+    "settings",
+    "update",
+    "--fleet-backup-enabled",
+    "true",
+    "--fleet-backup-retention-count",
+    "5",
+    "--fleet-backup-encryption-key-env",
+    "HA_TEST_FLEET_BACKUP_KEY",
+  ]);
+  assert.equal(parsed.ok, true);
+  if (parsed.ok)
+    assert.deepEqual(parsed.command.action, {
+      kind: "settings-update",
+      fleetBackupEnabled: true,
+      fleetBackupRetentionCount: 5,
+      fleetBackupEncryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY",
+    });
+  assert.equal(parseThinCommand(["settings", "update", "--fleet-backup-retention-count", "0"]).ok, false);
+  assert.equal(parseThinCommand(["settings", "update", "--fleet-backup-encryption-key-env", "invalid-name"]).ok, false);
+});
+
 test("Settings CLI rejects retired CI and permission switches while preserving credential mode", () => {
   for (const [flag, value] of [
     ["--ci-workflows", "ci"],

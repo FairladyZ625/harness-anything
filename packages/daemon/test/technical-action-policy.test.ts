@@ -147,7 +147,8 @@ test("policy metadata from both production providers omits technical actions and
     // task_ee311f26260dffe0cb9b81d579 (dec_A7A88E2079CA1DE548234A6CC3): Commander PR 3 retires squad-run & squad-cancel (199 -> 197).
     // task_204f69de81190a1cfe94bc04aa: opt-in ha edge auto-upgrade (197 -> 198).
     // task_ea455c1073c11c23c40de1fafb: resident CEO reset-session (198 -> 199).
-    assert.equal(actions.length, 199);
+    // task_9e36029863da238e2854384992: Fleet disaster backup pull/restore (199 -> 201).
+    assert.equal(actions.length, 201);
     assert.ok(actions.includes("dossier-synthesize"));
     for (const scope of technicalScopes) assert.equal(actions.includes(scope), false, scope);
     for (const scope of business.scopes) assert.equal(actions.includes(scope), true, scope);

@@ -403,6 +403,9 @@ describe("设置页按用途分组并逐项解释", () => {
     expect(fields.filter(({ field }) => field.startsWith("walFlush"))).toEqual([]);
     expect(fields.filter((row) => row.group === "storage-backup").map(({ field }) => field)).toEqual([
       "storageBackupExecutionLimitMs",
+      "fleetBackupEnabled",
+      "fleetBackupRetentionCount",
+      "fleetBackupEncryptionKeyEnv",
       "restoreDrillRetention",
     ]);
   });

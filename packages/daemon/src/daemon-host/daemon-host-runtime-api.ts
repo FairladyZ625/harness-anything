@@ -1,6 +1,7 @@
 import path from "node:path";
 import { daemonRpcCommandTopology } from "./rpc-command-routing.ts";
 import { readFileSync } from "node:fs";
+import { runEdgeDisasterBackup, type EdgeDisasterBackupRequest } from "./fleet/disaster-backup-client.ts";
 import { fleetEdgeConfigDir, readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { resolveBoundAccessToken } from "./daemon-host-binding.ts";
 import { createFleetReplicaAccessTokenReader } from "./fleet/replica-token.ts";
@@ -1032,6 +1033,31 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           releaseCertificates?.();
           centerStarting = false;
         }
+      },
+      edgeDisasterBackup: async (payload, auth) => {
+        context.localOnly(auth);
+        const request = payload as unknown as EdgeDisasterBackupRequest,
+          registered = readDaemonRegistry({ userRoot: context.input.userRoot }).repos.find(
+            (repo) => repo.repoId === request.repoId && repo.state === "enabled" && repo.mode === "remote-edge",
+          );
+        if (
+          !registered?.canonicalRoot ||
+          canonicalRoot(registered.canonicalRoot) !== canonicalRoot(request.workspaceRoot)
+        )
+          throw context.hostCodedError(
+            "repo_mode_read_only",
+            "Fleet disaster backup requires the matching enabled remote-edge registration.",
+          );
+        if (request.operation === "restore") {
+          if (!path.isAbsolute(request.isolationRoot) || request.isolationRoot.includes("\0"))
+            throw context.hostCodedError(
+              "invalid_field",
+              "Provide an absolute isolation directory for the recovery drill.",
+            );
+          if (request.manifestSha256 !== undefined && !/^[0-9a-f]{64}$/u.test(request.manifestSha256))
+            throw context.hostCodedError("invalid_field", "The manifest digest must be a hexadecimal SHA-256.");
+        }
+        return runEdgeDisasterBackup({ userRoot: context.input.userRoot, request, signal: auth.connectionSignal });
       },
       edgeSync: async (payload, auth) => {
         const request = payload as unknown as FleetEdgeSyncRequest["payload"] & {

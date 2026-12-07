@@ -8,6 +8,22 @@
         "order": 0
       }
     ],
+    "daemon-fleet-edge-backup-pull": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/disaster-backup-client.ts#runEdgeDisasterBackup:7b1042e7ce7b15540cc3a97bb70a201a:2",
+        "route": "daemon-fleet-edge-backup-pull",
+        "role": "support",
+        "order": 0
+      }
+    ],
+    "daemon-fleet-edge-backup-restore": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/disaster-backup-client.ts#runEdgeDisasterBackup:7b1042e7ce7b15540cc3a97bb70a201a",
+        "route": "daemon-fleet-edge-backup-restore",
+        "role": "support",
+        "order": 0
+      }
+    ],
     "daemon-local-state": [
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-center-admission.ts#syncFleetEdgeMirror.advise:5e760bf72f2e4e84a5d8c4f6eddc5d65",

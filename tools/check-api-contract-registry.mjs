@@ -38,6 +38,8 @@ const expectedMethods = Object.freeze([
 // The fleet channel is part of the same closed RPC surface: every daemon-side
 // fleet handler must be declared here with a validated params shape.
 const expectedFleetMethods = Object.freeze([
+  { method: "daemon.fleet.edge.backup.pull" },
+  { method: "daemon.fleet.edge.backup.restore" },
   { method: "daemon.fleet.center.start" },
   { method: "daemon.fleet.center.read" },
   { method: "daemon.fleet.center.external-address.read" },

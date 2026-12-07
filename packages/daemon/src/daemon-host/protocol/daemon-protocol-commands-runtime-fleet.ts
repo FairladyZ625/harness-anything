@@ -966,6 +966,38 @@ export const runtimeFleetProtocolCommands = Object.freeze([
       ),
     ],
   }),
+  defineHostAdminCommand({
+    id: "daemon-fleet-edge-backup-pull",
+    hostAuthority: "local-transport",
+    phase: "Fleet-Wiring",
+    path: ["daemon", "fleet", "edge", "backup-pull"],
+    summary: "Pull and retain an encrypted disaster backup on an approved edge.",
+    method: "daemon.fleet.edge.backup.pull",
+    inputs: [
+      cliInput("--root", "single", false, { code: "invalid_field" }, { pathKind: "host-path" }),
+      cliInput("--repo", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+    ],
+  }),
+  defineHostAdminCommand({
+    id: "daemon-fleet-edge-backup-restore",
+    hostAuthority: "local-transport",
+    phase: "Fleet-Wiring",
+    path: ["daemon", "fleet", "edge", "backup-restore"],
+    summary: "Stage a verified edge disaster backup for an isolated recovery drill.",
+    method: "daemon.fleet.edge.backup.restore",
+    inputs: [
+      cliInput("--root", "single", false, { code: "invalid_field" }, { pathKind: "host-path" }),
+      cliInput("--repo", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+      cliInput("--isolation-root", "single", true, { code: "missing_field" }, { pathKind: "host-path" }),
+      cliInput(
+        "--manifest-sha256",
+        "single",
+        false,
+        { code: "invalid_field" },
+        { pathKind: "non-path", regex: "^[a-f0-9]{64}$" },
+      ),
+    ],
+  }),
 ] as const);
 
 const scheduleIdInput = () =>
