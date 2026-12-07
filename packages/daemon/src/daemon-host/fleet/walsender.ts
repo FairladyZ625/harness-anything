@@ -1,6 +1,8 @@
 import type { ReplicaSyncPhase } from "./replica-status.ts";
 import { readReplicationPage, REPOINT_RESUME_ONLY } from "./repoint-lineage.ts";
 import { createReadStream } from "node:fs";
+import { promisify } from "node:util";
+import { constants, zstdCompress } from "node:zlib";
 import {
   replicationCommitBytes,
   replicationCommitChunks,
@@ -25,10 +27,13 @@ import {
   REPLICATION_OBJECT_PACK_MAX_BYTES,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
+  SNAPSHOT_OBJECT_PACK_ZSTD_CAPABILITY,
   SNAPSHOT_RESUME_CAPABILITY,
   type ReplicationFrame,
   type ReplicationPeer,
 } from "../../fleet-sync/fleet/protocol.ts";
+
+const compressPack = promisify(zstdCompress);
 
 export interface ReplicationSource {
   readonly authorize?: () => Promise<void>;
@@ -188,6 +193,7 @@ export async function runWalSender(input: {
   const supportsSnapshotResume = start.capabilities?.includes(SNAPSHOT_RESUME_CAPABILITY) ?? false;
   const supportsBinaryWire = start.capabilities?.includes(SNAPSHOT_BINARY_WIRE_CAPABILITY) ?? false;
   const supportsObjectPack = start.capabilities?.includes(SNAPSHOT_OBJECT_PACK_CAPABILITY) ?? false;
+  const supportsPackZstd = start.capabilities?.includes(SNAPSHOT_OBJECT_PACK_ZSTD_CAPABILITY) ?? false;
   const supportsBaseBackupV4 = start.capabilities?.includes(BASEBACKUP_V4_CAPABILITY) ?? false;
   const supportsObjectManifestTotals = start.capabilities?.includes(OBJECT_MANIFEST_TOTALS_CAPABILITY) ?? false;
   const wireChunkBytes = supportsBinaryWire ? REPLICATION_BINARY_CHUNK_BYTES : REPLICATION_CHUNK_BYTES;
@@ -298,8 +304,7 @@ export async function runWalSender(input: {
               let groupPayloadBytes = 0;
               const flushPack = async () => {
                 if (group.length === 0) return;
-                const totalBytes = group.reduce((sum, entry) => sum + 72 + entry.size, 0);
-                await peer.send({ type: "replica.objects.pack", totalBytes, count: group.length });
+                const uncompressedBytes = groupPayloadBytes;
                 const pack = group;
                 const progress = (bytesSent: number) =>
                   input.onActivity?.("sending_objects", {
@@ -309,23 +314,35 @@ export async function runWalSender(input: {
                     totalObjects: Math.max(totalObjects, objectsSent),
                   });
                 progress(0);
-                await sendBytes(
-                  peer,
-                  streamObjectPack(pack, source.object, signal, (bytesSent) => {
+                const header = { type: "replica.objects.pack" as const, count: pack.length };
+                // A single oversized object can still stream on the raw path.
+                if (supportsPackZstd && uncompressedBytes <= REPLICATION_OBJECT_PACK_MAX_BYTES) {
+                  const raw = Buffer.allocUnsafe(uncompressedBytes);
+                  let offset = 0;
+                  for await (const chunk of streamObjectPack(pack, source.object, signal)) {
+                    raw.set(chunk, offset);
+                    offset += chunk.byteLength;
+                  }
+                  const compressed = await compressPack(raw, { params: { [constants.ZSTD_c_checksumFlag]: 1 } });
+                  assertOwner();
+                  const wire = compressed.length < raw.length ? compressed : raw;
+                  await peer.send(
+                    wire === compressed
+                      ? { ...header, totalBytes: wire.length, encoding: "zstd", uncompressedBytes }
+                      : { ...header, totalBytes: wire.length },
+                  );
+                  await sendBytes(peer, [wire], signal, undefined, 0, supportsBinaryWire);
+                  objectsSent += pack.length;
+                  progress(uncompressedBytes);
+                } else {
+                  await peer.send({ ...header, totalBytes: uncompressedBytes });
+                  const chunks = streamObjectPack(pack, source.object, signal, (bytesSent) => {
                     objectsSent += 1;
-                    input.onActivity?.("sending_objects", {
-                      bytesSent: objectBytesSent + bytesSent,
-                      totalBytes: Math.max(totalObjectBytes, objectBytesSent + bytesSent),
-                      objectsSent,
-                      totalObjects: Math.max(totalObjects, objectsSent),
-                    });
-                  }),
-                  signal,
-                  (bytesSent) => progress(bytesSent),
-                  0,
-                  supportsBinaryWire,
-                );
-                objectBytesSent += totalBytes;
+                    progress(bytesSent);
+                  });
+                  await sendBytes(peer, chunks, signal, progress, 0, supportsBinaryWire);
+                }
+                objectBytesSent += uncompressedBytes;
                 await peer.send({ type: "replica.objects.pack.end" });
                 group = [];
                 groupPayloadBytes = 0;
