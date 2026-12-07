@@ -38,6 +38,7 @@ import type { RepoCellBinding, RepoTaskAction, TaskAuthorizationMetadata } from 
 import { authorizationFetch } from "./tls-ca-certificate.ts";
 
 const repositoryTarget: EntityRef = "settings/repository";
+const unattendedApprovalActions = new Set(["task-review-execution", "task-review-consent", "task-complete"]);
 
 /** Resolve the provider-neutral credential carried by the authenticated repository request. */
 export function onlineAuthorizationCredential(input: { readonly binding: RepoCellBinding }) {
@@ -173,7 +174,71 @@ export async function evaluateOnlinePersonAction(input: {
     result.authority,
     input.action,
   );
-  return decision;
+  return constrainDecisionByDevice(input, decision, resourceAncestors);
+}
+
+async function constrainDecisionByDevice(
+  input: {
+    readonly credential: NonNullable<ReturnType<typeof onlineAuthorizationCredential>>;
+    readonly binding: RepoCellBinding;
+    readonly envelope: ReturnType<typeof composeDurableActionEnvelope>;
+    readonly action: string;
+    readonly resource: AuthorizationResource;
+    readonly fetchPort?: typeof fetch;
+  },
+  decision: AuthorizationDecision,
+  resourceAncestors: readonly AuthorizationResource[],
+): Promise<AuthorizationDecision> {
+  if (decision.outcome === "denied") return decision;
+  if (input.binding.executionPrincipal && unattendedApprovalActions.has(input.envelope.kind))
+    return deviceDenied(decision, "unattended_approval_forbidden", "Run this approval or completion from a signed-in person session.");
+  if (typeof input.binding.source !== "object" || input.binding.source.kind !== "node") return decision;
+  if (!input.credential.center)
+    return deviceDenied(decision, "device_policy_unavailable", "Reconnect to the center to evaluate this device's limits.");
+  const center = await input.credential.center(),
+    node = await center.provider.readNode(center.accessToken, input.binding.source.nodeId);
+  if (!node)
+    return deviceDenied(decision, "device_unknown", "Ask the device owner to register this device with the center.");
+  const limits = node.limits;
+  if (!limits) return decision;
+  if (limits.forbiddenActions.includes(input.envelope.kind) || limits.forbiddenActions.includes(input.action))
+    return deviceDenied(decision, "device_action_forbidden", `Ask the device owner to review the ${input.envelope.kind} device restriction.`);
+  if (input.resource.kind !== "fleet") {
+    const repoId = input.resource.repoId;
+    if (limits.allowedRepositories.length > 0 && !limits.allowedRepositories.includes(repoId))
+      return deviceDenied(decision, "device_repository_forbidden", "Ask the device owner to allow this repository.");
+    if (limits.allowedWorkRefs.length > 0) {
+      const workRefs = [input.resource, ...resourceAncestors]
+        .filter((resource): resource is Extract<AuthorizationResource, { kind: "entity" }> => resource.kind === "entity")
+        .map((resource) => resource.entityRef)
+        .filter((ref) => ref.startsWith("work/"));
+      if (!workRefs.some((ref) => limits.allowedWorkRefs.includes(ref)))
+        return deviceDenied(decision, "device_work_forbidden", "Run this action within a Work allowed by the device owner.");
+    }
+  }
+  const owner = await center.provider.authorizePerson({
+    adminAccessToken: center.accessToken,
+    personId: node.personId,
+    action: input.action,
+    resource: input.resource,
+    resourceAncestors,
+  });
+  return owner.outcome === "allowed"
+    ? decision
+    : deviceDenied(decision, "device_owner_permission_required", "Ask the device owner to obtain this action permission before using the device.");
+}
+
+function deviceDenied(
+  decision: AuthorizationDecision,
+  reasonCode: string,
+  nextAction: string,
+): AuthorizationDecision {
+  return Object.freeze({
+    ...decision,
+    outcome: "denied",
+    reasonCodes: Object.freeze([...decision.reasonCodes, reasonCode]),
+    nextActions: Object.freeze([...decision.nextActions, nextAction]),
+  });
 }
 
 /**
@@ -228,8 +293,13 @@ export async function evaluateOnlinePersonActionBatch(input: {
       result.authority,
       input.action,
     );
-    lastDecision = decision;
-    if (decision.outcome === "denied") return decision;
+    const constrained = await constrainDecisionByDevice(
+      { ...input, envelope: target.envelope, resource: target.resource },
+      decision,
+      ancestorsByTarget[index]!,
+    );
+    lastDecision = constrained;
+    if (constrained.outcome === "denied") return constrained;
   }
   return lastDecision!;
 }

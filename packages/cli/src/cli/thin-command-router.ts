@@ -118,7 +118,7 @@ function parseEdgeJoin(
 const RBAC_STRING_FLAGS = (
   "--operation --mode --url --realm --client-id --backup-dir --expected-version --operation-id " +
   "--listen-address --hostname --certificate-file --certificate-key-file --certificate-mode " +
-  "--team-id --team-name --node-id --platform --person-id --group-id --resource --username --email --display-name"
+  "--team-id --team-name --node-id --platform --person-id --group-id --resource --username --email --display-name --limits"
 ).split(" ");
 
 function camelCaseFlag(flag: string): string {
@@ -153,6 +153,20 @@ function parseRbacBootstrap(
       "session-lifetime-set needs --expected-version. Run ha bootstrap --operation session-lifetime first and pass its version.",
       json,
     );
+  let deviceLimits: unknown;
+  if (operation === "device-limits-set") {
+    if (!f.one.get("--expected-version") || !f.one.get("--node-id") || !f.one.get("--limits"))
+      return rejected(
+        "missing_field",
+        "device-limits-set requires --node-id, --expected-version from device-list, and --limits <json>. Read current limits with ha bootstrap --operation device-list.",
+        json,
+      );
+    try {
+      deviceLimits = JSON.parse(f.one.get("--limits")!);
+    } catch {
+      return rejected("invalid_field", "--limits must be a JSON object.", json);
+    }
+  }
   const administratorFields = ["--username", "--email", "--display-name", "--person-id", "--password-file"];
   if (operation === "bootstrap-admin" && administratorFields.some((flag) => !f.one.get(flag)))
     return rejected("missing_field", `First administrator creation requires ${administratorFields.join(", ")}.`, json);
@@ -188,6 +202,7 @@ function parseRbacBootstrap(
       ...(f.one.get("--seconds") ? { sessionLifetimeSeconds: Number(f.one.get("--seconds")) } : {}),
       ...(f.one.get("--port") ? { port: Number(f.one.get("--port")) } : {}),
       ...(f.one.get("--password-file") ? { passwordFile: path.resolve(f.one.get("--password-file")!) } : {}),
+      ...(deviceLimits === undefined ? {} : { limits: deviceLimits }),
       // The daemon writes the file, so it is told where the caller's relative path points.
       ...(f.one.get("--credential-file") ? { credentialFile: path.resolve(f.one.get("--credential-file")!) } : {}),
       ...edgeJoinFields(f),

@@ -168,6 +168,38 @@ test("ha bootstrap routes managed lifecycle options to the daemon", () => {
   });
 });
 
+test("ha bootstrap configures device limits from the owner-visible node version", () => {
+  const limits = JSON.stringify({
+      forbiddenActions: ["task-review-consent", "task-complete"],
+      allowedRepositories: ["repo-a"],
+      allowedWorkRefs: ["work/release"],
+    }),
+    parsed = parseThinCommand(
+      [
+        "bootstrap",
+        "--operation",
+        "device-limits-set",
+        "--node-id",
+        "edge-a",
+        "--expected-version",
+        "3",
+        "--limits",
+        limits,
+      ],
+      "/repo",
+    );
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(parsed.command.method, "daemon.rbac.manage");
+  assert.deepEqual(parsed.command.action, {
+    kind: "rbac-bootstrap",
+    operation: "device-limits-set",
+    nodeId: "edge-a",
+    expectedVersion: "3",
+    limits: JSON.parse(limits),
+  });
+});
+
 test("ha bootstrap exposes edge invitation, status, list, and revoke operations on the daemon route", () => {
   const created = parseThinCommand(
     [

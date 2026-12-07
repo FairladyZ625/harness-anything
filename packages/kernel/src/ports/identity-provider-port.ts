@@ -33,6 +33,7 @@ export interface AuthorizationNode {
   readonly state: AccessStatus.AuthorizationNodeState;
   readonly revision: number;
   readonly revocation: "complete" | "pending";
+  readonly limits?: import("../domain/device-authorization-limits.ts").DeviceAuthorizationLimits;
 }
 
 export interface AuthorizationPermissionDecision {

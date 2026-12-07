@@ -9,6 +9,7 @@ import {
   encodeAuthorizationResource,
   stableStringify,
   sha256Text,
+  validateDeviceAuthorizationLimits,
 } from "@harness-anything/kernel";
 import type {
   AuthorizationProvider,
@@ -217,6 +218,11 @@ export class AccessAdminService {
   }
 
   async run(request: AccessAdminRequest, requester?: string): Promise<Record<string, unknown>> {
+    if (request.operation === "device-limits-set" && requester !== undefined)
+      throw coded(
+        "unattended_device_limits_forbidden",
+        "An execution credential cannot widen device limits. Ask the device owner to confirm the exact change from a signed-in session.",
+      );
     if (request.operation === "repository-members") {
       if (requester !== undefined)
         throw coded("authorization_denied", "The repository member directory requires a signed-in person.");
@@ -277,6 +283,7 @@ export class AccessAdminService {
       case "device-pause":
       case "device-resume":
       case "device-remove":
+      case "device-limits-set":
         return this.#mutate(request, actor, (session) => this.#planDevice(session, request, actor));
       case "device-logout-all":
         return this.#logoutDevices(request, actor);
@@ -1025,6 +1032,9 @@ ${JSON.stringify(planned.preview, null, 2)}`,
         state,
         revision: node.revision + 1,
         ...(request.operation === "device-rename" ? { displayName: text(request.displayName, "displayName") } : {}),
+        ...(request.operation === "device-limits-set"
+          ? { limits: validateDeviceAuthorizationLimits(request.limits) }
+          : {}),
       };
     return {
       expect: { kind: "node", nodeId, version: nodeVersion(next), state },
