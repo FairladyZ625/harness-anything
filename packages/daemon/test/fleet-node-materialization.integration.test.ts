@@ -120,8 +120,8 @@ test(
     const backupSettingsFile = resolveHarnessLayout(one.edgeRoot).settingsLocalPath;
     const beforeBackup = readFileSync(backupSettingsFile, "utf8");
     const noKey = await one.command({ kind: "settings-update", fleetBackupEnabled: true });
-    assert.equal(noKey.outcome, "op_rejected");
-    assert.equal(noKey.code, "invalid_field");
+    assert.equal(noKey.outcome, "op_rejected", JSON.stringify(noKey));
+    assert.equal(noKey.code, "invalid_field", JSON.stringify(noKey));
     assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
     const mixed = await one.command({ kind: "settings-update", fleetBackupEnabled: false, reviewReturnBudget: 3 });
     assert.equal(mixed.outcome, "op_rejected");

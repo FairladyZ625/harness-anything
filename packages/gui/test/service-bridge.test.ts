@@ -416,6 +416,7 @@ test("GUI client reaches every shipped read through a real resident daemon", asy
       worktree: { setup: [], setupStepTimeoutMs: 20 * 60 * 1000 },
       schedule: { admissionWindowMs: 60_000 },
       storage: { backupExecutionLimitMs: 30 * 60_000 },
+      fleetBackup: { enabled: false, retentionCount: 3 },
       // task_40b31221b5b2a7eb539515dcf2: archived dispatch records default to 60 days, no size cap.
       dispatchArchive: { retentionDays: 60, retentionBytes: 0 },
       gui: { connectTimeoutMs: 2_000, requestTimeoutMs: 30_000, terminalBrowser: "embedded" },
@@ -474,6 +475,7 @@ test("GUI client reaches every shipped read through a real resident daemon", asy
       locale: "zh-CN",
       nodeTaskMaterializationPolicy: "include_done",
       gui: { connectTimeoutMs: 2000, requestTimeoutMs: 30000, terminalBrowser: "embedded" },
+      fleetBackup: { enabled: false, retentionCount: 3 },
     });
     assert.match(harnessYaml, /wipLimit: 30/u);
     const observability = parseDaemonReadResult("observe.tail", results.get("observe.tail"));

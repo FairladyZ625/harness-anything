@@ -342,6 +342,7 @@ export function makeRepoCellCommandRunner(
         replaceAfterPublication = false;
       const recordRejection = (receipt: WriteReceipt): WriteReceipt => {
         if (receipt.outcome !== "op_rejected") return receipt;
+        if (context.mode === "remote-edge") return receipt;
         const rejectionCode = receipt.code ?? "operation_rejected",
           envelope = normalizeCommandEnvelope({
             workspaceId: context.input.repoId,
