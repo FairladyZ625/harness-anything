@@ -52,6 +52,8 @@ import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { dispatchTaskReview, prepareTaskReviewDispatch } from "./task-review-dispatch.ts";
 import { isAuthoredTreeUnmaterialized, settleAuthoredMaterialization } from "./repo-cell-materialization.ts";
 import { parseFactStillHoldsAttestations } from "./repo-cell-task-progress.ts";
+import { taskCompleteCarriesDocumentChanges } from "./protocol/daemon-protocol-commands.ts";
+import { stripRecycledActionDocChanges } from "./doc-sync-actions.ts";
 
 const taskWritesWithProjectionSpecificNotFound = new Set(["task-annotate", "task-attest", "task-declare-executor"]);
 
@@ -640,19 +642,23 @@ export function makeRepoCellCommandRunner(
             const submissionSteps: WriteReceipt[] = [];
             const targetSnapshot =
               action.kind === "task-complete" ? context.projection.read(action.taskId as string).snapshot : null;
-            if (
+            const autoSettle =
               action.kind === "task-complete" &&
               authorization.outcome === "allowed" &&
-              !action.resolvedBy &&
-              (targetSnapshot?.task?.status === "planned" || targetSnapshot?.task?.status === "active") &&
-              !targetSnapshot.executions.some((execution) => execution.state === "submitted" && execution.submission)
-            ) {
+              taskCompleteCarriesDocumentChanges(action, targetSnapshot);
+            if (autoSettle) {
               parseFactStillHoldsAttestations(context, action.factHolds);
-              const settlementAction = { kind: "task-settle", taskId: action.taskId as string },
+              const taskId = action.taskId as string,
+                settlementAction = {
+                  kind: "task-settle",
+                  taskId,
+                  ...(Array.isArray(action.docChanges) ? { docChanges: action.docChanges } : {}),
+                  ...(action.mirrorBaseCut === undefined ? {} : { mirrorBaseCut: action.mirrorBaseCut }),
+                },
                 reviewAction =
                   typeof action.reviewer === "string"
-                    ? { ...settlementAction, reviewer: action.reviewer }
-                    : settlementAction,
+                    ? { kind: "task-settle", taskId, reviewer: action.reviewer }
+                    : { kind: "task-settle", taskId },
                 preparedSettlement = await readBeforeWriteQueue(
                   context,
                   settlementAction,
@@ -670,7 +676,8 @@ export function makeRepoCellCommandRunner(
                 undefined,
                 false,
               );
-              if (settlement.outcome !== "applied" && settlement.outcome !== "no_changes")
+              if (settlement.outcome !== "applied" && settlement.outcome !== "no_changes") {
+                if (Array.isArray(action.docChanges)) stripRecycledActionDocChanges(context, action);
                 return async () => ({
                   ...settlement,
                   next: [
@@ -680,6 +687,7 @@ export function makeRepoCellCommandRunner(
                     },
                   ],
                 });
+              }
               submissionSteps.push(
                 settlement.outcome === "applied"
                   ? ((await continueSubmittedTask(
@@ -710,7 +718,7 @@ export function makeRepoCellCommandRunner(
                 : [];
             return async (nextAction, nextBinding) => {
               const receipt = await context.executeAction(
-                nextAction,
+                autoSettle ? stripRecycledActionDocChanges(context, nextAction) : nextAction,
                 consentAuthorization
                   ? { ...nextBinding, taskConsentAuthorizationDecision: consentAuthorization }
                   : nextBinding,

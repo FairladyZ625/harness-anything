@@ -18,6 +18,7 @@ import {
   sha256Bytes,
   sha256Text,
   type TaskProjectionQueries,
+  type TaskLifecycleSnapshot,
   type MaterializationRequest,
 } from "@harness-anything/kernel";
 import { nodeMaterializationPolicyForMode } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
@@ -314,6 +315,25 @@ export function readFleetMirrorTaskIndexDocuments(
         }
         return result;
       });
+    } finally {
+      reader.close();
+    }
+  });
+}
+
+/**
+ * Read the local fleet mirror's projected task lifecycle snapshot for `taskId` so edge
+ * forwarding decisions can inspect whether `task-complete` needs to upload working-tree docs.
+ */
+export function readFleetMirrorTaskSnapshot(viewDir: string, taskId: string): TaskLifecycleSnapshot | null {
+  return withReplicaGeneration(viewDir, (generation) => {
+    if (!generation) return null;
+    const reader = makeTaskProjectionReader({
+      rootDir: generation.rootDir,
+      projectionPath: generation.projectionPath,
+    });
+    try {
+      return reader.withSession((projection) => projection.read(taskId).snapshot);
     } finally {
       reader.close();
     }

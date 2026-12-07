@@ -22,6 +22,7 @@ import {
   declaredRelationTriples,
   executionExecutorDeclarationCandidates,
   getExecutableEntityAction,
+  isHistoricalTaskCleanupAction,
   leaseIsEffective,
   lifecycleDocumentPaths,
   parseDocWriteIntent,
@@ -33,7 +34,13 @@ import { runPresetAction } from "@harness-anything/preset";
 import { compiledArtifactKinds, resolveEntityReadKind } from "./artifact-entity-action.ts";
 import { distillPromotionAction, prepareDistillCandidate, readDistillEntity } from "./distill-actions.ts";
 import { runEntityDocumentRematerialize } from "./entity-document-rematerialize.ts";
-import { isDocAction, recycleClaims, runArtifactAdd, runDocAction } from "./doc-sync-actions.ts";
+import {
+  isDocAction,
+  recycleClaims,
+  runArtifactAdd,
+  runDocAction,
+  stripRecycledActionDocChanges,
+} from "./doc-sync-actions.ts";
 import { runMigrationImport } from "./migration-import.ts";
 import { assertExecutionExecutorDeclarationEligible } from "./repo-cell-execution-selection.ts";
 import { runLedgerReconcileAction } from "./repo-cell-migration-actions.ts";
@@ -58,7 +65,10 @@ import { runRuntimeCollectAction, runRuntimeReportAction } from "./runtime-repor
 import { readWork } from "@harness-anything/application/internal/queries/work-read.ts";
 import { runAssignmentMigrationAction } from "@harness-anything/application/internal/commands/assignment-migration-action.ts";
 import { readVerticalKindAction } from "./vertical-kind-read.ts";
-import { taskCommandsWithoutDocumentChanges } from "./protocol/daemon-protocol-commands-task.ts";
+import {
+  taskCommandsWithoutDocumentChanges,
+  taskCompleteCarriesDocumentChanges,
+} from "./protocol/daemon-protocol-commands-task.ts";
 import {
   parseRulingArtifact,
   runtimeRulingPath,
@@ -291,12 +301,18 @@ export function executeRepoAction(
   // bypass carried document claims.
   enforceTaskActionStewardshipFence(cell, action, binding);
   if (action.kind === "task-submit") return submitTask(cell, action, binding);
+  if (action.kind === "task-settle") return settleTask(cell, action, binding);
   if (Array.isArray(action.docChanges)) {
-    // Non-document task commands (such as task-review-consent, task-rework, task-annotate) never
-    // publish working-tree edits even when an N-1 edge build attaches local dirty docChanges.
+    // Non-document task commands (and task-complete when not auto-settling an unsubmitted task)
+    // never publish working-tree edits even when an edge build attaches local dirty docChanges.
     // Recycle any staged claims and strip the carried document fields at this single center
     // decision boundary so lifecycle and human-only consent checks run without failing lease scope.
-    const nonDocumentTaskAction = taskCommandsWithoutDocumentChanges.has(action.kind),
+    const nonDocumentTaskAction =
+        taskCommandsWithoutDocumentChanges.has(action.kind) ||
+        (action.kind === "task-complete" &&
+          (isHistoricalTaskCleanupAction(action) ||
+            (typeof action.taskId === "string" &&
+              !taskCompleteCarriesDocumentChanges(action, cell.projection.read(action.taskId).snapshot)))),
       cleanupCatalogAction =
         (action.kind === "task-release" || action.kind === "task-archive") &&
         binding.executionPrincipal === undefined &&
@@ -308,20 +324,7 @@ export function executeRepoAction(
           actor: binding.actor,
         });
     if (nonDocumentTaskAction || cleanupCatalogAction) {
-      if (action.docChanges.length > 0) {
-        const intent = parseDocWriteIntent(
-          {
-            schema: "doc-write-intent/v1",
-            executionId: null,
-            baseLedgerSha: cell.store.currentCut(),
-            changes: action.docChanges,
-          },
-          cell.input.repoId,
-        );
-        recycleClaims(cell.rootDir, intent);
-      }
-      const { docChanges: _droppedDocs, mirrorBaseCut: _droppedBase, ...cleaned } = action;
-      action = cleaned as RepoTaskAction;
+      action = stripRecycledActionDocChanges(cell, action);
     } else if (action.kind === "decision-review") {
       const intent = parseDocWriteIntent(
         {
@@ -590,7 +593,6 @@ export function executeRepoAction(
     });
   }
   if (action.kind === "task-artifact-add") return runRepoArtifactAdd(cell, action, binding);
-  if (action.kind === "task-settle") return settleTask(cell, action, binding);
   if (
     Array.isArray(
       (
