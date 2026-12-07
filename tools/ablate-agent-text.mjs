@@ -81,7 +81,10 @@ export function createBlindPacket(runs, options = {}) {
   const seed = options.seed ?? "ablation-v1";
   const ranked = runs.map((run, index) => ({
     run,
-    rank: deterministicScore(seed, `${run.benchmarkId ?? ""}|${run.runId ?? index}|${run.arm ?? ""}|${run.repeat ?? ""}`),
+    rank: deterministicScore(
+      seed,
+      `${run.benchmarkId ?? ""}|${run.runId ?? index}|${run.arm ?? ""}|${run.repeat ?? ""}`,
+    ),
     index,
   }));
   ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
@@ -127,15 +130,7 @@ export function createBlindPacket(runs, options = {}) {
  * verify whether expected arm texts were actually opened by the agent.
  */
 export function auditRunTranscriptLeaks(options) {
-  const {
-    rootDir,
-    transcriptDir,
-    arm,
-    forbiddenPaths = [],
-    expectedPaths = [],
-    days = 3650,
-    now,
-  } = options;
+  const { rootDir, transcriptDir, arm, forbiddenPaths = [], expectedPaths = [], days = 3650, now } = options;
 
   const forbiddenSet = new Set(forbiddenPaths.map(normalizeSlashes));
   const expectedSet = new Set(expectedPaths.map(normalizeSlashes));
@@ -168,7 +163,9 @@ export function auditRunTranscriptLeaks(options) {
     }
   }
 
-  const missingExpectedFiles = [...expectedSet].filter((p) => !openedSet.has(p)).sort((a, b) => a.localeCompare(b, "en"));
+  const missingExpectedFiles = [...expectedSet]
+    .filter((p) => !openedSet.has(p))
+    .sort((a, b) => a.localeCompare(b, "en"));
 
   return {
     schema: "agent-text-leak-audit/v1",
@@ -295,9 +292,7 @@ export function evaluateAblationScorecard(input) {
     });
   }
 
-  const allCleanArmARuns = [...byBenchmark.values()]
-    .flat()
-    .filter((r) => r.arm === "A" && r.leakVerdict !== "leaked");
+  const allCleanArmARuns = [...byBenchmark.values()].flat().filter((r) => r.arm === "A" && r.leakVerdict !== "leaked");
 
   const candidateVerdicts = candidates.map((candidate) => {
     const normPath = normalizeSlashes(candidate.path);

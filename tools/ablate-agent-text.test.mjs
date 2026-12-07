@@ -1,3 +1,4 @@
+// harness-test-tier: fast
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -39,9 +40,30 @@ test("sanitizeDiff strips SHAs, author/date headers, branches, worktrees, and ar
 
 test("createBlindPacket deterministically shuffles and keeps blindPacket free of arm metadata", () => {
   const runs = [
-    { runId: "r-a1", benchmarkId: "BM-1", arm: "A", repeat: 1, diffText: "+// Arm A\n+const x = 1;", probeOutput: "pass" },
-    { runId: "r-b1", benchmarkId: "BM-1", arm: "B", repeat: 1, diffText: "+// Arm B\n+const x = 2;", probeOutput: "pass" },
-    { runId: "r-c1", benchmarkId: "BM-1", arm: "C", repeat: 1, diffText: "+// Arm C\n+const x = 3;", probeOutput: "pass" },
+    {
+      runId: "r-a1",
+      benchmarkId: "BM-1",
+      arm: "A",
+      repeat: 1,
+      diffText: "+// Arm A\n+const x = 1;",
+      probeOutput: "pass",
+    },
+    {
+      runId: "r-b1",
+      benchmarkId: "BM-1",
+      arm: "B",
+      repeat: 1,
+      diffText: "+// Arm B\n+const x = 2;",
+      probeOutput: "pass",
+    },
+    {
+      runId: "r-c1",
+      benchmarkId: "BM-1",
+      arm: "C",
+      repeat: 1,
+      diffText: "+// Arm C\n+const x = 3;",
+      probeOutput: "pass",
+    },
   ];
 
   const first = createBlindPacket(runs, { seed: "fixed-seed-42" });
@@ -172,9 +194,7 @@ test("evaluateAblationScorecard filters leaked runs, applies pre-registered thre
     { blindId: runToBlind.c2, judgeScore: 30 },
     { blindId: runToBlind.c3, judgeScore: 59 },
   ];
-  const probeResults = Object.fromEntries(
-    runs.map((r) => [r.runId, { passRate: 1.0, probeScore: 25, gateScore: 15 }]),
-  );
+  const probeResults = Object.fromEntries(runs.map((r) => [r.runId, { passRate: 1.0, probeScore: 25, gateScore: 15 }]));
   const leakAudits = {
     a1: { verdict: "clean", openedFiles: [{ path: "skills/domain-helper/SKILL.md" }] },
     a2: { verdict: "clean", openedFiles: [{ path: "skills/domain-helper/SKILL.md" }] },
