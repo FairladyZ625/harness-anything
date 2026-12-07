@@ -64,6 +64,7 @@ import { putPgProjectionValue, deletePgProjectionValue, getPgProjectionValue } f
 import { getActivePgProjectionValueBuffer } from "./pg-projection-value-buffer.ts";
 import { getActivePgDocumentPointerBuffer, pgDocumentOps } from "./pg-document-pointer-buffer.ts";
 import { getActivePgTaskSnapshotBuffer } from "./pg-task-snapshot-buffer.ts";
+import { refreshPgDecisionSearch } from "./pg-decision-search.ts";
 import type { PgProjectionEventInput, PgProjectionScope } from "./pg-task-event-materialize.ts";
 import type { TaskLifecycleSnapshot } from "@harness-anything/kernel";
 import {
@@ -457,7 +458,7 @@ export async function materializePgQueryModels(
       }
     }
   }
-  await settlePgTerminalMaterialization(client, scope, event, tracker);
+  await settlePgTerminalMaterialization(client, scope, event, tracker, input.blobStore);
   if ("presetSnapshotClaim" in event.payload) {
     const claim = event.payload.presetSnapshotClaim as { readonly digest: string; readonly sha256: string },
       bytes = await input.readContentBlob?.(claim.sha256);
@@ -661,6 +662,7 @@ async function settlePgTerminalMaterialization(
   scope: PgProjectionScope,
   event: PersistedCanonicalEventV1,
   tracker?: PgRebuildMaterializationTracker,
+  blobStore?: ContentBlobStore,
 ) {
   const changed = new Set<string>();
   if (isFactEvent(event)) changed.add(`fact/${event.factId}`);
@@ -720,6 +722,7 @@ async function settlePgTerminalMaterialization(
       false,
       undefined,
       tracker,
+      blobStore,
     );
     return;
   }
@@ -733,6 +736,7 @@ async function settlePgTerminalMaterialization(
       true,
       undefined,
       tracker,
+      blobStore,
     );
     return;
   }
@@ -743,7 +747,16 @@ async function settlePgTerminalMaterialization(
     event.workspaceRevision,
     tracker,
   );
-  await settlePgMaterializationCandidates(client, scope, candidates, event.workspaceRevision, true, states, tracker);
+  await settlePgMaterializationCandidates(
+    client,
+    scope,
+    candidates,
+    event.workspaceRevision,
+    true,
+    states,
+    tracker,
+    blobStore,
+  );
 }
 
 async function refreshPgMaterializationHolds(
@@ -796,6 +809,7 @@ async function settlePgMaterializationCandidates(
   restoreNonterminal = true,
   knownStates?: ReadonlyMap<string, MaterializationEntityState>,
   tracker?: PgRebuildMaterializationTracker,
+  blobStore?: ContentBlobStore,
 ) {
   const taskBuffer = getActivePgTaskSnapshotBuffer(client, scope),
     documents = getActivePgDocumentPointerBuffer(client, scope);
@@ -827,6 +841,9 @@ async function settlePgMaterializationCandidates(
         ).rows.length > 0;
     const terminal =
       terminalState || (candidateOrdinary && !held && (await pgOrdinaryDecisionConverged(client, scope, state)));
+    // Incremental convergence must publish the same decision-search readiness as a cold rebuild.
+    if (candidateOrdinary && terminal && !tracker)
+      await refreshPgDecisionSearch(client, scope, ref.slice("decision/".length), true, blobStore);
     const active = !terminal || held,
       model = active ? "document-history" : "document",
       needsDocumentRevisionRefresh = active && (terminal || (state.kind === "task" && state.state === "done"));

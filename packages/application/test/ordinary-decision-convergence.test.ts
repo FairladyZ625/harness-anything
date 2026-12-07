@@ -229,24 +229,27 @@ test("planOrdinaryDecisionRetirements and settleOrdinaryDecisionRetirements enfo
   assert.equal(preview.rejected.length, 1);
 
   // A failed transition preserves its original code and stops the batch for a fresh plan.
-  await assert.rejects(settleOrdinaryDecisionRetirements({
-    projection,
-    decisionIds: ["dec_CONVERGED", "dec_FAIL_AUTH", "dec_STANDING"],
-    dryRun: false,
-    reason: "Batch retirement after all tasks closed.",
-    executeTransition: (action) => {
-      executed.push(action);
-      if (action.decisionId === "dec_FAIL_AUTH") {
-        const error = new Error("actor unauthorized") as Error & { code: string };
-        error.code = "actor_unauthorized";
-        throw error;
-      }
-      return { outcome: "applied", opId: `op_${action.decisionId}` };
+  await assert.rejects(
+    settleOrdinaryDecisionRetirements({
+      projection,
+      decisionIds: ["dec_CONVERGED", "dec_FAIL_AUTH", "dec_STANDING"],
+      dryRun: false,
+      reason: "Batch retirement after all tasks closed.",
+      executeTransition: (action) => {
+        executed.push(action);
+        if (action.decisionId === "dec_FAIL_AUTH") {
+          const error = new Error("actor unauthorized") as Error & { code: string };
+          error.code = "actor_unauthorized";
+          throw error;
+        }
+        return { outcome: "applied", opId: `op_${action.decisionId}` };
+      },
+    }),
+    (error: unknown) => {
+      assert.equal((error as { code?: string }).code, "actor_unauthorized");
+      return true;
     },
-  }), (error: unknown) => {
-    assert.equal((error as { code?: string }).code, "actor_unauthorized");
-    return true;
-  });
+  );
   assert.deepEqual(executed, [
     {
       kind: "decision-transition",

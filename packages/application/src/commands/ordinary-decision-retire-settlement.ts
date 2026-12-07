@@ -86,9 +86,7 @@ export function planOrdinaryDecisionRetirements(
   options: OrdinaryDecisionRetirementPlanOptions = {},
 ): OrdinaryDecisionRetirementPlan {
   const reason = options.reason?.trim() || DEFAULT_RETIRE_REASON;
-  const uniqueIds = options.decisionIds
-    ? [...new Set(options.decisionIds)]
-    : collectInEffectDecisionIds(projection);
+  const uniqueIds = options.decisionIds ? [...new Set(options.decisionIds)] : collectInEffectDecisionIds(projection);
   const read = uniqueIds.length ? projection.readDecisions(uniqueIds, false) : { decisions: [] };
   const byId = new Map(read.decisions.map((decision) => [decision.decisionId, decision]));
   const relationRead = projection.readRelationQuery({ state: "active" });
@@ -227,7 +225,12 @@ function collectInEffectDecisionIds(projection: Pick<TaskProjectionQueries, "lis
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
   for (;;) {
-    const page = projection.listDecisions({ state: "in_effect", withBody: false, limit: 500, ...(cursor ? { cursor } : {}) });
+    const page = projection.listDecisions({
+      state: "in_effect",
+      withBody: false,
+      limit: 500,
+      ...(cursor ? { cursor } : {}),
+    });
     decisionIds.push(...page.decisions.map(({ decisionId }) => decisionId));
     cursor = page.page?.nextCursor ?? undefined;
     if (!cursor || seenCursors.has(cursor)) return decisionIds;
