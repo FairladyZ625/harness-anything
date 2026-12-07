@@ -34,6 +34,7 @@ import { daemonFailure, daemonOption, resolveFleetEdgeSyncInputs } from "./contr
 import { assessDaemonStatus, status } from "./control-status.ts";
 import { dispatchClientLocalControl } from "./edge-upgrade-control.ts";
 import { fleetRepointControl } from "./fleet-repoint-control.ts";
+export { runFeishuBridgeControl } from "../cli/feishu-bridge-command.ts";
 const fleetNumber = { port: /^(?:0|[1-9][0-9]{0,4})$/u, quota: /^[1-9][0-9]{0,15}$/u };
 type ReceiptEmitter = (receipt: Record<string, unknown>, json: boolean) => void;
 type ControlFinisher = (receipt: Record<string, unknown>, exitCode: number) => number;

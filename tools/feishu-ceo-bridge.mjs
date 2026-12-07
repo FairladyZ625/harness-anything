@@ -522,6 +522,22 @@ export function createFeishuApiClient({
     });
   }
 
+  async function sendMarkdownCard({ receiveId, title, text, receiveIdType = "chat_id" }) {
+    const normalized = String(text ?? "").trim() || "(empty response)";
+    const clipped =
+      normalized.length > MAX_TEXT_CHARS ? `${normalized.slice(0, MAX_TEXT_CHARS - 16)}\n...(truncated)` : normalized;
+    return sendMessage({
+      receiveId,
+      receiveIdType,
+      msgType: "interactive",
+      content: {
+        schema: "2.0",
+        header: { title: { tag: "plain_text", content: String(title ?? "HA 回复").slice(0, 80) } },
+        body: { elements: [{ tag: "markdown", content: clipped }] },
+      },
+    });
+  }
+
   async function uploadFile({ filePath, fileName, fileType }) {
     const token = await getTenantAccessToken();
     const bytes = await readFile(filePath);
@@ -585,7 +601,8 @@ export function createFeishuApiClient({
     const uploadedFiles = [];
     const skippedFiles = [];
 
-    const textReceipt = await sendTextMessage({ receiveId, text, receiveIdType });
+    const title = /^\[([^\]]+)\]/u.exec(String(text))?.[1] ?? "HA 回复";
+    const textReceipt = await sendMarkdownCard({ receiveId, title, text, receiveIdType });
     for (const candidate of candidates) {
       const verdict = verifySafeAttachment(candidate, { repoRoot, allowedRoots, maxFileBytes });
       if (!verdict.ok) {
@@ -613,6 +630,7 @@ export function createFeishuApiClient({
   return {
     getTenantAccessToken,
     sendTextMessage,
+    sendMarkdownCard,
     uploadFile,
     sendFileMessage,
     sendResultWithAttachments,
@@ -719,7 +737,9 @@ function formatRejectReply(repoId, result) {
 }
 
 function parseCommandBody(text) {
-  const trimmed = text.trim();
+  const raw = text.trim();
+  const inlineCode = /^`([^`]+)`$/u.exec(raw);
+  const trimmed = inlineCode?.[1].trim() ?? raw;
   if (trimmed === "/help") return { kind: "help" };
   if (trimmed === "/repos") return { kind: "repos" };
   if (trimmed.startsWith("/use ")) {
@@ -978,6 +998,12 @@ export function createBridgeRouter({
       return { status: "replied", command: "use", repoId: command.repoId };
     }
 
+    if (command.kind === "chat" && repos.has(targetRepoId)) {
+      await feishuClient.sendTextMessage({
+        receiveId: event.chatId,
+        text: `⏳ [${targetRepoId}] CEO 正在处理中…`,
+      });
+    }
     return enqueueRepoWork(targetRepoId, () => executeForRepo(targetRepoId, event.chatId, command, event));
   }
 
@@ -1208,7 +1234,7 @@ export async function startWsListener({
     if (code === "ERR_MODULE_NOT_FOUND" || /Cannot find (?:package|module)/iu.test(String(err?.message))) {
       throw new Error(
         "Missing optional package @larksuiteoapi/node-sdk for --mode ws.\n" +
-          "Install without modifying package.json: npm install --no-save @larksuiteoapi/node-sdk",
+          "The repository declares this SDK as optional. Run npm install at the repository root and retry.",
       );
     }
     throw err;
@@ -1230,8 +1256,8 @@ export async function startWsListener({
   return wsClient;
 }
 
-export async function main(argv = process.argv.slice(2)) {
-  const options = parseCliOptions(argv);
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  const options = parseCliOptions(argv, env);
   if (options.help) {
     console.log(printHelp());
     return 0;

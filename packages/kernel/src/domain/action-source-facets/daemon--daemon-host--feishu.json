@@ -1,0 +1,16 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/feishu-bridge-manager.ts#launchBridge:00aeabcbec3a53edfd4fd6e169146fe5",
+        "route": "daemon-local-state",
+        "role": "effect"
+      },
+      {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/feishu-bridge-manager.ts#requestBridge:edaf6a430199b5d806ad44d28cdb7294",
+        "route": "daemon-local-state",
+        "role": "effect"
+      }
+    ]
+  }
+}

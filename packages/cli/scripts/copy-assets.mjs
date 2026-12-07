@@ -10,6 +10,9 @@ const bundledPresetAssets = path.resolve(packageRoot, "../preset/assets"),
   publishedPresetAssets = path.join(packageRoot, "dist/preset/assets");
 if (existsSync(publishedPresetAssets)) rmSync(publishedPresetAssets, { recursive: true, force: true });
 cpSync(bundledPresetAssets, publishedPresetAssets, { recursive: true });
+for (const name of ["feishu-ceo-bridge.mjs", "feishu-ceo-bridge-worker.mjs"]) {
+  cpSync(path.resolve(packageRoot, "../../tools", name), path.join(packageRoot, "dist/feishu", name));
+}
 // The build marker identifies the source commit. Rebuilding unchanged HEAD must not make a
 // resident daemon drain and restart solely because the asset-copy step generated a new UUID.
 // Archive trees (clean-build gate, source tarballs) have no .git to resolve; they share one

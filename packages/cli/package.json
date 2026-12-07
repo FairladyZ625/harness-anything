@@ -54,5 +54,8 @@
     "@harness-anything/kernel": "0.1.0",
     "@harness-anything/preset": "0.1.0",
     "effect": "3.22.5"
+  },
+  "optionalDependencies": {
+    "@larksuiteoapi/node-sdk": "^1.77.0"
   }
 }

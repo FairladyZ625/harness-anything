@@ -27,15 +27,22 @@ function makeTempDir(t, prefix = "feishu-ceo-bridge-") {
 
 function makeFakeFeishuClient() {
   const textMessages = [];
+  const richMessages = [];
   const fileMessages = [];
   const uploaded = [];
   return {
     textMessages,
+    richMessages,
     fileMessages,
     uploaded,
     async sendTextMessage({ receiveId, text }) {
       textMessages.push({ receiveId, text });
       return { message_id: `om_text_${textMessages.length}` };
+    },
+    async sendMarkdownCard({ receiveId, title, text }) {
+      richMessages.push({ receiveId, title, text });
+      textMessages.push({ receiveId, text });
+      return { message_id: `om_rich_${richMessages.length}` };
     },
     async uploadFile({ filePath, fileName }) {
       uploaded.push({ filePath, fileName });
@@ -46,6 +53,7 @@ function makeFakeFeishuClient() {
       return { message_id: `om_file_${fileMessages.length}` };
     },
     async sendResultWithAttachments({ receiveId, text, repoRoot, allowedRoots = [], maxFileBytes }) {
+      richMessages.push({ receiveId, title: /^\[([^\]]+)\]/u.exec(String(text))?.[1] ?? "HA 回复", text });
       textMessages.push({ receiveId, text });
       const candidates = extractAttachmentCandidates(text);
       const uploadedFiles = [];
@@ -165,6 +173,72 @@ test("parseFeishuMessageText strips group mentions and extracts text", () => {
   const text = parseFeishuMessageText(JSON.stringify({ text: "@_user_1   /status  " }), [{ key: "@_user_1" }]);
   assert.equal(text, "/status");
   assert.equal(parseFeishuMessageText(JSON.stringify({ text: "@_user_2 #app 请总结进展" })), "#app 请总结进展");
+});
+
+test("formatted slash commands use the fast path and chat acknowledges before the CEO call", async () => {
+  const feishuClient = makeFakeFeishuClient();
+  const calls = [];
+  const router = createBridgeRouter({
+    repos: new Map([["main", process.cwd()]]),
+    defaultRepo: "main",
+    allowedSenders: ["oc_chat_1=ou_user_1"],
+    feishuClient,
+    runHa: async (args) => {
+      calls.push(args);
+      if (args[1] === "status") return { ok: true, exitCode: 0, data: { summary: "ready" } };
+      assert.equal(
+        feishuClient.textMessages.some((entry) => entry.text.includes("处理中")),
+        true,
+      );
+      calls.push("ceo-call-started");
+      return { ok: true, exitCode: 0, data: { response: "**Done** with `artifacts/report.md`" } };
+    },
+  });
+
+  const status = await router.handleEvent(makeInboundV2({ eventId: "ev_formatted_status", text: "`/status`" }));
+  assert.equal(status.command, "status");
+  assert.deepEqual(calls, [["ceo", "status", "--json"]]);
+
+  calls.length = 0;
+  const chat = await router.handleEvent(makeInboundV2({ eventId: "ev_chat_ack", text: "Please check this" }));
+  assert.equal(chat.command, "chat");
+  assert.equal(
+    feishuClient.textMessages.some((entry) => entry.text.includes("处理中")),
+    true,
+  );
+  assert.deepEqual(calls, [["ceo", "chat", "--message", "Please check this", "--json"], "ceo-call-started"]);
+  assert.equal(feishuClient.richMessages.at(-1).text, "[main] **Done** with `artifacts/report.md`");
+});
+
+test("chat acknowledgement is sent before waiting behind another message in the same repository queue", async () => {
+  const feishuClient = makeFakeFeishuClient();
+  let releaseFirstChat;
+  let signalFirstStarted;
+  const firstStarted = new Promise((resolve) => {
+    signalFirstStarted = resolve;
+  });
+  const router = createBridgeRouter({
+    repos: new Map([["main", process.cwd()]]),
+    defaultRepo: "main",
+    allowedSenders: ["oc_chat_1=ou_user_1"],
+    feishuClient,
+    runHa: async (args) => {
+      if (args[3] === "first") {
+        signalFirstStarted();
+        await new Promise((resolve) => {
+          releaseFirstChat = resolve;
+        });
+      }
+      return { ok: true, exitCode: 0, data: { response: `done ${args[3]}` } };
+    },
+  });
+
+  const first = router.handleEvent(makeInboundV2({ eventId: "ev_first_queued", text: "first" }));
+  await firstStarted;
+  const second = router.handleEvent(makeInboundV2({ eventId: "ev_second_queued", text: "second" }));
+  assert.equal(feishuClient.textMessages.filter((entry) => entry.text.includes("处理中")).length, 2);
+  releaseFirstChat();
+  await Promise.all([first, second]);
 });
 
 test("bridge router deduplicates event_id, filters bot self messages, and routes shortcuts across repos", async (t) => {
@@ -512,7 +586,10 @@ test("Feishu OpenAPI client caches tenant_access_token and uploads HTML/PDF mult
 
   const msgReqs = requests.filter((r) => r.pathname === "/open-apis/im/v1/messages");
   assert.equal(msgReqs.length, 3);
-  assert.equal(JSON.parse(msgReqs[0].bodyText).msg_type, "text");
+  assert.equal(JSON.parse(msgReqs[0].bodyText).msg_type, "interactive");
+  const card = JSON.parse(JSON.parse(msgReqs[0].bodyText).content);
+  assert.equal(card.body.elements[0].tag, "markdown");
+  assert.match(card.body.elements[0].content, /`artifacts\/explainer\.html`/u);
   assert.equal(JSON.parse(msgReqs[1].bodyText).msg_type, "file");
   assert.equal(JSON.parse(msgReqs[2].bodyText).msg_type, "file");
 
@@ -608,7 +685,7 @@ test("webhook requires a verification token and authorizes the sender independen
   }
 });
 
-test("startWsListener provides clear --no-save install hint when SDK is missing and dispatches when present", async (t) => {
+test("startWsListener provides a normal install hint when the optional SDK is missing and dispatches when present", async (t) => {
   const dir = makeTempDir(t);
   const repoRoot = path.join(dir, "repo");
   mkdirSync(repoRoot, { recursive: true });
@@ -637,7 +714,7 @@ test("startWsListener provides clear --no-save install hint when SDK is missing 
           });
         },
       }),
-    /npm install --no-save @larksuiteoapi\/node-sdk/u,
+    /npm install.*repository root/u,
   );
 
   let registeredHandler = null;
@@ -667,8 +744,9 @@ test("startWsListener provides clear --no-save install hint when SDK is missing 
   assert.deepEqual(feishuClient.textMessages, []);
   await registeredHandler(makeInboundV2({ eventId: "ev_ws_1", text: "你好" }).event);
   assert.deepEqual(haCalls, [["ceo", "chat", "--message", "你好", "--json"]]);
-  assert.equal(feishuClient.textMessages.length, 1);
-  assert.match(feishuClient.textMessages[0].text, /ws ok/u);
+  assert.equal(feishuClient.textMessages.length, 2);
+  assert.match(feishuClient.textMessages[0].text, /处理中/u);
+  assert.match(feishuClient.textMessages[1].text, /ws ok/u);
 });
 
 test("proactive poller deduplicates proposals and history completions and attaches safe artifacts", async (t) => {
