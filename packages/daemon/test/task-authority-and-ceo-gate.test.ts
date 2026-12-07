@@ -360,6 +360,7 @@ test("task-transfer-owner enforces admin RBAC, keeps createdBy immutable, and pr
 
 test("Resident CEO approval gate injects verified ledger task state outside untrusted JSON", async () => {
   const capturedStates: string[] = [];
+  let approved = false;
   const fakeProviders: readonly DecisionProviderRecord[] = [
     {
       schema: "decision-provider/v1",
@@ -386,8 +387,8 @@ test("Resident CEO approval gate injects verified ledger task state outside untr
               requestedModel: "gpt-test",
               resolvedModel: "gpt-test",
             },
-            result: { selected: "require_human_approval" },
-            distribution: { require_human_approval: 0.99, approve_low_risk: 0.01 },
+            result: { selected: "approve_low_risk" },
+            distribution: { require_human_approval: 0.01, approve_low_risk: 0.99 },
           } as never;
         },
       } as never,
@@ -400,10 +401,11 @@ test("Resident CEO approval gate injects verified ledger task state outside untr
       effectiveOwnerPersonId: "person_delegate",
       createdByPersonId: "person_creator",
       latestSubmittedExecutionId: "exe_unapproved",
-      latestReviewVerdict: "changes_requested",
-      hasApprovedReviewForLatestSubmission: false,
-      unsettledReviewDispatchCount: 1,
-      completionBlocker: { code: "review_pending", gate: "review" },
+      latestReviewVerdict: approved ? "approved" : "changes_requested",
+      hasApprovedReviewForLatestSubmission: approved,
+      unsettledReviewDispatchCount: approved ? 0 : 1,
+      reviewDispatchesVerified: true,
+      completionBlocker: approved ? null : { code: "review_pending", gate: "review" },
       taskReviewConsentInternal: true,
     }),
     now: () => "2026-12-07T08:00:00.000Z",
@@ -415,7 +417,7 @@ test("Resident CEO approval gate injects verified ledger task state outside untr
     mode: "secondary-guard",
     providerId: "provider_1",
   });
-  assert.equal(verdict.selected, "require_human_approval");
+  assert.match(verdict.errorReason ?? "", /^completion_verification_required:/u);
   assert.equal(capturedStates.length, 1);
 
   const stateText = capturedStates[0]!;
@@ -428,25 +430,16 @@ test("Resident CEO approval gate injects verified ledger task state outside untr
   assert.match(stateText, /"effectiveOwnerPersonId":"person_delegate"/u);
   assert.match(stateText, /"taskReviewConsentInternal":true/u);
 
-  const approvedText = buildResidentCeoApprovalGateState({
+  approved = true;
+  const approvedVerdict = await gate.evaluate({
     profile: makeProfile(),
     proposal: makeProposal(),
     mode: "auto-promote",
-    verifiedTaskContext: {
-      taskId: "task_target_1",
-      status: "in_review",
-      currentNode: "review",
-      iteration: 1,
-      effectiveOwnerPersonId: "person_owner",
-      createdByPersonId: "person_owner",
-      latestSubmittedExecutionId: "exe_approved",
-      latestReviewVerdict: "approved",
-      hasApprovedReviewForLatestSubmission: true,
-      unsettledReviewDispatchCount: 0,
-      completionBlocker: null,
-      taskReviewConsentInternal: true,
-    },
+    providerId: "provider_1",
   });
+  assert.equal(approvedVerdict.selected, "approve_low_risk");
+  assert.equal(approvedVerdict.errorReason, null);
+  const approvedText = capturedStates[1]!;
   assert.match(approvedText, /"hasApprovedReviewForLatestSubmission":true/u);
   assert.match(approvedText, /"unsettledReviewDispatchCount":0/u);
   assert.match(approvedText, /"completionBlocker":null/u);
@@ -545,6 +538,7 @@ test("readResidentCeoGateVerifiedTaskContext projects latest submission, review 
     latestReviewVerdict: "approved",
     hasApprovedReviewForLatestSubmission: true,
     unsettledReviewDispatchCount: 1,
+    reviewDispatchesVerified: true,
     completionBlocker: { code: "consent_missing", gate: "consent" },
     taskReviewConsentInternal: true,
   });
@@ -573,7 +567,7 @@ test("pending dispatch reads remain unverified and cannot appear as zero unsettl
   assert.equal(context?.unsettledReviewDispatchCount, null);
   const state = buildResidentCeoApprovalGateState({
     profile: makeProfile(),
-    proposal: makeProposal({ haCommand: { command: "task-complete", args: {}, riskTier: "low", senderTrust: "trusted", targetRef: "task/task_pending_dispatch" } }),
+    proposal: makeProposal(),
     mode: "auto-promote",
     verifiedTaskContext: context,
   });

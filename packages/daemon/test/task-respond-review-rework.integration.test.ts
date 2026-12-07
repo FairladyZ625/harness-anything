@@ -255,6 +255,7 @@ test("a returned cut registers its response and re-freezes the delivery for the 
         `ha task release ${taskId} [--reason <reason>]`,
         `ha task transition ${taskId} <planned|active|blocked|in_review|done|cancelled> [--reason <reason>] [--force]`,
         `ha task respond-review ${taskId} --execution-id <execution-id> [--from-file <from-file>] [--json-input <json|@->]`,
+        `ha task transfer-owner ${taskId} --to <to> --rationale <rationale>`,
       ]);
       assert.equal(calls, "", "rejected submit must not start any Git child process");
       assert.deepEqual(documentCalls, [], "rejected submit must not run doc-submit on dirty documents");

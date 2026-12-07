@@ -668,8 +668,8 @@ export async function readResidentCeoGateVerifiedTaskContext(input: {
           Boolean(review) &&
           typeof review === "object" &&
           (review as { readonly executionId?: unknown }).executionId === latestSubmittedExecutionId &&
-          (latestSubmissionDigest === null ||
-            (review as { readonly submissionDigest?: unknown }).submissionDigest === latestSubmissionDigest),
+          latestSubmissionDigest !== null &&
+          (review as { readonly submissionDigest?: unknown }).submissionDigest === latestSubmissionDigest,
       )
     : [];
   const latestReviewVerdict =
@@ -681,12 +681,13 @@ export async function readResidentCeoGateVerifiedTaskContext(input: {
     dispatchRead.status === "ready" && "dispatches" in dispatchRead && Array.isArray(dispatchRead.dispatches)
       ? dispatchRead.dispatches
       : null;
-  const unsettledReviewDispatchCount = dispatchRows?.filter((row) => {
-    if (row.role !== "reviewer") return false;
-    if (latestSubmittedExecutionId && row.executionId && row.executionId !== latestSubmittedExecutionId) return false;
-    if (row.lifecycle?.policy) return row.lifecycle.policy.consentBlocked !== false;
-    return row.state === "running" || row.state === "queued";
-  }).length ?? null;
+  const unsettledReviewDispatchCount =
+    dispatchRows?.filter((row) => {
+      if (row.role !== "reviewer") return false;
+      if (latestSubmittedExecutionId && row.executionId && row.executionId !== latestSubmittedExecutionId) return false;
+      if (row.lifecycle?.policy) return row.lifecycle.policy.consentBlocked !== false;
+      return row.state === "running" || row.state === "queued";
+    }).length ?? null;
   const rawBlocker =
     parsed?.completionBlocker &&
     typeof parsed.completionBlocker === "object" &&
@@ -818,6 +819,16 @@ export function makeResidentCeoApprovalGate(input: {
             : null;
       const verifiedTaskContext =
         targetTaskId && input.readVerifiedTaskContext ? await input.readVerifiedTaskContext(targetTaskId) : null;
+      const completionRequiresHuman =
+        request.proposal.haCommand?.command === "task-complete" &&
+        (verifiedTaskContext?.taskId !== targetTaskId ||
+          verifiedTaskContext?.status !== "in_review" ||
+          !verifiedTaskContext.latestSubmittedExecutionId ||
+          verifiedTaskContext.latestReviewVerdict !== "approved" ||
+          !verifiedTaskContext.hasApprovedReviewForLatestSubmission ||
+          !verifiedTaskContext.reviewDispatchesVerified ||
+          verifiedTaskContext.unsettledReviewDispatchCount !== 0 ||
+          verifiedTaskContext.completionBlocker !== null);
       const stateText = buildResidentCeoApprovalGateState({
         profile: request.profile,
         proposal: request.proposal,
@@ -887,7 +898,10 @@ export function makeResidentCeoApprovalGate(input: {
         providerId: decision.provider.providerId,
         model: decision.provider.resolvedModel || decision.provider.requestedModel,
         evaluatedAt: input.now(),
-        errorReason: null,
+        errorReason:
+          completionRequiresHuman && decision.result.selected === "approve_low_risk"
+            ? "completion_verification_required: The current task cut requires human approval."
+            : null,
       };
     },
   };
