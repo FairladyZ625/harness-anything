@@ -393,7 +393,7 @@ test("daemon protocol and Fleet boundary remains at zero ontology migration debt
 // dec_7E44897ECDCAEF2B92EC66A260/CH1: reject a changed default and a neighboring effect, not just a path.
 test("daemon boundary registrations reject changed policies and undeclared actions", () => {
   const snapshot = loadOntologyClosureSnapshot(repoRoot);
-  const target = "packages/kernel/src/domain/cli-operational-policy.ts";
+  const target = "packages/kernel/src/domain/cli-operational-policy/daemon-protocol-policy.ts";
   const source = readFileSync(path.join(repoRoot, target), "utf8");
   const original = scanOntologyText(target, source);
   assert.deepEqual(audit(original, { snapshot }).findings, []);
@@ -429,8 +429,16 @@ test("leaf Policy bindings preserve defaults and distinguish exact presentation 
       'snapshotAdmissionKind: "url"',
     ],
     ["packages/kernel/src/domain/task-submission-policy.ts", "pageLimit: 100", "pageLimit: 101"],
-    ["packages/kernel/src/domain/cli-operational-policy.ts", "outputLimit: 1_000_000", "outputLimit: 1_000_001"],
-    ["packages/kernel/src/domain/cli-operational-policy.ts", "terminationGraceMs: 5_000", "terminationGraceMs: 5_001"],
+    [
+      "packages/kernel/src/domain/cli-operational-policy/cli-policy.ts",
+      "outputLimit: 1_000_000",
+      "outputLimit: 1_000_001",
+    ],
+    [
+      "packages/kernel/src/domain/cli-operational-policy/cli-policy.ts",
+      "terminationGraceMs: 5_000",
+      "terminationGraceMs: 5_001",
+    ],
     [
       "packages/authorization/src/builtin/builtin-policy-adapter.ts",
       'policyRef = "builtin-policy@1"',
@@ -524,7 +532,11 @@ test("CLI/preset inline budgets still fail closed while canonical references add
 test("S3d kernel Policy source bindings retain LF/CRLF identities and reject changed defaults", () => {
   const snapshot = loadOntologyClosureSnapshot(repoRoot);
   for (const [target, from, to] of [
-    ["packages/kernel/src/domain/cli-operational-policy.ts", "unreachableAttempts: 5", "unreachableAttempts: 6"],
+    [
+      "packages/kernel/src/domain/cli-operational-policy/cli-policy.ts",
+      "unreachableAttempts: 5",
+      "unreachableAttempts: 6",
+    ],
     ["packages/kernel/src/domain/preset-execution-policy.ts", "terminationGraceMs: 100", "terminationGraceMs: 101"],
   ]) {
     const source = readFileSync(path.join(repoRoot, target), "utf8");
@@ -1860,7 +1872,7 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
     ),
     "restoring a former leaf default must not reuse a stale source registration",
   );
-  const policyTarget = "packages/kernel/src/domain/cli-operational-policy.ts",
+  const policyTarget = "packages/kernel/src/domain/cli-operational-policy/daemon-runtime-policy.ts",
     policySource = readFileSync(path.join(repoRoot, policyTarget), "utf8"),
     changedDefault = policySource.replace("resumeAdmissionTimeoutMs: 30_000", "resumeAdmissionTimeoutMs: 31_000");
   assert.notEqual(changedDefault, policySource);

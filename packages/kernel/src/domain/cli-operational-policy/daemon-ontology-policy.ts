@@ -35,9 +35,9 @@ export const daemonOntologyPolicies = [
       "packages/daemon/test/daemon-trace-completions.test.ts",
     ],
     sources: [
-      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonOntologyPolicies.defaultValue.slowThresholdMs:f00ee56b0de9fccd61e6896f1f6f2072",
-      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonOntologyPolicies.defaultValue.capacityHeaderIndex:ea96feed817ce13e42bd6ff79130e161",
-      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonOntologyPolicies.defaultValue.snapshotAttempts:8fe0e1aa658e46d65b7ad60e16771400",
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#daemonOntologyPolicies.defaultValue.slowThresholdMs:f00ee56b0de9fccd61e6896f1f6f2072",
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#daemonOntologyPolicies.defaultValue.capacityHeaderIndex:ea96feed817ce13e42bd6ff79130e161",
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#daemonOntologyPolicies.defaultValue.snapshotAttempts:8fe0e1aa658e46d65b7ad60e16771400",
       "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-diagnostics-worker.ts#slowThresholdMs:2eae2919d84a2352377d1b717d2cc46a",
       "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-operation-table.ts#DEFAULT_CAPACITY:f06515fa26d35d6f487ce04a148bb125",
       "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-operation-table.ts#CAPACITY:fb7692404226747a9da8a42e8d52ddb0",
@@ -76,8 +76,8 @@ export const daemonOntologyPolicies = [
     reason: "Declare the existing daemon contract and retain its exact source identity and effective values.",
     fixtures: ["packages/daemon/test/daemon-singleton.test.ts"],
     sources: [
-      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonOntologyPolicies.defaultValue.acquisitionAttempts:28f2e8b8f72b8c3ef025cbae256450a7",
-      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonOntologyPolicies.defaultValue.holderReadAttempts:1c855f5cd080ff5758018d5c04d2235a",
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#daemonOntologyPolicies.defaultValue.acquisitionAttempts:28f2e8b8f72b8c3ef025cbae256450a7",
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#daemonOntologyPolicies.defaultValue.holderReadAttempts:1c855f5cd080ff5758018d5c04d2235a",
       "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-singleton.ts#acquireDaemonAutostartFlight.attempt:11ab76e8d0c02192aa2b1be4c6731dd8",
       "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-singleton.ts#acquireDaemonSingleton.claim:5a56d33779a6786b6d9ebbf529ca1d8a",
       "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-singleton.ts#acquireDaemonSingleton.attempt:11ab76e8d0c02192aa2b1be4c6731dd8",
@@ -197,7 +197,7 @@ export const daemonOntologyPolicies = [
     reason: "Declare the existing daemon contract and retain its exact source identity and effective values.",
     fixtures: ["packages/daemon/test/observe-jsonl-tail.integration.test.ts"],
     sources: [
-      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonOntologyPolicies.defaultValue.snapshotReadAttempts:0a3532572dd468dc2bfc5b0a4cedeba5",
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#daemonOntologyPolicies.defaultValue.snapshotReadAttempts:0a3532572dd468dc2bfc5b0a4cedeba5",
       "policy:packages/daemon:packages/daemon/src/daemon-host/observe-jsonl-tail.ts#readJsonlHistory.attempt:11ab76e8d0c02192aa2b1be4c6731dd8",
       "policy:packages/daemon:packages/daemon/src/daemon-host/observe-jsonl-tail.ts#readJsonlHistory:d9d302f005b1271a51275c55d18127c8",
       "policy:packages/daemon:packages/daemon/src/daemon-host/observe-jsonl-tail.ts#readJsonlHistory:4bfbdb47163cd2aa2d1946ada5aca264",
@@ -221,8 +221,8 @@ export const daemonOntologyPolicies = [
     reason: "Declare the existing daemon contract and retain its exact source identity and effective values.",
     fixtures: ["packages/daemon/test/secret-scrub.test.ts"],
     sources: [
-      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonOntologyPolicies.defaultValue.registeredSecretLimit:aea15967ed20690a8bfac65674dc2e51",
-      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy.ts#daemonOntologyPolicies.defaultValue.listedCandidateLimit:8311111e152679d06d8b3dab39bae60f",
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#daemonOntologyPolicies.defaultValue.registeredSecretLimit:aea15967ed20690a8bfac65674dc2e51",
+      "policy:packages/kernel:packages/kernel/src/domain/cli-operational-policy/daemon-ontology-policy.ts#daemonOntologyPolicies.defaultValue.listedCandidateLimit:8311111e152679d06d8b3dab39bae60f",
       "policy:packages/daemon:packages/daemon/src/runtime-engine/secret-scrub.ts#registeredSecretLimit:81b02dea67bf5e84564b93f8e0ced5f7",
       "policy:packages/application:packages/application/src/queries/unique-prefix.ts#listedCandidateLimit:2bf28bfe8543a8df7f8d15e63091b108",
     ].map((candidateId) => ({ candidateId, route: "daemon-redaction-presentation" })),
