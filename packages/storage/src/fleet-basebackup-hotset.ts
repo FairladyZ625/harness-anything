@@ -1,10 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { RAW_ARTIFACT_POLICY_ID as RAW_ARTIFACT_KIND } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
-import { contentClaims } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
+import {
+  canonicalDocumentClaims,
+  contentClaims,
+} from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import type { BaseBackupObjectEntry, BaseBackupObjectTier } from "./fleet-basebackup.ts";
 
-/** Default size threshold at or above which historical terminal-task blobs are deferred as cold. */
+/** Retained for callers that explicitly configure a minimum cold-blob size. */
 export const COLD_BLOB_SIZE_THRESHOLD_BYTES = 64 * 1024;
 
 const TERMINAL_TASK_STATUSES = new Set(["done", "cancelled", "archived", "completed", "closed", "abandoned"]);
@@ -14,11 +17,11 @@ const HOT_OBJECT_BUCKET: BaseBackupObjectTier = "hot";
 const COLD_OBJECT_BUCKET: BaseBackupObjectTier = "cold";
 
 export interface HotSetTrackerOptions {
+  /** Explicitly retain the historical minimum size for terminal-task payloads. */
   readonly coldThresholdBytes?: number;
   /**
-   * When true (used by PG seed export, where receiving edges replay events to build `task.sqlite`),
-   * text-projected `doc-event/v1` blobs (`policyId !== "raw-artifact/v1"`) stay in the hot set so
-   * `hydrateReplicaSeed` can populate `document.body` without needing remote fetches.
+   * When true, keep text document claims hot for consumers that require hydrated document bodies.
+   * PG basebackup emits `task.sqlite` and does not need this legacy seed behavior.
    */
   readonly requireTextDocumentsHot?: boolean;
 }
@@ -126,7 +129,7 @@ function coldEligibleTaskIdForDigest(
 
   // Check explicit document paths carried in doc-event/v1, task-event/v1, or carried claims.
   const matchedPaths: string[] = [];
-  let matchedTextDoc = Boolean(false);
+  let matchedTextDoc = false;
   if (typeof docPath === "string" && docPath.length > 0) matchedPaths.push(docPath);
   const collectChanges = (list: unknown) => {
     if (!Array.isArray(list)) return;
@@ -148,9 +151,7 @@ function coldEligibleTaskIdForDigest(
       if (sha === targetSha256) {
         matchedPaths.push(change.path);
         const docKind = change["policyId"];
-        if (typeof docKind === "string" && docKind !== RAW_ARTIFACT_KIND) {
-          matchedTextDoc = true;
-        }
+        if (typeof docKind === "string" && docKind !== RAW_ARTIFACT_KIND) matchedTextDoc = true;
       }
     }
   };
@@ -204,18 +205,16 @@ export interface HotSetTracker {
  * Deterministic single-pass hot/cold classifier for `fleet-basebackup/v4`.
  *
  * Hot set (always eagerly transferred during Edge Join):
- * - Every blob smaller than `coldThresholdBytes` (default 64 KiB).
- * - Every blob referenced by non-task entities (decisions, facts, agents, squads, schedules, KB, etc.).
- * - Every blob referenced by any core task document (`task_plan.md`, `closeout.md`, etc.).
+ * - Every non-artifact canonical document blob, including superseded revisions.
  * - Every blob belonging to an active/non-terminal task.
  * - Any blob shared between a cold artifact and any hot reference (hot wins).
  *
  * Cold set (deferred for on-demand `fleet.blob.get/v1` or explicit `prefetch --all`):
- * - Blobs `>= coldThresholdBytes` whose ONLY references are task artifact/runtime payloads
- *   belonging exclusively to terminal/archived tasks (`done`, `cancelled`, `archived`, etc.).
+ * - Terminal-task artifacts/runtime payloads, regardless of size.
  */
 export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetTracker {
   const coldThresholdBytes = options.coldThresholdBytes ?? COLD_BLOB_SIZE_THRESHOLD_BYTES;
+  const hasExplicitColdThreshold = options.coldThresholdBytes !== undefined;
   const requireTextDocumentsHot = options.requireTextDocumentsHot ?? false;
   const taskStatuses = new Map<string, string>();
   const objects = new Map<string, TrackedObject>();
@@ -223,6 +222,11 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
   return {
     observeEvent(event: PersistedCanonicalEventV1): void {
       updateTaskStatusFromEvent(event, taskStatuses);
+      const nonArtifactDocumentDigests = new Set(
+        canonicalDocumentClaims(event)
+          .filter((claim) => !TASK_ARTIFACT_PATH_RE.test(claim.path.replace(/^harness\//u, "")))
+          .map((claim) => claim.sha256),
+      );
       for (const ref of contentClaims(event)) {
         let tracked = objects.get(ref.sha256);
         if (!tracked) {
@@ -237,6 +241,10 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
           tracked.size = ref.size;
         }
         if (tracked.pinnedHot) continue;
+        if (nonArtifactDocumentDigests.has(ref.sha256)) {
+          tracked.pinnedHot = true;
+          continue;
+        }
         const docPath = "path" in ref && typeof ref.path === "string" ? ref.path : undefined;
         const coldTaskId = coldEligibleTaskIdForDigest(
           event,
@@ -268,7 +276,8 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
             const status = taskStatuses.get(taskId);
             return status !== undefined && TERMINAL_TASK_STATUSES.has(status);
           });
-        const deferred = !tracked.pinnedHot && size >= coldThresholdBytes && allTasksTerminal;
+        const deferred =
+          !tracked.pinnedHot && allTasksTerminal && (!hasExplicitColdThreshold || size >= coldThresholdBytes);
         const bucket: BaseBackupObjectTier = deferred ? COLD_OBJECT_BUCKET : HOT_OBJECT_BUCKET;
         const entry: BaseBackupObjectEntry = { sha256: tracked.sha256, size, tier: bucket };
         if (deferred) coldEntries.push(entry);
