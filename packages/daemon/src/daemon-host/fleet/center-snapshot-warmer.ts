@@ -1,4 +1,3 @@
-import { consumeKnownError } from "@harness-anything/kernel";
 import type { BaseBackupFormat, BaseBackupMode, ReplicationPosition } from "@harness-anything/storage";
 import {
   reusableImmutableSegment,
@@ -89,6 +88,7 @@ export interface CenterSnapshotWarmerOptions {
     readonly superseding?: CachedBackupEntry;
   }) => CachedBackupEntry;
   readonly nowMs?: () => number;
+  readonly onError?: (repoId: string | null, error: unknown) => void;
 }
 
 const WARM_FORMAT: BaseBackupFormat = "v4";
@@ -100,7 +100,7 @@ const WARM_MODE: BaseBackupMode = "split";
  */
 export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions): CenterSnapshotWarmer {
   const nowMs = options.nowMs ?? (() => Date.now());
-  const inFlightRepos = new Set<string>();
+  let activeRepoId: string | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlightSweep: Promise<void> | null = null;
   let started = false;
@@ -133,23 +133,26 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
     timer = setTimeout(() => {
       timer = null;
       if (stopped || options.signal.aborted) return;
-      inFlightSweep = runSweep().finally(() => {
-        inFlightSweep = null;
-        if (!stopped && !options.signal.aborted) scheduleNext(options.intervalMs);
-      });
+      inFlightSweep = runSweep()
+        .catch((error: unknown) => {
+          reportError(null, error);
+        })
+        .finally(() => {
+          inFlightSweep = null;
+          if (!stopped && !options.signal.aborted) scheduleNext(options.intervalMs);
+        });
     }, effectiveDelay);
     timer.unref?.();
   };
 
+  const reportError = (repoId: string | null, error: unknown): void => {
+    if (stopped || options.signal.aborted) return;
+    options.onError?.(repoId, error);
+  };
+
   const warmRepo = async (repoId: string): Promise<void> => {
-    if (stopped || options.signal.aborted || options.isDraining() || inFlightRepos.has(repoId)) return;
-    let currentHead: ReplicationPosition;
-    try {
-      currentHead = options.readReplicationHead(repoId);
-    } catch (error) {
-      consumeKnownError(error);
-      return;
-    }
+    if (stopped || options.signal.aborted || options.isDraining() || activeRepoId === repoId) return;
+    const currentHead = options.readReplicationHead(repoId);
     const segmentRevision = segmentBoundaryForRevision(currentHead.revision, options.boundaryRevisions);
     const cacheKey = snapshotCacheKey(repoId, WARM_FORMAT, WARM_MODE, segmentRevision);
     options.evictSnapshotsIfNeeded();
@@ -168,7 +171,7 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
       nowMs: nowMs(),
     });
     if (action === "skip") return;
-    inFlightRepos.add(repoId);
+    activeRepoId = repoId;
     try {
       const built = options.startWarmBuild({
         repoId,
@@ -181,25 +184,19 @@ export function createCenterSnapshotWarmer(options: CenterSnapshotWarmerOptions)
         ...(action === "build_rolling" && cached && !cached.retired ? { superseding: cached } : {}),
       });
       await built.archive;
-    } catch (error) {
-      consumeKnownError(error);
     } finally {
-      inFlightRepos.delete(repoId);
+      activeRepoId = null;
     }
   };
 
   const runSweep = async (): Promise<void> => {
     if (stopped || options.signal.aborted || options.isDraining()) return;
-    let repoIds: readonly string[];
-    try {
-      repoIds = options.listEligibleRepoIds();
-    } catch (error) {
-      consumeKnownError(error);
-      return;
-    }
+    const repoIds = options.listEligibleRepoIds();
     for (const repoId of repoIds) {
       if (stopped || options.signal.aborted || options.isDraining()) break;
-      await warmRepo(repoId);
+      await warmRepo(repoId).catch((error: unknown) => {
+        reportError(repoId, error);
+      });
     }
   };
 
