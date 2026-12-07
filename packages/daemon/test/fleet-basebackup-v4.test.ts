@@ -1021,6 +1021,11 @@ test(
     assert.equal(existsSync(staleObjectPath), true, "an active generation staging directory disables GC");
     rmdirSync(stagingPath);
 
+    const receiverStagingPath = path.join(viewDir1, "staging", "snapshots", "active");
+    mkdirSync(receiverStagingPath, { recursive: true });
+    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
+    assert.equal(existsSync(staleObjectPath), true, "active receiver staging disables GC");
+
     const currentPath = path.join(viewDir1, "current.json"),
       currentBytes = readFileSync(currentPath);
     rmSync(currentPath);
