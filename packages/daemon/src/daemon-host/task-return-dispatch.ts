@@ -448,7 +448,7 @@ async function raiseSubmissionCircuitBreakerAwait(
     evaluation,
   });
   if (action === null) return null;
-  return write(action, principalBinding(binding));
+  return write({ ...action, kind: "relation-relate" }, principalBinding(binding));
 }
 
 async function dispatchContinuation(

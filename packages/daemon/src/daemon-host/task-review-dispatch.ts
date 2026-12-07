@@ -1315,7 +1315,8 @@ export async function dispatchInReviewCutReview(
             evaluation: breaker,
           })
         : null;
-    if (awaitAction !== null && enqueuePublication) await enqueuePublication(awaitAction, binding);
+    if (awaitAction !== null && enqueuePublication)
+      await enqueuePublication({ ...awaitAction, kind: "relation-relate" }, binding);
     const warning = breaker.message!;
     return {
       step: {
