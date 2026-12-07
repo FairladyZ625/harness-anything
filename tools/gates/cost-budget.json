@@ -608,6 +608,10 @@
           "reason": "rework updates one execution and task iteration; no collection is traversed."
         },
         {
+          "actions": ["task-transfer-owner"],
+          "reason": "task authority transfer appends one task lifecycle event with scalar person and rationale fields; no collection is traversed."
+        },
+        {
           "actions": ["task-settle"],
           "reason": "task settle records one execution settlement; no collection is traversed."
         },

@@ -697,7 +697,7 @@ export const actionDeclarations = Object.freeze([
   canonical(
     "task-transfer-owner",
     "task/transfer-owner",
-    "admin",
+    "repo-write",
     "canonical-acceptance",
     "admin",
     "lifecycle.event-publication",

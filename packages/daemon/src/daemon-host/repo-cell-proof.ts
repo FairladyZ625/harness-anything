@@ -488,19 +488,10 @@ export async function proofFor(
         "transfer-owner",
         "repo-cell-proof/proofFor.TransferTaskAuthority",
       );
-    const centerAuthority = binding.keycloakAuthorization?.center;
-    if (!centerAuthority)
-      throw cellCriterionError(
-        "authentication_required",
-        "Task authority transfer requires the current Keycloak directory to verify the target person.",
-        "transfer-owner",
-        "repo-cell-proof/proofFor.TransferTaskAuthority",
-      );
-    const center = await centerAuthority();
-    if (!(await center.provider.findUserId(center.accessToken, toPersonId)))
+    if (!binding.personIdentityWitnesses?.has(toPersonId))
       throw cellCriterionError(
         "entity_not_found",
-        `Person ${toPersonId} was not found in the current Keycloak realm.`,
+        `Person ${toPersonId} was not found in the current identity directory.`,
         "transfer-owner",
         "repo-cell-proof/proofFor.TransferTaskAuthority",
       );
