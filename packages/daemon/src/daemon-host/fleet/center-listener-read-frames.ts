@@ -16,7 +16,9 @@ import {
 import { runtimeErrorCode, runtimeErrorMessage } from "../../runtime-engine/runtime-spawn-errors.ts";
 import { readFleetCenterGitMetadata } from "../fleet-edge-git-preflight.ts";
 import { assertFleetDeliveryHolder, type FleetDeliveryTask } from "../fleet-task-delivery.ts";
+import path from "node:path";
 import { readCenterRepointLineage } from "./center-listener-repoint.ts";
+import { readKnownSwitchoverCenters } from "./center-switchover-transport.ts";
 import { resolveTaskReadTargetFromMethod } from "../host-action-authorization.ts";
 import { handleFleetBlobGetFrame } from "./blob-fetch.ts";
 import { immediate, mid } from "./center-transport.ts";
@@ -160,6 +162,21 @@ export async function handleCenterReadFrame(
         )
       : { originUrl: null, originAddress: null, originPushUrls: [], defaultBranch: null, defaultBranchCommit: null };
     const owned = ownedEpochFor(a.repoId),
+      switchoverUserRoot =
+        options.relocationRoot ??
+        (options.writerEpochStateRoot
+          ? path.dirname(options.writerEpochStateRoot)
+          : path.basename(options.stateRoot) === "fleet"
+            ? path.dirname(options.stateRoot)
+            : undefined),
+      knownCenters = switchoverUserRoot
+        ? readKnownSwitchoverCenters({
+            userRoot: switchoverUserRoot,
+            repoId: a.repoId,
+            daemonId: options.host.status().daemonId,
+            centerCertPem: options.cert,
+          })
+        : [],
       lineage = await readCenterRepointLineage({
         rootDir: repoRoot(a.repoId),
         repoId: a.repoId,
@@ -185,6 +202,7 @@ export async function handleCenterReadFrame(
       defaultBranch: centerGit.defaultBranch,
       defaultBranchCommit: centerGit.defaultBranchCommit,
       ...(window.capabilities.has(FLEET_SESSION_CAPABILITY.deliveryBundle) ? { deliveryBundleSupported: true } : {}),
+      ...(knownCenters.length > 0 ? { knownCenters } : {}),
       ...(lineage ? { lineage: lineage.witness } : {}),
     });
   }

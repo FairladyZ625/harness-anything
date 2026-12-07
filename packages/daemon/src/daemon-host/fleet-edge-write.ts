@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { exponentialBackoffMs, runDaemonRetry } from "./daemon-retry.ts";
 import { timeDispatchStage } from "./dispatch-stage-clock.ts";
 export { raceLifetime } from "./daemon-retry.ts";
+import { isUnreachableCenterError } from "../fleet-sync/fleet/replica-retry.ts";
 import { waitForFleetReplicaRevision, waitForFleetReplicaSequence } from "./fleet/replica-sync.ts";
 import {
   FleetRemoteError as FleetRemoteErrorClass,
@@ -96,12 +97,17 @@ export async function runFleetEdgeRetry<T>(options: {
   readonly write: () => Promise<T>;
   /** Daemon-close lifetime. Aborting stops both the in-flight attempt and the backoff sleep. */
   readonly signal?: AbortSignal;
+  /** Bail out after the first unreachable-center error so callers can trigger candidate discovery. */
+  readonly failFastOnUnreachable?: boolean;
 }): Promise<T> {
   const deadline = Date.now() + options.timeoutMs;
   return runDaemonRetry({
     run: options.write,
     ...(options.signal ? { signal: options.signal } : {}),
     retryDelay: (settled, attempt) => {
+      if (options.failFastOnUnreachable && !settled.ok && isUnreachableCenterError(settled.error)) {
+        return null;
+      }
       const remaining = deadline - Date.now();
       const transient = settled.ok ? transientFleetReceipt(settled.value) : retryableEdgeError(settled.error);
       return transient && remaining > 0 ? Math.min(fleetEdgeBackoffMs(attempt), remaining) : null;
@@ -155,11 +161,13 @@ export async function runFleetEdgeTaskCommand<T>(options: {
   readonly write: () => Promise<T>;
   readonly settle?: () => Promise<T>;
   readonly signal?: AbortSignal;
+  readonly failFastOnUnreachable?: boolean;
 }): Promise<T> {
   // A write retries as a whole (center write plus replica catch-up), matching one canonical attempt per opId.
   return runFleetEdgeRetry({
     timeoutMs: options.timeoutMs,
     ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.failFastOnUnreachable ? { failFastOnUnreachable: true } : {}),
     write: !options.readOnly && options.settle ? options.settle : options.write,
   });
 }

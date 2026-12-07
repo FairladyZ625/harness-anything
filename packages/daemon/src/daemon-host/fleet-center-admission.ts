@@ -30,16 +30,22 @@ import type { ReplicationPosition, WriterEpochLease } from "@harness-anything/st
 import { readDaemonHarnessConfig } from "@harness-anything/storage";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
 import {
+  buildCandidateTrustAnchors,
   FleetEdgeConfigError,
   fleetEdgeConfigDir,
+  knownCentersEqual,
+  mergeFleetEdgeKnownCenters,
+  normalizeFleetEdgeCenterCandidates,
   readFleetEdgeConfig,
   readFleetEdgePendingRepoint,
   removeFleetEdgePendingRepoint,
   writeFleetEdgeConfig,
   writeFleetEdgePendingRepoint,
+  type FleetEdgeCenterCandidate,
   type FleetEdgeConfig,
   type FleetEdgeTrustAnchors,
 } from "./client/fleet-edge-config.ts";
+import { readKnownSwitchoverCenters } from "./fleet/center-switchover-transport.ts";
 import { normalizeFleetEdgeTrustAnchors } from "@harness-anything/kernel/internal/domain/center-switchover.ts";
 import { parseFleetCenterExternalUrl, resolveFleetCursorSecret } from "./fleet-center-config.ts";
 import { mapListenerBindError, validateCertificateNames } from "./tls-listener-admission.ts";
@@ -214,6 +220,17 @@ function edgeJoinFor(
       personId: admitted.personId,
       credential: admitted.credential,
       repositories,
+      ...(() => {
+        const knownCenters = normalizeFleetEdgeCenterCandidates(
+          admitted.repoIds.flatMap((repoId) =>
+            readKnownSwitchoverCenters({
+              userRoot: input.userRoot,
+              repoId,
+            }),
+          ),
+        );
+        return knownCenters && knownCenters.length > 0 ? { knownCenters } : {};
+      })(),
     };
   };
 }
@@ -341,7 +358,15 @@ export async function syncFleetEdgeMirror(
         "writer_epoch_not_advanced",
         `Refusing to sync edge back to older center writer epoch ${head.writerEpoch} (current ${currentConfig.writerEpoch}).`,
       );
-    persistEdgeConnection(effectiveUserRoot, request, input.loginAuthority ?? head.loginAuthority, head.writerEpoch);
+    persistEdgeConnection(
+      effectiveUserRoot,
+      request,
+      input.loginAuthority ?? head.loginAuthority,
+      head.writerEpoch,
+      undefined,
+      false,
+      head.knownCenters,
+    );
     removeFleetEdgePendingRepoint(effectiveUserRoot, request.repoId);
     onAdmitted?.();
   };
@@ -643,8 +668,17 @@ export async function repointFleetEdgeMirrorFenced(
       head.writerEpoch,
       requiresBasebackup ? false : true,
       true,
+      head.knownCenters,
     ),
-    steadyConfig = buildEdgeConnectionConfig(previous, persistRequest, loginAuthority, head.writerEpoch, false, true);
+    steadyConfig = buildEdgeConnectionConfig(
+      previous,
+      persistRequest,
+      loginAuthority,
+      head.writerEpoch,
+      false,
+      true,
+      head.knownCenters,
+    );
   if (!repointStream)
     throw new FleetEdgeConfigError("replica_unavailable", "Repoint stream coordinator is unavailable.");
   const previousHealthFailure = JSON.stringify(readReplicaHealth(viewDir).syncFailure),
@@ -724,6 +758,7 @@ function buildEdgeConnectionConfig(
   writerEpoch?: number,
   resumeOnly?: boolean,
   replaceLoginAuthority = false,
+  incomingKnownCenters?: readonly FleetEdgeCenterCandidate[],
 ): FleetEdgeConfig {
   let trustAnchors = previous?.trustAnchors;
   if (request.trustAnchors !== undefined) {
@@ -731,6 +766,8 @@ function buildEdgeConnectionConfig(
     if (!normalized.ok) throw new FleetEdgeConfigError("invalid_field", normalized.detail);
     trustAnchors = normalized.value;
   }
+  const knownCenters = mergeFleetEdgeKnownCenters(previous?.knownCenters, incomingKnownCenters);
+  trustAnchors = buildCandidateTrustAnchors(trustAnchors, knownCenters);
   const advertisedRealm = loginAuthority?.realm;
   const loginUrl = replaceLoginAuthority
       ? loginAuthority?.url
@@ -770,6 +807,7 @@ function buildEdgeConnectionConfig(
     ...(effectiveSpki ? { spkiSha256: effectiveSpki } : {}),
     ...(effectiveSpkiPinOnly && effectiveSpki ? { spkiPinOnly: true as const } : {}),
     ...(trustAnchors ? { trustAnchors } : {}),
+    ...(knownCenters && knownCenters.length > 0 ? { knownCenters } : {}),
     nodeId: request.nodeId,
     credential: request.credential,
     ...(loginUrl ? { loginUrl } : {}),
@@ -879,11 +917,53 @@ function persistEdgeConnection(
   writerEpoch?: number,
   resumeOnly?: boolean,
   replaceLoginAuthority = false,
+  incomingKnownCenters?: readonly FleetEdgeCenterCandidate[],
 ): void {
   const previous = readFleetEdgeConfig(userRoot, request.repoId);
   writeFleetEdgeConfig(
     userRoot,
     request.repoId,
-    buildEdgeConnectionConfig(previous, request, loginAuthority, writerEpoch, resumeOnly, replaceLoginAuthority),
+    buildEdgeConnectionConfig(
+      previous,
+      request,
+      loginAuthority,
+      writerEpoch,
+      resumeOnly,
+      replaceLoginAuthority,
+      incomingKnownCenters,
+    ),
   );
+}
+
+/**
+ * Merges newly observed, Center-authenticated standby candidates into `fleet-edge.json` only
+ * while the local config still targets the same Center session that reported them.
+ */
+export function syncFleetEdgeKnownCenters(input: {
+  readonly userRoot: string;
+  readonly repoId: string;
+  readonly expectedHost: string;
+  readonly expectedPort: number;
+  readonly expectedSpkiSha256?: string;
+  readonly knownCenters?: readonly FleetEdgeCenterCandidate[];
+}): boolean {
+  if (!input.knownCenters || input.knownCenters.length === 0) return false;
+  const current = readFleetEdgeConfig(input.userRoot, input.repoId);
+  if (!current || current.repoId !== input.repoId) return false;
+  if (current.host !== input.expectedHost || current.port !== input.expectedPort) return false;
+  if (input.expectedSpkiSha256 && current.spkiSha256 && current.spkiSha256 !== input.expectedSpkiSha256) return false;
+  const nextKnownCenters = mergeFleetEdgeKnownCenters(current.knownCenters, input.knownCenters);
+  const nextTrustAnchors = buildCandidateTrustAnchors(current.trustAnchors, nextKnownCenters);
+  if (
+    knownCentersEqual(current.knownCenters, nextKnownCenters) &&
+    JSON.stringify(current.trustAnchors ?? null) === JSON.stringify(nextTrustAnchors ?? null)
+  ) {
+    return false;
+  }
+  writeFleetEdgeConfig(input.userRoot, input.repoId, {
+    ...current,
+    ...(nextTrustAnchors ? { trustAnchors: nextTrustAnchors } : {}),
+    ...(nextKnownCenters && nextKnownCenters.length > 0 ? { knownCenters: nextKnownCenters } : {}),
+  });
+  return true;
 }

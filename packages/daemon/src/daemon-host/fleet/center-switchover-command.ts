@@ -41,7 +41,10 @@ import {
 } from "@harness-anything/storage";
 import { daemonIdFromEnv } from "../client/local-daemon-target.ts";
 import {
+  buildCandidateTrustAnchors,
   fleetEdgeCaPath,
+  mergeFleetEdgeKnownCenters,
+  mergeFleetEdgeTrustAnchors,
   readFleetEdgeConfig,
   removeFleetEdgeConfig,
   writeFleetEdgeConfig,
@@ -64,7 +67,9 @@ import {
   queryRemoteSwitchoverStatusClient,
   readCenterSwitchoverCandidate,
   readCenterSymmetricIdentity,
+  readKnownSwitchoverCenters,
   signSwitchoverCededProof,
+  spkiSha256FromCertificatePem,
   measureSwitchoverRemoteActivationTransfer,
   type CenterSwitchoverCandidateV1,
   type CenterSwitchoverCededProofV1,
@@ -846,6 +851,49 @@ async function runForwardSwitchoverCommand(
           ? priorOidcSelection.authority.servername
           : undefined);
       localRuntimeStateFileSystem.mkdirp(resolvedIdentity.viewRoot);
+      const priorEdge = readFleetEdgeConfig(sourceUserRoot, demoteInput.repoId);
+      const sourceCenter = readFleetCenterConfig(sourceUserRoot, daemonId);
+      const sourceCertSpki =
+        sourceCenter && localRuntimeStateFileSystem.exists(sourceCenter.certPath)
+          ? normalizeSpkiHex(spkiSha256FromCertificatePem(readFileSync(sourceCenter.certPath)))
+          : "";
+      const targetCandidateRecord =
+        demoteInput.targetExternalUrl && normalizedSpki
+          ? {
+              nodeId: targetNodeId,
+              externalUrl: new URL(demoteInput.targetExternalUrl).origin,
+              spkiSha256: normalizedSpki,
+              ...(targetServername ? { servername: targetServername } : {}),
+              ...(demoteInput.targetLoginUrl ? { loginUrl: demoteInput.targetLoginUrl } : {}),
+              ...(priorOidcSelection?.authority.realm ? { loginRealm: priorOidcSelection.authority.realm } : {}),
+              ...(demotedLoginCertificate ? { loginCertificate: demotedLoginCertificate } : {}),
+              ...(demotedLoginServername ? { loginServername: demotedLoginServername } : {}),
+            }
+          : null;
+      const sourceCandidateRecord =
+        sourceCenter?.externalUrl && sourceCertSpki
+          ? {
+              nodeId: resolvedIdentity.nodeId,
+              externalUrl: new URL(sourceCenter.externalUrl).origin,
+              spkiSha256: sourceCertSpki,
+            }
+          : null;
+      const knownCenters = mergeFleetEdgeKnownCenters(priorEdge?.knownCenters, [
+        ...readKnownSwitchoverCenters({
+          userRoot: sourceUserRoot,
+          repoId: demoteInput.repoId,
+          daemonId,
+        }),
+        ...(targetCandidateRecord ? [targetCandidateRecord] : []),
+        ...(sourceCandidateRecord ? [sourceCandidateRecord] : []),
+      ]);
+      const trustAnchors = buildCandidateTrustAnchors(
+        mergeFleetEdgeTrustAnchors(priorEdge?.trustAnchors, {
+          ...(hasLocalCaFile && targetCaPath ? { caPaths: [targetCaPath] } : {}),
+          spkiSha256: [...(normalizedSpki ? [normalizedSpki] : []), ...(sourceCertSpki ? [sourceCertSpki] : [])],
+        }),
+        knownCenters,
+      );
       writeFleetEdgeConfig(sourceUserRoot, demoteInput.repoId, {
         repoId: demoteInput.repoId,
         host: parsedTarget.hostname.replace(/^\[|\]$/gu, ""),
@@ -854,6 +902,8 @@ async function runForwardSwitchoverCommand(
         ...(targetServername ? { servername: targetServername } : {}),
         ...(normalizedSpki ? { spkiSha256: normalizedSpki } : {}),
         ...(spkiPinOnly ? { spkiPinOnly: true } : {}),
+        ...(trustAnchors ? { trustAnchors } : {}),
+        ...(knownCenters && knownCenters.length > 0 ? { knownCenters } : {}),
         ...(demoteInput.targetLoginUrl ? { loginUrl: demoteInput.targetLoginUrl } : {}),
         ...(priorOidcSelection?.authority.realm ? { loginRealm: priorOidcSelection.authority.realm } : {}),
         ...(demotedLoginCertificate ? { loginCertificate: demotedLoginCertificate } : {}),

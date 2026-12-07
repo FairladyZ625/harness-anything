@@ -37,3 +37,23 @@ export function stagedRepointRefusalCode(stagedRepointProbe: boolean | undefined
     ? code
     : null;
 }
+
+const UNREACHABLE_CENTER_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "ECONNRESET",
+  "EPIPE",
+  "EAI_AGAIN",
+]);
+
+/** Classifies socket/DNS/timeout transport errors indicating the configured Center endpoint is unreachable. */
+export function isUnreachableCenterError(error: unknown): boolean {
+  const observed = error as { readonly code?: unknown; readonly message?: unknown } | null;
+  return (
+    UNREACHABLE_CENTER_ERROR_CODES.has(String(observed?.code)) ||
+    /Fleet (?:connection|response) timeout|Fleet socket ended/u.test(String(observed?.message ?? error ?? ""))
+  );
+}

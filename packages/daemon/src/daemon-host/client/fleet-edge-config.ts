@@ -10,14 +10,27 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "
 import path from "node:path";
 import { readDaemonRegistry } from "@harness-anything/kernel";
 import {
+  mergeFleetEdgeTrustAnchors,
   normalizeFleetEdgeTrustAnchors,
+  normalizeSpkiSha256,
   type FleetEdgeTrustAnchors,
 } from "@harness-anything/kernel/internal/domain/center-switchover.ts";
 // The durable-write helper is imported from its module, not the storage barrel: this file is
 // loaded by the thin CLI on every task read/write command, and the barrel pulls the whole
 // storage graph (pglite, pg, projections) into that process for one synchronous write.
 import { removeFileDurably, writeFileDurably } from "../../../../storage/src/durable-file.ts";
-export type { FleetEdgeTrustAnchors };
+export { mergeFleetEdgeTrustAnchors, type FleetEdgeTrustAnchors };
+export type FleetEdgeCenterCandidate = {
+  readonly nodeId?: string;
+  readonly externalUrl: string;
+  readonly spkiSha256: string;
+  readonly servername?: string;
+  readonly loginUrl?: string;
+  readonly loginRealm?: string;
+  readonly loginCertificate?: string;
+  readonly loginServername?: string;
+  readonly updatedAt?: string;
+};
 export interface FleetEdgeConfig {
   readonly repoId: string;
   readonly host: string;
@@ -27,6 +40,7 @@ export interface FleetEdgeConfig {
   readonly spkiSha256?: string;
   readonly spkiPinOnly?: true;
   readonly trustAnchors?: FleetEdgeTrustAnchors;
+  readonly knownCenters?: readonly FleetEdgeCenterCandidate[];
   readonly loginUrl?: string;
   readonly loginRealm?: string;
   readonly loginServername?: string;
@@ -223,6 +237,7 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     if (!parsedAnchors.ok) return fail(parsedAnchors.detail);
     trustAnchors = parsedAnchors.value;
   }
+  const knownCenters = row.knownCenters === undefined ? undefined : parseKnownCentersOrFail(row.knownCenters, fail);
   let viewRoot: string;
   if (legacySchema) {
     viewRoot = text("viewRoot")!;
@@ -248,6 +263,7 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
     ...(text("spkiSha256") ? { spkiSha256: text("spkiSha256") } : {}),
     ...(row.spkiPinOnly === true ? { spkiPinOnly: true } : {}),
     ...(trustAnchors ? { trustAnchors } : {}),
+    ...(knownCenters && knownCenters.length > 0 ? { knownCenters } : {}),
     ...(text("loginUrl") ? { loginUrl: text("loginUrl") } : {}),
     ...(text("loginRealm") ? { loginRealm: text("loginRealm") } : {}),
     ...(text("loginServername") ? { loginServername: text("loginServername") } : {}),
@@ -269,7 +285,18 @@ export function readFleetEdgeConfig(userRoot: string, repoId: string, remoteEdge
 }
 /** Writes the non-secret replica view locator (`0o644`) and machine credential config (`0o600`). */
 export function writeFleetEdgeConfig(userRoot: string, repoId: string, config: FleetEdgeConfig): void {
-  const { viewRoot, schema: _schema, ...connectionConfig } = config as FleetEdgeConfig & { readonly schema?: unknown };
+  const {
+    viewRoot,
+    schema: _schema,
+    knownCenters: rawKnownCenters,
+    ...baseConnectionConfig
+  } = config as FleetEdgeConfig & { readonly schema?: unknown };
+  const normalizedCenters =
+    rawKnownCenters !== undefined ? normalizeFleetEdgeCenterCandidates(rawKnownCenters) : undefined;
+  const connectionConfig = {
+    ...baseConnectionConfig,
+    ...(normalizedCenters && normalizedCenters.length > 0 ? { knownCenters: normalizedCenters } : {}),
+  };
   writeFileDurably(
     fleetEdgeReplicaViewPath(userRoot, repoId),
     `${JSON.stringify(
@@ -290,6 +317,130 @@ export function writeFleetEdgeConfig(userRoot: string, repoId: string, config: F
     0o600,
   );
 }
+export function normalizeFleetEdgeCenterCandidates(raw: unknown): readonly FleetEdgeCenterCandidate[] | null {
+  if (!Array.isArray(raw)) return null;
+  const byKey = new Map<string, FleetEdgeCenterCandidate>();
+  for (const item of raw) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) return null;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.externalUrl !== "string" || !URL.canParse(entry.externalUrl)) return null;
+    const parsedExternal = new URL(entry.externalUrl);
+    if (
+      parsedExternal.protocol !== "https:" ||
+      parsedExternal.username !== "" ||
+      parsedExternal.password !== "" ||
+      parsedExternal.pathname !== "/"
+    )
+      return null;
+    const spkiSha256 = typeof entry.spkiSha256 === "string" ? normalizeSpkiSha256(entry.spkiSha256) : null;
+    if (!spkiSha256) return null;
+    const optText = (field: string): string | undefined | null => {
+      const value = entry[field];
+      if (value === undefined) return undefined;
+      if (typeof value !== "string" || value.trim().length === 0) return null;
+      return value.trim();
+    };
+    const nodeId = optText("nodeId"),
+      servername = optText("servername"),
+      loginUrl = optText("loginUrl"),
+      loginRealm = optText("loginRealm"),
+      loginCertificate = optText("loginCertificate"),
+      loginServername = optText("loginServername"),
+      updatedAt = optText("updatedAt");
+    if (
+      nodeId === null ||
+      servername === null ||
+      loginUrl === null ||
+      loginRealm === null ||
+      loginCertificate === null ||
+      loginServername === null ||
+      updatedAt === null
+    )
+      return null;
+    if (loginUrl !== undefined) {
+      if (!URL.canParse(loginUrl)) return null;
+      const parsedLogin = new URL(loginUrl);
+      if (
+        (parsedLogin.protocol !== "https:" && parsedLogin.protocol !== "http:") ||
+        parsedLogin.username !== "" ||
+        parsedLogin.password !== ""
+      )
+        return null;
+    }
+    const candidate: FleetEdgeCenterCandidate = {
+      ...(nodeId ? { nodeId } : {}),
+      externalUrl: parsedExternal.origin,
+      spkiSha256,
+      ...(servername ? { servername } : {}),
+      ...(loginUrl ? { loginUrl } : {}),
+      ...(loginRealm ? { loginRealm } : {}),
+      ...(loginCertificate ? { loginCertificate } : {}),
+      ...(loginServername ? { loginServername } : {}),
+      ...(updatedAt ? { updatedAt } : {}),
+    };
+    const key = `${candidate.externalUrl}\u0000${candidate.spkiSha256}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, candidate);
+    } else {
+      byKey.set(key, {
+        ...((candidate.nodeId ?? existing.nodeId) ? { nodeId: candidate.nodeId ?? existing.nodeId } : {}),
+        externalUrl: candidate.externalUrl,
+        spkiSha256: candidate.spkiSha256,
+        ...((candidate.servername ?? existing.servername)
+          ? { servername: candidate.servername ?? existing.servername }
+          : {}),
+        ...((candidate.loginUrl ?? existing.loginUrl) ? { loginUrl: candidate.loginUrl ?? existing.loginUrl } : {}),
+        ...((candidate.loginRealm ?? existing.loginRealm)
+          ? { loginRealm: candidate.loginRealm ?? existing.loginRealm }
+          : {}),
+        ...((candidate.loginCertificate ?? existing.loginCertificate)
+          ? { loginCertificate: candidate.loginCertificate ?? existing.loginCertificate }
+          : {}),
+        ...((candidate.loginServername ?? existing.loginServername)
+          ? { loginServername: candidate.loginServername ?? existing.loginServername }
+          : {}),
+        ...((candidate.updatedAt ?? existing.updatedAt)
+          ? { updatedAt: candidate.updatedAt ?? existing.updatedAt }
+          : {}),
+      });
+    }
+  }
+  return [...byKey.values()];
+}
+
+function parseKnownCentersOrFail(raw: unknown, fail: (detail: string) => never): readonly FleetEdgeCenterCandidate[] {
+  const normalized = normalizeFleetEdgeCenterCandidates(raw);
+  if (normalized === null) fail("knownCenters must be an array of valid candidate center records");
+  return normalized;
+}
+
+export function mergeFleetEdgeKnownCenters(
+  existing: readonly FleetEdgeCenterCandidate[] | undefined,
+  incoming: readonly FleetEdgeCenterCandidate[] | undefined,
+): readonly FleetEdgeCenterCandidate[] | undefined {
+  const normalizedIncoming = incoming ? normalizeFleetEdgeCenterCandidates(incoming) : [];
+  const merged = normalizeFleetEdgeCenterCandidates([...(existing ?? []), ...(normalizedIncoming ?? [])]);
+  return merged && merged.length > 0 ? merged : undefined;
+}
+
+export function buildCandidateTrustAnchors(
+  existing: FleetEdgeTrustAnchors | undefined,
+  candidates: readonly FleetEdgeCenterCandidate[] | undefined,
+): FleetEdgeTrustAnchors | undefined {
+  if (!candidates || candidates.length === 0) return existing;
+  return mergeFleetEdgeTrustAnchors(existing, {
+    spkiSha256: candidates.map((candidate) => candidate.spkiSha256),
+  });
+}
+
+export function knownCentersEqual(
+  left: readonly FleetEdgeCenterCandidate[] | undefined,
+  right: readonly FleetEdgeCenterCandidate[] | undefined,
+): boolean {
+  return JSON.stringify(left ?? []) === JSON.stringify(right ?? []);
+}
+
 export function removeFleetEdgeConfig(userRoot: string, repoId: string): void {
   for (const file of [
     fleetEdgeReplicaViewPath(userRoot, repoId),

@@ -83,10 +83,13 @@ import {
 } from "./fleet-delivery-bundle.ts";
 import { readEdgeRepository } from "./fleet-edge-task-read.ts";
 import { runFleetEdgeDocSubmit } from "./fleet-edge-doc-submit.ts";
+import { isUnreachableCenterError } from "../fleet-sync/fleet/replica-retry.ts";
 
 export interface FleetEdgeTaskRequest {
   /** Daemon-close lifetime: aborting cancels in-flight center attempts and their retry budget. */
   readonly signal?: AbortSignal;
+  readonly failFastOnUnreachable?: boolean;
+  readonly rethrowCenterRecovery?: boolean;
   readonly runtimeInstances?: readonly FleetRuntimeInstanceSummary[];
   readonly payload: {
     readonly host: string;
@@ -549,6 +552,7 @@ export async function runFleetEdgeTask(
         timeoutMs: commandTimeoutMs,
         readOnly,
         ...(signal ? { signal } : {}),
+        ...(input.failFastOnUnreachable ? { failFastOnUnreachable: true } : {}),
         write: async () => {
           const remaining = Math.max(1, deadline - Date.now());
           const commandPeer = {
@@ -681,6 +685,13 @@ export async function runFleetEdgeTask(
       // Close aborted this attempt: surface the abort instead of a normal command receipt.
       if (signal?.aborted) throw error;
       if (Date.now() >= deadline) throw error;
+      if (
+        input.rethrowCenterRecovery &&
+        ((error instanceof FleetRemoteError && error.code === "CENTER_MOVED" && error.centerMoved) ||
+          (input.failFastOnUnreachable && isUnreachableCenterError(error)))
+      ) {
+        throw error;
+      }
       const code =
         error instanceof FleetRemoteError
           ? error.code

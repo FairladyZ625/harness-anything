@@ -9,6 +9,7 @@ import { readReplicaGeneration } from "../../fleet-sync/fleet/replica-generation
 import { recordReplicaHealth, replicaFailure } from "../../fleet-sync/fleet/replica-health.ts";
 import {
   isDeterministicReplicaFailure,
+  isUnreachableCenterError,
   replicaRetryDelay,
   stagedRepointRefusalCode,
 } from "../../fleet-sync/fleet/replica-retry.ts";
@@ -34,6 +35,7 @@ export interface ReplicaSyncOptions extends Omit<FleetReplicaStreamOptions, "onA
   readonly onConfirmedFailure?: (error: unknown) => void;
   readonly onFailure?: (error: unknown) => void;
   readonly onCenterMoved?: (details: CenterMovedDetails) => void;
+  readonly onCenterUnreachable?: (error: unknown, consecutiveFailures: number) => void | Promise<unknown>;
   readonly onReplicaHealthChange?: () => void;
   readonly confirmTimeoutMs?: number;
 }
@@ -70,6 +72,12 @@ export function failFleetReplicaSync(
   }
   settle(key, null, null, streamDown(error));
   stream.connection.abort(error);
+}
+
+/** Marks an active stream as handed off to a fenced repoint/discovery transition so aborting it keeps waiters alive. */
+export function handoffFleetReplicaSync(options: Pick<ReplicaSyncOptions, "viewRoot" | "repoId" | "nodeId">): void {
+  const stream = streams.get(syncKey(options));
+  if (stream) stream.handedOff = true;
 }
 export class FleetReplicaStreamDownError extends Error {
   readonly code = "replica_stream_down";
@@ -484,6 +492,9 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
         observe(replicaFailure(attempt.error, "replica_sync_failed"));
         options.onReplicaHealthChange?.();
         options.onFailure?.(attempt.error);
+        if (!stopSignal.aborted && options.onCenterUnreachable && isUnreachableCenterError(attempt.error)) {
+          void Promise.resolve(options.onCenterUnreachable(attempt.error, failures)).catch(consumeKnownError);
+        }
       }
       // Preserve the health failure. Reconfiguration or daemon restart grants a new budget.
       if (retryDelay === null) return;

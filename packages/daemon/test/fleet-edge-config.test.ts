@@ -6,12 +6,15 @@ import path from "node:path";
 import test from "node:test";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
 import {
+  buildCandidateTrustAnchors,
   fleetEdgeCaPath,
   fleetEdgeConfigDir,
   fleetEdgeConfigPath,
   fleetEdgePendingRepointPath,
   fleetEdgeReplicaViewPath,
   hasAnyFleetEdgeConfig,
+  mergeFleetEdgeKnownCenters,
+  normalizeFleetEdgeCenterCandidates,
   readFleetEdgeConfig,
   readFleetEdgeConfigForRoot,
   readFleetEdgePendingRepoint,
@@ -258,6 +261,46 @@ test("pending repoint journal round-trips, validates invariants, and is cleaned 
       JSON.stringify({ schema: "fleet-edge-repoint-pending/v1", ...pending, targetWriterEpoch: 2 }),
     );
     assert.throws(() => readFleetEdgePendingRepoint(userRoot, repoId), /targetWriterEpoch/u);
+  } finally {
+    removeTempRepository(userRoot);
+  }
+});
+
+test("knownCenters normalization merges candidates and seeds candidate trustAnchors only when non-empty", () => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-fleet-edge-known-centers-")),
+    repoId = "plt-center-testbed",
+    spkiA = "a".repeat(64),
+    spkiB = "b".repeat(64);
+  try {
+    assert.equal(buildCandidateTrustAnchors(undefined, undefined), undefined);
+    assert.equal(buildCandidateTrustAnchors(undefined, []), undefined);
+    assert.equal(
+      normalizeFleetEdgeCenterCandidates([{ externalUrl: "https://10.0.0.2:9443/ignored", spkiSha256: spkiA }]),
+      null,
+    );
+
+    const mergedCenters = mergeFleetEdgeKnownCenters(
+      [{ externalUrl: "https://10.0.0.2:9443", spkiSha256: `sha256:${spkiA}`, servername: "center-b.local" }],
+      [
+        { nodeId: "standby-b", externalUrl: "https://10.0.0.2:9443", spkiSha256: spkiA },
+        { nodeId: "standby-c", externalUrl: "https://10.0.0.3:9443", spkiSha256: `sha256:${spkiB}` },
+      ],
+    );
+    assert.ok(mergedCenters);
+    assert.equal(mergedCenters.length, 2);
+    assert.equal(mergedCenters[0]!.servername, "center-b.local");
+    assert.equal(mergedCenters[0]!.nodeId, "standby-b");
+    const seededAnchors = buildCandidateTrustAnchors(undefined, mergedCenters);
+    assert.deepEqual(seededAnchors, { spkiSha256: [spkiA, spkiB] });
+
+    writeFleetEdgeConfig(userRoot, repoId, {
+      ...valid,
+      knownCenters: mergedCenters,
+      trustAnchors: seededAnchors,
+    });
+    const loaded = readFleetEdgeConfig(userRoot, repoId)!;
+    assert.equal(loaded.knownCenters?.length, 2);
+    assert.deepEqual(loaded.trustAnchors, { spkiSha256: [spkiA, spkiB] });
   } finally {
     removeTempRepository(userRoot);
   }

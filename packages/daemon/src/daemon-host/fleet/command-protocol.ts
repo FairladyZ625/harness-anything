@@ -171,6 +171,7 @@ export type FleetFrameV1 =
           readonly defaultBranch: string | null;
           readonly defaultBranchCommit: string | null;
         }[];
+        knownCenters?: readonly import("../client/fleet-edge-config.ts").FleetEdgeCenterCandidate[];
       }
     >
   | Msg<"fleet.device.sessions.revoke/v1">
@@ -232,6 +233,7 @@ export type FleetFrameV1 =
         defaultBranch: string | null;
         defaultBranchCommit: string | null;
         deliveryBundleSupported?: boolean;
+        knownCenters?: readonly import("../client/fleet-edge-config.ts").FleetEdgeCenterCandidate[];
         lineage?: {
           readonly ledgerGeneration: number;
           readonly tipHash: string | null;
@@ -754,6 +756,47 @@ const disasterBackupData: Check = (value) => {
   const bytes = Buffer.from(value, "base64");
   return bytes.length <= FLEET_DISASTER_BACKUP_WINDOW_BYTES && bytes.toString("base64") === value;
 };
+const knownCenterCandidate: Check = (value) => {
+  if (!record(value)) return false;
+  for (const key of Object.keys(value)) {
+    if (
+      ![
+        "nodeId",
+        "externalUrl",
+        "spkiSha256",
+        "servername",
+        "loginUrl",
+        "loginRealm",
+        "loginCertificate",
+        "loginServername",
+        "updatedAt",
+      ].includes(key)
+    )
+      return false;
+  }
+  if (!text(value.externalUrl) || !URL.canParse(value.externalUrl as string)) return false;
+  const parsedExternal = new URL(value.externalUrl as string);
+  if (parsedExternal.protocol !== "https:" || parsedExternal.username !== "" || parsedExternal.password !== "")
+    return false;
+  if (typeof value.spkiSha256 !== "string" || !/^(?:sha256:)?[0-9a-f]{64}$/u.test(value.spkiSha256)) return false;
+  if (value.nodeId !== undefined && !text(value.nodeId)) return false;
+  if (value.servername !== undefined && !text(value.servername)) return false;
+  if (value.loginUrl !== undefined) {
+    if (!text(value.loginUrl) || !URL.canParse(value.loginUrl as string)) return false;
+    const parsedLogin = new URL(value.loginUrl as string);
+    if (
+      (parsedLogin.protocol !== "https:" && parsedLogin.protocol !== "http:") ||
+      parsedLogin.username !== "" ||
+      parsedLogin.password !== ""
+    )
+      return false;
+  }
+  if (value.loginRealm !== undefined && !text(value.loginRealm)) return false;
+  if (value.loginCertificate !== undefined && !bodyText(value.loginCertificate)) return false;
+  if (value.loginServername !== undefined && !text(value.loginServername)) return false;
+  if (value.updatedAt !== undefined && !text(value.updatedAt)) return false;
+  return true;
+};
 const cut = shape({
     revision: uint,
     headDigest: (value) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value),
@@ -1101,28 +1144,32 @@ const schemas: Readonly<Record<string, FrameCheck>> = {
     },
     ["schema", "messageId", "inReplyTo", "joinId", "state"],
   ),
-  "fleet.edge.join.result/v1": requiredResponseShape({
-    ...reply,
-    joinId: id,
-    nodeId: id,
-    personId: id,
-    credential: text,
-    repositories: array(
-      responseShape(
-        {
-          repoId: id,
-          harnessYaml: bodyText,
-          originUrl: nullable(text),
-          originAddress: nullable(text),
-          originPushUrls: array(text, 16),
-          defaultBranch: nullable(text),
-          defaultBranchCommit: nullable(gitCommitSha),
-        },
-        ["repoId", "harnessYaml", "originUrl", "originPushUrls", "defaultBranch", "defaultBranchCommit"],
+  "fleet.edge.join.result/v1": responseShape(
+    {
+      ...reply,
+      joinId: id,
+      nodeId: id,
+      personId: id,
+      credential: text,
+      repositories: array(
+        responseShape(
+          {
+            repoId: id,
+            harnessYaml: bodyText,
+            originUrl: nullable(text),
+            originAddress: nullable(text),
+            originPushUrls: array(text, 16),
+            defaultBranch: nullable(text),
+            defaultBranchCommit: nullable(gitCommitSha),
+          },
+          ["repoId", "harnessYaml", "originUrl", "originPushUrls", "defaultBranch", "defaultBranchCommit"],
+        ),
+        64,
       ),
-      64,
-    ),
-  }),
+      knownCenters: array(knownCenterCandidate, 32),
+    },
+    ["schema", "messageId", "inReplyTo", "joinId", "nodeId", "personId", "credential", "repositories"],
+  ),
   "fleet.device.sessions.revoke/v1": shape(common),
   "fleet.device.sessions.revoked/v1": requiredResponseShape(reply),
   "fleet.device.login/v1": shape({ ...common, userCode: text, createdAt: uint, expiresAt: uint, pending: boolean }),
@@ -1187,6 +1234,7 @@ const schemas: Readonly<Record<string, FrameCheck>> = {
       defaultBranch: nullable(text),
       defaultBranchCommit: nullable(gitCommitSha),
       deliveryBundleSupported: boolean,
+      knownCenters: array(knownCenterCandidate, 32),
       lineage: requiredResponseShape({
         ledgerGeneration: uint,
         tipHash: nullable((value) => typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value)),

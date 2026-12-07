@@ -1,5 +1,5 @@
 import { createPrivateKey, hash, sign, verify, X509Certificate } from "node:crypto";
-import { readFileSync, statfsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
 import path from "node:path";
 import type { SwitchoverTargetActivationReceipt } from "@harness-anything/application/internal/commands/center-switchover.ts";
 import {
@@ -26,8 +26,10 @@ import type { CenterSwitchoverCededProofV1 } from "../../../../storage/src/cente
 import { readExistingWriterEpochHighWatermark } from "../../../../storage/src/center-switchover.ts";
 import {
   fleetEdgeConfigDir,
+  normalizeFleetEdgeCenterCandidates,
   readFleetEdgeConfig,
   removeFleetEdgeConfig,
+  type FleetEdgeCenterCandidate,
   type FleetEdgeConfig,
 } from "../client/fleet-edge-config.ts";
 import { readFleetCenterConfig } from "../fleet-center-config.ts";
@@ -336,6 +338,64 @@ export function readCenterSwitchoverCandidate(
   )
     return null;
   return parsed as CenterSwitchoverCandidateV1;
+}
+
+/** Reads every persisted, authenticated switchover candidate for one repository. */
+export function readCenterSwitchoverCandidates(
+  userRoot: string,
+  repoId: string,
+): readonly CenterSwitchoverCandidateV1[] {
+  if (!/^[a-z][a-z0-9-]{0,62}$/u.test(repoId)) return [];
+  const dir = path.join(path.resolve(userRoot), "fleet", "center-switchover-candidates", repoId);
+  if (!existsSync(dir)) return [];
+  const results: CenterSwitchoverCandidateV1[] = [];
+  for (const entry of readdirSync(dir)) {
+    if (!entry.endsWith(".json")) continue;
+    const nodeId = entry.slice(0, -".json".length);
+    const candidate = readCenterSwitchoverCandidate(userRoot, repoId, nodeId);
+    if (candidate) results.push(candidate);
+  }
+  return results;
+}
+
+/**
+ * Projects Center-authenticated switchover candidates (and the active Center itself once at least
+ * one candidate is registered) into Edge-consumable `FleetEdgeCenterCandidate[]` records.
+ */
+export function readKnownSwitchoverCenters(input: {
+  readonly userRoot: string;
+  readonly repoId: string;
+  readonly daemonId?: string;
+  readonly centerCertPem?: string | Buffer;
+}): readonly FleetEdgeCenterCandidate[] {
+  const candidates = readCenterSwitchoverCandidates(input.userRoot, input.repoId);
+  if (candidates.length === 0) return [];
+  const projected: FleetEdgeCenterCandidate[] = candidates.map((candidate) => ({
+    nodeId: candidate.nodeId,
+    externalUrl: candidate.targetExternalUrl,
+    spkiSha256: candidate.targetSpkiSha256,
+    ...(candidate.targetServername ? { servername: candidate.targetServername } : {}),
+    ...(candidate.targetLoginUrl ? { loginUrl: candidate.targetLoginUrl } : {}),
+    ...(candidate.targetLoginCertificate ? { loginCertificate: candidate.targetLoginCertificate } : {}),
+    ...(candidate.targetLoginServername ? { loginServername: candidate.targetLoginServername } : {}),
+    updatedAt: candidate.updatedAt,
+  }));
+  const centerConfig = input.daemonId ? readFleetCenterConfig(input.userRoot, input.daemonId) : null;
+  if (centerConfig?.externalUrl && centerConfig.repoId === input.repoId) {
+    const certPem =
+      input.centerCertPem ?? (existsSync(centerConfig.certPath) ? readFileSync(centerConfig.certPath) : undefined);
+    if (certPem !== undefined) {
+      const servername =
+        extractCertificateDnsName(certPem) ?? new URL(centerConfig.externalUrl).hostname.replace(/^\[|\]$/gu, "");
+      projected.push({
+        nodeId: "center",
+        externalUrl: centerConfig.externalUrl,
+        spkiSha256: spkiSha256FromCertificatePem(certPem),
+        ...(servername ? { servername } : {}),
+      });
+    }
+  }
+  return normalizeFleetEdgeCenterCandidates(projected) ?? [];
 }
 
 /** F10: Strictly read-only writer-epoch watermark lookup; never mkdirs or opens SQLite writable. */

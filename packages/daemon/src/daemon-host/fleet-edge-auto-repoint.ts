@@ -2,7 +2,11 @@ import { hash, X509Certificate } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { checkServerIdentity, connect as tlsConnect, type DetailedPeerCertificate, type TLSSocket } from "node:tls";
-import { evaluateEdgeAutoRepointTarget } from "@harness-anything/kernel/internal/domain/center-switchover.ts";
+import { consumeKnownError } from "@harness-anything/kernel";
+import {
+  evaluateEdgeAutoRepointTarget,
+  normalizeSpkiSha256,
+} from "@harness-anything/kernel/internal/domain/center-switchover.ts";
 import { openSqliteEventStore, type CenterMovedDetails } from "@harness-anything/storage";
 import { readReplicaGeneration, replicaObjectRoots } from "../fleet-sync/fleet/replica-generation.ts";
 import { recordReplicaHealth, replicaFailure } from "../fleet-sync/fleet/replica-health.ts";
@@ -13,6 +17,7 @@ import {
   readFleetEdgePendingRepoint,
   removeFleetEdgePinnedCaCert,
   writeFleetEdgePinnedCaCert,
+  type FleetEdgeCenterCandidate,
   type FleetEdgeConfig,
 } from "./client/fleet-edge-config.ts";
 import {
@@ -20,7 +25,10 @@ import {
   type FleetEdgeRepointStreamHooks,
   type FleetEdgeSyncConfigFence,
 } from "./fleet-center-admission.ts";
-import { failFleetReplicaSync } from "./fleet/replica-sync.ts";
+import { FLEET_SESSION_CAPABILITY } from "./fleet/command-protocol.ts";
+import { FleetRemoteError, readFleetRepositoryMetadataClient } from "./fleet/peer.ts";
+import { failFleetReplicaSync, handoffFleetReplicaSync } from "./fleet/replica-sync.ts";
+import { requestFleetReplicaToken } from "./fleet/replica-token.ts";
 import type { DaemonLifecycleRecorder } from "./lifecycle-log.ts";
 import { tlsPeerIdentityOptions } from "./tls-ca-certificate.ts";
 
@@ -71,6 +79,20 @@ export interface AutoRepointOnCenterMovedInput {
 export interface AutoRepointOnCenterMovedResult {
   readonly matchedTrustAnchorKind: "ca_path" | "spki_pin";
   readonly receipt: Record<string, unknown>;
+}
+
+function findMatchingKnownCenter(
+  knownCenters: readonly FleetEdgeCenterCandidate[] | undefined,
+  targetUrl: string,
+  normalizedSpkiSha256: string,
+): FleetEdgeCenterCandidate | undefined {
+  if (!knownCenters || knownCenters.length === 0) return undefined;
+  const targetOrigin = URL.canParse(targetUrl) ? new URL(targetUrl).origin : targetUrl;
+  return (
+    knownCenters.find(
+      (candidate) => candidate.externalUrl === targetOrigin && candidate.spkiSha256 === normalizedSpkiSha256,
+    ) ?? knownCenters.find((candidate) => candidate.externalUrl === targetOrigin)
+  );
 }
 
 /**
@@ -155,9 +177,16 @@ export async function autoRepointFleetEdgeOnCenterMovedInsideFence(
 
   const edgeDir = fleetEdgeConfigDir(input.userRoot, input.repoId),
     timeoutMs = input.timeoutMs ?? 15_000,
+    matchedCandidate = findMatchingKnownCenter(
+      config.knownCenters,
+      input.centerMoved.newExternalUrl,
+      precheck.normalizedTargetSpkiSha256,
+    ),
+    targetServername = matchedCandidate?.servername,
     probe = await probeTargetAgainstLocalTrustAnchors({
       host: precheck.targetHost,
       port: precheck.targetPort,
+      ...(targetServername ? { servername: targetServername } : {}),
       caPaths: config.trustAnchors?.caPaths ?? [],
       edgeDir,
       timeoutMs,
@@ -213,7 +242,7 @@ export async function autoRepointFleetEdgeOnCenterMovedInsideFence(
           host: verdict.targetHost,
           port: verdict.targetPort,
           caPath: effectiveCaPath,
-          servername: verdict.targetHost,
+          servername: targetServername ?? verdict.targetHost,
           spkiSha256: verdict.normalizedTargetSpkiSha256,
           spkiPinOnly,
           nodeId: config.nodeId,
@@ -248,6 +277,7 @@ interface TlsTrustAnchorProbeResult {
 async function probeTargetAgainstLocalTrustAnchors(input: {
   readonly host: string;
   readonly port: number;
+  readonly servername?: string;
   readonly caPaths: readonly string[];
   readonly edgeDir: string;
   readonly timeoutMs: number;
@@ -261,6 +291,7 @@ async function probeTargetAgainstLocalTrustAnchors(input: {
     const verified = await connectTlsProbe({
       host: input.host,
       port: input.port,
+      ...(input.servername ? { servername: input.servername } : {}),
       ca: readFileSync(resolvedCaPath),
       rejectUnauthorized: true,
       timeoutMs: input.timeoutMs,
@@ -279,6 +310,7 @@ async function probeTargetAgainstLocalTrustAnchors(input: {
   const observed = await connectTlsProbe({
     host: input.host,
     port: input.port,
+    ...(input.servername ? { servername: input.servername } : {}),
     rejectUnauthorized: false,
     timeoutMs: input.timeoutMs,
     signal: input.signal,
@@ -328,6 +360,7 @@ type TlsProbeOutcome =
 function connectTlsProbe(input: {
   readonly host: string;
   readonly port: number;
+  readonly servername?: string;
   readonly ca?: Buffer;
   readonly rejectUnauthorized: boolean;
   readonly timeoutMs: number;
@@ -341,11 +374,12 @@ function connectTlsProbe(input: {
   }
   return new Promise((resolve) => {
     let settled = false;
+    const effectiveIdentityHost = input.servername ?? input.host;
     const socket: TLSSocket = tlsConnect({
       host: input.host,
       port: input.port,
       ...(input.ca ? { ca: input.ca } : {}),
-      ...tlsPeerIdentityOptions(input.host),
+      ...tlsPeerIdentityOptions(effectiveIdentityHost),
       rejectUnauthorized: input.rejectUnauthorized,
     });
     const finish = (outcome: TlsProbeOutcome) => {
@@ -379,7 +413,7 @@ function connectTlsProbe(input: {
           });
           return;
         }
-        const identityError = checkServerIdentity(input.host.replace(/^\[|\]$/gu, ""), peer);
+        const identityError = checkServerIdentity(effectiveIdentityHost.replace(/^\[|\]$/gu, ""), peer);
         if (identityError) {
           finish({ ok: false, error: identityError });
           return;
@@ -408,7 +442,235 @@ function connectTlsProbe(input: {
 }
 
 /**
- * Host-owned coordinator for resident edge `CENTER_MOVED` auto-repoint.
+ * Probes locally cached, trusted Center candidates when the currently configured Center is
+ * unreachable (stopped, tunnel dropped, or replaced without a live `CENTER_MOVED` responder).
+ * Security & lineage invariants match `autoRepointFleetEdgeOnCenterMovedInsideFence`:
+ * - Only candidates trusted via pre-provisioned `trustAnchors` are probed.
+ * - Requires `writerEpoch > localWriterEpoch` AND `lineage.resumeAvailable === true` (no silent basebackup).
+ */
+export async function discoverAndRepointFromKnownCentersInsideFence(input: {
+  readonly userRoot: string;
+  readonly workspaceRoot: string;
+  readonly repoId: string;
+  readonly repointStream?: FleetEdgeRepointStreamHooks;
+  readonly readAccessToken?: () => Promise<string | undefined>;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}): Promise<
+  | { readonly repointed: true; readonly result: AutoRepointOnCenterMovedResult }
+  | { readonly repointed: false; readonly reason: string }
+> {
+  const config = readFleetEdgeConfig(input.userRoot, input.repoId);
+  if (!config || config.repoId !== input.repoId) {
+    return { repointed: false, reason: "fleet_edge_config_invalid" };
+  }
+  const candidates = config.knownCenters ?? [];
+  if (candidates.length === 0) {
+    return { repointed: false, reason: "no_known_centers" };
+  }
+  const viewRoot = path.isAbsolute(config.viewRoot)
+      ? config.viewRoot
+      : path.resolve(input.workspaceRoot, config.viewRoot),
+    viewDir = path.join(viewRoot, "repos", input.repoId, "views", config.nodeId),
+    replicaGen = readReplicaGeneration(viewDir),
+    resumePosition = replicaGen?.metadata.position,
+    currentEpoch = config.writerEpoch ?? 0,
+    edgeDir = fleetEdgeConfigDir(input.userRoot, input.repoId),
+    probeTimeoutMs = input.timeoutMs ?? 5_000,
+    currentHostNormalized = config.host.replace(/^\[|\]$/gu, "");
+  let lastCandidateReason: string | null = null;
+
+  for (const candidate of candidates) {
+    if (input.signal?.aborted) break;
+    if (!URL.canParse(candidate.externalUrl)) {
+      lastCandidateReason = "candidate_invalid_url";
+      continue;
+    }
+    const parsed = new URL(candidate.externalUrl),
+      candidateHost = parsed.hostname.replace(/^\[|\]$/gu, ""),
+      candidatePort = parsed.port ? Number(parsed.port) : 443;
+    if (candidateHost === currentHostNormalized && candidatePort === config.port) continue;
+    const normalizedCandidateSpki = normalizeSpkiSha256(candidate.spkiSha256);
+    if (!normalizedCandidateSpki) {
+      lastCandidateReason = "candidate_invalid_spki";
+      continue;
+    }
+
+    const syntheticMoved = {
+      repoId: input.repoId,
+      newExternalUrl: candidate.externalUrl,
+      newLoginUrl: candidate.loginUrl ?? config.loginUrl ?? candidate.externalUrl,
+      newEpoch: Math.max(2, currentEpoch + 1),
+      spkiSha256: normalizedCandidateSpki,
+    };
+    const precheck = evaluateEdgeAutoRepointTarget({
+      expectedRepoId: input.repoId,
+      localWriterEpoch: Math.max(1, currentEpoch),
+      trustAnchors: config.trustAnchors,
+      centerMoved: syntheticMoved,
+    });
+    if (!precheck.ok) {
+      lastCandidateReason = `precheck:${precheck.code}`;
+      continue;
+    }
+
+    let probe: TlsTrustAnchorProbeResult;
+    try {
+      probe = await probeTargetAgainstLocalTrustAnchors({
+        host: candidateHost,
+        port: candidatePort,
+        ...(candidate.servername ? { servername: candidate.servername } : {}),
+        caPaths: config.trustAnchors?.caPaths ?? [],
+        edgeDir,
+        timeoutMs: probeTimeoutMs,
+        signal: input.signal,
+      });
+    } catch (error) {
+      lastCandidateReason = `probe:${error instanceof Error ? error.message : String(error)}`;
+      consumeKnownError(error);
+      continue;
+    }
+
+    const verdict = evaluateEdgeAutoRepointTarget({
+      expectedRepoId: input.repoId,
+      localWriterEpoch: Math.max(1, currentEpoch),
+      trustAnchors: config.trustAnchors,
+      centerMoved: syntheticMoved,
+      tlsEvidence: {
+        verifiedByCaPath: probe.verifiedByCaPath,
+        observedPeerSpkiSha256: probe.observedPeerSpkiSha256,
+      },
+    });
+    if (!verdict.ok) {
+      lastCandidateReason = `verdict:${verdict.code}`;
+      continue;
+    }
+
+    let caMaterial: Buffer;
+    let spkiPinOnly = false;
+    if (verdict.matchedTrustAnchorKind === "ca_path" && probe.resolvedVerifiedCaPath !== null) {
+      caMaterial = readFileSync(probe.resolvedVerifiedCaPath);
+    } else if (probe.resolvedVerifiedCaPath !== null) {
+      caMaterial = readFileSync(probe.resolvedVerifiedCaPath);
+    } else if (probe.peerCertificateChainPem) {
+      caMaterial = Buffer.from(probe.peerCertificateChainPem, "utf8");
+      spkiPinOnly = true;
+    } else {
+      lastCandidateReason = "no_peer_cert_material";
+      continue;
+    }
+
+    const metadataOptions = {
+      hostname: candidateHost,
+      port: candidatePort,
+      ca: caMaterial,
+      servername: candidate.servername ?? candidateHost,
+      spkiSha256: verdict.normalizedTargetSpkiSha256,
+      ...(spkiPinOnly ? { spkiPinOnly: true as const } : {}),
+      nodeId: config.nodeId,
+      credential: config.credential,
+      repoId: input.repoId,
+      sessionCapabilities: [FLEET_SESSION_CAPABILITY.extendedLoginAuthority],
+      actionKind: "repository-read" as const,
+      ...(resumePosition ? { resumePosition } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+      timeoutMs: probeTimeoutMs,
+    };
+
+    let cachedAccessToken: string | undefined;
+    if (input.readAccessToken) {
+      try {
+        cachedAccessToken = await input.readAccessToken();
+      } catch (tokenError) {
+        consumeKnownError(tokenError);
+      }
+    }
+    let head: Awaited<ReturnType<typeof readFleetRepositoryMetadataClient>>;
+    const readWithRepointToken = (fallbackError: unknown) =>
+      readFleetRepositoryMetadataClient({
+        ...metadataOptions,
+        readRepointToken: async (authority) => {
+          if (!authority) throw fallbackError;
+          return requestFleetReplicaToken({
+            ...authority,
+            nodeId: config.nodeId,
+            credential: config.credential,
+            ca:
+              authority.certificate ??
+              candidate.loginCertificate ??
+              config.loginCertificate ??
+              caMaterial.toString("utf8"),
+            ...(authority.servername
+              ? { servername: authority.servername }
+              : candidate.loginServername
+                ? { servername: candidate.loginServername }
+                : {}),
+          });
+        },
+      });
+    try {
+      if (cachedAccessToken !== undefined) {
+        head = await readFleetRepositoryMetadataClient({
+          ...metadataOptions,
+          readAccessToken: async (rejectedAccessToken?: string) =>
+            rejectedAccessToken !== undefined ? undefined : cachedAccessToken,
+        }).catch((error: unknown) => {
+          if (
+            !(error instanceof FleetRemoteError) ||
+            (error.code !== "authentication_required" && error.code !== "human_confirmation_required")
+          ) {
+            throw error;
+          }
+          return readWithRepointToken(error);
+        });
+      } else {
+        head = await readWithRepointToken(
+          new FleetEdgeConfigError("authentication_required", "Authentication required."),
+        );
+      }
+    } catch (error) {
+      if (error instanceof FleetRemoteError && error.code === "CENTER_MOVED" && error.centerMoved) {
+        const { readAccessToken: _droppedToken, ...repointInput } = input;
+        const chained = await autoRepointFleetEdgeOnCenterMovedInsideFence({
+          ...repointInput,
+          centerMoved: error.centerMoved,
+        });
+        return { repointed: true, result: chained };
+      }
+      lastCandidateReason = `metadata:${error instanceof Error ? error.message : String(error)}`;
+      consumeKnownError(error);
+      continue;
+    }
+
+    if (head.writerEpoch <= currentEpoch) {
+      lastCandidateReason = `epoch_not_advanced:${head.writerEpoch}<=${currentEpoch}`;
+      continue;
+    }
+    if (resumePosition && head.lineage && !head.lineage.resumeAvailable) {
+      throw new FleetEdgeConfigError(
+        "replication_resume_unavailable",
+        "The discovered center cannot resume this replica sequence without a basebackup; automatic repoint refused.",
+      );
+    }
+
+    const { readAccessToken: _droppedToken, ...repointInput } = input;
+    const result = await autoRepointFleetEdgeOnCenterMovedInsideFence({
+      ...repointInput,
+      centerMoved: {
+        newExternalUrl: candidate.externalUrl,
+        newLoginUrl: head.loginAuthority?.url ?? candidate.loginUrl ?? config.loginUrl ?? candidate.externalUrl,
+        newEpoch: head.writerEpoch,
+        spkiSha256: verdict.normalizedTargetSpkiSha256,
+      },
+    });
+    return { repointed: true, result };
+  }
+
+  return { repointed: false, reason: lastCandidateReason ?? "no_reachable_promoted_candidate" };
+}
+
+/**
+ * Host-owned coordinator for resident edge `CENTER_MOVED` auto-repoint and candidate rediscovery.
  * Serializes every attempt through `withReplicaSyncFence(repoId)`, latches deterministic refusals
  * so the stream does not spin-reconnect against a retired center, and drains in-flight work on close.
  */
@@ -422,10 +684,14 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
   readonly refreshEdgeReplicaStatus: (repoId: string) => void;
   readonly onRepointCommitted?: (repoId: string) => void;
   readonly recordLifecycle?: DaemonLifecycleRecorder;
+  readonly candidateDiscoveryCooldownMs?: number;
 }) {
-  const inFlight = new Set<Promise<void>>(),
+  const inFlight = new Set<Promise<unknown>>(),
+    activeByRepo = new Map<string, Promise<boolean> | undefined>(),
     latched = new Map<string, string>(),
     retryTimers = new Map<string, ReturnType<typeof setTimeout>>(),
+    lastDiscoveryAttemptAt = new Map<string, number>(),
+    discoveryCooldownMs = input.candidateDiscoveryCooldownMs ?? 2_000,
     handedOffTargets = new Map<
       string,
       { readonly viewRoot: string; readonly repoId: string; readonly nodeId: string }
@@ -453,7 +719,8 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
     readonly viewRoot: string;
     readonly connectionKey: string;
     readonly centerMoved: CenterMovedDetails;
-  }): void => {
+    readonly readAccessToken?: () => Promise<string | undefined>;
+  }): Promise<boolean> => {
     const viewDir = path.join(params.viewRoot, "repos", params.repoId, "views", params.nodeId);
     handedOffTargets.set(params.repoId, {
       viewRoot: params.viewRoot,
@@ -462,18 +729,22 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
     });
     if (input.isClosing() || input.closeSignal.aborted) {
       failHandedOff(params.repoId, new Error("Daemon host is closing."));
-      return;
+      return Promise.resolve(false);
     }
     if (latched.get(params.repoId) === params.connectionKey) {
       failHandedOff(params.repoId, new Error("Auto-repoint is latched for this connection."));
-      return;
+      return Promise.resolve(false);
     }
+    const prior = activeByRepo.get(params.repoId);
     clearRetryTimer(params.repoId);
     const task = Promise.resolve()
       .then(async () => {
+        if (prior && (await prior)) {
+          return true;
+        }
         if (input.isClosing() || input.closeSignal.aborted) {
           failHandedOff(params.repoId, new Error("Daemon host is closing."));
-          return;
+          return false;
         }
         const attempt = await input.withReplicaSyncFence<
           { readonly ok: true } | { readonly ok: false; readonly error: unknown }
@@ -485,6 +756,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
               repoId: params.repoId,
               centerMoved: params.centerMoved,
               repointStream: input.repointStreamHooks(params.repoId),
+              ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
               signal: input.closeSignal,
             });
             handedOffTargets.delete(params.repoId);
@@ -499,11 +771,11 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
             return { ok: false, error };
           }
         });
-        if (attempt.ok) return;
+        if (attempt.ok) return true;
         const { error } = attempt;
         if (input.isClosing() || input.closeSignal.aborted) {
           failHandedOff(params.repoId, error);
-          return;
+          return false;
         }
         if (isDeterministicAutoRepointRefusal(error)) {
           const failure = replicaFailure(error, "center_moved_untrusted_target");
@@ -516,7 +788,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
             code: failure.code,
             error: failure.message,
           });
-          return;
+          return false;
         }
         const failure = replicaFailure(error, "replica_sync_failed");
         recordReplicaHealth(viewDir, { syncFailure: failure, syncProgress: null });
@@ -536,32 +808,160 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
           timer.unref?.();
           retryTimers.set(params.repoId, timer);
         }
+        return false;
       })
       .catch((error: unknown) => {
+        if (typeof error === "object" && error !== null && "code" in error && error.code === "repoint_in_progress") {
+          return false;
+        }
         failHandedOff(params.repoId, error);
-        if (
-          input.isClosing() ||
-          input.closeSignal.aborted ||
-          (typeof error === "object" && error !== null && "code" in error && error.code === "repoint_in_progress")
-        ) {
-          return;
+        if (input.isClosing() || input.closeSignal.aborted) {
+          return false;
         }
         input.recordLifecycle?.({
           event: "replica_sync_failed",
           repoId: params.repoId,
           error: error instanceof Error ? error.message : String(error),
         });
+        return false;
       });
     inFlight.add(task);
+    activeByRepo.set(params.repoId, task);
     void task.finally(() => inFlight.delete(task));
+    void task.finally(() => {
+      if (activeByRepo.get(params.repoId) === task) activeByRepo.set(params.repoId, undefined);
+    });
+    return task;
+  };
+
+  const triggerCandidateDiscovery = async (params: {
+    readonly repoId: string;
+    readonly nodeId: string;
+    readonly workspaceRoot: string;
+    readonly viewRoot: string;
+    readonly readAccessToken?: () => Promise<string | undefined>;
+    readonly ignoreCooldown?: boolean;
+  }): Promise<boolean> => {
+    if (input.isClosing() || input.closeSignal.aborted) return false;
+    const existing = activeByRepo.get(params.repoId);
+    if (existing) {
+      const recovered = await existing;
+      if (recovered || !params.ignoreCooldown) return recovered;
+    }
+    const config = readFleetEdgeConfig(input.userRoot, params.repoId);
+    if (!config || config.repoId !== params.repoId || !config.knownCenters?.length) return false;
+    const nowMs = Date.now(),
+      lastAt = lastDiscoveryAttemptAt.get(params.repoId) ?? 0;
+    if (!params.ignoreCooldown && nowMs - lastAt < discoveryCooldownMs) return false;
+    lastDiscoveryAttemptAt.set(params.repoId, nowMs);
+
+    const viewDir = path.join(params.viewRoot, "repos", params.repoId, "views", params.nodeId);
+    const task = Promise.resolve()
+      .then(async () => {
+        if (input.isClosing() || input.closeSignal.aborted) return false;
+        const handoffTarget = { viewRoot: params.viewRoot, repoId: params.repoId, nodeId: params.nodeId };
+        handedOffTargets.set(params.repoId, handoffTarget);
+        handoffFleetReplicaSync(handoffTarget);
+        const outcome = await input.withReplicaSyncFence(params.repoId, async () => {
+          return discoverAndRepointFromKnownCentersInsideFence({
+            userRoot: input.userRoot,
+            workspaceRoot: params.workspaceRoot,
+            repoId: params.repoId,
+            repointStream: input.repointStreamHooks(params.repoId),
+            ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
+            signal: input.closeSignal,
+          });
+        });
+        handedOffTargets.delete(params.repoId);
+        if (outcome.repointed) {
+          latched.delete(params.repoId);
+          clearRetryTimer(params.repoId);
+          input.refreshEdgeReplicaStatus(params.repoId);
+          input.onRepointCommitted?.(params.repoId);
+          return true;
+        }
+        if (params.ignoreCooldown) {
+          input.recordLifecycle?.({
+            event: "replica_sync_failed",
+            repoId: params.repoId,
+            code: "candidate_discovery_no_target",
+            error: outcome.reason,
+          });
+        }
+        return false;
+      })
+      .catch((error: unknown) => {
+        if (
+          input.isClosing() ||
+          input.closeSignal.aborted ||
+          (typeof error === "object" && error !== null && "code" in error && error.code === "repoint_in_progress")
+        ) {
+          return false;
+        }
+        if (isDeterministicAutoRepointRefusal(error)) {
+          const failure = replicaFailure(error, "center_moved_untrusted_target");
+          recordReplicaHealth(viewDir, { syncFailure: failure, syncProgress: null });
+          failHandedOff(params.repoId, error);
+          input.refreshEdgeReplicaStatus(params.repoId);
+          input.recordLifecycle?.({
+            event: "replica_sync_failed",
+            repoId: params.repoId,
+            code: failure.code,
+            error: failure.message,
+          });
+        } else {
+          const failure = replicaFailure(error, "replica_sync_failed");
+          input.recordLifecycle?.({
+            event: "replica_sync_failed",
+            repoId: params.repoId,
+            code: failure.code,
+            error: failure.message,
+          });
+        }
+        return false;
+      });
+    inFlight.add(task);
+    activeByRepo.set(params.repoId, task);
+    void task.finally(() => inFlight.delete(task));
+    void task.finally(() => {
+      if (activeByRepo.get(params.repoId) === task) activeByRepo.set(params.repoId, undefined);
+    });
+    return task;
   };
 
   return {
     triggerFromReplicaStream,
+    triggerCandidateDiscovery,
     onCenterMovedFor:
-      (repoId: string, nodeId: string, workspaceRoot: string, viewRoot: string, connectionKey: string) =>
-      (centerMoved: CenterMovedDetails) =>
-        triggerFromReplicaStream({ repoId, nodeId, workspaceRoot, viewRoot, connectionKey, centerMoved }),
+      (
+        repoId: string,
+        nodeId: string,
+        workspaceRoot: string,
+        viewRoot: string,
+        connectionKey: string,
+        readAccessToken?: () => Promise<string | undefined>,
+      ) =>
+      (centerMoved: CenterMovedDetails) => {
+        void triggerFromReplicaStream({
+          repoId,
+          nodeId,
+          workspaceRoot,
+          viewRoot,
+          connectionKey,
+          centerMoved,
+          readAccessToken,
+        });
+      },
+    onCenterUnreachableFor:
+      (
+        repoId: string,
+        nodeId: string,
+        workspaceRoot: string,
+        viewRoot: string,
+        readAccessToken?: () => Promise<string | undefined>,
+      ) =>
+      () =>
+        triggerCandidateDiscovery({ repoId, nodeId, workspaceRoot, viewRoot, readAccessToken }),
     isLatched: (repoId: string, connectionKey: string) => latched.get(repoId) === connectionKey,
     clearLatch: (repoId: string) => {
       latched.delete(repoId);

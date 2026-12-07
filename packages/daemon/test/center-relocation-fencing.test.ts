@@ -69,6 +69,7 @@ import { auth, rosterRepo } from "./daemon-host-recovery.fixture.ts";
 import { fleetHostWriterOptions, fleetNodeOwners } from "./fleet-store.fixture.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
+import { runCenterSwitchoverRediscoveryNegativeTest } from "./center-switchover-rediscovery.fixture.ts";
 
 test("retired center fences daemon writer epochs and serializes clean CENTER_MOVED fleet error frames", () => {
   const userRoot = mkdtempSync(path.join(tmpdir(), "ha-daemon-center-moved-"));
@@ -1810,4 +1811,10 @@ test(
       removeTempRepository(root);
     }
   },
+);
+
+test(
+  "candidate rediscovery enforces trustAnchors, strict epoch advance, and no-silent-basebackup invariants",
+  { timeout: 120_000 },
+  (t) => runCenterSwitchoverRediscoveryNegativeTest(t),
 );
