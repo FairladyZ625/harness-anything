@@ -70,7 +70,6 @@ import {
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import {
   listContentObjectDigests,
-  prepareContentObjects,
   persistContentObjects,
   readContentObject,
   readContentObjectRange,
@@ -88,6 +87,14 @@ import {
 } from "./replication-log.ts";
 
 type SqliteRow = Record<string, import("node:sqlite").SQLOutputValue>;
+
+function firstContentObject<T>(roots: readonly string[], read: (root: string) => T | null): T | null {
+  for (const root of roots) {
+    const result = read(root);
+    if (result !== null) return result;
+  }
+  return null;
+}
 export function generationTwoActivationPath(input: HarnessLayoutInput): string {
   return `${sqliteLedgerPath(input, 2)}.activation.json`;
 }
@@ -236,7 +243,12 @@ function openSqliteEventStoreInternal(
         ? resolveActiveGeneration({ rootInput: options.rootInput, repoId: options.repoId })
         : SQLITE_LEDGER_GENERATION),
     databasePath = options.databasePath ?? sqliteLedgerPath(options.rootInput ?? process.cwd(), generation),
-    objectRoot = path.join(path.dirname(databasePath), "objects", "sha256"),
+    ledgerObjectRoot = path.join(path.dirname(databasePath), "objects", "sha256"),
+    objectRoot = options.contentObjectRoot ?? ledgerObjectRoot,
+    objectRoots: readonly [string, ...string[]] = [
+      objectRoot,
+      ...(options.contentObjectFallbackRoots ?? (objectRoot === ledgerObjectRoot ? [] : [ledgerObjectRoot])),
+    ],
     layout = options.rootInput === undefined ? null : resolveHarnessLayout(options.rootInput),
     canonicalDatabase =
       layout !== null && path.resolve(databasePath) === path.resolve(sqliteLedgerPath(options.rootInput!, 3)),
@@ -420,7 +432,7 @@ function openSqliteEventStoreInternal(
         ))
     )
       throw new TaskEventStoreError("invalid_write_plan", "historical acceptance timestamps are incomplete");
-    prepareContentObjects(objectRoot, input.events, input.blobs ?? [], {
+    persistContentObjects(objectRoots, input.events, input.blobs ?? [], {
       skipMissingObjects: Boolean(options.deferMissingObjects),
     });
     return transaction(() => {
@@ -586,7 +598,7 @@ function openSqliteEventStoreInternal(
           if (row.revision !== ++revision)
             throw new TaskEventStoreError("revision_conflict", "replication revision gap");
           const event = JSON.parse(row.eventJson) as CanonicalEventV1;
-          persistContentObjects(objectRoot, [event], supplied);
+          persistContentObjects(objectRoots, [event], supplied);
           insertEvent.run(row.revision, row.opId, row.eventJson, row.digest, row.occurredAt, row.recordedAt);
           applyEventQueryRefs(query, event);
           applyDerivedGuards(db, event);
@@ -673,12 +685,16 @@ function openSqliteEventStoreInternal(
       const rows = readEventRows(query, afterRevision, limit);
       return { rows, done: (rows.at(-1)?.revision ?? afterRevision) >= readRevision(db) };
     },
-    readContentObject: (sha256) => readContentObject(objectRoot, sha256),
-    readVerifiedContentObject: (sha256) => readVerifiedContentObject([objectRoot], sha256),
+    readContentObject: (sha256) => firstContentObject(objectRoots, (root) => readContentObject(root, sha256)),
+    readVerifiedContentObject: (sha256) => readVerifiedContentObject(objectRoots, sha256),
     rememberContentObjects: (blobs) => rememberPersistedContentObjects(objectRoot, blobs),
-    readContentObjectRange: (sha256, offset, maxBytes) => readContentObjectRange(objectRoot, sha256, offset, maxBytes),
-    readContentObjectSize: (sha256) => contentObjectSize(objectRoot, sha256),
-    contentObjectDigests: () => listContentObjectDigests(objectRoot),
+    readContentObjectRange: (sha256, offset, maxBytes) =>
+      firstContentObject(objectRoots, (root) => readContentObjectRange(root, sha256, offset, maxBytes)),
+    readContentObjectSize: (sha256) => firstContentObject(objectRoots, (root) => contentObjectSize(root, sha256)),
+    contentObjectDigests: () =>
+      objectRoots.length === 1
+        ? listContentObjectDigests(objectRoot)
+        : [...new Set(objectRoots.flatMap(listContentObjectDigests))].sort(),
     revision: () => readRevision(db),
     events: () =>
       query("SELECT event_json FROM event ORDER BY revision").map(

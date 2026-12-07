@@ -9,6 +9,7 @@ export function openReplicaProjection(input: {
   readonly ledgerPath: string;
   readonly projectionPath: string;
   readonly generation: number;
+  readonly contentObjectRoots?: readonly string[];
   /**
    * Optional sizes for `fleet-basebackup/v4` deferred cold raw artifacts during initial PG seed hydration.
    * Only satisfied for `raw-artifact/v1` projection sizing; no bytes are persisted to disk or DB.
@@ -19,6 +20,10 @@ export function openReplicaProjection(input: {
     repoId: input.repoId,
     databasePath: input.ledgerPath,
     generation: input.generation,
+    ...(input.contentObjectRoots?.[0] !== undefined ? { contentObjectRoot: input.contentObjectRoots[0] } : {}),
+    ...(input.contentObjectRoots && input.contentObjectRoots.length > 1
+      ? { contentObjectFallbackRoots: input.contentObjectRoots.slice(1) }
+      : {}),
     readOnly: true,
   });
   try {

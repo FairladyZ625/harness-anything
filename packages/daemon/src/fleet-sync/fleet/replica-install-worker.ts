@@ -18,6 +18,8 @@ import {
   prepareStagingDirectory,
   publishStagingGeneration,
   readResumableStagingCheckpoint,
+  replicaGenerationAt,
+  replicaSharedObjectRoot,
   removeStagingDirectory,
   type ReplicaGeneration,
   type ReplicaStagingCheckpoint,
@@ -42,21 +44,7 @@ const IMMUTABLE_OBJECT_ENTRY_RE = /\/objects\/sha256\/[0-9a-f]{2}\/[0-9a-f]{62}$
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
 
 function buildGeneration(root: string, id: string, metadata: BaseBackupMetadata): ReplicaGeneration {
-  const rootDir = path.join(root, "generations", id);
-  return {
-    id,
-    rootDir,
-    metadata,
-    ledgerPath: path.join(
-      rootDir,
-      BASE_BACKUP_ARCHIVE_ROOT,
-      "store",
-      "generations",
-      String(metadata.ledgerGeneration),
-      "ledger.sqlite",
-    ),
-    projectionPath: path.join(rootDir, BASE_BACKUP_ARCHIVE_ROOT, "cache", "task.sqlite"),
-  };
+  return replicaGenerationAt(root, id, metadata);
 }
 
 function readMatchingCheckpoint(
@@ -148,20 +136,22 @@ async function runInstall(input: ReplicaInstallWorkerInput): Promise<void> {
 
   let phase: ReplicaStagingPhase = preunpacked ? "hydrating" : (existingCheckpoint?.phase ?? "unpacking");
   let skippedObjects = 0;
+  const sharedObjectRoot = replicaSharedObjectRoot(input.root);
+  const sharedObjectQuota = { remainingBytes: input.quotaBytes };
+  const stagedArchiveObjectsRoot = path.join(
+    temporary,
+    BASE_BACKUP_ARCHIVE_ROOT,
+    "store",
+    "generations",
+    String(input.metadata.ledgerGeneration),
+    "objects",
+    "sha256",
+  );
 
   try {
     if (preunpacked && input.stagedObjectsDir) {
-      const targetObjectsDir = path.join(
-        temporary,
-        BASE_BACKUP_ARCHIVE_ROOT,
-        "store",
-        "generations",
-        String(input.metadata.ledgerGeneration),
-        "objects",
-        "sha256",
-      );
       try {
-        installStagedObjects(input.stagedObjectsDir, targetObjectsDir, input.quotaBytes);
+        await installStagedObjects(input.stagedObjectsDir, sharedObjectRoot, sharedObjectQuota);
       } catch (error) {
         if (error instanceof Error && error.message === "base backup exceeds disk quota") {
           throw new NonResumableInstallError(error.message);
@@ -215,17 +205,11 @@ async function runInstall(input: ReplicaInstallWorkerInput): Promise<void> {
         },
       });
       if (input.stagedObjectsDir) {
-        const targetObjectsDir = path.join(
-          temporary,
-          BASE_BACKUP_ARCHIVE_ROOT,
-          "store",
-          "generations",
-          String(input.metadata.ledgerGeneration),
-          "objects",
-          "sha256",
-        );
         try {
-          installStagedObjects(input.stagedObjectsDir, targetObjectsDir, input.quotaBytes - expandedBytes);
+          if (sharedObjectQuota.remainingBytes < expandedBytes)
+            throw new NonResumableInstallError("base backup exceeds disk quota");
+          sharedObjectQuota.remainingBytes -= expandedBytes;
+          await installStagedObjects(input.stagedObjectsDir, sharedObjectRoot, sharedObjectQuota);
         } catch (error) {
           if (error instanceof Error && error.message === "base backup exceeds disk quota") {
             throw new NonResumableInstallError(error.message);
@@ -254,6 +238,8 @@ async function runInstall(input: ReplicaInstallWorkerInput): Promise<void> {
         repoId: input.metadata.repoId,
         generation: input.metadata.ledgerGeneration,
         readOnly: true,
+        contentObjectRoot: sharedObjectRoot,
+        contentObjectFallbackRoots: [stagedArchiveObjectsRoot],
       });
       try {
         const position = ledger.replicationPosition();
@@ -273,6 +259,7 @@ async function runInstall(input: ReplicaInstallWorkerInput): Promise<void> {
           ledgerPath: stagedLedger,
           projectionPath: stagedProjection,
           generation: 3,
+          contentObjectRoots: [sharedObjectRoot, stagedArchiveObjectsRoot],
         });
         try {
           if (projection.projection.catchUpAsync === undefined)
@@ -286,6 +273,15 @@ async function runInstall(input: ReplicaInstallWorkerInput): Promise<void> {
         }
       } finally {
         ledger.close();
+      }
+      if (existsSync(stagedArchiveObjectsRoot)) {
+        await installStagedObjects(
+          stagedArchiveObjectsRoot,
+          sharedObjectRoot,
+          { remainingBytes: Number.MAX_SAFE_INTEGER },
+          true,
+        );
+        await removeStagingDirectory(stagedArchiveObjectsRoot);
       }
       phase = "flushing";
       writeCheckpoint(checkpointPath, input, phase);

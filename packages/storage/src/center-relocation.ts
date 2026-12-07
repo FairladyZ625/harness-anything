@@ -100,6 +100,7 @@ export interface PromoteFromEdgeInput {
   readonly rootInput: HarnessLayoutInput;
   readonly repoId: string;
   readonly replicaDatabasePath: string;
+  readonly replicaContentObjectRoot?: string;
   readonly replicaGeneration: number;
   readonly replicaPosition: ReplicationPosition;
   readonly stateRoot: string;
@@ -157,6 +158,7 @@ export async function promoteFromEdge(input: PromoteFromEdgeInput): Promise<Prom
       databasePath: replicaDatabasePath,
       generation: input.replicaGeneration,
       readOnly: true,
+      contentObjectRoot: input.replicaContentObjectRoot,
     });
   let authority: ReturnType<typeof openPersistentWriterEpoch> | undefined;
   let stagingDirectory: string | undefined,
@@ -168,7 +170,12 @@ export async function promoteFromEdge(input: PromoteFromEdgeInput): Promise<Prom
       throw new Error(`edge replica generation ${input.replicaGeneration} is unsupported; generation 3 is required`);
     if (localLedgerBackupFileSystem.exists(promoteFromEdgeAuditPath(input.stateRoot, input.repoId)))
       throw new Error(`an emergency promotion record already exists for ${input.repoId}`);
-    const observed = readReplicaPromotionCut(source, input.repoId, input.replicaPosition),
+    const observed = readReplicaPromotionCut(
+        source,
+        input.repoId,
+        input.replicaPosition,
+        input.replicaContentObjectRoot,
+      ),
       activation = readGenerationThreeActivationAtPath(replicaDatabasePath, input.repoId);
     if (activation === null) throw new Error("edge replica has no valid generation 3 activation certificate");
     if (input.observedWriterEpoch !== undefined && observed.oldEpoch !== input.observedWriterEpoch)
@@ -186,7 +193,9 @@ export async function promoteFromEdge(input: PromoteFromEdgeInput): Promise<Prom
     } finally {
       sourceDatabase.close();
     }
-    const sourceObjects = path.join(path.dirname(replicaDatabasePath), "objects"),
+    const sourceObjects = input.replicaContentObjectRoot
+        ? path.dirname(input.replicaContentObjectRoot)
+        : path.join(path.dirname(replicaDatabasePath), "objects"),
       stagedObjects = path.join(stagingDirectory, "objects");
     if (localLedgerBackupFileSystem.exists(sourceObjects))
       localLedgerBackupFileSystem.copy(sourceObjects, stagedObjects, {
@@ -313,6 +322,7 @@ function readReplicaPromotionCut(
   ledger: ReturnType<typeof openSqliteEventStore>,
   repoId: string,
   expectedPosition: ReplicationPosition,
+  contentObjectRoot?: string,
 ): { readonly revision: number; readonly oldEpoch: number; readonly tipHash: string } {
   const metadata = ledger.metadata(),
     position = ledger.replicationPosition(),
@@ -342,14 +352,13 @@ function readReplicaPromotionCut(
       contentDigestsValid = false;
       continue;
     }
-    const objectPath = path.join(
-      path.dirname(ledger.databasePath),
-      "objects",
-      "sha256",
-      digest.slice(0, 2),
-      digest.slice(2),
-    );
-    if (!localLedgerBackupFileSystem.lstat(objectPath, { throwIfNoEntry: false })?.isFile()) {
+    const objectPaths = [contentObjectRoot, path.join(path.dirname(ledger.databasePath), "objects", "sha256")]
+        .filter((root): root is string => root !== undefined)
+        .map((root) => path.join(root, digest.slice(0, 2), digest.slice(2))),
+      objectPath = objectPaths.find((candidate) =>
+        localLedgerBackupFileSystem.lstat(candidate, { throwIfNoEntry: false })?.isFile(),
+      );
+    if (!objectPath) {
       contentDigestsValid = false;
       continue;
     }

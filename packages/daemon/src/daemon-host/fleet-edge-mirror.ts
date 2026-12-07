@@ -23,8 +23,11 @@ import {
 } from "@harness-anything/kernel";
 import { nodeMaterializationPolicyForMode } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
 import { readLocalState } from "./repo-cell-settings-state.ts";
-import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
-import { withReplicaGeneration, type ReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
+import {
+  replicaObjectRoots,
+  withReplicaGeneration,
+  type ReplicaGeneration,
+} from "../fleet-sync/fleet/replica-generation.ts";
 import { readAuthoredDocumentBytes } from "./authored-document-read-port.ts";
 import { taskWorktreeCandidateInventory } from "./task-worktree-candidates.ts";
 import { acceptTaskWorktreeDocumentBase, worktreeAuthoredRelative } from "./worktree-setup.ts";
@@ -139,18 +142,14 @@ export function mirrorPathsFingerprint(workspaceRoot: string, paths: readonly st
     .join("\n");
 }
 
-const objectPath = (generation: ReplicaGeneration, sha: string): string =>
-  path.join(
-    generation.rootDir,
-    BASE_BACKUP_ARCHIVE_ROOT,
-    "store",
-    "generations",
-    String(generation.metadata.ledgerGeneration),
-    "objects",
-    "sha256",
-    sha.slice(0, 2),
-    sha.slice(2),
-  );
+const objectPath = (generation: ReplicaGeneration, sha: string): string => {
+  const roots = replicaObjectRoots(generation);
+  for (const root of roots) {
+    const candidate = path.join(root, sha.slice(0, 2), sha.slice(2));
+    if (existsSync(candidate)) return candidate;
+  }
+  return path.join(roots[0]!, sha.slice(0, 2), sha.slice(2));
+};
 const materializedRoot = (workspaceRoot: string): string => resolveHarnessLayout(workspaceRoot).authoredRoot;
 export function withFleetMirrorLock<T>(_viewRoot: string, _repoId: string, operation: () => Promise<T>): Promise<T> {
   return operation();
@@ -244,6 +243,7 @@ export function fleetMirrorViewAtProjection(
     repoId,
     generation: generation.metadata.ledgerGeneration,
     readOnly: true,
+    contentObjectRoot: replicaObjectRoots(generation)[0],
   });
   let headDigest: string;
   try {

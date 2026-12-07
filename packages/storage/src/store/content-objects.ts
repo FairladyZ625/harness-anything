@@ -88,17 +88,22 @@ export function batchContentReaderFor(prefetch: EventContentPrefetch | undefined
 // Claimed content objects live under objectRoot/<2>/<62>; every claim is validated before any object is
 // written, and objects are persisted in fsync batches ahead of the SQLite accept.
 export function persistContentObjects(
-  objectRoot: string,
+  objectRoots: readonly [string, ...string[]],
   events: readonly CanonicalEventV1[],
   blobs: readonly CanonicalContentBlob[] | ReadonlyMap<string, CanonicalContentBlob>,
   options?: { readonly skipMissingObjects?: boolean },
 ): void {
+  const [objectRoot, ...fallbackRoots] = objectRoots;
   const supplied = "get" in blobs ? blobs : new Map(blobs.map((blob) => [blob.sha256, blob])),
     pending = new Map<string, { readonly sha256: string; readonly bytes: Uint8Array }>();
   for (const event of events)
     for (const claim of contentClaims(event)) {
       const target = objectPath(objectRoot, claim.sha256);
-      if (localContentObjectFileSystem.exists(target)) continue;
+      if (
+        localContentObjectFileSystem.exists(target) ||
+        fallbackRoots.some((root) => localContentObjectFileSystem.exists(objectPath(root, claim.sha256)))
+      )
+        continue;
       const blob = supplied.get(claim.sha256),
         bytes = blob === undefined ? null : typeof blob.body === "string" ? Buffer.from(blob.body) : blob.body;
       if (blob === undefined && options?.skipMissingObjects) continue;
@@ -119,15 +124,6 @@ export function persistContentObjects(
       });
     }
   }
-}
-
-export function prepareContentObjects(
-  objectRoot: string,
-  events: readonly CanonicalEventV1[],
-  blobs: readonly CanonicalContentBlob[],
-  options?: { readonly skipMissingObjects?: boolean },
-): void {
-  persistContentObjects(objectRoot, events, blobs, options);
 }
 
 /**

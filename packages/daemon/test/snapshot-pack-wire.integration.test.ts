@@ -132,6 +132,7 @@ test("snapshot-binary-wire/v1 streams 256 KiB binary frames with zero base64 ove
 
   const edgeViewRoot = path.join(root, "edge-view");
   const edgeDir = path.join(edgeViewRoot, "staging");
+  assert.equal(existsSync(path.join(edgeViewRoot, "current.json")), false);
   const snapshotsRoot = path.join(edgeDir, "snapshots");
 
   // Phase 1: interrupt after first binary chunk.
@@ -326,7 +327,7 @@ test("legacy edge without Phase 3 capabilities receives JSON base64 replica.data
   await Promise.allSettled([sender]);
 });
 
-test("snapshot-object-pack/v1 deduplicates existing local objects and streams missing objects in packs", async (t) => {
+test("snapshot-object-pack/v1 reuses shared CAS objects after pointer reset without requesting blobs", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-obj-pack-"));
   const slots = openReplicationSlots(path.join(root, "slots.sqlite"));
   t.after(() => {
@@ -368,24 +369,14 @@ test("snapshot-object-pack/v1 deduplicates existing local objects and streams mi
     projectionSchema: 1,
   };
 
-  // Pre-populate obj1 in an existing edge generation directory.
+  // Simulate a reset current.json while keeping both immutable objects in the view-level CAS.
   const edgeViewRoot = path.join(root, "edge-view");
   const edgeDir = path.join(edgeViewRoot, "staging");
-  const oldGenObj1 = path.join(
-    edgeViewRoot,
-    "generations",
-    "gen-old",
-    BASE_BACKUP_ARCHIVE_ROOT,
-    "store",
-    "generations",
-    "3",
-    "objects",
-    "sha256",
-    sha1.slice(0, 2),
-    sha1.slice(2),
-  );
-  mkdirSync(path.dirname(oldGenObj1), { recursive: true });
-  writeFileSync(oldGenObj1, obj1);
+  for (const [sha, bytes] of blobs) {
+    const objectPath = path.join(edgeViewRoot, "objects", "sha256", sha.slice(0, 2), sha.slice(2));
+    mkdirSync(path.dirname(objectPath), { recursive: true });
+    writeFileSync(objectPath, bytes);
+  }
 
   const lease = slots.claim({ repoId: metadata.repoId, nodeId: "edge-one" }, metadata.position.history);
 
@@ -467,21 +458,15 @@ test("snapshot-object-pack/v1 deduplicates existing local objects and streams mi
     }),
   ]);
 
-  // Only sha2 should have been requested and transferred over the wire; sha1 was deduplicated locally.
-  assert.deepEqual(wantedFromEdge, [[sha2]]);
-  assert.deepEqual(requestedObjects, [sha2]);
+  // Existing shared CAS objects survive a missing pointer, so the replacement generation requests no blobs.
+  assert.deepEqual(wantedFromEdge, [[]]);
+  assert.deepEqual(requestedObjects, []);
   assert.deepEqual(installedObj1, obj1);
   assert.deepEqual(installedObj2, obj2);
-  assert.ok(activities.some((activity) => activity.phase === "sending_objects" && (activity.bytesSent ?? 0) > 0));
   assert.ok(activities.some((activity) => activity.phase === "installing_backup"));
-  assert.ok(activities.some((activity) => activity.phase === "sending_objects" && (activity.objectsSent ?? 0) > 0));
-  const objectProgress = activities.filter((activity) => activity.phase === "sending_objects");
-  assert.ok(objectProgress.every((activity) => (activity.bytesSent ?? 0) <= (activity.totalBytes ?? 0)));
-  assert.ok(
-    objectProgress.every(
-      (activity, index) => index === 0 || (activity.bytesSent ?? 0) >= (objectProgress[index - 1]!.bytesSent ?? 0),
-    ),
-    "object byte progress is monotonic across complete objects and pack boundaries",
+  assert.equal(
+    activities.some((activity) => activity.phase === "sending_objects"),
+    false,
   );
   assert.equal(
     existsSync(path.join(edgeDir, "snapshots", "snap-pack-001", "archive.part")),

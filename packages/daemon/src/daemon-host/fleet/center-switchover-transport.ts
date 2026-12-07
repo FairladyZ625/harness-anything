@@ -31,7 +31,7 @@ import {
   type FleetEdgeConfig,
 } from "../client/fleet-edge-config.ts";
 import { readFleetCenterConfig } from "../fleet-center-config.ts";
-import { readReplicaGeneration } from "../../fleet-sync/fleet/replica-generation.ts";
+import { readReplicaGeneration, replicaObjectRoots } from "../../fleet-sync/fleet/replica-generation.ts";
 import { readReplicaHealth } from "../../fleet-sync/fleet/replica-health.ts";
 import { immediate, mid } from "./center-transport.ts";
 import { FleetFault, type Delivery } from "./center-types.ts";
@@ -797,6 +797,7 @@ export function createDaemonSwitchoverControlHandler(input: {
           repoId: request.repoId,
           switchoverId: request.switchoverId,
           replicaDatabasePath: replicaInfo.generation.ledgerPath,
+          replicaContentObjectRoot: replicaObjectRoots(replicaInfo.generation)[0],
           replicaGeneration: replicaInfo.generation.metadata.ledgerGeneration,
           replicaPosition: replicaInfo.generation.metadata.position,
           expectedOldEpoch: request.expectedOldEpoch,

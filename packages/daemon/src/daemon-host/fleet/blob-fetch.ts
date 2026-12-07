@@ -3,14 +3,17 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { sha256Bytes } from "@harness-anything/kernel";
 import {
-  BASE_BACKUP_ARCHIVE_ROOT,
   listLedgerClaimedContentObjects,
   openFleetStorage,
   openSqliteEventStore,
   writeFileDurablyStream,
   type DaemonStorageConfig,
 } from "@harness-anything/storage";
-import { withReplicaGeneration, type ReplicaGeneration } from "../../fleet-sync/fleet/replica-generation.ts";
+import {
+  replicaObjectRoots,
+  withReplicaGeneration,
+  type ReplicaGeneration,
+} from "../../fleet-sync/fleet/replica-generation.ts";
 import type { FleetMirrorView } from "../fleet-edge-mirror.ts";
 import { immediate, mid } from "./center-transport.ts";
 import { FleetFault, type Delivery } from "./center-types.ts";
@@ -51,15 +54,7 @@ export class BlobDigestMismatchError extends Error {
 }
 
 export function replicaObjectRoot(generation: ReplicaGeneration): string {
-  return path.join(
-    generation.rootDir,
-    BASE_BACKUP_ARCHIVE_ROOT,
-    "store",
-    "generations",
-    String(generation.metadata.ledgerGeneration),
-    "objects",
-    "sha256",
-  );
+  return replicaObjectRoots(generation)[0]!;
 }
 
 export function replicaObjectFilePath(objectRoot: string, sha256: string): string {
@@ -329,6 +324,7 @@ export async function readEdgeViewBlobLazy(input: {
       repoId: generation.metadata.repoId,
       generation: generation.metadata.ledgerGeneration,
       readOnly: true,
+      contentObjectRoot: replicaObjectRoot(generation),
     });
     try {
       const bytes = store.readContentObject(input.sha256);
@@ -373,6 +369,7 @@ export async function readEdgeViewBlobLazy(input: {
       repoId: generation.metadata.repoId,
       generation: generation.metadata.ledgerGeneration,
       readOnly: true,
+      contentObjectRoot: replicaObjectRoot(generation),
     });
     try {
       const bytes = store.readContentObject(input.sha256);
@@ -401,8 +398,8 @@ export function inspectReplicaMissingObjects(generation: ReplicaGeneration): Rep
   const missingSha256s: string[] = [];
   let alreadyPresent = 0;
   for (const sha256 of claimedSha256s) {
-    const file = replicaObjectFilePath(objectRoot, sha256);
-    if (existsSync(file)) alreadyPresent += 1;
+    const present = replicaObjectRoots(generation).some((root) => existsSync(replicaObjectFilePath(root, sha256)));
+    if (present) alreadyPresent += 1;
     else missingSha256s.push(sha256);
   }
   return {

@@ -21,6 +21,7 @@ export function openReplicaStore(options: {
   readonly databasePath: string;
   readonly repoId: string;
   readonly generation?: number;
+  readonly contentObjectRoot?: string;
   readonly retentionWindowCommits?: number;
 }) {
   const retentionWindowCommits = normalizeRetentionWindow(options.retentionWindowCommits),

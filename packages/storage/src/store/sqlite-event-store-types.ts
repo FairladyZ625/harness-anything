@@ -262,6 +262,9 @@ export type SqliteEventStoreOpenOptions = {
   readonly repoId?: string;
   readonly rootInput?: HarnessLayoutInput;
   readonly databasePath?: string;
+  /** Alternate writable CAS root; reads also accept existing objects beside the ledger. */
+  readonly contentObjectRoot?: string;
+  readonly contentObjectFallbackRoots?: readonly string[];
   readonly generation?: number;
   readonly readOnly?: boolean;
   /** Offline generation conversion only; ordinary writers cannot backfill acceptance time. */

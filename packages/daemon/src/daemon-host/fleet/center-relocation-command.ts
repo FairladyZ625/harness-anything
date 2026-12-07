@@ -20,6 +20,7 @@ import {
   type ExportCenterRelocationRbacContext,
   type ImportCenterRelocationRbacContext,
 } from "@harness-anything/storage";
+import { replicaObjectRoots } from "../../fleet-sync/fleet/replica-generation.ts";
 import { daemonIdFromEnv, localUserDaemonEndpoint } from "../client/local-daemon-target.ts";
 import { readFleetEdgeConfig } from "../client/fleet-edge-config.ts";
 import { requestDaemonJsonRpcAt } from "../client/local-json-rpc-client.ts";
@@ -415,6 +416,7 @@ async function promoteEdge(argv: readonly string[], defaultUserRoot: string): Pr
         rootInput,
         repoId,
         replicaDatabasePath: replica.ledgerPath,
+        replicaContentObjectRoot: replicaObjectRoots(replica)[0],
         replicaGeneration: replica.metadata.ledgerGeneration,
         replicaPosition: replica.metadata.position,
         stateRoot,

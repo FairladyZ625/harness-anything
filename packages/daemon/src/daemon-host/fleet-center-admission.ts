@@ -8,6 +8,7 @@ import type { EdgeJoinAdmission, FleetCenterOptions } from "./fleet/center-types
 import type { KeycloakCenterAuthority } from "./transport/auth-context.ts";
 import {
   readReplicaGeneration,
+  replicaObjectRoots,
   revokeReplicaView,
   updateReplicaGenerationPosition,
   type ReplicaGeneration,
@@ -798,6 +799,7 @@ function readReplicaLedgerCut(generation: ReplicaGeneration, repoId: string): Re
     repoId,
     generation: generation.metadata.ledgerGeneration,
     readOnly: true,
+    contentObjectRoot: replicaObjectRoots(generation)[0],
   });
   try {
     const position = ledger.replicationPosition(),

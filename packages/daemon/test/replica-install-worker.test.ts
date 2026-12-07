@@ -29,6 +29,7 @@ import { initRepo } from "../../storage/test/store/task-event-store.fixtures.ts"
 import {
   installReplicaGeneration,
   readReplicaGeneration,
+  replicaSharedObjectRoot,
   replicaGenerationReaders,
   type ReplicaStagingCheckpoint,
 } from "../src/fleet-sync/fleet/replica-generation.ts";
@@ -120,6 +121,8 @@ test("resumable staging preserves valid <sha256>.staging across discardStaging a
   mkdirSync(payloadDir, { recursive: true });
   await tar.extract({ file: baseArchive.file, cwd: payloadDir });
 
+  const objPayload = Buffer.from("immutable-cas-object-content-for-resume-check\n", "utf8"),
+    objSha256 = createHash("sha256").update(objPayload).digest("hex");
   const objRelPath = path.join(
     BASE_BACKUP_ARCHIVE_ROOT,
     "store",
@@ -127,10 +130,9 @@ test("resumable staging preserves valid <sha256>.staging across discardStaging a
     String(baseArchive.metadata.ledgerGeneration),
     "objects",
     "sha256",
-    "aa",
-    "b".repeat(62),
+    objSha256.slice(0, 2),
+    objSha256.slice(2),
   );
-  const objPayload = Buffer.from("immutable-cas-object-content-for-resume-check\n", "utf8");
   mkdirSync(path.dirname(path.join(payloadDir, objRelPath)), { recursive: true });
   writeFileSync(path.join(payloadDir, objRelPath), objPayload);
 
@@ -198,12 +200,30 @@ test("resumable staging preserves valid <sha256>.staging across discardStaging a
   assert.equal(existsSync(stagingDir), false);
   assert.ok(maxSkipped >= 1, `expected at least 1 skipped immutable object, got ${maxSkipped}`);
 
-  const finalObjStat = statSync(path.join(installed.rootDir, objRelPath));
+  const sharedObjectPath = path.join(replicaSharedObjectRoot(replicaRoot), objSha256.slice(0, 2), objSha256.slice(2));
+  const finalObjStat = statSync(sharedObjectPath);
+  assert.equal(existsSync(path.join(installed.rootDir, objRelPath)), false, "new generations contain no object copy");
   assert.equal(
     Math.floor(finalObjStat.mtimeMs / 1000),
     sentinelMtimeSec,
     "pre-existing immutable object should not have been rewritten",
   );
+
+  const legacyObjectPath = path.join(installed.rootDir, objRelPath);
+  mkdirSync(path.dirname(legacyObjectPath), { recursive: true });
+  writeFileSync(legacyObjectPath, objPayload);
+  const reader = openSqliteEventStore({
+    databasePath: installed.ledgerPath,
+    repoId: installed.metadata.repoId,
+    generation: installed.metadata.ledgerGeneration,
+    readOnly: true,
+    contentObjectRoot: replicaSharedObjectRoot(replicaRoot),
+  });
+  try {
+    assert.deepEqual(reader.readContentObject(objSha256), objPayload, "legacy per-generation CAS remains readable");
+  } finally {
+    reader.close();
+  }
 
   // Explicit preserveResumable: false (e.g. replica.resync) must clean up even a valid staging dir.
   mkdirSync(stagingDir, { recursive: true });

@@ -4,7 +4,12 @@ import { mkdir, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { consumeKnownError } from "@harness-anything/kernel";
-import { syncDirectory, writeFileDurably } from "@harness-anything/storage";
+import {
+  listLedgerClaimedContentObjects,
+  sha256File,
+  syncDirectory,
+  writeFileDurably,
+} from "@harness-anything/storage";
 import type { BaseBackupMetadata } from "@harness-anything/storage";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
 
@@ -13,7 +18,19 @@ export interface ReplicaGeneration {
   readonly rootDir: string;
   readonly ledgerPath: string;
   readonly projectionPath: string;
+  readonly contentObjectRoot?: string;
   readonly metadata: BaseBackupMetadata;
+}
+
+export function replicaSharedObjectRoot(root: string): string {
+  return path.join(root, "objects", "sha256");
+}
+
+export function replicaObjectRoots(generation: ReplicaGeneration): readonly [string, string] {
+  return [
+    generation.contentObjectRoot ?? replicaSharedObjectRoot(path.dirname(path.dirname(generation.rootDir))),
+    path.join(path.dirname(generation.ledgerPath), "objects", "sha256"),
+  ];
 }
 
 export type ReplicaStagingPhase = "unpacking" | "hydrating" | "flushing" | "ready";
@@ -45,12 +62,13 @@ export interface InstallReplicaGenerationInput {
   readonly onProgress?: (progress: ReplicaInstallProgress) => void;
 }
 
-function generation(root: string, id: string, metadata: BaseBackupMetadata): ReplicaGeneration {
+export function replicaGenerationAt(root: string, id: string, metadata: BaseBackupMetadata): ReplicaGeneration {
   const rootDir = path.join(root, "generations", id);
   return {
     id,
     rootDir,
     metadata,
+    contentObjectRoot: replicaSharedObjectRoot(root),
     ledgerPath: path.join(
       rootDir,
       BASE_BACKUP_ARCHIVE_ROOT,
@@ -78,7 +96,7 @@ export function readReplicaGeneration(root: string): ReplicaGeneration | null {
   const pointer = path.join(root, "current.json");
   if (!existsSync(pointer)) return null;
   const current: unknown = JSON.parse(readFileSync(pointer, "utf8"));
-  return isGenerationPointer(current) ? generation(root, current.id, current.metadata) : null;
+  return isGenerationPointer(current) ? replicaGenerationAt(root, current.id, current.metadata) : null;
 }
 
 // What the retired cut/pull replica kept in a view directory and in its repository directory.
@@ -248,13 +266,14 @@ export async function removeStagingDirectory(directory: string): Promise<void> {
   await /* @gate-identity state-store/task.replica-generation */ rm(directory, { recursive: true, force: true });
 }
 
-export function installStagedObjects(
+export async function installStagedObjects(
   stagedObjectsDir: string,
   targetObjectsDir: string,
-  remainingQuotaBytes: number,
-): number {
+  quota: { remainingBytes: number },
+  verifyInlineObjects = false,
+): Promise<number> {
   if (!existsSync(stagedObjectsDir)) return 0;
-  let totalBytes = 0;
+  let skipped = 0;
   for (const prefixEntry of readdirSync(stagedObjectsDir, { withFileTypes: true })) {
     if (!prefixEntry.isDirectory() || !/^[0-9a-f]{2}$/u.test(prefixEntry.name)) continue;
     const srcPrefix = path.join(stagedObjectsDir, prefixEntry.name);
@@ -265,24 +284,41 @@ export function installStagedObjects(
       const srcFile = path.join(srcPrefix, objEntry.name);
       const dstFile = path.join(dstPrefix, objEntry.name);
       const size = statSync(srcFile).size;
-      totalBytes += size;
-      if (totalBytes > remainingQuotaBytes) {
+      const sourceDigest = verifyInlineObjects ? sha256File(srcFile) : null;
+      if (sourceDigest !== null && sourceDigest !== `sha256:${prefixEntry.name}${objEntry.name}`)
+        throw new Error("base backup content object digest differs");
+      if (quota.remainingBytes < size) {
         throw new Error("base backup exceeds disk quota");
       }
-      if (existsSync(dstFile)) {
-        const existing = statSync(dstFile);
-        if (existing.isFile() && existing.size === size) continue;
+      quota.remainingBytes -= size;
+      const existing = statSync(dstFile, { throwIfNoEntry: false });
+      if (existing?.isFile() && existing.size === size) {
+        if (sourceDigest !== null && sha256File(dstFile) !== sourceDigest)
+          throw new Error("shared content object digest differs from verified backup object");
+        skipped += 1;
+        continue;
       }
       try {
         /* @gate-identity state-store/task.replica-generation */ renameSync(srcFile, dstFile);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
         consumeKnownError(error);
-        /* @gate-identity state-store/task.replica-generation */ copyFileSync(srcFile, dstFile);
+        const temporary = `${dstFile}.tmp-${randomUUID()}`;
+        try {
+          /* @gate-identity state-store/task.replica-generation */ copyFileSync(srcFile, temporary);
+          /* @gate-identity state-store/task.replica-generation */ renameSync(temporary, dstFile);
+        } finally {
+          await removeStagingDirectory(temporary);
+        }
       }
     }
+    syncDirectory(dstPrefix);
   }
-  return totalBytes;
+  if (existsSync(targetObjectsDir)) {
+    syncDirectory(targetObjectsDir);
+    syncDirectory(path.dirname(targetObjectsDir));
+  }
+  return skipped;
 }
 
 export function publishStagingGeneration(input: {
@@ -303,6 +339,63 @@ export function publishStagingGeneration(input: {
     path.join(input.root, "current.json"),
     JSON.stringify({ id: input.generationId, metadata: input.metadata }),
   );
+}
+
+const DEFAULT_OBJECT_GRACE_MS = 24 * 60 * 60 * 1000;
+
+function replicaLedgerPaths(root: string): string[] {
+  const paths: string[] = [];
+  const visit = (directory: string): void => {
+    if (!existsSync(directory)) return;
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else if (entry.isFile() && entry.name === "ledger.sqlite") paths.push(full);
+    }
+  };
+  visit(path.join(root, "generations"));
+  visit(path.join(root, ".deleting"));
+  return paths;
+}
+
+/** Removes old shared objects only when the published view and every retained ledger agree. */
+export async function collectReplicaContentObjects(
+  root: string,
+  options?: { readonly graceMs?: number; readonly nowMs?: number },
+): Promise<number> {
+  const current = readReplicaGeneration(root);
+  if (current === null) return 0;
+  const generations = path.join(root, "generations");
+  const receiverStaging = path.join(root, "staging");
+  if (
+    (existsSync(generations) &&
+      readdirSync(generations, { withFileTypes: true }).some((entry) => entry.name.endsWith(".staging"))) ||
+    (existsSync(receiverStaging) && readdirSync(receiverStaging).length > 0)
+  )
+    return 0;
+  const referenced = new Set<string>();
+  for (const sha256 of listLedgerClaimedContentObjects(current.ledgerPath)) referenced.add(sha256);
+  for (const ledgerPath of replicaLedgerPaths(root))
+    if (ledgerPath !== current.ledgerPath)
+      for (const sha256 of listLedgerClaimedContentObjects(ledgerPath)) referenced.add(sha256);
+  const objectRoot = replicaSharedObjectRoot(root);
+  if (!existsSync(objectRoot)) return 0;
+  const graceMs = options?.graceMs ?? DEFAULT_OBJECT_GRACE_MS;
+  const nowMs = options?.nowMs ?? Date.now();
+  let removed = 0;
+  for (const prefix of readdirSync(objectRoot, { withFileTypes: true })) {
+    if (!prefix.isDirectory() || !/^[0-9a-f]{2}$/u.test(prefix.name)) continue;
+    const prefixPath = path.join(objectRoot, prefix.name);
+    for (const entry of readdirSync(prefixPath, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^[0-9a-f]{62}$/u.test(entry.name)) continue;
+      const sha256 = `${prefix.name}${entry.name}`;
+      const target = path.join(prefixPath, entry.name);
+      if (referenced.has(sha256) || nowMs - statSync(target).mtimeMs < graceMs) continue;
+      await removeStagingDirectory(target);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 function createGenerationReaders(root: string) {
