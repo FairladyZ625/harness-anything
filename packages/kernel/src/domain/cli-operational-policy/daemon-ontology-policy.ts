@@ -1,4 +1,5 @@
 import type { OntologyPolicyDeclaration } from "../ontology-source.ts";
+import { daemonRuntimeContractPolicy, daemonRuntimePolicy } from "./daemon-runtime-policy.ts";
 
 /** dec_7E44897ECDCAEF2B92EC66A260/CH1: exact daemon source contracts.
  * Source identities pin existing literals and predicates; registering them changes no runtime default.
