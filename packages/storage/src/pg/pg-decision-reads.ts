@@ -119,7 +119,9 @@ export async function readPgDecisionRows(
     return {
       ...row,
       materializationState:
-        (terminalDecisionMaterializationStates as readonly string[]).includes(row.state) && !activePaths.has(row.path)
+        ((terminalDecisionMaterializationStates as readonly string[]).includes(row.state) ||
+          (row.state === "in_effect" && row.decisionClass === "ordinary")) &&
+        !activePaths.has(row.path)
           ? "dematerialized_terminal"
           : "materialized",
       body: bodyByPath.get(row.path) ?? null,

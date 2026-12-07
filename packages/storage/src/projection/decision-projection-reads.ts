@@ -110,7 +110,9 @@ function readDecisionCollection(
       decision.workspace_revision,
       ${bodyColumn} AS body_document_json,
       ${withReview ? "decision.review_summary_json" : "NULL"} AS review_summary_json,
-      CASE WHEN decision.state IN ('rejected', 'superseded', 'outcome_retired') AND document.path IS NULL
+      CASE WHEN (decision.state IN ('rejected', 'superseded', 'outcome_retired')
+        OR (decision.state = 'in_effect' AND decision.decision_class = 'ordinary'))
+        AND document.path IS NULL
         AND NOT EXISTS (SELECT 1 FROM materialization_hold WHERE owner_ref = 'decision/' || decision.decision_id)
         THEN 'dematerialized_terminal' ELSE 'materialized' END AS materialization_state,
       COALESCE((

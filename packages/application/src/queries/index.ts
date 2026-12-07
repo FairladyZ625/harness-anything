@@ -24,6 +24,14 @@ export * from "./task-delivery-certificate.ts";
 export * from "./repo-cell-graph-view.ts";
 export * from "./file-trace-read.ts";
 export {
+  readOrdinaryDecisionConvergenceCandidates,
+  type OrdinaryDecisionConvergenceEntry,
+  type OrdinaryDecisionConvergenceProjection,
+  type OrdinaryDecisionConvergenceQueryOptions,
+  type OrdinaryDecisionConvergenceReport,
+  type OrdinaryDecisionConvergenceSummary,
+} from "./ordinary-decision-convergence-read.ts";
+export {
   buildStandingPolicyIndex,
   buildConstitutionDigest,
   matchStandingPoliciesByAction,
