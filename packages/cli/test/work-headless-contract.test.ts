@@ -82,7 +82,15 @@ test("Work watcher emits changed task delta, settlement and timeout frames", asy
       ok: true,
       schema: "work-watch-snapshot/v1",
       work: { taskId: "work-1", settled: false },
-      tasks: [{ taskId: "task-1", status: "active" }],
+      tasks: [
+        {
+          taskId: "task-1",
+          status: "active",
+          dispatchStatus: "queued",
+          latestReviewVerdict: null,
+          updatedAt: "first",
+        },
+      ],
       sourceRevision: 3,
     },
     { ok: true, schema: "canonical-event-page/v1", events: [{ workspaceRevision: 4 }], sourceRevision: 4 },
@@ -90,16 +98,63 @@ test("Work watcher emits changed task delta, settlement and timeout frames", asy
       ok: true,
       schema: "work-watch-snapshot/v1",
       work: { taskId: "work-1", settled: false },
-      tasks: [{ taskId: "task-1", status: "active", updatedAt: "newer" }],
+      tasks: [
+        {
+          taskId: "task-1",
+          status: "active",
+          dispatchStatus: "queued",
+          latestReviewVerdict: null,
+          updatedAt: "unrelated-update",
+        },
+      ],
       sourceRevision: 4,
     },
     { ok: true, schema: "canonical-event-page/v1", events: [{ workspaceRevision: 5 }], sourceRevision: 5 },
     {
       ok: true,
       schema: "work-watch-snapshot/v1",
-      work: { taskId: "work-1", settled: true },
-      tasks: [{ taskId: "task-1", status: "done" }],
+      work: { taskId: "work-1", settled: false },
+      tasks: [
+        {
+          taskId: "task-1",
+          status: "active",
+          dispatchStatus: "running",
+          latestReviewVerdict: null,
+          updatedAt: "dispatch-change",
+        },
+      ],
       sourceRevision: 5,
+    },
+    { ok: true, schema: "canonical-event-page/v1", events: [{ workspaceRevision: 6 }], sourceRevision: 6 },
+    {
+      ok: true,
+      schema: "work-watch-snapshot/v1",
+      work: { taskId: "work-1", settled: false },
+      tasks: [
+        {
+          taskId: "task-1",
+          status: "active",
+          dispatchStatus: "running",
+          latestReviewVerdict: "approved",
+          updatedAt: "review-change",
+        },
+      ],
+      sourceRevision: 6,
+    },
+    { ok: true, schema: "canonical-event-page/v1", events: [{ workspaceRevision: 7 }], sourceRevision: 7 },
+    {
+      ok: true,
+      schema: "work-watch-snapshot/v1",
+      work: { taskId: "work-1", settled: true },
+      tasks: [
+        {
+          taskId: "task-1",
+          status: "done",
+          dispatchStatus: "completed",
+          latestReviewVerdict: "approved",
+        },
+      ],
+      sourceRevision: 7,
     },
   ];
   const exitCode = await runWorkWatch(
@@ -110,7 +165,7 @@ test("Work watcher emits changed task delta, settlement and timeout frames", asy
   assert.equal(exitCode, 0);
   assert.deepEqual(
     frames.map(({ type }) => type),
-    ["snapshot", "task_delta", "work_settled"],
+    ["snapshot", "task_delta", "task_delta", "task_delta", "work_settled"],
   );
 
   const timeoutCommand = parseThinCommand(["work", "watch", "work-1", "--ndjson", "--timeout-ms", "0"]);
