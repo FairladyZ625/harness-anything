@@ -79,6 +79,15 @@ type CandidateBlockingProjection = Partial<
   Pick<TaskProjectionQueries, "readTaskRelationsBySources" | "readTaskStatuses">
 >;
 
+function supportsRuntimeDispatchRead(
+  projection: Partial<Pick<TaskProjection, "readRuntimeDispatchPage" | "readRuntimeSessionEventsByType">>,
+): projection is Pick<TaskProjection, "readRuntimeDispatchPage" | "readRuntimeSessionEventsByType"> {
+  return (
+    typeof projection.readRuntimeDispatchPage === "function" &&
+    typeof projection.readRuntimeSessionEventsByType === "function"
+  );
+}
+
 /**
  * Single projection-cut read backing `repo.tasks.autoClaimCandidates` across SQLite and PostgreSQL:
  * - Hydrates only the pre-filtered `candidateTaskIds` point set (0 task scans when empty).
@@ -94,15 +103,8 @@ export function readNodeAutoClaimTaskBasisFromProjection(
 ): NodeAutoClaimTaskBasis {
   const pageLimit = storageReadPolicy.defaultValue.pageSizes.standard;
   const deviceSpendStatus =
-    query.deviceSpendLimit &&
-    hasDeviceSpendLimit(query.deviceSpendLimit) &&
-    typeof projection.readRuntimeDispatchPage === "function" &&
-    typeof projection.readRuntimeSessionEventsByType === "function"
-      ? runtimeDeviceSpendStatus(
-          projection as Pick<TaskProjection, "readRuntimeDispatchPage" | "readRuntimeSessionEventsByType">,
-          query.nodeId,
-          query.deviceSpendLimit,
-        )
+    query.deviceSpendLimit && hasDeviceSpendLimit(query.deviceSpendLimit) && supportsRuntimeDispatchRead(projection)
+      ? runtimeDeviceSpendStatus(projection, query.nodeId, query.deviceSpendLimit)
       : undefined;
   const uniqueCandidateIds = deviceSpendStatus?.exceeded ? [] : [...new Set(query.candidateTaskIds)];
   let candidates: ReturnType<TaskProjection["list"]>;

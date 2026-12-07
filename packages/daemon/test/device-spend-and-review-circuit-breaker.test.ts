@@ -159,16 +159,44 @@ test("continueReviewRework raises awaits to task owner when returnBudget is exha
         { executionId: "exe_2", iteration: 2, state: "submitted", submission: { commitSha: null } },
       ],
       reviews: [
-        { reviewId: "rev_0", executionId: "exe_0", iteration: 0, verdict: "changes_requested", reviewedAt: "2026-12-07T05:00:00.000Z", reason: "low quality 1" },
-        { reviewId: "rev_1", executionId: "exe_1", iteration: 1, verdict: "changes_requested", reviewedAt: "2026-12-07T05:10:00.000Z", reason: "low quality 2" },
-        { reviewId: "rev_2", executionId: "exe_2", iteration: 2, verdict: "changes_requested", reviewedAt: "2026-12-07T05:20:00.000Z", reason: "low quality 3", findings: [{ findingId: "F1", blocking: true, text: "broken" }], resolutions: [] },
+        {
+          reviewId: "rev_0",
+          executionId: "exe_0",
+          iteration: 0,
+          verdict: "changes_requested",
+          reviewedAt: "2026-12-07T05:00:00.000Z",
+          reason: "low quality 1",
+        },
+        {
+          reviewId: "rev_1",
+          executionId: "exe_1",
+          iteration: 1,
+          verdict: "changes_requested",
+          reviewedAt: "2026-12-07T05:10:00.000Z",
+          reason: "low quality 2",
+        },
+        {
+          reviewId: "rev_2",
+          executionId: "exe_2",
+          iteration: 2,
+          verdict: "changes_requested",
+          reviewedAt: "2026-12-07T05:20:00.000Z",
+          reason: "low quality 3",
+          findings: [{ findingId: "F1", blocking: true, text: "broken" }],
+          resolutions: [],
+        },
       ],
       reviewResponses: [],
     },
     cell = {
       requiredCellText: (v: unknown) => String(v),
       now: () => "2026-12-07T05:20:01.000Z",
-      settings: { readRepository: () => ({ reviewReturnBudget: 2, review: { circuitBreakerMaxReturns: 0, circuitBreakerWindowMinutes: 60 } }) },
+      settings: {
+        readRepository: () => ({
+          reviewReturnBudget: 2,
+          review: { circuitBreakerMaxReturns: 0, circuitBreakerWindowMinutes: 60 },
+        }),
+      },
       projection: {
         read: () => ({ snapshot, packagePath: "tasks/task_dos_1" }),
         readRelationEdge: () => null,
@@ -237,8 +265,24 @@ test("submission circuit breaker stops automatic high-trust reviewer dispatch an
         execution,
       ],
       reviews: [
-        { reviewId: "rev_0", executionId: "exe_0", iteration: 0, verdict: "changes_requested", reviewedAt: "2026-12-07T06:00:00.000Z", findings: [{ findingId: "F1", blocking: true, text: "bad" }], resolutions: [] },
-        { reviewId: "rev_1", executionId: "exe_1", iteration: 1, verdict: "changes_requested", reviewedAt: "2026-12-07T06:05:00.000Z", findings: [{ findingId: "F2", blocking: true, text: "still bad" }], resolutions: [] },
+        {
+          reviewId: "rev_0",
+          executionId: "exe_0",
+          iteration: 0,
+          verdict: "changes_requested",
+          reviewedAt: "2026-12-07T06:00:00.000Z",
+          findings: [{ findingId: "F1", blocking: true, text: "bad" }],
+          resolutions: [],
+        },
+        {
+          reviewId: "rev_1",
+          executionId: "exe_1",
+          iteration: 1,
+          verdict: "changes_requested",
+          reviewedAt: "2026-12-07T06:05:00.000Z",
+          findings: [{ findingId: "F2", blocking: true, text: "still bad" }],
+          resolutions: [],
+        },
       ],
       reviewResponses: [],
     },
@@ -284,7 +328,10 @@ test("submission circuit breaker stops automatic high-trust reviewer dispatch an
     cell as never,
     "task_dos_2",
     { kind: "task-submit", taskId: "task_dos_2" } as never,
-    { actor: { principal: { personId: "person_worker" }, executor: null }, source: { kind: "node", nodeId: "edge-weak-1" } } as never,
+    {
+      actor: { principal: { personId: "person_worker" }, executor: null },
+      source: { kind: "node", nodeId: "edge-weak-1" },
+    } as never,
     { outcome: "applied", opId: "op_submit_2", revision: 30 } as never,
     async (action) => {
       writtenActions.push(action as unknown as Record<string, unknown>);

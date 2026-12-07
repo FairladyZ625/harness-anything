@@ -267,10 +267,7 @@ export async function continueReviewRework(
         warnings: [...((receipt as { readonly warnings?: readonly string[] }).warnings ?? []), breaker.message!],
         ...(awaitStep
           ? {
-              steps: [
-                ...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []),
-                awaitStep,
-              ],
+              steps: [...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []), awaitStep],
             }
           : {}),
       } as WriteReceiptDraft;
@@ -369,10 +366,7 @@ export async function continueReviewRework(
         ],
         ...(awaitStep
           ? {
-              steps: [
-                ...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []),
-                awaitStep,
-              ],
+              steps: [...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []), awaitStep],
             }
           : {}),
       } as WriteReceiptDraft;
@@ -410,10 +404,7 @@ export async function continueReviewRework(
     ],
     ...(awaitStep
       ? {
-          steps: [
-            ...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []),
-            awaitStep,
-          ],
+          steps: [...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []), awaitStep],
         }
       : {}),
   } as WriteReceiptDraft;

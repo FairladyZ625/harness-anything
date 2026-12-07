@@ -182,8 +182,7 @@ export function evaluateSubmissionCircuitBreaker(input: {
     currentSubmittedHasChangesRequested =
       typeof input.currentSubmittedExecutionId === "string" &&
       input.reviews.some(
-        (review) =>
-          review.executionId === input.currentSubmittedExecutionId && review.verdict === "changes_requested",
+        (review) => review.executionId === input.currentSubmittedExecutionId && review.verdict === "changes_requested",
       ),
     returnBudgetExhausted =
       closedReturnedCount > input.returnBudget ||

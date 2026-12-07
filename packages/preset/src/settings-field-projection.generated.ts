@@ -76,6 +76,20 @@ export const settingsFieldProtocolProjection = {
       required: false,
     },
     {
+      field: "reviewCircuitBreakerMaxReturns",
+      description:
+        "Maximum changes_requested returns allowed within the circuit-breaker window before sus" +
+        "pending automatic review dispatch; 0 disables the window cap.",
+      type: "number",
+      required: false,
+    },
+    {
+      field: "reviewCircuitBreakerWindowMinutes",
+      description: "Sliding window length in minutes for review.circuitBreakerMaxReturns.",
+      type: "number",
+      required: false,
+    },
+    {
       field: "decisionsProvider",
       description: "Decisions provider used by enabled advisory decision points.",
       type: "string",
@@ -283,6 +297,21 @@ export const settingsFieldProtocolProjection = {
       required: false,
     },
     {
+      field: "runtimeDeviceUsageLimit",
+      description:
+        "Maximum cumulative total tokens one edge device may consume in this repository; 0 disables the limit.",
+      type: "number",
+      required: false,
+    },
+    {
+      field: "runtimeDeviceSpendLimitCents",
+      description:
+        "Maximum cumulative model spend in US cents one edge device may consume in this reposit" +
+        "ory; 0 disables the limit.",
+      type: "number",
+      required: false,
+    },
+    {
       field: "runtimeProviderMaxRetries",
       description: "Maximum additional provider retry rounds for one dispatch attempt group.",
       type: "number",
@@ -458,6 +487,31 @@ export const settingsFieldProtocolProjection = {
       group: "review-closeout",
       effect: "A task sent back more times than this goes to a person instead of another review round.",
       name: "--review-return-budget",
+      kind: "single",
+      regex: "^[1-9][0-9]*$",
+      projection: "number",
+    },
+    {
+      field: "reviewCircuitBreakerMaxReturns",
+      description:
+        "Maximum changes_requested returns allowed within the circuit-breaker window before sus" +
+        "pending automatic review dispatch; 0 disables the window cap.",
+      group: "review-closeout",
+      effect:
+        "When reached, automatic reviewer dispatch stops and the task awaits owner adjudication" +
+        " to protect review bandwidth.",
+      name: "--review-circuit-breaker-max-returns",
+      kind: "single",
+      regex: "^[0-9]+$",
+      projection: "number",
+    },
+    {
+      field: "reviewCircuitBreakerWindowMinutes",
+      description: "Sliding window length in minutes for review.circuitBreakerMaxReturns.",
+      group: "review-closeout",
+      effect:
+        "Counts changes_requested reviews inside this trailing window when evaluating the submission circuit breaker.",
+      name: "--review-circuit-breaker-window-minutes",
       kind: "single",
       regex: "^[1-9][0-9]*$",
       projection: "number",
@@ -766,6 +820,33 @@ export const settingsFieldProtocolProjection = {
       group: "schedules-nodes",
       effect: "Refuses recovery and provider fallback at this cumulative limit; reviewer dispatches do not count.",
       name: "--runtime-execution-usage-limit",
+      kind: "single",
+      regex: "^[0-9]+$",
+      projection: "number",
+    },
+    {
+      field: "runtimeDeviceUsageLimit",
+      description:
+        "Maximum cumulative total tokens one edge device may consume in this repository; 0 disables the limit.",
+      group: "schedules-nodes",
+      effect:
+        "Once reached, the center refuses subsequent model dispatches and automatic task claims" +
+        " from that device while reporting any single-run overage.",
+      name: "--runtime-device-usage-limit",
+      kind: "single",
+      regex: "^[0-9]+$",
+      projection: "number",
+    },
+    {
+      field: "runtimeDeviceSpendLimitCents",
+      description:
+        "Maximum cumulative model spend in US cents one edge device may consume in this reposit" +
+        "ory; 0 disables the limit.",
+      group: "schedules-nodes",
+      effect:
+        "Once reached, the center refuses subsequent model dispatches and automatic task claims" +
+        " from that device while reporting any single-run overage.",
+      name: "--runtime-device-spend-limit-cents",
       kind: "single",
       regex: "^[0-9]+$",
       projection: "number",

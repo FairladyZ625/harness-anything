@@ -36,6 +36,12 @@
         "order": 1252
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-return-dispatch.ts#raiseSubmissionCircuitBreakerAwait:c5ab80969c4093a1b7c1b32aac5f19e2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/daemon/src/daemon-host/repo-cell-types.ts#RepoCellContinuationWrite"
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/task-review-dispatch.ts#reviewDispatchIds.hash:d9a671bf9d5368da010bc2e24e5c23ba",
         "route": "daemon:bin",
         "role": "support",

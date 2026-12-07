@@ -397,7 +397,8 @@ export const SETTINGS_FIELD_DECLARATIONS = Object.freeze([
     defaultValue: 60,
     minimum: 1,
     description: "Sliding window length in minutes for review.circuitBreakerMaxReturns.",
-    effect: "Counts changes_requested reviews inside this trailing window when evaluating the submission circuit breaker.",
+    effect:
+      "Counts changes_requested reviews inside this trailing window when evaluating the submission circuit breaker.",
     group: "review-closeout",
     action: { field: "reviewCircuitBreakerWindowMinutes", type: "number" },
     cli: { name: "--review-circuit-breaker-window-minutes", kind: "single", regex: "^[1-9][0-9]*$" },
@@ -885,7 +886,8 @@ export const SETTINGS_FIELD_DECLARATIONS = Object.freeze([
     valueKind: "integer",
     defaultValue: 0,
     minimum: 0,
-    description: "Maximum cumulative total tokens one edge device may consume in this repository; 0 disables the limit.",
+    description:
+      "Maximum cumulative total tokens one edge device may consume in this repository; 0 disables the limit.",
     effect:
       "Once reached, the center refuses subsequent model dispatches and automatic task claims from that device while reporting any single-run overage.",
     group: "schedules-nodes",
