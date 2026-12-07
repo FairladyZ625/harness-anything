@@ -1,6 +1,6 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -366,43 +366,18 @@ test("auditAgentTextUsage handles native AGY/Claude/Codex logs, cross-source ded
   assert.equal(byPath.get("harness/governance/standards/unused-standard.md").openCount, 0);
 });
 
-test("runCli writes JSON and Markdown outputs cleanly", (t) => {
+test("runCli returns JSON and Markdown output without writing report files", (t) => {
   const root = makeTempDir(t, "audit-cli-repo-");
-  const outDir = makeTempDir(t, "audit-cli-out-");
   createSyntheticRepo(root);
 
-  const outJson = path.join(outDir, "report.json");
-  const outMd = path.join(outDir, "report.md");
+  const args = ["--root", root, "--days", "30", "--now", "2026-12-07T00:00:00.000Z"];
+  const json = runCli([...args, "--json"]);
+  const markdown = runCli(args);
 
-  let captured = "";
-  const code = runCli(
-    [
-      "--root",
-      root,
-      "--days",
-      "30",
-      "--now",
-      "2026-12-07T00:00:00.000Z",
-      "--out",
-      outJson,
-      "--markdown",
-      outMd,
-      "--json",
-    ],
-    {
-      stdout: {
-        write: (chunk) => {
-          captured += chunk;
-        },
-      },
-    },
-  );
-  assert.equal(code, 0);
-  assert.equal(existsSync(outJson), true);
-  assert.equal(existsSync(outMd), true);
-  assert.equal(JSON.parse(captured).schema, "agent-text-usage-audit/v1");
-
-  const parsed = JSON.parse(readFileSync(outJson, "utf8"));
+  const parsed = JSON.parse(json);
   assert.equal(parsed.schema, "agent-text-usage-audit/v1");
   assert.match(formatAuditMarkdown(parsed), /Agent Text Inventory & Transcript Usage Audit/u);
+  assert.match(markdown, /Agent Text Inventory & Transcript Usage Audit/u);
+  assert.match(runCli(["--help"]), /--json/u);
+  assert.doesNotMatch(runCli(["--help"]), /--out|--markdown/u);
 });

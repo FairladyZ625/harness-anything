@@ -3,17 +3,7 @@
  * Pure offline, read-only audit of Agent instruction/standard/skill byte inventory
  * and transcript open/reference usage across local and archived worker logs.
  */
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -360,7 +350,7 @@ function forEachFileLine(filePath, onLine) {
   }
 }
 
-function isSkippableStreamingNoise(trimmed) {
+function streamingNoiseIsSkippable(trimmed) {
   if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false;
   if (
     trimmed.includes('"AGENTS.md"') ||
@@ -457,7 +447,7 @@ function parseSingleTranscriptFile(filePath, matchTargetPath) {
     forEachFileLine(filePath, (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
-      if (recognizedRecords > 0 && isSkippableStreamingNoise(trimmed)) return;
+      if (recognizedRecords > 0 && streamingNoiseIsSkippable(trimmed)) return;
       let obj;
       try {
         obj = JSON.parse(trimmed);
@@ -925,12 +915,6 @@ export function formatAuditMarkdown(report) {
   return `${lines.join("\n")}\n`;
 }
 
-function writeUtf8Output(targetPath, content) {
-  const resolved = path.resolve(targetPath);
-  mkdirSync(path.dirname(resolved), { recursive: true });
-  writeFileSync(resolved, content, "utf8");
-}
-
 function usageText() {
   return [
     "Usage: node tools/audit-agent-text-usage.mjs [options]",
@@ -941,13 +925,11 @@ function usageText() {
     "  --days <n>               Lookback window in days (default: 30)",
     "  --now <iso>              Reference ISO timestamp for window end",
     "  --json                   Emit machine-readable JSON to stdout",
-    "  --out <file>             Write JSON report to file",
-    "  --markdown <file>        Write Markdown report to file",
     "  -h, --help               Show this help",
   ].join("\n");
 }
 
-export function runCli(argv = process.argv.slice(2), io = { stdout: process.stdout }) {
+export function runCli(argv = process.argv.slice(2)) {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -956,16 +938,13 @@ export function runCli(argv = process.argv.slice(2), io = { stdout: process.stdo
       days: { type: "string" },
       now: { type: "string" },
       json: { type: "boolean", default: false },
-      out: { type: "string" },
-      markdown: { type: "string" },
       help: { type: "boolean", short: "h", default: false },
     },
     allowPositionals: false,
   });
 
   if (values.help) {
-    io.stdout.write(`${usageText()}\n`);
-    return 0;
+    return usageText();
   }
 
   const days = values.days !== undefined ? Number(values.days) : DEFAULT_DAYS;
@@ -976,21 +955,17 @@ export function runCli(argv = process.argv.slice(2), io = { stdout: process.stdo
     now: values.now,
   });
 
-  if (values.out) writeUtf8Output(values.out, `${JSON.stringify(report, null, 2)}\n`);
   const markdown = formatAuditMarkdown(report);
-  if (values.markdown) writeUtf8Output(values.markdown, markdown);
 
   if (values.json) {
-    io.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-  } else {
-    io.stdout.write(markdown);
+    return `${JSON.stringify(report, null, 2)}\n`;
   }
-  return 0;
+  return markdown;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   try {
-    process.exitCode = runCli();
+    console.log(runCli().replace(/\n$/u, ""));
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 2;
