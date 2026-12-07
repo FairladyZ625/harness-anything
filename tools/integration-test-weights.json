@@ -27,6 +27,7 @@
   "packages/cli/test/executor-null-live-daemon.integration.test.ts": 20658,
   "packages/cli/test/explain-help-overlay.integration.test.ts": 33933,
   "packages/cli/test/fact-supersedes-cli.integration.test.ts": 23631,
+  "packages/cli/test/feishu-bridge-command.integration.test.ts": 2300,
   "packages/cli/test/fleet-agent-write-forward.integration.test.ts": 14766,
   "packages/cli/test/fleet-version-warning.integration.test.ts": 7217,
   "packages/cli/test/generation-activation.integration.test.ts": 16020,

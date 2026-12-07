@@ -1,0 +1,18 @@
+{
+  "sources": {
+    "daemon-local-state": [
+      {
+        "candidateId": "action:tools:tools/feishu-ceo-bridge-worker.mjs#<module>:47c0a55a8c0bcfc8b8a318b7beaf2811",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/process.d.ts#process.global.NodeJS.Process.once"
+      },
+      {
+        "candidateId": "action:tools:tools/feishu-ceo-bridge-worker.mjs#server:912d0423a07b80ef52dd23a35ddf1daf",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+      }
+    ]
+  }
+}

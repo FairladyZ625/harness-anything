@@ -54,6 +54,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
 async function runThinCli(argv: readonly string[]): Promise<number> {
   const command = firstCliCommand(argv),
     explainHelpOverlay = taskExplainHelpOverlay(argv);
+  const feishuControl = command === "channel" && argv[firstCliCommandIndex(argv) + 1] === "feishu";
   if (argv.includes("--version") || argv.includes("-v") || command === "version")
     return await emitMeta("version", argv.includes("--json"));
   if (command === "capabilities") return await emitMeta("capabilities", argv.includes("--json"));
@@ -86,7 +87,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     );
     return 2;
   }
-  if (explainHelpOverlay === undefined && (argv.length === 0 || argv.includes("--help"))) {
+  if (!feishuControl && explainHelpOverlay === undefined && (argv.length === 0 || argv.includes("--help"))) {
     const domain = helpDomain(argv);
     if (domain !== undefined && !declaredCommandDomains.includes(domain)) {
       emit(cliFailure("help", "unsupported_command", unsupportedCommandHint([domain])), argv.includes("--json"));
@@ -97,10 +98,14 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
       // daemon route `ha work list` serves, so --work is chosen from facts before the write.
       works = await taskCreateHelpWorks(argv),
       helpRenderStartedAt = cliPhaseStart();
-    console.log(
+    const helpText =
       rows.length === 0 && works.length === 0 && domain === undefined
         ? renderThinHelp()
-        : renderThinHelp(rows, domain, helpCommandPrefix(argv), works, argv.includes("--all")),
+        : renderThinHelp(rows, domain, helpCommandPrefix(argv), works, argv.includes("--all"));
+    console.log(
+      domain === "channel"
+        ? `${helpText}\n\n  ha channel feishu --help  Configure and manage the Feishu bridge lifecycle.`
+        : helpText,
     );
     cliPhaseEnd("render", helpRenderStartedAt);
     return 0;
@@ -134,6 +139,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
     return runLedgerAuditVerify(argv, emit);
   }
   if (
+    feishuControl ||
     command === "daemon" ||
     command === "gui" ||
     command === "fde" ||
@@ -142,8 +148,8 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
         argv[firstCliCommandIndex(argv) + 1] === "auto-upgrade")) ||
     (command === "fleet" && argv[firstCliCommandIndex(argv) + 1] === "center")
   ) {
-    const { runDaemonControl } = await import("./daemon/control.ts");
-    return runDaemonControl(argv, emit);
+    const { runDaemonControl, runFeishuBridgeControl } = await import("./daemon/control.ts");
+    return feishuControl ? runFeishuBridgeControl(argv, emit) : runDaemonControl(argv, emit);
   }
   const parseStartedAt = cliPhaseStart(),
     parsed = parseThinCommand(explainHelpOverlay?.argv ?? argv);

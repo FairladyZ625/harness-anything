@@ -1,8 +1,8 @@
 # Feishu Resident CEO Bridge (`tools/feishu-ceo-bridge.mjs`)
 
-Status: Experimental companion tool (zero-kernel-coupling adapter). See [release-posture.md](release-posture.md) for overall repository capability status.
+Status: HA CLI-managed bridge lifecycle with a zero-kernel-coupling adapter. See [release-posture.md](release-posture.md) for overall repository capability status.
 
-`tools/feishu-ceo-bridge.mjs` connects Feishu (Lark) chats directly to Harness Anything's resident CEO (`ha ceo`) without adding any IM SDK dependency to `@harness-anything/kernel`, `@harness-anything/daemon`, or `package.json`. You can send ideas, review and approve delegation proposals, switch across multiple local repositories, and receive concise summaries plus generated `.html` / `.md` / `.pdf` / `.png` / `.json` files directly in Feishu.
+`ha channel feishu` configures, checks, starts, reports, restarts, and stops a detached Feishu bridge process. The daemon host manager stores its configuration and process state in the signed-in user's HA data directory. Feishu connectivity remains outside `@harness-anything/kernel`. The Lark SDK is an optional CLI dependency for WebSocket mode. The bridge routes chat to the resident CEO and returns interactive Markdown cards plus safe generated attachments.
 
 ## 1. Prerequisites
 
@@ -34,21 +34,39 @@ Use a trusted event from this app to find `event.message.chat_id` and the operat
 `event.sender.sender_id.open_id`. Open IDs are scoped to the app. The examples
 use the same chat for commands and proactive pushes.
 
-### Option A: WebSocket Long Connection (Default, no public URL needed)
+### Option A: HA-managed WebSocket Long Connection (Default, no public URL needed)
 
-Install the official Feishu Node SDK outside the repository lockfile using `--no-save`:
+Run from the repository root. The app secret is read from the environment and saved with the private bridge configuration. It is never accepted as a command-line argument.
 
 ```bash
-npm install --no-save @larksuiteoapi/node-sdk
-node tools/feishu-ceo-bridge.mjs --mode ws --repo main=. \
+ha channel feishu init --app-id "$FEISHU_APP_ID" --chat-id "$FEISHU_CHAT_ID" \
+  --repo main=. --default-repo main \
   --allow-sender "$FEISHU_CHAT_ID=$FEISHU_OPERATOR_OPEN_ID"
+ha channel feishu check
+ha channel feishu start
+ha channel feishu status
 ```
+
+On Windows PowerShell, use `ha.cmd` and set the app secret in the current shell environment:
+
+```powershell
+$env:FEISHU_APP_SECRET = "<app-secret>"
+ha.cmd channel feishu init --app-id "<app-id>" --chat-id "<chat-id>" `
+  --repo main=. --default-repo main --allow-sender "<chat-id>=<operator-open-id>"
+ha.cmd channel feishu check
+ha.cmd channel feishu start
+ha.cmd channel feishu status
+```
+
+The SDK is installed through the repository's ordinary `npm install` because it is declared in `optionalDependencies`. `ha channel feishu check` verifies the app credential and SDK availability, then prints the required permission and event-subscription settings. Feishu does not expose those console settings through the credential token endpoint, so the operator confirms them in the Developer Console.
+
+Use `ha channel feishu stop` to stop the process or `ha channel feishu restart` to replace it. `status` distinguishes an expected stop from an unexpected exit and retains the log path for diagnosis. Run `ha channel feishu --help` for the full initialization flags.
 
 In the Feishu Developer Console, choose **Use long connection to receive events** and subscribe to `im.message.receive_v1`.
 
 ### Option B: Zero-Dependency HTTP Webhook
 
-If you prefer not to install `@larksuiteoapi/node-sdk`, run the built-in `node:http` webhook server behind your HTTPS tunnel or reverse proxy:
+If you prefer not to use `@larksuiteoapi/node-sdk`, the built-in `node:http` webhook server can run behind your HTTPS tunnel or reverse proxy:
 
 ```bash
 export FEISHU_VERIFICATION_TOKEN="your_verification_token"
@@ -80,15 +98,15 @@ see the connected repositories' results.
 
 ## 3. Multi-Repo Routing & Chat Commands
 
-Register multiple repositories with repeatable `--repo <id>=<path>` flags or a JSON `--config` file. Each repository runs `ha ceo` inside its own directory so ledgers and resident CEO sessions remain isolated.
+Register multiple repositories with repeatable `--repo <id>=<path>` flags. Each repository runs `ha ceo` inside its own directory so ledgers and resident CEO sessions remain isolated.
 
 ```bash
-node tools/feishu-ceo-bridge.mjs \
-  --mode ws \
+ha channel feishu init --app-id "$FEISHU_APP_ID" --chat-id "$FEISHU_CHAT_ID" \
   --repo core=/path/to/core-repo \
   --repo web=/path/to/web-repo \
   --default-repo core \
   --allow-sender "$FEISHU_CHAT_ID=$FEISHU_OPERATOR_OPEN_ID"
+ha channel feishu restart
 ```
 
 Supported Feishu chat commands:
@@ -105,6 +123,8 @@ Supported Feishu chat commands:
 | Any other text | Forward to `ha ceo chat --message ...` and upload safe generated attachments |
 
 Pass `--channel-audit` if you also want inbound chat messages recorded via `ha channel deliver --channel lark`.
+
+Authorized chat receives a processing message before it enters the repository's CEO queue. CEO replies render as Markdown cards and safe attachments follow as separate messages. Formatted commands such as `/status` take the same path as plain-text commands.
 
 ## 4. Safe File & HTML Attachment Delivery
 
