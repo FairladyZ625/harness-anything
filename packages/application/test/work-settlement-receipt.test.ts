@@ -2,7 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { TaskProjection } from "@harness-anything/kernel";
-import { readWork, workSettlementReceiptFromProjection } from "../src/queries/work-read.ts";
+import {
+  readWork,
+  workSettlementReceiptFromProjection,
+  workWatchSnapshotFromProjection,
+} from "../src/queries/work-read.ts";
 
 const rows = [
   {
@@ -43,18 +47,23 @@ const rows = [
   },
 ] as const;
 
-function projection(): TaskProjection {
+type TestRow = Omit<(typeof rows)[number], "taskId" | "status"> & {
+  taskId: string;
+  status: "active" | "planned" | "done" | "blocked" | "cancelled";
+};
+
+function projection(taskRows: readonly TestRow[] = rows): TaskProjection {
   const cut = { status: "ready" as const, watermark: 8, sourceRevision: 8, warnings: [] as string[] };
   return {
     readTaskIndex: ({ scopeRootTaskId } = {}) => ({
       schema: "task-index-projection/v1",
       ...cut,
-      rows: scopeRootTaskId === "work-1" ? [...rows] : [],
+      rows: scopeRootTaskId === "work-1" ? [...taskRows] : [],
       page: null,
     }),
     list: ({ taskIds } = {}) => ({
       ...cut,
-      rows: rows
+      rows: taskRows
         .filter((row) => taskIds?.includes(row.taskId))
         .map((row) => ({
           ...cut,
@@ -79,7 +88,7 @@ function projection(): TaskProjection {
         })),
     }),
     read: (taskId: string) => {
-      const row = rows.find((candidate) => candidate.taskId === taskId);
+      const row = taskRows.find((candidate) => candidate.taskId === taskId);
       return {
         ...cut,
         packagePath: row?.packagePath ?? null,
@@ -137,4 +146,30 @@ test("Work receipt read preserves the canonical task_not_found error for absent 
     () => readWork(cell as never, { kind: "work-receipt", taskId: "absent" }, {} as never),
     (error: unknown) => error instanceof Error && "code" in error && error.code === "task_not_found",
   );
+});
+
+test("An empty Work settles only when its root is terminal", () => {
+  for (const status of ["active", "planned", "done", "cancelled"] as const) {
+    const receipt = workSettlementReceiptFromProjection(projection([{ ...rows[0], status }]), "work-1");
+    assert.deepEqual(receipt.tasks, []);
+    assert.equal(receipt.work.settled, status === "done" || status === "cancelled", status);
+  }
+});
+
+test("Work watch reads every latest dispatch across the public lifecycle page limit", () => {
+  const leaves = Array.from({ length: 101 }, (_, index) => ({
+    ...rows[3],
+    taskId: `task-${index}`,
+  }));
+  const read = projection([rows[0], ...leaves]);
+  Object.assign(read, {
+    readLatestRuntimeDispatchesByTaskIds: (taskIds: readonly string[]) =>
+      taskIds.map((taskId) => ({ payload: { taskId, dispatchId: `dispatch-${taskId}` } })),
+    readDispatchLifecycle: (query: { by: string; dispatchIds: readonly string[] }) => {
+      assert.equal(query.by, "dispatch-batch");
+      assert.deepEqual(new Set(query.dispatchIds), new Set(leaves.map(({ taskId }) => `dispatch-${taskId}`)));
+      return { status: "ready", watermark: 8, sourceRevision: 8, rows: [] };
+    },
+  });
+  assert.equal(workWatchSnapshotFromProjection(read, "work-1").tasks.length, leaves.length);
 });

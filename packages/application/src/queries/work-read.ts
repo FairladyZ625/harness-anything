@@ -483,7 +483,7 @@ export function workSettlementReceiptFromProjection(projection: TaskProjection, 
       blocked: leaves.filter(({ status }) => status === "blocked").length,
       cancelled: leaves.filter(({ status }) => status === "cancelled").length,
     },
-    settled = counts.open === 0;
+    settled = leaves.length === 0 ? isTerminalStatus(root.status) : counts.open === 0;
   return {
     schema: "work-settlement-receipt/v1" as const,
     work: { taskId: root.taskId, title: root.title, status: root.status, counts, settled },
@@ -503,7 +503,7 @@ export function workWatchSnapshotFromProjection(projection: TaskProjection, work
     dispatches.push(...projection.readLatestRuntimeDispatchesByTaskIds(taskIds.slice(offset, offset + 500)));
   const lifecycle = dispatches.length
       ? projection.readDispatchLifecycle({
-          by: "dispatch",
+          by: "dispatch-batch",
           dispatchIds: dispatches.map(({ payload }) => payload.dispatchId),
         })
       : null,
