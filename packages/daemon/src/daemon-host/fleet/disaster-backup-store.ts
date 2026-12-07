@@ -111,8 +111,7 @@ async function pruneObjects(root: string, live: ReadonlySet<string>): Promise<vo
     const bucket = path.join(directory, prefix);
     for (const suffix of await listNames(bucket)) {
       const digest = `${prefix}${suffix}`;
-      if (fleetBackupDigestPattern.test(digest) && !live.has(digest))
-        /* @gate-identity state-store/settings.fleet-disaster-backups */ removeFileDurably(path.join(bucket, suffix));
+      if (fleetBackupDigestPattern.test(digest) && !live.has(digest)) removeFileDurably(path.join(bucket, suffix));
     }
   }
 }
@@ -152,10 +151,7 @@ export async function pullDisasterBackup(
         throw new Error("Fleet backup declares a different length for a previously verified object.");
       if (previousSize !== undefined && (await storedFile(target))) continue;
       const content = verifyBackupBytes(input.source.read(file), file, input.signal);
-      await /* @gate-identity state-store/settings.fleet-disaster-backups */ writeFileDurablyStream(
-        target,
-        sealBackupBytes(content, input.key, aad(file.sha256, "object")),
-      );
+      await writeFileDurablyStream(target, sealBackupBytes(content, input.key, aad(file.sha256, "object")));
       pulledObjects += 1;
       pulledBytes += file.size;
       verified.set(file.sha256, file.size);
@@ -165,13 +161,13 @@ export async function pullDisasterBackup(
       const manifest = async function* () {
         yield bytes;
       };
-      await /* @gate-identity state-store/settings.fleet-disaster-backups */ writeFileDurablyStream(
+      await writeFileDurablyStream(
         path.join(cutsDir, name),
         sealBackupBytes(manifest(), input.key, aad(descriptor.sha256, "cut")),
       );
     }
     for (const expired of ordered.slice(input.retentionCount)) {
-      /* @gate-identity state-store/settings.fleet-disaster-backups */ removeFileDurably(path.join(cutsDir, expired));
+      removeFileDurably(path.join(cutsDir, expired));
     }
     await pruneObjects(root, live);
     return {
@@ -195,32 +191,22 @@ export async function stageDisasterBackupRestore(
     );
     if (!name) throw new Error("No matching Fleet disaster backup is retained for this node and repository.");
     const { cut, bytes: manifest } = await readCut(name);
-    const directory = await /* @gate-identity state-store/settings.fleet-disaster-backups */ mkdtemp(
-      path.join(path.resolve(input.isolationRoot), "fleet-restore-"),
-    );
+    const directory = await mkdtemp(path.join(path.resolve(input.isolationRoot), "fleet-restore-"));
     try {
       for (const file of cut.files) {
         input.signal?.throwIfAborted();
         const bytes = openBackupBytes(objectFile(root, file.sha256), input.key, aad(file.sha256, "object"));
-        await /* @gate-identity state-store/settings.fleet-disaster-backups */ writeFileDurablyStream(
-          path.join(directory, file.path),
-          verifyBackupBytes(bytes, file, input.signal),
-        );
+        await writeFileDurablyStream(path.join(directory, file.path), verifyBackupBytes(bytes, file, input.signal));
       }
       const receipt = async function* () {
         yield manifest;
       };
-      await /* @gate-identity state-store/settings.fleet-disaster-backups */ writeFileDurablyStream(
-        path.join(directory, "manifest.json"),
-        receipt(),
-      );
+      await writeFileDurablyStream(path.join(directory, "manifest.json"), receipt());
       return { directory, manifestSha256: cutName.exec(name)![2]!, revision: cut.revision, headDigest: cut.headDigest };
     } catch (error) {
-      try {
-        /* @gate-identity state-store/settings.fleet-disaster-backups */ removeDirectoryDurably(directory);
-      } catch (cleanupError) {
-        consumeKnownError(cleanupError);
-      }
+      await Promise.resolve()
+        .then(() => removeDirectoryDurably(directory))
+        .catch(consumeKnownError);
       throw error;
     }
   });

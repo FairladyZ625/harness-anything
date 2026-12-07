@@ -121,7 +121,6 @@
     "packages/storage/src/canonical-tree-materialization.ts",
     "packages/daemon/src/daemon-host/fleet/center-lease-claims.ts",
     "packages/daemon/src/daemon-host/fleet/center-listener.ts",
-    "packages/daemon/src/daemon-host/fleet/disaster-backup-store.ts",
     "packages/storage/src/fleet-basebackup-worker.ts",
     "packages/storage/src/postgres/pg-basebackup.ts",
     "packages/storage/src/postgres/pg-basebackup-sqlite.ts",
