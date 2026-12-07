@@ -21,23 +21,29 @@ import path from "node:path";
  * leaves the canonical root resolving into a path that no longer exists (the 2026-10-27 incident).
  *
  * npm writes workspace links relative (`@scope/pkg -> ../../packages/pkg`), so a relative link copied verbatim
- * resolves inside the new checkout's own `packages`. Only links that leave the repository stay absolute, and they
- * point at the shared store entry — which is the hoisting this mirror exists to reuse.
+ * resolves inside the new checkout's own `packages`. Every link source must resolve within this repository; a link
+ * into an ancestor runtime store is refused instead of being reused.
  *
  * Scope directories and `.bin` hold links of their own, so they are mirrored rather than linked.
  */
-export function mirrorNodeModules(rootDir: string, checkoutDir: string): void {
-  mirrorStore(rootDir, checkoutDir, "node_modules");
+export function mirrorNodeModules(
+  rootDir: string,
+  checkoutDir: string,
+  options?: { readonly skipPackages?: ReadonlySet<string> },
+): void {
+  mirrorStore(rootDir, checkoutDir, "node_modules", options?.skipPackages);
 }
 
-function mirrorStore(rootDir: string, checkoutDir: string, relative: string): void {
+function mirrorStore(rootDir: string, checkoutDir: string, relative: string, skipPackages?: ReadonlySet<string>): void {
   const canonicalRootDir = existsSync(rootDir) ? realpathSync.native(rootDir) : path.resolve(rootDir);
   /* @gate-identity non-state/environment-io.9538dcd0559cba9f */ mkdirSync(path.join(checkoutDir, relative));
   for (const entry of readdirSync(path.join(rootDir, relative), { withFileTypes: true })) {
     const name = path.join(relative, entry.name),
-      source = path.join(rootDir, name);
+      source = path.join(rootDir, name),
+      packageName = path.relative("node_modules", name).split(path.sep).join("/");
+    if (skipPackages?.has(packageName)) continue;
     if (entry.isDirectory() && (entry.name.startsWith("@") || entry.name === ".bin")) {
-      mirrorStore(rootDir, checkoutDir, name);
+      mirrorStore(rootDir, checkoutDir, name, skipPackages);
       continue;
     }
     const link = entry.isSymbolicLink() ? readlinkSync(source) : null,
@@ -51,6 +57,8 @@ function mirrorStore(rootDir: string, checkoutDir: string, relative: string): vo
         !relativeToRoot.startsWith("..") &&
         !path.isAbsolute(relativeToRoot),
       type = statSync(source, { throwIfNoEntry: false })?.isDirectory() ? "junction" : "file";
+    if (canonicalTarget !== null && !inRepository)
+      throw new Error(`Cannot mirror node_modules link outside repository root ${canonicalRootDir}: ${source}`);
     if (type === "file" && process.platform === "win32") {
       // Ordinary Windows users cannot create file symlinks. The package store is immutable
       // for the checkout lifetime, so a byte copy is the usable equivalent for .bin entries.

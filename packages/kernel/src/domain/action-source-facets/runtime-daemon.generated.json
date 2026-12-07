@@ -6914,18 +6914,18 @@
     "sources": {
       "daemon-local-state": [
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup-node-modules.ts#nodeModulesSetupAdapter.cleanup:dd9124ddc18d7048b5eb645774bf63ed",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts#removeNodeModulesEntry:ee137b08ddcd3a819d7416161b262570",
           "route": "daemon-local-state",
           "role": "technical-port",
-          "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
-          "order": 448
+          "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
+          "order": 464
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup-node-modules.ts#nodeModulesSetupAdapter.prepare:63fa1a001af4c06a956c193770de6f4d",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts#removeWorktreeAfterNodeModulesCleanup:94abc94cda7165d2eec0d56330477bc5",
           "route": "daemon-local-state",
           "role": "technical-port",
-          "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
-          "order": 447
+          "port": "packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts#removeWorktreeAfterNodeModulesCleanup.remove",
+          "order": 465
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/worktree-setup.ts#ensureRealDirectory:7bd87f69c9c03efe8f09856afd6e4073",

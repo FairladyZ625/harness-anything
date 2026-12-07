@@ -651,7 +651,8 @@ export async function buildReproducibleBundle(options) {
       if (!existsSync(store)) {
         throw new Error(`Local node_modules not found at ${store}; provide --offline-cache or run npm ci first.`);
       }
-      mirrorNodeModules(repository, staging);
+      const workspacePackageNames = new Set(readWorkspacePackages(staging).map((pkg) => pkg.manifest.name));
+      mirrorNodeModules(repository, staging, { skipPackages: workspacePackageNames });
       rebindWorkspaceLinks(staging);
     } else if (dependencyMode !== "none") {
       throw new Error(`Unsupported dependencyMode: ${dependencyMode}`);

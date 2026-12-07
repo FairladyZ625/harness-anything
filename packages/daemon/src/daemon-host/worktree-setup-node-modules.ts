@@ -1,7 +1,8 @@
-import { existsSync, lstatSync, readlinkSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import { runProcessTextAsync } from "./process-port.ts";
 import { mirrorNodeModules } from "./worktree-node-modules-mirror.ts";
+import { removeWorktreeNodeModules } from "./worktree-node-modules-cleanup.ts";
 
 /**
  * The built-in `node-modules` worktree setup adapter (dec_8B3FCCD256CAC5B0BF3CCEDE58 CH3). The mirror is
@@ -34,10 +35,7 @@ export const nodeModulesSetupAdapter = {
         mirrorNodeModules(input.rootDir, input.cwd);
       } catch (error) {
         // A half-mirrored store would read as prepared on the next run; only a complete mirror stays.
-        /* @gate-identity non-state/environment-io.3711cd9bed7ee691 */ rmSync(path.join(input.cwd, "node_modules"), {
-          recursive: true,
-          force: true,
-        });
+        removeWorktreeNodeModules(input.cwd);
         throw error;
       }
       return;
@@ -64,9 +62,6 @@ export const nodeModulesSetupAdapter = {
       if (!entry.isSymbolicLink() || path.resolve(cwd, readlinkSync(modules)) !== path.resolve(rootDir, "node_modules"))
         return;
     } else if ((await runProcessTextAsync("git", ["-C", cwd, "ls-files", "--", "node_modules"])).trim()) return;
-    /* @gate-identity non-state/environment-io.62027d9c14966472 */ rmSync(path.join(cwd, "node_modules"), {
-      recursive: true,
-      force: true,
-    });
+    removeWorktreeNodeModules(cwd);
   },
 };
