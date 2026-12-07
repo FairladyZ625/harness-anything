@@ -2,6 +2,8 @@ import { copyFile, link, mkdir, open, readdir, readFile, rename, rm, stat, type 
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { pipeline } from "node:stream/promises";
+import { constants, createZstdDecompress } from "node:zlib";
 import {
   BASE_BACKUP_ARCHIVE_ROOT,
   openReplicaProjection,
@@ -21,11 +23,15 @@ import {
   CENTER_MOVED_DETAILS_CAPABILITY,
   isBaseBackupMetadata,
   OBJECT_MANIFEST_TOTALS_CAPABILITY,
+  receiveReplicationByteChunks,
   REPLICA_TOKEN_REFRESH_CAPABILITY,
+  REPLICATION_OBJECT_PACK_MAX_BYTES,
   ReplicationError,
   SNAPSHOT_BINARY_WIRE_CAPABILITY,
   SNAPSHOT_OBJECT_PACK_CAPABILITY,
+  SNAPSHOT_OBJECT_PACK_ZSTD_CAPABILITY,
   SNAPSHOT_RESUME_CAPABILITY,
+  type ReplicationFrame,
   type ReplicationPeer,
 } from "../../fleet-sync/fleet/protocol.ts";
 import type { BaseBackupMetadata } from "@harness-anything/storage";
@@ -176,20 +182,7 @@ async function receiveBytes(
   write: (bytes: Buffer) => Promise<void>,
   initialOffset = 0,
 ): Promise<void> {
-  let offset = initialOffset;
-  while (offset < size) {
-    const frame = await peer.receive(signal);
-    if ((frame.type !== "replica.data" && frame.type !== "replica.data.bin") || frame.offset !== offset)
-      throw new ReplicationError("replication byte offset differs", "replica_protocol_error");
-    const bytes =
-      frame.type === "replica.data.bin"
-        ? Buffer.from(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength)
-        : Buffer.from(frame.data, "base64");
-    if (bytes.length === 0 || offset + bytes.length > size)
-      throw new ReplicationError("replication byte length differs", "replica_protocol_error");
-    await write(bytes);
-    offset += bytes.length;
-  }
+  for await (const { bytes } of receiveReplicationByteChunks(peer, size, signal, initialOffset)) await write(bytes);
 }
 
 function findExistingObjectPaths(viewRoot: string): readonly string[] {
@@ -284,14 +277,14 @@ export async function tryReuseExistingObject(
 
 async function receivePackStream(input: {
   readonly peer: ReplicationPeer;
-  readonly totalBytes: number;
-  readonly expectedCount: number;
+  readonly pack: Extract<ReplicationFrame, { type: "replica.objects.pack" }>;
   readonly wantedSizes: ReadonlyMap<string, number>;
   readonly stagedObjectsDir: string;
   readonly signal: AbortSignal;
-  readonly onProgress?: (deltaBytes: number, objectsReceived: number) => void;
+  readonly onProgress: (decodedBytes: number, objectsReceived: number) => void;
 }): Promise<number> {
-  const { peer, totalBytes, expectedCount, wantedSizes, stagedObjectsDir, signal, onProgress } = input;
+  const { peer, pack, wantedSizes, stagedObjectsDir, signal, onProgress } = input;
+  const uncompressedBytes = pack.uncompressedBytes ?? pack.totalBytes;
   const headerBuf = Buffer.allocUnsafe(72);
   let headerBytes = 0;
   let currentSha = "";
@@ -300,6 +293,7 @@ async function receivePackStream(input: {
   let currentTmpPath = "";
   let currentDigest = createHash("sha256");
   let objectsReceived = 0;
+  let decodedBytes = 0;
 
   const finalizeCurrentObject = async () => {
     const handle = currentHandle;
@@ -322,8 +316,43 @@ async function receivePackStream(input: {
     objectsReceived += 1;
   };
 
+  const receivePackBytes = async (writeObjects: (bytes: Buffer) => Promise<void>) => {
+    if (pack.encoding !== "zstd") return receiveBytes(peer, pack.totalBytes, signal, writeObjects);
+    const zstd = createZstdDecompress({
+      params: { [constants.ZSTD_d_windowLogMax]: Math.log2(REPLICATION_OBJECT_PACK_MAX_BYTES) },
+    });
+    try {
+      await pipeline(
+        async function* ({ signal: pipelineSignal }: { signal: AbortSignal } = { signal }) {
+          for await (const { bytes, endOffset } of receiveReplicationByteChunks(
+            peer,
+            pack.totalBytes,
+            pipelineSignal,
+          )) {
+            // Node's zstd stream can finish without reporting truncated input. A complete
+            // frame leaves this extra byte unread. It must consume exactly the wire bytes.
+            yield endOffset === pack.totalBytes ? Buffer.concat([bytes, Buffer.alloc(1)]) : bytes;
+          }
+        },
+        zstd,
+        async (source: AsyncIterable<Buffer>) => {
+          for await (const bytes of source) await writeObjects(bytes);
+        },
+        { signal },
+      );
+    } catch (error) {
+      if (error instanceof Error && String((error as NodeJS.ErrnoException).code).startsWith("ZSTD_"))
+        throw new ReplicationError("invalid replication pack zstd stream", "replica_protocol_error");
+      throw error;
+    }
+    if (zstd.bytesWritten !== pack.totalBytes)
+      throw new ReplicationError("replication pack zstd stream length differs", "replica_protocol_error");
+  };
   try {
-    await receiveBytes(peer, totalBytes, signal, async (bytes) => {
+    await receivePackBytes(async (bytes) => {
+      decodedBytes += bytes.length;
+      if (decodedBytes > uncompressedBytes)
+        throw new ReplicationError("replication pack uncompressed byte length differs", "replica_protocol_error");
       let cursor = 0;
       while (cursor < bytes.length) {
         if (currentHandle === null) {
@@ -355,9 +384,7 @@ async function receivePackStream(input: {
             "wx",
           );
           currentDigest = createHash("sha256");
-          if (currentRemaining === 0) {
-            await finalizeCurrentObject();
-          }
+          if (currentRemaining === 0) await finalizeCurrentObject();
         } else {
           const take = Math.min(currentRemaining, bytes.length - cursor);
           const slice = bytes.subarray(cursor, cursor + take);
@@ -365,13 +392,15 @@ async function receivePackStream(input: {
           await currentHandle.writeFile(slice);
           currentRemaining -= take;
           cursor += take;
-          if (currentRemaining === 0) {
-            await finalizeCurrentObject();
-          }
+          if (currentRemaining === 0) await finalizeCurrentObject();
         }
       }
-      onProgress?.(bytes.length, objectsReceived);
+      onProgress(decodedBytes, objectsReceived);
     });
+    if (decodedBytes !== uncompressedBytes)
+      throw new ReplicationError("replication pack uncompressed byte length differs", "replica_protocol_error");
+    if (headerBytes !== 0 || currentRemaining !== 0 || objectsReceived !== pack.count)
+      throw new ReplicationError("replication pack truncated", "replica_protocol_error");
   } catch (error) {
     const openHandle = currentHandle as FileHandle | null;
     if (openHandle) {
@@ -383,9 +412,6 @@ async function receivePackStream(input: {
       );
     }
     throw error;
-  }
-  if (headerBytes !== 0 || currentRemaining !== 0 || objectsReceived !== expectedCount) {
-    throw new ReplicationError("replication pack truncated", "replica_protocol_error");
   }
   return objectsReceived;
 }
@@ -458,6 +484,7 @@ export async function runWalReceiver(input: {
         SNAPSHOT_RESUME_CAPABILITY,
         SNAPSHOT_BINARY_WIRE_CAPABILITY,
         SNAPSHOT_OBJECT_PACK_CAPABILITY,
+        SNAPSHOT_OBJECT_PACK_ZSTD_CAPABILITY,
         BASEBACKUP_V4_CAPABILITY,
         CENTER_MOVED_DETAILS_CAPABILITY,
         OBJECT_MANIFEST_TOTALS_CAPABILITY,
@@ -617,27 +644,32 @@ export async function runWalReceiver(input: {
           const pack = await peer.receive(signal);
           if (pack.type !== "replica.objects.pack")
             throw new ReplicationError("expected replica.objects.pack", "replica_protocol_error");
-          if (pack.totalBytes > input.quotaBytes)
+          const uncompressedBytes = pack.uncompressedBytes ?? pack.totalBytes;
+          if (uncompressedBytes > input.quotaBytes)
             throw new ReplicationError("replication object pack exceeds disk quota", "replica_quota_exceeded");
+          if (
+            pack.encoding === "zstd" &&
+            (pack.totalBytes <= 0 ||
+              pack.totalBytes >= uncompressedBytes ||
+              uncompressedBytes > REPLICATION_OBJECT_PACK_MAX_BYTES)
+          )
+            throw new ReplicationError("invalid replication pack zstd sizes", "replica_protocol_error");
           const baseObjectsBeforePack = cumulativeObjectsReceived;
           const baseBytesBeforePack = cumulativeBytesReceived;
-          let packBytesReceived = 0;
           receivedForBatch += await receivePackStream({
             peer,
-            totalBytes: pack.totalBytes,
-            expectedCount: pack.count,
+            pack,
             wantedSizes,
             stagedObjectsDir,
             signal,
-            onProgress: (deltaBytes, packObjectsDone) => {
-              packBytesReceived += deltaBytes;
+            onProgress: (packBytesReceived, packObjectsDone) => {
               cumulativeBytesReceived = baseBytesBeforePack + packBytesReceived;
               publishSyncProgress(
                 buildObjectsProgress(cumulativeBytesReceived, baseObjectsBeforePack + packObjectsDone, manifest.done),
               );
             },
           });
-          cumulativeBytesReceived = baseBytesBeforePack + pack.totalBytes;
+          cumulativeBytesReceived = baseBytesBeforePack + uncompressedBytes;
           cumulativeObjectsReceived = baseObjectsBeforePack + pack.count;
           publishSyncProgress(
             buildObjectsProgress(cumulativeBytesReceived, cumulativeObjectsReceived, manifest.done),

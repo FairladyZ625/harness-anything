@@ -28,6 +28,8 @@ export const REPLICATION_OBJECT_PACK_MAX_BYTES = 8 * 1024 * 1024;
 export const SNAPSHOT_RESUME_CAPABILITY = "snapshot-resume/v1";
 export const SNAPSHOT_BINARY_WIRE_CAPABILITY = "snapshot-binary-wire/v1";
 export const SNAPSHOT_OBJECT_PACK_CAPABILITY = "snapshot-object-pack/v1";
+// The Edge offers this in replica.start; the Center selects it per pack via encoding.
+export const SNAPSHOT_OBJECT_PACK_ZSTD_CAPABILITY = "snapshot-object-pack-zstd/v1";
 export const BASEBACKUP_V4_CAPABILITY = "fleet-basebackup/v4";
 export const CENTER_MOVED_DETAILS_CAPABILITY = "center-moved-details/v1";
 export const OBJECT_MANIFEST_TOTALS_CAPABILITY = "object-manifest-totals/v1";
@@ -97,7 +99,15 @@ export type ReplicationFrame =
       readonly totalBytes?: number;
     }
   | { readonly type: "replica.objects.want"; readonly sha256s: readonly string[] }
-  | { readonly type: "replica.objects.pack"; readonly totalBytes: number; readonly count: number }
+  | ({
+      readonly type: "replica.objects.pack";
+      /** Exact payload size on the wire, including for encoded packs. */
+      readonly totalBytes: number;
+      readonly count: number;
+    } & (
+      | { readonly encoding?: never; readonly uncompressedBytes?: never }
+      | { readonly encoding: "zstd"; readonly uncompressedBytes: number }
+    ))
   | { readonly type: "replica.objects.pack.end" }
   | { readonly type: "replica.commit"; readonly size: number }
   | { readonly type: "replica.object"; readonly sha256: string; readonly size: number }
@@ -116,6 +126,29 @@ export type ReplicationFrame =
 export interface ReplicationPeer {
   readonly send: (frame: ReplicationFrame) => Promise<void>;
   readonly receive: (signal?: AbortSignal) => Promise<ReplicationFrame>;
+}
+
+/** Read exactly size wire bytes without consuming the following control frame. */
+export async function* receiveReplicationByteChunks(
+  peer: ReplicationPeer,
+  size: number,
+  signal: AbortSignal,
+  initialOffset = 0,
+): AsyncGenerator<{ readonly bytes: Buffer; readonly endOffset: number }> {
+  let offset = initialOffset;
+  while (offset < size) {
+    const frame = await peer.receive(signal);
+    if ((frame.type !== "replica.data" && frame.type !== "replica.data.bin") || frame.offset !== offset)
+      throw new ReplicationError("replication byte offset differs", "replica_protocol_error");
+    const bytes =
+      frame.type === "replica.data.bin"
+        ? Buffer.from(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength)
+        : Buffer.from(frame.data, "base64");
+    if (bytes.length === 0 || offset + bytes.length > size)
+      throw new ReplicationError("replication byte length differs", "replica_protocol_error");
+    offset += bytes.length;
+    yield { bytes, endOffset: offset };
+  }
 }
 
 const object = (value: unknown): value is Record<string, unknown> =>
@@ -329,6 +362,19 @@ function parseReplicationFrameValue(value: unknown): ReplicationFrame {
     "replica.resync": { reason: text },
   };
   const fields = Object.hasOwn(types, value.type) ? types[value.type] : undefined;
+  // Keep the raw header's exact shape and require both fields for a zstd pack.
+  if (value.type === "replica.objects.pack" && Object.hasOwn(value, "encoding")) {
+    if (
+      !shape(value, {
+        type: (v) => v === "replica.objects.pack",
+        ...types["replica.objects.pack"],
+        encoding: (v) => v === "zstd",
+        uncompressedBytes: uint,
+      })
+    )
+      throw new Error("invalid replication frame");
+    return value as unknown as ReplicationFrame;
+  }
   const valid =
     value.type === "replica.start"
       ? isReplicaStart(value)
