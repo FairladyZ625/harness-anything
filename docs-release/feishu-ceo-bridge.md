@@ -27,7 +27,12 @@ Set credentials in your shell environment (never commit secrets into the reposit
 export FEISHU_APP_ID="cli_xxxxxxxxxxxxxxxx"
 export FEISHU_APP_SECRET="xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 export FEISHU_CHAT_ID="oc_xxxxxxxxxxxxxxxxxxxxxxxx"
+export FEISHU_OPERATOR_OPEN_ID="ou_xxxxxxxxxxxxxxxxxxxxxxxx"
 ```
+
+Use a trusted event from this app to find `event.message.chat_id` and the operator's
+`event.sender.sender_id.open_id`. Open IDs are scoped to the app. The examples
+use the same chat for commands and proactive pushes.
 
 ### Option A: WebSocket Long Connection (Default, no public URL needed)
 
@@ -35,7 +40,8 @@ Install the official Feishu Node SDK outside the repository lockfile using `--no
 
 ```bash
 npm install --no-save @larksuiteoapi/node-sdk
-node tools/feishu-ceo-bridge.mjs --mode ws --repo main=.
+node tools/feishu-ceo-bridge.mjs --mode ws --repo main=. \
+  --allow-sender "$FEISHU_CHAT_ID=$FEISHU_OPERATOR_OPEN_ID"
 ```
 
 In the Feishu Developer Console, choose **Use long connection to receive events** and subscribe to `im.message.receive_v1`.
@@ -51,10 +57,26 @@ node tools/feishu-ceo-bridge.mjs \
   --host 127.0.0.1 \
   --port 3847 \
   --webhook-path /feishu/webhook \
-  --repo main=.
+  --repo main=. \
+  --allow-sender "$FEISHU_CHAT_ID=$FEISHU_OPERATOR_OPEN_ID"
 ```
 
-Point the Feishu Event Callback URL to `https://<your-tunnel>/feishu/webhook`. The bridge validates `url_verification` challenges and `verificationToken` headers automatically, and exposes `GET /healthz`.
+Point the Feishu Event Callback URL to `https://<your-tunnel>/feishu/webhook`.
+The webhook requires a verification token and checks it in the callback body
+before accepting setup challenges or dispatching events. It also exposes
+`GET /healthz`.
+
+### Authorize incoming commands
+
+Repeat `--allow-sender <chat-id>=<open-id>` for each operator and chat, or put the
+pairs in the `--config` file as `"allowedSenders": ["oc_example=ou_operator"]`.
+The same rule applies to WebSocket and Webhook. With an empty allowlist the bridge
+ignores all inbound commands. Every command, including `/status`, `/proposals`,
+and `/use`, requires an authorized operator in that chat.
+
+`FEISHU_CHAT_ID` selects the proactive push destination. Replies and attachments
+are visible to members of their destination chat, so use chats whose members can
+see the connected repositories' results.
 
 ## 3. Multi-Repo Routing & Chat Commands
 
@@ -65,7 +87,8 @@ node tools/feishu-ceo-bridge.mjs \
   --mode ws \
   --repo core=/path/to/core-repo \
   --repo web=/path/to/web-repo \
-  --default-repo core
+  --default-repo core \
+  --allow-sender "$FEISHU_CHAT_ID=$FEISHU_OPERATOR_OPEN_ID"
 ```
 
 Supported Feishu chat commands:

@@ -33,6 +33,7 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_DEDUP_IDS = 2000;
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
 const REPO_ID_PATTERN = /^[a-zA-Z0-9._-]+$/u;
+const SENDER_GRANT_PATTERN = /^oc_[A-Za-z0-9_-]+=ou_[A-Za-z0-9_-]+$/u;
 
 export const ALLOWED_ATTACHMENT_EXTENSIONS = new Set([
   ".html",
@@ -64,6 +65,9 @@ export function printHelp() {
     "  --chat-id <id>                   Default Feishu chat_id for proactive push (or FEISHU_CHAT_ID)",
     "  --verification-token <token>     Webhook verification token (or FEISHU_VERIFICATION_TOKEN)",
     "  --api-base <url>                 OpenAPI base URL (default: https://open.feishu.cn/open-apis)",
+    "",
+    "Inbound authorization:",
+    "  --allow-sender <chat-id>=<open-id>  Authorize a user in one chat (repeatable, default: deny all)",
     "",
     "Webhook options:",
     "  --host <host>                    Listen host (default: 127.0.0.1)",
@@ -104,6 +108,7 @@ export function parseCliOptions(argv = process.argv.slice(2), env = process.env,
       "app-id": { type: "string" },
       "app-secret": { type: "string" },
       "chat-id": { type: "string" },
+      "allow-sender": { type: "string", multiple: true },
       "verification-token": { type: "string" },
       "api-base": { type: "string" },
       host: { type: "string" },
@@ -131,6 +136,15 @@ export function parseCliOptions(argv = process.argv.slice(2), env = process.env,
   if (values.config) {
     const configPath = path.resolve(cwd, values.config);
     fileConfig = JSON.parse(readFileSync(configPath, "utf8"));
+  }
+
+  const { allowedSenders: configuredSenders = [] } = fileConfig;
+  if (!Array.isArray(configuredSenders)) {
+    throw new Error("Config allowedSenders must be an array of <chat-id>=<open-id> strings.");
+  }
+  const allowedSenders = [...configuredSenders, ...(values["allow-sender"] ?? [])];
+  if (allowedSenders.some((entry) => typeof entry !== "string" || !SENDER_GRANT_PATTERN.test(entry))) {
+    throw new Error("Config allowedSenders and --allow-sender require <chat-id>=<open-id> (oc_...=ou_...).");
   }
 
   const mode = (values.mode ?? fileConfig.mode ?? "ws").trim();
@@ -188,6 +202,7 @@ export function parseCliOptions(argv = process.argv.slice(2), env = process.env,
     appId: values["app-id"] ?? env.FEISHU_APP_ID ?? fileConfig.appId ?? "",
     appSecret: values["app-secret"] ?? env.FEISHU_APP_SECRET ?? fileConfig.appSecret ?? "",
     chatId: values["chat-id"] ?? env.FEISHU_CHAT_ID ?? fileConfig.chatId ?? "",
+    allowedSenders,
     verificationToken:
       values["verification-token"] ?? env.FEISHU_VERIFICATION_TOKEN ?? fileConfig.verificationToken ?? "",
     apiBase: (values["api-base"] ?? env.FEISHU_API_BASE ?? fileConfig.apiBase ?? DEFAULT_API_BASE).replace(/\/+$/u, ""),
@@ -630,12 +645,14 @@ export function extractInboundEvent(payload) {
   const eventId = header?.event_id ?? payload.uuid ?? payload.event_id ?? event?.message?.message_id ?? "";
   const sender = event.sender ?? {};
   const message = event.message ?? {};
+  const openId = sender.sender_id?.open_id;
+  const chatId = message.chat_id;
   return {
     ignored: false,
     eventId: String(eventId),
-    senderType: String(sender.sender_type ?? ""),
-    senderId: String(sender.sender_id?.open_id ?? sender.sender_id?.user_id ?? ""),
-    chatId: String(message.chat_id ?? ""),
+    senderType: sender.sender_type ?? "",
+    senderId: typeof openId === "string" ? openId : "",
+    chatId: typeof chatId === "string" ? chatId : "",
     chatType: String(message.chat_type ?? ""),
     messageType: String(message.message_type ?? "text"),
     text: parseFeishuMessageText(String(message.content ?? ""), message.mentions),
@@ -719,6 +736,7 @@ function parseCommandBody(text) {
 export function createBridgeRouter({
   repos,
   defaultRepo,
+  allowedSenders = [],
   allowedRoots = [],
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   runHa,
@@ -727,6 +745,7 @@ export function createBridgeRouter({
   onWakeObserved = () => {},
   logger = console,
 }) {
+  const senderGrants = new Set(allowedSenders);
   const seenEventIds = new Map();
   const activeRepoByChat = new Map();
   const repoQueues = new Map();
@@ -815,7 +834,7 @@ export function createBridgeRouter({
           "--body",
           command.message,
           "--sender",
-          event.senderId || "lark-user",
+          event.senderId,
           "--route",
           `${repoId}:${chatId}`,
           "--idempotency-key",
@@ -868,11 +887,11 @@ export function createBridgeRouter({
     if (event.senderType === "app" || event.senderType === "bot") {
       return { status: "ignored", reason: "bot_self_message" };
     }
+    if (event.senderType !== "user" || !senderGrants.has(`${event.chatId}=${event.senderId}`)) {
+      return { status: "ignored", reason: "unauthorized_sender" };
+    }
     if (event.eventId && rememberEventId(event.eventId)) {
       return { status: "duplicate", eventId: event.eventId };
-    }
-    if (!event.chatId) {
-      return { status: "ignored", reason: "missing_chat_id" };
     }
     if (!event.text) {
       return { status: "ignored", reason: "empty_text" };
@@ -994,12 +1013,15 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 
 export function createWebhookServer({
   router,
-  verificationToken = "",
+  verificationToken,
   webhookPath = DEFAULT_WEBHOOK_PATH,
   repos,
   awaitEventHandling = false,
   logger = console,
 }) {
+  if (typeof verificationToken !== "string" || !verificationToken.trim()) {
+    throw new Error("Feishu --mode webhook requires --verification-token or FEISHU_VERIFICATION_TOKEN.");
+  }
   return createServer(async (req, res) => {
     const reqPath = new URL(req.url ?? "/", "http://localhost").pathname;
     if (req.method === "GET" && reqPath === "/healthz") {
@@ -1019,7 +1041,7 @@ export function createWebhookServer({
       return;
     }
 
-    if (body.encrypt) {
+    if (body?.encrypt) {
       sendJson(res, 400, {
         ok: false,
         error: "encrypted_payload_unsupported",
@@ -1028,8 +1050,8 @@ export function createWebhookServer({
       return;
     }
 
-    const tokenFromPayload = body.header?.token ?? body.token ?? "";
-    if (verificationToken && tokenFromPayload !== verificationToken) {
+    const tokenFromPayload = body?.header?.token ?? body?.token;
+    if (tokenFromPayload !== verificationToken) {
       sendJson(res, 403, { ok: false, error: "invalid_verification_token" });
       return;
     }
@@ -1215,6 +1237,7 @@ export async function main(argv = process.argv.slice(2)) {
   const router = createBridgeRouter({
     repos: options.repos,
     defaultRepo: options.defaultRepo,
+    allowedSenders: options.allowedSenders,
     allowedRoots: options.allowedRoots,
     runHa,
     feishuClient,

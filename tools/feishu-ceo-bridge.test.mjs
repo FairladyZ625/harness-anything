@@ -66,7 +66,14 @@ function makeFakeFeishuClient() {
   };
 }
 
-function makeInboundV2({ eventId, chatId = "oc_chat_1", senderType = "user", text, mentions = [] }) {
+function makeInboundV2({
+  eventId,
+  chatId = "oc_chat_1",
+  senderType = "user",
+  senderId = "ou_user_1",
+  text,
+  mentions = [],
+}) {
   return {
     schema: "2.0",
     header: {
@@ -75,7 +82,7 @@ function makeInboundV2({ eventId, chatId = "oc_chat_1", senderType = "user", tex
       token: "tok_verify",
     },
     event: {
-      sender: { sender_type: senderType, sender_id: { open_id: "ou_user_1" } },
+      sender: { sender_type: senderType, sender_id: { open_id: senderId } },
       message: {
         message_id: `om_${eventId}`,
         chat_id: chatId,
@@ -105,6 +112,7 @@ test("parseCliOptions parses multi-repo flags, config file, and --no-poll", (t) 
       defaultRepo: "alpha",
       repos: { alpha: repoA },
       allowedRoots: [extraRoot],
+      allowedSenders: ["oc_chat_1=ou_user_1"],
       pollIntervalSec: 45,
     }),
   );
@@ -122,6 +130,10 @@ test("parseCliOptions parses multi-repo flags, config file, and --no-poll", (t) 
       "cli_test_secret",
       "--chat-id",
       "oc_test",
+      "--allow-sender",
+      "oc_chat_2=ou_user_2",
+      "--allow-sender",
+      "oc_chat_2=ou_user_3",
     ],
     {},
     dir,
@@ -135,6 +147,18 @@ test("parseCliOptions parses multi-repo flags, config file, and --no-poll", (t) 
   assert.deepEqual(opts.allowedRoots, [path.resolve(extraRoot)]);
   assert.equal(opts.appId, "cli_test_id");
   assert.equal(opts.chatId, "oc_test");
+  assert.deepEqual(opts.allowedSenders, ["oc_chat_1=ou_user_1", "oc_chat_2=ou_user_2", "oc_chat_2=ou_user_3"]);
+});
+
+test("sender grants default to empty and reject malformed entries", (t) => {
+  assert.deepEqual(parseCliOptions([], {}).allowedSenders, []);
+  for (const value of ["oc_chat_1=*", "oc_chat_1=ou_", "oc_chat_1=ou_user_1=ou_user_2"]) {
+    assert.throws(() => parseCliOptions(["--allow-sender", value], {}), /--allow-sender.*<chat-id>=<open-id>/u);
+  }
+
+  const configPath = path.join(makeTempDir(t), "bridge.json");
+  writeFileSync(configPath, JSON.stringify({ allowedSenders: "oc_chat_1=ou_user_1" }));
+  assert.throws(() => parseCliOptions(["--config", configPath], {}), /allowedSenders.*array/u);
 });
 
 test("parseFeishuMessageText strips group mentions and extracts text", () => {
@@ -197,6 +221,7 @@ test("bridge router deduplicates event_id, filters bot self messages, and routes
       ["ops", repoOps],
     ]),
     defaultRepo: "main",
+    allowedSenders: ["oc_chat_1=ou_user_1"],
     runHa,
     feishuClient,
     channelAudit: true,
@@ -256,6 +281,70 @@ test("bridge router deduplicates event_id, filters bot self messages, and routes
     haCalls.some((c) => c.args[0] === "channel" && c.args[1] === "deliver" && c.cwd === repoOps),
     true,
   );
+});
+
+test("all inbound commands require the exact chat and human Open ID grant before any side effect", async () => {
+  const feishuClient = makeFakeFeishuClient();
+  const haCalls = [];
+  const options = {
+    repos: new Map([
+      ["main", "."],
+      ["ops", "."],
+    ]),
+    defaultRepo: "main",
+    channelAudit: true,
+    runHa: async (args) => {
+      haCalls.push(args);
+      return { ok: true, exitCode: 0, data: { ok: true, summary: "ok" } };
+    },
+    feishuClient,
+  };
+  const router = createBridgeRouter({ ...options, allowedSenders: ["oc_chat_1=ou_user_1", "oc_chat_2=ou_user_2"] });
+
+  const commands = [
+    "/approve prop_1",
+    "/reject prop_1 out of scope",
+    "整理本周发布风险",
+    "#ops /approve prop_1",
+    "/status",
+    "/proposals",
+    "/repos",
+    "/use ops",
+    "/help",
+  ];
+  const events = commands.map((text, index) =>
+    makeInboundV2({ eventId: `ev_denied_${index}`, senderId: "ou_user_2", text }),
+  );
+  const missingOpenId = makeInboundV2({ eventId: "ev_user_id", text: "/approve prop_1" });
+  missingOpenId.event.sender.sender_id = { user_id: "ou_user_1" };
+  events.push(
+    makeInboundV2({ eventId: "ev_wrong_chat", chatId: "oc_chat_2", text: "/approve prop_1" }),
+    makeInboundV2({ eventId: "ev_no_id", senderId: null, text: "/approve prop_1" }),
+    makeInboundV2({ eventId: "ev_not_human", senderType: "", text: "/approve prop_1" }),
+    makeInboundV2({ eventId: "ev_invalid_id", senderId: ["ou_user_1"], text: "/approve prop_1" }),
+    makeInboundV2({ eventId: "ev_invalid_chat", chatId: ["oc_chat_1"], text: "/approve prop_1" }),
+    missingOpenId,
+  );
+
+  for (const event of events) {
+    assert.deepEqual(
+      await router.handleEvent(event),
+      { status: "ignored", reason: "unauthorized_sender" },
+      event.header.event_id,
+    );
+  }
+  const allowedEvent = makeInboundV2({ eventId: events[0].header.event_id, text: "/approve prop_1" });
+  assert.deepEqual(await createBridgeRouter(options).handleEvent(allowedEvent), {
+    status: "ignored",
+    reason: "unauthorized_sender",
+  });
+  assert.deepEqual(haCalls, []);
+  assert.deepEqual(feishuClient.textMessages, []);
+  assert.equal(router.getActiveRepo("oc_chat_1"), "main");
+
+  // A denied event cannot consume the event ID of an authorized delivery.
+  assert.equal((await router.handleEvent(allowedEvent)).status, "replied");
+  assert.deepEqual(haCalls, [["ceo", "approve", "prop_1", "--json"]]);
 });
 
 test("verifySafeAttachment rejects path traversal, sensitive files, symlinks outside root, and oversized files", (t) => {
@@ -433,16 +522,22 @@ test("Feishu OpenAPI client caches tenant_access_token and uploads HTML/PDF mult
   assert.equal(tokenIssueCount, 2);
 });
 
-test("webhook server validates url_verification challenge, verificationToken, and dispatches inbound events", async (t) => {
+test("webhook requires a verification token and authorizes the sender independently of callback validation", async (t) => {
   const dir = makeTempDir(t);
   const repoRoot = path.join(dir, "repo");
   mkdirSync(repoRoot, { recursive: true });
 
   const feishuClient = makeFakeFeishuClient();
+  const repos = new Map([["main", repoRoot]]);
+  const haCalls = [];
   const router = createBridgeRouter({
-    repos: new Map([["main", repoRoot]]),
+    repos,
     defaultRepo: "main",
-    runHa: async () => ({ ok: true, exitCode: 0, data: { ok: true, summary: "healthy" } }),
+    allowedSenders: ["oc_chat_1=ou_user_1"],
+    runHa: async (args) => {
+      haCalls.push(args);
+      return { ok: true, exitCode: 0, data: { ok: true, summary: "healthy" } };
+    },
     feishuClient,
   });
 
@@ -450,7 +545,7 @@ test("webhook server validates url_verification challenge, verificationToken, an
     router,
     verificationToken: "tok_verify",
     webhookPath: "/feishu/webhook",
-    repos: new Map([["main", repoRoot]]),
+    repos,
     awaitEventHandling: true,
   });
   await new Promise((resolvePromise) => server.listen(0, "127.0.0.1", resolvePromise));
@@ -479,27 +574,38 @@ test("webhook server validates url_verification challenge, verificationToken, an
   assert.equal(goodChallenge.status, 200);
   assert.deepEqual(await goodChallenge.json(), { challenge: "ch_123" });
 
-  // 4. Event callback with bad token -> 403
+  const badTokenEvent = makeInboundV2({ eventId: "ev_bad", text: "/approve prop_1" });
+  badTokenEvent.header.token = "wrong";
   const badEventRes = await fetch(`${baseUrl}/feishu/webhook`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      schema: "2.0",
-      header: { event_id: "ev_bad", event_type: "im.message.receive_v1", token: "bad" },
-      event: {},
-    }),
+    body: JSON.stringify(badTokenEvent),
   });
   assert.equal(badEventRes.status, 403);
 
-  // 5. Valid event callback -> routes to CEO status
+  const deniedEventRes = await fetch(`${baseUrl}/feishu/webhook`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(makeInboundV2({ eventId: "ev_denied", senderId: "ou_other", text: "/approve prop_1" })),
+  });
+  assert.equal(deniedEventRes.status, 200);
+  assert.deepEqual(haCalls, []);
+  assert.deepEqual(feishuClient.textMessages, []);
+
+  // Valid callback and authorized sender route to CEO status.
   const goodEventRes = await fetch(`${baseUrl}/feishu/webhook`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(makeInboundV2({ eventId: "ev_ok", text: "/status" })),
   });
   assert.equal(goodEventRes.status, 200);
+  assert.deepEqual(haCalls, [["ceo", "status", "--json"]]);
   assert.equal(feishuClient.textMessages.length, 1);
   assert.match(feishuClient.textMessages[0].text, /healthy/u);
+
+  for (const verificationToken of [undefined, " "]) {
+    assert.throws(() => createWebhookServer({ router, repos, verificationToken }), /FEISHU_VERIFICATION_TOKEN/u);
+  }
 });
 
 test("startWsListener provides clear --no-save install hint when SDK is missing and dispatches when present", async (t) => {
@@ -507,10 +613,15 @@ test("startWsListener provides clear --no-save install hint when SDK is missing 
   const repoRoot = path.join(dir, "repo");
   mkdirSync(repoRoot, { recursive: true });
   const feishuClient = makeFakeFeishuClient();
+  const haCalls = [];
   const router = createBridgeRouter({
     repos: new Map([["main", repoRoot]]),
     defaultRepo: "main",
-    runHa: async () => ({ ok: true, exitCode: 0, data: { ok: true, response: "ws ok" } }),
+    allowedSenders: ["oc_chat_1=ou_user_1"],
+    runHa: async (args) => {
+      haCalls.push(args);
+      return { ok: true, exitCode: 0, data: { ok: true, response: "ws ok" } };
+    },
     feishuClient,
   });
 
@@ -551,7 +662,11 @@ test("startWsListener provides clear --no-save install hint when SDK is missing 
   });
   assert.ok(mockWsClient);
   assert.equal(typeof registeredHandler, "function");
-  await registeredHandler(makeInboundV2({ eventId: "ev_ws_1", text: "你好" }));
+  await registeredHandler(makeInboundV2({ eventId: "ev_ws_denied", senderId: "ou_other", text: "你好" }).event);
+  assert.deepEqual(haCalls, []);
+  assert.deepEqual(feishuClient.textMessages, []);
+  await registeredHandler(makeInboundV2({ eventId: "ev_ws_1", text: "你好" }).event);
+  assert.deepEqual(haCalls, [["ceo", "chat", "--message", "你好", "--json"]]);
   assert.equal(feishuClient.textMessages.length, 1);
   assert.match(feishuClient.textMessages[0].text, /ws ok/u);
 });
