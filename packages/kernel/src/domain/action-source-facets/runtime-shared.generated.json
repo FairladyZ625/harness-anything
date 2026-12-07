@@ -984,6 +984,13 @@
           "order": 315
         },
         {
+          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#ManagedRbacService:bb8400601419f689b949d98e0e96fd33",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
+          "order": 331
+        },
+        {
           "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-rbac-service.ts#ManagedRbacService:e718b811d8502f12277a7d393fecbac3",
           "route": "daemon-local-state",
           "role": "technical-port",

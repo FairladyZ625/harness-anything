@@ -1,16 +1,23 @@
 import type { OidcLoginAuthority } from "@harness-anything/kernel";
 
 export function issuerForAuthority(authority: OidcLoginAuthority): string {
+  if (authority.url.startsWith("builtin:")) return authority.url;
   return `${authority.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(authority.realm)}`;
 }
 
 export function authoritySessionFor<
   T extends {
-    readonly authority: { readonly url: string; readonly certificate?: string; readonly servername?: string };
+    readonly authority: {
+      readonly url: string;
+      readonly realm?: string;
+      readonly clientId?: string;
+      readonly certificate?: string;
+      readonly servername?: string;
+    };
   },
 >(input: T) {
   const { authority: _authority, ...session } = input,
-    authority = authorityForIssuer(input.authority.url);
+    authority = centerCredentialFor(input.authority);
   return {
     ...session,
     url: authority.url,
@@ -21,25 +28,33 @@ export function authoritySessionFor<
   };
 }
 
-export function centerSessionFor<T extends { readonly url: string }>(input: T): Omit<T, "url"> & OidcLoginAuthority {
-  return { ...input, ...authorityForIssuer(input.url) };
+export function centerSessionFor<
+  T extends { readonly url: string; readonly realm?: string; readonly clientId?: string },
+>(input: T): Omit<T, "url"> & OidcLoginAuthority {
+  return centerCredentialFor(input);
 }
 
-export function interactiveAuthorityFor<T extends { readonly url: string; readonly issuer?: string }>(input: T) {
+export function interactiveAuthorityFor<
+  T extends { readonly url: string; readonly issuer?: string; readonly realm?: string; readonly clientId?: string },
+>(input: T) {
+  if (input.realm) return { ...input, realm: input.realm, clientId: input.clientId ?? "harness-center" };
   const authority = authorityForIssuer(input.issuer ?? input.url);
-  return { ...input, realm: authority.realm, clientId: authority.clientId };
+  return { ...input, realm: authority.realm, clientId: input.clientId ?? authority.clientId };
 }
 
-export function centerCredentialFor<T extends { readonly url: string; readonly realm?: string }>(
-  input: T,
-): Omit<T, "url"> & OidcLoginAuthority {
-  const authority = input.realm ? (input as T & OidcLoginAuthority) : authorityForIssuer(input.url);
+export function centerCredentialFor<
+  T extends { readonly url: string; readonly realm?: string; readonly clientId?: string },
+>(input: T): Omit<T, "url"> & OidcLoginAuthority {
+  const authority = input.realm
+    ? ({ url: input.url, realm: input.realm, clientId: input.clientId ?? "harness-center" } as OidcLoginAuthority)
+    : authorityForIssuer(input.url);
   return { ...input, ...authority };
 }
 
 export function authorityForIssuer(issuer: string, client = "harness-center"): OidcLoginAuthority {
-  const url = new URL(issuer),
-    match = /\/realms\/([^/]+)\/?$/u.exec(url.pathname);
+  const url = new URL(issuer);
+  if (url.protocol === "builtin:") return { url: issuer, realm: "local", clientId: client };
+  const match = /\/realms\/([^/]+)\/?$/u.exec(url.pathname);
   if (!match) throw new TypeError("Identity authority URL must identify an issuer.");
   const realm = decodeURIComponent(match[1]);
   url.pathname = url.pathname.slice(0, match.index) || "/";
