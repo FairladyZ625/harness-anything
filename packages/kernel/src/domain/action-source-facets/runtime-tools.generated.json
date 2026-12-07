@@ -3,6 +3,93 @@
     "sources": {
       "package-assets-build": [
         {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#deterministicScore.digest:182d1a63c005126042487f8615ec85d2",
+          "route": "package-assets-build",
+          "role": "support"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#deterministicScore.digest:2141c77976bb5419ce60ae0073ea66ba",
+          "route": "package-assets-build",
+          "role": "support"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#deterministicScore.digest:260e84e5d1568bec0f426495491b6f63",
+          "route": "package-assets-build",
+          "role": "support"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:089e97195f35d74dbfe603914445cedc",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:0fac16a0ef9db34a020810459908762a",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:188143b7fd737cbea3db020d7dc1aae3",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:5012b684f942578833177857b49f49b1",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:534d620950abe28ab74f23f466e74e0d",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:662d6ca79a5312112843ef46262108e7",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:6a898e7171429c73ce6c0c32c0599773",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:a336b6403545a0c0418109f4ca6a536d",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:ae02db7e02819b5e9c734341ab4ebc7e",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:d7318e94ccacb6ae3d7e3c829f3949f9",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+        },
+        {
+          "candidateId": "action:tools:tools/ablate-agent-text.mjs#runCli:f85ba34623022abe046f6b530af51934",
+          "route": "package-assets-build",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/net.d.ts#net.Socket.write"
+        }
+      ]
+    }
+  },
+  {
+    "sources": {
+      "package-assets-build": [
+        {
           "candidateId": "action:tools:tools/check-cli-path-contract.mjs#fixtureWorkspace:4d13e56f0b1d8a250541f87d37f00da8",
           "route": "package-assets-build",
           "role": "technical-port",

@@ -256,7 +256,7 @@ export function evaluateAblationScorecard(input) {
   for (const scoreRow of judgeScores) {
     const meta = mapping[scoreRow.blindId];
     if (!meta) throw new Error(`Unknown blindId in judgeScores: ${scoreRow.blindId}`);
-    const probe = probeResults[meta.runId] ?? { passRate: 0, probeScore: 0, gateScore: 0 };
+    const probe = probeResults[meta.runId] ?? {};
     const leak = leakAudits[meta.runId] ?? { verdict: "clean", openedFiles: [] };
     const compositeScore = Number(
       ((probe.probeScore ?? 0) + (probe.gateScore ?? 0) + (scoreRow.judgeScore ?? 0)).toFixed(2),

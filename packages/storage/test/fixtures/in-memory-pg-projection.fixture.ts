@@ -985,6 +985,25 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
       const row = st.decisions.get(`${t}\0${p}\0${ep}\0${decId}`);
       return { rows: row ? [{ value: row.value }] : [], rowCount: row ? 1 : 0 };
     }
+    if (
+      sql.startsWith(
+        "SELECT value->>'state' AS state, COALESCE(value->>'decisionClass', 'ordinary') AS decision_class FROM ha_decisions",
+      )
+    ) {
+      const [t, p, ep, decId] = params as [string, string, number, string];
+      const row = st.decisions.get(`${t}\0${p}\0${ep}\0${decId}`);
+      return {
+        rows: row
+          ? [
+              {
+                state: row.value.state,
+                decision_class: row.value.decisionClass ?? "ordinary",
+              },
+            ]
+          : [],
+        rowCount: row ? 1 : 0,
+      };
+    }
     if (sql.startsWith("SELECT value->>'state' AS state FROM ha_decisions")) {
       const [t, p, ep, decId] = params as [string, string, number, string];
       const row = st.decisions.get(`${t}\0${p}\0${ep}\0${decId}`);
