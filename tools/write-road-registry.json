@@ -40,7 +40,7 @@
         "packages/daemon/src/daemon-host/schedule-action-runtime.ts",
         "packages/daemon/src/daemon-host/schedule-builtin-executor.ts",
         "packages/daemon/src/daemon-host/schedule-occurrence-workspace.ts",
-        "packages/daemon/src/daemon-host/worktree-setup-node-modules.ts",
+        "packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts",
         "packages/daemon/src/daemon-host/worktree-setup.ts",
         "packages/kernel/src/daemon/registry.ts"
       ]
@@ -154,7 +154,7 @@
     "packages/daemon/src/daemon-host/schedule-builtin-executor.ts",
     "packages/daemon/src/daemon-host/task-worktree.ts",
     "packages/daemon/src/daemon-host/worktree-node-modules-mirror.ts",
-    "packages/daemon/src/daemon-host/worktree-setup-node-modules.ts",
+    "packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts",
     "packages/daemon/src/daemon-host/worktree-setup.ts",
     "packages/cli/src/cli/submission-artifact-export.ts",
     "packages/cli/src/index.ts",

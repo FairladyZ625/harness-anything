@@ -292,33 +292,23 @@ export const nonStateIoDeclarations = Object.freeze([
     scope: "mirrorStore",
   },
   {
-    id: "environment-io.a9e31f60c027be51",
-    path: "packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts",
-    category: "environment-io",
-    subtype: "worktree-setup",
-    reason:
-      "Removes the current worktree's dependency directory through native cmd rmdir before Git worktree removal.",
-    api: "execFileSync",
-    scope: "removeWorktreeNodeModules",
-  },
-  {
     id: "environment-io.c7a30e8f52d14963",
     path: "packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts",
     category: "environment-io",
     subtype: "worktree-setup",
     reason:
-      "Unlinks a reparse point inside the current worktree dependency tree before recursive removal can visit its target.",
+      "Unlinks a reparse point or file inside the current worktree dependency tree without traversing into its target.",
     api: "unlinkSync",
-    scope: "unlinkReparsePoints",
+    scope: "removeNodeModulesEntry",
   },
   {
     id: "environment-io.b8f21d69e3a40572",
     path: "packages/daemon/src/daemon-host/worktree-node-modules-cleanup.ts",
     category: "environment-io",
     subtype: "worktree-setup",
-    reason: "Removes the current worktree's node_modules after its reparse points are unlinked.",
-    api: "rmSync",
-    scope: "removeWorktreeNodeModules",
+    reason: "Removes an emptied real directory inside the current worktree's node_modules bottom-up.",
+    api: "rmdirSync",
+    scope: "removeNodeModulesEntry",
   },
   {
     id: "environment-io.47892a4a432ad79a",

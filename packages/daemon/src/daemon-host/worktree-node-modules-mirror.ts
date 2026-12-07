@@ -26,18 +26,24 @@ import path from "node:path";
  *
  * Scope directories and `.bin` hold links of their own, so they are mirrored rather than linked.
  */
-export function mirrorNodeModules(rootDir: string, checkoutDir: string): void {
-  mirrorStore(rootDir, checkoutDir, "node_modules");
+export function mirrorNodeModules(
+  rootDir: string,
+  checkoutDir: string,
+  options?: { readonly skipPackages?: ReadonlySet<string> },
+): void {
+  mirrorStore(rootDir, checkoutDir, "node_modules", options?.skipPackages);
 }
 
-function mirrorStore(rootDir: string, checkoutDir: string, relative: string): void {
+function mirrorStore(rootDir: string, checkoutDir: string, relative: string, skipPackages?: ReadonlySet<string>): void {
   const canonicalRootDir = existsSync(rootDir) ? realpathSync.native(rootDir) : path.resolve(rootDir);
   /* @gate-identity non-state/environment-io.9538dcd0559cba9f */ mkdirSync(path.join(checkoutDir, relative));
   for (const entry of readdirSync(path.join(rootDir, relative), { withFileTypes: true })) {
     const name = path.join(relative, entry.name),
-      source = path.join(rootDir, name);
+      source = path.join(rootDir, name),
+      packageName = path.relative("node_modules", name).split(path.sep).join("/");
+    if (skipPackages?.has(packageName)) continue;
     if (entry.isDirectory() && (entry.name.startsWith("@") || entry.name === ".bin")) {
-      mirrorStore(rootDir, checkoutDir, name);
+      mirrorStore(rootDir, checkoutDir, name, skipPackages);
       continue;
     }
     const link = entry.isSymbolicLink() ? readlinkSync(source) : null,

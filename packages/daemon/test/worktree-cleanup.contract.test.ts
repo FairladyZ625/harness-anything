@@ -70,7 +70,11 @@ function collectStrings(node: ts.Node, values: string[]): void {
 }
 
 function callName(expression: ts.Expression): string {
-  return ts.isPropertyAccessExpression(expression) ? expression.name.text : ts.isIdentifier(expression) ? expression.text : "";
+  return ts.isPropertyAccessExpression(expression)
+    ? expression.name.text
+    : ts.isIdentifier(expression)
+      ? expression.text
+      : "";
 }
 
 function hasCleanupBoundary(call: ts.CallExpression): boolean {
