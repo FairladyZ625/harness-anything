@@ -11,6 +11,7 @@
  * - Incrementally polls `ha ceo proposals` and `ha ceo history` for proactive push.
  */
 import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -527,17 +528,32 @@ export function createFeishuApiClient({
     const resolvedName = fileName ?? path.basename(filePath);
     const ext = path.extname(resolvedName).toLowerCase();
     const resolvedType = fileType ?? (ext === ".pdf" ? "pdf" : "stream");
-    const form = new FormData();
-    form.append("file_type", resolvedType);
-    form.append("file_name", resolvedName);
-    form.append("file", new Blob([bytes]), resolvedName);
+    const boundary = `----FeishuBridgeBoundary${randomBytes(12).toString("hex")}`;
+    const safeName = resolvedName.replace(/[\r\n"]/gu, "_");
+    const body = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="file_type"\r\n\r\n` +
+          `${resolvedType}\r\n` +
+          `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="file_name"\r\n\r\n` +
+          `${safeName}\r\n` +
+          `--${boundary}\r\n` +
+          `Content-Disposition: form-data; name="file"; filename="${safeName}"\r\n` +
+          `Content-Type: application/octet-stream\r\n\r\n`,
+        "utf8",
+      ),
+      bytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`, "utf8"),
+    ]);
 
     const response = await fetchImpl(`${apiBase}/im/v1/files`, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
+        "Content-Type": `multipart/form-data; boundary=${boundary}`,
       },
-      body: form,
+      body,
     });
     const data = await response.json();
     if (!response.ok || data.code !== 0 || !data.data?.file_key) {
