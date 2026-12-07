@@ -21,9 +21,9 @@ test("thin CLI structure accepts the bounded production surface on the dist stat
   assert.match(result.stdout, /CLI structure check passed/u);
 });
 
-// dec_7E44897ECDCAEF2B92EC66A260/CH1: CLI reads the declared Policy data leaf;
-// the exception must not admit its transitive runtime dependencies or the kernel barrel.
-test("thin CLI structure accepts the declared CLI Policy data leaf", async () => {
+// dec_7E44897ECDCAEF2B92EC66A260/CH1: CLI reads the split Policy data leaves through
+// the compatibility barrel; the bounded graph still rejects their undeclared dependencies.
+test("thin CLI structure accepts the five extracted CLI Policy leaves", async () => {
   const root = await cliPolicyFixture();
   const result = run(root);
   assert.equal(result.status, 0, result.stderr);
@@ -438,9 +438,24 @@ async function cliPolicyFixture() {
   write(
     root,
     "packages/kernel/src/domain/cli-operational-policy.ts",
-    "import type { OntologyPolicyDeclaration } from './ontology-source.ts';\n" +
-      "export const cliOperationalPolicy = { defaultValue: { waitMaximumMs: 60000 } } satisfies OntologyPolicyDeclaration;\n",
+    [
+      "export { cliOperationalPolicy } from './cli-operational-policy/cli-policy.ts';",
+      "export { daemonOntologyPolicy } from './cli-operational-policy/daemon-ontology-policy.ts';",
+      "export { daemonProtocolPolicy } from './cli-operational-policy/daemon-protocol-policy.ts';",
+      "export { daemonRuntimePolicy } from './cli-operational-policy/daemon-runtime-policy.ts';",
+      "export { dossierPolicy } from './cli-operational-policy/dossier-policy.ts';",
+      "",
+    ].join("\n"),
   );
+  for (const [file, name] of [
+    ["cli-policy.ts", "cliOperationalPolicy"],
+    ["daemon-ontology-policy.ts", "daemonOntologyPolicy"],
+    ["daemon-protocol-policy.ts", "daemonProtocolPolicy"],
+    ["daemon-runtime-policy.ts", "daemonRuntimePolicy"],
+    ["dossier-policy.ts", "dossierPolicy"],
+  ]) {
+    write(root, `packages/kernel/src/domain/cli-operational-policy/${file}`, `export const ${name} = {};\n`);
+  }
   return root;
 }
 

@@ -15,9 +15,10 @@ import { policyTestCenter, provisionPolicyTestRepository, withPolicyGroup } from
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 // dec_04A9211B073F29F0FC1E1CA573 CH2: min(950, ceil(391 * 1.10)) = 431 (reached 431/431 on main),
-// +3 KB S1 canonical domain/projection modules (kb-document-bundle, kb-document-event, kb-document-projection) -> 434.
+// +3 KB S1 canonical domain/projection modules (kb-document-bundle, kb-document-event, kb-document-projection) -> 434,
+// +2 from cli-operational-policy domain split into leaf modules -> 436.
 // The same ratchet applies before and after writes; no lazy import can escape it.
-const WRITER_MODULE_BUDGET = 434;
+const WRITER_MODULE_BUDGET = 436;
 
 test("five attached writers report comparable mount and post-write working sets", { timeout: 120_000 }, async (t) => {
   console.log(
