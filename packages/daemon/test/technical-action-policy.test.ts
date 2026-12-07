@@ -148,7 +148,9 @@ test("policy metadata from both production providers omits technical actions and
     // task_204f69de81190a1cfe94bc04aa: opt-in ha edge auto-upgrade (197 -> 198).
     // task_ea455c1073c11c23c40de1fafb: resident CEO reset-session (198 -> 199).
     // task_9e36029863da238e2854384992: Fleet disaster backup pull/restore (199 -> 201).
-    assert.equal(actions.length, 201);
+    // task_4e9b55c24da575cbf64ec8d3c9: admin task-transfer-owner (201 -> 202).
+    assert.equal(actions.length, 202);
+    assert.ok(actions.includes("task-transfer-owner"));
     assert.ok(actions.includes("dossier-synthesize"));
     for (const scope of technicalScopes) assert.equal(actions.includes(scope), false, scope);
     for (const scope of business.scopes) assert.equal(actions.includes(scope), true, scope);

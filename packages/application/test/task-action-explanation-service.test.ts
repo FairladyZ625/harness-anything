@@ -41,6 +41,7 @@ test("Task explanations distinguish lifecycle state, actor capability, invocatio
         "rework",
         "consent",
         "complete",
+        "transfer-owner",
         "release",
         "amend",
         "annotate",

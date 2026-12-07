@@ -230,6 +230,37 @@ test("transition service freezes targets and makes create/start idempotent by op
 
     assert.equal(started.outcome, "applied");
     assert.deepEqual([started.snapshot.lease?.phase, started.snapshot.executions[0]?.state], ["held", "active"]);
+
+    const transferActor = { principal: { personId: "person-admin" }, executor: null } as const;
+    const transfer = {
+      ...normalizeTaskLifecycleCommand(
+        { workspaceId: rootDir, actor: transferActor, source: "local", expectedRevision: 2 },
+        {
+          type: "TransferTaskAuthority" as const,
+          taskId: "task-1",
+          toPersonId: "person-delegate",
+          rationale: "Original owner is unavailable",
+        },
+      ),
+      eventId: "event-transfer",
+      workspaceRevision: 3,
+      occurredAt: "2026-08-11T00:02:00.000Z",
+    };
+    const transferProof = {
+      actorBinding: transferActor,
+      newOwner: { principal: { personId: "person-delegate" }, executor: null },
+      capability: "task-transfer-owner@v1" as const,
+      capabilityRef: "policy/admin",
+    };
+    const transferred = await service.execute(transfer, transferProof);
+    assert.equal(transferred.outcome, "applied");
+    const transferRetry = await service.execute(transfer, transferProof);
+    assert.equal(transferRetry.revision, transferred.revision);
+    assert.equal(
+      eventStore.read().events.filter((event) => event.type === "task_authority_transferred").length,
+      1,
+      "an opId retry returns the transfer receipt without appending another event",
+    );
     assert.equal(JSON.stringify(eventStore.read().events).includes("credential"), false);
   } finally {
     removeTempRepository(rootDir);

@@ -6,6 +6,7 @@ import {
   runtimeSessionIdFromActor,
 } from "@harness-anything/kernel/internal/domain/task-bound-runtime-authority.ts";
 import { compileInboxEnqueuedEvent } from "@harness-anything/kernel/internal/domain/agent-runtime-event.ts";
+import { effectiveTaskOwner } from "@harness-anything/kernel/internal/domain/task.ts";
 import { INBOX_SUMMARY_LIMIT } from "@harness-anything/kernel/internal/domain/inbox.ts";
 import { canonicalEventWritePlan } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
@@ -67,7 +68,8 @@ export function runRuntimeReportCommand(
         ? action.idempotencyKey.trim()
         : null,
     parentTaskId = task.metadata?.parentTaskId ?? null,
-    ownerPersonId = task.createdBy?.principal.personId ?? binding.actor.principal.personId,
+    ownerPersonId =
+      (task.createdBy ? effectiveTaskOwner(task).principal.personId : undefined) ?? binding.actor.principal.personId,
     parentInboxId = parentTaskId ? `task:${parentTaskId}` : `person:${ownerPersonId}`,
     selfInboxId = `task:${taskId}`,
     parentConsumerKind = parentTaskId ? ("unattended_dispatch" as const) : ("interactive_watch" as const),
@@ -137,7 +139,9 @@ export function runRuntimeReportCommand(
     runtimeSession = runtimeSessionId === null ? null : cell.projection.readRuntimeSession(runtimeSessionId),
     runtimeBinding = resolveTaskBoundRuntimeBinding(runtimeSession, taskId, executionId),
     workOwner =
-      task.taskClass === "work" && task.createdBy !== undefined && isSamePerson(task.createdBy, binding.actor);
+      task.taskClass === "work" &&
+      task.createdBy !== undefined &&
+      isSamePerson(effectiveTaskOwner(task), binding.actor);
 
   if (lease === null || lease.phase !== "held") {
     if (!workOwner) {

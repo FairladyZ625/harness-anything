@@ -20,6 +20,7 @@ test("kernel public source index is importable by the explicit TS test runner", 
       "RespondReview",
       "RecordReviewConsent",
       "CompleteTask",
+      "TransferTaskAuthority",
     ],
   );
   assert.deepEqual(

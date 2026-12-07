@@ -322,7 +322,7 @@ export function lifecycleReceipt(
         ? "planned/implementation"
         : event.type === "execution_submitted" && event.payload.supersedesSubmissionId === undefined
           ? "active/implementation"
-          : event.type === "execution_annotated"
+          : event.type === "execution_annotated" || event.type === "task_authority_transferred"
             ? to
             : "in_review/review",
     checks = gateChecks(snapshot, executionId ?? ""),
@@ -376,7 +376,9 @@ export function lifecycleReceipt(
             "consented again."
           : event.type === "execution_submitted"
             ? `task-submit: submitted (execution: ${executionId})`
-            : undefined,
+            : event.type === "task_authority_transferred"
+              ? `task-transfer-owner: ${event.payload.previousOwner.principal.personId} -> ${event.payload.newOwner.principal.personId}`
+              : undefined,
     // Submit and complete are the two receipts that close a cut; only they carry the waiver notice.
     noticedSummary =
       waiver !== null && (event.type === "execution_submitted" || event.type === "task_completed")

@@ -1,4 +1,5 @@
 import { isIndependentFrom, isSameExecution, isSamePerson } from "./actor-domain-services.ts";
+import { effectiveTaskOwner } from "./task.ts";
 import { closeoutReadiness, currentSubmittedExecutions } from "./closeout-readiness.ts";
 import type { EntityActionCriterionStatus } from "./entity-action-explanation.ts";
 import type { EntityActionContract } from "./entity-kind-registry.ts";
@@ -93,7 +94,9 @@ const taskCapabilityEvaluators = Object.freeze(
         currentSubmittedExecutions(snapshot).some(
           (execution) =>
             isSameExecution(execution.actor, actor) ||
-            (invocation?.asOwner === true && snapshot.task !== null && isSamePerson(snapshot.task.createdBy, actor)),
+            (invocation?.asOwner === true &&
+              snapshot.task !== null &&
+              isSamePerson(effectiveTaskOwner(snapshot.task), actor)),
         )
           ? "met"
           : "unmet",
@@ -107,6 +110,13 @@ const taskCapabilityEvaluators = Object.freeze(
     [key("rework", "task-lifecycle-contract-support/revisionIssues"), revisionCurrent],
     [key("rework", "task-lifecycle-command-transitions/rework.validate"), mutationInvocation],
     [key("rework", "repo-cell-proof/proofFor.ReworkTask"), mutationInvocation],
+    [key("transfer-owner", "task-lifecycle-contract-support/revisionIssues"), revisionCurrent],
+    [key("transfer-owner", "task-lifecycle-command-transitions/transferAuthority.validate"), mutationInvocation],
+    [
+      key("transfer-owner", "repo-cell-proof/proofFor.TransferTaskAuthority"),
+      ({ snapshot }) =>
+        snapshot.task !== null && !["done", "cancelled"].includes(snapshot.task.status) ? "met" : "unmet",
+    ],
     [key("consent", "task-lifecycle-contract-support/revisionIssues"), revisionCurrent],
     [key("consent", "task-lifecycle-review-transitions/consent.validate"), mutationInvocation],
     [key("complete", "task-lifecycle-contract-support/revisionIssues"), revisionCurrent],

@@ -10,6 +10,7 @@ import {
   resolveTaskBoundRuntimeBinding,
   runtimeSessionIdFromActor,
 } from "@harness-anything/kernel/internal/domain/task-bound-runtime-authority.ts";
+import { effectiveTaskOwner } from "@harness-anything/kernel/internal/domain/task.ts";
 import { sha256Text, stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import type {
   CanonicalEventAppendReceipt,
@@ -105,7 +106,7 @@ export function appendProgress(
     startRecoveryAvailable: canStartExecution(recoverySnapshot, recoveryExecutionId),
     ...(runtimeBinding ? { runtimeBinding } : {}),
     asOwner: action.asOwner === true,
-    taskCreatedBy: task.snapshot.task.createdBy,
+    taskCreatedBy: effectiveTaskOwner(task.snapshot.task),
     taskClass: task.snapshot.task.taskClass,
     actor: binding.actor,
     source: binding.source,

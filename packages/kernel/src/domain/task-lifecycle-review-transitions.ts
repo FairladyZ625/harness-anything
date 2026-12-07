@@ -13,7 +13,7 @@ import {
 import type { ReviewConsentV1, ReviewDispositionV1, ReviewV1, TaskReviewResponseV1 } from "./review.ts";
 import { describeReviewConsentConflicts, reviewConsentConflicts } from "./review-consent-validity.ts";
 import { reviewFindingReverifyIssues, reviewReverifyRoute } from "./review-reverify.ts";
-import type { ContractValidationIssue, TaskV2 } from "./task.ts";
+import { effectiveTaskOwner, type ContractValidationIssue, type TaskV2 } from "./task.ts";
 import type { TaskEdgeTaken } from "./task-graph.ts";
 import { isNonEmptyString } from "./write-chain.contract.ts";
 import { stableStringify } from "../integrity/stable-hash.ts";
@@ -443,7 +443,10 @@ export const consent: Transition = {
             "--rationale stating the owner's verification",
         ),
       );
-    if (hasDispositionAction && command.actor.principal.personId !== snapshot.task?.createdBy.principal.personId)
+    if (
+      hasDispositionAction &&
+      (!snapshot.task || command.actor.principal.personId !== effectiveTaskOwner(snapshot.task).principal.personId)
+    )
       issues.push(
         lifecycleContractIssue("invalid_proof", "review override consent requires the task owner's principal"),
       );

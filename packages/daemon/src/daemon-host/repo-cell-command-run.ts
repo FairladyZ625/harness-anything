@@ -885,10 +885,13 @@ async function bindCurrentPersonIdentityWitnesses(
   const ids = new Set<string>();
   if (
     (action.kind === "relation-relate" && typeof action.targetRef === "string") ||
-    (action.kind.endsWith("-assign") && typeof action.personId === "string")
+    (action.kind.endsWith("-assign") && typeof action.personId === "string") ||
+    (action.kind === "task-transfer-owner" && typeof action.to === "string")
   ) {
     const target = parseEntityRef(
-      action.kind === "relation-relate" ? (action.targetRef as string) : `person/${action.personId}`,
+      action.kind === "relation-relate"
+        ? (action.targetRef as string)
+        : `person/${action.kind === "task-transfer-owner" ? action.to : action.personId}`,
     );
     if (target?.kind === "person") ids.add(target.id);
   }
@@ -942,6 +945,15 @@ async function bindCurrentPersonIdentityWitnesses(
   const center = credential.center ? await credential.center() : undefined,
     adapter = center ? center.provider : null,
     witnesses = new Map(binding.personIdentityWitnesses ?? []);
+  if (action.kind === "task-transfer-owner" && !center) {
+    const error = new Error(
+      "Task authority transfer targets require the current center identity directory.",
+    ) as Error & {
+      code: string;
+    };
+    error.code = "authentication_required";
+    throw error;
+  }
   if (recoveryDispatchId !== null && center)
     binding = await recoverEdgeReviewerExecutionBinding({
       dispatchId: recoveryDispatchId,
@@ -954,9 +966,13 @@ async function bindCurrentPersonIdentityWitnesses(
     });
   if (ids.size === 0) return binding;
   for (const personId of ids) {
-    if (witnesses.has(personId)) continue;
-    const userId =
-      credential.session?.personId === personId
+    const transferTarget = action.kind === "task-transfer-owner";
+    if (witnesses.has(personId) && !transferTarget) continue;
+    const userId = transferTarget
+      ? center && adapter
+        ? await adapter.findUserId(center.accessToken, personId)
+        : undefined
+      : credential.session?.personId === personId
         ? `session-${personId}`
         : center && adapter
           ? await adapter.findUserId(center.accessToken, personId)

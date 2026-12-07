@@ -190,6 +190,7 @@ export const actionExecutionClasses: Readonly<Record<string, ActionExecutionClas
     ["task-start", "repo-write"],
     ["task-submit", "repo-write"],
     ["task-supersede", "repo-write"],
+    ["task-transfer-owner", "repo-write"],
     ["task-transition", "repo-write"],
     ["task-unassign", "repo-write"],
     ["task-witness-claim", "repo-write"],

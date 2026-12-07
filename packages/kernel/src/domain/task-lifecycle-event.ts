@@ -86,6 +86,7 @@ export const taskEventTypes = [
   "task_reopened",
   "task_contract_migrated",
   "task_relation_added",
+  "task_authority_transferred",
 ] as const;
 export type TaskEventType = (typeof taskEventTypes)[number];
 /** Historical assignment envelopes remain readable for the offline Relation migration only. */
@@ -342,6 +343,15 @@ export type CompletionGenerationRetiredEvent = TaskEventEnvelope<
   "task_completion_generation_retired",
   { readonly task: TaskV2; readonly execution: ExecutionV1; readonly sourceGeneration: 1 | 2 }
 >;
+export type TaskAuthorityTransferredEvent = TaskEventEnvelope<
+  "task_authority_transferred",
+  {
+    readonly task: TaskV2;
+    readonly previousOwner: ActorAxes;
+    readonly newOwner: ActorAxes;
+    readonly rationale: string;
+  }
+>;
 export type TaskMutationEventType = Exclude<
   TaskEventType,
   | "task_created"
@@ -363,6 +373,7 @@ export type TaskMutationEventType = Exclude<
   | "task_completion_generation_retired"
   | "task_completed"
   | "lease_released"
+  | "task_authority_transferred"
 >;
 export type TaskMutationEvent = TaskEventEnvelope<
   TaskMutationEventType,
@@ -425,6 +436,7 @@ export type TaskEventV1 =
   | CompletionGenerationRetiredEvent
   | TaskCompletedEvent
   | LeaseReleasedEvent
+  | TaskAuthorityTransferredEvent
   | TaskMutationEvent;
 export type TaskLifecycleErrorCode =
   | "missing_field"
@@ -445,7 +457,7 @@ export class TaskLifecycleContractError extends Error {
   }
 }
 /** Increment when a task-event shape change makes older replica implementations unable to replay it. */
-export const TASK_EVENT_SHAPE_COMPAT_VERSION = 5;
+export const TASK_EVENT_SHAPE_COMPAT_VERSION = 6;
 export const TASK_EVENT_V1_SCHEMA = Object.freeze({
   id: "task-event/v1",
   required: Object.freeze([
@@ -825,6 +837,23 @@ function validateTaskEventFields(value: unknown, allowUnknownFields: boolean): r
         "initial submission requires its graph edge; amended submission requires one superseded submission id",
       ),
     );
+  if (value.type === "task_authority_transferred") {
+    issues.push(
+      ...validateActorAxes(payload.previousOwner, allowUnknownFields),
+      ...validateActorAxes(payload.newOwner, allowUnknownFields),
+    );
+    if (!isNonEmptyString(payload.rationale))
+      issues.push(invalidEventPayloadIssue("task authority transfer requires a non-empty rationale"));
+    if (isRecord(payload.newOwner) && payload.newOwner.executor !== null)
+      issues.push(invalidEventPayloadIssue("task authority transfer target must be a human principal (executor=null)"));
+    if (
+      isRecord(payload.task) &&
+      (!isRecord(payload.task.effectiveOwner) ||
+        !isRecord(payload.newOwner) ||
+        !sameActorIdentity(payload.task.effectiveOwner, payload.newOwner))
+    )
+      issues.push(invalidEventPayloadIssue("transferred task effectiveOwner must match payload newOwner"));
+  }
   if (value.type === "lease_released") {
     issues.push(...validateLeaseV1(payload.releasedLease, allowUnknownFields));
     if (
@@ -835,9 +864,13 @@ function validateTaskEventFields(value: unknown, allowUnknownFields: boolean): r
   }
   if (
     String(value.type).startsWith("task_") &&
-    !["task_created", "task_completed", "task_completion_generation_retired", "task_review_responded"].includes(
-      String(value.type),
-    ) &&
+    ![
+      "task_created",
+      "task_completed",
+      "task_completion_generation_retired",
+      "task_review_responded",
+      "task_authority_transferred",
+    ].includes(String(value.type)) &&
     !validMutation(payload.mutation, allowUnknownFields)
   )
     issues.push(invalidEventPayloadIssue("task mutation audit fields are invalid"));
@@ -917,6 +950,8 @@ function lifecyclePayloadFields(
       ...(factRetirementAttestations ? ["factRetirementAttestations"] : []),
     ];
   if (type === "lease_released") return [...common, "releasedLease", "mutation"];
+  if (type === "task_authority_transferred")
+    return ["task", "previousOwner", "newOwner", "rationale", "documentClaims"];
   if (type.startsWith("task_") && !["task_created", "task_completed"].includes(type))
     return ["task", "mutation", "documentClaims"];
   return common;

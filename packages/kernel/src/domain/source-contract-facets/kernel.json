@@ -2566,11 +2566,7 @@
         "explain": "task-lifecycle-event: Versioned task-lifecycle-event.ts input envelope and declared publication contract.",
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:9e3fe3ec586a1d973bfc9c35a72539a4",
-            "route": "packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields"
-          },
-          {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:86479abbbee15fbb8dcffb49f07eea06",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields:11db6ff3b0c7d9c2e9223fd4d55140f2",
             "route": "packages/kernel/src/domain/task-lifecycle-event.ts#validateTaskEventFields"
           }
         ],
@@ -2606,7 +2602,7 @@
         "explain": "replayTaskLifecycleEvent: Replay input consistency and atomic bundle validation.",
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-replay.ts#assertReplay:91bba8924f3c960bb7bb0dc936068b4d",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-replay.ts#assertReplay:d8fcbfd9627f899167138a84b65c3587",
             "route": "packages/kernel/src/domain/task-lifecycle-replay.ts#assertReplay"
           }
         ],
@@ -2654,7 +2650,7 @@
         "explain": "TaskV2: Persisted Task document decoding; transitions remain aggregate-owned.",
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:ace56b4be71394f40dd49b3f5c9b1927",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task.ts#validateTaskV2:bcd3de311b70c5478e9d5fece4810ee9",
             "route": "packages/kernel/src/domain/task.ts#validateTaskV2"
           }
         ],
@@ -2734,7 +2730,7 @@
         ],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-bound-runtime-authority.ts#canEdgeSelfCleanHistoricalTask:142dbf574fb2ed157f9689a6ea16e07e",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-bound-runtime-authority.ts#canEdgeSelfCleanHistoricalTask:7b0a9675dd6227228ec709ee0094c0f0",
             "route": "domain"
           }
         ]
@@ -2820,7 +2816,7 @@
         "consumers": [],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-review-transitions.ts#consent.validate:ad0f34dae484185510a8c399441bc4f4",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-review-transitions.ts#consent.validate:fabdcc9e8bc0af340f78e6280d49f6db",
             "route": "domain"
           }
         ],
@@ -3072,7 +3068,7 @@
         "consumers": [],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#rework.validate:a903bc5db24da0a3fbb22d9870358bd7",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#rework.validate:56a516cdabdeb9d4d702ff8210b75814",
             "route": "domain"
           }
         ],
@@ -3139,6 +3135,29 @@
           }
         ],
         "order": 10
+      },
+      {
+        "id": "transferAuthority/validate",
+        "symbol": "packages/kernel/src/domain/task-lifecycle-command-transitions.ts#transferAuthority.validate",
+        "inputs": [
+          "snapshot",
+          "raw",
+          "rawProof"
+        ],
+        "output": "Inferred aggregate ContractValidationIssue[]",
+        "failureCodes": [
+          "invalid_proof",
+          "invalid_transition",
+          "missing_field"
+        ],
+        "explain": "Canonical transferAuthority.validate aggregate transition eligibility; keeps task.createdBy immutable while validating non-terminal target owner transfer.",
+        "consumers": [],
+        "sources": [
+          {
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#transferAuthority.validate:bf773768e2f19dea360811f7975db160",
+            "route": "domain"
+          }
+        ]
       },
       {
         "id": "unblock/validate",

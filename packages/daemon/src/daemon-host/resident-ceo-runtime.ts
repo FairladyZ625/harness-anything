@@ -29,6 +29,7 @@ import {
   lookupOpenPeerRequest,
   makeResidentCeoApprovalGate,
   makeResidentCeoDelegationExecutor,
+  readResidentCeoGateVerifiedTaskContext,
   settleResidentCeoPeerTurn,
   syncResidentCeoPromotedTaskOutcomes,
 } from "./resident-ceo-delegation.ts";
@@ -297,6 +298,13 @@ export function createResidentCeoRuntimeController(input: {
       ),
       approvalGate: makeResidentCeoApprovalGate({
         decisionProviders: context.decisionProviders,
+        readVerifiedTaskContext: (taskId) =>
+          readResidentCeoGateVerifiedTaskContext({
+            host: context.host,
+            repoId,
+            auth,
+            taskId,
+          }),
         now: context.now,
       }),
       now: context.now,

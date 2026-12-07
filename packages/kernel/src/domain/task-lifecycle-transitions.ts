@@ -9,6 +9,7 @@ import {
   rework,
   start,
   submit,
+  transferAuthority,
   unblock,
 } from "./task-lifecycle-command-transitions.ts";
 import { releaseRuntimeLease } from "./task-lifecycle-runtime-lease-transition.ts";
@@ -31,4 +32,5 @@ export const TASK_LIFECYCLE_TRANSITIONS: readonly Transition[] = Object.freeze([
   respondReview,
   consent,
   complete,
+  transferAuthority,
 ]);

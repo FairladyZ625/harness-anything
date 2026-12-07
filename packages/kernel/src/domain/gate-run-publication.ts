@@ -15,7 +15,7 @@ import type { GateRunChangedEvent } from "./task-lifecycle-event.ts";
 import { validateTaskEvent } from "./task-lifecycle-event.ts";
 import type { TaskLifecycleSnapshot } from "./task-lifecycle.contract.ts";
 import { TaskLifecycleContractError } from "./task-lifecycle-event.ts";
-import type { ActorAxes } from "./task.ts";
+import { effectiveTaskOwner, type ActorAxes } from "./task.ts";
 import type { WriteSource } from "./write-chain.contract.ts";
 import { stableStringify } from "../integrity/stable-hash.ts";
 
@@ -45,13 +45,13 @@ export function replayGateRunChange(
     event.payload.operation === "revoke" ||
     (event.payload.operation === "claim" && run.supersedesRunId !== null && !sourceRenewal);
   if (ownerAction) {
-    if (event.actor.executor !== null || !isSamePerson(snapshot.task.createdBy, event.actor))
+    if (event.actor.executor !== null || !isSamePerson(effectiveTaskOwner(snapshot.task), event.actor))
       throw gateRunError("actor_unauthorized", "Only the task owner may revoke or rerun a gate.");
   } else if (
     event.payload.operation === "claim" &&
     (stableStringify(event.actor) !== stableStringify(run.actor) ||
       event.actor.executor?.id !== `completion-source:${requirement.witness.adapterId}` ||
-      !isSamePerson(snapshot.task.createdBy, event.actor))
+      !isSamePerson(effectiveTaskOwner(snapshot.task), event.actor))
   ) {
     throw gateRunError("actor_unauthorized", "A local source claim must bind its source host and task owner.");
   }

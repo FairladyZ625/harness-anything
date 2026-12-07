@@ -69,6 +69,7 @@ export function parseTask(
     id === "task-review-execution" ||
     id === "task-respond-review" ||
     id === "task-rework" ||
+    id === "task-transfer-owner" ||
     id === "task-complete" ||
     id === "task-release" ||
     id === "task-reopen" ||

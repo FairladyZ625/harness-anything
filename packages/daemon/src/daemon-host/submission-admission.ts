@@ -6,6 +6,7 @@ import {
   taskLifecycleNextActions,
   completionGuidance,
   currentExecutionCuts,
+  effectiveTaskOwner,
   heldLeaseForExecutionActor,
   isSameExecution,
   isSamePerson,
@@ -81,7 +82,7 @@ export function readSubmissionAdmission(
     action.amend === true &&
     action.asOwner === true &&
     current.snapshot.task !== null &&
-    isSamePerson(current.snapshot.task.createdBy, binding.actor);
+    isSamePerson(effectiveTaskOwner(current.snapshot.task), binding.actor);
   // An owning principal who rejoined from a terminal holds the lease without an executor
   // descriptor; the execution still records the runtime that did the work. First submission
   // through that held lease is admitted on person identity alone — the ordinary lease, source,
@@ -91,7 +92,7 @@ export function readSubmissionAdmission(
     selected !== undefined &&
     selected.submission === null &&
     current.snapshot.task !== null &&
-    isSamePerson(current.snapshot.task.createdBy, binding.actor) &&
+    isSamePerson(effectiveTaskOwner(current.snapshot.task), binding.actor) &&
     isSamePerson(selected.actor, binding.actor);
   // Recovery authority is the submission event caller, not the retained execution attribution.
   const submissionOpId =
@@ -121,7 +122,7 @@ export function readSubmissionAdmission(
   const executionId = selected.executionId,
     amendCommand = `ha task submit ${taskId} --amend${
       current.snapshot.task &&
-      isSamePerson(current.snapshot.task.createdBy, binding.actor) &&
+      isSamePerson(effectiveTaskOwner(current.snapshot.task), binding.actor) &&
       !isSameExecution(selected.actor, binding.actor)
         ? " --as-owner"
         : ""
@@ -186,7 +187,7 @@ export function readSubmissionAdmission(
  */
 function ownerResumeLanes(snapshot: Snapshot, taskId: string, actor: RepoCellBinding["actor"]): string {
   const task = snapshot.task;
-  if (!task || !isSamePerson(task.createdBy, actor)) return "";
+  if (!task || !isSamePerson(effectiveTaskOwner(task), actor)) return "";
   return (
     ` The owning creator may instead replace the cut with ha task submit ${taskId} --amend --as-owner, ` +
     "or wait for the reviewer verdict: changes_requested reopens rework only while the automatic rework budget " +

@@ -11,7 +11,7 @@ import {
   taskMutationDraft,
   type TaskEventV1,
 } from "@harness-anything/kernel/internal/domain/task-lifecycle-event.ts";
-import { taskClasses, type TaskV2 } from "@harness-anything/kernel/internal/domain/task.ts";
+import { effectiveTaskOwner, taskClasses, type TaskV2 } from "@harness-anything/kernel/internal/domain/task.ts";
 import type {
   AuthorizationDecision,
   CanonicalEventStore,
@@ -129,9 +129,9 @@ export function taskMutation(
         runtimeSessionIdFromActor(activeLease.actor) === null &&
         optionalReleaseText(action.reason) !== null,
       ownerRecovery =
-        isSamePerson(task.createdBy, binding.actor) &&
+        isSamePerson(effectiveTaskOwner(task), binding.actor) &&
         (activeLease.phase === "orphaned" || terminalRuntimeBinding !== null),
-      ownerForcedTakeover = forceTakeover && isSamePerson(task.createdBy, binding.actor),
+      ownerForcedTakeover = forceTakeover && isSamePerson(effectiveTaskOwner(task), binding.actor),
       leaseRuntimeSessionId = runtimeSessionIdFromActor(activeLease.actor),
       foreignRuntimeDispatch =
         !isSamePerson(activeLease.actor, binding.actor) && leaseRuntimeSessionId !== null
