@@ -17,6 +17,10 @@ import { readFleetOverviewFromHost, type FleetOverviewResult } from "./fleet/fle
 import { projectReadOnlyFleetOverview } from "./read-only-status-projection.ts";
 import { readClaimableTasks } from "./task-claimable-read.ts";
 import { selectAutoClaimCandidateTaskIds } from "./node-auto-claim-basis.ts";
+import {
+  deviceSpendLimitFromSettings,
+  hasDeviceSpendLimit,
+} from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
 import { readEntityAssignmentDirectory } from "./entity-assignment-directory.ts";
 import { parseAssignmentExpiry, type TaskClaimScope } from "@harness-anything/kernel";
 import { doctorBuildDrift, fleetVersionDoctorCheck, type DoctorCheck } from "./repo-cell-doctor.ts";
@@ -261,7 +265,16 @@ export function createDaemonHostRepositoryApi(
           now,
           scope: settings.settings.fleet.claim.scope as TaskClaimScope,
         }),
-        basis = await cell.readNodeAutoClaimTaskBasis({ repoId, nodeId, candidateTaskIds }, signal);
+        deviceSpendLimit = deviceSpendLimitFromSettings(settings.settings.runtime),
+        basis = await cell.readNodeAutoClaimTaskBasis(
+          {
+            repoId,
+            nodeId,
+            candidateTaskIds,
+            ...(hasDeviceSpendLimit(deviceSpendLimit) ? { deviceSpendLimit } : {}),
+          },
+          signal,
+        );
       let candidates: {
         readonly taskId: string;
         readonly autoAssignment: {

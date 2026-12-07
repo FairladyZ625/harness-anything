@@ -10,8 +10,15 @@ import {
   automaticReworkIsUnclaimed,
   currentExecutionArrangement,
 } from "@harness-anything/kernel/internal/domain/task-execution-arrangement.ts";
+import {
+  evaluateSubmissionCircuitBreaker,
+  submissionCircuitBreakerWindowFromSettings,
+  type SubmissionCircuitBreakerEvaluation,
+} from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
+import { submissionCircuitBreakerAwaitAction } from "@harness-anything/application/internal/commands/submission-circuit-breaker.ts";
 import { readLastExecutionWorkerDispatch } from "./dispatch-read.ts";
 import { evaluateRepoCellAction } from "./repo-cell-authorization.ts";
+import { readEffectiveReviewReturnBudget } from "./repo-cell-settings-state.ts";
 import { reviewReportRelativePath } from "./reviewer-artifact-publication.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
 import type { RepoCellBinding, RepoCellContinuationWrite } from "./repo-cell-types.ts";
@@ -93,6 +100,8 @@ export function nodeReworkDispatchCandidate(
       .at(-1),
     arrangement = currentExecutionArrangement(read.snapshot);
   if (arrangement && !arrangement.ready) return null;
+  if (!arrangement && evaluateTaskSubmissionCircuitBreaker(cell, input.taskId, read.snapshot, null).tripped)
+    return null;
   const ownerReturnReason = review ? null : (arrangement?.reason ?? null),
     reportPath = review ? reviewReportRelativePath(read.packagePath, review.reviewId) : null,
     previous = submittingWorkerDispatch(cell, input.taskId, execution.executionId),
@@ -236,8 +245,36 @@ export async function continueReviewRework(
             ? (read.snapshot.task?.executionArrangement?.reason ?? null)
             : null;
   if (!execution?.submission || (command.type === "review_recorded" && (!review || !reviewId))) return receipt;
+  const breaker = evaluateTaskSubmissionCircuitBreaker(
+    cell,
+    taskId,
+    read.snapshot,
+    execution.state === "submitted" ? execution.executionId : null,
+  );
   if (read.snapshot.task?.status === "active" && execution.state === "changes_requested") {
     if (read.snapshot.task.iteration !== execution.iteration + 1) return receipt;
+    if (command.type === "review_recorded" && breaker.tripped) {
+      const awaitStep = await raiseSubmissionCircuitBreakerAwait(
+        cell,
+        taskId,
+        read.snapshot.task.createdBy.principal.personId,
+        breaker,
+        binding,
+        write,
+      );
+      return {
+        ...receipt,
+        warnings: [...((receipt as { readonly warnings?: readonly string[] }).warnings ?? []), breaker.message!],
+        ...(awaitStep
+          ? {
+              steps: [
+                ...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []),
+                awaitStep,
+              ],
+            }
+          : {}),
+      } as WriteReceiptDraft;
+    }
     const reportPath = read.packagePath && reviewId ? reviewReportRelativePath(read.packagePath, reviewId) : null;
     if (ownerReturnReason === null && reportPath === null && !currentExecutionArrangement(read.snapshot))
       return receipt;
@@ -311,7 +348,17 @@ export async function continueReviewRework(
         ),
     );
   if (review.findings !== undefined || review.resolutions !== undefined) {
-    if (read.snapshot.task?.status === "in_review" && execution.state === "submitted")
+    if (read.snapshot.task?.status === "in_review" && execution.state === "submitted") {
+      const awaitStep = breaker.tripped
+        ? await raiseSubmissionCircuitBreakerAwait(
+            cell,
+            taskId,
+            read.snapshot.task.createdBy.principal.personId,
+            breaker,
+            binding,
+            write,
+          )
+        : null;
       return {
         ...receipt,
         warnings: [
@@ -320,7 +367,16 @@ export async function continueReviewRework(
             `review gate. The owner can return it with ha task rework ${taskId} --reason <why>, ` +
             `or supersede the task. A changes_requested verdict cannot be overridden through task completion.`,
         ],
+        ...(awaitStep
+          ? {
+              steps: [
+                ...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []),
+                awaitStep,
+              ],
+            }
+          : {}),
       } as WriteReceiptDraft;
+    }
     return {
       ...receipt,
       warnings: [
@@ -333,6 +389,17 @@ export async function continueReviewRework(
       ],
     } as WriteReceiptDraft;
   }
+  const awaitStep =
+    breaker.tripped && read.snapshot.task
+      ? await raiseSubmissionCircuitBreakerAwait(
+          cell,
+          taskId,
+          read.snapshot.task.createdBy.principal.personId,
+          breaker,
+          binding,
+          write,
+        )
+      : null;
   return {
     ...receipt,
     warnings: [
@@ -341,7 +408,56 @@ export async function continueReviewRework(
         `review gate. The owner can return it with ha task rework ${taskId} --reason <why>, ` +
         `or supersede the task. A changes_requested verdict cannot be overridden through task completion.`,
     ],
+    ...(awaitStep
+      ? {
+          steps: [
+            ...((receipt as { readonly steps?: readonly WriteReceiptDraft[] }).steps ?? []),
+            awaitStep,
+          ],
+        }
+      : {}),
   } as WriteReceiptDraft;
+}
+
+function evaluateTaskSubmissionCircuitBreaker(
+  cell: RepoCellOperationalContext,
+  taskId: string,
+  snapshot: ReturnType<RepoCellOperationalContext["projection"]["read"]>["snapshot"],
+  currentSubmittedExecutionId: string | null,
+): SubmissionCircuitBreakerEvaluation {
+  const settings = cell.settings?.readRepository?.(),
+    returnBudget =
+      typeof cell.projection.getEntity === "function"
+        ? readEffectiveReviewReturnBudget(cell.projection)
+        : (settings?.reviewReturnBudget ?? 2);
+  return evaluateSubmissionCircuitBreaker({
+    taskId,
+    executions: snapshot.executions,
+    reviews: snapshot.reviews,
+    returnBudget,
+    currentSubmittedExecutionId,
+    nowIso: cell.now(),
+    window: submissionCircuitBreakerWindowFromSettings(settings?.review),
+  });
+}
+
+async function raiseSubmissionCircuitBreakerAwait(
+  cell: RepoCellOperationalContext,
+  taskId: string,
+  ownerPersonId: string,
+  evaluation: SubmissionCircuitBreakerEvaluation,
+  binding: RepoCellBinding,
+  write: RepoCellContinuationWrite,
+): Promise<WriteReceiptDraft | null> {
+  if (typeof cell.projection.readRelationEdge !== "function") return null;
+  const action = submissionCircuitBreakerAwaitAction({
+    projection: cell.projection,
+    taskId,
+    ownerPersonId,
+    evaluation,
+  });
+  if (action === null) return null;
+  return write(action, principalBinding(binding));
 }
 
 async function dispatchContinuation(

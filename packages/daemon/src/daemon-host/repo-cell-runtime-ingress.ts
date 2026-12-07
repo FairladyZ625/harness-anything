@@ -1,6 +1,7 @@
 import { projectedRepositorySettings } from "./repo-cell-settings-state.ts";
+import { deviceSpendLimitFromSettings } from "@harness-anything/kernel/internal/domain/device-spend-policy.ts";
 import { executionRuntimeBudgetPolicy } from "@harness-anything/kernel/internal/domain/task-submission-policy.ts";
-import { runtimeExecutionBudgetRefusal } from "./runtime-spend-cap.ts";
+import { runtimeDeviceSpendRefusal, runtimeExecutionBudgetRefusal } from "./runtime-spend-cap.ts";
 import { createAgentRuntimeEvent } from "@harness-anything/kernel";
 import { admitHandoffDispatch } from "./runtime-handoff-store.ts";
 import { createHash } from "node:crypto";
@@ -363,6 +364,11 @@ export function appendAuxiliaryRuntimeIngress(
             : executionRuntimeBudgetPolicy.defaultValue,
         );
       if (refusal) throw cell.cellCodedError(refusal.code, refusal.message);
+    }
+    if (typeof binding.source === "object" && binding.source.kind === "node") {
+      const deviceLimit = deviceSpendLimitFromSettings(projectedRepositorySettings(cell.projection)?.runtime),
+        deviceRefusal = runtimeDeviceSpendRefusal(cell.projection, binding.source.nodeId, deviceLimit);
+      if (deviceRefusal) throw cell.cellCodedError(deviceRefusal.code, deviceRefusal.message);
     }
     const taskLease =
       typeof action.payload.taskId === "string" ? cell.projection.currentLease(action.payload.taskId) : null;

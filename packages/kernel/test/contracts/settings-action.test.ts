@@ -703,7 +703,11 @@ test("path reviewers write as one agent-and-path entry per line and read back ex
     draft = compile({ reviewPathReviewers: entries });
   if (draft.kind !== "settings" || draft.result.kind !== "event") throw new Error("missing settings event");
   // Review path seats are repository-owned settings; retired threshold declarations are gone.
-  assert.deepEqual(draft.result.bundle.event.payload.settings.review, { pathReviewers: entries });
+  assert.deepEqual(draft.result.bundle.event.payload.settings.review, {
+    pathReviewers: entries,
+    circuitBreakerMaxReturns: 0,
+    circuitBreakerWindowMinutes: 60,
+  });
   const written = draft.result.bundle.blobs[0].body;
   // The document body carries only what was set, so the authored YAML names pathReviewers and nothing else.
   assert.match(
@@ -745,7 +749,11 @@ test("path reviewers default to no additional review, and none clears them", () 
     },
   );
   if (cleared.kind !== "settings" || cleared.result.kind !== "event") throw new Error("missing cleared settings event");
-  assert.deepEqual(cleared.result.bundle.event.payload.settings.review, { pathReviewers: [] });
+  assert.deepEqual(cleared.result.bundle.event.payload.settings.review, {
+    pathReviewers: [],
+    circuitBreakerMaxReturns: 0,
+    circuitBreakerWindowMinutes: 60,
+  });
   assert.doesNotMatch(cleared.result.bundle.blobs[0].body, /^  review:/mu);
 });
 
@@ -785,5 +793,32 @@ test("Execution usage setting round-trips independently of the dispatch cap", ()
   assert.throws(
     () => SETTINGS_DECLARATION_RUNTIME.applyRepositoryAction(settings, { runtimeExecutionUsageLimit: -1 }),
     /runtimeExecutionUsageLimit/u,
+  );
+});
+
+test("Device spend cap and submission circuit breaker settings round-trip cleanly", () => {
+  assert.equal(current.runtime.deviceUsageLimit, 0);
+  assert.equal(current.runtime.deviceSpendLimitCents, 0);
+  assert.equal(current.review.circuitBreakerMaxReturns, 0);
+  assert.equal(current.review.circuitBreakerWindowMinutes, 60);
+  const settings = SETTINGS_DECLARATION_RUNTIME.applyRepositoryAction(SETTINGS_DECLARATION_RUNTIME.read(documentBody), {
+      runtimeDeviceUsageLimit: 25_000,
+      runtimeDeviceSpendLimitCents: 500,
+      reviewCircuitBreakerMaxReturns: 3,
+      reviewCircuitBreakerWindowMinutes: 30,
+    }),
+    written = SETTINGS_DECLARATION_RUNTIME.writeRepository(documentBody, settings),
+    reread = repositorySettings(readSettingsFacet(written));
+  assert.equal(reread.runtime.deviceUsageLimit, 25_000);
+  assert.equal(reread.runtime.deviceSpendLimitCents, 500);
+  assert.equal(reread.review.circuitBreakerMaxReturns, 3);
+  assert.equal(reread.review.circuitBreakerWindowMinutes, 30);
+  assert.throws(
+    () => SETTINGS_DECLARATION_RUNTIME.applyRepositoryAction(settings, { runtimeDeviceSpendLimitCents: -1 }),
+    /runtimeDeviceSpendLimitCents/u,
+  );
+  assert.throws(
+    () => SETTINGS_DECLARATION_RUNTIME.applyRepositoryAction(settings, { reviewCircuitBreakerWindowMinutes: 0 }),
+    /reviewCircuitBreakerWindowMinutes/u,
   );
 });

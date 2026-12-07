@@ -377,6 +377,32 @@ export const SETTINGS_FIELD_DECLARATIONS = Object.freeze([
     cli: { name: "--review-return-budget", kind: "single", regex: "^[1-9][0-9]*$" },
   }),
   defineSettingsField({
+    path: ["review", "circuitBreakerMaxReturns"],
+    ownership: repository,
+    valueKind: "integer",
+    defaultValue: 0,
+    minimum: 0,
+    description:
+      "Maximum changes_requested returns allowed within the circuit-breaker window before suspending automatic review dispatch; 0 disables the window cap.",
+    effect:
+      "When reached, automatic reviewer dispatch stops and the task awaits owner adjudication to protect review bandwidth.",
+    group: "review-closeout",
+    action: { field: "reviewCircuitBreakerMaxReturns", type: "number" },
+    cli: { name: "--review-circuit-breaker-max-returns", kind: "single", regex: "^[0-9]+$" },
+  }),
+  defineSettingsField({
+    path: ["review", "circuitBreakerWindowMinutes"],
+    ownership: repository,
+    valueKind: "integer",
+    defaultValue: 60,
+    minimum: 1,
+    description: "Sliding window length in minutes for review.circuitBreakerMaxReturns.",
+    effect: "Counts changes_requested reviews inside this trailing window when evaluating the submission circuit breaker.",
+    group: "review-closeout",
+    action: { field: "reviewCircuitBreakerWindowMinutes", type: "number" },
+    cli: { name: "--review-circuit-breaker-window-minutes", kind: "single", regex: "^[1-9][0-9]*$" },
+  }),
+  defineSettingsField({
     path: ["decisions", "provider"],
     ownership: local,
     valueKind: "string",
@@ -852,6 +878,33 @@ export const SETTINGS_FIELD_DECLARATIONS = Object.freeze([
     group: "schedules-nodes",
     action: { field: "runtimeExecutionUsageLimit", type: "number" },
     cli: { name: "--runtime-execution-usage-limit", kind: "single", regex: "^[0-9]+$" },
+  }),
+  defineSettingsField({
+    path: ["runtime", "deviceUsageLimit"],
+    ownership: repository,
+    valueKind: "integer",
+    defaultValue: 0,
+    minimum: 0,
+    description: "Maximum cumulative total tokens one edge device may consume in this repository; 0 disables the limit.",
+    effect:
+      "Once reached, the center refuses subsequent model dispatches and automatic task claims from that device while reporting any single-run overage.",
+    group: "schedules-nodes",
+    action: { field: "runtimeDeviceUsageLimit", type: "number" },
+    cli: { name: "--runtime-device-usage-limit", kind: "single", regex: "^[0-9]+$" },
+  }),
+  defineSettingsField({
+    path: ["runtime", "deviceSpendLimitCents"],
+    ownership: repository,
+    valueKind: "integer",
+    defaultValue: 0,
+    minimum: 0,
+    description:
+      "Maximum cumulative model spend in US cents one edge device may consume in this repository; 0 disables the limit.",
+    effect:
+      "Once reached, the center refuses subsequent model dispatches and automatic task claims from that device while reporting any single-run overage.",
+    group: "schedules-nodes",
+    action: { field: "runtimeDeviceSpendLimitCents", type: "number" },
+    cli: { name: "--runtime-device-spend-limit-cents", kind: "single", regex: "^[0-9]+$" },
   }),
   defineSettingsField({
     path: ["runtime", "providerMaxRetries"],
