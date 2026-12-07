@@ -7,7 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { annotateFalsePositive, readTelemetry, summarizeTelemetry } from "../failure-guidance.mjs";
-import { validateGuidanceRegistry } from "../check-failure-guidance.mjs";
+import { collectGuidanceRegistryIssues } from "../check-failure-guidance.mjs";
 
 function makeFixture() {
   const rootDir = mkdtempSync(path.join(os.tmpdir(), "gate-guidance-"));
@@ -32,15 +32,15 @@ test("rejects missing Markdown anchors, missing positive controls, and duplicate
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
 
   const missingAnchor = fixtureData("docs/spec.md#dead-anchor");
-  assert.match(validateGuidanceRegistry(missingAnchor.registry, missingAnchor.manifest, rootDir).join("\n"), /missing Markdown anchor/u);
+  assert.match(collectGuidanceRegistryIssues(missingAnchor.registry, missingAnchor.manifest, rootDir).join("\n"), /missing Markdown anchor/u);
 
   const duplicate = fixtureData();
   duplicate.registry.gates.push({ ...duplicate.registry.gates[0] });
-  assert.match(validateGuidanceRegistry(duplicate.registry, duplicate.manifest, rootDir).join("\n"), /duplicate gate id/u);
+  assert.match(collectGuidanceRegistryIssues(duplicate.registry, duplicate.manifest, rootDir).join("\n"), /duplicate gate id/u);
 
   const missingPositive = fixtureData();
   missingPositive.manifest.gates[0].positiveControl.evidence = ["tools/gates/test/missing.test.mjs"];
-  assert.match(validateGuidanceRegistry(missingPositive.registry, missingPositive.manifest, rootDir).join("\n"), /positive-control test does not exist/u);
+  assert.match(collectGuidanceRegistryIssues(missingPositive.registry, missingPositive.manifest, rootDir).join("\n"), /positive-control test does not exist/u);
 });
 
 test("keeps stdout JSON and exit status while appending four guidance lines to stderr", (t) => {
@@ -83,7 +83,7 @@ test("summarizes hits, zero-hit gates, and explicitly classified false positives
     { runId: "run-1", gateId: "example", at: new Date().toISOString(), outcome: "hit" },
     { runId: "run-2", gateId: "example", at: new Date().toISOString(), outcome: "pass" },
   ];
-  writeFileSync(filePath, `${events.map((event) => JSON.stringify(event)).join("\n")}\n`, "utf8");
+  writeFileSync(filePath, JSON.stringify(events.map((event) => ({ gate: `telemetry:${event.gateId}:${event.runId}`, result: event.outcome, metrics: event }))), "utf8");
   annotateFalsePositive(filePath, "run-1", readTelemetry(filePath));
   const summary = summarizeTelemetry(readTelemetry(filePath), { gates: [{ id: "example" }, { id: "quiet" }] });
 

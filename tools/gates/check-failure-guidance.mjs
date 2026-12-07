@@ -18,7 +18,7 @@ function headingSlug(text) {
     .replace(/\s+/gu, "-");
 }
 
-export function validateGuidanceRegistry(registry, manifest, rootDir) {
+export function collectGuidanceRegistryIssues(registry, manifest, rootDir) {
   const issues = [];
   const seenIds = new Set();
   const manifestGates = new Map((manifest.gates ?? []).map((gate) => [gate.id, gate]));
@@ -80,7 +80,7 @@ function readExists(rootDir, relativePath) {
 export function main() {
   const registry = JSON.parse(readFileSync(registryPath, "utf8"));
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
-  const issues = validateGuidanceRegistry(registry, manifest, repoRoot);
+  const issues = collectGuidanceRegistryIssues(registry, manifest, repoRoot);
   if (issues.length > 0) {
     console.error(issues.join("\n"));
     return 1;

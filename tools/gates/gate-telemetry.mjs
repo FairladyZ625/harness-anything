@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { annotateFalsePositive, readTelemetry, summarizeTelemetry } from "./failure-guidance.mjs";
@@ -6,7 +6,7 @@ import { annotateFalsePositive, readTelemetry, summarizeTelemetry } from "./fail
 function telemetryPath() {
   return process.env.HA_GATE_TELEMETRY_PATH
     ? path.resolve(process.env.HA_GATE_TELEMETRY_PATH)
-    : path.resolve(import.meta.dirname, "../../.harness/gate-telemetry.jsonl");
+    : path.resolve(import.meta.dirname, "../../.harness/gate-telemetry.json");
 }
 
 function writeSummary() {

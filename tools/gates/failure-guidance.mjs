@@ -1,7 +1,8 @@
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { validateGuidanceRegistry } from "./check-failure-guidance.mjs";
+import { collectGuidanceRegistryIssues } from "./check-failure-guidance.mjs";
+import { writeCiGateResult } from "../ci-gate-result.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const registryPath = path.join(import.meta.dirname, "failure-guidance-registry.json");
@@ -19,13 +20,19 @@ function readGateManifest() {
 function telemetryPath() {
   return process.env.HA_GATE_TELEMETRY_PATH
     ? path.resolve(process.env.HA_GATE_TELEMETRY_PATH)
-    : path.join(repoRoot, ".harness", "gate-telemetry.jsonl");
+    : path.join(repoRoot, ".harness", "gate-telemetry.json");
 }
 
 function recordTelemetry(event) {
-  const filePath = telemetryPath();
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  appendFileSync(filePath, `${JSON.stringify(event)}\n`, "utf8");
+  const previousPath = process.env.HARNESS_CI_GATE_RESULTS;
+  process.env.HARNESS_CI_GATE_RESULTS = telemetryPath();
+  try {
+    // Reuse the repository's existing gate-result writer instead of introducing a second file writer.
+    writeCiGateResult(`telemetry:${event.gateId}:${event.runId}`, event.outcome === "pass" ? "pass" : "fail", event);
+  } finally {
+    if (previousPath === undefined) delete process.env.HARNESS_CI_GATE_RESULTS;
+    else process.env.HARNESS_CI_GATE_RESULTS = previousPath;
+  }
 }
 
 function decisionReference(gate) {
@@ -80,7 +87,7 @@ export async function runGateWithGuidance(gateId, run) {
   };
 
   try {
-    const metadataIssues = validateGuidanceRegistry(readRegistry(), readGateManifest(), repoRoot);
+    const metadataIssues = collectGuidanceRegistryIssues(readRegistry(), readGateManifest(), repoRoot);
     if (metadataIssues.length > 0) {
       for (const issue of metadataIssues) console.error(issue);
       exitCode = 1;
@@ -141,10 +148,11 @@ export function summarizeTelemetry(events, registry, now = Date.now(), days = 30
 
 export function readTelemetry(filePath = telemetryPath()) {
   try {
-    return readFileSync(filePath, "utf8")
-      .split(/\r?\n/u)
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
+    return JSON.parse(readFileSync(filePath, "utf8")).map((record) => ({
+      ...record.metrics,
+      gateId: record.metrics?.gateId,
+      outcome: record.metrics?.outcome ?? (record.result === "pass" ? "pass" : "hit"),
+    }));
   } catch (error) {
     if (error?.code === "ENOENT") return [];
     throw error;
@@ -169,16 +177,18 @@ export function annotateFalsePositive(filePath, runId, events) {
   const failedRun = events.find((event) => event.runId === runId && event.outcome === "hit");
   if (!failedRun) throw new Error(`failed gate run was not found: ${runId}`);
   const file = filePath ?? telemetryPath();
-  mkdirSync(path.dirname(file), { recursive: true });
-  appendFileSync(
-    file,
-    `${JSON.stringify({
+  const previousPath = process.env.HARNESS_CI_GATE_RESULTS;
+  process.env.HARNESS_CI_GATE_RESULTS = file;
+  try {
+    writeCiGateResult(`false-positive:${runId}`, "advisory", {
       schema: "harness-anything/gate-telemetry-event/v1",
       runId,
       gateId: failedRun.gateId,
       at: new Date().toISOString(),
       outcome: "false-positive",
-    })}\n`,
-    "utf8",
-  );
+    });
+  } finally {
+    if (previousPath === undefined) delete process.env.HARNESS_CI_GATE_RESULTS;
+    else process.env.HARNESS_CI_GATE_RESULTS = previousPath;
+  }
 }
