@@ -71,6 +71,13 @@
           "order": 206
         },
         {
+          "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#removeDirectoryDurably:73928a4a1ca47a7e4d7a178459b23b56",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/@types/node/fs.d.ts#fs.rmSync",
+          "order": 207
+        },
+        {
           "candidateId": "action:packages/storage:packages/storage/src/durable-file.ts#removeFileDurably.remove:fe2dd164e2953bc3a73ed350f9390bac",
           "route": "daemon-local-state",
           "role": "technical-port",

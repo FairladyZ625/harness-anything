@@ -233,6 +233,8 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "daemon-fleet-edge-sync": "host_admin_forbidden",
   "daemon-fleet-edge-repoint": "host_admin_forbidden",
   "daemon-fleet-edge-prefetch": "host_admin_forbidden",
+  "daemon-fleet-edge-backup-pull": "host_admin_forbidden",
+  "daemon-fleet-edge-backup-restore": "host_admin_forbidden",
   "provider-create": "host_admin_forbidden",
   "provider-update": "host_admin_forbidden",
   "provider-delete": "host_admin_forbidden",

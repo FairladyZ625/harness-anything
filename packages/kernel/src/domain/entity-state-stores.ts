@@ -1029,6 +1029,7 @@ const storesByKind: Readonly<Record<string, readonly StateStoreDeclaration[]>> =
     ),
   ],
   settings: [
+    ...physicalStoresForKind("settings"),
     canonical("settings.events", "settings-event/v1", "packages/kernel/src/domain/settings-event.ts", [
       "settings.state",
     ]),

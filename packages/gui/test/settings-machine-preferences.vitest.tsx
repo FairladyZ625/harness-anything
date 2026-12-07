@@ -202,7 +202,11 @@ describe("settings distinguish machine preferences from repository governance", 
       editControls
         .filter((control) => !control.disabled)
         .every((control) =>
-          Array.from(localFields).some((field) => control.dataset.testid?.startsWith(`settings-${field}-`)),
+          Array.from(localFields).some(
+            (field) =>
+              control.dataset.testid?.startsWith(`settings-${field}-`) ||
+              (control.getAttribute("role") === "switch" && control.getAttribute("aria-label") === field),
+          ),
         ),
     ).toBe(true);
   });

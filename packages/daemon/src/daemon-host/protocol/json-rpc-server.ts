@@ -317,6 +317,8 @@ export function createJsonRpcProtocolServer(options: {
       method === "daemon.stop" ||
       method === "daemon.nodeAutoClaim.configure" ||
       method === "daemon.edgeAutoUpgrade.configure" ||
+      method === "daemon.fleet.edge.backup.pull" ||
+      method === "daemon.fleet.edge.backup.restore" ||
       method === "daemon.fleet.edge.sync";
     if (daemonControl && executionCredential !== undefined)
       return reply(method, protocolFailure(method, executionCredentialRejected()));
@@ -616,6 +618,22 @@ export function createJsonRpcProtocolServer(options: {
         repo = params.repo.repoId;
       try {
         return reply(method, await options.host.runtimeInstanceAuth(repo, method, params.payload, options.authContext));
+      } catch (error) {
+        return reply(method, protocolFailure(method, error));
+      }
+    }
+    if (method === "daemon.fleet.edge.backup.pull" || method === "daemon.fleet.edge.backup.restore") {
+      try {
+        return reply(
+          method,
+          await options.host.fleet.edgeDisasterBackup(
+            {
+              ...params.payload,
+              operation: method === "daemon.fleet.edge.backup.pull" ? "pull" : "restore",
+            },
+            { ...options.authContext, connectionSignal: readSignal },
+          ),
+        );
       } catch (error) {
         return reply(method, protocolFailure(method, error));
       }

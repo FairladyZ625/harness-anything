@@ -117,6 +117,23 @@ test(
       initialCenterYaml = readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8"),
       twoSettings = readFileSync(resolveHarnessLayout(two.edgeRoot).settingsLocalPath, "utf8"),
       initialRevision = f.eventCount();
+    const backupSettingsFile = resolveHarnessLayout(one.edgeRoot).settingsLocalPath;
+    const beforeBackup = readFileSync(backupSettingsFile, "utf8");
+    const noKey = await one.command({ kind: "settings-update", fleetBackupEnabled: true });
+    assert.equal(noKey.outcome, "op_rejected", JSON.stringify(noKey));
+    assert.equal(noKey.code, "invalid_field", JSON.stringify(noKey));
+    assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
+    const mixed = await one.command({ kind: "settings-update", fleetBackupEnabled: false, reviewReturnBudget: 3 });
+    assert.equal(mixed.outcome, "op_rejected");
+    assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
+    const backup = await one.command({
+      kind: "settings-update",
+      fleetBackupEnabled: true,
+      fleetBackupEncryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY",
+    });
+    assert.equal(backup.outcome, "applied", JSON.stringify(backup));
+    const expectedBackup = { enabled: true, retentionCount: 3, encryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY" };
+    assert.deepEqual(JSON.parse(readFileSync(backupSettingsFile, "utf8")).fleetBackup, expectedBackup);
     assert.ok(existsSync(done));
     assert.ok(existsSync(two.file("task_done_mirror")));
     assert.equal(
@@ -139,6 +156,7 @@ test(
       centerYaml = readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8");
     await catchUpReplica({ ...f.peer("node-one"), viewRoot: nextView, diskQuotaBytes: 64 * 1024 * 1024 });
     applyFleetMirrorCut(nextView, "lease-repo", one.edgeRoot, "pull");
+    assert.deepEqual(JSON.parse(readFileSync(backupSettingsFile, "utf8")).fleetBackup, expectedBackup);
     assert.equal(existsSync(done), false, "a later full replica pull must not restore skipped done files");
     assert.equal(
       (await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" })).outcome,
