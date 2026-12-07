@@ -42,6 +42,10 @@ import {
   syncFile,
   openFleetStorage,
   type BaseBackupArchive,
+  type BaseBackupFormat,
+  type BaseBackupMode,
+  type ReplicationPosition,
+  type WriterEpochLease,
 } from "@harness-anything/storage";
 import { runtimeErrorCode, runtimeErrorMessage } from "../../runtime-engine/runtime-spawn-errors.ts";
 import {
@@ -77,8 +81,15 @@ import {
   createCenterNodePrincipals,
   centerMovedFleetFault,
   openCenterRelocationEpochs,
+  readListenerCenterMigrating,
   readListenerCenterRelocated,
 } from "./center-listener-relocation.ts";
+import {
+  createCenterSnapshotWarmer,
+  DEFAULT_SNAPSHOT_WARM_INITIAL_DELAY_MS,
+  DEFAULT_SNAPSHOT_WARM_INTERVAL_MS,
+  DEFAULT_SNAPSHOT_WARM_LAG_REVISIONS,
+} from "./center-snapshot-warmer.ts";
 import type { Delivery, FleetCenterOptions, FleetTlsCenter, SessionWindow } from "./center-types.ts";
 import { FleetFault } from "./center-types.ts";
 import type { FleetFrameV1 } from "./command-protocol.ts";
@@ -471,6 +482,186 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     cached.queueStatus = status;
     for (const listener of cached.queueListeners.values()) listener(status);
   };
+  const startCachedBackupBuild = (input: {
+    readonly repoId: string;
+    readonly mode: BaseBackupMode;
+    readonly format: BaseBackupFormat;
+    readonly segmentRevision: number | null;
+    readonly cacheKey: string;
+    readonly history: string;
+    readonly owned: WriterEpochLease;
+    readonly initialUsers: number;
+    readonly initialListenerNodeId?: string;
+    readonly publishImmediately: boolean;
+    readonly superseding?: CachedBackup;
+    readonly readPosition: () => ReplicationPosition;
+  }): CachedBackup => {
+    const {
+      repoId,
+      mode,
+      format,
+      segmentRevision,
+      cacheKey,
+      history,
+      owned,
+      initialUsers,
+      initialListenerNodeId,
+      publishImmediately,
+      superseding,
+      readPosition,
+    } = input;
+    let resolveArchive!: (archive: BaseBackupArchive) => void, rejectArchive!: (error: unknown) => void;
+    const snapshotId = randomUUID();
+    const archive = new Promise<BaseBackupArchive>((resolve, reject) => {
+      resolveArchive = resolve;
+      rejectArchive = reject;
+    });
+    // Background warm builds start with initialUsers = 0; prevent unhandled rejections on abort/failure.
+    void archive.catch(() => undefined);
+    const directory = path.join(backupsRoot, repoId, snapshotId),
+      cachedArchive: CachedBackup = {
+        snapshotId,
+        repoId,
+        mode,
+        format,
+        segmentRevision,
+        archive,
+        directory,
+        controller: new AbortController(),
+        queueListeners: new Map(),
+        users: initialUsers,
+        building: true,
+        retired: false,
+        acked: false,
+        createdAtMs: Date.now(),
+        expiresAtMs: Date.now() + snapshotPinTtlMs,
+        size: 0,
+        positionHistory: history,
+        positionSequence: null,
+        positionRevision: null,
+        queueStatus: null,
+        releaseRetention: () => undefined,
+      };
+    if (initialListenerNodeId !== undefined) listenForBackupQueue(cachedArchive, initialListenerNodeId, repoId);
+    if (publishImmediately) backupCache.set(cacheKey, cachedArchive);
+    let releaseBuild: ((completed?: boolean) => void) | undefined,
+      completed = false;
+    void (async () => {
+      const buildSignal = AbortSignal.any([closing.signal, cachedArchive.controller.signal]);
+      releaseBuild = await acquireBaseBackupForRepo(backupBuildQueue, repoId, buildSignal, (status) =>
+        reportBackupQueue(cachedArchive, status),
+      );
+      buildSignal.throwIfAborted();
+      reportBackupQueue(cachedArchive, null);
+      pinBackupRetention(cachedArchive, readPosition());
+      return options.host.replica(repoId).backup(
+        {
+          directory,
+          mode,
+          format,
+          ...(options.replicationHotSetThresholdBytes !== undefined
+            ? { hotSetThresholdBytes: options.replicationHotSetThresholdBytes }
+            : {}),
+          writerEpochFence: {
+            schema: "harness-writer-epoch-fence/v1",
+            stateRoot: options.writerEpochStateRoot ?? options.stateRoot,
+            repoId,
+            epoch: owned.epoch,
+            holderId: owned.holderId,
+          },
+          sqliteBaseBackupCacheDirectory: centerSqliteBaseBackupCacheDirectory(options.stateRoot, repoId),
+          deferSqliteBaseBackupCachePublish: true,
+        },
+        buildSignal,
+      );
+    })()
+      .then(async (built) => {
+        const createdAtMs = Date.now();
+        const expiresAtMs = createdAtMs + snapshotPinTtlMs;
+        const builtWithSegment: BaseBackupArchive = segmentRevision !== null ? { ...built, segmentRevision } : built;
+        cachedArchive.size = builtWithSegment.size;
+        cachedArchive.positionHistory = builtWithSegment.metadata.position.history;
+        cachedArchive.positionSequence = builtWithSegment.metadata.position.sequence;
+        cachedArchive.positionRevision = builtWithSegment.metadata.position.revision;
+        cachedArchive.createdAtMs = createdAtMs;
+        cachedArchive.expiresAtMs = expiresAtMs;
+        const pinRecord = buildSnapshotPinRecord({
+          snapshotId,
+          repoId,
+          mode,
+          format,
+          segmentRevision,
+          built: builtWithSegment,
+          createdAtMs,
+          expiresAtMs,
+        });
+        await writeHostEnvironmentFile("fleetSnapshotPin", directory, JSON.stringify(pinRecord));
+        if (cachedArchive.retired) {
+          resolveArchive(builtWithSegment);
+          return;
+        }
+        completed = true;
+        pinnedSnapshots.set(snapshotId, cachedArchive);
+        if (!publishImmediately) {
+          const currentEntry = backupCache.get(cacheKey);
+          if (currentEntry === undefined || currentEntry === superseding) backupCache.set(cacheKey, cachedArchive);
+        }
+        resolveArchive(builtWithSegment);
+        if (superseding && superseding !== cachedArchive && !superseding.building && superseding.users === 0) {
+          retireBackup(superseding);
+        }
+        evictSnapshotsIfNeeded();
+      })
+      .catch((error: unknown) => {
+        rejectArchive(error);
+        retireBackup(cachedArchive);
+      })
+      .finally(() => {
+        cachedArchive.building = false;
+        releaseBuild?.(completed);
+        if (cachedArchive.users === 0) {
+          if (cachedArchive.format === "v4") cachedArchive.releaseRetention();
+          if (!completed) retireBackup(cachedArchive);
+          else retireIdleBackupIfStale(cachedArchive, Date.now());
+        }
+      });
+    return cachedArchive;
+  };
+  const snapshotWarmer = createCenterSnapshotWarmer({
+    enabled: options.replicationSnapshotWarmEnabled ?? true,
+    initialDelayMs: options.replicationSnapshotWarmInitialDelayMs ?? DEFAULT_SNAPSHOT_WARM_INITIAL_DELAY_MS,
+    intervalMs: options.replicationSnapshotWarmIntervalMs ?? DEFAULT_SNAPSHOT_WARM_INTERVAL_MS,
+    warmLagRevisions: options.replicationSnapshotWarmLagRevisions ?? DEFAULT_SNAPSHOT_WARM_LAG_REVISIONS,
+    boundaryRevisions: segmentBoundaryRevisions,
+    retentionWindowCommits,
+    snapshotPinTtlMs,
+    snapshotMaxPins,
+    snapshotMaxBytes,
+    signal: closing.signal,
+    isDraining: () => options.buildDraining?.() ?? false,
+    listEligibleRepoIds: () =>
+      (options.host?.status?.().repos ?? [])
+        .filter(
+          (repo) =>
+            repo.state === "attached" &&
+            (repo.mode === undefined || repo.mode === "local" || repo.mode === "remote-center") &&
+            readListenerCenterRelocated(options, repo.repoId) === null &&
+            readListenerCenterMigrating(options, repo.repoId) === null,
+        )
+        .map((repo) => repo.repoId),
+    readReplicationHead,
+    getCachedBackup: (cacheKey) => backupCache.get(cacheKey),
+    isWalAvailable: (cached) => readCachedBackupWalStatus(cached) === "available",
+    retireBackup,
+    evictSnapshotsIfNeeded: () => evictSnapshotsIfNeeded(),
+    startWarmBuild: (warmInput) =>
+      startCachedBackupBuild({
+        ...warmInput,
+        owned: ownedEpochFor(warmInput.repoId),
+        initialUsers: 0,
+        readPosition: () => readReplicationHead(warmInput.repoId),
+      }),
+  });
   const onReplicationStart = async (
     nodeId: string,
     accessToken: string | undefined,
@@ -683,109 +874,19 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
             }
           }
         }
-        let resolveArchive!: (archive: BaseBackupArchive) => void, rejectArchive!: (error: unknown) => void;
-        const snapshotId = randomUUID();
-        const archive = new Promise<BaseBackupArchive>((resolve, reject) => {
-            resolveArchive = resolve;
-            rejectArchive = reject;
-          }),
-          directory = path.join(backupsRoot, frame.repoId, snapshotId),
-          cachedArchive: CachedBackup = {
-            snapshotId,
-            repoId: frame.repoId,
-            mode,
-            format,
-            segmentRevision,
-            archive,
-            directory,
-            controller: new AbortController(),
-            queueListeners: new Map(),
-            users: 1,
-            building: true,
-            retired: false,
-            acked: false,
-            createdAtMs: Date.now(),
-            expiresAtMs: Date.now() + snapshotPinTtlMs,
-            size: 0,
-            positionHistory: lease.history,
-            positionSequence: null,
-            positionRevision: null,
-            queueStatus: null,
-            releaseRetention: () => undefined,
-          };
-        listenForBackupQueue(cachedArchive, nodeId, frame.repoId);
-        backupCache.set(cacheKey, cachedArchive);
-        let releaseBuild: ((completed?: boolean) => void) | undefined,
-          completed = false;
-        void (async () => {
-          const buildSignal = AbortSignal.any([closing.signal, cachedArchive.controller.signal]);
-          releaseBuild = await acquireBaseBackupForRepo(backupBuildQueue, frame.repoId, buildSignal, (status) =>
-            reportBackupQueue(cachedArchive, status),
-          );
-          buildSignal.throwIfAborted();
-          reportBackupQueue(cachedArchive, null);
-          pinBackupRetention(cachedArchive, store.replicationPosition());
-          return options.host.replica(frame.repoId).backup(
-            {
-              directory,
-              mode,
-              format,
-              ...(options.replicationHotSetThresholdBytes !== undefined
-                ? { hotSetThresholdBytes: options.replicationHotSetThresholdBytes }
-                : {}),
-              writerEpochFence: {
-                schema: "harness-writer-epoch-fence/v1",
-                stateRoot: options.writerEpochStateRoot ?? options.stateRoot,
-                repoId: frame.repoId,
-                epoch: owned.epoch,
-                holderId: owned.holderId,
-              },
-              sqliteBaseBackupCacheDirectory: centerSqliteBaseBackupCacheDirectory(options.stateRoot, frame.repoId),
-              deferSqliteBaseBackupCachePublish: true,
-            },
-            buildSignal,
-          );
-        })()
-          .then(async (built) => {
-            const createdAtMs = Date.now();
-            const expiresAtMs = createdAtMs + snapshotPinTtlMs;
-            const builtWithSegment: BaseBackupArchive =
-              segmentRevision !== null ? { ...built, segmentRevision } : built;
-            cachedArchive.size = builtWithSegment.size;
-            cachedArchive.positionHistory = builtWithSegment.metadata.position.history;
-            cachedArchive.positionSequence = builtWithSegment.metadata.position.sequence;
-            cachedArchive.positionRevision = builtWithSegment.metadata.position.revision;
-            cachedArchive.createdAtMs = createdAtMs;
-            cachedArchive.expiresAtMs = expiresAtMs;
-            const pinRecord = buildSnapshotPinRecord({
-              snapshotId,
-              repoId: frame.repoId,
-              mode,
-              format,
-              segmentRevision,
-              built: builtWithSegment,
-              createdAtMs,
-              expiresAtMs,
-            });
-            await writeHostEnvironmentFile("fleetSnapshotPin", directory, JSON.stringify(pinRecord));
-            completed = true;
-            pinnedSnapshots.set(snapshotId, cachedArchive);
-            resolveArchive(builtWithSegment);
-            evictSnapshotsIfNeeded();
-          })
-          .catch((error: unknown) => {
-            rejectArchive(error);
-            retireBackup(cachedArchive);
-          })
-          .finally(() => {
-            cachedArchive.building = false;
-            releaseBuild?.(completed);
-            if (cachedArchive.users === 0) {
-              if (cachedArchive.format === "v4") cachedArchive.releaseRetention();
-              if (!completed) retireBackup(cachedArchive);
-              else retireIdleBackupIfStale(cachedArchive, Date.now());
-            }
-          });
+        const cachedArchive = startCachedBackupBuild({
+          repoId: frame.repoId,
+          mode,
+          format,
+          segmentRevision,
+          cacheKey,
+          history: lease.history,
+          owned,
+          initialUsers: 1,
+          initialListenerNodeId: nodeId,
+          publishImmediately: true,
+          readPosition: () => store.replicationPosition(),
+        });
         try {
           const built = await awaitWithSignal(cachedArchive.archive, backupSignal);
           return attachBackupUser(cachedArchive, built, 0);
@@ -1678,8 +1779,9 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     connections.add(socket);
     socket.once("close", () => connections.delete(socket));
   });
-  const closeResources = () =>
-    closeFleetListenerResources({
+  const closeResources = async () => {
+    snapshotWarmer.stop();
+    await closeFleetListenerResources({
       server,
       closing,
       backupBuildQueue,
@@ -1688,6 +1790,8 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       drainAndCloseWriterEpochs,
       replicationSlots,
     });
+    await snapshotWarmer.close();
+  };
   let address: Awaited<ReturnType<typeof bindTlsServer>>;
   try {
     address = await bindTlsServer(server, options.port ?? 0, options.hostname ?? "127.0.0.1");
@@ -1695,6 +1799,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     await closeResources();
     throw error;
   }
+  snapshotWarmer.start();
   let closed = false;
   return {
     port: address.port,
