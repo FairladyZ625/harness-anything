@@ -44,8 +44,8 @@ const GET_ENTITY_SQL = [
 
 export function projectEmbeddedCanonicalEntities(db: DatabaseSync, event: CanonicalEventV1): void {
   for (const contract of entityKindContracts)
-    for (const projection of interpretEmbeddedReplayProjections(contract, event, (entityId, value) =>
-      markEntityProjectionUninterpretable(db, contract.kind, entityId, event.workspaceRevision, value),
+    for (const projection of interpretEmbeddedReplayProjections(contract, event, (entityId, value, ownerId) =>
+      markEntityProjectionUninterpretable(db, contract.kind, entityId, event.workspaceRevision, value, ownerId),
     ))
       writeEntityProjection(db, projection, "current", projection.workspaceRevision);
 }
@@ -183,9 +183,20 @@ export function markEntityProjectionUninterpretable(
   entityId: string,
   workspaceRevision: number,
   value: unknown,
+  ownerId: string | null = null,
 ): void {
   const record = value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
-  runSql(db, UPSERT_ENTITY_SQL, entityKind, entityId, "", workspaceRevision, "unknown", null, canonicalJson(record));
+  runSql(
+    db,
+    UPSERT_ENTITY_SQL,
+    entityKind,
+    entityId,
+    ownerId ?? "",
+    workspaceRevision,
+    "unknown",
+    null,
+    canonicalJson(record),
+  );
 }
 
 function entityProjectionRow(row: Readonly<Record<string, unknown>>): EntityProjectionRow {

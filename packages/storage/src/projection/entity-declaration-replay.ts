@@ -29,9 +29,10 @@ export function interpretEmbeddedReplayProjections(
     readonly type: string;
     readonly opId: string;
     readonly workspaceRevision: number;
+    readonly taskId?: string;
     readonly payload: unknown;
   },
-  onIncompatible?: (entityId: string, value: unknown) => void,
+  onIncompatible?: (entityId: string, value: unknown, ownerId: string | null) => void,
 ): readonly InterpretedEntityProjection[] {
   if (contract.canonicalProjection === null) return [];
   if (!isRecord(event.payload)) throw new Error(`${event.schema}/${event.type} payload must be an object`);
@@ -66,12 +67,25 @@ export function interpretEmbeddedReplayProjections(
       return [interpretEntityProjection(contract, value, event.workspaceRevision, `event:${event.opId}`)!];
     const entity = interpretReplayDeclaration(contract, value, identity);
     if (entity === null) {
-      onIncompatible?.(identity, value);
+      onIncompatible?.(identity, value, incompatibleOwnerId(contract, event, value));
       return [];
     }
     const projectionValue = deriveEntityProjection(contract, entity, event.workspaceRevision, `event:${event.opId}`);
     return projectionValue === null ? [] : [projectionValue];
   });
+}
+
+function incompatibleOwnerId(
+  contract: EntityKindContract,
+  event: { readonly taskId?: string },
+  value: unknown,
+): string | null {
+  const ownerField = contract.canonicalProjection?.row.ownerField ?? null;
+  if (ownerField === null) return null;
+  const recordOwner = isRecord(value) ? value[ownerField] : null;
+  if (typeof recordOwner === "string" && recordOwner.length > 0) return recordOwner;
+  if (ownerField === "taskId" && typeof event.taskId === "string" && event.taskId.length > 0) return event.taskId;
+  return null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
