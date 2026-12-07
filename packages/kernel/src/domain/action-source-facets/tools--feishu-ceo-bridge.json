@@ -1,0 +1,17 @@
+{
+  "sources": {
+    "package-assets-build": [
+      {
+        "candidateId": "action:tools:tools/feishu-ceo-bridge.mjs#createBridgeRouter.rememberEventId:0c11a1856d937bd54a10805389661182",
+        "route": "package-assets-build",
+        "role": "support"
+      },
+      {
+        "candidateId": "action:tools:tools/feishu-ceo-bridge.mjs#spawnWinCmd.child:175c8ebbe15f9537a31ca7275c3ce825",
+        "route": "package-assets-build",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/child_process.d.ts#child_process.spawn"
+      }
+    ]
+  }
+}
