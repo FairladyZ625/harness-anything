@@ -50,7 +50,9 @@ export function completionSettlement(
     state = `${snapshot.task?.status ?? "missing"}/${snapshot.task?.currentNode ?? "missing"}`;
   return {
     ...receipt,
-    ...(receipt.outcome === "pending" || receipt.outcome === "indeterminate" ? { unmetCriteria: [] } : {}),
+    ...(receipt.outcome === "pending" || receipt.outcome === "indeterminate" || stoppedAt !== "complete-settlement"
+      ? { unmetCriteria: [] }
+      : {}),
     taskId: snapshot.task?.taskId,
     executionId,
     reviewId: selectedReviewId(snapshot, executionId),
