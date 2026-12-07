@@ -427,7 +427,7 @@ function evaluateTaskSubmissionCircuitBreaker(
     reviews: snapshot.reviews,
     returnBudget,
     currentSubmittedExecutionId,
-    nowIso: cell.now(),
+    nowIso: typeof cell.now === "function" ? cell.now() : new Date().toISOString(),
     window: submissionCircuitBreakerWindowFromSettings(settings?.review),
   });
 }

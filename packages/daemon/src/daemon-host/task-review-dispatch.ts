@@ -117,7 +117,7 @@ function cutSubmissionCircuitBreaker(
     reviews: snapshot.reviews,
     returnBudget,
     currentSubmittedExecutionId: executionId,
-    nowIso: cell.now(),
+    nowIso: typeof cell.now === "function" ? cell.now() : new Date().toISOString(),
     window: submissionCircuitBreakerWindowFromSettings(settings?.review),
   });
 }
