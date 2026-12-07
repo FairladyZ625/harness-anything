@@ -2426,6 +2426,13 @@
           "order": 591
         },
         {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-transport.ts#serve.handleReplicationFrame:91b1aa8846e34f96391d27650b173ce1",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+          "order": 579
+        },
+        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-transport.ts#serve.replicationPeer.send:c0622be4ccfcfd58de108cb938648dde",
           "route": "daemon-local-state",
           "role": "technical-port",
@@ -2473,13 +2480,6 @@
           "role": "technical-port",
           "port": "packages/daemon/src/daemon-host/fleet/center-transport.ts#serve.enqueue",
           "order": 580
-        },
-        {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-transport.ts#serve:91b1aa8846e34f96391d27650b173ce1",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
-          "order": 579
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/center-transport.ts#serve:c2610f32074b954b9c46b7ebd1090614",

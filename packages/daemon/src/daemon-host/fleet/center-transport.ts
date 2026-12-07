@@ -39,6 +39,8 @@ import {
 import { encodeFleetFrames, FleetTransferAssembler, FleetTransferError } from "./command-transfer.ts";
 import {
   parseReplicationFrame,
+  REPLICATION_MANIFEST_FRAME_BYTES,
+  ReplicationDecoder,
   serializeReplicationFrame,
   serializeReplicationWireFrame,
   type ReplicationFrame,
@@ -210,6 +212,7 @@ export async function serve(
     helloAdmitted();
     disconnected.abort();
     transfers.reset();
+    pendingReplicationChunks.length = 0;
   });
   let nodeId: string | null = null,
     accessToken: string | undefined,
@@ -223,6 +226,8 @@ export async function serve(
     readonly totalBytes: number;
   }) => void = () => undefined;
   let pendingReplicationStart: Extract<ReplicationFrame, { readonly type: "replica.start" }> | null = null;
+  const pendingReplicationChunks: Buffer[] = [];
+  let pendingReplicationBytes = 0;
   let replicationMode = false,
     replicationStarted = false,
     replicationSuperseded = false,
@@ -277,8 +282,17 @@ export async function serve(
   });
   const replicationFrames: ReplicationFrame[] = [];
   const replicationWaiters: ((frame: ReplicationFrame) => void)[] = [];
+  const handleReplicationFrame = (frame: ReplicationFrame): void => {
+    if (frame.type === "replica.failure")
+      recordFailure(Object.assign(new Error(frame.message), { code: frame.code }), frame.code);
+    notifyInboundActivity();
+    const waiter = replicationWaiters.shift();
+    if (waiter) waiter(frame);
+    else replicationFrames.push(frame);
+  };
   const sessionCapabilities = new Set<string>();
   const reader = new FleetUtf8LineDecoder(),
+    replicationDecoder = new ReplicationDecoder(),
     transfers = new FleetTransferAssembler({
       direction: "request",
       reserve: (repoId, bytes) => {
@@ -573,7 +587,14 @@ export async function serve(
         replicaStatus.clearActivity({ nodeId: node, repoId: frame.repoId });
       }
     });
-    replicationFrames.push(frame);
+    replicationFrames.unshift(frame);
+    if (pendingReplicationChunks.length > 0) {
+      const queued = pendingReplicationChunks.splice(0);
+      pendingReplicationBytes = 0;
+      for (const buffered of queued) {
+        for (const bufferedFrame of replicationDecoder.push(buffered)) handleReplicationFrame(bufferedFrame);
+      }
+    }
     if (!options.onReplicationStart) {
       socket.destroy(new FleetFault("replication_unavailable", "Replication is unavailable."));
       return;
@@ -611,9 +632,26 @@ export async function serve(
     // A cut session stops processing: lines still buffered on it never reach a handler.
     if (socket.destroyed || retirementRequest) return;
     try {
-      for (const line of reader.push(chunk)) {
-        let looksReplication = replicationMode;
-        if (!looksReplication) {
+      let offset = 0;
+      while (offset < chunk.length) {
+        if (replicationMode) {
+          for (const frame of replicationDecoder.push(chunk.subarray(offset))) handleReplicationFrame(frame);
+          return;
+        }
+        if (pendingReplicationStart !== null) {
+          const tail = Buffer.from(chunk.subarray(offset));
+          pendingReplicationBytes += tail.byteLength;
+          if (pendingReplicationBytes > REPLICATION_MANIFEST_FRAME_BYTES)
+            throw new Error(`replication pending frame exceeds capacity; frameBytes=${pendingReplicationBytes}`);
+          pendingReplicationChunks.push(tail);
+          return;
+        }
+        const newline = chunk.indexOf(0x0a, offset);
+        const end = newline < 0 ? chunk.length : newline + 1;
+        const slice = chunk.subarray(offset, end);
+        offset = end;
+        for (const line of reader.push(slice)) {
+          let looksReplication = false;
           try {
             const candidate = JSON.parse(line) as { type?: unknown; repoId?: unknown };
             looksReplication = candidate.type === "replica.start" && typeof candidate.repoId === "string";
@@ -621,89 +659,82 @@ export async function serve(
             consumeKnownError(error);
             looksReplication = false;
           }
-        }
-        if (looksReplication) {
-          const frame = parseReplicationFrame(line);
-          if (frame.type === "replica.failure")
-            recordFailure(Object.assign(new Error(frame.message), { code: frame.code }), frame.code);
-          if (frame.type === "replica.start" && !replicationMode) {
-            if (nodeId === null) {
-              // The Fleet hello and replication start may arrive in one TCP
-              // chunk. Hold the start until hello authentication completes;
-              // runWalSender consumes it from the peer queue after admission.
-              pendingReplicationStart = frame;
-              return;
+          if (looksReplication) {
+            const frame = parseReplicationFrame(line);
+            if (frame.type === "replica.start") {
+              if (nodeId === null) {
+                // The Fleet hello and replication start may arrive in one TCP
+                // chunk. Hold the start until hello authentication completes;
+                // runWalSender consumes it from the peer queue after admission.
+                pendingReplicationStart = frame;
+                continue;
+              }
+              void startReplication(nodeId, frame).catch((error) => {
+                if (!replicationSuperseded) recordFailure(error, "replication_failed");
+                socket.destroy(error instanceof Error ? error : new Error(String(error)));
+              });
             }
-            void startReplication(nodeId, frame).catch((error) => {
-              if (!replicationSuperseded) recordFailure(error, "replication_failed");
-              socket.destroy(error instanceof Error ? error : new Error(String(error)));
-            });
-          } else if (replicationMode) {
-            notifyInboundActivity();
-            const waiter = replicationWaiters.shift();
-            if (waiter) waiter(frame);
-            else replicationFrames.push(frame);
-          }
-        } else {
-          let parsed: FleetFrameV1;
-          try {
-            parsed = parseFleetFrame(line);
-          } catch (error) {
-            recordFailure(error, "invalid_frame");
-            let messageId = "invalid";
+          } else {
+            let parsed: FleetFrameV1;
             try {
-              const candidate = JSON.parse(line) as { messageId?: unknown };
-              if (typeof candidate.messageId === "string") messageId = candidate.messageId;
-            } catch (parseError) {
-              consumeKnownError(parseError);
+              parsed = parseFleetFrame(line);
+            } catch (error) {
+              recordFailure(error, "invalid_frame");
+              let messageId = "invalid";
+              try {
+                const candidate = JSON.parse(line) as { messageId?: unknown };
+                if (typeof candidate.messageId === "string") messageId = candidate.messageId;
+              } catch (parseError) {
+                consumeKnownError(parseError);
+              }
+              void enqueue(
+                immediate({
+                  schema: "fleet.error/v1",
+                  messageId: mid(messageId, "invalid-frame"),
+                  inReplyTo: messageId,
+                  code: "invalid_frame",
+                  message: error instanceof Error ? error.message : String(error),
+                  retryable: daemonProtocolFleetPolicy.defaultValue.fleet.invalidFrameRetryable,
+                  resumeOffset: null,
+                }),
+              ).catch((enqueueError) => consumeKnownError(enqueueError));
+              continue;
             }
-            void enqueue(
-              immediate({
-                schema: "fleet.error/v1",
-                messageId: mid(messageId, "invalid-frame"),
-                inReplyTo: messageId,
-                code: "invalid_frame",
-                message: error instanceof Error ? error.message : String(error),
-                retryable: daemonProtocolFleetPolicy.defaultValue.fleet.invalidFrameRetryable,
-                resumeOffset: null,
-              }),
-            ).catch((enqueueError) => consumeKnownError(enqueueError));
-            continue;
-          }
-          let frame: FleetFrameV1 | null;
-          try {
-            frame = transfers.push(parsed);
-          } catch (error) {
-            if (!(error instanceof FleetTransferError)) {
-              consumeKnownError(error);
-              throw error;
+            let frame: FleetFrameV1 | null;
+            try {
+              frame = transfers.push(parsed);
+            } catch (error) {
+              if (!(error instanceof FleetTransferError)) {
+                consumeKnownError(error);
+                throw error;
+              }
+              void enqueue(
+                immediate({
+                  schema: "fleet.error/v1",
+                  messageId: mid(error.correlationId, "transfer-error"),
+                  inReplyTo: error.correlationId,
+                  code: error.code,
+                  message: error.message,
+                  retryable: error.retryable,
+                  resumeOffset: null,
+                }),
+              ).catch((enqueueError) => {
+                consumeKnownError(enqueueError);
+              });
+              continue;
             }
-            void enqueue(
-              immediate({
-                schema: "fleet.error/v1",
-                messageId: mid(error.correlationId, "transfer-error"),
-                inReplyTo: error.correlationId,
-                code: error.code,
-                message: error.message,
-                retryable: error.retryable,
-                resumeOffset: null,
-              }),
-            ).catch((enqueueError) => {
-              consumeKnownError(enqueueError);
-            });
-            continue;
+            if (frame !== null)
+              void dispatch(frame).catch((error: unknown) => {
+                // dispatch is fire-and-forget; a peer closing during an error reply is a normal session end.
+                if (!peerDisconnected(socket, error))
+                  (options.onError ?? ((entry) => console.error("[fleet-center] dispatch failed", entry)))({
+                    nodeId,
+                    // A failed error reply belongs to the session, not to the handled request.
+                    messageId: null,
+                    error,
+                  });
+              });
           }
-          if (frame !== null)
-            void dispatch(frame).catch((error: unknown) => {
-              // dispatch is fire-and-forget; a peer closing during an error reply is a normal session end.
-              if (!peerDisconnected(socket, error))
-                (options.onError ?? ((entry) => console.error("[fleet-center] dispatch failed", entry)))({
-                  nodeId,
-                  // A failed error reply belongs to the session, not to the handled request.
-                  messageId: null,
-                  error,
-                });
-            });
         }
       }
     } catch (error) {
@@ -714,7 +745,8 @@ export async function serve(
   });
   socket.on("end", () => {
     try {
-      reader.finish();
+      if (replicationMode) replicationDecoder.finish();
+      else reader.finish();
     } catch (error) {
       consumeKnownError(error);
       recordFailure(error, "invalid_frame");
