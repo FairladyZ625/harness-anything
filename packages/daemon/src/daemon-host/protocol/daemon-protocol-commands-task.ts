@@ -71,7 +71,6 @@ const advancedTaskLifecycleIngresses = new Set([
   "task-review-execution",
   "task-respond-review",
   "task-rework",
-  "task-review-consent",
 ]);
 
 /**
@@ -131,14 +130,19 @@ function taskActionProtocolCommand(action: GeneratedTaskActionProtocolDeclaratio
 }
 
 export const derivedTaskActionProtocolCommands = Object.freeze(
-  generatedTaskActionProtocolDeclarations.map(taskActionProtocolCommand),
+  generatedTaskActionProtocolDeclarations.map((action) => ({
+    ...taskActionProtocolCommand(action),
+    ...(action.execution?.ingress === "task-review-consent" ? { internal: true } : {}),
+  })),
 );
 
 export const taskActionHelpRows = Object.freeze(
-  generatedTaskActionProtocolDeclarations.map((action) => {
-    const { usage, summary, help } = taskActionProtocolCommand(action);
-    return Object.freeze({ usage, summary, help });
-  }),
+  generatedTaskActionProtocolDeclarations
+    .filter((action) => action.execution?.ingress !== "task-review-consent")
+    .map((action) => {
+      const { usage, summary, help } = taskActionProtocolCommand(action);
+      return Object.freeze({ usage, summary, help });
+    }),
 );
 
 export const taskExecutionProtocolCommands = Object.freeze([

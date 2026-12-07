@@ -189,14 +189,15 @@ ha gui
 ## Task branch publishing and direct-push protection
 
 A task whose output is a repository change runs in a Harness-managed worktree
-on the branch named after the task. The dispatched worker commits there, submits
-the delivery, then uses `ha task push` to publish the branch and PR through the
-daemon-held credential. Terminal settlement uses the same publication port:
+on the branch named after the task. The dispatched worker commits and submits
+the delivery. The owner advances review and completion with `ha task complete`.
+Publish the submitted branch and PR through the daemon-held credential:
 
 ```bash
-ha task submit <task-id>      # freeze the delivery before publication
+ha task submit <task-id>      # freeze the worker delivery
 ha task push <task-id> --body-file <path> # create/update the PR with repository-authored Markdown
 gh pr checks <task-id> --watch  # block until the PR head's checks settle
+ha task complete <task-id>    # resume owner review and closeout
 ```
 
 Pending checks are never read as green. A reviewer confirms with
@@ -296,13 +297,13 @@ value, and a retry command. Use these state rules when recovering:
 
 | Code                                    | Condition                                                        | Recovery                                                                                                                                                             |
 | --------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `invalid_submission`                    | The closeout document cannot produce a valid submission          | Fix the named `closeout.md` section, then retry `ha task submit <task-id>`.                                                                                          |
+| `invalid_submission`                    | The closeout document cannot produce a valid submission          | Fix the named `closeout.md` section, then retry `ha task complete <task-id>`.                                                                                        |
 | `invalid_runtime_mission`               | `--mission` was given a path or invalid id                       | Use a bare lowercase id. Publish the text with `ha task artifact add <task-id> --source <file> --destination artifacts/missions/<name>.md`; update the mission file already in the task package with `ha doc sync --submit --path <task-package>/artifacts/missions/<name>.md`; retry `ha agent run <agent> --task <task-id> --mission <name>`. |
 | `invalid_proof` from `declare-executor` | The execution is not `submitted/review` with `executor=none`     | An assigned submitted execution proceeds with `ha task review-execution`; only an unassigned one uses `ha task declare-executor`.                                    |
 | `executor_binding_invalid`              | The claimed executor differs from the task binding or held lease | Run the receipt's retry command from the expected executor named in its diagnostic.                                                                                  |
 | `invalid_transition` from `task start`  | The current round already has an active execution                | Run `ha task start <task-id>` without `--execution-id` to reuse it.                                                                                                  |
-| `lease_required`                        | Submitter does not hold the execution lease                      | Run `ha task start <task-id>`, then retry submit as the holder.                                                                                                      |
-| `lease_not_found`                       | Runtime settlement already released the lease                    | Run `ha task start <task-id>` without a new execution id, then retry submit.                                                                                         |
+| `lease_required`                        | Caller does not hold the execution lease                          | Let the active holder finish or release the execution, then retry `ha task complete <task-id>`.                                                                      |
+| `lease_not_found`                       | Runtime settlement already released the lease                    | Retry `ha task complete <task-id>` to resume from the current execution state.                                                                                        |
 | `runtime_credential_unavailable` from provider key commands | The native credential vault is unavailable (for example a locked Linux keyring) | Follow the headless keyring setup in [Provider API keys](provider-credentials.md#linux-without-a-desktop). |
 | `delivery_publish_failed` from `ha task push` | The task branch push was refused or rejected (another branch checked out, missing or foreign git identity, lost compare-and-swap cut, network) | Read the reason in the receipt, fix the named cause locally, then retry `ha task push <task-id>`. |
 | `unsupported_command` naming `task push` | The CLI or daemon on that machine predates these commands | Upgrade the CLI and daemon, then retry. |

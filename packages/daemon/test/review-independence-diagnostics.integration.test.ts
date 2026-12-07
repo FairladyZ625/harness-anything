@@ -347,7 +347,7 @@ test("a lightweight child bare-invocation execution closes without a review disp
       unknown
     >;
     assert.equal(started.outcome, "applied");
-    assert.deepEqual(started.next, [{ command: `ha task submit ${taskId}` }]);
+    assert.deepEqual(started.next, [{ command: `ha task complete ${taskId}` }]);
     assert.doesNotMatch(JSON.stringify(started), /declare-executor/u);
     const worker = await cell.spawnRuntime(
       {

@@ -11,6 +11,17 @@ import { AGENDA_PIN_CRITERIA } from "./daemon-protocol-vocabulary.ts";
 
 export const taskSurfaceProtocolCommands = Object.freeze([
   defineCenterForwardWriteCommand({
+    id: "task-settle",
+    actionKind: "task-settle",
+    internal: true,
+    phase: "W3",
+    path: ["task", "_settle", "<task-id>"],
+    summary: "Internal settlement step called by task complete; not a CLI entry point.",
+    method: "repo.task.run",
+    inputs: [],
+    payloadFields: [{ field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" }],
+  }),
+  defineCenterForwardWriteCommand({
     id: "task-witness-run",
     hiddenSince: "2026-11-05",
     phase: "W3",
@@ -62,18 +73,6 @@ export const taskSurfaceProtocolCommands = Object.freeze([
     path: ["task", "dispatches", "<task-id>"],
     summary: "List current and historical runtime dispatches associated with a Task.",
     method: "repo.task.dispatches",
-    inputs: [],
-  }),
-  defineCenterForwardWriteCommand({
-    id: "task-settle",
-    helpTier: "advanced",
-    payloadFields: [{ field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" }],
-    phase: "W3",
-    path: ["task", "settle", "<task-id>"],
-    summary:
-      "Assemble the deterministic post-delivery chain once: lease admission, document " +
-      "synchronization, submission, and evidence preparation; stops wherever judgment is required.",
-    method: "repo.task.run",
     inputs: [],
   }),
   defineCenterForwardWriteCommand({

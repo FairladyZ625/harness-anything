@@ -270,6 +270,7 @@ test("task-bound explicit prompts carry the lookup guidance, living protocol and
   assert.ok(protocolAt > guidanceAt, "the living deliverable protocol follows the guidance");
   assert.ok(noteAt > protocolAt, "the PR publication note follows the living protocol");
   assert.match(taskPrPublicationNote, /先运行 `ha task submit <task-id>` 冻结交付事实/u);
+  assert.match(taskPrPublicationNote, /ha task complete <task-id>` 继续评审和销账/u);
   assert.match(taskPrPublicationNote, /机器派生交付事实从 submission 读取/u);
   assert.ok(promptAt > noteAt, "the caller text stays last");
   assert.ok(mission.endsWith("Finish the leaf task."), "explicit caller text stays intact");
@@ -573,6 +574,7 @@ test("PR publication freezes facts before the daemon opens the PR", () => {
   for (const riskTier of ["low", "medium", "high"] as const) {
     const mission = explicitPromptMission("task_x", null, "Go.", riskTier);
     assert.match(mission, /最终代码 commit 后先运行 `ha task submit <task-id>` 冻结交付事实/u);
+    assert.doesNotMatch(mission, /最终代码 commit 后先运行 `ha task complete/u);
     assert.match(mission, /ha task push <task-id>/u);
     assert.doesNotMatch(mission, /gh pr create/u);
     assert.match(mission, /正文遵循本仓库的 PR 规范/u);

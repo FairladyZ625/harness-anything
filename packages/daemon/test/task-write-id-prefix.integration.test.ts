@@ -58,10 +58,10 @@ test("task write commands resolve short-id prefixes like task show, never projec
       string,
       unknown
     >;
-    assert.equal(prefixed.code, "not_in_review", JSON.stringify(prefixed));
+    assert.equal(prefixed.code, "plan_placeholder", JSON.stringify(prefixed));
     assert.match(
-      ((prefixed.next as readonly { action: string }[]) ?? [])[0]?.action ?? "",
-      /ha task start task-prefix-resolve-target/u,
+      ((prefixed.next as readonly { command: string }[]) ?? [])[0]?.command ?? "",
+      /ha task complete task-prefix-resolve-target/u,
       JSON.stringify(prefixed),
     );
 

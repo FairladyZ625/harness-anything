@@ -140,13 +140,7 @@ test("release acceptance: attributed lifecycle chain create→start→fact→sub
       contentDigest = String(reviewed.contentDigest ?? "");
     assert.match(reviewDigest, /^sha256:/u, JSON.stringify(reviewed));
     assert.match(contentDigest, /^sha256:/u, JSON.stringify(reviewed));
-    run(
-      root,
-      userRoot,
-      ["task", "review-consent", taskId, "--execution-id", executionId, "--review-id", "review-release-acc-approved"],
-      worker,
-    );
-    const completed = run(root, userRoot, ["task", "complete", taskId], worker);
+    const completed = run(root, userRoot, ["task", "complete", taskId, "--consent"], worker);
     assert.equal(completed.outcome, "applied", JSON.stringify(completed));
     const shown = run(root, userRoot, ["task", "show", taskId]),
       evidence = JSON.parse(String(shown.evidence)) as { task: { status: string } };
@@ -376,21 +370,7 @@ test("release acceptance: changes_requested rework keeps both same-named reports
       reviewer,
     );
     assert.equal(approved.outcome, "applied", JSON.stringify(approved));
-    run(
-      root,
-      userRoot,
-      [
-        "task",
-        "review-consent",
-        taskId,
-        "--execution-id",
-        secondExecutionId,
-        "--review-id",
-        "review-release-acc-rework-2",
-      ],
-      worker,
-    );
-    run(root, userRoot, ["task", "complete", taskId, "--execution-id", secondExecutionId], worker);
+    run(root, userRoot, ["task", "complete", taskId, "--execution-id", secondExecutionId, "--consent"], worker);
     const evidence = JSON.parse(String(run(root, userRoot, ["task", "show", taskId]).evidence)) as {
       task: { status: string };
     };

@@ -35,7 +35,15 @@ function reviewerActor(runtimeSessionId: string) {
 }
 
 function runtimeSessionId(receipt: unknown): string {
-  const steps = ((receipt as Receipt).steps as readonly Receipt[] | undefined) ?? [];
+  const pending = [((receipt as Receipt).steps as readonly Receipt[] | undefined) ?? []],
+    steps: Receipt[] = [];
+  while (pending.length > 0) {
+    const next = pending.pop()!;
+    for (const step of next) {
+      steps.push(step);
+      pending.push((step.steps as readonly Receipt[] | undefined) ?? []);
+    }
+  }
   const session = steps.find((step) => typeof step.runtimeSessionId === "string")?.runtimeSessionId;
   assert.equal(typeof session, "string", JSON.stringify(receipt));
   return session;
@@ -122,6 +130,9 @@ test("submit enters independent review automatically and completion still requir
     const stopped = (await f.complete()) as Receipt;
     assert.equal(stopped.outcome, "op_rejected", JSON.stringify(stopped));
     assert.equal(f.launches.length, 1, "complete must not dispatch another reviewer");
+    const prematureConsent = (await f.complete(true)) as Receipt;
+    assert.equal(prematureConsent.outcome, "op_rejected", JSON.stringify(prematureConsent));
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
 
     const selfReview = await recordReview(f, "implementer", "review-self", "approved", executionId, owner);
     assert.equal(selfReview.outcome, "op_rejected", JSON.stringify(selfReview));
@@ -140,11 +151,44 @@ test("submit enters independent review automatically and completion still requir
     assert.equal(noConsent.code, "consent_missing", JSON.stringify(noConsent));
     assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
     await settleReviewerDispatch(f);
-    assert.equal((await f.consent("review-approved")).outcome, "applied");
-    const completed = await f.complete();
+    const completed = await f.complete(true);
     assert.equal(completed.outcome, "applied", JSON.stringify(completed));
     assert.equal((await taskStatus(f)).status, "done");
     assert.equal(f.events().filter((event) => event.type === "task_completed").length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("complete starts submission, reports its reviewer dispatch, and accepts consent on the same entry", async () => {
+  const f = await fixture(false, true, false, false, false, {
+    autoSubmit: false,
+    create: { riskTier: "high" },
+  });
+  try {
+    await f.install();
+    writeFileSync(
+      path.join(f.root, "harness", f.packagePath, "closeout.md"),
+      "# Closeout\n\n## Summary\n\nReviewed delivery.\n\n## Verification\n\nREADME bytes checked.\n\n" +
+        "## Residual Risk\n\nNone.\n\n## Same Mechanism Elsewhere\n\nReview dispatch retry.\n",
+    );
+    const closeout = await f.run({ kind: "doc-submit", paths: [`${f.packagePath}/closeout.md`] });
+    assert.equal(closeout.outcome, "applied", JSON.stringify(closeout));
+    const waiting = (await f.complete(true)) as Receipt;
+    assert.equal(waiting.outcome, "op_rejected", JSON.stringify(waiting));
+    assert.equal(f.launches.length, 1, "complete dispatches one independent reviewer");
+    assert.match(JSON.stringify(waiting.steps), /dispatchId/u);
+    assert.match(JSON.stringify(waiting.steps), /closeout-reviewer/u);
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
+    assert.deepEqual(await taskStatus(f), { status: "in_review", iteration: 0 });
+
+    const reviewed = await f.review(runtimeSessionId(waiting), "review-complete-entry-approved");
+    assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
+    await settleReviewerDispatch(f);
+    const completed = (await f.complete(true)) as Receipt;
+    assert.equal(completed.outcome, "applied", JSON.stringify(completed));
+    assert.equal((await taskStatus(f)).status, "done");
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 1);
   } finally {
     await f.close();
   }
@@ -248,7 +292,7 @@ test("medium tier preserves the repository's resolved consent gate", async () =>
   }
 });
 
-test("a lightweight task's forward order upgrades the cut into the review corridor instead of deadlocking", async () => {
+test("complete keeps the lightweight path free of review and consent", async () => {
   const f = await fixture(false, true, true, false, false, {
     autoSubmit: false,
     guiDelivery: true,
@@ -256,9 +300,10 @@ test("a lightweight task's forward order upgrades the cut into the review corrid
   });
   try {
     await f.install();
-    const submitted = (await f.submit()) as Receipt;
-    assert.equal(submitted.outcome, "applied", JSON.stringify(submitted));
-    assert.equal(f.launches.length, 0, "the lightweight submit itself dispatches no reviewer");
+    const waiting = (await f.complete()) as Receipt;
+    assert.equal(waiting.outcome, "op_rejected", JSON.stringify(waiting));
+    assert.equal(f.launches.length, 0, "the lightweight completion dispatches no reviewer");
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
     assert.equal(
       (await taskStatus(f)).status,
       "submitted",
@@ -269,19 +314,22 @@ test("a lightweight task's forward order upgrades the cut into the review corrid
     const advised = (await f.run({ kind: "task-dispatch-review", taskIds: [taskId] })) as Receipt;
     assert.equal(advised.outcome, "op_rejected", JSON.stringify(advised));
     assert.match(String(advised.rejectionExplanation), /has no automatic review requirement; its cut lifted review/u);
-    const head = execFileSync("git", ["-C", path.join(f.root, ".worktrees", taskId), "rev-parse", "HEAD"], {
+    const head = execFileSync("git", ["-C", f.worktree(), "rev-parse", "HEAD"], {
       encoding: "utf8",
     }).trim();
     execFileSync("git", ["-C", f.root, "update-ref", "refs/remotes/origin/main", head]);
-    assert.equal(
-      ((await f.run({ kind: "task-annotate", taskId, executionId, note: `merge_commit_sha:${head}` })) as Receipt)
-        .outcome,
-      "applied",
-    );
+    const annotation = (await f.run({
+      kind: "task-annotate",
+      taskId,
+      executionId,
+      note: `merge_commit_sha:${head}`,
+    })) as Receipt;
+    assert.equal(annotation.outcome, "applied", JSON.stringify(annotation));
     // Once merged, the lifted profile completes straight off submitted; no verdict is owed.
     const completed = (await f.complete()) as Receipt;
     assert.equal(completed.outcome, "applied", JSON.stringify(completed));
     assert.equal((await taskStatus(f)).status, "done");
+    assert.equal(f.events().filter((event) => event.type === "review_consent_recorded").length, 0);
   } finally {
     await f.close();
   }
@@ -493,6 +541,9 @@ test("the rework budget stops the loop and leaves the cut to the owner", async (
       /rework budget is exhausted/u,
       "the capped receipt names the owner's disposition lanes",
     );
+    assert.match(String(JSON.stringify(capped?.warnings ?? [])), /ha task rework task-completion-review/u);
+    assert.match(String(JSON.stringify(capped?.warnings ?? [])), /supersede the task/u);
+    assert.doesNotMatch(String(JSON.stringify(capped?.warnings ?? [])), /ha task complete .*--consent --rationale/u);
   } finally {
     await f.close();
   }
@@ -593,11 +644,24 @@ test.skip("sibling complete refuses unfinished sources and missing facts, then c
 
 test("a done lightweight source without independent review cannot resolve a sibling", async () => {
   const f = await fixture(false, true, true, false, false, {
+    guiDelivery: true,
     create: { riskTier: "low" },
   });
   try {
     await f.createPlannedTask("task-unreviewed-target");
+    const initial = (await f.complete()) as Receipt;
+    assert.equal(initial.outcome, "op_rejected", JSON.stringify(initial));
+    const head = execFileSync("git", ["-C", f.worktree(), "rev-parse", "HEAD"], {
+      encoding: "utf8",
+    }).trim();
+    execFileSync("git", ["-C", f.root, "update-ref", "refs/remotes/origin/main", head]);
+    assert.equal(
+      ((await f.run({ kind: "task-annotate", taskId, executionId, note: `merge_commit_sha:${head}` })) as Receipt)
+        .outcome,
+      "applied",
+    );
     assert.equal((await f.complete()).outcome, "applied");
+    assert.deepEqual(await taskStatus(f), { status: "done", iteration: 0 });
     const fact = f.events().find((event) => event.type === "fact_recorded");
     assert.ok(fact?.type === "fact_recorded");
     const result = await f.run({

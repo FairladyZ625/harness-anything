@@ -702,9 +702,7 @@ test("G10 a consent conflict prints the existing --dispose recovery command", ()
     (error) =>
       error instanceof TaskLifecycleContractError &&
       error.code === "invalid_proof" &&
-      /ha task review-consent task-1 --execution-id execution-1 --review-id review-approved --dispose review-reject-2 --rationale <why>/u.test(
-        error.message,
-      ),
+      /the owner must return the cut for rework or supersede the task/u.test(error.message),
   );
 });
 

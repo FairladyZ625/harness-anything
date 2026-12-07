@@ -15,11 +15,15 @@ test("Task lifecycle help is projected from the generated Action declarations", 
   const rows = taskActionHelpRows;
   assert.deepEqual(
     rows.map(({ summary }) => summary),
-    generatedTaskActionProtocolDeclarations.map(({ explain }) => explain),
+    generatedTaskActionProtocolDeclarations
+      .filter((action) => action.execution?.ingress !== "task-review-consent")
+      .map(({ explain }) => explain),
   );
   assert.deepEqual(
     rows.map(({ usage }) => usage.startsWith("ha task ")),
-    generatedTaskActionProtocolDeclarations.map(() => true),
+    generatedTaskActionProtocolDeclarations
+      .filter((action) => action.execution?.ingress !== "task-review-consent")
+      .map(() => true),
   );
   const submit = rows.find(({ usage }) => usage.startsWith("ha task submit "));
   assert.match(submit?.usage ?? "", /--amend/u);
@@ -28,7 +32,7 @@ test("Task lifecycle help is projected from the generated Action declarations", 
   assert.doesNotMatch(submit?.help ?? "", /--from-file|--json-input/u);
   const complete = rows.find(({ usage }) => usage.startsWith("ha task complete "));
   assert.doesNotMatch(complete?.usage ?? "", /--ci|--path/u);
-  assert.match(complete?.summary ?? "", /--resolved-by.*cancel \+ relate/u);
+  assert.match(complete?.summary ?? "", /--resolved-by resolves a sibling or merged commit/u);
   assert.equal(
     rows.some((row) => "available" in row),
     false,

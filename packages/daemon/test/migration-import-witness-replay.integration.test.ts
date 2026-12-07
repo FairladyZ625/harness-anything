@@ -878,7 +878,7 @@ test("contract migration repairs old migrated rows through one canonical event a
     cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "migration-repair-daemon" });
     const binding = withPolicyGroup({ actor, source: "local" as const }, "admin"),
       blocked = await cell.run({ kind: "task-complete", taskId, executionId: "execution-missing" }, binding);
-    assert.equal(blocked.code, "not_in_review");
+    assert.equal(blocked.code, "content_not_ready");
     const revisionBeforeDryRun = ledger().revision,
       dryRun = await cell.run({ kind: "task-contract-migrate", mode: "dry-run", taskId }, binding),
       dryEvidence = JSON.parse(String(dryRun.evidence)) as {
@@ -912,8 +912,8 @@ test("contract migration repairs old migrated rows through one canonical event a
     assert.equal(repairedContract.packagePath, packagePath);
     assert.equal(repairedContract.presetSnapshotDigest, digest);
     const nextGate = await cell.run({ kind: "task-complete", taskId, executionId: "execution-missing" }, binding);
-    assert.notEqual(nextGate.code, "content_not_ready", JSON.stringify(nextGate));
-    assert.equal(nextGate.code, "not_in_review", JSON.stringify(nextGate));
+    assert.notEqual(nextGate.code, "preset_snapshot_mismatch", JSON.stringify(nextGate));
+    assert.equal(nextGate.code, "content_not_ready", JSON.stringify(nextGate));
     const revisionBeforeRerun = ledger().revision,
       rerun = await cell.run({ kind: "task-contract-migrate", mode: "apply", taskId }, binding);
     assert.equal(rerun.outcome, "no_changes", JSON.stringify(rerun));
@@ -951,7 +951,8 @@ test("contract migration repairs old migrated rows through one canonical event a
       { kind: "task-complete", taskId: missingTaskId, executionId: "execution-missing" },
       binding,
     );
-    assert.equal(missingNextGate.code, "not_in_review", JSON.stringify(missingNextGate));
+    assert.notEqual(missingNextGate.code, "preset_snapshot_mismatch", JSON.stringify(missingNextGate));
+    assert.equal(missingNextGate.code, "content_not_ready", JSON.stringify(missingNextGate));
   } finally {
     await cell?.close();
     removeTempRepository(rootDir);

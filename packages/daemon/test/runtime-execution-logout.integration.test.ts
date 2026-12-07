@@ -363,15 +363,7 @@ test("runtime CLI requires device login and bounded execution", { timeout: 120_0
     `harness/${packagePath}/artifacts/reports/${dispatchId}.json`,
   ]);
   assert.equal(review.outcome, "applied", JSON.stringify(review));
-  const consent = await reviewer.cli([
-    "task",
-    "review-consent",
-    taskId,
-    "--execution-id",
-    executionId,
-    "--review-id",
-    `review-${dispatchId}`,
-  ]);
+  const consent = await reviewer.cli(["task", "complete", taskId, "--consent"]);
   assert.equal(consent.code, "execution_credential_rejected", JSON.stringify(consent));
   // Disable the Keycloak client, including while a CLI reconnects, without changing the user's grants.
   const clients = (await (

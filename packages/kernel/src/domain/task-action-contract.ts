@@ -665,6 +665,9 @@ export const declarations: readonly Declaration[] = Object.freeze([
       taskId,
       expectedVersion,
       wire(cli("executionId", "string", false, "--execution-id"), { pattern: "^[A-Za-z0-9_-]{1,96}$" }),
+      cli("consent", "boolean", false, "--consent", "boolean"),
+      cli("rationale", "string", false, "--rationale"),
+      cli("reviewer", "string", false, "--reviewer"),
       field("ci"),
       cli("resolvedBy", "string", false, "--resolved-by"),
       cli("resolutionRationale", "string", false, "--resolution-rationale"),
@@ -695,7 +698,7 @@ export const declarations: readonly Declaration[] = Object.freeze([
       { authority: "operation-id", retry: "closeout-stage-resume" },
     ),
     explain:
-      "Complete; --resolved-by with rationale + Fact resolves a sibling or merged commit, replacing cancel + relate.",
+      "Advance the closeout state machine; --consent explicitly accepts a ready approved review, while --resolved-by resolves a sibling or merged commit.",
   }),
   mutation(
     "release",

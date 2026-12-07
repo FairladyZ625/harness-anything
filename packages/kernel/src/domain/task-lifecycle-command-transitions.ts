@@ -300,7 +300,7 @@ export const block: Transition = {
           "invalid_transition",
           `BlockTask requires an unleased planned or active implementation task; an in_review cut must use ` +
             `ha task rework ${command.taskId} --reason <why> (consented cuts return the same way after a ` +
-            `pre-merge failure) or ha task review-consent ${command.taskId}`,
+            `pre-merge failure) or ha task complete ${command.taskId} --consent`,
         ),
       );
     return issues;
@@ -413,7 +413,7 @@ export const unblock: Transition = {
         lifecycleContractIssue(
           "invalid_transition",
           `UnblockTask requires an unleased blocked task; an in_review cut must use ha task rework ${command.taskId} ` +
-            "--reason <why> (a consented cut returns the same way after a pre-merge failure) or ha task review-consent",
+            "--reason <why> (a consented cut returns the same way after a pre-merge failure) or ha task complete --consent",
         ),
       );
     return issues;

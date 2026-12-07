@@ -5,12 +5,12 @@ description: Author, dry-run simulate, and troubleshoot declarative completion s
 
 # Completion Gate Customization (FDE Declarative Gate Workflow)
 
-Define domain completion contracts declaratively inside `vertical.json` or `preset.json` (`completion: { sources, gates, closeoutDefaults }`), never in `harness.yaml settings.gates` or hardcoded CLI branches. Task profiles only select gate ids; `ha task submit` freezes the selected sources, bindings, and command scripts with the accepted submission cut.
+Define domain completion contracts declaratively inside `vertical.json` or `preset.json` (`completion: { sources, gates, closeoutDefaults }`), never in `harness.yaml settings.gates` or hardcoded CLI branches. Task profiles only select gate ids; `ha task complete` freezes the selected sources, bindings, and command scripts with the accepted submission cut.
 
 ```text
 completion.sources[sourceId] ── gate.source ──▶ completion.gates[gateId] ◀── profile.completionGates
                                                         │
-                     ha vertical simulate (sandbox) ────┴──── ha task submit (frozen cut)
+                     ha vertical simulate (sandbox) ────┴──── ha task complete (frozen cut)
                                                         ▼
                       command / external / manual witness ─▶ JSON Schema + JSON Pointer bindings
 ```
@@ -44,7 +44,7 @@ completion.sources[sourceId] ── gate.source ──▶ completion.gates[gateI
    Confirm `gates[].positive.ok === true` (`result: "pass"`, `predicateIssues: []`) and `gates[].negative.ok === true` (`result: "fail"`, `blockerCode: "gate_witness_missing"`).
 4. **Live task verification & repair loop**:
    - On a live submitted task, a failing gate blocks `ha task complete` with `gate_witness_missing`.
-   - Repair the submitted artifact, run `ha doc sync --submit --task <task-id>`, then `ha task submit <task-id> --execution-id <exec-id> --amend` (or `ha task witness-rerun <task-id> --execution-id <exec-id> --gate <gate-id> --run-id <run-id> --reason "..."`).
+   - Repair the submitted artifact, run `ha doc sync --submit --task <task-id>`, then amend the frozen cut with `ha task submit <task-id> --execution-id <exec-id> --amend` (or `ha task witness-rerun <task-id> --execution-id <exec-id> --gate <gate-id> --run-id <run-id> --reason "..."`).
 
 ## Troubleshooting Matrix
 

@@ -32,7 +32,7 @@ ${secretValueBoundary}
 const mutatorDiscipline = `# Implementation Permissions
 
 - Inspect beyond the suggested file map when needed; preserve unrelated changes and stay within the task's authorized write surface.
-- Write task documents in the package owned by the current task, then submit the completed cut through \`ha task submit\`.`;
+- Write task documents in the package owned by the current task, then submit the completed cut through \`ha task submit\`. The task owner advances completion through \`ha task complete\`.`;
 
 const repositoryDiffDiscipline = `# Repository-Diff Delivery
 
@@ -100,7 +100,7 @@ function workerDiscipline(outputShape?: string | null): string {
     "- For a task-bound delivery:",
     ...repositoryDiffLines,
     taskDeliveryCloseoutDiscipline,
-    "- Fill closeout.md and finish task-package edits before ha task submit. Submit accepts those documents and releases the implementation write lease. For later document changes, ask the CEO to sync them or return the task for rework; do not run a separate doc sync after submit. If automatic reviewer dispatch fails, give the submit receipt to the CEO; workers cannot run ha task dispatch-review.",
+    "- Fill closeout.md and finish task-package edits before ha task submit. Submit accepts those documents and releases the implementation write lease. The task owner uses ha task complete to advance review and completion. For later document changes, ask the CEO to sync them or return the task for rework; do not run a separate doc sync after submission. If automatic reviewer dispatch fails, give the submit receipt to the CEO; workers cannot run ha task dispatch-review.",
     "- Hand back delivery, verification, residual risks and same-mechanism evidence in the package's closeout.md; use a separate report only for material it cannot hold.",
     "- Write each checkpoint's conclusions into the report or progress log, then continue; a checkpoint is not a stop. After three consecutive failures with no new evidence, report the blocker and attempted paths.",
   ].join("\n");

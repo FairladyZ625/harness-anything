@@ -955,15 +955,7 @@ test(
       packet,
     ]);
     assert.equal(reviewed.outcome, "applied", JSON.stringify(reviewed));
-    const consent = await reviewCli([
-      "task",
-      "review-consent",
-      taskId,
-      "--execution-id",
-      f.subject.executionId,
-      "--review-id",
-      `review-${reviewDispatch}`,
-    ]);
+    const consent = await reviewCli(["task", "complete", taskId, "--consent"]);
     assert.equal(consent.code, "execution_credential_rejected", JSON.stringify(consent));
     writeFileSync(path.join(f.root, `${reviewRuntime}.finish`), "finish");
     const reviewSettled = await waitForArrival(async () => {

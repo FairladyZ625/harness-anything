@@ -2688,11 +2688,11 @@
         "failureCodes": [
           "invalid_transition"
         ],
-        "explain": "Canonical block.validate aggregate transition eligibility; preserves the existing validation issues and error wording.",
+        "explain": "Canonical block.validate aggregate transition eligibility; validation behavior is unchanged while recovery guidance uses the single completion entry.",
         "consumers": [],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#block.validate:cd02abfb79e4a02e89ec7eb0b3f2a663",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#block.validate:7f01c44a608d2e8d8d915cce9609e9ed",
             "route": "domain"
           }
         ],
@@ -2816,11 +2816,11 @@
           "invalid_transition",
           "invalid_proof"
         ],
-        "explain": "Canonical consent.validate aggregate transition eligibility; preserves the existing validation issues and error wording.",
+        "explain": "Canonical consent.validate aggregate transition eligibility; owner recovery guidance directs conflicting reviews to rework or supersession.",
         "consumers": [],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-review-transitions.ts#consent.validate:8057178ac0bdc619bbaf482aea7c477c",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-review-transitions.ts#consent.validate:ad0f34dae484185510a8c399441bc4f4",
             "route": "domain"
           }
         ],
@@ -3151,11 +3151,11 @@
         "failureCodes": [
           "invalid_transition"
         ],
-        "explain": "Canonical unblock.validate aggregate transition eligibility; preserves the existing validation issues and error wording.",
+        "explain": "Canonical unblock.validate aggregate transition eligibility; validation behavior is unchanged while recovery guidance uses the single completion entry.",
         "consumers": [],
         "sources": [
           {
-            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#unblock.validate:a906af53ce9565a37f3f66c482c558dd",
+            "candidateId": "judgment:packages/kernel:packages/kernel/src/domain/task-lifecycle-command-transitions.ts#unblock.validate:501dd963988d0cb6d62ec9c68a0218bc",
             "route": "domain"
           }
         ],

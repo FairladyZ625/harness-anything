@@ -146,15 +146,6 @@ test("lifecycle CLI maps explicit selectors and accepts every derivable executio
       "--from-file",
       "responses.json",
     ]),
-    consent = parseThinCommand([
-      "task",
-      "review-consent",
-      "task-1",
-      "--execution-id",
-      "execution-1",
-      "--review-id",
-      "review-1",
-    ]),
     complete = parseThinCommand([
       "task",
       "complete",
@@ -164,7 +155,7 @@ test("lifecycle CLI maps explicit selectors and accepts every derivable executio
       "--fact-holds",
       "F-ABCDEFGH:The upstream observation remains true after this task.",
     ]);
-  for (const parsed of [submit, declare, review, respondReview, consent, complete])
+  for (const parsed of [submit, declare, review, respondReview, complete])
     assert.equal(parsed.ok, true, JSON.stringify(parsed));
   if (submit.ok)
     assert.deepEqual(submit.command.action, {
@@ -199,32 +190,7 @@ test("lifecycle CLI maps explicit selectors and accepts every derivable executio
       commandType: "RespondReview",
       fromFile: "responses.json",
     });
-  if (consent.ok)
-    assert.deepEqual(consent.command.action, {
-      kind: "task-review-consent",
-      taskId: "task-1",
-      executionId: "execution-1",
-      reviewId: "review-1",
-      commandType: "RecordReviewConsent",
-    });
-  const derivedConsent = parseThinCommand([
-    "task",
-    "review-consent",
-    "task-1",
-    "--execution-id",
-    "execution-1",
-    "--review-id",
-    "review-1",
-  ]);
-  assert.equal(derivedConsent.ok, true, JSON.stringify(derivedConsent));
-  if (derivedConsent.ok)
-    assert.deepEqual(derivedConsent.command.action, {
-      kind: "task-review-consent",
-      taskId: "task-1",
-      executionId: "execution-1",
-      reviewId: "review-1",
-      commandType: "RecordReviewConsent",
-    });
+  assert.equal(parseThinCommand(["task", "review-consent", "task-1", "--execution-id", "execution-1"]).ok, false);
   if (complete.ok)
     assert.deepEqual(complete.command.action, {
       kind: "task-complete",
@@ -274,18 +240,6 @@ test("lifecycle CLI maps explicit selectors and accepts every derivable executio
       "--json-input",
       '{"verdict":"approved","reason":"ok","evidenceChecked":[]}',
     ]),
-    derivedPairConsent = parseThinCommand(["task", "review-consent", "task-1"]),
-    overrideConsent = parseThinCommand([
-      "task",
-      "review-consent",
-      "task-1",
-      "--dispose",
-      "review-a",
-      "--dispose",
-      "review-b",
-      "--rationale",
-      "owner adjudicated both reports",
-    ]),
     derivedComplete = parseThinCommand(["task", "complete", "task-1"]);
   for (const parsed of [
     derivedDeclare,
@@ -333,43 +287,7 @@ test("lifecycle CLI maps explicit selectors and accepts every derivable executio
       commandType: "RecordReview",
       jsonInput: '{"verdict":"approved","reason":"ok","evidenceChecked":[]}',
     });
-  // Consent is an explicit signature, never an inference: both ids must be stated on the command
-  // line, so an exploratory run cannot write an owner consent. The rejection names the missing flag.
-  for (const [label, parsed] of [
-    ["no ids", derivedPairConsent],
-    ["dispose without ids", overrideConsent],
-    ["review id only", parseThinCommand(["task", "review-consent", "task-1", "--review-id", "review-1"])],
-    ["execution id only", parseThinCommand(["task", "review-consent", "task-1", "--execution-id", "execution-1"])],
-  ] as const) {
-    assert.equal(parsed.ok, false, label);
-    if (!parsed.ok) assert.equal(parsed.code, "missing_field", label);
-  }
-  const explicitOverride = parseThinCommand([
-    "task",
-    "review-consent",
-    "task-1",
-    "--execution-id",
-    "execution-1",
-    "--review-id",
-    "review-a",
-    "--dispose",
-    "review-a",
-    "--dispose",
-    "review-b",
-    "--rationale",
-    "owner adjudicated both reports",
-  ]);
-  assert.equal(explicitOverride.ok, true, JSON.stringify(explicitOverride));
-  if (explicitOverride.ok)
-    assert.deepEqual(explicitOverride.command.action, {
-      kind: "task-review-consent",
-      taskId: "task-1",
-      executionId: "execution-1",
-      reviewId: "review-a",
-      commandType: "RecordReviewConsent",
-      dispose: ["review-a", "review-b"],
-      rationale: "owner adjudicated both reports",
-    });
+  assert.equal(parseThinCommand(["task", "review-consent", "task-1"]).ok, false);
   if (derivedComplete.ok)
     assert.deepEqual(derivedComplete.command.action, {
       kind: "task-complete",
@@ -386,11 +304,7 @@ test("lifecycle CLI maps explicit selectors and accepts every derivable executio
     false,
   );
   assert.equal(parseThinCommand(["task", "respond-review", "task-1", "--from-file", "responses.json"]).ok, false);
-  assert.equal(
-    parseThinCommand(["task", "review-consent", "task-1", "--execution-id", "execution-1", "--review-id", "review-1"])
-      .ok,
-    true,
-  );
+  assert.equal(parseThinCommand(["task", "complete", "task-1", "--consent"]).ok, true);
   // The retired code/doc pair no longer routes at all: no Action declares it, so the CLI rejects
   // the invocation before any flag is even parsed.
   for (const argv of [
@@ -512,18 +426,29 @@ test("the retired adjudicate command no longer routes", () => {
   }
 });
 
-test("task settle parses to the closed orchestration action", () => {
+test("settle and review-consent are retired command entries", () => {
   const settle = parseThinCommand(["task", "settle", "task-1"]);
-  assert.equal(settle.ok, true, JSON.stringify(settle));
-  if (settle.ok) assert.deepEqual(settle.command.action, { kind: "task-settle", taskId: "task-1" });
-  assert.equal(parseThinCommand(["task", "settle", "task-1", "--execution-id", "execution-1"]).ok, false);
   assert.equal(parseThinCommand(["task", "settle"]).ok, false);
-  assert.equal(parseThinCommand(["task", "settle", "task-1", "--amend"]).ok, false);
-  assert.equal(parseThinCommand(["task", "settle", "task-1", "--from-file", "x.json"]).ok, false);
+  assert.equal(settle.ok, false, JSON.stringify(settle));
 });
 
 test("consent accepts only server-derived Review inputs", () => {
-  assert.equal(parseThinCommand(["task", "complete", "task-1", "--consent"]).ok, false);
+  const complete = parseThinCommand([
+    "task",
+    "complete",
+    "task-1",
+    "--consent",
+    "--rationale",
+    "Verified the adopted review findings.",
+    "--reviewer",
+    "closeout-reviewer",
+  ]);
+  assert.equal(complete.ok, true, JSON.stringify(complete));
+  if (complete.ok) {
+    assert.equal(complete.command.action.consent, true);
+    assert.equal(complete.command.action.rationale, "Verified the adopted review findings.");
+    assert.equal(complete.command.action.reviewer, "closeout-reviewer");
+  }
   for (const flag of ["--consent-id", "--from-file", "--json-input"])
     assert.equal(parseThinCommand(["task", "review-consent", "task-1", flag, "obsolete"]).ok, false, flag);
 });

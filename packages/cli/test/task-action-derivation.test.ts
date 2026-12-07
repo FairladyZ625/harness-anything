@@ -24,7 +24,13 @@ test("daemon lifecycle command inputs and thin CLI parameters are projections of
     derivedTaskActionProtocolCommands.map(({ id }) => id),
     actions.map(({ execution }) => execution?.ingress),
   );
+  assert.equal(
+    derivedTaskActionProtocolCommands.find(({ id }) => id === "task-review-consent")?.internal,
+    true,
+    "consent remains an internal lifecycle protocol action",
+  );
   for (const action of actions) {
+    if (action.execution?.ingress === "task-review-consent") continue;
     const command = derivedTaskActionProtocolCommands.find(({ id }) => id === action.execution?.ingress);
     assert.ok(command, action.id);
     assert.deepEqual(
@@ -80,11 +86,22 @@ test("daemon lifecycle command inputs and thin CLI parameters are projections of
       ?.input.fields.find((field) => field.field === "fromFile")?.cli?.jsonFields;
   assert.equal(packetFields("submit"), undefined);
   assert.deepEqual(reviewJsonFields, packetFields("review"));
-  const complete = parseThinCommand(["task", "complete", "task_contract", "--fact-holds", "F-ABCDEFGH:Still holds"]);
+  const complete = parseThinCommand([
+    "task",
+    "complete",
+    "task_contract",
+    "--fact-holds",
+    "F-ABCDEFGH:Still holds",
+    "--consent",
+    "--reviewer",
+    "closeout-reviewer",
+  ]);
   assert.equal(complete.ok, true, JSON.stringify(complete));
   if (complete.ok) {
     assert.equal(complete.command.action.commandType, "CompleteTask");
     assert.equal(Object.hasOwn(complete.command.action, "paths"), false);
+    assert.equal(complete.command.action.consent, true);
+    assert.equal(complete.command.action.reviewer, "closeout-reviewer");
     assert.deepEqual(complete.command.action.factHolds, [{ factRef: "fact/F-ABCDEFGH", rationale: "Still holds" }]);
   }
   assert.equal(parseThinCommand(["task", "submit", "task_contract"]).ok, true);
