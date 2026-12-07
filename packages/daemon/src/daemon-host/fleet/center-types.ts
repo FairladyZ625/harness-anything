@@ -63,6 +63,14 @@ export interface FleetCenterOptions {
   readonly replicationSnapshotMaxBytes?: number;
   /** Fixed revision boundary spacing for center immutable v4 snapshot segments (default 50,000). */
   readonly replicationSnapshotSegmentBoundaryRevisions?: number;
+  /** Enable proactive background pre-warming and refresh of v4 basebackup snapshots (default true). */
+  readonly replicationSnapshotWarmEnabled?: boolean;
+  /** Delay after center startup before the first background warm-snapshot check (default 30s). */
+  readonly replicationSnapshotWarmInitialDelayMs?: number;
+  /** Periodic interval between background warm-snapshot freshness checks (default 10m). */
+  readonly replicationSnapshotWarmIntervalMs?: number;
+  /** Revision lag past the latest warm snapshot that triggers a background rolling refresh (default 10,000). */
+  readonly replicationSnapshotWarmLagRevisions?: number;
   /** Byte threshold at or above which archived terminal-task blobs are deferred as cold in v4 (default 64 KiB). */
   readonly replicationHotSetThresholdBytes?: number;
   /** Number of replication log commits retained for incremental receivers. */
