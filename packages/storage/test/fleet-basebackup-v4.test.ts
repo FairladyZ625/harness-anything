@@ -156,7 +156,7 @@ function makeDocEvent(input: {
   } as unknown as PersistedCanonicalEventV1;
 }
 
-test("createHotSetTracker cold-classifies terminal artifacts and superseded documents while preserving hot heads", () => {
+test("createHotSetTracker keeps canonical document revisions hot and cold-classifies terminal artifacts", () => {
   const tracker = createHotSetTracker();
   const smallArchivedArtifact = sha256("small-archived-artifact");
   const largeArchivedArtifact = sha256("large-archived-artifact");
@@ -246,8 +246,8 @@ test("createHotSetTracker cold-classifies terminal artifacts and superseded docu
   tracker.observeEvent(makeTaskCompletedEvent(4, "task_done1"));
 
   const result = tracker.finalize();
-  assert.equal(result.coldCount, 3);
-  assert.equal(result.hotCount, 7);
+  assert.equal(result.coldCount, 2);
+  assert.equal(result.hotCount, 8);
   const byHash = new Map(result.entries.map((entry) => [entry.sha256, entry.tier]));
   assert.equal(byHash.get(largeArchivedArtifact), "cold");
   assert.equal(byHash.get(smallArchivedArtifact), "cold");
@@ -257,9 +257,8 @@ test("createHotSetTracker cold-classifies terminal artifacts and superseded docu
   assert.equal(byHash.get(sharedHotAndCold), "hot");
   assert.equal(byHash.get(sha256("superseded-decision")), "hot");
   assert.equal(byHash.get(sha256("current-decision")), "hot");
-  assert.equal(byHash.get(sha256("historical-only")), "cold");
+  assert.equal(byHash.get(sha256("historical-only")), "hot");
   assert.equal(byHash.get(sha256("current-only")), "hot");
-  assert.equal(result.entries.at(-1)?.sha256, sha256("historical-only"));
   assert.equal(result.entries.at(-1)?.tier, "cold");
 });
 

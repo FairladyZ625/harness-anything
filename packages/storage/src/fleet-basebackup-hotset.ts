@@ -3,7 +3,6 @@ import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { RAW_ARTIFACT_POLICY_ID as RAW_ARTIFACT_KIND } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
 import {
   canonicalDocumentClaims,
-  canonicalDocumentRetirements,
   contentClaims,
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import type { BaseBackupObjectEntry, BaseBackupObjectTier } from "./fleet-basebackup.ts";
@@ -32,7 +31,6 @@ interface TrackedObject {
   size: number;
   pinnedHot: boolean;
   readonly coldTaskIds: Set<string>;
-  readonly documentPaths: Set<string>;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -193,10 +191,6 @@ function coldEligibleTaskIdForDigest(
   return null;
 }
 
-function normalizedDocumentPath(documentPath: string): string {
-  return documentPath.replace(/^harness\//u, "");
-}
-
 export interface HotSetTracker {
   readonly observeEvent: (event: PersistedCanonicalEventV1) => void;
   readonly finalize: (resolveSize?: (sha256: string) => number) => {
@@ -211,13 +205,12 @@ export interface HotSetTracker {
  * Deterministic single-pass hot/cold classifier for `fleet-basebackup/v4`.
  *
  * Hot set (always eagerly transferred during Edge Join):
- * - Current document heads and every non-document blob that is not an eligible terminal-task payload.
+ * - Every non-artifact canonical document blob, including superseded revisions.
  * - Every blob belonging to an active/non-terminal task.
  * - Any blob shared between a cold artifact and any hot reference (hot wins).
  *
  * Cold set (deferred for on-demand `fleet.blob.get/v1` or explicit `prefetch --all`):
  * - Terminal-task artifacts/runtime payloads, regardless of size.
- * - Superseded non-artifact document revisions with no current-head or other hot reference.
  */
 export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetTracker {
   const coldThresholdBytes = options.coldThresholdBytes ?? COLD_BLOB_SIZE_THRESHOLD_BYTES;
@@ -225,32 +218,15 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
   const requireTextDocumentsHot = options.requireTextDocumentsHot ?? false;
   const taskStatuses = new Map<string, string>();
   const objects = new Map<string, TrackedObject>();
-  const documentHeads = new Map<string, string | null>();
-  const historicalDocumentDigests = new Set<string>();
 
   return {
     observeEvent(event: PersistedCanonicalEventV1): void {
       updateTaskStatusFromEvent(event, taskStatuses);
-      const documentClaims = canonicalDocumentClaims(event);
-      const documentClaimsByDigest = new Map<string, (typeof documentClaims)[number][]>();
-      for (const claim of documentClaims) {
-        const claims = documentClaimsByDigest.get(claim.sha256);
-        if (claims) claims.push(claim);
-        else documentClaimsByDigest.set(claim.sha256, [claim]);
-        const documentPath = normalizedDocumentPath(claim.path);
-        if (TASK_ARTIFACT_PATH_RE.test(documentPath)) continue;
-        const previousDigest = documentHeads.get(documentPath);
-        if (previousDigest && previousDigest !== claim.sha256) historicalDocumentDigests.add(previousDigest);
-        documentHeads.set(documentPath, claim.sha256);
-        const tracked = objects.get(claim.sha256);
-        if (tracked) tracked.documentPaths.add(documentPath);
-      }
-      for (const retirement of canonicalDocumentRetirements(event)) {
-        const documentPath = normalizedDocumentPath(retirement.path);
-        if (TASK_ARTIFACT_PATH_RE.test(documentPath)) continue;
-        historicalDocumentDigests.add(retirement.baseBlobSha256);
-        if (documentHeads.get(documentPath) === retirement.baseBlobSha256) documentHeads.set(documentPath, null);
-      }
+      const nonArtifactDocumentDigests = new Set(
+        canonicalDocumentClaims(event)
+          .filter((claim) => !TASK_ARTIFACT_PATH_RE.test(claim.path.replace(/^harness\//u, "")))
+          .map((claim) => claim.sha256),
+      );
       for (const ref of contentClaims(event)) {
         let tracked = objects.get(ref.sha256);
         if (!tracked) {
@@ -259,23 +235,14 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
             size: ref.size,
             pinnedHot: false,
             coldTaskIds: new Set<string>(),
-            documentPaths: new Set<string>(),
           };
           objects.set(ref.sha256, tracked);
         } else if (ref.size > tracked.size) {
           tracked.size = ref.size;
         }
         if (tracked.pinnedHot) continue;
-        const claimsForDigest = documentClaimsByDigest.get(ref.sha256) ?? [];
-        const isNonArtifactDocument = claimsForDigest.some(
-          (claim) => !TASK_ARTIFACT_PATH_RE.test(normalizedDocumentPath(claim.path)),
-        );
-        for (const claim of claimsForDigest) {
-          const documentPath = normalizedDocumentPath(claim.path);
-          if (!TASK_ARTIFACT_PATH_RE.test(documentPath)) tracked.documentPaths.add(documentPath);
-        }
-        if (isNonArtifactDocument) {
-          if (requireTextDocumentsHot) tracked.pinnedHot = true;
+        if (nonArtifactDocumentDigests.has(ref.sha256)) {
+          tracked.pinnedHot = true;
           continue;
         }
         const docPath = "path" in ref && typeof ref.path === "string" ? ref.path : undefined;
@@ -309,15 +276,8 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
             const status = taskStatuses.get(taskId);
             return status !== undefined && TERMINAL_TASK_STATUSES.has(status);
           });
-        const hasCurrentDocumentHead = [...tracked.documentPaths].some(
-          (documentPath) => documentHeads.get(documentPath) === tracked.sha256,
-        );
-        const hasHistoricalDocumentReference = historicalDocumentDigests.has(tracked.sha256);
         const deferred =
-          !tracked.pinnedHot &&
-          !hasCurrentDocumentHead &&
-          (hasHistoricalDocumentReference ||
-            (allTasksTerminal && (!hasExplicitColdThreshold || size >= coldThresholdBytes)));
+          !tracked.pinnedHot && allTasksTerminal && (!hasExplicitColdThreshold || size >= coldThresholdBytes);
         const bucket: BaseBackupObjectTier = deferred ? COLD_OBJECT_BUCKET : HOT_OBJECT_BUCKET;
         const entry: BaseBackupObjectEntry = { sha256: tracked.sha256, size, tier: bucket };
         if (deferred) coldEntries.push(entry);
