@@ -560,17 +560,6 @@ export function runManifestGatePlan(plan, { execute, stopOnFailure = false, gith
   };
 }
 
-/**
- * Run a workflow job's gates with a bounded worker pool, then report every failure.
- *
- * The authorization proof starts after the pool drains so its own workers get the runner's CPU
- * budget even when an incremental request falls back to full scope. Results stay in plan order
- * so a caller's failure list is stable across concurrency.
- * Independent gates only: callers keep gates that write the same tree (typecheck) out of the pool.
- *
- * @param {any[]} plan
- * @param {{ execute?: typeof runManifestGateAsync, concurrency?: number, githubGroups?: boolean }} [options]
- */
 async function loadSharedScanRunner() {
   const contextPath = path.join(import.meta.dirname, "gates/shared-scan-context.mjs");
   const runnerPath = path.join(import.meta.dirname, "gates/shared-scan-runner.mjs");
@@ -589,8 +578,19 @@ async function loadSharedScanRunner() {
   };
 }
 
+/**
+ * Run a workflow job's gates with a bounded worker pool, then report every failure.
+ *
+ * The authorization proof starts after the pool drains so its own workers get the runner's CPU
+ * budget even when an incremental request falls back to full scope. Results stay in plan order
+ * so a caller's failure list is stable across concurrency.
+ * Independent gates only: callers keep gates that write the same tree (typecheck) out of the pool.
+ *
+ * @param {any[]} plan
+ * @param {{ execute?: typeof runManifestGateAsync, concurrency?: number, githubGroups?: boolean }} [options]
+ */
 export async function runManifestGatePlanParallel(plan, { execute, concurrency = 1, githubGroups = false } = {}) {
-  const sharedScan = execute ? null : await loadSharedScanRunner();
+  const sharedScan = execute || plan.length <= 1 ? null : await loadSharedScanRunner();
   const ordinaryIndices = [];
   const authorizationIndices = [];
   for (const [index, entry] of plan.entries()) {
@@ -644,12 +644,7 @@ export async function runManifestGatePlanParallel(plan, { execute, concurrency =
       : { ok: Boolean(batchResult.ok), durationMs: batchResult.durationMs };
   }
 
-  const run =
-    execute ??
-    ((entry) =>
-      batchShared && entry === plan[sharedLeadIndex]
-        ? runSharedScanBatch()
-        : runManifestGateAsync(entry, githubGroups));
+  const run = execute ?? ((entry) => runManifestGateAsync(entry, githubGroups));
   const order = [...scheduledOrdinaryIndices, ...authorizationIndices];
   const workerCount = Math.min(Math.max(1, concurrency), scheduledOrdinaryIndices.length);
   let nextIndex = 0;
@@ -659,7 +654,11 @@ export async function runManifestGatePlanParallel(plan, { execute, concurrency =
       const index = order[nextIndex++];
       const entry = plan[index];
       try {
-        results[index] = { id: entry.id, ...(await run(entry)) };
+        if (!execute && batchShared && index === sharedLeadIndex) {
+          results[index] = { id: entry.id, ...(await runSharedScanBatch()) };
+        } else {
+          results[index] = { id: entry.id, ...(await run(entry)) };
+        }
       } catch (error) {
         console.error(`✖ ${entry.id} failed to run: ${error instanceof Error ? error.message : String(error)}`);
         results[index] = { id: entry.id, ok: false, durationMs: 0 };
@@ -740,7 +739,7 @@ async function main(argv) {
   console.log(`Manifest gate runner (${selector}): ${plan.length} command(s).`);
   const useParallelPool = options.parallel > 1 && !options.packageSurface;
   if (useParallelPool) console.log(`Gate concurrency: ${options.parallel}.`);
-  const sequentialSharedScan = !useParallelPool && (await loadSharedScanRunner());
+  const sequentialSharedScan = !useParallelPool && planWithHints.length > 1 ? await loadSharedScanRunner() : null;
   const useSequentialSharedScan =
     Boolean(sequentialSharedScan) &&
     planWithHints.filter((entry) => sequentialSharedScan.sharedScanCapable(entry)).length > 1;

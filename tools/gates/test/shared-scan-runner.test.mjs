@@ -1,8 +1,11 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "../git.mjs";
 import {
@@ -100,12 +103,100 @@ test("withSharedScanContext caches worktree files, UTF-8 text, TS ASTs, ontology
   assert.equal(activeSharedScanContext(rootDir), null);
 });
 
-test("sharedScanCapable excludes entries carrying stdin input payloads", () => {
+test("sharedScanCapable requires exact canonical command equivalence and excludes stdin/custom/compound commands", async () => {
   assert.ok(SHARED_SCAN_GATE_IDS.has("ontology-closure"));
   assert.ok(SHARED_SCAN_GATE_IDS.has("check-import-boundaries"));
-  assert.equal(sharedScanCapable({ id: "ontology-closure" }), true);
-  assert.equal(sharedScanCapable({ id: "ontology-closure", input: "[]" }), false);
-  assert.equal(sharedScanCapable({ id: "unknown-gate" }), false);
+
+  // Canonical commands (with normalized whitespace) qualify.
+  assert.equal(
+    sharedScanCapable({ id: "ontology-closure", command: "node tools/gates/ontology-closure.mjs --mode ratchet" }),
+    true,
+  );
+  assert.equal(
+    sharedScanCapable({
+      id: "ontology-closure",
+      command: "  node   tools/gates/ontology-closure.mjs --mode   ratchet ",
+    }),
+    true,
+  );
+  assert.equal(
+    sharedScanCapable({ id: "check-file-complexity", command: "npm run harness:check-file-complexity" }),
+    true,
+  );
+  assert.equal(
+    sharedScanCapable({ id: "check-file-complexity", command: "node tools/check-file-complexity.mjs" }),
+    true,
+  );
+
+  // Missing commands, stdin payloads, custom flags, or compound shell commands must fall back.
+  assert.equal(sharedScanCapable({ id: "ontology-closure" }), false);
+  assert.equal(
+    sharedScanCapable({
+      id: "ontology-closure",
+      command: "node tools/gates/ontology-closure.mjs --mode ratchet",
+      input: "[]",
+    }),
+    false,
+  );
+  assert.equal(
+    sharedScanCapable({ id: "ontology-closure", command: "node tools/gates/ontology-closure.mjs --mode advisory" }),
+    false,
+  );
+  assert.equal(
+    sharedScanCapable({
+      id: "ontology-closure",
+      command: "node tools/gates/ontology-closure.mjs --mode ratchet --base origin/main",
+    }),
+    false,
+  );
+  assert.equal(
+    sharedScanCapable({
+      id: "check-file-complexity",
+      command: "npm run harness:check-file-complexity && npm run typecheck",
+    }),
+    false,
+  );
+  assert.equal(
+    sharedScanCapable({
+      id: "check-file-complexity",
+      command: "npm run harness:check-file-complexity || true",
+    }),
+    false,
+  );
+  assert.equal(
+    sharedScanCapable({
+      id: "check-file-complexity",
+      command: "npm run harness:check-file-complexity; echo done",
+    }),
+    false,
+  );
+  assert.equal(
+    sharedScanCapable({
+      id: "check-file-complexity",
+      command: "npm run harness:check-file-complexity | cat",
+    }),
+    false,
+  );
+  assert.equal(sharedScanCapable({ id: "unknown-gate", command: "node tools/unknown.mjs" }), false);
+
+  // Non-canonical commands in a parallel plan must execute via the fallback shell command, not the shared registry.
+  const outcome = await runManifestGatePlanParallel(
+    [
+      { id: "check-file-complexity", command: "npm run harness:check-file-complexity" },
+      { id: "check-error-classification", command: "npm run harness:check-error-classification" },
+      { id: "ontology-closure", command: `${process.execPath} -e "process.exit(7)"` },
+    ],
+    { concurrency: 2 },
+  );
+  assert.deepEqual(outcome.failedGateIds, ["ontology-closure"]);
+  assert.deepEqual(
+    outcome.results.map((item) => ({ id: item.id, ok: item.ok })),
+    [
+      { id: "check-file-complexity", ok: true },
+      { id: "check-error-classification", ok: true },
+      { id: "ontology-closure", ok: false },
+    ],
+  );
 });
 
 test("positive control: check-file-complexity, check-test-temp-cleanup, and scan-forbidden-symbols fail identically standalone and via shared-scan-runner", async () => {
@@ -219,4 +310,22 @@ test("runManifestGatePlanParallel batches shared-scan gates and preserves plan r
     outcome.results.map((item) => ({ id: item.id, ok: item.ok })),
     plan.map((item) => ({ id: item.id, ok: true })),
   );
+});
+
+test("shared-scan-context imports without node_modules installed (pr-body-advisory)", (t) => {
+  const isolatedDir = mkdtempSync(path.join(tmpdir(), "shared-scan-no-nm-"));
+  t.after(() => rmSync(isolatedDir, { recursive: true, force: true }));
+  const copiedContext = path.join(isolatedDir, "shared-scan-context.mjs");
+  copyFileSync(path.join(repoRoot, "tools/gates/shared-scan-context.mjs"), copiedContext);
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import(${JSON.stringify(pathToFileURL(copiedContext).href)}).then((m) => console.log(typeof m.withSharedScanContext))`,
+    ],
+    { cwd: isolatedDir, encoding: "utf8" },
+  );
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.stdout.trim(), "function");
 });

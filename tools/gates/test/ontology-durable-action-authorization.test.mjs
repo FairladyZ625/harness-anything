@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -51,6 +52,8 @@ function partitionedTest(name, testFn) {
   test(name, testFn);
 }
 
+const dirSymlinkType = process.platform === "win32" ? "junction" : "dir";
+
 // Every control mutates a copy of the real sources on disk; the other packages and node_modules are
 // linked read-only so imports resolve exactly as they do in the checkout.
 function sourceCopy(t) {
@@ -65,11 +68,11 @@ function sourceCopy(t) {
       if (entry === "daemon")
         cpSync(path.join(repoRoot, "packages/daemon/scripts"), path.join(target, "scripts"), { recursive: true });
     } else {
-      symlinkSync(path.join(repoRoot, "packages", entry), target, "dir");
+      symlinkSync(path.join(repoRoot, "packages", entry), target, dirSymlinkType);
     }
   }
-  symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-  symlinkSync(path.join(repoRoot, "tools"), path.join(dir, "tools"), "dir");
+  symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), dirSymlinkType);
+  symlinkSync(path.join(repoRoot, "tools"), path.join(dir, "tools"), dirSymlinkType);
   // The gate enumerates sources through git; the excludesFile pin keeps host ignores out.
   runGit(dir, ["init", "--quiet"]);
   runGit(dir, ["config", "core.excludesFile", "/dev/null"]);
@@ -81,7 +84,8 @@ function sourceCopy(t) {
 function worktreeCopy(t) {
   const dir = sourceCopy(t),
     kernel = path.join(dir, "packages", "kernel");
-  unlinkSync(kernel);
+  if (process.platform === "win32") rmdirSync(kernel);
+  else unlinkSync(kernel);
   cpSync(path.join(repoRoot, "packages/kernel/src"), path.join(kernel, "src"), { recursive: true });
   cpSync(path.join(repoRoot, "packages/kernel/schemas"), path.join(kernel, "schemas"), { recursive: true });
   cpSync(path.join(repoRoot, "packages/kernel/package.json"), path.join(kernel, "package.json"));

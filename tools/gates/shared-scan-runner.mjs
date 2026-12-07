@@ -8,60 +8,222 @@ import { withSharedScanContext } from "./shared-scan-context.mjs";
 const manifestPath = path.resolve(import.meta.dirname, "../gate-manifest.json");
 const RESULT_LINE_PREFIX = "__SHARED_SCAN_RESULTS__:";
 
+const SHELL_COMPOUND_PATTERN = /(?:&&|\|\||[;|`<>])/u;
+
+function normalizeCommand(command) {
+  return command.trim().replace(/\s+/gu, " ");
+}
+
+function gateSpec(load, scriptPath, { args = [], npmScript = null, guided = false } = {}) {
+  const directCommand = normalizeCommand(["node", scriptPath, ...args].join(" "));
+  const commands = npmScript ? [normalizeCommand(`npm run ${npmScript}`), directCommand] : [directCommand];
+  return { load, args, commands, guided };
+}
+
 const SHARED_GATE_SPECS = new Map([
   [
     "check-domain-judgment-single-definition",
-    { load: () => import("../check-domain-judgment-single-definition.mjs"), args: [] },
+    gateSpec(
+      () => import("../check-domain-judgment-single-definition.mjs"),
+      "tools/check-domain-judgment-single-definition.mjs",
+      { npmScript: "harness:check-domain-judgment-single-definition" },
+    ),
   ],
-  ["check-import-boundaries", { load: () => import("../check-import-boundaries.mjs"), args: [] }],
-  ["check-ontology-facets", { load: () => import("../refresh-ontology-facets.mjs"), args: ["--check"] }],
-  ["ontology-closure", { load: () => import("./ontology-closure.mjs"), args: ["--mode", "ratchet"], guided: true }],
-  ["check-task-event-aggregate-entry", { load: () => import("../check-task-event-aggregate-entry.mjs"), args: [] }],
-  ["check-c4-architecture", { load: () => import("../check-c4-architecture.mjs"), args: [] }],
-  ["check-fallback-boundaries", { load: () => import("../check-fallback-boundaries.mjs"), args: [] }],
-  ["check-self-repo-path-literals", { load: () => import("../check-self-repo-path-literals.mjs"), args: [] }],
-  ["check-api-contract-registry", { load: () => import("../check-api-contract-registry.mjs"), args: [] }],
-  ["fleet-transfer-boundary", { load: () => import("./fleet-transfer-boundary.mjs"), args: ["--check"], guided: true }],
-  ["check-kernel-dead-exports", { load: () => import("../check-kernel-dead-exports.mjs"), args: [] }],
-  ["check-windows-portability", { load: () => import("../check-windows-portability.mjs"), args: [] }],
-  ["check-integrity-single-source", { load: () => import("../check-integrity-single-source.mjs"), args: [] }],
-  ["check-write-road-registry", { load: () => import("../check-write-road-registry.mjs"), args: [] }],
-  ["check-test-temp-cleanup", { load: () => import("../check-test-temp-cleanup.mjs"), args: [] }],
-  ["check-write-coordinator-boundary", { load: () => import("../check-write-coordinator-boundary.mjs"), args: [] }],
-  ["check-cli-structure", { load: () => import("../check-cli-structure.mjs"), args: [] }],
+  [
+    "check-import-boundaries",
+    gateSpec(() => import("../check-import-boundaries.mjs"), "tools/check-import-boundaries.mjs", {
+      npmScript: "harness:check-import-boundaries",
+    }),
+  ],
+  [
+    "check-ontology-facets",
+    gateSpec(() => import("../refresh-ontology-facets.mjs"), "tools/refresh-ontology-facets.mjs", {
+      args: ["--check"],
+      npmScript: "harness:check-ontology-facets",
+    }),
+  ],
+  [
+    "ontology-closure",
+    gateSpec(() => import("./ontology-closure.mjs"), "tools/gates/ontology-closure.mjs", {
+      args: ["--mode", "ratchet"],
+      guided: true,
+    }),
+  ],
+  [
+    "check-task-event-aggregate-entry",
+    gateSpec(() => import("../check-task-event-aggregate-entry.mjs"), "tools/check-task-event-aggregate-entry.mjs", {
+      npmScript: "harness:check-task-event-aggregate-entry",
+    }),
+  ],
+  [
+    "check-c4-architecture",
+    gateSpec(() => import("../check-c4-architecture.mjs"), "tools/check-c4-architecture.mjs", {
+      npmScript: "harness:check-c4-architecture",
+    }),
+  ],
+  [
+    "check-fallback-boundaries",
+    gateSpec(() => import("../check-fallback-boundaries.mjs"), "tools/check-fallback-boundaries.mjs", {
+      npmScript: "harness:check-fallback-boundaries",
+    }),
+  ],
+  [
+    "check-self-repo-path-literals",
+    gateSpec(() => import("../check-self-repo-path-literals.mjs"), "tools/check-self-repo-path-literals.mjs", {
+      npmScript: "harness:check-self-repo-path-literals",
+    }),
+  ],
+  [
+    "check-api-contract-registry",
+    gateSpec(() => import("../check-api-contract-registry.mjs"), "tools/check-api-contract-registry.mjs", {
+      npmScript: "harness:check-api-contract-registry",
+    }),
+  ],
+  [
+    "fleet-transfer-boundary",
+    gateSpec(() => import("./fleet-transfer-boundary.mjs"), "tools/gates/fleet-transfer-boundary.mjs", {
+      args: ["--check"],
+      guided: true,
+    }),
+  ],
+  [
+    "check-kernel-dead-exports",
+    gateSpec(() => import("../check-kernel-dead-exports.mjs"), "tools/check-kernel-dead-exports.mjs", {
+      npmScript: "harness:check-kernel-dead-exports",
+    }),
+  ],
+  [
+    "check-windows-portability",
+    gateSpec(() => import("../check-windows-portability.mjs"), "tools/check-windows-portability.mjs", {
+      npmScript: "harness:check-windows-portability",
+    }),
+  ],
+  [
+    "check-integrity-single-source",
+    gateSpec(() => import("../check-integrity-single-source.mjs"), "tools/check-integrity-single-source.mjs", {
+      npmScript: "harness:check-integrity-single-source",
+    }),
+  ],
+  [
+    "check-write-road-registry",
+    gateSpec(() => import("../check-write-road-registry.mjs"), "tools/check-write-road-registry.mjs", {
+      npmScript: "harness:check-write-road-registry",
+    }),
+  ],
+  [
+    "check-test-temp-cleanup",
+    gateSpec(() => import("../check-test-temp-cleanup.mjs"), "tools/check-test-temp-cleanup.mjs", {
+      npmScript: "harness:check-test-temp-cleanup",
+    }),
+  ],
+  [
+    "check-write-coordinator-boundary",
+    gateSpec(() => import("../check-write-coordinator-boundary.mjs"), "tools/check-write-coordinator-boundary.mjs", {
+      npmScript: "harness:check-write-coordinator-boundary",
+    }),
+  ],
+  [
+    "check-cli-structure",
+    gateSpec(() => import("../check-cli-structure.mjs"), "tools/check-cli-structure.mjs", {
+      npmScript: "harness:check-cli-structure",
+    }),
+  ],
   [
     "ontology-kind-authority",
-    { load: () => import("./ontology-kind-authority.mjs"), args: ["--mode", "ratchet"], guided: true },
+    gateSpec(() => import("./ontology-kind-authority.mjs"), "tools/gates/ontology-kind-authority.mjs", {
+      args: ["--mode", "ratchet"],
+      guided: true,
+    }),
   ],
-  ["check-status-vocabulary", { load: () => import("../check-status-vocabulary.mjs"), args: [] }],
+  [
+    "check-status-vocabulary",
+    gateSpec(() => import("../check-status-vocabulary.mjs"), "tools/check-status-vocabulary.mjs", {
+      npmScript: "harness:check-status-vocabulary",
+    }),
+  ],
   [
     "ontology-action-concurrency",
-    { load: () => import("./ontology-action-concurrency.mjs"), args: ["--mode", "ratchet"], guided: true },
+    gateSpec(() => import("./ontology-action-concurrency.mjs"), "tools/gates/ontology-action-concurrency.mjs", {
+      args: ["--mode", "ratchet"],
+      guided: true,
+    }),
   ],
   [
     "ontology-explain-executable-actions",
-    { load: () => import("./ontology-explain-executable-actions.mjs"), args: ["--mode", "ratchet"], guided: true },
+    gateSpec(
+      () => import("./ontology-explain-executable-actions.mjs"),
+      "tools/gates/ontology-explain-executable-actions.mjs",
+      { args: ["--mode", "ratchet"], guided: true },
+    ),
   ],
-  ["scan-forbidden-symbols", { load: () => import("../scan-forbidden-symbols.mjs"), args: [] }],
-  ["check-file-complexity", { load: () => import("../check-file-complexity.mjs"), args: [] }],
-  ["check-relation-canonical-direction", { load: () => import("../check-relation-canonical-direction.mjs"), args: [] }],
+  [
+    "scan-forbidden-symbols",
+    gateSpec(() => import("../scan-forbidden-symbols.mjs"), "tools/scan-forbidden-symbols.mjs", {
+      npmScript: "harness:scan-forbidden-symbols",
+    }),
+  ],
+  [
+    "check-file-complexity",
+    gateSpec(() => import("../check-file-complexity.mjs"), "tools/check-file-complexity.mjs", {
+      npmScript: "harness:check-file-complexity",
+    }),
+  ],
+  [
+    "check-relation-canonical-direction",
+    gateSpec(
+      () => import("../check-relation-canonical-direction.mjs"),
+      "tools/check-relation-canonical-direction.mjs",
+      {
+        npmScript: "harness:check-relation-canonical-direction",
+      },
+    ),
+  ],
   [
     "ontology-event-read-truth",
-    { load: () => import("./ontology-event-read-truth.mjs"), args: ["--mode", "ratchet"], guided: true },
+    gateSpec(() => import("./ontology-event-read-truth.mjs"), "tools/gates/ontology-event-read-truth.mjs", {
+      args: ["--mode", "ratchet"],
+      guided: true,
+    }),
   ],
-  ["check-relation-cycle-substrate", { load: () => import("../check-relation-cycle-substrate.mjs"), args: [] }],
-  ["check-cli-error-codes", { load: () => import("../check-cli-error-codes.mjs"), args: [] }],
-  ["check-error-classification", { load: () => import("../check-error-classification.mjs"), args: [] }],
-  ["entity-id-links", { load: () => import("./entity-id-links.mjs"), args: [] }],
-  ["derived-contracts", { load: () => import("./derived-contracts.mjs"), args: ["--check"] }],
-  ["schema-closure", { load: () => import("./schema-closure.mjs"), args: ["--check"] }],
+  [
+    "check-relation-cycle-substrate",
+    gateSpec(() => import("../check-relation-cycle-substrate.mjs"), "tools/check-relation-cycle-substrate.mjs", {
+      npmScript: "harness:check-relation-cycle-substrate",
+    }),
+  ],
+  [
+    "check-cli-error-codes",
+    gateSpec(() => import("../check-cli-error-codes.mjs"), "tools/check-cli-error-codes.mjs", {
+      npmScript: "harness:check-cli-error-codes",
+    }),
+  ],
+  [
+    "check-error-classification",
+    gateSpec(() => import("../check-error-classification.mjs"), "tools/check-error-classification.mjs", {
+      npmScript: "harness:check-error-classification",
+    }),
+  ],
+  ["entity-id-links", gateSpec(() => import("./entity-id-links.mjs"), "tools/gates/entity-id-links.mjs")],
+  [
+    "derived-contracts",
+    gateSpec(() => import("./derived-contracts.mjs"), "tools/gates/derived-contracts.mjs", { args: ["--check"] }),
+  ],
+  [
+    "schema-closure",
+    gateSpec(() => import("./schema-closure.mjs"), "tools/gates/schema-closure.mjs", { args: ["--check"] }),
+  ],
 ]);
 
 export const SHARED_SCAN_GATE_IDS = new Set(SHARED_GATE_SPECS.keys());
 export const SHARED_SCAN_RESULT_PREFIX = RESULT_LINE_PREFIX;
 
 export function sharedScanCapable(entry) {
-  return Boolean(entry && SHARED_SCAN_GATE_IDS.has(entry.id) && entry.input === undefined);
+  if (!entry || entry.input !== undefined) return false;
+  const spec = SHARED_GATE_SPECS.get(entry.id);
+  if (!spec) return false;
+  if (typeof entry.command !== "string" || entry.command.trim().length === 0) return false;
+  if (SHELL_COMPOUND_PATTERN.test(entry.command)) return false;
+  return spec.commands.includes(normalizeCommand(entry.command));
 }
 
 async function callSingleGate(entry, spec) {

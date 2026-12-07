@@ -4,7 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { listWorktreeFiles } from "./git.mjs";
-import { activeSharedScanContext, parseSharedSourceFile, readTextCachedSync } from "./shared-scan-context.mjs";
+import { activeSharedScanContext, readTextCachedSync } from "./shared-scan-context.mjs";
 
 export function readText(rootDir, relativePath) {
   return readTextCachedSync(path.join(rootDir, relativePath));
@@ -17,7 +17,9 @@ export function lineNumber(sourceFile, offset) {
 export function parseTypeScript(rootDir, relativePath) {
   const body = readText(rootDir, relativePath);
   const kind = relativePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  return parseSharedSourceFile(path.join(rootDir, relativePath), body, kind);
+  const context = activeSharedScanContext(rootDir);
+  if (context) return context.sourceFile(relativePath, body, kind);
+  return ts.createSourceFile(relativePath, body, ts.ScriptTarget.Latest, true, kind);
 }
 
 export function unwrapExpression(node) {

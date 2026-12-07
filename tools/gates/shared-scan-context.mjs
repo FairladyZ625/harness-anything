@@ -1,7 +1,16 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
-import ts from "typescript";
+
+let cachedTypeScript = null;
+function loadTypeScript() {
+  if (cachedTypeScript === null) {
+    const require = createRequire(import.meta.url);
+    cachedTypeScript = require("typescript");
+  }
+  return cachedTypeScript;
+}
 
 const activeContexts = [];
 const SIMPLE_PATHSPEC = /^[A-Za-z0-9_./-]+$/u;
@@ -23,6 +32,7 @@ function withinRoot(resolvedRoot, absPath) {
 }
 
 export function inferredScriptKind(filePath) {
+  const ts = loadTypeScript();
   if (/\.tsx$/iu.test(filePath)) return ts.ScriptKind.TSX;
   if (/\.jsx$/iu.test(filePath)) return ts.ScriptKind.JSX;
   if (/\.(?:js|mjs|cjs)$/iu.test(filePath)) return ts.ScriptKind.JS;
@@ -104,6 +114,7 @@ export function openSharedScanContext(rootDir = process.cwd()) {
       return body;
     },
     sourceFile(filePath, text, scriptKind = inferredScriptKind(filePath)) {
+      const ts = loadTypeScript();
       const absPath = path.isAbsolute(filePath)
         ? normalizePath(filePath)
         : normalizePath(path.join(resolvedRoot, filePath));
@@ -195,5 +206,6 @@ export async function readTextCached(filePath) {
 export function parseSharedSourceFile(filePath, text, scriptKind = inferredScriptKind(filePath)) {
   const context = activeSharedScanContext();
   if (context) return context.sourceFile(filePath, text, scriptKind);
+  const ts = loadTypeScript();
   return ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true, scriptKind);
 }
