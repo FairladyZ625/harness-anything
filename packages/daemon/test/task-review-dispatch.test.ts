@@ -16,6 +16,7 @@ import {
 } from "@harness-anything/kernel";
 import { reviewPacket } from "../src/daemon-host/repo-cell-packets.ts";
 import { reviewFindingScopePrompt } from "../src/daemon-host/review-prompt-guidance.ts";
+import { reviewModePrompt } from "../src/daemon-host/task-review-mode.ts";
 import {
   decisionReviewDispatchPrompt,
   dispatchTaskReview,
@@ -766,6 +767,8 @@ test("review input accepts the dispatched field contract and rejects persisted-r
     findings: [],
     resolutions: [],
     decisionChecks: [{ ref: "decision/dec_example/CH1", status: "satisfied" }],
+    reviewMode: "full",
+    reviewModeReason: "scope_too_large",
   };
   assert.deepEqual(
     reviewPacket("/unused", { kind: "task-review-execution", jsonInput: JSON.stringify(value) }).value,
@@ -827,6 +830,23 @@ test("resolved fleet review packets preserve the local packet validation and dig
   assert.throws(() => reviewPacket("/unused", { ...resolved, principal: "client" }), /Review JSON requires exactly/u);
   const { evidenceChecked: _evidence, ...missing } = resolved;
   assert.throws(() => reviewPacket("/unused", missing), /Review JSON requires exactly/u);
+});
+
+test("incremental review prompt injects bounded diff and permits full-review escalation", () => {
+  const prompt = reviewModePrompt({
+    reviewMode: "incremental_diff",
+    baselineCommitSha: "b".repeat(40),
+    diff: "diff --git a/file.ts b/file.ts\n+const fixed = true;",
+  });
+  assert.match(prompt, /Review mode: incremental_diff/u);
+  assert.match(prompt, /Previous full-review baseline/u);
+  assert.match(prompt, /incremental-diff-data/u);
+  assert.match(prompt, /cross-module invariant.*requires full review/u);
+  assert.match(prompt, /reviewMode=incremental_diff/u);
+  assert.match(
+    reviewModePrompt({ reviewMode: "full", fallbackReason: "high_risk_or_path" }),
+    /reviewModeReason=high_risk_or_path/u,
+  );
 });
 
 // dec_BEFCF7D0484E901F187C2C8EC6 CH2/CH3: a re-review mission carries only the kernel route's

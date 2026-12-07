@@ -41,6 +41,8 @@ export const reviewFindingDispositions = ["blocker", "non_blocking", "nit", "pre
 export type ReviewFindingDisposition = (typeof reviewFindingDispositions)[number];
 export const reviewVerdicts = ["approved", "changes_requested", "dismissed"] as const;
 export type ReviewVerdict = (typeof reviewVerdicts)[number];
+export const reviewModes = ["full", "incremental_diff"] as const;
+export type ReviewMode = (typeof reviewModes)[number];
 export type ReviewResponseDisposition = "adopt" | "rebut";
 export const REVIEW_FINDING_V1_OPTIONAL_FIELD_CONTRACTS = Object.freeze({
   anchor: { kind: "non-empty-string" },
@@ -111,6 +113,10 @@ export interface ReviewV1 {
   readonly resolutions?: readonly ReviewResolutionV1[];
   /** Explicit clause-level checks for effective Decisions linked to the reviewed task. */
   readonly decisionChecks?: readonly ReviewDecisionCheckV1[];
+  /** Dispatch-time scope selected by the fail-closed incremental re-review guard. */
+  readonly reviewMode?: ReviewMode;
+  /** Why dispatch fell back to full review, when it did. */
+  readonly reviewModeReason?: string;
 }
 export interface ReviewConsentV1 {
   readonly schema: "review-consent/v1";
@@ -226,7 +232,7 @@ export const REVIEW_V1_SCHEMA = Object.freeze({
     "findings",
     "resolutions",
   ]),
-  optional: Object.freeze(["decisionChecks"] as const),
+  optional: Object.freeze(["decisionChecks", "reviewMode", "reviewModeReason"] as const),
   verdicts: reviewVerdicts,
   inputRequired: Object.freeze(["verdict", "reason", "evidenceChecked"] as const),
 });
@@ -296,8 +302,19 @@ export function validateReviewV1(value: unknown, allowUnknownFields = false): re
   if (value.findings !== undefined) issues.push(...validateReviewFindings(value.findings, allowUnknownFields));
   if (value.resolutions !== undefined) issues.push(...validateReviewResolutions(value.resolutions, allowUnknownFields));
   if (value.decisionChecks !== undefined) issues.push(...validateReviewDecisionChecks(value.decisionChecks));
+  issues.push(...validateReviewModeFields(value));
   issues.push(...validateActorAxes(value.actor, allowUnknownFields));
   return issues;
+}
+
+export function validateReviewModeFields(value: Record<string, unknown>): readonly ContractValidationIssue[] {
+  if (value.reviewMode !== undefined && !reviewModes.includes(value.reviewMode as ReviewMode))
+    return [invalidReviewIssue("review mode must be full or incremental_diff")];
+  if (value.reviewModeReason !== undefined && !isNonEmptyString(value.reviewModeReason))
+    return [invalidReviewIssue("review mode reason must be a non-empty string")];
+  if (value.reviewModeReason !== undefined && value.reviewMode !== "full")
+    return [invalidReviewIssue("only full review mode may carry a fallback reason")];
+  return [];
 }
 
 export function validateReviewDecisionChecks(value: unknown): readonly ContractValidationIssue[] {

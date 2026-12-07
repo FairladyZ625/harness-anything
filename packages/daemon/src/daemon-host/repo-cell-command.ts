@@ -234,6 +234,10 @@ export function buildCommand(
         ...(packet.value.decisionChecks === undefined
           ? {}
           : { decisionChecks: reviewDecisionChecks(packet.value.decisionChecks) }),
+        ...(packet.value.reviewMode === undefined ? {} : { reviewMode: requiredReviewMode(packet.value.reviewMode) }),
+        ...(packet.value.reviewModeReason === undefined
+          ? {}
+          : { reviewModeReason: requiredCellText(packet.value.reviewModeReason, "reviewModeReason") }),
       };
     assertPhysicalReviewReport({
       rootDir,
@@ -387,6 +391,12 @@ function reviewDecisionChecks(value: unknown): readonly ReviewDecisionCheckV1[] 
   const issues = validateReviewDecisionChecks(value);
   if (issues.length > 0) throw cellCodedError("invalid_command", issues.map(({ message }) => message).join(". "));
   return value as readonly ReviewDecisionCheckV1[];
+}
+
+function requiredReviewMode(value: unknown): "full" | "incremental_diff" {
+  if (value !== "full" && value !== "incremental_diff")
+    throw cellCodedError("invalid_command", "reviewMode must be full or incremental_diff.");
+  return value;
 }
 
 function reviewFindings(value: unknown, field: string): readonly ReviewFindingV1[] {

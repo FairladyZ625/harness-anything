@@ -7,6 +7,7 @@ import {
   reviewDecisionCheckStatusWords,
   reviewFindingDispositionWords,
   reviewFindingLabelWords,
+  reviewModeWords,
   reviewReverifyModeWords,
   reviewVerdictWords,
   taskStatusWords,
@@ -509,7 +510,14 @@ export function review(value: unknown): boolean {
     "contentDigest",
     "reviewedAt",
   ];
-  const optionalFields = ["submissionDigest", "findings", "resolutions", "decisionChecks"];
+  const optionalFields = [
+    "submissionDigest",
+    "findings",
+    "resolutions",
+    "decisionChecks",
+    "reviewMode",
+    "reviewModeReason",
+  ];
   const validFinding = (finding: unknown): boolean => {
     if (!isJsonObject(finding)) return false;
     const fields = ["findingId", "blocking", "text"],
@@ -570,7 +578,10 @@ export function review(value: unknown): boolean {
     (value.resolutions === undefined ||
       (Array.isArray(value.resolutions) && value.resolutions.every(validResolution))) &&
     (value.decisionChecks === undefined ||
-      (Array.isArray(value.decisionChecks) && value.decisionChecks.every(validDecisionCheck)))
+      (Array.isArray(value.decisionChecks) && value.decisionChecks.every(validDecisionCheck))) &&
+    (value.reviewMode === undefined ||
+      reviewModeWords.includes(value.reviewMode as (typeof reviewModeWords)[number])) &&
+    (value.reviewModeReason === undefined || (value.reviewMode === "full" && nonEmpty(value.reviewModeReason)))
   );
 }
 

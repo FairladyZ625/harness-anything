@@ -134,6 +134,8 @@ export interface RecordReviewIntent extends Intent<"RecordReview"> {
     readonly resolution: "upheld" | "withdrawn";
   }[];
   readonly decisionChecks?: readonly ReviewDecisionCheckV1[];
+  readonly reviewMode?: import("./review.ts").ReviewMode;
+  readonly reviewModeReason?: string;
 }
 export interface RespondReviewIntent extends Intent<"RespondReview"> {
   readonly executionId: string;
