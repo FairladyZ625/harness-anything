@@ -35,6 +35,8 @@ export const taskCreateDescriptorProjection = {
     "cut",
     "freshness",
     "next",
+    "reviewMode",
+    "reviewFallbackReason",
     "taskId",
     "taskStatus",
     "packagePath",

@@ -35,6 +35,8 @@ export const taskActionDescriptorProjection = {
     "cut",
     "freshness",
     "next",
+    "reviewMode",
+    "reviewFallbackReason",
   ],
   actions: [
     {

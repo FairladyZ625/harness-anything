@@ -1107,7 +1107,7 @@ export async function spawnCutReviewDispatch(
       await enqueuePublication(attemptPayload, async (authorizationDecision) => {
         if (worktree === null) requireTaskPackageMaterialization(cell, input.taskId);
         const spawned = await cell.runtimeSpawner.spawn(
-          runtimeTaskReviewPayload(attemptPayload),
+          attemptPayload,
           { ...input.binding, authorizationDecision },
           worktree,
           false,
@@ -1736,13 +1736,6 @@ type PreparedTaskReview = {
     }
 );
 
-function runtimeTaskReviewPayload(payload: JsonObject): JsonObject {
-  const runtimePayload = { ...payload };
-  delete runtimePayload.reviewMode;
-  delete runtimePayload.reviewFallbackReason;
-  return runtimePayload;
-}
-
 function authorizeTaskReviewSpawn(
   cell: RepoCellOperationalContext,
   payload: JsonObject,
@@ -1845,15 +1838,9 @@ export async function dispatchTaskReview(
       if (authorizationDecision.outcome !== "allowed")
         throw cell.cellCodedError("authorization_denied", authorizationDecision.nextActions.join(" "));
       if (worktree === null) requireTaskPackageMaterialization(cell, taskId);
-      const spawned = await cell.runtimeSpawner.spawn(
-          runtimeTaskReviewPayload(payload),
-          { ...binding, authorizationDecision },
-          worktree,
-          false,
-          {
-            causalGitHistory,
-          },
-        ),
+      const spawned = await cell.runtimeSpawner.spawn(payload, { ...binding, authorizationDecision }, worktree, false, {
+          causalGitHistory,
+        }),
         selection = spawned.runtimeSelection;
       if (selection !== null && typeof selection === "object" && !Array.isArray(selection)) {
         const reason = "reason" in selection && typeof selection.reason === "string" ? selection.reason : undefined;
