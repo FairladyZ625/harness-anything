@@ -1,4 +1,4 @@
-// harness-test-tier: integration
+// harness-test-tier: contract
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
 import { once } from "node:events";
