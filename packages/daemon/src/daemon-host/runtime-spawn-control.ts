@@ -69,7 +69,7 @@ function isRemoteNodeSource(source: unknown): source is { readonly kind: "node";
   );
 }
 
-function buildEdgeSteerReceipt(input: {
+function buildUnacceptedSteerReceipt(input: {
   readonly opId: string;
   readonly runtimeSessionId: string;
   readonly dispatchId: string;
@@ -79,13 +79,14 @@ function buildEdgeSteerReceipt(input: {
   readonly inboxId?: string;
   readonly evidence: string;
   readonly summary: string;
-  readonly steerTarget: JsonObject;
+  readonly steerTarget?: JsonObject;
 }): JsonObject {
   return {
     schema: "command-receipt/v2",
     ok: true,
     command: "runtime-steer",
     outcome: input.outcome ?? "applied",
+    ...(input.outcome === "no_changes" ? { code: "no_changes", origin: "runtime-steer" } : {}),
     ...(input.mode ? { mode: input.mode } : {}),
     opId: input.opId,
     ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -100,7 +101,7 @@ function buildEdgeSteerReceipt(input: {
     visibility: "center",
     evidence: input.evidence,
     summary: input.summary,
-    steerTarget: input.steerTarget,
+    ...(input.steerTarget ? { steerTarget: input.steerTarget } : {}),
   };
 }
 
@@ -958,7 +959,7 @@ export async function steerRuntime(
         binding,
       );
     }
-    return buildEdgeSteerReceipt({
+    return buildUnacceptedSteerReceipt({
       opId: options?.remoteControlOpId ?? `runtime-steer-edge-queue-${header.dispatchId}`,
       taskId: boundTaskId,
       inboxId: `task:${boundTaskId}`,
@@ -1067,37 +1068,15 @@ export async function steerRuntime(
       ? `runtime-steer-remote-${sha256Text(`${repoId}\0${runtimeSessionId}\0${remoteDedupKey}`).slice(0, 32)}`
       : `runtime-steer-${createHash("sha256").update(`${repoId}\0${runtimeSessionId}\0${context.input.now()}\0${prompt}`).digest("hex").slice(0, 32)}`;
   if (seenOpIds?.has(opId)) {
-    if (context.input.remote) {
-      return {
-        ...buildEdgeSteerReceipt({
-          opId,
-          runtimeSessionId,
-          dispatchId: header.dispatchId,
-          outcome: "no_changes",
-          evidence: `dispatch-stream:${header.dispatchId}:steer_requested:${opId}`,
-          summary: `Remote steer request ${options?.remoteControlRequestId ?? opId} was already appended to ${header.dispatchId}.`,
-          steerTarget: runtimeSteerReceiptTarget(target),
-        }),
-        code: "no_changes",
-        origin: "runtime-steer",
-      };
-    }
-    return {
-      schema: "command-receipt/v2",
-      ok: true,
-      command: "runtime-steer",
+    return buildUnacceptedSteerReceipt({
       outcome: "no_changes",
-      code: "no_changes",
-      origin: "runtime-steer",
       opId,
       runtimeSessionId,
       dispatchId: header.dispatchId,
-      status: "settled_no_write",
-      visibility: "center",
       evidence: `dispatch-stream:${header.dispatchId}:steer_requested:${opId}`,
       summary: `Remote steer request ${options?.remoteControlRequestId ?? opId} was already appended to ${header.dispatchId}.`,
       steerTarget: runtimeSteerReceiptTarget(target),
-    };
+    });
   }
   const mismatch = expected ? runtimeSteerMismatch(expected, target) : null;
   if (mismatch)
@@ -1168,7 +1147,7 @@ export async function steerRuntime(
     steerTarget: runtimeSteerReceiptTarget({ ...target, version }),
   };
   return context.input.remote
-    ? buildEdgeSteerReceipt({
+    ? buildUnacceptedSteerReceipt({
         opId,
         runtimeSessionId,
         dispatchId: header.dispatchId,
@@ -1220,23 +1199,18 @@ async function requestRemoteEdgeSteer(
     const existing = context.requiredRuntimeStore(context.input).readEvent(eventOpId);
     if (existing) {
       return {
-        schema: "command-receipt/v2",
-        ok: true,
-        command: "runtime-steer",
-        outcome: "no_changes",
-        code: "no_changes",
-        origin: "runtime-steer",
-        opId: eventOpId,
+        ...buildUnacceptedSteerReceipt({
+          opId: eventOpId,
+          runtimeSessionId,
+          dispatchId: dispatchEvent.payload.dispatchId,
+          outcome: "no_changes",
+          evidence: `event-object:${eventOpId}`,
+          summary: `Steer request ${controlRequestId} was already recorded for remote runtime ${runtimeSessionId} on node ${targetNodeId}.`,
+        }),
         revision: existing.workspaceRevision,
-        runtimeSessionId,
-        dispatchId: dispatchEvent.payload.dispatchId,
         detail: "steer_requested",
         controlRequestId,
         targetNodeId,
-        status: "settled_no_write",
-        visibility: "center",
-        evidence: `event-object:${eventOpId}`,
-        summary: `Steer request ${controlRequestId} was already recorded for remote runtime ${runtimeSessionId} on node ${targetNodeId}.`,
       };
     }
   }

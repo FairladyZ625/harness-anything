@@ -171,6 +171,7 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
   ]);
 
   let latestDispatchId = codexDispatchId;
+  let replayRemoteSteerEvent = false;
   const publishedEvents: Array<{ readonly type: string; readonly payload: Record<string, unknown> }> = [];
   const storeAppends: unknown[] = [];
   const scheduledCallbacks: unknown[] = [];
@@ -266,7 +267,7 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
     requiredRuntimeProjection: () => projection,
     requiredRuntimeStore: () => ({
       readHead: () => ({ revision: 20 }),
-      readEvent: () => null,
+      readEvent: () => (replayRemoteSteerEvent ? { workspaceRevision: 21 } : null),
       append: (entry: unknown) => {
         storeAppends.push(entry);
         return { revision: 21 };
@@ -371,6 +372,20 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
         { actor, source: "local" },
       ),
     { code: "runtime_steer_unavailable" },
+  );
+
+  replayRemoteSteerEvent = true;
+  const replayReceipt = await steerRuntime(
+    centerContext,
+    { taskId, mode: "auto", prompt: "Replay the recorded remote request.", idempotencyKey: "ctrl-recorded" },
+    { actor, source: "local" },
+  );
+  assert.equal(replayReceipt.outcome, "no_changes");
+  assert.equal(replayReceipt.acceptance, null);
+  assert.equal(replayReceipt.status, "settled_no_write");
+  assert.doesNotThrow(
+    () => serializeSchema(replayReceipt, validateDaemonGuiCommandReceipt),
+    "a replayed center receipt for an edge runtime must satisfy command-receipt/v2",
   );
 });
 
