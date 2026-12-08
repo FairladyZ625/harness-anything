@@ -26,10 +26,23 @@ export function replicaSharedObjectRoot(root: string): string {
   return path.join(root, "objects", "sha256");
 }
 
+function replicaViewRoot(generation: ReplicaGeneration): string {
+  const generationsDir = path.dirname(generation.rootDir);
+  return path.basename(generationsDir) === "generations" ? path.dirname(generationsDir) : generation.rootDir;
+}
+
 export function replicaObjectRoots(generation: ReplicaGeneration): readonly [string, string] {
   return [
-    generation.contentObjectRoot ?? replicaSharedObjectRoot(path.dirname(path.dirname(generation.rootDir))),
-    path.join(path.dirname(generation.ledgerPath), "objects", "sha256"),
+    generation.contentObjectRoot ?? replicaSharedObjectRoot(replicaViewRoot(generation)),
+    path.join(
+      generation.rootDir,
+      BASE_BACKUP_ARCHIVE_ROOT,
+      "store",
+      "generations",
+      String(generation.metadata.ledgerGeneration),
+      "objects",
+      "sha256",
+    ),
   ];
 }
 
