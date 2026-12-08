@@ -59,7 +59,7 @@ for (const budgetCase of [false, "attempts", "per-dispatch", "execution-equal", 
   test(`a stopped dispatch is recovered through the fence; cumulative budget=${budgetCase}`, () =>
     recoveryScenario(budgetCase));
 
-test("the reaper preserves a silent live print runtime and owner cancellation stops it before recovery", async () => {
+test("a silent live print runtime stays available for explicit cancellation and recovery", async () => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-zombie-dispatch-recovery-")),
     launches: Launch[] = [];
   let cell: Awaited<ReturnType<typeof openBootstrappedRepoCell>> | null = null;
@@ -166,28 +166,25 @@ test("the reaper preserves a silent live print runtime and owner cancellation st
       originalChild = launches[0]!.child,
       originalPid = originalChild.pid!;
     assert.equal(originalChild.exitCode, null, "the no-output worker remains alive");
-    const retained = await reapLocalZombieSessions(cell, ceo, new Date(Date.now() + 3 * 60_000).toISOString(), () => ({
-      processAlive: true,
-      outputAtMs: Date.now() - 3 * 60_000,
-    }));
+    const retained = await reapLocalZombieSessions(cell, ceo, new Date(Date.now() + 10 * 60_000).toISOString());
     assert.deepEqual([...retained], []);
     assert.equal(originalChild.exitCode, null, "silence beyond two minutes does not reap a held worker");
 
-    const originalExit = once(originalChild, "exit"),
-      reaped = await reapLocalZombieSessions(cell, ceo, new Date(Date.now() + 3 * 60_000).toISOString());
-    assert.deepEqual([...reaped], [runtimeSessionId]);
+    const originalExit = once(originalChild, "exit");
+    await cell.cancelRuntime({ runtimeSessionId }, ceo);
     await originalExit;
     assert.equal(
       originalChild.exitCode !== null || originalChild.signalCode !== null,
       true,
-      "reaper cancellation terminates the worker process",
+      "runtime cancellation terminates the worker process",
     );
     if (process.platform !== "win32")
       assert.throws(() => process.kill(-originalPid, 0), { code: "ESRCH" }, "the worker process group is gone");
 
-    const stopped = await cell.readDispatchLifecycle({ by: "dispatch", dispatchIds: [dispatchId] });
-    assert.equal(stopped.status, "ready");
-    if (stopped.status === "ready") assert.equal(stopped.rows[0]?.attempt.stopProof, "proven_stopped");
+    await waitForArrival(async () => {
+      const stopped = await cell!.readDispatchLifecycle({ by: "dispatch", dispatchIds: [dispatchId] });
+      return stopped.status === "ready" && stopped.rows[0]?.attempt.stopProof === "proven_stopped" ? true : null;
+    }, watchDirectoryArrival(root));
     const revision = Number(JSON.parse(String((await cell.run({ kind: "task-show", taskId }, ceo)).evidence)).revision),
       recovered = await cell.spawnRuntime(
         {

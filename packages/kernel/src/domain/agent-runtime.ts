@@ -1524,39 +1524,18 @@ function outcomeFields(input: { readonly type: string }):
 
 export interface RuntimeZombieReapFacts {
   readonly nowMs: number;
-  readonly lastObservedAtMs: number;
-  /** Latest streamed output on a process this daemon still holds. Canonical events do not carry it. */
-  readonly liveOutputAtMs?: number | null;
-  /** Local stall supervision owns a process this daemon still holds. */
-  readonly locallyHeldLive?: boolean;
   readonly cancelRequestedAtMs: number | null;
-  readonly silentAfterMs: number;
+  readonly stalledAfterMs: number;
 }
 
 /**
- * Reap an unheld session only after both canonical observations and local runtime activity go silent.
- * A recorded cancel uses that same silence threshold, and local processes remain under their owner's
- * stall supervision.
+ * Only retry an explicit cancellation after the dispatch's progress-stall budget.
+ * Ordinary activity silence is not evidence that a print-mode runtime is stuck.
  */
 export function judgeRuntimeZombieReap(input: RuntimeZombieReapFacts): ZombieReapReasonCode | null {
-  const liveOutputAtMs = finiteInstant(input.liveOutputAtMs);
-  if (!Number.isFinite(input.nowMs) || !Number.isFinite(input.lastObservedAtMs)) return null;
-  if (!usableSpan(input.silentAfterMs)) return null;
-  const latestActivityAtMs = Math.max(input.lastObservedAtMs, liveOutputAtMs ?? Number.NEGATIVE_INFINITY);
-  if (!spanElapsed(input.nowMs - latestActivityAtMs, input.silentAfterMs)) return null;
-  if (
-    input.cancelRequestedAtMs !== null &&
-    Number.isFinite(input.cancelRequestedAtMs) &&
-    input.lastObservedAtMs <= input.cancelRequestedAtMs &&
-    spanElapsed(input.nowMs - input.cancelRequestedAtMs, input.silentAfterMs)
-  )
-    return "cancel_unacked";
-  if (input.locallyHeldLive === true) return null;
-  return "watchdog_silent";
-}
-
-function finiteInstant(value: number | null | undefined): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
+  if (input.cancelRequestedAtMs === null || !Number.isFinite(input.nowMs)) return null;
+  if (!Number.isFinite(input.cancelRequestedAtMs) || !usableSpan(input.stalledAfterMs)) return null;
+  return spanElapsed(input.nowMs - input.cancelRequestedAtMs, input.stalledAfterMs) ? "cancel_unacked" : null;
 }
 
 function usableSpan(value: number): boolean {

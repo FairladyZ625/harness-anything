@@ -15,26 +15,13 @@ import { openRuntimeZombieReaper, reapLocalZombieSessions } from "../src/daemon-
 import type { RepoCell, RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 
 const minute = 60_000;
-const thresholds = { silentAfterMs: 2 * minute };
+const thresholds = { stalledAfterMs: 5 * minute };
 const now = Date.parse("2026-12-03T06:15:00.000Z");
 
-test("flowing activity beyond the former 120-minute ceiling stays live, and a held local process is left to its owner", () => {
+test("a silent, live print runtime is never reaped without an explicit cancel request", () => {
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      lastObservedAtMs: now - 121 * minute,
-      liveOutputAtMs: now - 5_000,
-      cancelRequestedAtMs: null,
-      ...thresholds,
-    }),
-    null,
-  );
-  assert.equal(
-    judgeRuntimeZombieReap({
-      nowMs: now,
-      lastObservedAtMs: now - 121 * minute,
-      liveOutputAtMs: now - 121 * minute,
-      locallyHeldLive: true,
       cancelRequestedAtMs: null,
       ...thresholds,
     }),
@@ -42,44 +29,48 @@ test("flowing activity beyond the former 120-minute ceiling stays live, and a he
   );
 });
 
-test("a short silent interval is reaped without waiting for the former 120-minute ceiling", () => {
+test("an explicit cancellation waits for the dispatch stall budget before retry", () => {
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      lastObservedAtMs: now - 3 * minute,
-      cancelRequestedAtMs: null,
+      cancelRequestedAtMs: now - 6 * minute,
       ...thresholds,
     }),
-    "watchdog_silent",
+    "cancel_unacked",
   );
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      lastObservedAtMs: now - 2 * minute + 1,
-      cancelRequestedAtMs: null,
+      cancelRequestedAtMs: now - 5 * minute + 1,
+      ...thresholds,
+    }),
+    null,
+  );
+  assert.equal(
+    judgeRuntimeZombieReap({
+      nowMs: Number.NaN,
+      cancelRequestedAtMs: now - 6 * minute,
       ...thresholds,
     }),
     null,
   );
 });
 
-test("a fresh heartbeat is never a zombie, regardless of runtime age", () => {
+test("a fresh heartbeat does not erase an expired explicit cancel", () => {
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      lastObservedAtMs: now - 30_000,
       cancelRequestedAtMs: now - 30 * minute,
       ...thresholds,
     }),
-    null,
+    "cancel_unacked",
   );
 });
 
-test("an unacknowledged cancel and an idle runtime use the same silence threshold", () => {
+test("only explicit cancellation can enter the reaper retry path", () => {
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      lastObservedAtMs: now - 20 * minute,
       cancelRequestedAtMs: now - 10 * minute,
       ...thresholds,
     }),
@@ -88,16 +79,14 @@ test("an unacknowledged cancel and an idle runtime use the same silence threshol
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      lastObservedAtMs: now - 3 * minute,
       cancelRequestedAtMs: null,
       ...thresholds,
     }),
-    "watchdog_silent",
+    null,
   );
   assert.equal(
     judgeRuntimeZombieReap({
       nowMs: now,
-      lastObservedAtMs: now - 121 * minute,
       cancelRequestedAtMs: now - 10 * minute,
       ...thresholds,
     }),
@@ -130,6 +119,23 @@ test("the center can close an edge slot without claiming the process group stopp
   assert.equal(previousWatchdog?.liveness, "unknown");
 });
 
+test("the attempt owner can add stop proof to a closed watchdog cancellation", () => {
+  const cancelled = fold([...runningEdge(), outcome("local", "watchdog_silent")]),
+    stopped = reduceDispatchLifecycle(cancelled, {
+      ...lifecycle("runtime_session_exited", "2026-12-03T06:16:00.000Z", 5, { kind: "node", nodeId: "c5" }, {}),
+      payload: {
+        runtimeSessionId: "runtime_7826aea6cacf6d7bdc311813",
+        dispatchId: "dispatch_29cfc9aa8bedb021f5a72afb",
+      },
+    });
+  assert.equal(stopped.kind, "applied");
+  if (stopped.kind === "applied") {
+    assert.equal(stopped.group.attempts[0]?.outcome, "cancelled");
+    assert.equal(stopped.group.attempts[0]?.stopProof, "proven_stopped");
+    assert.equal(dispatchLifecycleView(stopped.group).policy.canRecover, true);
+  }
+});
+
 test("the local reaper cancels an owned stale session and skips a live or cloud session", async () => {
   const staleHost = cell(
     sessionRow("2026-12-03T02:13:00.000Z", "2026-12-03T04:34:00.000Z"),
@@ -140,7 +146,7 @@ test("the local reaper cancels an owned stale session and skips a live or cloud 
   assert.deepEqual(staleHost.cancelled, ["runtime_7826aea6cacf6d7bdc311813"]);
   assert.equal(staleHost.actions.length, 0, "the reaper does not publish an unproven terminal outcome");
   const fresh = await reapLocalZombieSessions(
-    cell(sessionRow("2026-12-03T06:14:30.000Z", "2026-12-03T04:34:00.000Z"), "2026-12-03T06:14:30.000Z"),
+    cell(sessionRow("2026-12-03T06:14:30.000Z", "2026-12-03T06:13:00.000Z"), "2026-12-03T06:14:30.000Z"),
     binding,
     "2026-12-03T06:15:00.000Z",
   );
@@ -165,22 +171,19 @@ test("a local reaper leaves a stale runtime owned by another node to that node",
   assert.equal(host.actions.length, 0);
 });
 
-test("a silent but held local print runtime is retained, while an unheld silent slot is reclaimed", async () => {
+test("a silent local print runtime is retained unless an explicit cancel expires", async () => {
   assert.equal(daemonRuntimePolicy.defaultValue.runtime.nativePrintTimeout, "0");
   const admittedAt = "2026-12-03T02:13:00.000Z",
     nowIso = "2026-12-03T06:15:00.000Z",
     host = cell(sessionRow(admittedAt, null), admittedAt),
-    reaped = await reapLocalZombieSessions(host, binding, nowIso, () => ({
-      processAlive: true,
-      outputAtMs: Date.parse(nowIso) - 3 * minute,
-    }));
+    reaped = await reapLocalZombieSessions(host, binding, nowIso);
   assert.deepEqual([...reaped], []);
   assert.equal(host.actions.length, 0);
-  const silentAt = "2026-12-03T06:12:00.000Z",
-    silentHost = cell(sessionRow(silentAt, null), silentAt),
-    silent = await reapLocalZombieSessions(silentHost, binding, nowIso);
-  assert.deepEqual([...silent], ["runtime_7826aea6cacf6d7bdc311813"]);
-  assert.deepEqual(silentHost.cancelled, ["runtime_7826aea6cacf6d7bdc311813"]);
+  const cancelAt = "2026-12-03T06:09:00.000Z",
+    cancelHost = cell(sessionRow(admittedAt, cancelAt), admittedAt),
+    reissued = await reapLocalZombieSessions(cancelHost, binding, nowIso);
+  assert.deepEqual([...reissued], ["runtime_7826aea6cacf6d7bdc311813"]);
+  assert.deepEqual(cancelHost.cancelled, ["runtime_7826aea6cacf6d7bdc311813"]);
 });
 
 test("a pending lifecycle page is surfaced instead of being treated as an empty fleet", async () => {
@@ -327,7 +330,7 @@ function sessionRow(
   };
 }
 
-function cell(row: ReturnType<typeof sessionRow>, lastObservedAt: string, status: "ready" | "pending" = "ready") {
+function cell(row: ReturnType<typeof sessionRow>, _lastObservedAt: string, status: "ready" | "pending" = "ready") {
   const published: string[] = [],
     cancelled: string[] = [];
   const actions: Array<{ type: string; opId: string; payload: Record<string, unknown> }> = [];
@@ -339,7 +342,7 @@ function cell(row: ReturnType<typeof sessionRow>, lastObservedAt: string, status
       rows: status === "ready" ? [row] : [],
       nextCursor: null,
     }),
-    read: async () => ({ session: { activity: { lastObservedAt } } }),
+    status: () => ({ rootDir: process.cwd() }),
     runtimeIngress: async (action: { type: string; opId: string; payload: { runtimeSessionId?: string } }) => {
       actions.push(action as { type: string; opId: string; payload: Record<string, unknown> });
       if (typeof action.payload.runtimeSessionId === "string") published.push(action.payload.runtimeSessionId);
@@ -353,7 +356,7 @@ function cell(row: ReturnType<typeof sessionRow>, lastObservedAt: string, status
     actions,
     cancelled,
   };
-  return host as unknown as Pick<RepoCell, "read" | "readDispatchLifecycle" | "cancelRuntime"> & {
+  return host as unknown as Pick<RepoCell, "readDispatchLifecycle" | "cancelRuntime" | "status"> & {
     published: string[];
     actions: Array<{ type: string; opId: string; payload: Record<string, unknown> }>;
     cancelled: string[];
