@@ -79,8 +79,19 @@ export function makeSettingsActionRuntime(
     // The rule lives in the settings state so the mint itself asks the same question.
     const refused = settingsPrincipalRefusal(binding.actor);
     if (refused !== null) throw cell.cellCodedError(refused.code, refused.message);
+    // The GUI sends the current form values with repository edits, so field presence alone is not a
+    // backup write. Compare the declared action values with this node's current local settings.
     const fields = Object.keys(action),
-      backupChange = backupFields.some((field) => Object.hasOwn(action, field)),
+      actionFields = action as unknown as Readonly<Record<string, unknown>>,
+      currentSettingsActionValues = SETTINGS_DECLARATION_RUNTIME.actionValues(
+        settingsState.read() as unknown as Readonly<Record<string, unknown>>,
+      ),
+      backupChange = backupFields.some(
+        (field) =>
+          Object.hasOwn(actionFields, field) &&
+          actionFields[field] !== undefined &&
+          !Object.is(actionFields[field], currentSettingsActionValues[field]),
+      ),
       localOnly = fields.every(
         (field) =>
           ["kind", "expectedVersion", "idempotencyKey"].includes(field) ||

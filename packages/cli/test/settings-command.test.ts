@@ -72,6 +72,18 @@ test("Settings CLI projects read and owned update flags to the closed daemon act
     });
 });
 
+test("Settings CLI resolves writes against the selected repository root", () => {
+  const fromCallerDirectory = parseThinCommand(["settings", "update", "--wip-limit", "60"], "/repo/caller"),
+    explicitlySelected = parseThinCommand(
+      ["--root", "/repo/lab-next", "settings", "update", "--wip-limit", "60"],
+      "/repo/caller",
+    );
+  assert.equal(fromCallerDirectory.ok, true);
+  assert.equal(explicitlySelected.ok, true);
+  if (fromCallerDirectory.ok) assert.equal(fromCallerDirectory.command.rootDir, "/repo/caller");
+  if (explicitlySelected.ok) assert.equal(explicitlySelected.command.rootDir, "/repo/lab-next");
+});
+
 test("Settings CLI accepts complete local delivery refs and rejects branch-shaped values", () => {
   const local = parseThinCommand(["settings", "update", "--delivery-target-ref", "refs/heads/main"]);
   assert.equal(local.ok, true);
