@@ -181,6 +181,7 @@ export function locateFleetMirrorView(
       const reader = makeTaskProjectionReader({
         rootDir: generation.rootDir,
         projectionPath: generation.projectionPath,
+        contentObjectRoots: replicaObjectRoots(generation),
       });
       try {
         return reader.withSession((projection) =>
@@ -296,6 +297,7 @@ export function readFleetMirrorTaskIndexDocuments(
     const reader = makeTaskProjectionReader({
       rootDir: generation.rootDir,
       projectionPath: generation.projectionPath,
+      contentObjectRoots: replicaObjectRoots(generation),
     });
     try {
       return reader.withSession((projection) => {
@@ -331,6 +333,7 @@ export function readFleetMirrorTaskSnapshot(viewDir: string, taskId: string): Ta
     const reader = makeTaskProjectionReader({
       rootDir: generation.rootDir,
       projectionPath: generation.projectionPath,
+      contentObjectRoots: replicaObjectRoots(generation),
     });
     try {
       return reader.withSession((projection) => projection.read(taskId).snapshot);
@@ -498,7 +501,11 @@ export function applyFleetMirrorCut(
   if (!view) return { outcome: "no_view", fromRevision: null, toRevision: null, dirtyPaths: [], conflicts: [] };
   return withReplicaGeneration(view.viewDir, (generation) => {
     if (!generation) throw new FleetMirrorError("replica_unavailable", "The mirror generation is unavailable.");
-    const reader = makeTaskProjectionReader({ rootDir: generation.rootDir, projectionPath: generation.projectionPath });
+    const reader = makeTaskProjectionReader({
+      rootDir: generation.rootDir,
+      projectionPath: generation.projectionPath,
+      contentObjectRoots: replicaObjectRoots(generation),
+    });
     try {
       return reader.withSession((projection) => {
         const current = fleetMirrorViewAtProjection(view.viewDir, repoId, generation, projection, {

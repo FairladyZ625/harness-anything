@@ -896,7 +896,11 @@ export function hydrateDocumentRow(valueJson: string, readBlob?: EventStreamPort
  * Resolve a read-only CAS content-blob reader for query-only projection sessions
  * (works for standard workspaces, custom localRoot layouts, and edge replica generations).
  */
-export function resolveContentBlobReader(projectionPath: string, rootDir?: string): EventStreamPort["readContentBlob"] {
+export function resolveContentBlobReader(
+  projectionPath: string,
+  rootDir?: string,
+  additionalObjectRoots: readonly string[] = [],
+): EventStreamPort["readContentBlob"] {
   const localRoots: string[] = [];
   const addLocalRoot = (candidate: string) => {
     const resolved = path.resolve(candidate);
@@ -904,9 +908,17 @@ export function resolveContentBlobReader(projectionPath: string, rootDir?: strin
   };
   if (projectionPath) addLocalRoot(path.resolve(path.dirname(projectionPath), ".."));
   if (rootDir) addLocalRoot(resolveHarnessLayout(rootDir).localRoot);
-  const objectRoots = localRoots.flatMap((localRoot) =>
-    ["3", "2", "1"].map((generation) => path.join(localRoot, "store", "generations", generation, "objects", "sha256")),
-  );
+  const objectRoots: string[] = [];
+  for (const objectRoot of additionalObjectRoots) {
+    const resolved = path.resolve(objectRoot);
+    if (!objectRoots.includes(resolved)) objectRoots.push(resolved);
+  }
+  for (const localRoot of localRoots) {
+    for (const generation of ["3", "2", "1"]) {
+      const objectRoot = path.join(localRoot, "store", "generations", generation, "objects", "sha256");
+      if (!objectRoots.includes(objectRoot)) objectRoots.push(objectRoot);
+    }
+  }
   const reader: EventStreamPort["readContentBlob"] = (sha256: string): Uint8Array | null => {
     for (const objectRoot of objectRoots) {
       const bytes = readContentObject(objectRoot, sha256);
