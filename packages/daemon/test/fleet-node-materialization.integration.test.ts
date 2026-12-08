@@ -119,14 +119,6 @@ test(
     assert.equal(retention.outcome, "applied", JSON.stringify(retention));
     const beforeBackup = readFileSync(backupSettingsFile, "utf8");
     assert.equal(JSON.parse(beforeBackup).fleetBackup.retentionCount, 5);
-    const fullSettingsUpdate = await one.command({
-      kind: "settings-update",
-      wipLimit: 60,
-      fleetBackupEnabled: false,
-      fleetBackupRetentionCount: 5,
-    });
-    assert.equal(fullSettingsUpdate.outcome, "applied", JSON.stringify(fullSettingsUpdate));
-    assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
     const initialCenterYaml = readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8"),
       twoSettings = readFileSync(resolveHarnessLayout(two.edgeRoot).settingsLocalPath, "utf8"),
       initialRevision = f.eventCount();
@@ -215,6 +207,27 @@ test(
     assert.ok(existsSync(two.file("task_done_mirror")));
   },
 );
+
+test("edge WIP update accepts unchanged Fleet backup values", { timeout: 180_000 }, async (t) => {
+  const { f, edge } = await fixture(t),
+    one = await edge("node-one"),
+    retention = await one.command({ kind: "settings-update", fleetBackupRetentionCount: 5 });
+  assert.equal(retention.outcome, "applied", JSON.stringify(retention));
+  const backupSettingsFile = resolveHarnessLayout(one.edgeRoot).settingsLocalPath,
+    beforeBackup = readFileSync(backupSettingsFile, "utf8"),
+    backup = JSON.parse(beforeBackup).fleetBackup,
+    fullSettingsUpdate = await one.command({
+      kind: "settings-update",
+      wipLimit: 60,
+      fleetBackupEnabled: backup.enabled,
+      fleetBackupRetentionCount: backup.retentionCount,
+      fleetBackupEncryptionKeyEnv: backup.encryptionKeyEnv,
+    });
+
+  assert.equal(fullSettingsUpdate.outcome, "applied", JSON.stringify(fullSettingsUpdate));
+  assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
+  assert.match(readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8"), /wipLimit: 60/u);
+});
 
 test(
   "a demoted remote-edge materializes via its replica with a retired writer epoch and stale migration marker",
