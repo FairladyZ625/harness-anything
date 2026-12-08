@@ -22,7 +22,9 @@ import { taskCreated, relation } from "../../storage/test/store/relation-graph-p
 import { fleetNodeClaimFixture } from "./fleet-node-claim.fixtures.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
+import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
 import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
+import { openRepoCell } from "../src/daemon-host/repo-cell-open.ts";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
 
 const actor = { principal: { personId: "person-one" }, executor: null } as const;
@@ -91,10 +93,10 @@ async function fixture(t: TestContext) {
       await store.drain();
     }
   });
-  const edge = async (nodeId: "node-one" | "node-two") => {
+  const edge = async (nodeId: "node-one" | "node-two", options: Parameters<typeof fleetEdgeHostFixture>[2] = {}) => {
     const viewRoot = path.join(f.root, nodeId);
     await catchUpReplica({ ...f.peer(nodeId), viewRoot, diskQuotaBytes: 64 * 1024 * 1024 });
-    const e = await fleetEdgeHostFixture(t, f, { viewRoot, nodeId, name: nodeId });
+    const e = await fleetEdgeHostFixture(t, f, { ...options, viewRoot, nodeId, name: nodeId });
     const file = (taskId: string) => path.join(resolveHarnessLayout(e.edgeRoot).authoredRoot, plans.get(taskId)!);
     return { ...e, file };
   };
@@ -108,11 +110,10 @@ test(
     const { f, edge } = await fixture(t),
       one = await edge("node-one"),
       two = await edge("node-two");
-    for (const e of [one, two])
-      assert.equal(
-        (await e.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" })).outcome,
-        "applied",
-      );
+    for (const e of [one, two]) {
+      const receipt = await e.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+      assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    }
     const done = one.file("task_done_mirror"),
       backupSettingsFile = resolveHarnessLayout(one.edgeRoot).settingsLocalPath;
     const retention = await one.command({ kind: "settings-update", fleetBackupRetentionCount: 5 });
@@ -228,6 +229,69 @@ test("edge WIP update accepts unchanged Fleet backup values", { timeout: 180_000
   assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
   assert.equal(JSON.parse(String(fullSettingsUpdate.evidence)).settings.tasks.wipLimit, 60);
 });
+
+test(
+  "remote-edge policy changes reconcile the replica when authored-tree materialization is disabled",
+  { timeout: 180_000 },
+  async (t) => {
+    const { edge } = await fixture(t),
+      pg = await pgRuntimeFixture();
+    t.after(async () => {
+      await pg.pool.end();
+      await pg.close();
+    });
+    const edgeStorage = {
+        backend: "postgres" as const,
+        connectionString: pg.connectionString,
+        authorityConnectionString: pg.managementConnectionString,
+        materialize: false,
+        scope: { tenantId: "edge-test", projectId: "edge-test", readers: [], policyEpoch: 1 },
+      },
+      postgresCell = (input: Parameters<typeof openRepoCell>[0]) =>
+        openRepoCell({
+          ...input,
+          storage: edgeStorage,
+        }),
+      one = await edge("node-one", { openCell: postgresCell }),
+      two = await edge("node-two"),
+      done = one.file("task_done_mirror");
+
+    const authoredTreePublisher = makeTaskEventStore({
+      rootDir: one.edgeRoot,
+      repoId: "lease-repo",
+      mode: "remote-edge",
+      storage: edgeStorage,
+    });
+    try {
+      assert.throws(
+        () => authoredTreePublisher.materialize({ reconcileNodePolicy: true }),
+        (error: unknown) => {
+          assert.equal((error as { readonly code?: string }).code, "materialization_failed");
+          assert.match((error as Error).message, /Authored tree materialization is disabled/u);
+          return true;
+        },
+      );
+    } finally {
+      await authoredTreePublisher.drain();
+    }
+
+    for (const e of [one, two]) {
+      const receipt = await e.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+      assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    }
+    assert.ok(existsSync(done));
+
+    const inFlight = await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" });
+    assert.equal(inFlight.outcome, "applied", JSON.stringify(inFlight));
+    assert.equal(existsSync(done), false, "the edge replica removes terminal task documents");
+    assert.ok(existsSync(one.file("task_active_mirror")), "the edge replica keeps in-flight task documents");
+    assert.ok(existsSync(two.file("task_done_mirror")), "another edge keeps its own materialization policy");
+
+    const includeDone = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+    assert.equal(includeDone.outcome, "applied", JSON.stringify(includeDone));
+    assert.ok(existsSync(done), "switching back re-materializes terminal task documents");
+  },
+);
 
 test(
   "a demoted remote-edge materializes via its replica with a retired writer epoch and stale migration marker",

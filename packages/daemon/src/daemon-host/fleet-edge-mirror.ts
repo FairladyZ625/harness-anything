@@ -575,7 +575,7 @@ export function materializeFleetMirrorView(
         { sha256: doc.blobSha256, size: doc.size, mediaType: doc.mediaType, policyId: doc.policyId },
       ]),
     ),
-    changed = options.changedPaths ? [...options.changedPaths] : undefined;
+    changed = options.changedPaths ? [...options.changedPaths] : request?.reconcileNodePolicy === true ? [] : undefined;
   return applyCanonicalTree({
     layout,
     markerPath: path.join(layout.localRoot, "fleet-materialized.json"),

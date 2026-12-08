@@ -329,6 +329,59 @@ test("anti-regression gate: 10,000-file synthetic mirror incremental confirmatio
       "10k-file single update must read only the 1 changed file",
     );
     assert.equal(single.hashCalls, 1, "10k-file single update must hash only the 1 changed file");
+
+    // 3. A node policy reconciliation must use the marker diff instead of re-hashing all 10,000 files.
+    for (let docIndex = 0; docIndex < 5; docIndex += 1)
+      f.updateDoc("task_000002", docIndex, `# task_000002 doc ${docIndex}\nSynthetic body 2-${docIndex}\n`);
+    f.setTaskStatus("task_000002", "done");
+    const rev2 = f.advanceRevision();
+    const revoked = measureHashes(() =>
+      captureAuthoredReads(f.layout.authoredRoot, () =>
+        materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
+          request: { reconcileNodePolicy: true },
+        }),
+      ),
+    );
+    assert.deepEqual(revoked.result.result.dirtyPaths, []);
+    assert.equal(revoked.result.readPaths.length, 5, "policy reconciliation must read exactly the five revoked files");
+    assert.deepEqual(
+      revoked.result.readPaths.sort(),
+      [
+        "tasks/task_000002/doc_0.md",
+        "tasks/task_000002/doc_1.md",
+        "tasks/task_000002/doc_2.md",
+        "tasks/task_000002/doc_3.md",
+        "tasks/task_000002/doc_4.md",
+      ],
+      "policy reconciliation must inspect only the five files whose task became terminal",
+    );
+    assert.equal(revoked.hashCalls, 5, "policy reconciliation must hash only the five revoked files");
+
+    // 4. Returning to include_done restores only those five files from the replica object store.
+    writeFileSync(f.layout.settingsLocalPath, JSON.stringify({ nodeTaskMaterializationPolicy: "include_done" }));
+    const rev3 = f.advanceRevision();
+    const restored = measureHashes(() =>
+      captureAuthoredReads(f.layout.authoredRoot, () =>
+        materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev3), f.projection, f.generation, {
+          request: { reconcileNodePolicy: true },
+        }),
+      ),
+    );
+    assert.deepEqual(restored.result.result.dirtyPaths, []);
+    assert.deepEqual(restored.result.result.settlements.map(({ path: logical }) => logical).sort(), [
+      "tasks/task_000002/doc_0.md",
+      "tasks/task_000002/doc_1.md",
+      "tasks/task_000002/doc_2.md",
+      "tasks/task_000002/doc_3.md",
+      "tasks/task_000002/doc_4.md",
+    ]);
+    assert.deepEqual(restored.result.readPaths, []);
+    assert.equal(restored.hashCalls, 0, "restoring five terminal files must not hash any existing files");
+    assert.ok(existsSync(path.join(f.layout.authoredRoot, "tasks/task_000002/doc_0.md")));
+    assert.equal(
+      readFileSync(path.join(f.layout.authoredRoot, "tasks/task_000002/doc_0.md"), "utf8"),
+      "# task_000002 doc 0\nSynthetic body 2-0\n",
+    );
   } finally {
     removeTempRepository(f.tmpRoot);
   }
