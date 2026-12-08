@@ -48,6 +48,7 @@ import {
   unbindDaemonRepo,
   updateDaemonConnection,
   updateDaemonRepo,
+  writeSourceNodeId,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
 import {
@@ -101,6 +102,7 @@ import {
 import { removeFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { readPolicyMetadata } from "@harness-anything/application/queries";
 import { renderReplicaConfirmFailure, renderStuckRuntimeRecoveries } from "./runtime-recovery-watch.ts";
+import { selectReviewRoutingNode } from "@harness-anything/application/internal/commands/review-routing.ts";
 
 function isRepoCellReadMethod(method: DaemonGuiRpcReadMethod): method is RepoCellReadMethod {
   return (
@@ -1218,13 +1220,55 @@ export function createDaemonHostRepositoryApi(
           command.admission["remote-edge"] === "edge-replica" &&
           command.repoCellExecution === "query-only" &&
           mode === "remote-edge";
-        const serverBinding = await context.binding(
+        let serverBinding = await context.binding(
           rootDir,
           auth,
           undefined,
           command.commandClass === "repo-read" || mode === "remote-edge" ? undefined : repoId,
           edgeRead,
         );
+        if (action.kind === "task-submit") {
+          const settings = (await cell.read("repo.settings.read", {}, serverBinding, auth.connectionSignal)).settings,
+            routing = settings.reviewRouting,
+            center = routing?.allowedReviewerNodes.length ? await context.keycloakCenter() : null;
+          if (routing?.allowedReviewerNodes.length) serverBinding = { ...serverBinding, reviewRoutingRequired: true };
+          if (routing?.allowedReviewerNodes.length && center && context.fleetCenter) {
+            const [registered, sessions] = await Promise.all([
+                center.provider.readNodes(center.accessToken),
+                Promise.resolve(context.fleetCenter.status().nodeSessions),
+              ]),
+              sessionByNode = new Map(sessions.map((session) => [session.nodeId, session] as const)),
+              nodes = routing.allowedReviewerNodes.flatMap((nodeId) => {
+                const registeredNode = registered.find((node) => node.nodeId === nodeId),
+                  session = sessionByNode.get(nodeId),
+                  forbidden = registeredNode?.limits?.forbiddenActions.includes("task-review-execution") ?? false;
+                return registeredNode && !forbidden
+                  ? [
+                      {
+                        nodeId,
+                        connected: session?.connected === true,
+                        reviewAllowed: !forbidden,
+                        enabledInstances: (session?.runtimeInstances ?? [])
+                          .filter((instance) => instance.enabled)
+                          .map((instance) => instance.instanceId),
+                      },
+                    ]
+                  : [];
+              }),
+              target = selectReviewRoutingNode(settings, nodes, writeSourceNodeId(serverBinding.source) ?? undefined);
+            if (target !== null) {
+              serverBinding = {
+                ...serverBinding,
+                reviewRoutingTarget: {
+                  nodeId: target.nodeId,
+                  ...(routing.defaultAgent ? { agentId: routing.defaultAgent } : {}),
+                  ...(routing.defaultInstance ? { instanceId: routing.defaultInstance } : {}),
+                  online: target.connected,
+                },
+              };
+            }
+          }
+        }
         if (
           !edgeRead &&
           (("repositoryRead" in command && command.repositoryRead === true) ||

@@ -10,6 +10,7 @@ export * from "./vertical-kind-command-action.ts";
 export * from "./assignment-migration-action.ts";
 export * from "./write-receipt-settlement.ts";
 export * from "./submission-artifacts.ts";
+export * from "./review-routing.ts";
 export * from "./entity-action-runtime-session.ts";
 export * from "./entity-action-catalog-receipts.ts";
 export * from "./entity-action-replay.ts";
