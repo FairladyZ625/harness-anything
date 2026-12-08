@@ -5,15 +5,19 @@ import {
   aggregateResidentCeoLeaseOwnership,
   classifyResidentCeoLeaseOwnership,
   createResidentCeoProfile,
+  effectiveResidentCeoMode,
   effectiveResidentCeoSenderTrust,
   evaluateResidentCeoAutoApproval,
   evaluateResidentCeoHaCommandAuthorization,
   evaluateResidentCeoHaCommandGateDecision,
+  explainResidentCeoProposalBlock,
   parseResidentCeoTurnActions,
   RESIDENT_CEO_DEFAULT_OWNER_TRUST,
   RESIDENT_CEO_MAX_HA_COMMAND_ARGS_CHARS,
   residentCeoDelegationAllowlist,
   ResidentCeoProfileError,
+  resolveResidentCeoProfileConfiguration,
+  summarizeResidentCeoEffectivePermissions,
 } from "../../src/domain/resident-ceo.ts";
 
 const NOW = "2026-12-01T12:00:00.000Z";
@@ -377,4 +381,174 @@ test("evaluateResidentCeoHaCommandGateDecision scores decision model verdicts fa
   });
   assert.equal(abstained.allowAutoPromote, false);
   assert.equal(abstained.verdict.fallbackReason, "abstained_insufficient_information");
+});
+
+test("unified mode presets, conflict checks, smart trust linkage, and effective permission summaries", () => {
+  // 1. Legacy profile resembling the 2026-12-08 ab-node incident: approval-gated + autoApproveSenders without trustedSenders.
+  const abLegacy = createResidentCeoProfile(
+    {
+      principalPersonId: "person_zeyu",
+      runtimeInstanceId: "inst-1",
+      model: "model-1",
+      heartbeatIntervalSec: 0,
+      executionPolicy: "approval-gated",
+      autoApproveSenders: ["person_zeyu", "person_chenyirun"],
+    },
+    NOW,
+  );
+  assert.equal(effectiveResidentCeoMode(abLegacy), "supervised");
+  const abPerms = summarizeResidentCeoEffectivePermissions(abLegacy);
+  assert.equal(abPerms.mode, "supervised");
+  assert.equal(abPerms.owner.personId, "person_zeyu");
+  assert.equal(abPerms.owner.trust, "ha-operational");
+  assert.equal(abPerms.owner.source, "owner-default");
+  assert.equal(abPerms.senders.length, 1);
+  assert.equal(abPerms.senders[0]?.personId, "person_chenyirun");
+  assert.equal(abPerms.senders[0]?.trust, "delegation-only");
+  assert.equal(abPerms.senders[0]?.source, "auto-approve-legacy");
+  assert.equal(abPerms.senders[0]?.capabilities.operationalHaCommands, false);
+  assert.ok(abPerms.warnings.some((w) => w.includes("sender_trust_below_ha-operational")));
+
+  // 2. Explaining why an operational ha_command proposal was blocked before and after trust upgrade.
+  const blockedOpProposal = {
+    proposalId: "prop_ab_1",
+    fromPersonId: "person_chenyirun",
+    actionKind: "ha_command" as const,
+    sourceChannel: "peer-request" as const,
+    proposedWorkId: null,
+    targetTaskId: null,
+    planContent: null,
+    haCommand: {
+      command: "task-start",
+      args: { taskId: "task_1" },
+      riskTier: "operational" as const,
+      senderTrust: "delegation-only" as const,
+      targetRef: "task/task_1",
+      triggerPeerRequestId: "peer_1",
+    },
+    gateVerdict: null,
+  };
+  const blockBefore = explainResidentCeoProposalBlock(abLegacy, blockedOpProposal);
+  assert.equal(blockBefore.code, "sender_trust_below_ha-operational");
+  assert.equal(blockBefore.requiredTrust, "ha-operational");
+  assert.ok(blockBefore.remedy.includes("--trust-sender person_chenyirun=ha-operational"));
+
+  // Upgrading trust via unified autonomous mode preserves existing proposal's prior-trust diagnosis.
+  const resolvedAuto = resolveResidentCeoProfileConfiguration("person_zeyu", abLegacy, {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    mode: "autonomous",
+    trustedSenders: [{ personId: "person_chenyirun", trust: "ha-operational" }],
+  });
+  assert.equal(resolvedAuto.executionPolicy, "approval-gated");
+  const upgraded = createResidentCeoProfile(resolvedAuto, NOW);
+  assert.equal(effectiveResidentCeoMode(upgraded), "autonomous");
+  const blockAfter = explainResidentCeoProposalBlock(upgraded, blockedOpProposal);
+  assert.equal(blockAfter.code, "prior_sender_trust_below_ha-operational");
+  assert.ok(blockAfter.remedy.includes("ha ceo approve prop_ab_1"));
+
+  // 3. Smart linkage: passing --trust-sender without --mode or --policy auto-enables approval-gated.
+  const linked = resolveResidentCeoProfileConfiguration("person_owner", null, {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    trustedSenders: [{ personId: "person_ops", trust: "ha-operational" }],
+  });
+  assert.equal(linked.executionPolicy, "approval-gated");
+
+  // 4. Reject autonomous mode without operational collaborator or auto-promote (including autoApproveSenders trap).
+  assert.throws(
+    () =>
+      resolveResidentCeoProfileConfiguration("person_zeyu", null, {
+        runtimeInstanceId: "inst-1",
+        model: "model-1",
+        heartbeatIntervalSec: 0,
+        mode: "autonomous",
+        autoApproveSenders: ["person_chenyirun"],
+      }),
+    (error: unknown) =>
+      error instanceof ResidentCeoProfileError &&
+      error.code === "resident_ceo_invalid_profile" &&
+      error.message.includes("sender_trust_below_ha-operational"),
+  );
+  assert.throws(
+    () =>
+      resolveResidentCeoProfileConfiguration("person_zeyu", null, {
+        runtimeInstanceId: "inst-1",
+        model: "model-1",
+        heartbeatIntervalSec: 0,
+        mode: "autonomous",
+      }),
+    (error: unknown) => error instanceof ResidentCeoProfileError && error.code === "resident_ceo_invalid_profile",
+  );
+
+  // 5. Reject conflicting combinations for advisory and supervised modes.
+  assert.throws(
+    () =>
+      resolveResidentCeoProfileConfiguration("person_zeyu", null, {
+        runtimeInstanceId: "inst-1",
+        model: "model-1",
+        heartbeatIntervalSec: 0,
+        mode: "advisory",
+        trustedSenders: [{ personId: "person_ops", trust: "ha-operational" }],
+      }),
+    (error: unknown) => error instanceof ResidentCeoProfileError && error.code === "resident_ceo_invalid_profile",
+  );
+  assert.throws(
+    () =>
+      resolveResidentCeoProfileConfiguration("person_zeyu", null, {
+        runtimeInstanceId: "inst-1",
+        model: "model-1",
+        heartbeatIntervalSec: 0,
+        mode: "supervised",
+        trustedSenders: [{ personId: "person_ops", trust: "ha-operational" }],
+      }),
+    (error: unknown) => error instanceof ResidentCeoProfileError && error.code === "resident_ceo_invalid_profile",
+  );
+
+  // 6. Downgrading from autonomous to supervised strips non-principal operational+ trustedSenders.
+  const downgraded = createResidentCeoProfile(
+    resolveResidentCeoProfileConfiguration("person_zeyu", upgraded, {
+      runtimeInstanceId: "inst-1",
+      model: "model-1",
+      heartbeatIntervalSec: 0,
+      mode: "supervised",
+    }),
+    NOW,
+  );
+  assert.equal(effectiveResidentCeoMode(downgraded), "supervised");
+  assert.equal(effectiveResidentCeoSenderTrust(downgraded, "person_chenyirun"), "delegation-only");
+
+  // 7. --clear-senders drops legacy and non-principal senders while keeping principal's own trust row.
+  const withOwnerFull = createResidentCeoProfile(
+    {
+      principalPersonId: "person_zeyu",
+      runtimeInstanceId: "inst-1",
+      model: "model-1",
+      heartbeatIntervalSec: 0,
+      executionPolicy: "approval-gated",
+      autoApproveSenders: ["person_chenyirun"],
+      trustedSenders: [
+        { personId: "person_zeyu", trust: "ha-full-trusted" },
+        { personId: "person_ops", trust: "ha-operational" },
+      ],
+    },
+    NOW,
+  );
+  const cleared = createResidentCeoProfile(
+    resolveResidentCeoProfileConfiguration("person_zeyu", withOwnerFull, {
+      runtimeInstanceId: "inst-1",
+      model: "model-1",
+      heartbeatIntervalSec: 0,
+      mode: "supervised",
+      clearSenders: true,
+    }),
+    NOW,
+  );
+  assert.deepEqual(cleared.autoApproveSenders, []);
+  assert.deepEqual(cleared.trustedSenders, [{ personId: "person_zeyu", trust: "ha-full-trusted" }]);
+  assert.equal(effectiveResidentCeoSenderTrust(cleared, "person_chenyirun"), "untrusted");
+  assert.equal(effectiveResidentCeoSenderTrust(cleared, "person_ops"), "untrusted");
+  assert.equal(effectiveResidentCeoSenderTrust(cleared, "person_zeyu"), "ha-full-trusted");
 });

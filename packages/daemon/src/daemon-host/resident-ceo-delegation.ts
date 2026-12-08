@@ -4,16 +4,19 @@ import {
   effectiveResidentCeoExecutionPolicy,
   effectiveResidentCeoProposalActionKind,
   effectiveResidentCeoProposalSourceChannel,
+  explainResidentCeoProposalBlock,
   parseResidentCeoTurnActions,
   RESIDENT_CEO_GATE_ABSTAIN_OPTION_ID,
   RESIDENT_CEO_MAX_HA_COMMANDS_PER_TURN,
   RESIDENT_CEO_MAX_TIER0_ACTIONS_PER_TURN,
+  summarizeResidentCeoEffectivePermissions,
   type ResidentCeoActionProposal,
   type ResidentCeoDelegationProposal,
   type ResidentCeoHistoryEntry,
   type ResidentCeoHistoryExecutionSummary,
   type ResidentCeoProfile,
   type ResidentCeoPromotedTaskTerminalState,
+  type ResidentCeoWatcherState,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import type { AgentRuntimeSessionResult } from "./agent-runtime-contract.ts";
 import {
@@ -907,7 +910,64 @@ export function makeResidentCeoApprovalGate(input: {
   };
 }
 
-export function formatResidentCeoProposalsSummary(proposals: readonly ResidentCeoActionProposal[]): string {
+export function formatResidentCeoStatusSummary(
+  profile: ResidentCeoProfile | null,
+  watcher: {
+    readonly state: ResidentCeoWatcherState;
+    readonly active: boolean;
+    readonly lastErrorCode: string | null;
+    readonly lastErrorMessage: string | null;
+  },
+): string {
+  if (!profile) return "Resident CEO is not configured.";
+  const perms = summarizeResidentCeoEffectivePermissions(profile);
+  const pending = (profile.proposals ?? []).filter((entry) => entry.status === "pending_approval");
+  const gateText =
+    perms.gateMode === "off"
+      ? " · gate=off"
+      : ` · gate=${perms.gateMode}${perms.gateProviderId ? `(${perms.gateProviderId})` : ""}@${perms.gateMinConfidence}`;
+  const trustedTokens = perms.senders.map(
+    (entry) => `${entry.personId}=${entry.trust}${entry.source === "auto-approve-legacy" ? "(auto-approve)" : ""}`,
+  );
+  const trustedText = ` · trusted=${trustedTokens.length > 0 ? trustedTokens.join(",") : "none"}`;
+  const ownerText = ` · owner=${perms.owner.personId}=${perms.owner.trust}${perms.owner.source === "owner-default" ? "(default)" : ""}`;
+  const statusHeadline =
+    profile.status === "running" && !watcher.active
+      ? `degraded (watcher=${watcher.state}${watcher.lastErrorCode ? `: ${watcher.lastErrorCode}` : ""})`
+      : profile.status;
+  const lines = [
+    `${statusHeadline} · ${profile.runtimeInstanceId} · ${profile.model} · ${profile.heartbeatIntervalSec === 0 ? "0s (event-only)" : `${profile.heartbeatIntervalSec}s`} · mode=${perms.mode} · policy=${perms.executionPolicy}${ownerText}${gateText}${trustedText} · unlisted=${perms.unlistedExternalTrust}${pending.length > 0 ? ` · pendingProposals=${pending.length}` : ""}`,
+  ];
+  for (const warning of perms.warnings) {
+    lines.push(`Warning: ${warning}`);
+  }
+  if (pending.length > 0) {
+    lines.push(`Pending proposals (${pending.length}):`);
+    for (const entry of pending.slice(-5)) {
+      const actionKind = effectiveResidentCeoProposalActionKind(entry);
+      const actionLabel = entry.haCommand ? `${actionKind}:${entry.haCommand.command}` : actionKind;
+      const block = explainResidentCeoProposalBlock(profile, entry);
+      lines.push(
+        `  - ${entry.proposalId} · from=${entry.fromPersonId} · action=${actionLabel} · blocked=${block.code} (${block.summary}; ${block.remedy})`,
+      );
+    }
+    if (pending.length > 5) {
+      lines.push(`  ... and ${pending.length - 5} more (run ha ceo proposals --status pending_approval)`);
+    }
+  }
+  if (profile.lastWake) {
+    lines.push(`Last wake: ${profile.lastWake.cause} · ${profile.lastWake.status} · ${profile.lastWake.requestedAt}`);
+  }
+  if (!watcher.active && profile.status === "running" && watcher.lastErrorMessage) {
+    lines.push(`Watcher diagnostic: ${watcher.lastErrorMessage}`);
+  }
+  return lines.join("\n");
+}
+
+export function formatResidentCeoProposalsSummary(
+  proposals: readonly ResidentCeoActionProposal[],
+  profile?: ResidentCeoProfile | null,
+): string {
   if (proposals.length === 0) return "No resident CEO delegation proposals.";
   return proposals
     .map((entry) => {
@@ -923,10 +983,18 @@ export function formatResidentCeoProposalsSummary(proposals: readonly ResidentCe
       const haCommand = entry.haCommand
         ? ` · command=${entry.haCommand.command} · risk=${entry.haCommand.riskTier ?? "unclassified"} · trust=${entry.haCommand.senderTrust}`
         : "";
+      const blockSummary =
+        entry.status === "pending_approval" && profile
+          ? (() => {
+              const block = explainResidentCeoProposalBlock(profile, entry);
+              return ` · blocked=${block.code} (${block.summary}; ${block.remedy})`;
+            })()
+          : "";
       return (
         `${entry.proposalId} · ${entry.status} · action=${actionKind}${haCommand} · peer=${entry.peerRequestId} · from=${entry.fromPersonId}` +
         `${entry.approvalMode ? ` · approval=${entry.approvalMode}` : ""}` +
         `${gateSummary}` +
+        `${blockSummary}` +
         `${targetNode ? ` · node=${targetNode}` : ""}` +
         `${entry.targetTaskId ? ` · targetTask=${entry.targetTaskId}` : ""}` +
         `${supersedes ? ` · supersedes=${supersedes}` : ""}` +

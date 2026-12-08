@@ -22,6 +22,7 @@ import type {
   ResidentCeoApprovalGateMode,
   ResidentCeoExecutionPolicy,
   ResidentCeoHistoryCauseFilter,
+  ResidentCeoMode,
   ResidentCeoProposalStatus,
   ResidentCeoWakeCause,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
@@ -133,6 +134,12 @@ export const reviewFindingLabelWordsAreExact: [ReviewFindingLabel] extends [(typ
   ? true
   : never = true;
 
+export const residentCeoModeWords = Object.freeze([
+  "advisory",
+  "supervised",
+  "autonomous",
+] as const satisfies readonly ResidentCeoMode[]);
+
 export const residentCeoExecutionPolicyWords = Object.freeze([
   "advisory-only",
   "approval-gated",
@@ -164,6 +171,7 @@ export const residentCeoHistoryCauseFilterWords = Object.freeze([
   "all",
 ] as const satisfies readonly ResidentCeoHistoryCauseFilter[]);
 
+type _AssertExactResidentCeoMode = [ResidentCeoMode] extends [(typeof residentCeoModeWords)[number]] ? true : never;
 type _AssertExactResidentCeoExecutionPolicy = [ResidentCeoExecutionPolicy] extends [
   (typeof residentCeoExecutionPolicyWords)[number],
 ]
@@ -188,6 +196,7 @@ type _AssertExactResidentCeoHistoryCauseFilter = [ResidentCeoHistoryCauseFilter]
   ? true
   : never;
 export type ResidentCeoProtocolVocabularyExact = readonly [
+  _AssertExactResidentCeoMode,
   _AssertExactResidentCeoExecutionPolicy,
   _AssertExactResidentCeoApprovalGateMode,
   _AssertExactResidentCeoProposalStatus,

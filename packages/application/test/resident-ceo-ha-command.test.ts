@@ -319,3 +319,78 @@ test("executeHaCommand integrates Decision Model Approval Gate in secondary-guar
     "confidence_below_threshold",
   );
 });
+
+test("configure supports --mode presets, rejects unsafe/conflicting mode combos, and secondary-guard accepts trustedSenders", async () => {
+  let gateCalls = 0;
+  const fx = makeFixture({
+    gate: async () => {
+      gateCalls += 1;
+      return {
+        selected: "approve_low_risk",
+        distribution: { approve_low_risk: 0.95, require_human_approval: 0.03, insufficient_information: 0.02 },
+        providerId: "decider-1",
+        model: "decider-v1",
+        evaluatedAt: NOW,
+      };
+    },
+  });
+
+  // Autonomous mode without operational trust or auto-promote fails closed.
+  await assert.rejects(
+    () =>
+      fx.service.configure("person_owner", {
+        runtimeInstanceId: "inst-1",
+        model: "model-1",
+        heartbeatIntervalSec: 0,
+        mode: "autonomous",
+        autoApproveSenders: ["person_ops"],
+      }),
+    { code: "resident_ceo_invalid_profile" },
+  );
+
+  // Autonomous mode with ha-operational collaborator succeeds and executes operational commands.
+  await fx.service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    mode: "autonomous",
+    trustedSenders: [{ personId: "person_ops", trust: "ha-operational" }],
+    defaultWorkId: "task_work_1",
+  });
+  const opExec = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_m1",
+    channel: "peer-request",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "task-release",
+    args: { taskId: "task_m1" },
+    rationale: "Operational release",
+    summary: "Release task_m1",
+  });
+  assert.equal(opExec.outcome, "executed");
+
+  // secondary-guard evaluates trustedSenders even when absent from autoApproveSenders.
+  await fx.service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    mode: "supervised",
+    approvalGate: { mode: "secondary-guard", providerId: "decider-1", minConfidence: 0.85 },
+    trustedSenders: [{ personId: "person_ops", trust: "delegation-only" }],
+    defaultWorkId: "task_work_1",
+  });
+  const gatedTier1 = await fx.service.recordProposal("person_owner", {
+    peerRequestId: "peer_sec_guard_trusted",
+    fromPersonId: "person_ops",
+    summary: "Trusted sender under secondary-guard",
+    proposedTitle: "Trusted sender under secondary-guard",
+    proposedWorkId: null,
+    proposedAgentId: null,
+    proposedPrompt: "Run check",
+    rationale: "Needs secondary guard",
+    wakeId: "wake_m2",
+  });
+  assert.equal(gateCalls, 1);
+  assert.equal(gatedTier1.autoApproved, true);
+  assert.equal(gatedTier1.proposal.approvalMode, "decider-auto");
+});

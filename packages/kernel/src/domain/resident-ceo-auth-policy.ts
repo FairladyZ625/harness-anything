@@ -21,6 +21,10 @@ export const residentCeoSenderTrustLevels = ["delegation-only", "ha-operational"
 export type ResidentCeoSenderTrustLevel = (typeof residentCeoSenderTrustLevels)[number];
 export type ResidentCeoEffectiveTrust = ResidentCeoSenderTrustLevel | "untrusted";
 
+/** Unified semantic preset for `ha ceo config --mode`. */
+export const residentCeoModes = ["advisory", "supervised", "autonomous"] as const;
+export type ResidentCeoMode = (typeof residentCeoModes)[number];
+
 /** The principal's own trust when the profile does not name it explicitly in `trustedSenders`. */
 export const RESIDENT_CEO_DEFAULT_OWNER_TRUST: ResidentCeoSenderTrustLevel = "ha-operational";
 
@@ -33,6 +37,39 @@ export interface ResidentCeoTrustProfile {
   readonly principalPersonId: string;
   readonly autoApproveSenders?: readonly string[];
   readonly trustedSenders?: readonly ResidentCeoTrustedSender[];
+}
+
+export interface ResidentCeoTrustCapabilities {
+  readonly delegation: boolean;
+  readonly readOnlyHaCommands: boolean;
+  readonly operationalHaCommands: boolean;
+  readonly governanceHaCommands: boolean;
+}
+
+export interface ResidentCeoSenderPermissionSummary {
+  readonly personId: string;
+  readonly isPrincipal: boolean;
+  readonly trust: ResidentCeoEffectiveTrust;
+  readonly source: "explicit" | "owner-default" | "auto-approve-legacy";
+  readonly capabilities: ResidentCeoTrustCapabilities;
+  readonly note: string | null;
+}
+
+export interface ResidentCeoEffectivePermissionsSummary {
+  readonly mode: ResidentCeoMode;
+  readonly executionPolicy: "advisory-only" | "approval-gated";
+  readonly executionAllowed: boolean;
+  readonly gateMode: ResidentCeoHaCommandGateMode;
+  readonly gateProviderId: string | null;
+  readonly gateMinConfidence: number;
+  readonly owner: ResidentCeoSenderPermissionSummary;
+  readonly senders: readonly ResidentCeoSenderPermissionSummary[];
+  readonly unlistedExternalTrust: "untrusted";
+  readonly warnings: readonly string[];
+}
+
+export function isResidentCeoMode(value: unknown): value is ResidentCeoMode {
+  return typeof value === "string" && (residentCeoModes as readonly string[]).includes(value);
 }
 
 export function isResidentCeoHaCommandRiskTier(value: unknown): value is ResidentCeoHaCommandRiskTier {
@@ -52,6 +89,163 @@ const trustRank: Readonly<Record<ResidentCeoEffectiveTrust, number>> = {
 
 export function residentCeoTrustAtLeast(trust: ResidentCeoEffectiveTrust, floor: ResidentCeoSenderTrustLevel): boolean {
   return trustRank[trust] >= trustRank[floor];
+}
+
+export function residentCeoRequiredTrustForRiskTier(
+  riskTier: ResidentCeoHaCommandRiskTier,
+): ResidentCeoSenderTrustLevel | null {
+  if (riskTier === "read_only") return "delegation-only";
+  if (riskTier === "operational") return "ha-operational";
+  if (riskTier === "high_impact_governance") return "ha-full-trusted";
+  return null;
+}
+
+export function residentCeoTrustCapabilities(
+  trust: ResidentCeoEffectiveTrust,
+  executionAllowed = true,
+): ResidentCeoTrustCapabilities {
+  if (!executionAllowed) {
+    return {
+      delegation: false,
+      readOnlyHaCommands: false,
+      operationalHaCommands: false,
+      governanceHaCommands: false,
+    };
+  }
+  return {
+    delegation: residentCeoTrustAtLeast(trust, "delegation-only"),
+    readOnlyHaCommands: residentCeoTrustAtLeast(trust, "delegation-only"),
+    operationalHaCommands: residentCeoTrustAtLeast(trust, "ha-operational"),
+    governanceHaCommands: residentCeoTrustAtLeast(trust, "ha-full-trusted"),
+  };
+}
+
+/**
+ * Derives the single semantic mode (`advisory` | `supervised` | `autonomous`) from the stored
+ * profile policy, gate, and sender trust without duplicating mutable mode state on disk.
+ */
+export function effectiveResidentCeoMode(
+  profile: ResidentCeoTrustProfile & {
+    readonly executionPolicy?: "advisory-only" | "approval-gated";
+    readonly approvalGate?: {
+      readonly mode: ResidentCeoHaCommandGateMode;
+      readonly providerId?: string | null;
+      readonly minConfidence?: number;
+    };
+  },
+): ResidentCeoMode {
+  if ((profile.executionPolicy ?? "advisory-only") !== "approval-gated") return "advisory";
+  if (profile.approvalGate?.mode === "auto-promote") return "autonomous";
+  const hasOperationalCollaborator = (profile.trustedSenders ?? []).some(
+    (entry) =>
+      entry.personId !== profile.principalPersonId &&
+      (entry.trust === "ha-operational" || entry.trust === "ha-full-trusted"),
+  );
+  return hasOperationalCollaborator ? "autonomous" : "supervised";
+}
+
+/**
+ * Builds a complete, deterministic view of effective permissions for the principal, every
+ * configured/derived sender, unlisted external peers, and actionable misconfiguration warnings.
+ */
+export function summarizeResidentCeoEffectivePermissions(
+  profile: ResidentCeoTrustProfile & {
+    readonly executionPolicy?: "advisory-only" | "approval-gated";
+    readonly approvalGate?: {
+      readonly mode: ResidentCeoHaCommandGateMode;
+      readonly providerId?: string | null;
+      readonly minConfidence?: number;
+    };
+  },
+): ResidentCeoEffectivePermissionsSummary {
+  const executionPolicy = profile.executionPolicy ?? "advisory-only";
+  const executionAllowed = executionPolicy === "approval-gated";
+  const gateMode: ResidentCeoHaCommandGateMode = profile.approvalGate?.mode ?? "off";
+  const gateProviderId = profile.approvalGate?.providerId ?? null;
+  const gateMinConfidence = profile.approvalGate?.minConfidence ?? 0.85;
+  const explicitByPerson = new Map((profile.trustedSenders ?? []).map((entry) => [entry.personId, entry.trust]));
+
+  const ownerExplicit = explicitByPerson.get(profile.principalPersonId);
+  const ownerTrust: ResidentCeoEffectiveTrust = ownerExplicit ?? RESIDENT_CEO_DEFAULT_OWNER_TRUST;
+  const owner: ResidentCeoSenderPermissionSummary = {
+    personId: profile.principalPersonId,
+    isPrincipal: true,
+    trust: ownerTrust,
+    source: ownerExplicit ? "explicit" : "owner-default",
+    capabilities: residentCeoTrustCapabilities(ownerTrust, executionAllowed),
+    note: !executionAllowed ? "advisory-only mode: read-only replies only; actions disabled" : null,
+  };
+
+  const orderedSenders: string[] = [];
+  for (const entry of profile.trustedSenders ?? []) {
+    if (entry.personId !== profile.principalPersonId && !orderedSenders.includes(entry.personId)) {
+      orderedSenders.push(entry.personId);
+    }
+  }
+  for (const personId of profile.autoApproveSenders ?? []) {
+    if (personId !== profile.principalPersonId && !orderedSenders.includes(personId)) {
+      orderedSenders.push(personId);
+    }
+  }
+
+  const senders: ResidentCeoSenderPermissionSummary[] = orderedSenders.map((personId) => {
+    const explicitTrust = explicitByPerson.get(personId);
+    if (explicitTrust !== undefined) {
+      return {
+        personId,
+        isPrincipal: false,
+        trust: explicitTrust,
+        source: "explicit",
+        capabilities: residentCeoTrustCapabilities(explicitTrust, executionAllowed),
+        note: !executionAllowed
+          ? "dormant while advisory-only"
+          : explicitTrust === "delegation-only"
+            ? "delegation-only: operational HA commands require ha-operational"
+            : null,
+      };
+    }
+    return {
+      personId,
+      isPrincipal: false,
+      trust: "delegation-only",
+      source: "auto-approve-legacy",
+      capabilities: residentCeoTrustCapabilities("delegation-only", executionAllowed),
+      note: !executionAllowed
+        ? "dormant while advisory-only"
+        : `derived from autoApproveSenders; operational HA commands require --trust-sender ${personId}=ha-operational`,
+    };
+  });
+
+  const warnings: string[] = [];
+  const legacyOnlySenders = senders.filter((entry) => entry.source === "auto-approve-legacy");
+  if (executionAllowed && legacyOnlySenders.length > 0) {
+    warnings.push(
+      `autoApproveSenders (${legacyOnlySenders.map((entry) => entry.personId).join(", ")}) grants delegation-only only and blocks operational HA commands (task-start, agent-run, task-release) with sender_trust_below_ha-operational; grant --trust-sender <person-id>=ha-operational if operational control is intended.`,
+    );
+  }
+  if (!executionAllowed && (senders.length > 0 || gateMode !== "off")) {
+    warnings.push(
+      "Execution policy is advisory-only, so configured sender trust and gate settings are dormant until --mode supervised or --mode autonomous (or --policy approval-gated) is enabled.",
+    );
+  }
+  if (executionAllowed && gateMode !== "off" && !gateProviderId) {
+    warnings.push(
+      "Approval gate is active without an explicit --gate-provider; a default enabled decision provider is required or proposals will be held.",
+    );
+  }
+
+  return {
+    mode: effectiveResidentCeoMode(profile),
+    executionPolicy,
+    executionAllowed,
+    gateMode,
+    gateProviderId,
+    gateMinConfidence,
+    owner,
+    senders,
+    unlistedExternalTrust: "untrusted",
+    warnings,
+  };
 }
 
 /**

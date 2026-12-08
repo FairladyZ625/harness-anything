@@ -1,6 +1,8 @@
 import {
   effectiveResidentCeoExecutionPolicy,
   effectiveResidentCeoProposalActionKind,
+  effectiveResidentCeoProposalSourceChannel,
+  evaluateResidentCeoOwnerDirectApproval,
   isResidentCeoTier1ActionKind,
   isValidResidentCeoTargetNodeId,
   type ResidentCeoActionAuditEntry,
@@ -9,10 +11,16 @@ import {
   type ResidentCeoProposalSourceChannel,
 } from "./resident-ceo-actions.ts";
 import {
+  effectiveResidentCeoSenderTrust,
+  isResidentCeoMode,
   isResidentCeoSenderTrustLevel,
   residentCeoDelegationAllowlist,
+  residentCeoRequiredTrustForRiskTier,
+  residentCeoTrustAtLeast,
   type ResidentCeoEffectiveTrust,
   type ResidentCeoHaCommandRiskTier,
+  type ResidentCeoMode,
+  type ResidentCeoSenderTrustLevel,
   type ResidentCeoTrustedSender,
 } from "./resident-ceo-auth-policy.ts";
 
@@ -679,6 +687,389 @@ export function isValidResidentCeoSessionRotationMetadata(value: {
       value.lastRotationReason === null ||
       ["idle_ttl", "max_input_tokens", "max_turns", "manual_reset"].includes(String(value.lastRotationReason)))
   );
+}
+
+export interface ResidentCeoProposalBlockExplanation {
+  readonly code: string;
+  readonly summary: string;
+  readonly requiredTrust: ResidentCeoSenderTrustLevel | null;
+  readonly currentSenderTrust: ResidentCeoEffectiveTrust;
+  readonly proposalSenderTrust: ResidentCeoEffectiveTrust | null;
+  readonly remedy: string;
+}
+
+/**
+ * Explains why a `pending_approval` proposal is currently held and names the exact missing
+ * permission or configuration fix. Works on both newly created and legacy persisted proposals.
+ */
+export function explainResidentCeoProposalBlock(
+  profile: Pick<
+    ResidentCeoProfile,
+    "principalPersonId" | "executionPolicy" | "autoApproveSenders" | "trustedSenders" | "defaultWorkId" | "approvalGate"
+  >,
+  proposal: Pick<
+    ResidentCeoDelegationProposal,
+    | "proposalId"
+    | "fromPersonId"
+    | "actionKind"
+    | "sourceChannel"
+    | "proposedWorkId"
+    | "targetTaskId"
+    | "planContent"
+    | "haCommand"
+    | "gateVerdict"
+  >,
+): ResidentCeoProposalBlockExplanation {
+  const currentSenderTrust = effectiveResidentCeoSenderTrust(profile, proposal.fromPersonId);
+  const actionKind = effectiveResidentCeoProposalActionKind(proposal);
+  const proposalSenderTrust = proposal.haCommand?.senderTrust ?? null;
+
+  if (effectiveResidentCeoExecutionPolicy(profile) !== "approval-gated") {
+    return {
+      code: "advisory_only",
+      summary: "execution policy is advisory-only",
+      requiredTrust: null,
+      currentSenderTrust,
+      proposalSenderTrust,
+      remedy: "Switch to --mode supervised or --mode autonomous before approving.",
+    };
+  }
+
+  if (proposal.gateVerdict?.fallbackReason) {
+    const reason = proposal.gateVerdict.fallbackReason;
+    return {
+      code: reason,
+      summary: `gate=${proposal.gateVerdict.mode} held (${reason})`,
+      requiredTrust: null,
+      currentSenderTrust,
+      proposalSenderTrust,
+      remedy:
+        reason === "missing_work_id"
+          ? `Pass --work <work-id> in ha ceo approve ${proposal.proposalId} (or set --default-work).`
+          : `Review and run ha ceo approve ${proposal.proposalId} (or ha ceo reject).`,
+    };
+  }
+
+  if (actionKind === "ha_command" && proposal.haCommand) {
+    const riskTier = proposal.haCommand.riskTier;
+    const requiredTrust = riskTier === null ? null : residentCeoRequiredTrustForRiskTier(riskTier);
+    const recordedTrust = proposal.haCommand.senderTrust;
+    if (riskTier === null) {
+      return {
+        code: "resident_ceo_ha_command_unclassified",
+        summary: `${proposal.haCommand.command} has no declared risk tier`,
+        requiredTrust: null,
+        currentSenderTrust,
+        proposalSenderTrust: recordedTrust,
+        remedy: "Run the command directly as human.",
+      };
+    }
+    if (riskTier === "host_admin_forbidden") {
+      return {
+        code: "resident_ceo_ha_command_forbidden",
+        summary: `${proposal.haCommand.command} is host-admin forbidden`,
+        requiredTrust: null,
+        currentSenderTrust,
+        proposalSenderTrust: recordedTrust,
+        remedy: "Run the command directly as human.",
+      };
+    }
+    if (requiredTrust !== null && !residentCeoTrustAtLeast(recordedTrust, requiredTrust)) {
+      if (residentCeoTrustAtLeast(currentSenderTrust, requiredTrust)) {
+        return {
+          code: `prior_sender_trust_below_${requiredTrust}`,
+          summary: `held under prior trust ${recordedTrust} (needs ${requiredTrust}; ${proposal.fromPersonId} now has ${currentSenderTrust})`,
+          requiredTrust,
+          currentSenderTrust,
+          proposalSenderTrust: recordedTrust,
+          remedy: `Run ha ceo approve ${proposal.proposalId} (or ha ceo reject) to clear this backlog item.`,
+        };
+      }
+      const prefix = proposal.fromPersonId === profile.principalPersonId ? "owner_trust_below" : "sender_trust_below";
+      return {
+        code: `${prefix}_${requiredTrust}`,
+        summary: `${proposal.fromPersonId} has ${currentSenderTrust}, but ${proposal.haCommand.command} (${riskTier}) requires ${requiredTrust}`,
+        requiredTrust,
+        currentSenderTrust,
+        proposalSenderTrust: recordedTrust,
+        remedy:
+          proposal.fromPersonId === profile.principalPersonId
+            ? `Run ha ceo approve ${proposal.proposalId}, or grant --trust-sender ${proposal.fromPersonId}=${requiredTrust}.`
+            : `Run ha ceo approve ${proposal.proposalId}, or configure --mode autonomous --trust-sender ${proposal.fromPersonId}=${requiredTrust} for future requests.`,
+      };
+    }
+    const gate = effectiveResidentCeoApprovalGate(profile);
+    if (gate.mode !== "off") {
+      return {
+        code: "awaiting_decision_gate",
+        summary: `awaiting decision gate (${gate.mode})`,
+        requiredTrust,
+        currentSenderTrust,
+        proposalSenderTrust: recordedTrust,
+        remedy: `Run ha ceo approve ${proposal.proposalId} (or verify --gate-provider).`,
+      };
+    }
+    return {
+      code: "pending_owner_approval",
+      summary: "pending owner approval",
+      requiredTrust,
+      currentSenderTrust,
+      proposalSenderTrust: recordedTrust,
+      remedy: `Run ha ceo approve ${proposal.proposalId}.`,
+    };
+  }
+
+  if (effectiveResidentCeoProposalSourceChannel(proposal) === "human-chat") {
+    const ownerDirect = evaluateResidentCeoOwnerDirectApproval(
+      { ...profile, defaultAgentId: null },
+      {
+        actionKind: proposal.actionKind,
+        sourceChannel: proposal.sourceChannel,
+        fromPersonId: proposal.fromPersonId,
+        proposedWorkId: proposal.proposedWorkId,
+        proposedAgentId: null,
+        proposedTargetNodeId: null,
+        proposedSupersedesTaskId: null,
+        targetTaskId: proposal.targetTaskId,
+        planContent: proposal.planContent,
+      },
+    );
+    if (!ownerDirect.autoApprove) {
+      return {
+        code: ownerDirect.reason,
+        summary: `owner-direct held (${ownerDirect.reason})`,
+        requiredTrust: null,
+        currentSenderTrust,
+        proposalSenderTrust,
+        remedy:
+          ownerDirect.reason === "missing_work_id" || ownerDirect.reason === "invalid_work_id"
+            ? `Pass --work <work-id> in ha ceo approve ${proposal.proposalId} or configure --default-work.`
+            : `Run ha ceo approve ${proposal.proposalId}.`,
+      };
+    }
+  }
+
+  if (!residentCeoDelegationAllowlist(profile).includes(proposal.fromPersonId)) {
+    return {
+      code: "sender_not_allowlisted",
+      summary: `${proposal.fromPersonId} is ${currentSenderTrust} (not in --trust-sender or --auto-approve-sender)`,
+      requiredTrust: "delegation-only",
+      currentSenderTrust,
+      proposalSenderTrust,
+      remedy: `Run ha ceo approve ${proposal.proposalId}, or grant --trust-sender ${proposal.fromPersonId}=ha-operational.`,
+    };
+  }
+  if (actionKind === "promote_and_dispatch" && !(proposal.proposedWorkId ?? profile.defaultWorkId ?? "").trim()) {
+    return {
+      code: "missing_work_id",
+      summary: "promote_and_dispatch has no target workId and defaultWorkId is unset",
+      requiredTrust: null,
+      currentSenderTrust,
+      proposalSenderTrust,
+      remedy: `Pass --work <work-id> in ha ceo approve ${proposal.proposalId}, and set --default-work <work-id> for future auto-promotion.`,
+    };
+  }
+  const gate = effectiveResidentCeoApprovalGate(profile);
+  if (gate.mode === "secondary-guard") {
+    return {
+      code: "awaiting_decision_gate",
+      summary: "held by secondary-guard gate",
+      requiredTrust: "delegation-only",
+      currentSenderTrust,
+      proposalSenderTrust,
+      remedy: `Run ha ceo approve ${proposal.proposalId}.`,
+    };
+  }
+  return {
+    code: "pending_owner_approval",
+    summary: "pending owner approval",
+    requiredTrust: null,
+    currentSenderTrust,
+    proposalSenderTrust,
+    remedy: `Run ha ceo approve ${proposal.proposalId}.`,
+  };
+}
+
+export interface ResidentCeoConfigurationRequest extends Omit<ResidentCeoProfileInput, "principalPersonId"> {
+  readonly mode?: ResidentCeoMode;
+  readonly clearSenders?: boolean;
+}
+
+/**
+ * Resolves unified `--mode` presets and legacy policy/trust/gate parameters into a single coherent
+ * `ResidentCeoProfileInput`, enforcing zero security regression and fail-closed conflict checks.
+ */
+export function resolveResidentCeoProfileConfiguration(
+  principalPersonId: string,
+  previous: ResidentCeoProfile | null,
+  request: ResidentCeoConfigurationRequest,
+): ResidentCeoProfileInput {
+  if (request.mode !== undefined && !isResidentCeoMode(request.mode)) {
+    throw new ResidentCeoProfileError(
+      "resident_ceo_invalid_profile",
+      `Invalid mode: ${String(request.mode)}. Expected advisory, supervised, or autonomous.`,
+    );
+  }
+  if (request.executionPolicy !== undefined && !isResidentCeoExecutionPolicy(request.executionPolicy)) {
+    throw new ResidentCeoProfileError(
+      "resident_ceo_invalid_profile",
+      `Invalid executionPolicy: ${String(request.executionPolicy)}. Expected advisory-only or approval-gated.`,
+    );
+  }
+  const normalizedAutoApprove = normalizeAutoApproveSenders(request.autoApproveSenders);
+  const normalizedTrusted = normalizeTrustedSenders(request.trustedSenders);
+  const normalizedGate = normalizeApprovalGate(request.approvalGate);
+
+  const explicitTrusted = normalizedTrusted !== undefined && normalizedTrusted.length > 0;
+  const explicitAutoApprove = normalizedAutoApprove !== undefined && normalizedAutoApprove.length > 0;
+  const explicitActiveGate = normalizedGate !== undefined && normalizedGate.mode !== "off";
+
+  if (request.clearSenders === true && (explicitTrusted || explicitAutoApprove)) {
+    throw new ResidentCeoProfileError(
+      "resident_ceo_invalid_profile",
+      "--clear-senders cannot be combined with --trust-sender or --auto-approve-sender in the same command.",
+    );
+  }
+
+  const autoApproveSenders =
+    request.clearSenders === true ? ([] as readonly string[]) : (normalizedAutoApprove ?? previous?.autoApproveSenders);
+  let trustedSenders =
+    request.clearSenders === true
+      ? (previous?.trustedSenders ?? []).filter((entry) => entry.personId === principalPersonId)
+      : (normalizedTrusted ?? previous?.trustedSenders);
+  let approvalGate = normalizedGate ?? previous?.approvalGate;
+  let executionPolicy = request.executionPolicy;
+
+  if (request.mode === "advisory") {
+    if (request.executionPolicy === "approval-gated" || explicitTrusted || explicitAutoApprove || explicitActiveGate) {
+      throw new ResidentCeoProfileError(
+        "resident_ceo_invalid_profile",
+        'Mode "advisory" is read-only and cannot be combined with --policy approval-gated, --trust-sender, --auto-approve-sender, or --gate-mode.',
+      );
+    }
+    executionPolicy = "advisory-only";
+    if (approvalGate !== undefined && approvalGate.mode !== "off") {
+      approvalGate = { ...approvalGate, mode: "off" };
+    }
+  } else if (request.mode === "supervised") {
+    if (request.executionPolicy === "advisory-only") {
+      throw new ResidentCeoProfileError(
+        "resident_ceo_invalid_profile",
+        'Mode "supervised" requires approval-gated execution and cannot be combined with --policy advisory-only.',
+      );
+    }
+    if (normalizedGate?.mode === "auto-promote") {
+      throw new ResidentCeoProfileError(
+        "resident_ceo_invalid_profile",
+        'Mode "supervised" requires manual approval for unlisted peers; use --mode autonomous with --gate-mode auto-promote instead.',
+      );
+    }
+    const hasExplicitOperationalPeer = (normalizedTrusted ?? []).some(
+      (entry) => entry.personId !== principalPersonId && entry.trust !== "delegation-only",
+    );
+    if (hasExplicitOperationalPeer) {
+      throw new ResidentCeoProfileError(
+        "resident_ceo_invalid_profile",
+        'Mode "supervised" keeps external senders at manual approval or delegation-only; use --mode autonomous when granting ha-operational or ha-full-trusted to collaborators.',
+      );
+    }
+    executionPolicy = "approval-gated";
+    if (normalizedGate === undefined && approvalGate !== undefined && approvalGate.mode === "auto-promote") {
+      approvalGate = { ...approvalGate, mode: "off" };
+    }
+    if (normalizedTrusted === undefined && request.clearSenders !== true && trustedSenders !== undefined) {
+      trustedSenders = trustedSenders.filter(
+        (entry) => entry.personId === principalPersonId || entry.trust === "delegation-only",
+      );
+    }
+  } else if (request.mode === "autonomous") {
+    if (request.executionPolicy === "advisory-only") {
+      throw new ResidentCeoProfileError(
+        "resident_ceo_invalid_profile",
+        'Mode "autonomous" requires approval-gated execution and cannot be combined with --policy advisory-only.',
+      );
+    }
+    executionPolicy = "approval-gated";
+    const hasOperationalPeer = (trustedSenders ?? []).some(
+      (entry) =>
+        entry.personId !== principalPersonId && (entry.trust === "ha-operational" || entry.trust === "ha-full-trusted"),
+    );
+    const hasAutoPromoteGate = approvalGate?.mode === "auto-promote";
+    if (!hasOperationalPeer && !hasAutoPromoteGate) {
+      const hasLegacyOrDelegationOnly =
+        (autoApproveSenders ?? []).some((personId) => personId !== principalPersonId) ||
+        (trustedSenders ?? []).some(
+          (entry) => entry.personId !== principalPersonId && entry.trust === "delegation-only",
+        );
+      if (hasLegacyOrDelegationOnly) {
+        throw new ResidentCeoProfileError(
+          "resident_ceo_invalid_profile",
+          'Mode "autonomous" requires operational collaborator trust (--trust-sender <person-id>=ha-operational|ha-full-trusted) or --gate-mode auto-promote --gate-provider <id>. Note: --auto-approve-sender alone only grants delegation-only, which blocks operational HA commands with sender_trust_below_ha-operational.',
+        );
+      }
+      throw new ResidentCeoProfileError(
+        "resident_ceo_invalid_profile",
+        'Mode "autonomous" requires at least one trusted collaborator (--trust-sender <person-id>=ha-operational|ha-full-trusted) or --gate-mode auto-promote --gate-provider <id>; unconfigured external senders stay untrusted by default.',
+      );
+    }
+  } else {
+    if (request.executionPolicy === "advisory-only") {
+      if (explicitTrusted || explicitAutoApprove || explicitActiveGate) {
+        throw new ResidentCeoProfileError(
+          "resident_ceo_invalid_profile",
+          'Execution policy "advisory-only" is read-only and cannot be combined with --trust-sender, --auto-approve-sender, or --gate-mode; use --mode supervised or --mode autonomous (or --policy approval-gated).',
+        );
+      }
+      executionPolicy = "advisory-only";
+    } else if (request.executionPolicy === undefined) {
+      if (explicitTrusted || explicitAutoApprove || explicitActiveGate) {
+        executionPolicy = "approval-gated";
+      } else {
+        executionPolicy = previous?.executionPolicy;
+      }
+    }
+  }
+
+  return {
+    principalPersonId,
+    ...(request.repoId !== undefined
+      ? { repoId: request.repoId }
+      : previous?.repoId !== undefined
+        ? { repoId: previous.repoId }
+        : {}),
+    runtimeInstanceId: request.runtimeInstanceId,
+    model: request.model,
+    heartbeatIntervalSec: request.heartbeatIntervalSec,
+    ...(request.sessionIdleRotateSec !== undefined
+      ? { sessionIdleRotateSec: request.sessionIdleRotateSec }
+      : previous?.sessionIdleRotateSec !== undefined
+        ? { sessionIdleRotateSec: previous.sessionIdleRotateSec }
+        : {}),
+    ...(request.sessionMaxInputTokens !== undefined
+      ? { sessionMaxInputTokens: request.sessionMaxInputTokens }
+      : previous?.sessionMaxInputTokens !== undefined
+        ? { sessionMaxInputTokens: previous.sessionMaxInputTokens }
+        : {}),
+    ...(request.sessionMaxTurns !== undefined
+      ? { sessionMaxTurns: request.sessionMaxTurns }
+      : previous?.sessionMaxTurns !== undefined
+        ? { sessionMaxTurns: previous.sessionMaxTurns }
+        : {}),
+    ...(executionPolicy === undefined ? {} : { executionPolicy }),
+    ...(request.defaultWorkId !== undefined
+      ? { defaultWorkId: request.defaultWorkId }
+      : previous?.defaultWorkId !== undefined
+        ? { defaultWorkId: previous.defaultWorkId }
+        : {}),
+    ...(request.defaultAgentId !== undefined
+      ? { defaultAgentId: request.defaultAgentId }
+      : previous?.defaultAgentId !== undefined
+        ? { defaultAgentId: previous.defaultAgentId }
+        : {}),
+    ...(autoApproveSenders === undefined ? {} : { autoApproveSenders }),
+    ...(trustedSenders === undefined ? {} : { trustedSenders }),
+    ...(approvalGate === undefined ? {} : { approvalGate }),
+  };
 }
 
 export function createResidentCeoProfile(input: ResidentCeoProfileInput, updatedAt: string): ResidentCeoProfile {
