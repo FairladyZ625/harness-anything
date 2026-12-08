@@ -73,6 +73,7 @@ function buildEdgeSteerReceipt(input: {
   readonly opId: string;
   readonly runtimeSessionId: string;
   readonly dispatchId: string;
+  readonly outcome?: "applied" | "no_changes";
   readonly mode?: RuntimeSteerMode;
   readonly taskId?: string;
   readonly inboxId?: string;
@@ -84,7 +85,7 @@ function buildEdgeSteerReceipt(input: {
     schema: "command-receipt/v2",
     ok: true,
     command: "runtime-steer",
-    outcome: "applied",
+    outcome: input.outcome ?? "applied",
     ...(input.mode ? { mode: input.mode } : {}),
     opId: input.opId,
     ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -1066,6 +1067,21 @@ export async function steerRuntime(
       ? `runtime-steer-remote-${sha256Text(`${repoId}\0${runtimeSessionId}\0${remoteDedupKey}`).slice(0, 32)}`
       : `runtime-steer-${createHash("sha256").update(`${repoId}\0${runtimeSessionId}\0${context.input.now()}\0${prompt}`).digest("hex").slice(0, 32)}`;
   if (seenOpIds?.has(opId)) {
+    if (context.input.remote) {
+      return {
+        ...buildEdgeSteerReceipt({
+          opId,
+          runtimeSessionId,
+          dispatchId: header.dispatchId,
+          outcome: "no_changes",
+          evidence: `dispatch-stream:${header.dispatchId}:steer_requested:${opId}`,
+          summary: `Remote steer request ${options?.remoteControlRequestId ?? opId} was already appended to ${header.dispatchId}.`,
+          steerTarget: runtimeSteerReceiptTarget(target),
+        }),
+        code: "no_changes",
+        origin: "runtime-steer",
+      };
+    }
     return {
       schema: "command-receipt/v2",
       ok: true,

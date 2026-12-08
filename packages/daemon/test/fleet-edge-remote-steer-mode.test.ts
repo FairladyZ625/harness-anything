@@ -595,6 +595,18 @@ test("F-7C2A9E41: edge control consumer preserves optional mode and accepts each
       `edge ${mode ?? "default auto"} steer receipt must satisfy command-receipt/v2`,
     );
   }
+  const replayReceipt = await steerRuntime(
+    edgeContext,
+    { runtimeSessionId: sessionId, prompt: "Frame with explicit auto mode.", mode: "auto" },
+    { actor, source: { kind: "node", nodeId: "node-a" } },
+    { remoteControlRequestId: "ctrl-auto-mode", remoteControlOpId: "op-auto-mode" },
+  );
+  assert.equal(replayReceipt.outcome, "no_changes", "a repeated edge steer reuses the original dispatch record");
+  assert.equal(replayReceipt.acceptance, null);
+  assert.doesNotThrow(
+    () => serializeSchema(replayReceipt, validateDaemonGuiCommandReceipt),
+    "a replayed edge steer receipt must satisfy command-receipt/v2",
+  );
 });
 
 test("PR2 Constraint 3: owning Edge consumes Center-written task:<id> queued steers on turn settlement and wrong node refuses", async () => {
