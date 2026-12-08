@@ -149,7 +149,9 @@ test("policy metadata from both production providers omits technical actions and
     // task_ea455c1073c11c23c40de1fafb: resident CEO reset-session (198 -> 199).
     // task_9e36029863da238e2854384992: Fleet disaster backup pull/restore (199 -> 201).
     // task_4e9b55c24da575cbf64ec8d3c9: admin task-transfer-owner (201 -> 202).
-    assert.equal(actions.length, 202);
+    // task_bf961d768b4b3113b588f24b2f: retires agent-run declaration per dec_6C9E3399972A2F06C046BA89DC/CH3 (202 -> 201).
+    assert.equal(actions.length, 201);
+    assert.equal(actions.includes("agent-run"), false);
     assert.ok(actions.includes("task-transfer-owner"));
     assert.ok(actions.includes("dossier-synthesize"));
     for (const scope of technicalScopes) assert.equal(actions.includes(scope), false, scope);
