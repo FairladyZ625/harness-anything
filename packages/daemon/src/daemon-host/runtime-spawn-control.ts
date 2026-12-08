@@ -69,6 +69,40 @@ function isRemoteNodeSource(source: unknown): source is { readonly kind: "node";
   );
 }
 
+function buildEdgeSteerReceipt(input: {
+  readonly opId: string;
+  readonly runtimeSessionId: string;
+  readonly dispatchId: string;
+  readonly mode?: RuntimeSteerMode;
+  readonly taskId?: string;
+  readonly inboxId?: string;
+  readonly evidence: string;
+  readonly summary: string;
+  readonly steerTarget: JsonObject;
+}): JsonObject {
+  return {
+    schema: "command-receipt/v2",
+    ok: true,
+    command: "runtime-steer",
+    outcome: "applied",
+    ...(input.mode ? { mode: input.mode } : {}),
+    opId: input.opId,
+    ...(input.taskId ? { taskId: input.taskId } : {}),
+    ...(input.inboxId ? { inboxId: input.inboxId } : {}),
+    runtimeSessionId: input.runtimeSessionId,
+    dispatchId: input.dispatchId,
+    status: "settled_no_write",
+    acceptance: null,
+    projection: { state: "pending", cut: null },
+    worktree: { state: "pending", cut: null },
+    replica: { state: "not_configured", cut: null },
+    visibility: "center",
+    evidence: input.evidence,
+    summary: input.summary,
+    steerTarget: input.steerTarget,
+  };
+}
+
 export async function cancelRuntime(
   context: RuntimeSpawnerContext,
   payload: JsonObject,
@@ -923,24 +957,17 @@ export async function steerRuntime(
         binding,
       );
     }
-    return {
-      schema: "command-receipt/v2",
-      ok: true,
-      command: "runtime-steer",
-      outcome: "queued",
-      mode: "queue",
-      origin: "runtime-steer",
+    return buildEdgeSteerReceipt({
       opId: options?.remoteControlOpId ?? `runtime-steer-edge-queue-${header.dispatchId}`,
       taskId: boundTaskId,
       inboxId: `task:${boundTaskId}`,
       runtimeSessionId,
       dispatchId: header.dispatchId,
-      status: "settled_no_write",
-      visibility: "edge",
+      mode: "queue",
       evidence: `inbox:task:${boundTaskId}`,
       summary: `Remote queued steer acknowledged on owning edge for task ${boundTaskId} without interrupting active turn.`,
       steerTarget: runtimeSteerReceiptTarget(queueTarget) as unknown as JsonObject,
-    };
+    });
   }
   if (useQueueMode) {
     if (boundTaskId === null)
@@ -1103,7 +1130,7 @@ export async function steerRuntime(
     ...(options?.remoteControlRequestId ? { controlRequestId: options.remoteControlRequestId } : {}),
     ...(options?.remoteControlOpId ? { requestOpId: options.remoteControlOpId } : {}),
   });
-  return {
+  const receipt = {
     schema: "command-receipt/v2",
     ok: true,
     command: "runtime-steer",
@@ -1124,6 +1151,17 @@ export async function steerRuntime(
     summary: `Steer request appended to ${header.dispatchId} at steer version ${String(version)}; the provider has not confirmed it yet.`,
     steerTarget: runtimeSteerReceiptTarget({ ...target, version }),
   };
+  return context.input.remote
+    ? buildEdgeSteerReceipt({
+        opId,
+        runtimeSessionId,
+        dispatchId: header.dispatchId,
+        ...(steerMode === "interrupt" ? { mode: "interrupt" as const } : {}),
+        evidence: `dispatch-stream:${header.dispatchId}:steer_requested:${opId}`,
+        summary: receipt.summary,
+        steerTarget: receipt.steerTarget,
+      })
+    : receipt;
 }
 
 async function requestRemoteEdgeSteer(
