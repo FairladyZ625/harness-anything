@@ -176,21 +176,8 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
   // emit is inside the dispatch try by design, so a render throw still lands on the classified
   // failure path. The flag keeps that shape while stopping the catch from adding the dispatch
   // window a second time when the throw came from the renderer rather than the dispatcher.
+  if (typedCommand.workWatch) return runWorkWatchCommand(typedCommand);
   const dispatchStartedAt = cliPhaseStart();
-  if (typedCommand.workWatch) {
-    try {
-      const exitCode = await runWorkWatch(typedCommand);
-      finishTimingWithoutChangingOutcome(argv, exitCode);
-      return exitCode;
-    } catch (error) {
-      emit(
-        cliFailure("work-watch", cliDispatchFailureCode(error) ?? "work_watch_failed", cliErrorMessage(error)),
-        false,
-      );
-      finishTimingWithoutChangingOutcome(argv, 1);
-      return 1;
-    }
-  }
   let dispatchMeasured = false;
   let returnedReceipt: Record<string, unknown> | undefined;
   try {
@@ -229,6 +216,15 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
       direct = cliDispatchFailureCode(error);
     const failure = cliDispatchError({ error, directCode: direct, timeoutCode, returnedReceipt });
     emit(cliFailure(parsed.command.action.kind, failure.code, failure.hint), parsed.command.json);
+    return 1;
+  }
+}
+
+async function runWorkWatchCommand(typedCommand: ThinCommand): Promise<number> {
+  try {
+    return await runWorkWatch(typedCommand);
+  } catch (error) {
+    emit(cliFailure("work-watch", cliDispatchFailureCode(error) ?? "work_watch_failed", cliErrorMessage(error)), false);
     return 1;
   }
 }
