@@ -209,7 +209,7 @@ test(
 );
 
 test("edge WIP update accepts unchanged Fleet backup values", { timeout: 180_000 }, async (t) => {
-  const { f, edge } = await fixture(t),
+  const { edge } = await fixture(t),
     one = await edge("node-one"),
     retention = await one.command({ kind: "settings-update", fleetBackupRetentionCount: 5 });
   assert.equal(retention.outcome, "applied", JSON.stringify(retention));
