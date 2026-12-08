@@ -551,10 +551,15 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       await context.attemptHostRecovery(repoId);
       guardCenterRelocation(repoId, true);
       const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId);
-      return orchestrateRuntimeBatch(
-        payload,
-        hostOrchestration(repoId, cell, await context.binding(cell.status().rootDir, auth, undefined, repoId), auth),
-      );
+      const binding = await context.binding(cell.status().rootDir, auth, undefined, repoId);
+      await requireAuthorizedHostAction({
+        kind: "runtime-batch",
+        repoId,
+        binding,
+        actionId: `runtime-batch:${repoId}`,
+        evaluatedAtCut: `repository:${repoId}:current`,
+      });
+      return orchestrateRuntimeBatch(payload, hostOrchestration(repoId, cell, binding, auth));
     },
     awaitRuntimeSessions: async (repoId, payload, auth) => {
       const edgeReceipt = await runRemoteEdgeRuntime(repoId, "repo.agentRuntime.sessions.await", payload, auth);

@@ -102,7 +102,7 @@ export default {
       .getByTestId("device-device-b")
       .filter({ hasText: /已暂停|Paused/u })
       .waitFor();
-    assert.match(await page.getByTestId("devices-security-boundary").textContent(), /Keycloak/u);
+    assert.match(await page.getByTestId("devices-security-boundary").textContent(), /(?:身份控制台|identity console)/u);
     const windows = await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows().map((window) => ({ visible: window.isVisible(), focused: window.isFocused() })),
     );

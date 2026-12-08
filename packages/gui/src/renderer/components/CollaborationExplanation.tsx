@@ -10,7 +10,7 @@ export function CollaborationExplanation() {
         <p>{t("collaborationExplanation.description")}</p>
         <a
           className="underline"
-          href="https://github.com/FairladyZ625/harness-anything/blob/main/docs-release/builtin-identity-provider.md#keycloak-plugin"
+          href="https://github.com/FairladyZ625/harness-anything/blob/main/docs-release/builtin-identity-provider.md"
           target="_blank"
           rel="noreferrer"
         >
