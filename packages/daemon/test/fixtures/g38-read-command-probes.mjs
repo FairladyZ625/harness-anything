@@ -5,7 +5,7 @@ import {
   allDaemonProtocolMethods,
   actionForDaemonMethod,
 } from "../../src/daemon-host/protocol/daemon-protocol-commands.ts";
-import { READ_DOCUMENT, READ_DONE_TASK_ID, READ_KB_DOC_ID, READ_TASK_ID } from "./g38-read-ledger.mjs";
+import { READ_DOCUMENT, READ_DONE_TASK_ID, READ_KB_DOC_ID, READ_TASK_ID, READ_WORK_ID } from "./g38-read-ledger.mjs";
 
 const agentVersion = ({ projection }) => ({
   agentId: "g38-agent",
@@ -18,7 +18,9 @@ const selectors = {
   "task-read-set": { taskId: READ_TASK_ID },
   "task-review": { taskId: READ_TASK_ID },
   "work-list": { limit: 1 },
+  "work-receipt": { taskId: READ_WORK_ID },
   "work-show": { taskId: READ_TASK_ID },
+  "work-watch": { taskId: READ_WORK_ID },
   "relation-list": { source: `task/${READ_TASK_ID}`, limit: 1 },
   "relation-triples": {},
   graph: { ref: `task/${READ_TASK_ID}` },

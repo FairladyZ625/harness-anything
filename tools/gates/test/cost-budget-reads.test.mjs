@@ -33,6 +33,8 @@ test("G38 production read inventory has registered measurements for every protoc
     { READ_PROBES } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs");
   validateReadCoverage(section, await readInventory(rootDir), READ_PROBES);
   assert.deepEqual(READ_PROBES["cli-human-attention"].reads, ["command:human-attention"]);
+  assert.deepEqual(READ_PROBES["cli-work-receipt"].reads, ["command:work-receipt"]);
+  assert.deepEqual(READ_PROBES["cli-work-watch"].reads, ["command:work-watch"]);
 });
 
 test("G38 dossier and submission-artifact reads use the same bounded cut as accepted history grows", async () => {
@@ -60,6 +62,25 @@ test("G38 human attention SQLite reads stay bounded as unrelated history grows",
         large[probeIds[0]][phase][metric] <= small[probeIds[0]][phase][metric] + margin,
         `${probeIds[0]}/${phase}/${metric}: ${small[probeIds[0]][phase][metric]} -> ${large[probeIds[0]][phase][metric]}`,
       );
+});
+
+test("G38 work receipt and watch SQLite reads stay bounded as unrelated history and dispatches grow", async () => {
+  const { measureReadScale } = await import("../../../packages/daemon/test/fixtures/g38-read-cost.mjs"),
+    probeIds = ["cli-work-receipt", "cli-work-watch"];
+  for (const dimension of ["task-history", "dispatches"]) {
+    const small = await measureReadScale("sqlite", dimension, 20, { probeIds }),
+      large = await measureReadScale("sqlite", dimension, 200, { probeIds });
+    for (const id of probeIds) {
+      assert.equal(small[id].resultSize, 1, `${dimension}/${id} must read the seeded work leaf`);
+      assert.equal(large[id].resultSize, small[id].resultSize);
+      for (const phase of ["firstCall", "counts"])
+        for (const [metric, margin] of Object.entries(READ_MARGINS))
+          assert.ok(
+            large[id][phase][metric] <= small[id][phase][metric] + margin,
+            `${dimension}/${id}/${phase}/${metric}: ${small[id][phase][metric]} -> ${large[id][phase][metric]}`,
+          );
+    }
+  }
 });
 
 function fixture() {
