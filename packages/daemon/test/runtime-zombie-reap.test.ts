@@ -130,20 +130,15 @@ test("the center can close an edge slot without claiming the process group stopp
   assert.equal(previousWatchdog?.liveness, "unknown");
 });
 
-test("the center reaper publishes one abandonment and skips a live or cloud session", async () => {
+test("the local reaper cancels an owned stale session and skips a live or cloud session", async () => {
   const staleHost = cell(
     sessionRow("2026-12-03T02:13:00.000Z", "2026-12-03T04:34:00.000Z"),
     "2026-12-03T02:13:00.000Z",
   );
   const stale = await reapLocalZombieSessions(staleHost, binding, "2026-12-03T06:15:00.000Z");
   assert.deepEqual([...stale], ["runtime_7826aea6cacf6d7bdc311813"]);
-  const action = staleHost.actions[0];
-  assert.equal(action?.type, "runtime_session_outcome_observed");
-  assert.equal(action?.opId, "runtime-zombie-reap-runtime_7826aea6cacf6d7bdc311813");
-  assert.equal(action?.payload.reasonCode, "cancel_unacked");
-  assert.equal(action?.payload.exitCode, null);
-  assert.equal(action?.payload.outcome, "cancelled");
-  assert.deepEqual(action?.payload.attempt, { classification: "worker_stop", reason: "cancel_unacked" });
+  assert.deepEqual(staleHost.cancelled, ["runtime_7826aea6cacf6d7bdc311813"]);
+  assert.equal(staleHost.actions.length, 0, "the reaper does not publish an unproven terminal outcome");
   const fresh = await reapLocalZombieSessions(
     cell(sessionRow("2026-12-03T06:14:30.000Z", "2026-12-03T04:34:00.000Z"), "2026-12-03T06:14:30.000Z"),
     binding,
@@ -161,14 +156,23 @@ test("the center reaper publishes one abandonment and skips a live or cloud sess
   assert.deepEqual([...cloud], []);
 });
 
-test("an active local runtime beyond 120 minutes is retained, while a short silent slot is reclaimed", async () => {
+test("a local reaper leaves a stale runtime owned by another node to that node", async () => {
+  const host = cell(sessionRow("2026-12-03T02:13:00.000Z", null, {}, "node:agy-nest"), "2026-12-03T02:13:00.000Z");
+
+  const reaped = await reapLocalZombieSessions(host, binding, "2026-12-03T06:15:00.000Z");
+
+  assert.deepEqual([...reaped], []);
+  assert.equal(host.actions.length, 0);
+});
+
+test("a silent but held local print runtime is retained, while an unheld silent slot is reclaimed", async () => {
   assert.equal(daemonRuntimePolicy.defaultValue.runtime.nativePrintTimeout, "0");
   const admittedAt = "2026-12-03T02:13:00.000Z",
     nowIso = "2026-12-03T06:15:00.000Z",
     host = cell(sessionRow(admittedAt, null), admittedAt),
     reaped = await reapLocalZombieSessions(host, binding, nowIso, () => ({
       processAlive: true,
-      outputAtMs: Date.parse(nowIso) - 5_000,
+      outputAtMs: Date.parse(nowIso) - 3 * minute,
     }));
   assert.deepEqual([...reaped], []);
   assert.equal(host.actions.length, 0);
@@ -176,7 +180,7 @@ test("an active local runtime beyond 120 minutes is retained, while a short sile
     silentHost = cell(sessionRow(silentAt, null), silentAt),
     silent = await reapLocalZombieSessions(silentHost, binding, nowIso);
   assert.deepEqual([...silent], ["runtime_7826aea6cacf6d7bdc311813"]);
-  assert.equal(silentHost.actions[0]?.payload.reasonCode, "watchdog_silent");
+  assert.deepEqual(silentHost.cancelled, ["runtime_7826aea6cacf6d7bdc311813"]);
 });
 
 test("a pending lifecycle page is surfaced instead of being treated as an empty fleet", async () => {
@@ -304,11 +308,17 @@ function liveSession(): RuntimeSession {
   } as RuntimeSession;
 }
 
-function sessionRow(admittedAt: string, cancelRequestedAt: string | null, extra: Record<string, unknown> = {}) {
+function sessionRow(
+  admittedAt: string,
+  cancelRequestedAt: string | null,
+  extra: Record<string, unknown> = {},
+  owner = "local",
+) {
   return {
     attempt: {
       outcome: null,
       admittedAt,
+      fence: { owner },
       ...(cancelRequestedAt === null ? {} : { cancelRequestedAt }),
       runtimeSessionId: "runtime_7826aea6cacf6d7bdc311813",
       dispatchId: "dispatch_29cfc9aa8bedb021f5a72afb",
@@ -318,7 +328,8 @@ function sessionRow(admittedAt: string, cancelRequestedAt: string | null, extra:
 }
 
 function cell(row: ReturnType<typeof sessionRow>, lastObservedAt: string, status: "ready" | "pending" = "ready") {
-  const published: string[] = [];
+  const published: string[] = [],
+    cancelled: string[] = [];
   const actions: Array<{ type: string; opId: string; payload: Record<string, unknown> }> = [];
   const host = {
     readDispatchLifecycle: async () => ({
@@ -334,11 +345,17 @@ function cell(row: ReturnType<typeof sessionRow>, lastObservedAt: string, status
       if (typeof action.payload.runtimeSessionId === "string") published.push(action.payload.runtimeSessionId);
       return { outcome: "applied" };
     },
+    cancelRuntime: async (payload: { runtimeSessionId: string }) => {
+      cancelled.push(payload.runtimeSessionId);
+      return { detail: "cancelled" };
+    },
     published,
     actions,
+    cancelled,
   };
-  return host as unknown as Pick<RepoCell, "read" | "readDispatchLifecycle" | "runtimeIngress"> & {
+  return host as unknown as Pick<RepoCell, "read" | "readDispatchLifecycle" | "cancelRuntime"> & {
     published: string[];
     actions: Array<{ type: string; opId: string; payload: Record<string, unknown> }>;
+    cancelled: string[];
   };
 }
