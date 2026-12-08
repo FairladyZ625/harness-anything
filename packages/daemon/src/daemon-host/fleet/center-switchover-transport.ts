@@ -965,7 +965,7 @@ export async function handleSwitchoverFleetFrame(input: {
 }): Promise<Delivery | null> {
   const { nodeId, frame, control, admit, admitSwitchoverAdmin, onActivated } = input;
   if (frame.schema === "fleet.switchover.candidate.register/v1") {
-    await admit({ nodeId, repoId: frame.repoId, accessToken: frame.accessToken }, false);
+    await admitSwitchoverAdmin({ nodeId, repoId: frame.repoId, accessToken: frame.accessToken });
     if (!control?.registerCandidate)
       throw new FleetFault("switchover_control_unavailable", "Switchover candidate registration is unavailable.");
     const result = await control.registerCandidate({

@@ -560,6 +560,14 @@ export async function runCenterSwitchoverSlice1E2e(t: TestContext): Promise<void
     assert.ok(edgeConfigA);
     assert.equal(edgeConfigA.nodeId, nodeAId);
     assert.equal(edgeConfigA.writerEpoch, epochBeforeAB + 1);
+    assert.ok(
+      edgeConfigA.knownCenters?.some((candidate) => candidate.spkiSha256 === spkiSha256.slice("sha256:".length)),
+      "demoted source must retain its promoted Center in knownCenters",
+    );
+    assert.ok(
+      edgeConfigA.trustAnchors?.spkiSha256?.includes(spkiSha256.slice("sha256:".length)),
+      "demoted source must retain the promoted Center SPKI trust anchor",
+    );
     // Update port to B's actual bound ephemeral port and seed node A's OIDC session so A's live host replicates from B.
     const { writeFleetEdgeConfig } = await import("../src/daemon-host/client/fleet-edge-config.ts");
     writeFleetEdgeConfig(nodeA.userRoot, repoId, { ...edgeConfigA, host: "127.0.0.1", port: portB });

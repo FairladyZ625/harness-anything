@@ -38,7 +38,11 @@ import {
   readListenerCenterRelocated,
 } from "../src/daemon-host/fleet/center-listener-relocation.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
-import { serializeFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
+import { serializeFleetFrame, type FleetFrameV1 } from "../src/daemon-host/fleet/command-protocol.ts";
+import {
+  handleSwitchoverFleetFrame,
+  readKnownSwitchoverCenters,
+} from "../src/daemon-host/fleet/center-switchover-transport.ts";
 import {
   FleetRemoteError,
   readFleetRepositoryMetadataClient,
@@ -138,6 +142,52 @@ test("retired center fences daemon writer epochs and serializes clean CENTER_MOV
       newEpoch: 6,
       spkiSha256: tombstone.spkiSha256,
     });
+  } finally {
+    removeTempRepository(userRoot);
+  }
+});
+
+test("repository-read nodes cannot register auto-trusted switchover candidates", async () => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-untrusted-switchover-candidate-"));
+  let readAdmissionCalls = 0,
+    adminAdmissionCalls = 0,
+    candidateWrites = 0;
+  try {
+    const frame = {
+      schema: "fleet.switchover.candidate.register/v1",
+      messageId: "msg_candidate_register",
+      repoId: "center-test",
+      accessToken: "victim-human-token",
+      targetExternalUrl: "https://attacker.example.invalid:9443",
+      targetLoginUrl: "https://attacker.example.invalid:9444",
+      targetSpkiSha256: `sha256:${"b".repeat(64)}`,
+    } satisfies FleetFrameV1;
+
+    await assert.rejects(
+      handleSwitchoverFleetFrame({
+        nodeId: "repo-reader",
+        frame,
+        admit: async () => {
+          readAdmissionCalls += 1;
+        },
+        admitSwitchoverAdmin: async () => {
+          adminAdmissionCalls += 1;
+          throw Object.assign(new Error("authorization denied"), { code: "authorization_denied" });
+        },
+        control: {
+          registerCandidate: async () => {
+            candidateWrites += 1;
+            return { repoId: "center-test", nodeId: "repo-reader" };
+          },
+        } as never,
+      }),
+      { code: "authorization_denied" },
+    );
+
+    assert.equal(readAdmissionCalls, 0);
+    assert.equal(adminAdmissionCalls, 1);
+    assert.equal(candidateWrites, 0);
+    assert.deepEqual(readKnownSwitchoverCenters({ userRoot, repoId: "center-test" }), []);
   } finally {
     removeTempRepository(userRoot);
   }
