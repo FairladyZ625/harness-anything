@@ -1014,6 +1014,8 @@ test(
 
     const currentPath = path.join(viewDir1, "current.json"),
       currentBytes = readFileSync(currentPath);
+    writeFileSync(staleObjectPath, staleBytes);
+    utimesSync(staleObjectPath, 1_500_000_000, 1_500_000_000);
     rmSync(currentPath);
     assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
     assert.equal(existsSync(staleObjectPath), true, "GC skips a view without a current generation pointer");
