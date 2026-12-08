@@ -859,6 +859,29 @@ test("a path-scoped materialization restores the named document and keeps its lo
   }
 });
 
+test("a named restore clears its resolved conflict at the existing cut", async (t) => {
+  const rootDir = fixture("materialize-paths-clears-conflict", t),
+    target = path.join(rootDir, "harness/context/named.md");
+  initRepo(rootDir);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, "operator draft\n");
+  const store = makeTaskEventStore({ repoId, rootDir, writerFence });
+  try {
+    store.append(docBundle(store, "named canonical\n", 1, "paths-clears-conflict", "context/named.md"));
+    await store.settlePendingMaterialization!("publish canonical document");
+    assert.equal(store.followerStatus().worktree.status, "pending");
+    assert.deepEqual(store.followerStatus().worktree.conflicts, ["harness/context/named.md"]);
+
+    store.materialize({ paths: ["context/named.md"] });
+    assert.equal(readFileSync(target, "utf8"), "named canonical\n");
+
+    assert.equal(store.followerStatus().worktree.status, "verified");
+    assert.deepEqual(store.followerStatus().worktree.conflicts, []);
+  } finally {
+    await store.drain();
+  }
+});
+
 test("a path-scoped materialization refuses a path the canonical cut cannot restore", async (t) => {
   const rootDir = fixture("materialize-paths-unknown", t);
   initRepo(rootDir);

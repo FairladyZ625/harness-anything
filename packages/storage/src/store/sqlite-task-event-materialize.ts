@@ -383,10 +383,12 @@ export function restoreRequestedDocuments(
       killpoint: context.killpoint,
       withFence: context.withFence,
     });
-  for (const file of restored.written) {
-    context.worktreeConflicts.delete(file.target);
-    context.acceptedWorktree.delete(ledgerAuthoredPath(currentLedger, file.target));
+  const unresolved = new Set(restored.conflicts);
+  for (const logical of logicals) {
+    const file = canonical.get(logical);
+    if (file && !unresolved.has(logical)) context.worktreeConflicts.delete(file.target);
   }
+  for (const file of restored.written) context.acceptedWorktree.delete(ledgerAuthoredPath(currentLedger, file.target));
   if (restored.written.length > 0)
     alignFollowerIndex(
       {

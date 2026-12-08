@@ -415,16 +415,7 @@ export function attachSqliteGitFollower(context: SqliteGitFollowerMountContext):
     const conflicts = [...worktreeConflicts.keys()].sort();
     follower = {
       git: follower.git,
-      worktree:
-        conflicts.length === 0
-          ? { status: "verified", cut: snapshot.accepted, commitSha: commit, conflicts }
-          : {
-              status: "pending",
-              cut: snapshot.accepted,
-              commitSha: commit,
-              reason: "authored worktree has concurrent edits",
-              conflicts,
-            },
+      worktree: { status: "verified", cut: snapshot.accepted, commitSha: commit, conflicts: [] },
     };
     return {
       status: "visible",
@@ -763,7 +754,20 @@ export function attachSqliteGitFollower(context: SqliteGitFollowerMountContext):
   return {
     currentCommit: () =>
       ledgerCommitSha(options.repoId, localGitObjectRefStore.resolveCommit(ledger().rootDir, authoredRef())),
-    followerStatus: () => follower,
+    // Named restores can clear conflicts without publishing another cut. Read the same conflict
+    // set they update while preserving the last cut and any in-flight publication failure.
+    followerStatus: () => {
+      if (worktreeConflicts.size === 0) return follower;
+      return {
+        git: follower.git,
+        worktree: {
+          ...follower.worktree,
+          status: "pending",
+          reason: follower.worktree.reason ?? "authored worktree has concurrent edits",
+          conflicts: [...worktreeConflicts.keys()].sort(),
+        },
+      };
+    },
     materialize: (request?: MaterializationRequest) => publisher.publish(request ?? {}),
     materializationHealth: publisher.health,
     settlePendingMaterialization: async (_context: string) => {

@@ -1,10 +1,10 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runtimeDefinitionSnapshotArtifact, sha256Text } from "@harness-anything/kernel";
+import { resolveHarnessLayout, runtimeDefinitionSnapshotArtifact, sha256Text } from "@harness-anything/kernel";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { waitForArrival, watchDirectoryArrival } from "../../../tools/fixtures/event-arrival.ts";
@@ -12,6 +12,7 @@ import { appendRuntimeWorkerRecord } from "../src/daemon-host/dispatch-stream.ts
 import { authenticateRuntimeExecutionCredential } from "../src/daemon-host/runtime-execution-credential.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { runtimeDispatchIdentity } from "../src/daemon-host/task-dispatch-recovery.ts";
+import { materializeReport } from "./doc-sync-slice-a.fixtures.ts";
 import { fixtureRuntimeProcess, recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import { definition, installation, initIngressRepo } from "./fixtures/runtime-ingress.ts";
 import { policyTestCenter, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
@@ -19,7 +20,7 @@ import { openBootstrappedRepoCell, waitForFixturePublication } from "./repo-sett
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 for (const interrupted of [false, true])
-  test(`self escalation resolves and redispatches${interrupted ? " after an interrupted resolution" : ""}`, async (t) => {
+  test(`self escalation resolves and redispatches ${interrupted ? "after an interrupted resolution" : "with a worker-edited explainer on a center-enabled local repository"}`, async (t) => {
     const root = mkdtempSync(path.join(tmpdir(), "ha-escalation-resolve-")),
       repoId = "escalation-resolve",
       taskId = "task-escalation-resolve",
@@ -31,6 +32,8 @@ for (const interrupted of [false, true])
     t.after(() => removeTempRepository(root));
     initIngressRepo(root, 0);
     let credential: string | undefined,
+      conflictDocument: { logical: string; absolute: string; workspace: string } | undefined,
+      resolutionConflictInjected = false,
       continuedPrompt = "",
       cleanupStarted!: () => void,
       allowCleanup!: () => void;
@@ -42,12 +45,27 @@ for (const interrupted of [false, true])
       repoId: workspaceId(repoId),
       rootDir: canonicalRoot(root),
       ownerId: repoId,
+      ledgerMode: interrupted ? "local" : "remote-center",
       runtimeDaemonRoute: {
         userRoot: path.join(root, ".daemon-user"),
         daemonId: repoId,
         endpoint: path.join(root, ".daemon-user", "daemon.sock"),
       },
       killpoint: (point) => {
+        if (
+          interrupted &&
+          point === "after_store_commit" &&
+          !resolutionConflictInjected &&
+          conflictDocument !== undefined &&
+          events().some(
+            (event) =>
+              event.schema === "doc-event/v1" &&
+              event.payload.changes.some((change) => change.path === conflictDocument!.logical),
+          )
+        ) {
+          writeFileSync(conflictDocument.absolute, "Concurrent local resolution edit\n");
+          resolutionConflictInjected = true;
+        }
         if (
           point === "after_store_commit" &&
           failResolution &&
@@ -115,13 +133,19 @@ for (const interrupted of [false, true])
         ceo,
       );
       assert.equal(created.outcome, "applied", JSON.stringify(created));
-      await waitForFixturePublication(cell, created.opId, ceo);
+      if (interrupted) await waitForFixturePublication(cell, created.opId, ceo);
+      else {
+        await cell.settlePendingMaterialization("read docs-task scaffold");
+        assert.equal(cell.status().receiptFollowers?.git, undefined);
+      }
       await realizeTaskPlanFixture(
         root,
         String((created as Record<string, unknown>).packagePath),
         (planPath) => cell.run({ kind: "doc-submit", paths: [planPath] }, ceo),
         "Ruling resume",
       );
+      const packagePath = String((created as Record<string, unknown>).packagePath),
+        authoredPackagePath = packagePath.replace(/^harness\//u, "");
       assert.equal((await cell.run({ kind: "task-start", taskId }, ceo)).outcome, "applied");
       const spawned = await cell.spawnRuntime(
           {
@@ -135,6 +159,18 @@ for (const interrupted of [false, true])
         ),
         dispatchId = String(spawned.dispatchId),
         runtimeSessionId = String(spawned.runtimeSessionId);
+      const authoredRoot = resolveHarnessLayout(root).authoredRoot,
+        conflictLogicalPath = interrupted
+          ? `${authoredPackagePath}/artifacts/rulings/${dispatchId}.resolution.md`
+          : `${authoredPackagePath}/artifacts/explainer.html`,
+        conflictAbsolutePath = path.join(authoredRoot, ...conflictLogicalPath.split("/"));
+      conflictDocument = {
+        logical: conflictLogicalPath,
+        absolute: conflictAbsolutePath,
+        workspace: path.relative(root, conflictAbsolutePath).split(path.sep).join("/"),
+      };
+      if (!interrupted) writeFileSync(conflictDocument.absolute, "<p>In-progress worker notes</p>\n");
+      const followerConflictPath = interrupted ? conflictDocument.workspace : conflictDocument.logical;
       assert.ok(credential);
       const principal = await authenticateRuntimeExecutionCredential(await policyTestCenter(), credential);
       assert.ok(principal);
@@ -274,6 +310,38 @@ for (const interrupted of [false, true])
         ).outcome,
         "applied",
       );
+      await cell.settlePendingMaterialization("observe the authored task package after resolution");
+      const localBeforeRestore = readFileSync(conflictDocument.absolute, "utf8");
+      const followerAfterResolution = cell.status().receiptFollowers;
+      assert.equal(followerAfterResolution?.worktree.status, "pending", JSON.stringify(followerAfterResolution));
+      assert.ok(
+        followerAfterResolution?.worktree.conflicts?.includes(followerConflictPath),
+        JSON.stringify(followerAfterResolution),
+      );
+      await assert.rejects(
+        cell.spawnRuntime(
+          {
+            runtimeInstanceId: definition.instanceId,
+            taskId,
+            cwd: { scope: "repo-root" },
+            dispatchKey: "after-answer-before-materialize",
+          },
+          ceo,
+        ),
+        (error: unknown) =>
+          error instanceof Error &&
+          error.message.includes(`local materialization conflicts at ${conflictDocument.workspace}`) &&
+          error.message.includes(`ha doc materialize --path ${conflictDocument.workspace}`),
+      );
+      const materialized = await cell.run(
+        { kind: "doc-materialize", pathCoordinate: "workspace", paths: [conflictDocument.workspace] },
+        ceo,
+      );
+      assert.equal(materialized.outcome, "applied", JSON.stringify(materialized));
+      const { settlements } = materializeReport(materialized.evidence);
+      const saved = settlements.find((row) => row.path === conflictDocument!.workspace);
+      assert.ok(saved?.copy, "the worker's local edit has a preserved copy");
+      assert.equal(readFileSync(path.join(root, saved.copy), "utf8"), localBeforeRestore);
       const rejected = await Promise.allSettled([
         cell.spawnRuntime(
           {
@@ -292,7 +360,11 @@ for (const interrupted of [false, true])
         "a rejected resume must not synthesize a dispatch without a RuntimeSession",
       );
       assert.equal(rejected[0]?.status, "rejected");
-      if (rejected[0]?.status === "rejected") assert.equal(rejected[0].reason.code, "runtime_resume_binding_mismatch");
+      if (rejected[0]?.status === "rejected")
+        assert.equal(rejected[0].reason.code, "runtime_resume_binding_mismatch", rejected[0].reason.message);
+      const afterRestore = cell.status().receiptFollowers;
+      assert.ok(afterRestore?.worktree.cut);
+      assert.ok(!afterRestore.worktree.conflicts?.includes(followerConflictPath), JSON.stringify(afterRestore));
       const next = await cell.spawnRuntime(
         {
           runtimeInstanceId: definition.instanceId,
