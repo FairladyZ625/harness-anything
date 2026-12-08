@@ -1,10 +1,11 @@
 import path from "node:path";
-import type {
-  BaseBackupFormat,
-  BaseBackupMetadata,
-  BaseBackupMode,
-  BaseBackupObjectEntry,
-  ReplicationPosition,
+import {
+  FLEET_BASEBACKUP_V4_HOTSET_VERSION,
+  type BaseBackupFormat,
+  type BaseBackupMetadata,
+  type BaseBackupMode,
+  type BaseBackupObjectEntry,
+  type ReplicationPosition,
 } from "@harness-anything/storage";
 import { isBaseBackupMetadata, isReplicationPosition } from "../../fleet-sync/fleet/protocol.ts";
 
@@ -17,6 +18,7 @@ export interface SnapshotPinRecord {
   readonly repoId: string;
   readonly mode?: BaseBackupMode;
   readonly format?: BaseBackupFormat;
+  readonly hotSetVersion?: number;
   readonly segmentRevision?: number;
   readonly metadata: BaseBackupMetadata;
   readonly position: ReplicationPosition;
@@ -70,6 +72,9 @@ export function parseSnapshotPinRecord(
   const mode: BaseBackupMode = pin.mode === "split" ? "split" : "monolithic";
   if (mode === "split" && !Array.isArray(pin.objects)) return null;
   const format: BaseBackupFormat = pin.format === "v4" || pin.metadata.schema === "fleet-basebackup/v4" ? "v4" : "v3";
+  if (format === "v4" && mode === "split" && pin.hotSetVersion !== FLEET_BASEBACKUP_V4_HOTSET_VERSION) {
+    return null;
+  }
   const segmentRevision =
     typeof pin.segmentRevision === "number" && Number.isSafeInteger(pin.segmentRevision) && pin.segmentRevision >= 0
       ? pin.segmentRevision
@@ -301,6 +306,7 @@ export function buildSnapshotPinRecord(input: {
     repoId,
     mode,
     format,
+    ...(format === "v4" && mode === "split" ? { hotSetVersion: FLEET_BASEBACKUP_V4_HOTSET_VERSION } : {}),
     ...(segmentRevision !== null ? { segmentRevision } : {}),
     metadata: { ...built.metadata, readerProfile: null },
     position: built.metadata.position,

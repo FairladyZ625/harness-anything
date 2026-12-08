@@ -3,12 +3,20 @@ import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { RAW_ARTIFACT_POLICY_ID as RAW_ARTIFACT_KIND } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
 import {
   canonicalDocumentClaims,
+  canonicalDocumentRetirements,
   contentClaims,
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
 import type { BaseBackupObjectEntry, BaseBackupObjectTier } from "./fleet-basebackup.ts";
 
 /** Retained for callers that explicitly configure a minimum cold-blob size. */
 export const COLD_BLOB_SIZE_THRESHOLD_BYTES = 64 * 1024;
+
+/**
+ * Version stamp for `fleet-basebackup/v4` split hot/cold manifest semantics.
+ * Bump whenever hot-set classification widens so Center discards stale pre-upgrade v4 `pin.json`
+ * snapshots on boot instead of continuing to serve manifests that deferred required blobs.
+ */
+export const FLEET_BASEBACKUP_V4_HOTSET_VERSION = 2;
 
 const TERMINAL_TASK_STATUSES = new Set(["done", "cancelled", "archived", "completed", "closed", "abandoned"]);
 const TASK_ARTIFACT_PATH_RE = /^tasks\/([^/]+)\/artifacts\//u;
@@ -54,6 +62,10 @@ function extractTaskIdFromFolder(folder: string, knownTaskIds?: ReadonlyMap<stri
   return folder;
 }
 
+function normalizedDocumentPath(documentPath: string): string {
+  return documentPath.replace(/^harness\//u, "");
+}
+
 function extractTaskIdFromEvent(event: PersistedCanonicalEventV1): string | null {
   const record = asRecord(event);
   if (record && typeof record.taskId === "string" && record.taskId.length > 0) return record.taskId;
@@ -63,43 +75,65 @@ function extractTaskIdFromEvent(event: PersistedCanonicalEventV1): string | null
   const task = asRecord(payload.task);
   if (task && typeof task.taskId === "string" && task.taskId.length > 0) return task.taskId;
   if (task && typeof task.id === "string" && task.id.length > 0) return task.id;
+  const taskBinding = asRecord(payload.taskBinding);
+  if (taskBinding && typeof taskBinding.taskId === "string" && taskBinding.taskId.length > 0) {
+    return taskBinding.taskId;
+  }
+  const entity = asRecord(payload.entity);
+  if (entity) {
+    if (typeof entity.taskId === "string" && entity.taskId.length > 0) return entity.taskId;
+    const entityTask = asRecord(entity.task);
+    if (entityTask && typeof entityTask.taskId === "string" && entityTask.taskId.length > 0) {
+      return entityTask.taskId;
+    }
+  }
   return null;
 }
 
-function updateTaskStatusFromEvent(event: PersistedCanonicalEventV1, taskStatuses: Map<string, string>): void {
+function updateTaskStatusFromEvent(
+  event: PersistedCanonicalEventV1,
+  taskStatuses: Map<string, string>,
+  sessionTaskIds: Map<string, string>,
+): void {
+  const payload = asRecord(event.payload);
   const taskId = extractTaskIdFromEvent(event);
+  if (payload && typeof payload.runtimeSessionId === "string" && payload.runtimeSessionId.length > 0 && taskId) {
+    sessionTaskIds.set(payload.runtimeSessionId, taskId);
+  }
   if (!taskId) return;
   const type = String(event.type);
-  const payload = asRecord(event.payload);
   const taskRecord = asRecord(payload?.task);
   if (taskRecord && typeof taskRecord.status === "string" && taskRecord.status.length > 0) {
     taskStatuses.set(taskId, taskRecord.status);
+    return;
+  }
+  const entity = asRecord(payload?.entity);
+  const entityTask = entity?.kind === "task" ? asRecord(entity.task) : null;
+  if (entityTask && typeof entityTask.status === "string" && entityTask.status.length > 0) {
+    taskStatuses.set(taskId, entityTask.status);
     return;
   }
   if (type === "task_completed" || type === "task_archived" || type === "task_superseded" || type === "task_deleted") {
     taskStatuses.set(taskId, "done");
     return;
   }
-  if (type === "task_cancelled") {
-    taskStatuses.set(taskId, "cancelled");
-    return;
-  }
-  if (type === "task_created") {
+  if (type === "task_created" || type === "task_bootstrapped") {
     const status = typeof payload?.status === "string" ? payload.status : "planned";
     taskStatuses.set(taskId, status);
     return;
   }
   if (
-    type === "task_started" ||
+    type === "execution_started" ||
     type === "task_reopened" ||
-    type === "task_resumed" ||
-    type === "task_reworked" ||
-    type === "task_claimed"
+    type === "submission_returned" ||
+    type === "lease_renewed" ||
+    type === "execution_submitted" ||
+    type === "submission_forwarded"
   ) {
     taskStatuses.set(taskId, "active");
     return;
   }
-  if (type === "task_status_changed") {
+  if (type === "task_transitioned") {
     const nextStatus =
       typeof payload?.toStatus === "string"
         ? payload.toStatus
@@ -122,6 +156,7 @@ function coldEligibleTaskIdForDigest(
   targetSha256: string,
   docPath: string | undefined,
   taskStatuses: ReadonlyMap<string, string>,
+  sessionTaskIds: ReadonlyMap<string, string>,
   requireTextDocumentsHot: boolean,
 ): string | null {
   const payload = asRecord(event.payload);
@@ -185,7 +220,12 @@ function coldEligibleTaskIdForDigest(
     type === "ci_run_observed" ||
     type === "task_artifact_attached"
   ) {
-    return extractTaskIdFromEvent(event);
+    const directTaskId = extractTaskIdFromEvent(event);
+    if (directTaskId !== null) return directTaskId;
+    if (payload && typeof payload.runtimeSessionId === "string") {
+      return sessionTaskIds.get(payload.runtimeSessionId) ?? null;
+    }
+    return null;
   }
 
   return null;
@@ -205,26 +245,47 @@ export interface HotSetTracker {
  * Deterministic single-pass hot/cold classifier for `fleet-basebackup/v4`.
  *
  * Hot set (always eagerly transferred during Edge Join):
+ * - Every currently reachable `document_head` blob (including `artifacts/dispatches/*.json` and
+ *   all non-retired task artifacts), required by Schema v40 synchronous `hydrateDocumentRow` and
+ *   `applyCanonicalTree` mirror materialization.
  * - Every non-artifact canonical document blob, including superseded revisions.
  * - Every blob belonging to an active/non-terminal task.
- * - Any blob shared between a cold artifact and any hot reference (hot wins).
+ * - Any blob shared between a cold payload and any hot reference (hot wins).
  *
  * Cold set (deferred for on-demand `fleet.blob.get/v1` or explicit `prefetch --all`):
- * - Terminal-task artifacts/runtime payloads, regardless of size.
+ * - Non-document terminal-task runtime/CI/handoff payloads and retired/superseded terminal-task
+ *   artifact revisions not referenced by any live `document_head`.
  */
 export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetTracker {
   const coldThresholdBytes = options.coldThresholdBytes ?? COLD_BLOB_SIZE_THRESHOLD_BYTES;
   const hasExplicitColdThreshold = options.coldThresholdBytes !== undefined;
   const requireTextDocumentsHot = options.requireTextDocumentsHot ?? false;
   const taskStatuses = new Map<string, string>();
+  const sessionTaskIds = new Map<string, string>();
+  const documentHeads = new Map<string, string | null>();
   const objects = new Map<string, TrackedObject>();
 
   return {
     observeEvent(event: PersistedCanonicalEventV1): void {
-      updateTaskStatusFromEvent(event, taskStatuses);
+      updateTaskStatusFromEvent(event, taskStatuses, sessionTaskIds);
+      const docClaims = canonicalDocumentClaims(event);
+      for (const claim of docClaims) {
+        documentHeads.set(normalizedDocumentPath(claim.path), claim.sha256);
+        if (!objects.has(claim.sha256)) {
+          objects.set(claim.sha256, {
+            sha256: claim.sha256,
+            size: claim.size,
+            pinnedHot: false,
+            coldTaskIds: new Set<string>(),
+          });
+        }
+      }
+      for (const retirement of canonicalDocumentRetirements(event)) {
+        documentHeads.set(normalizedDocumentPath(retirement.path), null);
+      }
       const nonArtifactDocumentDigests = new Set(
-        canonicalDocumentClaims(event)
-          .filter((claim) => !TASK_ARTIFACT_PATH_RE.test(claim.path.replace(/^harness\//u, "")))
+        docClaims
+          .filter((claim) => !TASK_ARTIFACT_PATH_RE.test(normalizedDocumentPath(claim.path)))
           .map((claim) => claim.sha256),
       );
       for (const ref of contentClaims(event)) {
@@ -251,6 +312,7 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
           ref.sha256,
           docPath,
           taskStatuses,
+          sessionTaskIds,
           requireTextDocumentsHot,
         );
         if (coldTaskId === null) {
@@ -266,6 +328,10 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
     },
 
     finalize(resolveSize?: (sha256: string) => number) {
+      const liveDocumentHeadDigests = new Set<string>();
+      for (const digest of documentHeads.values()) {
+        if (digest !== null) liveDocumentHeadDigests.add(digest);
+      }
       const hotEntries: BaseBackupObjectEntry[] = [];
       const coldEntries: BaseBackupObjectEntry[] = [];
       for (const tracked of objects.values()) {
@@ -277,7 +343,10 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
             return status !== undefined && TERMINAL_TASK_STATUSES.has(status);
           });
         const deferred =
-          !tracked.pinnedHot && allTasksTerminal && (!hasExplicitColdThreshold || size >= coldThresholdBytes);
+          !tracked.pinnedHot &&
+          !liveDocumentHeadDigests.has(tracked.sha256) &&
+          allTasksTerminal &&
+          (!hasExplicitColdThreshold || size >= coldThresholdBytes);
         const bucket: BaseBackupObjectTier = deferred ? COLD_OBJECT_BUCKET : HOT_OBJECT_BUCKET;
         const entry: BaseBackupObjectEntry = { sha256: tracked.sha256, size, tier: bucket };
         if (deferred) coldEntries.push(entry);

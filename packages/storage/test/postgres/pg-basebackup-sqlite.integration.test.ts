@@ -127,12 +127,15 @@ function makeDocEvent(input: {
   readonly opId: string;
   readonly changes: readonly {
     readonly path: string;
-    readonly sha256: string;
-    readonly size: number;
+    readonly sha256?: string;
+    readonly size?: number;
+    readonly baseBlobSha256?: string | null;
+    readonly retire?: boolean;
     readonly mediaType?: string;
     readonly policyId?: string;
   }[];
 }): PersistedCanonicalEventV1 {
+  const isRetirement = input.changes.length > 0 && input.changes.every((change) => change.retire === true);
   return {
     schema: "doc-event/v1",
     eventId: `ev_${input.opId}`,
@@ -143,7 +146,8 @@ function makeDocEvent(input: {
     source: "local",
     occurredAt: recordedAt,
     payload: {
-      executionId: "exe_1",
+      executionId: isRetirement ? null : "exe_1",
+      ...(isRetirement ? { retirementReason: "historical archive" } : {}),
       baseLedgerSha: {
         repoId: input.repoId,
         revision: Math.max(0, input.revision - 1),
@@ -151,13 +155,22 @@ function makeDocEvent(input: {
       },
       changes: input.changes.map((change) => {
         const policyId = change.policyId ?? DOC_POLICY_ID;
+        if (change.retire) {
+          return {
+            path: change.path,
+            baseBlobSha256: change.baseBlobSha256 ?? null,
+            policyId,
+            candidate: null,
+            regionProofs: [],
+          };
+        }
         return {
           path: change.path,
-          baseBlobSha256: null,
+          baseBlobSha256: change.baseBlobSha256 ?? null,
           policyId,
           candidate: {
-            sha256: change.sha256,
-            size: change.size,
+            sha256: change.sha256!,
+            size: change.size!,
             mediaType:
               change.mediaType ?? (policyId === RAW_ARTIFACT_POLICY_ID ? RAW_ARTIFACT_MEDIA_TYPE : "text/markdown"),
           },
@@ -169,8 +182,8 @@ function makeDocEvent(input: {
                     policyId: DOC_POLICY_ID,
                     codecId: DOC_CODEC_ID,
                     baseSha256: sha256Text(""),
-                    candidateSha256: change.sha256,
-                    insertBytes: change.size,
+                    candidateSha256: change.sha256!,
+                    insertBytes: change.size!,
                   },
                 ]
               : [],
@@ -481,7 +494,7 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
   const future = {
     schema: "task-event/v1",
     eventId: "ev_op_future",
-    workspaceRevision: 6,
+    workspaceRevision: 7,
     opId: "op_future",
     taskId: "task_future",
     type: "task_future_signal",
@@ -521,9 +534,24 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
         ],
       }),
     ),
-    persistedEvent(makeTaskArchivedEvent(3, "task_arch", "op_archive")),
-    persistedEvent(makeTaskCreatedEvent(4, "task_multi_a", "op_multi_a")),
-    persistedEvent(makeTaskCreatedEvent(5, "task_multi_b", "op_multi_b")),
+    persistedEvent(
+      makeDocEvent({
+        repoId,
+        revision: 3,
+        opId: "op_retire_cold",
+        changes: [
+          {
+            path: "tasks/task_arch-slug/artifacts/cold.bin",
+            baseBlobSha256: coldSha,
+            retire: true,
+            policyId: RAW_ARTIFACT_POLICY_ID,
+          },
+        ],
+      }),
+    ),
+    persistedEvent(makeTaskArchivedEvent(4, "task_arch", "op_archive")),
+    persistedEvent(makeTaskCreatedEvent(5, "task_multi_a", "op_multi_a")),
+    persistedEvent(makeTaskCreatedEvent(6, "task_multi_b", "op_multi_b")),
     persistedEvent(future, true),
   ];
   const outcomes: SeedOutcome[] = [
@@ -546,31 +574,40 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
       sequence: 2,
     },
     {
-      opId: "op_archive",
+      opId: "op_retire_cold",
       status: "accepted_durable",
       firstRevision: 3,
       lastRevision: 3,
       rejectionCode: null,
-      memberOpIds: ["op_archive"],
+      memberOpIds: ["op_retire_cold"],
       sequence: 3,
+    },
+    {
+      opId: "op_archive",
+      status: "accepted_durable",
+      firstRevision: 4,
+      lastRevision: 4,
+      rejectionCode: null,
+      memberOpIds: ["op_archive"],
+      sequence: 4,
     },
     {
       opId: "op_multi",
       status: "accepted_durable",
-      firstRevision: 4,
-      lastRevision: 5,
+      firstRevision: 5,
+      lastRevision: 6,
       rejectionCode: null,
       memberOpIds: ["op_multi_a", "op_multi_b"],
-      sequence: 4,
+      sequence: 5,
     },
     {
       opId: "op_future",
       status: "accepted_durable",
-      firstRevision: 6,
-      lastRevision: 6,
+      firstRevision: 7,
+      lastRevision: 7,
       rejectionCode: null,
       memberOpIds: ["op_future"],
-      sequence: 5,
+      sequence: 6,
     },
     {
       opId: "op_empty",
@@ -579,7 +616,7 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
       lastRevision: null,
       rejectionCode: null,
       memberOpIds: [],
-      sequence: 6,
+      sequence: 7,
     },
     {
       opId: "op_rejected",
@@ -588,7 +625,7 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
       lastRevision: null,
       rejectionCode: "command_rejected",
       memberOpIds: [],
-      sequence: 7,
+      sequence: 8,
     },
   ];
   const head = await seedRepository({
@@ -613,8 +650,8 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
   const expectedV4 = [
     { sha256: planSha, size: planBody.length, tier: "hot" },
     { sha256: decisionSha, size: decisionBody.length, tier: "hot" },
+    { sha256: smallColdSha, size: smallColdBody.length, tier: "hot" },
     { sha256: coldSha, size: coldBody.length, tier: "cold" },
-    { sha256: smallColdSha, size: smallColdBody.length, tier: "cold" },
   ];
   const digests = new Map<string, string>();
   let fullPayload = "";
@@ -634,7 +671,7 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
         observePool(fixture.pool, (sql, params, rowCount) => observed.push({ sql, params, rowCount })),
       );
       assert.equal(metadata.schema, format === "v4" ? "fleet-basebackup/v4" : "fleet-basebackup/v3");
-      assert.deepEqual(metadata.position, { history: "rich-history", sequence: 7, revision: 6 });
+      assert.deepEqual(metadata.position, { history: "rich-history", sequence: 8, revision: 7 });
       const payload = path.join(directory, "payload");
       const generationDir = path.join(payload, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations", "3");
       const ledgerPageRows = observed
@@ -675,17 +712,17 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
         const rows = ledger.eventRows();
         assert.deepEqual(
           rows.map((row) => row.opId),
-          ["op_create", "op_doc", "op_archive", "op_multi_a", "op_multi_b", "op_future"],
+          ["op_create", "op_doc", "op_retire_cold", "op_archive", "op_multi_a", "op_multi_b", "op_future"],
         );
-        const forwarded = JSON.parse(rows[5]!.eventJson) as { type: string; payload: { note: string } };
+        const forwarded = JSON.parse(rows[6]!.eventJson) as { type: string; payload: { note: string } };
         assert.equal(forwarded.type, "task_future_signal");
         assert.equal(forwarded.payload.note, "forward");
         const stored = new Map(ledger.outcomes().map((outcome) => [outcome.opId, outcome]));
         assert.deepEqual(stored.get("op_multi"), {
           opId: "op_multi",
           status: "accepted_durable",
-          firstRevision: 4,
-          lastRevision: 5,
+          firstRevision: 5,
+          lastRevision: 6,
           intentDigest: digestText("op_multi"),
           summary: "summary op_multi",
           rejectionCode: null,
@@ -731,7 +768,7 @@ test("v3 and v4 split/full backups ship a sealed sqlite ledger and projection wi
   });
   try {
     await replay.projection.catchUpAsync();
-    assert.equal(replay.projection.readCut().watermark, 6);
+    assert.equal(replay.projection.readCut().watermark, 7);
     const replayed = replay.projection.readStateDigest();
     assert.equal(replayed, digests.get("v4-monolithic"));
   } finally {

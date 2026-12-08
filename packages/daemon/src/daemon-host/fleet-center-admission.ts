@@ -15,6 +15,7 @@ import {
 } from "../fleet-sync/fleet/replica-generation.ts";
 import { FLEET_SESSION_CAPABILITY } from "./fleet/command-protocol.ts";
 import { prefetchReplicaBlobs } from "./fleet/blob-fetch.ts";
+import { healMissingReplicaDocumentHeadBlobs } from "./fleet/replica-document-heal.ts";
 import { FleetRemoteError, readFleetLoginAuthorityClient, readFleetRepositoryMetadataClient } from "./fleet/peer.ts";
 import {
   failFleetReplicaSync,
@@ -357,10 +358,32 @@ export async function syncFleetEdgeMirror(
   if (head.replicationSequence !== null)
     await waitForFleetReplicaSequence(request, head.replicationSequence, syncSignal);
   return withFleetMirrorLock(input.payload.viewRoot, input.payload.repoId, async () => {
-    const generation = readReplicaGeneration(
-      path.join(input.payload.viewRoot, "repos", input.payload.repoId, "views", input.payload.nodeId),
+    const replicaViewDir = path.join(
+      input.payload.viewRoot,
+      "repos",
+      input.payload.repoId,
+      "views",
+      input.payload.nodeId,
     );
+    const generation = readReplicaGeneration(replicaViewDir);
     if (!generation) throw new Error("replica generation is unavailable");
+    await healMissingReplicaDocumentHeadBlobs({
+      viewDir: replicaViewDir,
+      peer: {
+        hostname: request.host,
+        port: request.port,
+        ca: material(request.caPath, "--ca"),
+        ...(request.servername ? { servername: request.servername } : {}),
+        ...(request.spkiSha256 ? { spkiSha256: request.spkiSha256 } : {}),
+        ...(request.spkiPinOnly ? { spkiPinOnly: true } : {}),
+        nodeId: request.nodeId,
+        credential: request.credential,
+        repoId: request.repoId,
+        ...(readAccessToken ? { readAccessToken } : {}),
+        ...(request.timeoutMs ? { timeoutMs: request.timeoutMs } : {}),
+        ...(syncSignal ? { signal: syncSignal } : {}),
+      },
+    });
     const pulled = { replica: { viewId: input.payload.nodeId, knownHead: generation.metadata.position } };
     const materialized = await applyFleetMirrorCutInWorker({
       viewRoot: input.payload.viewRoot,

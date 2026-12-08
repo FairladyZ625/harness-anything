@@ -103,13 +103,16 @@ function makeDocEvent(input: {
   readonly opId?: string;
   readonly changes: readonly {
     readonly path: string;
-    readonly sha256: string;
-    readonly size: number;
+    readonly sha256?: string;
+    readonly size?: number;
+    readonly baseBlobSha256?: string | null;
+    readonly retire?: boolean;
     readonly mediaType?: string;
     readonly policyId?: string;
   }[];
 }): PersistedCanonicalEventV1 {
   const opId = input.opId ?? `op_doc_${input.revision}`;
+  const isRetirement = input.changes.length > 0 && input.changes.every((c) => c.retire === true);
   return {
     schema: "doc-event/v1",
     eventId: `ev_${opId}`,
@@ -120,7 +123,8 @@ function makeDocEvent(input: {
     source: "local",
     occurredAt: "2026-11-28T00:00:01.000Z",
     payload: {
-      executionId: "exe_1",
+      executionId: isRetirement ? null : "exe_1",
+      ...(isRetirement ? { retirementReason: "historical archive" } : {}),
       baseLedgerSha: {
         repoId: input.repoId,
         revision: Math.max(0, input.revision - 1),
@@ -128,13 +132,22 @@ function makeDocEvent(input: {
       },
       changes: input.changes.map((c) => {
         const policyId = c.policyId ?? DOC_POLICY_ID;
+        if (c.retire) {
+          return {
+            path: c.path,
+            baseBlobSha256: c.baseBlobSha256 ?? null,
+            policyId,
+            candidate: null,
+            regionProofs: [],
+          };
+        }
         return {
           path: c.path,
-          baseBlobSha256: null,
+          baseBlobSha256: c.baseBlobSha256 ?? null,
           policyId,
           candidate: {
-            sha256: c.sha256,
-            size: c.size,
+            sha256: c.sha256!,
+            size: c.size!,
             mediaType: c.mediaType ?? (policyId === RAW_ARTIFACT_POLICY_ID ? RAW_ARTIFACT_MEDIA_TYPE : "text/markdown"),
           },
           regionProofs:
@@ -145,8 +158,8 @@ function makeDocEvent(input: {
                     policyId: DOC_POLICY_ID,
                     codecId: DOC_CODEC_ID,
                     baseSha256: sha256(""),
-                    candidateSha256: c.sha256,
-                    insertBytes: c.size,
+                    candidateSha256: c.sha256!,
+                    insertBytes: c.size!,
                   },
                 ]
               : [],
@@ -156,10 +169,14 @@ function makeDocEvent(input: {
   } as unknown as PersistedCanonicalEventV1;
 }
 
-test("createHotSetTracker keeps canonical document revisions hot and cold-classifies terminal artifacts", () => {
+test("createHotSetTracker keeps live document_head artifacts hot and cold-classifies retired artifacts and terminal runtime payloads", () => {
   const tracker = createHotSetTracker();
-  const smallArchivedArtifact = sha256("small-archived-artifact");
-  const largeArchivedArtifact = sha256("large-archived-artifact");
+  const liveDispatchArtifact = sha256("live-dispatch-json");
+  const smallRetiredArtifact = sha256("small-retired-artifact");
+  const largeSupersededArtifact = sha256("large-superseded-artifact");
+  const replacementArtifact = sha256("replacement-artifact");
+  const terminalRuntimeResult = sha256("terminal-runtime-result");
+  const reopenedRuntimeResult = sha256("reopened-runtime-result");
   const largeActiveArtifact = sha256("large-active-artifact");
   const largeCorePlan = sha256("large-core-plan");
   const largeDecision = sha256("large-decision");
@@ -167,19 +184,26 @@ test("createHotSetTracker keeps canonical document revisions hot and cold-classi
 
   tracker.observeEvent(makeTaskCreatedEvent(1, "task_done1"));
   tracker.observeEvent(makeTaskCreatedEvent(2, "task_live1"));
+  tracker.observeEvent(makeTaskCreatedEvent(3, "task_reopen1"));
   tracker.observeEvent(
     makeDocEvent({
       repoId: "repo-hotset",
-      revision: 3,
+      revision: 4,
       changes: [
         {
+          path: "tasks/task_done1-slug/artifacts/dispatches/dispatch_06b3815947270090897d4f0d.json",
+          sha256: liveDispatchArtifact,
+          size: 2599,
+          mediaType: "text/plain",
+        },
+        {
           path: "tasks/task_done1-slug/artifacts/small.log",
-          sha256: smallArchivedArtifact,
+          sha256: smallRetiredArtifact,
           size: COLD_BLOB_SIZE_THRESHOLD_BYTES - 1,
         },
         {
           path: "tasks/task_done1-slug/artifacts/big-trace.bin",
-          sha256: largeArchivedArtifact,
+          sha256: largeSupersededArtifact,
           size: COLD_BLOB_SIZE_THRESHOLD_BYTES + 4096,
         },
         {
@@ -223,8 +247,24 @@ test("createHotSetTracker keeps canonical document revisions hot and cold-classi
   tracker.observeEvent(
     makeDocEvent({
       repoId: "repo-hotset",
-      revision: 4,
+      revision: 5,
       changes: [
+        {
+          path: "tasks/task_done1-slug/artifacts/small.log",
+          baseBlobSha256: smallRetiredArtifact,
+          retire: true,
+        },
+        {
+          path: "tasks/task_done1-slug/artifacts/big-trace.bin",
+          baseBlobSha256: largeSupersededArtifact,
+          sha256: replacementArtifact,
+          size: 512,
+        },
+        {
+          path: "tasks/task_done1-slug/artifacts/shared.bin",
+          baseBlobSha256: sharedHotAndCold,
+          retire: true,
+        },
         {
           path: "decisions/dec_002.md",
           sha256: sha256("current-decision"),
@@ -243,14 +283,101 @@ test("createHotSetTracker keeps canonical document revisions hot and cold-classi
       ],
     }),
   );
-  tracker.observeEvent(makeTaskCompletedEvent(4, "task_done1"));
+  // Runtime outcome linked via runtimeSessionId -> taskId (real agent-runtime-event/v1 shape).
+  tracker.observeEvent({
+    schema: "agent-runtime-event/v1",
+    eventId: "ev_rt_bind_1",
+    workspaceRevision: 6,
+    opId: "op_rt_bind_1",
+    type: "runtime_session_task_bound",
+    actor,
+    source: "local",
+    occurredAt: "2026-11-28T00:00:01.000Z",
+    payload: {
+      runtimeSessionId: "runtime_done1",
+      taskId: "task_done1",
+      executionId: "exe_1",
+      providerSessionId: "prov_1",
+      transcriptRef: "file:.harness/runtime/dispatches/d1.jsonl",
+    },
+  } as unknown as PersistedCanonicalEventV1);
+  tracker.observeEvent({
+    schema: "agent-runtime-event/v1",
+    eventId: "ev_rt_out_1",
+    workspaceRevision: 7,
+    opId: "op_rt_out_1",
+    type: "runtime_session_outcome_observed",
+    actor,
+    source: "local",
+    occurredAt: "2026-11-28T00:00:01.500Z",
+    payload: {
+      runtimeSessionId: "runtime_done1",
+      outcome: "succeeded",
+      exitCode: 0,
+      resultRef: `artifact:runtime-result/sha256/${terminalRuntimeResult}`,
+      result: { sha256: terminalRuntimeResult, size: 8192, mediaType: "text/plain; charset=utf-8" },
+    },
+  } as unknown as PersistedCanonicalEventV1);
+  tracker.observeEvent({
+    schema: "agent-runtime-event/v1",
+    eventId: "ev_rt_bind_2",
+    workspaceRevision: 8,
+    opId: "op_rt_bind_2",
+    type: "runtime_session_task_bound",
+    actor,
+    source: "local",
+    occurredAt: "2026-11-28T00:00:01.600Z",
+    payload: {
+      runtimeSessionId: "runtime_reopen1",
+      taskId: "task_reopen1",
+      executionId: "exe_2",
+      providerSessionId: "prov_2",
+      transcriptRef: "file:.harness/runtime/dispatches/d2.jsonl",
+    },
+  } as unknown as PersistedCanonicalEventV1);
+  tracker.observeEvent({
+    schema: "agent-runtime-event/v1",
+    eventId: "ev_rt_out_2",
+    workspaceRevision: 9,
+    opId: "op_rt_out_2",
+    type: "runtime_session_outcome_observed",
+    actor,
+    source: "local",
+    occurredAt: "2026-11-28T00:00:01.700Z",
+    payload: {
+      runtimeSessionId: "runtime_reopen1",
+      outcome: "succeeded",
+      exitCode: 0,
+      resultRef: `artifact:runtime-result/sha256/${reopenedRuntimeResult}`,
+      result: { sha256: reopenedRuntimeResult, size: 8192, mediaType: "text/plain; charset=utf-8" },
+    },
+  } as unknown as PersistedCanonicalEventV1);
+  tracker.observeEvent(makeTaskCompletedEvent(10, "task_done1"));
+  tracker.observeEvent(makeTaskCompletedEvent(11, "task_reopen1"));
+  // Real kernel lifecycle event (execution_started without payload.task) moves reopened task back to active.
+  tracker.observeEvent({
+    schema: "task-event/v1",
+    eventId: "ev_reopen_12",
+    workspaceRevision: 12,
+    opId: "op_reopen_12",
+    taskId: "task_reopen1",
+    type: "execution_started",
+    actor,
+    source: "local",
+    occurredAt: "2026-11-28T00:00:03.000Z",
+    payload: {},
+  } as unknown as PersistedCanonicalEventV1);
 
   const result = tracker.finalize();
-  assert.equal(result.coldCount, 2);
-  assert.equal(result.hotCount, 8);
+  assert.equal(result.coldCount, 3);
+  assert.equal(result.hotCount, 11);
   const byHash = new Map(result.entries.map((entry) => [entry.sha256, entry.tier]));
-  assert.equal(byHash.get(largeArchivedArtifact), "cold");
-  assert.equal(byHash.get(smallArchivedArtifact), "cold");
+  assert.equal(byHash.get(liveDispatchArtifact), "hot", "live document_head dispatch JSON must stay hot");
+  assert.equal(byHash.get(replacementArtifact), "hot", "current document_head artifact revision must stay hot");
+  assert.equal(byHash.get(largeSupersededArtifact), "cold", "superseded terminal-task artifact is cold");
+  assert.equal(byHash.get(smallRetiredArtifact), "cold", "retired terminal-task artifact is cold");
+  assert.equal(byHash.get(terminalRuntimeResult), "cold", "terminal-task runtime outcome result is cold");
+  assert.equal(byHash.get(reopenedRuntimeResult), "hot", "reopened task runtime result returns to hot");
   assert.equal(byHash.get(largeActiveArtifact), "hot");
   assert.equal(byHash.get(largeCorePlan), "hot");
   assert.equal(byHash.get(largeDecision), "hot");
@@ -269,6 +396,7 @@ test("createHotSetTracker preserves explicitly configured legacy options", () =>
   });
   const smallArtifact = sha256("small-explicit-threshold-artifact");
   const textArtifact = sha256("text-explicit-hot-artifact");
+  const largeRetiredRaw = sha256("large-retired-raw");
   tracker.observeEvent(makeTaskCreatedEvent(1, "task_compat"));
   tracker.observeEvent(
     makeDocEvent({
@@ -287,14 +415,47 @@ test("createHotSetTracker preserves explicitly configured legacy options", () =>
           size: COLD_BLOB_SIZE_THRESHOLD_BYTES + 1,
           policyId: DOC_POLICY_ID,
         },
+        {
+          path: "tasks/task_compat-slug/artifacts/large-raw.bin",
+          sha256: largeRetiredRaw,
+          size: COLD_BLOB_SIZE_THRESHOLD_BYTES + 1,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        },
       ],
     }),
   );
-  tracker.observeEvent(makeTaskCompletedEvent(3, "task_compat"));
+  tracker.observeEvent(
+    makeDocEvent({
+      repoId: "repo-hotset-compat",
+      revision: 3,
+      changes: [
+        {
+          path: "tasks/task_compat-slug/artifacts/small.bin",
+          baseBlobSha256: smallArtifact,
+          retire: true,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        },
+        {
+          path: "tasks/task_compat-slug/artifacts/text.md",
+          baseBlobSha256: textArtifact,
+          retire: true,
+          policyId: DOC_POLICY_ID,
+        },
+        {
+          path: "tasks/task_compat-slug/artifacts/large-raw.bin",
+          baseBlobSha256: largeRetiredRaw,
+          retire: true,
+          policyId: RAW_ARTIFACT_POLICY_ID,
+        },
+      ],
+    }),
+  );
+  tracker.observeEvent(makeTaskCompletedEvent(4, "task_compat"));
 
   const byHash = new Map(tracker.finalize().entries.map((entry) => [entry.sha256, entry.tier]));
   assert.equal(byHash.get(smallArtifact), "hot");
   assert.equal(byHash.get(textArtifact), "hot");
+  assert.equal(byHash.get(largeRetiredRaw), "cold");
 });
 
 test("startBaseBackup produces zstd fleet-basebackup/v4 archives with hot/cold split metadata and preserves v3", async (t) => {
@@ -351,8 +512,30 @@ test("startBaseBackup produces zstd fleet-basebackup/v4 archives with hot/cold s
     });
     store.appendCommand({
       fence,
-      intent: { opId: "op_done_3", intentDigest: `sha256:${sha256("op_done_3")}`, summary: "complete task" },
-      events: [makeTaskCompletedEvent(3, "task_archived01", "op_done_3") as never],
+      intent: {
+        opId: "op_retire_3",
+        intentDigest: `sha256:${sha256("op_retire_3")}`,
+        summary: "retire historical artifact",
+      },
+      events: [
+        makeDocEvent({
+          repoId,
+          revision: 3,
+          opId: "op_retire_3",
+          changes: [
+            {
+              path: "tasks/task_archived01-archived/artifacts/large-report.md",
+              baseBlobSha256: coldSha,
+              retire: true,
+            },
+          ],
+        }) as never,
+      ],
+    });
+    store.appendCommand({
+      fence,
+      intent: { opId: "op_done_4", intentDigest: `sha256:${sha256("op_done_4")}`, summary: "complete task" },
+      events: [makeTaskCompletedEvent(4, "task_archived01", "op_done_4") as never],
     });
   } finally {
     store.close();
@@ -493,9 +676,23 @@ test("PG streaming NDJSON basebackup exports chunked batches without whole-snaps
                 },
               ],
             })
-          : rev === totalEvents
-            ? makeTaskCompletedEvent(rev, "task_pg_arch", opId)
-            : makeTaskCreatedEvent(rev, `task_extra_${rev}`, opId);
+          : rev === 3
+            ? makeDocEvent({
+                repoId,
+                revision: rev,
+                opId,
+                changes: [
+                  {
+                    path: "tasks/task_pg_arch-pg/artifacts/cold-pg.bin",
+                    baseBlobSha256: coldSha,
+                    retire: true,
+                    policyId: RAW_ARTIFACT_POLICY_ID,
+                  },
+                ],
+              })
+            : rev === totalEvents
+              ? makeTaskCompletedEvent(rev, "task_pg_arch", opId)
+              : makeTaskCreatedEvent(rev, `task_extra_${rev}`, opId);
     const eventJson = serializePersistedCanonicalEvent(event);
     eventRows.push({
       revision: String(rev),
