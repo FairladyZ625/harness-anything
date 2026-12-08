@@ -5,12 +5,12 @@ import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
 
 export async function resolveReviewRoutingBinding(
-  context: Pick<DaemonHostApiContext, "keycloakCenter" | "fleetCenter">,
+  context: Pick<DaemonHostApiContext, "identityCenter" | "fleetCenter">,
   settings: SettingsV1,
   serverBinding: RepoCellBinding,
 ): Promise<RepoCellBinding> {
   const routing = settings.reviewRouting,
-    center = routing?.allowedReviewerNodes.length ? await context.keycloakCenter() : null;
+    center = routing?.allowedReviewerNodes.length && context.identityCenter ? await context.identityCenter() : null;
   if (routing?.allowedReviewerNodes.length) serverBinding = { ...serverBinding, reviewRoutingRequired: true };
   if (routing?.allowedReviewerNodes.length && center && context.fleetCenter) {
     const [registered, sessions] = await Promise.all([
