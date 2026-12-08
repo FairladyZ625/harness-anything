@@ -77,7 +77,9 @@ test("retired People mutations are absent from the durable authorization invento
   // task_ea455c1073c11c23c40de1fafb adds host-local ceo-reset-session (196 -> 197).
   // task_9e36029863da238e2854384992 adds host-local fleet disaster backup pull/restore (197 -> 199).
   // task_4e9b55c24da575cbf64ec8d3c9 adds admin task-transfer-owner (199 -> 200).
-  assert.equal(durablePolicyActions.length, 200);
+  // task_bf961d768b4b3113b588f24b2f retires agent-run declaration per dec_6C9E3399972A2F06C046BA89DC/CH3 (200 -> 199).
+  assert.equal(durablePolicyActions.length, 199);
+  assert.equal(durablePolicyActions.includes("agent-run"), false);
   assert.equal(durablePolicyActions.includes("squad-run"), false);
   assert.equal(durablePolicyActions.includes("squad-cancel"), false);
   for (const kind of ["cli-local-effects", "package-assets-build", "daemon-local-state", "preset-convert-local"]) {
