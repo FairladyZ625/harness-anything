@@ -34,7 +34,11 @@ interface RecordedFetch {
 }
 
 async function withMockFetch(
-  handler: (call: RecordedFetch) => { readonly status: number; readonly body: unknown },
+  handler: (call: RecordedFetch) => {
+    readonly status: number;
+    readonly body: unknown;
+    readonly headers?: Record<string, string>;
+  },
   fn: (calls: readonly RecordedFetch[]) => Promise<void>,
 ): Promise<void> {
   const originalFetch = globalThis.fetch;
@@ -54,7 +58,7 @@ async function withMockFetch(
     const reply = handler(call);
     return new Response(reply.body === null ? null : JSON.stringify(reply.body), {
       status: reply.status,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(reply.headers ?? {}) },
     });
   }) as typeof fetch;
   try {
@@ -431,7 +435,7 @@ test("guarded task-land also merges GitLab MR with squash:false and completes ta
         if (url.endsWith("/merge_requests/21/pipelines?per_page=5") && method === "GET") {
           return { status: 200, body: [{ id: 61, status: "success" }] };
         }
-        if (url.endsWith("/pipelines/61/jobs?per_page=100") && method === "GET") {
+        if (url.endsWith("/pipelines/61/jobs?per_page=100&page=1") && method === "GET") {
           return { status: 200, body: [{ id: 1, name: "ci", status: "success", allow_failure: false }] };
         }
         if (url.endsWith("/merge_requests/21/merge") && method === "PUT") {
@@ -448,6 +452,175 @@ test("guarded task-land also merges GitLab MR with squash:false and completes ta
           readonly task: { readonly status: string };
         };
         assert.equal(shownAfter.task.status, "done");
+      },
+    );
+  } finally {
+    cleanupBare?.();
+    await f.close();
+  }
+});
+
+test("guarded task-land refuses GitLab MR when a failed or pending job sits beyond page 1", async () => {
+  const originUrl = "https://gitlab.com/acme/widget.git";
+  let bareDir = "";
+  const hostingCredentials = {
+    GITLAB_TOKEN: "glpat_integration_secret_789",
+    GIT_CONFIG_COUNT: "0",
+    GIT_CONFIG_KEY_0: "",
+    GIT_CONFIG_VALUE_0: "",
+  };
+  const f = await fixture(false, true, false, false, false, {
+    autoSubmit: false,
+    guiDelivery: true,
+    submitCommit: true,
+    create: { presetId: "standard-task" },
+    openCell: (input) =>
+      openInProcessHostingCell({
+        ...input,
+        runtimeInstances: () =>
+          (input.runtimeInstances?.() ?? []).map((row) => ({
+            ...row,
+            hostingCredentialState: "configured" as const,
+          })) as unknown as NonNullable<ReturnType<NonNullable<typeof input.runtimeInstances>>>,
+        prepareDaemonGitEnvironment: async () => ({ ...hostingCredentials }),
+      }),
+  });
+  let cleanupBare: (() => void) | null = null;
+  try {
+    await f.install();
+    assert.equal((await f.submit()).outcome, "applied");
+    const shownBefore = JSON.parse(String((await f.run({ kind: "task-show", taskId })).evidence)) as {
+      readonly executions: readonly {
+        readonly executionId: string;
+        readonly submission?: { readonly commitSha?: string | null };
+      }[];
+    };
+    const frozenSha = shownBefore.executions.find((entry) => entry.executionId === executionId)?.submission?.commitSha;
+    assert.ok(frozenSha);
+
+    const bare = createBareOriginRemote(f.root);
+    bareDir = bare.bareDir;
+    cleanupBare = bare.cleanup;
+    hostingCredentials.GIT_CONFIG_COUNT = "1";
+    hostingCredentials.GIT_CONFIG_KEY_0 = `url.${bare.bareUrl}.insteadOf`;
+    hostingCredentials.GIT_CONFIG_VALUE_0 = originUrl;
+    execFileSync("git", ["-C", f.root, "remote", "add", "origin", originUrl], { stdio: "ignore" });
+    execFileSync("git", ["-C", bareDir, "update-ref", `refs/heads/${taskId}`, frozenSha], { stdio: "ignore" });
+
+    await f.waitForLaunches(1);
+    const dispatch = f
+      .events()
+      .find((event) => event.type === "runtime_dispatch_requested" && event.payload.executionId === executionId);
+    assert.ok(dispatch?.type === "runtime_dispatch_requested");
+    await f.reviewDispatchedArtifacts(
+      dispatch.payload.runtimeSessionId,
+      dispatch.payload.dispatchId,
+      executionId,
+      "approved",
+    );
+    await f.settleReview(dispatch.payload.dispatchId, dispatch.payload.runtimeSessionId, "Approved review.");
+
+    const page1Jobs = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      name: `page1-job-${index + 1}`,
+      status: "success",
+      allow_failure: false,
+    }));
+    let page2JobStatus: "failed" | "running" | "success" = "failed";
+    let mergeSha: string | null = null;
+
+    await withMockFetch(
+      ({ url, method, body }) => {
+        if (
+          (url.includes(`/merge_requests?state=opened&source_branch=${taskId}`) ||
+            url.includes(`/merge_requests?state=all&source_branch=${taskId}`)) &&
+          method === "GET"
+        ) {
+          return { status: 200, body: [{ iid: 29, source_branch: taskId }] };
+        }
+        if (url.endsWith("/merge_requests/29") && method === "GET") {
+          return {
+            status: 200,
+            body: {
+              iid: 29,
+              state: mergeSha ? "merged" : "opened",
+              draft: false,
+              web_url: "https://gitlab.com/acme/widget/-/merge_requests/29",
+              target_branch: "main",
+              source_branch: taskId,
+              sha: frozenSha,
+              merge_commit_sha: mergeSha,
+              source_project_id: 1,
+              target_project_id: 1,
+              detailed_merge_status: "mergeable",
+              merge_status: "can_be_merged",
+              has_conflicts: false,
+            },
+          };
+        }
+        if (url.endsWith("/merge_requests/29/pipelines?per_page=5") && method === "GET") {
+          return {
+            status: 200,
+            body: [{ id: 62, status: page2JobStatus === "success" ? "success" : page2JobStatus }],
+          };
+        }
+        if (url.includes("/pipelines/62/jobs?per_page=100&page=") && method === "GET") {
+          const page = Number(new URL(url).searchParams.get("page") ?? "1");
+          if (page === 1) {
+            return { status: 200, headers: { "x-next-page": "2" }, body: page1Jobs };
+          }
+          if (page === 2) {
+            return {
+              status: 200,
+              headers: { "x-next-page": "" },
+              body: [{ id: 101, name: "page2-critical-e2e", status: page2JobStatus, allow_failure: false }],
+            };
+          }
+          return { status: 200, body: [] };
+        }
+        if (url.endsWith("/merge_requests/29/merge") && method === "PUT") {
+          assert.deepEqual(body, { sha: frozenSha, squash: false });
+          mergeSha = createRemoteMergeCommit(bareDir, frozenSha, "main");
+          return { status: 200, body: { iid: 29, merge_commit_sha: mergeSha } };
+        }
+        throw new Error(`Unexpected GitLab paginated contract call: ${method} ${url}`);
+      },
+      async (calls) => {
+        const rejectedFailed = await f.run({ kind: "task-land", taskId });
+        assert.equal(rejectedFailed.outcome, "op_rejected", JSON.stringify(rejectedFailed));
+        assert.match(
+          `${String(rejectedFailed.code ?? "")} ${String(rejectedFailed.rejectionExplanation ?? "")}`,
+          /pr_checks_failed|page2-critical-e2e/u,
+        );
+        assert.equal(
+          calls.some((call) => call.url.endsWith("/merge")),
+          false,
+        );
+
+        page2JobStatus = "running";
+        const rejectedPending = await f.run({ kind: "task-land", taskId });
+        assert.equal(rejectedPending.outcome, "op_rejected", JSON.stringify(rejectedPending));
+        assert.match(
+          `${String(rejectedPending.code ?? "")} ${String(rejectedPending.rejectionExplanation ?? "")}`,
+          /pr_checks_pending|page2-critical-e2e/u,
+        );
+        assert.equal(
+          calls.some((call) => call.url.endsWith("/merge")),
+          false,
+        );
+
+        const shownStillInReview = JSON.parse(String((await f.run({ kind: "task-show", taskId })).evidence)) as {
+          readonly task: { readonly status: string };
+        };
+        assert.equal(shownStillInReview.task.status, "in_review");
+
+        page2JobStatus = "success";
+        const landed = await f.run({ kind: "task-land", taskId });
+        assert.equal(landed.outcome, "applied", JSON.stringify(landed));
+        const shownDone = JSON.parse(String((await f.run({ kind: "task-show", taskId })).evidence)) as {
+          readonly task: { readonly status: string };
+        };
+        assert.equal(shownDone.task.status, "done");
       },
     );
   } finally {

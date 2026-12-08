@@ -152,6 +152,9 @@ const taskCapabilityEvaluators = Object.freeze(
       "dispatch-review",
       "escalate",
       "escalation-resolve",
+      "land",
+      "pr-rerun-failed",
+      "pr-update-branch",
       "progress-append",
       "push",
       "rematerialize",
@@ -376,7 +379,11 @@ export function taskActionUsage(action: EntityActionContract, taskId = "<task-id
         ? ["ha", "task", "create"]
         : action.id === "transition"
           ? ["ha", "task", "transition", taskId, "<planned|active|blocked|in_review|done|cancelled>"]
-          : ["ha", "task", ingress.slice("task-".length), taskId];
+          : action.id === "pr-rerun-failed"
+            ? ["ha", "task", "pr", "rerun-failed", taskId]
+            : action.id === "pr-update-branch"
+              ? ["ha", "task", "pr", "update-branch", taskId]
+              : ["ha", "task", ingress.slice("task-".length), taskId];
   return [...path, ...flags].join(" ");
 }
 

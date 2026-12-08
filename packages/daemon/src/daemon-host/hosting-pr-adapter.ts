@@ -85,11 +85,19 @@ export interface HostingPrAdapterContext {
   readonly operatorEnvironment?: NodeJS.ProcessEnv;
 }
 
+interface HostingGetResponse {
+  readonly status: number;
+  readonly value: unknown;
+  readonly hasNextPageHeader: boolean;
+  readonly nextPage: number | null;
+  readonly hasNextLink: boolean;
+}
+
 interface HostingApiClient {
   readonly hosting: HostingProvider;
   readonly apiBase: string;
   readonly env: NodeJS.ProcessEnv | undefined;
-  readonly get: (url: string) => Promise<{ readonly status: number; readonly value: unknown }>;
+  readonly get: (url: string) => Promise<HostingGetResponse>;
   readonly mutate: (
     method: "POST" | "PUT" | "PATCH",
     url: string,
@@ -101,6 +109,8 @@ interface HostingApiClient {
 }
 
 const SHA40_PATTERN = /^[0-9a-f]{40}$/u;
+const HOSTING_PAGE_SIZE = 100;
+const MAX_HOSTING_PAGINATION_PAGES = 50;
 const FORBIDDEN_MERGE_KEYS = [
   "mergeMethod",
   "merge_method",
@@ -221,7 +231,12 @@ async function createHostingApiClient(context: HostingPrAdapterContext): Promise
         response.status,
       );
     }
-    return { status: response.status, value: parsed };
+    const nextPageHeader = response.headers.get("x-next-page")?.trim() ?? "";
+    const hasNextPageHeader = response.headers.has("x-next-page");
+    const nextPage = /^[1-9]\d*$/u.test(nextPageHeader) ? Number(nextPageHeader) : null;
+    const linkHeader = response.headers.get("link") ?? "";
+    const hasNextLink = /<[^>]+>;\s*rel=(?:"next"|next)/iu.test(linkHeader);
+    return { status: response.status, value: parsed, hasNextPageHeader, nextPage, hasNextLink };
   };
 
   const get: HostingApiClient["get"] = (url) =>
@@ -275,30 +290,70 @@ function pickPreferredPrRow(
   return merged ?? matching[0]!;
 }
 
+function resolveNextHostingPage(
+  response: HostingGetResponse,
+  currentPage: number,
+  itemCount: number,
+  pageSize: number,
+): number | null {
+  if (response.hasNextPageHeader) {
+    return response.nextPage !== null && response.nextPage > currentPage ? response.nextPage : null;
+  }
+  if (response.hasNextLink) return currentPage + 1;
+  return itemCount >= pageSize ? currentPage + 1 : null;
+}
+
+async function collectPaginatedHostingItems(
+  client: HostingApiClient,
+  buildUrl: (page: number) => string,
+  extractItems: (value: unknown) => readonly unknown[],
+  pageSize = HOSTING_PAGE_SIZE,
+): Promise<readonly Record<string, unknown>[]> {
+  const collected: Record<string, unknown>[] = [];
+  let page: number | null = 1;
+  for (let steps = 0; page !== null && steps < MAX_HOSTING_PAGINATION_PAGES; steps += 1) {
+    const response = await client.get(buildUrl(page));
+    const rawItems = extractItems(response.value);
+    for (const item of rawItems) {
+      if (isJsonObject(item)) collected.push(item);
+    }
+    page = resolveNextHostingPage(response, page, rawItems.length, pageSize);
+  }
+  if (page !== null) {
+    throw cellCodedError(
+      "pr_checks_truncated",
+      `Hosting pagination exceeded ${MAX_HOSTING_PAGINATION_PAGES} pages; refusing incomplete check evaluation.`,
+    );
+  }
+  return collected;
+}
+
 async function readGithubChecks(client: HostingApiClient, headSha: string): Promise<HostingPrCheckSummary> {
   const checkRunByName = new Map<string, { readonly status: string; readonly conclusion: string | null }>();
-  for (let page = 1; page <= 5; page += 1) {
-    const response = (
-      await client.get(
-        `${client.apiBase}/commits/${encodeURIComponent(headSha)}/check-runs?filter=latest&per_page=100&page=${page}`,
-      )
-    ).value;
-    const runs = isJsonObject(response) && Array.isArray(response.check_runs) ? response.check_runs : [];
-    for (const run of runs) {
-      if (!isJsonObject(run) || typeof run.name !== "string") continue;
-      const status = typeof run.status === "string" ? run.status : "unknown";
-      const conclusion = typeof run.conclusion === "string" ? run.conclusion : null;
-      checkRunByName.set(run.name, { status, conclusion });
-    }
-    if (runs.length < 100) break;
+  const runs = await collectPaginatedHostingItems(
+    client,
+    (page) =>
+      `${client.apiBase}/commits/${encodeURIComponent(headSha)}/check-runs?filter=latest&per_page=${HOSTING_PAGE_SIZE}&page=${page}`,
+    (value) => (isJsonObject(value) && Array.isArray(value.check_runs) ? value.check_runs : []),
+  );
+  for (const run of runs) {
+    if (typeof run.name !== "string") continue;
+    const status = typeof run.status === "string" ? run.status : "unknown";
+    const conclusion = typeof run.conclusion === "string" ? run.conclusion : null;
+    checkRunByName.set(run.name, { status, conclusion });
   }
 
-  const statusPayload = (await client.get(`${client.apiBase}/commits/${encodeURIComponent(headSha)}/status`)).value;
-  const commitStatuses =
-    isJsonObject(statusPayload) && Array.isArray(statusPayload.statuses) ? statusPayload.statuses : [];
+  const commitStatuses = await collectPaginatedHostingItems(
+    client,
+    (page) =>
+      page === 1
+        ? `${client.apiBase}/commits/${encodeURIComponent(headSha)}/status`
+        : `${client.apiBase}/commits/${encodeURIComponent(headSha)}/status?per_page=${HOSTING_PAGE_SIZE}&page=${page}`,
+    (value) => (isJsonObject(value) && Array.isArray(value.statuses) ? value.statuses : []),
+  );
   const legacyByContext = new Map<string, string>();
   for (const item of commitStatuses) {
-    if (!isJsonObject(item) || typeof item.context !== "string" || typeof item.state !== "string") continue;
+    if (typeof item.context !== "string" || typeof item.state !== "string") continue;
     if (!checkRunByName.has(item.context) && !legacyByContext.has(item.context)) {
       legacyByContext.set(item.context, item.state);
     }
@@ -401,8 +456,20 @@ async function readGitlabPipelineAndJobs(
       checks: { total: 0, passed: 0, failed: 0, pending: 0, failedNames: [], pendingNames: [] },
     };
   }
-  const jobsRaw = (await client.get(`${client.apiBase}/pipelines/${pipelineId}/jobs?per_page=100`)).value;
-  const jobs = Array.isArray(jobsRaw) ? jobsRaw.filter(isJsonObject) : [];
+  const rawJobs = await collectPaginatedHostingItems(
+    client,
+    (page) => `${client.apiBase}/pipelines/${pipelineId}/jobs?per_page=${HOSTING_PAGE_SIZE}&page=${page}`,
+    (value) => (Array.isArray(value) ? value : []),
+  );
+  const seenJobIds = new Set<number>();
+  const jobs: Record<string, unknown>[] = [];
+  for (const job of rawJobs) {
+    if (typeof job.id === "number") {
+      if (seenJobIds.has(job.id)) continue;
+      seenJobIds.add(job.id);
+    }
+    jobs.push(job);
+  }
   let passed = 0;
   let failed = 0;
   let pending = 0;
@@ -452,6 +519,21 @@ async function readGitlabPipelineAndJobs(
       failedNames.push(`pipeline:${pipelineId}`);
     } else {
       pending = 1;
+      pendingNames.push(`pipeline:${pipelineId}`);
+    }
+  } else if (pipelineStatus !== null) {
+    if ((pipelineStatus === "failed" || pipelineStatus === "canceled") && failed === 0) {
+      failed += 1;
+      failedNames.push(`pipeline:${pipelineId}`);
+    } else if (
+      (pipelineStatus === "created" ||
+        pipelineStatus === "waiting_for_resource" ||
+        pipelineStatus === "preparing" ||
+        pipelineStatus === "pending" ||
+        pipelineStatus === "running") &&
+      pending === 0
+    ) {
+      pending += 1;
       pendingNames.push(`pipeline:${pipelineId}`);
     }
   }
@@ -633,13 +715,16 @@ export async function rerunTaskHostingPrFailedChecks(
   }
 
   if (client.hosting.kind === "github") {
-    const runsPayload = (
-      await client.get(`${client.apiBase}/actions/runs?head_sha=${encodeURIComponent(pr.headSha)}&per_page=100`)
-    ).value;
-    const runs = isJsonObject(runsPayload) && Array.isArray(runsPayload.workflow_runs) ? runsPayload.workflow_runs : [];
+    const runs = await collectPaginatedHostingItems(
+      client,
+      (page) =>
+        page === 1
+          ? `${client.apiBase}/actions/runs?head_sha=${encodeURIComponent(pr.headSha)}&per_page=${HOSTING_PAGE_SIZE}`
+          : `${client.apiBase}/actions/runs?head_sha=${encodeURIComponent(pr.headSha)}&per_page=${HOSTING_PAGE_SIZE}&page=${page}`,
+      (value) => (isJsonObject(value) && Array.isArray(value.workflow_runs) ? value.workflow_runs : []),
+    );
     const failedRuns = runs.filter(
       (run): run is Record<string, unknown> & { readonly id: number } =>
-        isJsonObject(run) &&
         typeof run.id === "number" &&
         run.status === "completed" &&
         run.conclusion !== "success" &&

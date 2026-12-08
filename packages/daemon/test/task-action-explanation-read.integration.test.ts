@@ -102,7 +102,8 @@ test("typed Entity Action read preserves one cut for 1..500 refs and has no writ
     // dec_6C9E3399972A2F06C046BA89DC/CH1 adds the shared EntityRef pin and unpin actions.
     // task_b61f743f47a04298a7a96704e0 adds the declared-source witness-run action.
     // Node-local document materialization is also a declared Task action.
-    assert.equal(one.subjects[0]!.actions.length, 39);
+    // task_734306f7d3c266e1a88aa81388 adds controlled PR actions pr-rerun-failed, pr-update-branch, and land (39 -> 42).
+    assert.equal(one.subjects[0]!.actions.length, 42);
     assert.ok(one.subjects[0]!.actions.some(({ action }) => action.id === "transfer-owner"));
     assert.equal(
       one.subjects[0]!.actions.some(({ action }) => action.id === "witness-run"),

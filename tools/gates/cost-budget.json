@@ -600,6 +600,14 @@
           "reason": "task rematerialize targets one task package; artifact collection scaling is measured by task-submit."
         },
         {
+          "actions": ["task-land"],
+          "reason": "task-land reads one task aggregate via service.read(taskId), verifies and merges one hosting PR via REST API, appends one scalar merge_commit_sha annotation, and delegates completion to task-complete (whose materialization scaling is measured separately)."
+        },
+        {
+          "actions": ["task-pr-rerun-failed", "task-pr-update-branch"],
+          "reason": "Controlled PR operational actions resolve one task projection entry and call the external hosting REST API for that task's PR without writing canonical ledger events or enumerating history."
+        },
+        {
           "actions": ["task-reopen"],
           "reason": "task reopen updates one task status; no collection is traversed."
         },
@@ -1238,6 +1246,10 @@
         {
           "reads": ["background:worktree-reconcile"],
           "reason": "Enumerates currently materialized local task worktrees, then reads each named task/snapshot; current worktrees are explicit input k, not a canonical task-history scan (task-worktree.ts:reconcileAbandonedTaskWorktrees)."
+        },
+        {
+          "reads": ["command:task-pr-status"],
+          "reason": "Reads one task snapshot revision via projection.read(taskId) (already bounded by cli-task-show) and queries the external GitHub/GitLab hosting REST API for that task's PR (readTaskHostingPrStatus), requiring external hosting credentials and network rather than enumerating canonical repository history."
         },
         {
           "reads": [

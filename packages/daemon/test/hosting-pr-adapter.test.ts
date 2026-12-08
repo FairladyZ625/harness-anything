@@ -34,7 +34,11 @@ function withTemporaryGitRemote(remoteUrl: string): {
 }
 
 async function withMockFetch(
-  handler: (call: RecordedFetchCall) => { readonly status: number; readonly body: unknown },
+  handler: (call: RecordedFetchCall) => {
+    readonly status: number;
+    readonly body: unknown;
+    readonly headers?: Record<string, string>;
+  },
   fn: (calls: readonly RecordedFetchCall[]) => Promise<void>,
 ): Promise<void> {
   const originalFetch = globalThis.fetch;
@@ -51,7 +55,7 @@ async function withMockFetch(
     const reply = handler(call);
     return new Response(reply.body === null ? null : JSON.stringify(reply.body), {
       status: reply.status,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(reply.headers ?? {}) },
     });
   }) as typeof fetch;
 
@@ -327,7 +331,7 @@ test("GitLab MR status, retry failed jobs, rebase branch, and merge-commit witho
         if (url.endsWith("/merge_requests/19/pipelines?per_page=5") && method === "GET") {
           return { status: 200, body: [{ id: 505, status: failedJob ? "failed" : "success" }] };
         }
-        if (url.endsWith("/pipelines/505/jobs?per_page=100") && method === "GET") {
+        if (url.endsWith("/pipelines/505/jobs?per_page=100&page=1") && method === "GET") {
           return {
             status: 200,
             body: [
@@ -370,6 +374,201 @@ test("GitLab MR status, retry failed jobs, rebase branch, and merge-commit witho
         });
         assert.equal(merged.mergeMethod, "merge-commit");
         assert.equal(merged.mergeCommitSha, GITLAB_MERGE_SHA);
+      },
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("GitLab pagination collects jobs beyond page 1 and fails closed on truncation", async () => {
+  const { rootDir, cleanup } = withTemporaryGitRemote("https://gitlab.com/acme/sub/widget.git");
+  const context: HostingPrAdapterContext = {
+    rootDir,
+    repoId: "repo-gl-page",
+    runtimeInstances: () => [{ instanceId: "gl-pub-page", enabled: true, hostingCredentialState: "configured" }],
+    prepareDaemonGitEnvironment: async () => ({ GITLAB_TOKEN: "glpat_secret_fixture_value_999" }),
+  };
+  const taskId = "task_gl_paginated";
+  try {
+    let mode: "array-pages" | "header-pending" | "truncated" = "array-pages";
+    const page1Jobs = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      name: `unit-${index + 1}`,
+      status: "success",
+      allow_failure: false,
+    }));
+
+    await withMockFetch(
+      ({ url, method }) => {
+        if (
+          (url.includes(`/merge_requests?state=opened&source_branch=${taskId}`) ||
+            url.includes(`/merge_requests?state=all&source_branch=${taskId}`)) &&
+          method === "GET"
+        ) {
+          return { status: 200, body: [{ iid: 33, source_branch: taskId }] };
+        }
+        if (url.endsWith("/merge_requests/33") && method === "GET") {
+          return {
+            status: 200,
+            body: {
+              iid: 33,
+              state: "opened",
+              draft: false,
+              web_url: "https://gitlab.com/acme/sub/widget/-/merge_requests/33",
+              target_branch: "main",
+              source_branch: taskId,
+              sha: GITLAB_SHA,
+              source_project_id: 100,
+              target_project_id: 100,
+              detailed_merge_status: "mergeable",
+              merge_status: "can_be_merged",
+              has_conflicts: false,
+            },
+          };
+        }
+        if (url.endsWith("/merge_requests/33/pipelines?per_page=5") && method === "GET") {
+          return {
+            status: 200,
+            body: [{ id: 707, status: mode === "header-pending" ? "running" : "success" }],
+          };
+        }
+        if (url.includes("/pipelines/707/jobs?per_page=100&page=") && method === "GET") {
+          const page = Number(new URL(url).searchParams.get("page") ?? "1");
+          if (mode === "truncated") {
+            return {
+              status: 200,
+              headers: { "x-next-page": String(page + 1) },
+              body: [{ id: page, name: `job-${page}`, status: "success", allow_failure: false }],
+            };
+          }
+          if (mode === "header-pending") {
+            if (page === 1) {
+              return {
+                status: 200,
+                headers: { "x-next-page": "2" },
+                body: [
+                  { id: 1, name: "lint", status: "success", allow_failure: false },
+                  { id: 2, name: "typecheck", status: "success", allow_failure: false },
+                ],
+              };
+            }
+            return {
+              status: 200,
+              headers: { "x-next-page": "" },
+              body: [{ id: 3, name: "e2e-page2", status: "running", allow_failure: false }],
+            };
+          }
+          if (page === 1) {
+            return { status: 200, body: page1Jobs };
+          }
+          if (page === 2) {
+            return {
+              status: 200,
+              body: [
+                { id: 101, name: "late-integration-fail", status: "failed", allow_failure: false },
+                { id: 102, name: "late-e2e-pending", status: "pending", allow_failure: false },
+              ],
+            };
+          }
+          return { status: 200, body: [] };
+        }
+        if (url.endsWith("/jobs/101/retry") && method === "POST") {
+          return { status: 201, body: { id: 103 } };
+        }
+        throw new Error(`Unexpected GitLab paginated call: ${method} ${url}`);
+      },
+      async (calls) => {
+        const status = await readTaskHostingPrStatus(context, taskId);
+        assert.deepEqual(status.checks, {
+          total: 102,
+          passed: 100,
+          failed: 1,
+          pending: 1,
+          failedNames: ["late-integration-fail"],
+          pendingNames: ["late-e2e-pending"],
+        });
+        await assert.rejects(() => mergeTaskHostingPr(context, taskId), /pr_checks_failed|late-integration-fail/u);
+        assert.equal(
+          calls.some((call) => call.url.endsWith("/merge")),
+          false,
+        );
+
+        const rerun = await rerunTaskHostingPrFailedChecks(context, taskId);
+        assert.deepEqual(rerun.rerunIds, [101]);
+        assert.deepEqual(rerun.rerunNames, ["late-integration-fail"]);
+
+        mode = "header-pending";
+        await assert.rejects(() => mergeTaskHostingPr(context, taskId), /pr_checks_pending|e2e-page2/u);
+
+        mode = "truncated";
+        await assert.rejects(() => mergeTaskHostingPr(context, taskId), { code: "pr_checks_truncated" });
+      },
+    );
+  } finally {
+    cleanup();
+  }
+});
+
+test("GitHub check-runs pagination detects failures beyond page 5", async () => {
+  const { rootDir, cleanup } = withTemporaryGitRemote("https://github.com/acme/widget.git");
+  const context: HostingPrAdapterContext = {
+    rootDir,
+    repoId: "repo-gh-page",
+    operatorEnvironment: { GH_TOKEN: "ghp_secret_fixture_value_999" },
+  };
+  const taskId = "task_gh_paginated";
+  try {
+    await withMockFetch(
+      ({ url, method }) => {
+        if (url.includes(`/pulls?state=open&head=acme%3A${taskId}`) && method === "GET") {
+          return { status: 200, body: [{ number: 88, head: { ref: taskId } }] };
+        }
+        if (url.endsWith("/pulls/88") && method === "GET") {
+          return {
+            status: 200,
+            body: {
+              number: 88,
+              state: "open",
+              draft: false,
+              html_url: "https://github.com/acme/widget/pull/88",
+              merged: false,
+              mergeable: true,
+              mergeable_state: "clean",
+              merge_commit_sha: null,
+              base: { ref: "main", repo: { full_name: "acme/widget" } },
+              head: { ref: taskId, sha: HEAD_SHA, repo: { full_name: "acme/widget" } },
+            },
+          };
+        }
+        if (url.includes(`/commits/${HEAD_SHA}/check-runs`) && method === "GET") {
+          const page = Number(new URL(url).searchParams.get("page") ?? "1");
+          if (page <= 5) {
+            return {
+              status: 200,
+              body: {
+                check_runs: Array.from({ length: 100 }, (_, index) => ({
+                  name: `check-p${page}-${index + 1}`,
+                  status: "completed",
+                  conclusion: "success",
+                })),
+              },
+            };
+          }
+          return {
+            status: 200,
+            body: {
+              check_runs: [{ name: "page-6-failure", status: "completed", conclusion: "failure" }],
+            },
+          };
+        }
+        if (url.endsWith(`/commits/${HEAD_SHA}/status`) && method === "GET") {
+          return { status: 200, body: { statuses: [] } };
+        }
+        throw new Error(`Unexpected GitHub paginated call: ${method} ${url}`);
+      },
+      async () => {
+        await assert.rejects(() => mergeTaskHostingPr(context, taskId), /pr_checks_failed|page-6-failure/u);
       },
     );
   } finally {
