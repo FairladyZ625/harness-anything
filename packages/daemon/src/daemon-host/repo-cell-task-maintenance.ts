@@ -137,8 +137,6 @@ export function supersedeWithNewTask(
             urgency: metadata.urgency,
             verticalId: metadata.verticalId,
             presetId: metadata.presetId,
-            profileId: metadata.profileId,
-            riskTierFlowVersion: metadata.riskTierFlowVersion,
             surfaces: metadata.surfaces,
           }
         : {}),
