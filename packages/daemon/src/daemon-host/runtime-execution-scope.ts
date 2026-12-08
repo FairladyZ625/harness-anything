@@ -135,6 +135,7 @@ export function requireExecutionRequestScope(
 const selfApprovalActions = new Set([
   "task-review-consent",
   "task-complete",
+  "task-land",
   "decision-accept",
   "decision-consent",
   "decision-review-consent",

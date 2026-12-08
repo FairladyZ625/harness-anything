@@ -394,3 +394,135 @@ test("configure supports --mode presets, rejects unsafe/conflicting mode combos,
   assert.equal(gatedTier1.autoApproved, true);
   assert.equal(gatedTier1.proposal.approvalMode, "decider-auto");
 });
+
+test("controlled PR hosting commands enforce trust boundaries across delegation-only, ha-operational, and ha-full-trusted", async () => {
+  const executedCommands: string[] = [];
+  const fx = makeFixture({
+    execute: async (input) => {
+      executedCommands.push(input.command);
+      return {
+        resultRef: `task/${String(input.args.taskId ?? "")}`,
+        taskId: typeof input.args.taskId === "string" ? input.args.taskId : null,
+        detail: `${input.command} applied on task/${String(input.args.taskId ?? "")}`,
+      };
+    },
+    prepare: async (input) => ({
+      known: true,
+      internal: false,
+      routable: true,
+      riskTier:
+        input.command === "task-pr-status"
+          ? "read_only"
+          : input.command === "task-land"
+            ? "high_impact_governance"
+            : "operational",
+      argErrors: [],
+      ownership: "own",
+      targetRef: typeof input.args.taskId === "string" ? `task/${input.args.taskId}` : null,
+    }),
+  });
+
+  await fx.service.configure("person_owner", {
+    runtimeInstanceId: "inst-1",
+    model: "model-1",
+    heartbeatIntervalSec: 0,
+    mode: "autonomous",
+    trustedSenders: [
+      { personId: "person_reader", trust: "delegation-only" },
+      { personId: "person_ops", trust: "ha-operational" },
+      { personId: "person_trusted", trust: "ha-full-trusted" },
+    ],
+    defaultWorkId: "task_work_1",
+  });
+
+  // delegation-only: read-only PR status executes; operational & governance queue for approval.
+  const readRes = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_pr_1",
+    channel: "peer-request",
+    actorPersonId: "person_reader",
+    sequence: 0,
+    command: "task-pr-status",
+    args: { taskId: "task_pr_1" },
+    rationale: "Check PR CI status",
+    summary: "Check PR status",
+  });
+  assert.equal(readRes.outcome, "executed");
+
+  const blockedRerun = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_pr_2",
+    channel: "peer-request",
+    actorPersonId: "person_reader",
+    sequence: 1,
+    command: "task-pr-rerun-failed",
+    args: { taskId: "task_pr_1" },
+    rationale: "Retry failed CI",
+    summary: "Retry failed CI",
+  });
+  assert.equal(blockedRerun.outcome, "proposed");
+
+  // ha-operational: rerun-failed & update-branch execute; task-land queues pending_approval.
+  const rerunRes = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_pr_3",
+    channel: "peer-request",
+    actorPersonId: "person_ops",
+    sequence: 0,
+    command: "task-pr-rerun-failed",
+    args: { taskId: "task_pr_1" },
+    rationale: "Retry failed CI",
+    summary: "Retry failed CI",
+  });
+  assert.equal(rerunRes.outcome, "executed");
+
+  const updateRes = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_pr_4",
+    channel: "peer-request",
+    actorPersonId: "person_ops",
+    sequence: 1,
+    command: "task-pr-update-branch",
+    args: { taskId: "task_pr_1" },
+    rationale: "Update branch onto main",
+    summary: "Update branch",
+  });
+  assert.equal(updateRes.outcome, "executed");
+
+  const queuedLand = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_pr_5",
+    channel: "peer-request",
+    actorPersonId: "person_ops",
+    sequence: 2,
+    command: "task-land",
+    args: { taskId: "task_pr_1" },
+    rationale: "Land green PR",
+    summary: "Land PR",
+  });
+  assert.equal(queuedLand.outcome, "proposed");
+  assert.equal(
+    fx.getProfile()?.proposals?.find((p) => p.proposalId === queuedLand.proposalId)?.status,
+    "pending_approval",
+  );
+
+  // ha-full-trusted: task-land executes directly and logs audit entry.
+  const trustedLand = await fx.service.executeHaCommand("person_owner", {
+    wakeId: "wake_pr_6",
+    channel: "peer-request",
+    actorPersonId: "person_trusted",
+    sequence: 0,
+    command: "task-land",
+    args: { taskId: "task_pr_1" },
+    rationale: "Land approved green PR",
+    summary: "Land PR",
+  });
+  assert.equal(trustedLand.outcome, "executed");
+  assert.deepEqual(executedCommands, ["task-pr-status", "task-pr-rerun-failed", "task-pr-update-branch", "task-land"]);
+  const audit = fx.getProfile()?.actionAuditLog ?? [];
+  assert.ok(
+    audit.some(
+      (entry) => entry.actionKind === "ha_command" && entry.commandKind === "task-land" && entry.outcome === "executed",
+    ),
+  );
+  assert.ok(
+    audit.some(
+      (entry) => entry.actionKind === "ha_command" && entry.commandKind === "task-land" && entry.outcome === "proposed",
+    ),
+  );
+});

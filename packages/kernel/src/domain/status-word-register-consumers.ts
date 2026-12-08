@@ -122,6 +122,7 @@ const catalogs: readonly Catalog[] = [
           "Work topology shows completion, cancellation, execution, ruling wait, blocking, readiness, unknown evidence, or an external boundary.",
         taskWorkspaceStateWords:
           "Task worktree is bound without a local checkout, materialized on disk, reclaimed after closeout, or retained on disk.",
+        hostingPrStateWords: "A hosting pull request or merge request is open, merged, or closed.",
       },
       Schedule: {
         scheduleExecutionAvailabilities:

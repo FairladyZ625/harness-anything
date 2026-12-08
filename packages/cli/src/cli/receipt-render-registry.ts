@@ -10,7 +10,7 @@ import {
   renderScaffoldReceipt,
   renderVerticalSimulateReceipt,
 } from "./receipt-render-preset.ts";
-import { renderTaskShow } from "./receipt-render-task-show.ts";
+import { renderTaskPrStatusReceipt, renderTaskShow } from "./receipt-render-task-show.ts";
 import { renderHumanAttentionReceipt } from "./receipt-render-human-attention.ts";
 import { isRecord, nonEmptyText } from "./receipt-render-values.ts";
 import { contractMigrationDryRunSummary, renderDispatchRow, renderRuntimeBatchRow } from "../cli-render.ts";
@@ -53,25 +53,17 @@ const commandRenderers = new Map<string, ReceiptRenderer>([
   ["task-rework", renderReviewRework],
   ["task-dispatch-review", renderReviewDispatches],
   ["task-show", (receipt) => renderTaskShow(receipt, parseEvidence(receipt)) ?? renderSuccessfulReceipt(receipt)],
+  [
+    "task-pr-status",
+    (receipt) => renderTaskPrStatusReceipt(receipt, parseEvidence(receipt)) ?? renderSuccessfulReceipt(receipt),
+  ],
   ["decision-propose", renderDecisionPropose],
   ["preset-list", renderPresetListReceipt],
-  [
-    "preset-audit",
-    (receipt) => renderPresetAuditReceipt(receipt, parseEvidence(receipt)) ?? renderSuccessfulReceipt(receipt),
-  ],
-  [
-    "preset-init",
-    (receipt) => renderScaffoldReceipt(receipt, parseEvidence(receipt)) ?? renderSuccessfulReceipt(receipt),
-  ],
+  ["preset-audit", (r) => renderPresetAuditReceipt(r, parseEvidence(r)) ?? renderSuccessfulReceipt(r)],
+  ["preset-init", (r) => renderScaffoldReceipt(r, parseEvidence(r)) ?? renderSuccessfulReceipt(r)],
   ["vertical-list", renderVerticalListReceipt],
-  [
-    "vertical-init",
-    (receipt) => renderScaffoldReceipt(receipt, parseEvidence(receipt)) ?? renderSuccessfulReceipt(receipt),
-  ],
-  [
-    "vertical-simulate",
-    (receipt) => renderVerticalSimulateReceipt(receipt, parseEvidence(receipt)) ?? renderSuccessfulReceipt(receipt),
-  ],
+  ["vertical-init", (r) => renderScaffoldReceipt(r, parseEvidence(r)) ?? renderSuccessfulReceipt(r)],
+  ["vertical-simulate", (r) => renderVerticalSimulateReceipt(r, parseEvidence(r)) ?? renderSuccessfulReceipt(r)],
   ["migrate-import", renderSuccessfulReceipt],
   ["task-contract-migrate", renderSuccessfulReceipt],
   ["dossier-status", (receipt) => String(receipt.evidence)],

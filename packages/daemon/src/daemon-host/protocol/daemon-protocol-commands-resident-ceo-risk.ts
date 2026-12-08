@@ -50,6 +50,9 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "task-escalate": "operational",
   "task-escalation-resolve": "high_impact_governance",
   "task-push": "high_impact_governance",
+  "task-pr-rerun-failed": "operational",
+  "task-pr-update-branch": "operational",
+  "task-land": "high_impact_governance",
   "task-progress-append": "operational",
   "task-dispatch-review": "operational",
   "task-artifact-add": "operational",
@@ -251,6 +254,7 @@ const declaredResidentCeoRiskTiers: Readonly<Record<string, ResidentCeoHaCommand
   "task-show": "read_only",
   "task-artifact-read": "read_only",
   "task-read-set": "read_only",
+  "task-pr-status": "read_only",
   "task-delivery-certificate": "read_only",
   "receipt-show": "read_only",
   "relation-triples": "read_only",
@@ -350,6 +354,14 @@ const residentCeoArgumentGuards: Readonly<
   "runtime-cancel": { requiredArgs: ["runtimeSessionId"] },
   "task-release": { requiredArgs: ["taskId"] },
   "task-start": { requiredArgs: ["taskId"] },
+  "task-pr-status": { allowedArgs: ["taskId"], requiredArgs: ["taskId"] },
+  "task-pr-rerun-failed": { allowedArgs: ["taskId"], requiredArgs: ["taskId"] },
+  "task-pr-update-branch": { allowedArgs: ["taskId"], requiredArgs: ["taskId"] },
+  "task-land": {
+    allowedArgs: ["taskId", "executionId", "rationale"],
+    requiredArgs: ["taskId"],
+    deniedArgs: ["mergeMethod", "merge_method", "mergeStrategy", "merge_strategy", "squash", "rebase", "force"],
+  },
 });
 
 type DaemonProtocolCommand = (typeof daemonProtocolCommands)[number];

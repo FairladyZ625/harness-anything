@@ -78,7 +78,8 @@ test("retired People mutations are absent from the durable authorization invento
   // task_9e36029863da238e2854384992 adds host-local fleet disaster backup pull/restore (197 -> 199).
   // task_4e9b55c24da575cbf64ec8d3c9 adds admin task-transfer-owner (199 -> 200).
   // task_bf961d768b4b3113b588f24b2f retires agent-run declaration per dec_6C9E3399972A2F06C046BA89DC/CH3 (200 -> 199).
-  assert.equal(durablePolicyActions.length, 199);
+  // task_734306f7d3c266e1a88aa81388 adds controlled PR hosting actions task-pr-rerun-failed, task-pr-update-branch, and task-land (199 -> 202).
+  assert.equal(durablePolicyActions.length, 202);
   assert.equal(durablePolicyActions.includes("agent-run"), false);
   assert.equal(durablePolicyActions.includes("squad-run"), false);
   assert.equal(durablePolicyActions.includes("squad-cancel"), false);

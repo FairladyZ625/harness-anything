@@ -150,3 +150,25 @@ function reviewReverifyLines(payload: Record<string, unknown>): readonly string[
     ),
   ];
 }
+
+export function renderTaskPrStatusReceipt(
+  _receipt: Record<string, unknown>,
+  payload: Record<string, unknown> | null,
+): string | null {
+  if (!payload || typeof payload.number !== "number" || typeof payload.state !== "string") return null;
+  const checks = isRecord(payload.checks) ? payload.checks : null;
+  const failedNames = checks && Array.isArray(checks.failedNames) ? checks.failedNames.map((n) => String(n)) : [];
+  const pendingNames = checks && Array.isArray(checks.pendingNames) ? checks.pendingNames.map((n) => String(n)) : [];
+  return [
+    `PR #${String(payload.number)} (${String(payload.provider ?? "hosting")}): ${String(payload.state)}; mergeability=${String(payload.mergeability ?? "UNKNOWN")}${payload.isDraft === true ? "; draft=true" : ""}${payload.isCrossRepository === true ? "; fork=true" : ""}`,
+    `branch: ${String(payload.headBranch ?? "")} -> ${String(payload.baseBranch ?? "")}; head=${String(payload.headSha ?? "")}`,
+    ...(checks
+      ? [
+          `checks: ${String(checks.passed ?? 0)}/${String(checks.total ?? 0)} passed, ${String(checks.failed ?? 0)} failed, ${String(checks.pending ?? 0)} pending`,
+        ]
+      : []),
+    ...(failedNames.length > 0 ? [`failed checks: ${failedNames.join(", ")}`] : []),
+    ...(pendingNames.length > 0 ? [`pending checks: ${pendingNames.join(", ")}`] : []),
+    ...(typeof payload.url === "string" && payload.url.length > 0 ? [`url: ${payload.url}`] : []),
+  ].join("\n");
+}

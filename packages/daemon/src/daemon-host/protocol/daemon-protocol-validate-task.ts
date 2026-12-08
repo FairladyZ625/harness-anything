@@ -100,9 +100,33 @@ const taskArtifactAddProtocolInput = Object.freeze({
   exactlyOneOf: Object.freeze([]),
 } as const satisfies GeneratedTaskActionProtocolDeclaration["input"]);
 
-const taskActionProtocolByIngress: ReadonlyMap<string, GeneratedTaskActionProtocolDeclaration> = new Map(
-  generatedTaskActionProtocolDeclarations.map((action) => [action.execution.ingress, action] as const),
-);
+const taskPrTargetProtocolInput = Object.freeze({
+  schema: "entity-action-input/v1",
+  fields: Object.freeze([{ field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" }]),
+  exactlyOneOf: Object.freeze([]),
+} as const satisfies GeneratedTaskActionProtocolDeclaration["input"]);
+
+const taskLandProtocolInput = Object.freeze({
+  schema: "entity-action-input/v1",
+  fields: Object.freeze([
+    { field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" },
+    { field: "executionId", type: "string", required: false, regex: "^[A-Za-z0-9_-]{1,96}$" },
+    { field: "rationale", type: "string", required: false, maxLength: 8 * 1024 },
+  ]),
+  exactlyOneOf: Object.freeze([]),
+} as const satisfies GeneratedTaskActionProtocolDeclaration["input"]);
+
+const customTaskActionProtocolEntries: readonly (readonly [string, GeneratedTaskActionProtocolDeclaration])[] = [
+  ["task-pr-status", { input: taskPrTargetProtocolInput } as unknown as GeneratedTaskActionProtocolDeclaration],
+  ["task-pr-rerun-failed", { input: taskPrTargetProtocolInput } as unknown as GeneratedTaskActionProtocolDeclaration],
+  ["task-pr-update-branch", { input: taskPrTargetProtocolInput } as unknown as GeneratedTaskActionProtocolDeclaration],
+  ["task-land", { input: taskLandProtocolInput } as unknown as GeneratedTaskActionProtocolDeclaration],
+];
+
+const taskActionProtocolByIngress: ReadonlyMap<string, GeneratedTaskActionProtocolDeclaration> = new Map([
+  ...generatedTaskActionProtocolDeclarations.map((action) => [action.execution.ingress, action] as const),
+  ...customTaskActionProtocolEntries,
+]);
 
 // The declaration set is closed, so each pattern compiles once and is memoized by its source.
 const actionPatternCache = new Map<string, RegExp>();

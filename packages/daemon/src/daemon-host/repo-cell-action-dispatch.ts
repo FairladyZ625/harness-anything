@@ -58,6 +58,7 @@ import { requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { runVerticalDeclarationAction } from "./vertical-declaration-action.ts";
 import { attestGateWitness } from "./repo-cell-witness-adapters.ts";
 import { projectedTaskWriteRefusal } from "./projection-readiness.ts";
+import { readTaskPrStatusAction } from "./task-pr-actions.ts";
 import { applyTaskWorktreeLifecycle, taskWorktreeInput } from "./task-worktree.ts";
 import { runEntityPinAction } from "@harness-anything/application/internal/commands/entity-pin-action.ts";
 import { runIncidentDismissAction } from "./runtime-incident-dismiss-action.ts";
@@ -249,6 +250,7 @@ export function executeRepoAction(
   if (action.kind === "graph") return cell.graphView(action, binding);
   if (action.kind === "trace") return cell.traceView(action, binding);
   if (action.kind === "task-review") return cell.reviewTask(action, binding);
+  if (action.kind === "task-pr-status") return readTaskPrStatusAction(cell, action, binding);
   if (action.kind === "decision-dispatch-review") return dispatchDecisionReview(cell, action, binding);
   if (
     action.kind === "decision-rematerialize" ||

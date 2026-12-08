@@ -231,3 +231,6 @@ export const windowsDefenderPreflightStatusWords = [
   "probe_failed",
 ] as const;
 export type WindowsDefenderPreflightStatus = (typeof windowsDefenderPreflightStatusWords)[number];
+
+export const hostingPrStateWords = ["OPEN", "MERGED", "CLOSED"] as const;
+export type HostingPrState = (typeof hostingPrStateWords)[number];
