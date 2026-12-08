@@ -397,7 +397,13 @@ export type ResumeProcessObservation = {
 
 export type RuntimeSessionSelection = Pick<
   RuntimeSession,
-  "runtimeSessionId" | "providerSessionId" | "instanceId" | "liveness" | "outcome" | "providerUnreachable"
+  | "runtimeSessionId"
+  | "providerSessionId"
+  | "instanceId"
+  | "liveness"
+  | "outcome"
+  | "reasonCode"
+  | "providerUnreachable"
 >;
 
 export interface RemoteRuntimePersistence {

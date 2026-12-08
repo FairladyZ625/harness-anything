@@ -373,6 +373,26 @@ export function reduceDispatchLifecycle(
     );
   const rulingResolution = isRulingResolution(input, group, attempt);
   if (attempt.phase === "closed") {
+    if (
+      input.type === "runtime_session_exited" &&
+      attempt.outcome === "cancelled" &&
+      attempt.stopProof !== "proven_stopped"
+    ) {
+      const provenAttempt = {
+        ...attempt,
+        process: "exited" as const,
+        stopProof: "proven_stopped" as const,
+        eventIds: [...attempt.eventIds, input.eventId],
+      };
+      return {
+        kind: "applied",
+        group: {
+          ...group,
+          attempts: group.attempts.map((entry) => (entry === attempt ? provenAttempt : entry)),
+          revision,
+        },
+      };
+    }
     const exhausted =
       input.type === "runtime_session_outcome_observed" &&
       group.phase === "waiting_backoff" &&

@@ -1,4 +1,5 @@
 import { orphanRuntimeStopDisposition } from "@harness-anything/kernel/internal/domain/orphan-runtime-recovery.ts";
+import { isZombieReapReasonCode } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import { readOrphanRuntimeRecoveryAuthority } from "./runtime-online-binding.ts";
 import {
   observeRuntimeDispatchOwnerGroup,
@@ -31,6 +32,7 @@ import {
   probeProcessGroup,
   processGroupRecoveryHint,
 } from "./runtime/process-group-reconciler.ts";
+import { terminateRuntimeTree } from "./runtime-spawn-process.ts";
 import type { ActiveRuntime, RuntimeBinding, RuntimeDispatchOwnerEvidence } from "./runtime-spawn-types.ts";
 import type { RuntimeSpawnerContext } from "./runtime-spawn-context.ts";
 import { disposeActiveRuntimeObservations } from "./runtime-spawn-active.ts";
@@ -277,6 +279,49 @@ export async function cancelRuntime(
         : {}),
     }),
     probeOwnerGroup = (pid: number | null) => (groupStop ??= probeProcessGroup(ownerGroupIdentity(pid)));
+  if (
+    owned &&
+    !remoteEdgeCancelOwned &&
+    active === undefined &&
+    attempt?.policy.attemptSettled &&
+    attempt.attempt.outcome === "cancelled" &&
+    attempt.attempt.stopProof !== "proven_stopped"
+  ) {
+    const session = context.input.remote
+        ? await context.input.remote.readRuntimeSession(runtimeSessionId)
+        : context.requiredRuntimeProjection(context.input).readRuntimeSession(runtimeSessionId),
+      legacyWatchdogCancellation = isZombieReapReasonCode(session?.reasonCode ?? "");
+    if (legacyWatchdogCancellation) {
+      const { pid } = await readOwnerGroup();
+      if (pid === null)
+        throw runtimeSpawnError(
+          "runtime_process_group_unproven",
+          `Runtime ${runtimeSessionId} has no recorded process-group identity to verify its legacy watchdog stop.`,
+        );
+      const identity = { pid, dispatch: { rootDir: context.input.rootDir, dispatchId: attempt.attempt.dispatchId } };
+      if (probeProcessGroup(identity) === "running")
+        await terminateRuntimeTree(context.input.rootDir, attempt.attempt.dispatchId, pid);
+      const stop = probeProcessGroup(identity);
+      if (stop !== "proven_stopped")
+        throw runtimeSpawnError(
+          "runtime_process_group_unproven",
+          `Legacy watchdog process group ${String(pid)} is ${stop}; its recovery lease remains held.`,
+        );
+      await context.publishRuntimeEvent(
+        "runtime_session_exited",
+        { runtimeSessionId, dispatchId: attempt.attempt.dispatchId },
+        `${opId}-legacy-watchdog-stop-proof`,
+        binding,
+      );
+      const proven = await readDispatchLifecycle(context, { by: "session", runtimeSessionId });
+      if (proven.status !== "ready" || proven.rows[0]?.attempt.stopProof !== "proven_stopped")
+        throw runtimeSpawnError(
+          "dispatch_lifecycle_pending",
+          `Runtime ${runtimeSessionId} process group stopped, but lifecycle stop proof has not settled.`,
+        );
+      return context.controlReceipt(opId, runtimeSessionId, "cancelled");
+    }
+  }
   let orphanStop: ReturnType<typeof orphanRuntimeStopDisposition> = null;
   if (!owned) {
     const { evidence, pid } =

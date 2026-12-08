@@ -1,17 +1,17 @@
-import { hash } from "node:crypto";
-import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import { DEFAULT_RUNTIME_STALL_TIMEOUT_MS } from "@harness-anything/kernel/internal/domain/settings-field-declarations.ts";
 import {
   DISPATCH_LIFECYCLE_PAGE_LIMIT,
   type DispatchLifecycleView,
 } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
 import { judgeRuntimeZombieReap } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import type { RepoCell, RepoCellBinding } from "./repo-cell-types.ts";
+import { readDispatchStreamHeader } from "./dispatch-stream.ts";
 
 export function zombieReapThresholds(): {
-  readonly silentAfterMs: number;
+  readonly stalledAfterMs: number;
 } {
   return {
-    silentAfterMs: daemonRuntimePolicy.defaultValue.runtime.recoveryStuckAfterMs,
+    stalledAfterMs: DEFAULT_RUNTIME_STALL_TIMEOUT_MS,
   };
 }
 
@@ -38,22 +38,14 @@ export function openRuntimeZombieReaper(input: {
   return { close };
 }
 
-export interface LiveRuntimeHold {
-  readonly processAlive: boolean;
-  /** Wall time of the latest stdout, provider frame, or workspace progress on this daemon. */
-  readonly outputAtMs: number;
-}
-
 /**
- * Release provider slots the edge has stopped reporting. The published outcome is an abandonment:
- * it does not claim the process group was proven stopped. Fresh canonical or local activity keeps
- * the slot open, and a locally held process remains under its owner's stall supervision.
+ * Retry only explicit cancellations owned by this node. Runtime stall supervision is performed
+ * by the process owner, where provider/workspace progress and child-process activity are visible.
  */
 export async function reapLocalZombieSessions(
-  cell: Pick<RepoCell, "read" | "readDispatchLifecycle" | "runtimeIngress">,
+  cell: Pick<RepoCell, "readDispatchLifecycle" | "cancelRuntime" | "status">,
   binding: RepoCellBinding,
   nowIso: string,
-  liveRuntime: (runtimeSessionId: string) => LiveRuntimeHold | null = () => null,
 ): Promise<readonly string[]> {
   const thresholds = zombieReapThresholds(),
     nowMs = Date.parse(nowIso),
@@ -67,7 +59,7 @@ export async function reapLocalZombieSessions(
     });
     if (page.status !== "ready") throw new ProjectionPendingError();
     for (const row of page.rows) {
-      const sessionId = await reapOne(cell, binding, row, nowIso, nowMs, thresholds, liveRuntime);
+      const sessionId = await reapOne(cell, binding, row, nowMs, thresholds);
       if (sessionId !== null) reaped.push(sessionId);
     }
     if (page.nextCursor === null) return reaped;
@@ -76,55 +68,32 @@ export async function reapLocalZombieSessions(
 }
 
 async function reapOne(
-  cell: Pick<RepoCell, "read" | "runtimeIngress">,
+  cell: Pick<RepoCell, "readDispatchLifecycle" | "cancelRuntime" | "status">,
   binding: RepoCellBinding,
   row: DispatchLifecycleView,
-  nowIso: string,
   nowMs: number,
   thresholds: ReturnType<typeof zombieReapThresholds>,
-  liveRuntime: (runtimeSessionId: string) => LiveRuntimeHold | null,
 ): Promise<string | null> {
   const current = row.attempt;
   if (current.outcome !== null || current.executionTarget !== undefined || current.admittedAt === undefined)
     return null;
-  const session = await cell.read("repo.agentRuntime.sessions.read", { runtimeSessionId: current.runtimeSessionId }),
-    lastObservedAt = session.session.activity.lastObservedAt,
-    live = liveRuntime(current.runtimeSessionId),
-    held = live !== null && live.processAlive,
-    liveOutputAtMs = live !== null && live.processAlive && Number.isFinite(live.outputAtMs) ? live.outputAtMs : null,
+  if (current.fence.owner !== runtimeOwnerForSource(binding.source)) return null;
+  const header = readDispatchStreamHeader(cell.status().rootDir, current.dispatchId),
+    stalledAfterMs = header?.stallTimeoutMs ?? thresholds.stalledAfterMs,
     verdict = judgeRuntimeZombieReap({
       nowMs,
-      lastObservedAtMs: Date.parse(lastObservedAt),
       cancelRequestedAtMs: current.cancelRequestedAt === undefined ? null : Date.parse(current.cancelRequestedAt),
-      ...(liveOutputAtMs === null ? {} : { liveOutputAtMs }),
-      ...(held ? { locallyHeldLive: true } : {}),
-      ...thresholds,
+      stalledAfterMs,
     });
   if (verdict === null) return null;
-  const body = `Center reaped runtime ${current.runtimeSessionId} (${verdict}) after activity stopped.`,
-    sha256 = hash("sha256", body, "hex"),
-    workerStop = { classification: "worker_stop" as const, reason: verdict };
-  await cell.runtimeIngress(
-    {
-      kind: "event",
-      type: "runtime_session_outcome_observed",
-      opId: `runtime-zombie-reap-${current.runtimeSessionId}`,
-      resultBody: body,
-      payload: {
-        runtimeSessionId: current.runtimeSessionId,
-        outcome: "cancelled",
-        exitCode: null,
-        reasonCode: verdict,
-        dispatchId: current.dispatchId,
-        endedAt: nowIso,
-        resultRef: `artifact:runtime-result/sha256/${sha256}`,
-        result: { sha256, size: Buffer.byteLength(body), mediaType: "text/plain; charset=utf-8" },
-        attempt: workerStop,
-      },
-    },
-    binding,
-  );
+  await cell.cancelRuntime({ runtimeSessionId: current.runtimeSessionId }, binding);
   return current.runtimeSessionId;
+}
+
+function runtimeOwnerForSource(source: RepoCellBinding["source"]): string | null {
+  if (source === "local") return "local";
+  if (typeof source === "object" && source.kind === "node") return `node:${source.nodeId}`;
+  return null;
 }
 
 class ProjectionPendingError extends Error {

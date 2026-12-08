@@ -130,6 +130,7 @@ export function readEdgeRuntimeSessions(
     instanceId: session.instanceId,
     liveness: session.liveness,
     outcome: session.outcome,
+    ...(session.reasonCode === undefined ? {} : { reasonCode: session.reasonCode }),
     providerUnreachable: session.providerUnreachable ?? null,
   }));
 }

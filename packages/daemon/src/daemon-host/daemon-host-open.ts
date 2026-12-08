@@ -424,12 +424,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       for (const cell of cells.values()) {
         if (cell.status().mode !== "local") continue;
         const binding = await hostBinding(cell.status().rootDir, { transportKind: "unix-socket" });
-        await reapLocalZombieSessions(
-          cell,
-          binding,
-          now(),
-          (runtimeSessionId) => cell.liveRuntimeActivity?.(runtimeSessionId) ?? null,
-        );
+        await reapLocalZombieSessions(cell, binding, now());
       }
     },
   });

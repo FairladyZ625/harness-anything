@@ -3,6 +3,7 @@ import { waitForArrival, watchDirectoryArrival } from "../../../tools/fixtures/e
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
@@ -13,6 +14,7 @@ import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtim
 import { appendRuntimeWorkerRecord } from "../src/daemon-host/dispatch-stream.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { parseDaemonActionResult } from "../src/daemon-host/protocol/daemon-result-validation.ts";
+import { reapLocalZombieSessions } from "../src/daemon-host/runtime-zombie-reaper.ts";
 import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { openBootstrappedRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
@@ -56,6 +58,152 @@ type Launch = {
 for (const budgetCase of [false, "attempts", "per-dispatch", "execution-equal", "execution-below"])
   test(`a stopped dispatch is recovered through the fence; cumulative budget=${budgetCase}`, () =>
     recoveryScenario(budgetCase));
+
+test("a silent live print runtime stays available for explicit cancellation and recovery", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-zombie-dispatch-recovery-")),
+    launches: Launch[] = [];
+  let cell: Awaited<ReturnType<typeof openBootstrappedRepoCell>> | null = null;
+  try {
+    initRepo(root);
+    cell = await openBootstrappedRepoCell({
+      repoId: workspaceId(repoId),
+      rootDir: canonicalRoot(root),
+      ownerId: repoId,
+      runtimeDaemonRoute: {
+        userRoot: path.join(root, ".daemon-user"),
+        daemonId: repoId,
+        endpoint: path.join(root, ".daemon-user", "daemon.sock"),
+      },
+      runtimeInstances: () => [
+        {
+          schemaVersion: 2,
+          instanceId: definition.instanceId,
+          name: "Codex Recovery",
+          kindId: definition.kindId,
+          installationId: definition.installationId,
+          providerId: definition.providerId,
+          models: [definition.model],
+          defaultModel: definition.model,
+          enabled: true,
+          permissionMode: "workspace-write",
+          codex: {},
+          authMode: definition.authMode,
+          authState: "configured",
+          authReadiness: { status: "ready", code: null, hint: null },
+          isolationState: "enforced",
+        },
+      ],
+      prepareRuntimeLaunch: async (_instanceId, request) => ({
+        definition,
+        installation,
+        executablePath: installation.executablePath,
+        args: ["exec", "--json", "-"],
+        env: process.env,
+        cwd: request.cwd,
+        prompt: request.prompt,
+      }),
+      runtimeLaunch: (request, persistence) => {
+        const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+          detached: true,
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        if (!child.pid) throw new Error("fixture worker child did not expose a pid");
+        const pid = child.pid,
+          launch: Launch = { child, prompt: request.prompt, output: null, exit: null };
+        child.once("exit", () => recordStoppedFixtureContainment(persistence, pid));
+        child.unref();
+        launches.push(launch);
+        return {
+          pid,
+          onOutput: (listener) => {
+            launch.output = listener;
+          },
+          onErrorOutput: () => undefined,
+          onExit: (listener) => {
+            launch.exit = listener;
+          },
+          terminate: () => {
+            stopFixtureGroup(child);
+            recordStoppedFixtureContainment(persistence, pid);
+          },
+          terminateTree: async () => {
+            const exited = once(child, "exit");
+            stopFixtureGroup(child);
+            await exited;
+            recordStoppedFixtureContainment(persistence, pid);
+          },
+        };
+      },
+    });
+    const ceo = withPolicyGroup(
+        { actor: { principal: { personId: "person-ceo" }, executor: null }, source: "local" as const },
+        "admin",
+      ),
+      taskId = "task-zombie-recovery",
+      executionId = "execution-zombie-recovery",
+      created = await cell.run({ kind: "task-create", taskId, title: "Zombie recovery", presetId: "docs-task" }, ceo);
+    assert.equal(created.outcome, "applied", JSON.stringify(created));
+    await waitForFixturePublication(cell, created.opId, ceo);
+    await realizeTaskPlanFixture(
+      root,
+      String((created as Record<string, unknown>).packagePath),
+      (planPath) => cell!.run({ kind: "doc-submit", paths: [planPath] }, ceo),
+      "Zombie recovery",
+    );
+    assert.equal((await cell.run({ kind: "task-start", taskId, executionId }, ceo)).outcome, "applied");
+    const initial = await cell.spawnRuntime(
+        {
+          runtimeInstanceId: definition.instanceId,
+          cwd: { scope: "repo-root" },
+          prompt: "Think without printing until the turn completes",
+          taskId,
+          dispatchKey: "silent-print-runtime",
+        },
+        ceo,
+      ),
+      dispatchId = String(initial.dispatchId),
+      runtimeSessionId = String(initial.runtimeSessionId),
+      originalChild = launches[0]!.child,
+      originalPid = originalChild.pid!;
+    assert.equal(originalChild.exitCode, null, "the no-output worker remains alive");
+    const retained = await reapLocalZombieSessions(cell, ceo, new Date(Date.now() + 10 * 60_000).toISOString());
+    assert.deepEqual([...retained], []);
+    assert.equal(originalChild.exitCode, null, "silence beyond two minutes does not reap a held worker");
+
+    const originalExit = once(originalChild, "exit");
+    await cell.cancelRuntime({ runtimeSessionId }, ceo);
+    await originalExit;
+    assert.equal(
+      originalChild.exitCode !== null || originalChild.signalCode !== null,
+      true,
+      "runtime cancellation terminates the worker process",
+    );
+    if (process.platform !== "win32")
+      assert.throws(() => process.kill(-originalPid, 0), { code: "ESRCH" }, "the worker process group is gone");
+
+    await waitForArrival(async () => {
+      const stopped = await cell!.readDispatchLifecycle({ by: "dispatch", dispatchIds: [dispatchId] });
+      return stopped.status === "ready" && stopped.rows[0]?.attempt.stopProof === "proven_stopped" ? true : null;
+    }, watchDirectoryArrival(root));
+    const revision = Number(JSON.parse(String((await cell.run({ kind: "task-show", taskId }, ceo)).evidence)).revision),
+      recovered = await cell.spawnRuntime(
+        {
+          runtimeInstanceId: definition.instanceId,
+          cwd: { scope: "repo-root" },
+          prompt: "Continue after the stopped source dispatch",
+          taskId,
+          dispatchKey: "recover-after-zombie-reaper",
+          recovery: { dispatchId, executionId, expectedVersion: revision },
+        },
+        ceo,
+      );
+    assert.equal(typeof recovered.runtimeSessionId, "string");
+  } finally {
+    await cell?.close();
+    for (const launch of launches) stopFixtureGroup(launch.child);
+    removeTempRepository(root);
+  }
+});
 
 async function recoveryScenario(budgetCase: boolean | string): Promise<void> {
   const root = mkdtempSync(path.join(tmpdir(), "ha-task-dispatch-recovery-")),
