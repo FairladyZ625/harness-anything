@@ -9,6 +9,7 @@ import {
 import { auditedOrphanTerminal } from "./runtime-orphan-recovery.ts";
 import { createHash } from "node:crypto";
 import { runtimeSessionCarrierLiveness, sameWriteSource, sha256Text } from "@harness-anything/kernel";
+import type { WriteReceiptDraft } from "@harness-anything/kernel/internal/domain/receipt-domain-registry.ts";
 import { readCanonicalRuntimeResult } from "./runtime-result-read.ts";
 import { readFallbackExhaustion } from "./runtime-spawn-fallback.ts";
 import { daemonMethodPayloadFields } from "./protocol/daemon-protocol-commands.ts";
@@ -73,7 +74,7 @@ function buildUnacceptedSteerReceipt(input: {
   readonly opId: string;
   readonly runtimeSessionId: string;
   readonly dispatchId: string;
-  readonly outcome?: "applied" | "no_changes";
+  readonly outcome?: WriteReceiptDraft["outcome"];
   readonly mode?: RuntimeSteerMode;
   readonly taskId?: string;
   readonly inboxId?: string;
