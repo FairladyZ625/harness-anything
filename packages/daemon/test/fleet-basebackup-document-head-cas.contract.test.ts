@@ -21,7 +21,11 @@ import {
   type BaseBackupArchive,
   type ReplicationPosition,
 } from "@harness-anything/storage";
-import { readReplicaGeneration, type ReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
+import {
+  readReplicaGeneration,
+  replicaObjectRoots,
+  type ReplicaGeneration,
+} from "../src/fleet-sync/fleet/replica-generation.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center-listener.ts";
 import { runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
 import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
@@ -420,7 +424,11 @@ test(
     assert.ok(checkedCount >= 2);
 
     // GUI/CLI projection read must NOT throw content_blob_missing!
-    const reader = makeTaskProjectionReader({ rootDir: gen.rootDir, projectionPath: gen.projectionPath });
+    const reader = makeTaskProjectionReader({
+      rootDir: gen.rootDir,
+      projectionPath: gen.projectionPath,
+      contentObjectRoots: replicaObjectRoots(gen),
+    });
     try {
       const readDoc = reader.withSession((projection) => projection.readDocument(dispatchPath).document);
       assert.ok(readDoc, "dispatch JSON document must hydrate cleanly");
@@ -451,7 +459,11 @@ test(
     );
 
     // 4. Verify damaged Edge fails closed BEFORE self-heal, then self-heals via fleet.blob.get/v1!
-    const brokenReader = makeTaskProjectionReader({ rootDir: gen.rootDir, projectionPath: gen.projectionPath });
+    const brokenReader = makeTaskProjectionReader({
+      rootDir: gen.rootDir,
+      projectionPath: gen.projectionPath,
+      contentObjectRoots: replicaObjectRoots(gen),
+    });
     try {
       assert.throws(
         () => brokenReader.withSession((projection) => projection.readDocument(dispatchPath)),
@@ -494,7 +506,11 @@ test(
     assertReplicaDocumentHeadCasComplete(gen);
 
     // After self-heal: projection read AND mirror materialization both succeed cleanly.
-    const healedReader = makeTaskProjectionReader({ rootDir: gen.rootDir, projectionPath: gen.projectionPath });
+    const healedReader = makeTaskProjectionReader({
+      rootDir: gen.rootDir,
+      projectionPath: gen.projectionPath,
+      contentObjectRoots: replicaObjectRoots(gen),
+    });
     try {
       const readAfterHeal = healedReader.withSession((projection) => projection.readDocument(dispatchPath).document);
       assert.ok(readAfterHeal);
