@@ -328,12 +328,19 @@ export function attachSqliteGitFollower(context: SqliteGitFollowerMountContext):
     }
     certified = { commit: parent, revision: snapshot.verifiedRevision };
     settledWorktreeRevision = snapshot.accepted.revision;
+    const conflicts = [...worktreeConflicts.keys()].sort();
     follower = {
       git: { status: "verified", cut: snapshot.accepted, commitSha: parent },
       worktree:
-        follower.worktree.cut?.revision === snapshot.accepted.revision
-          ? follower.worktree
-          : { status: "verified", cut: snapshot.accepted, commitSha: parent, conflicts: [] },
+        conflicts.length === 0
+          ? { status: "verified", cut: snapshot.accepted, commitSha: parent, conflicts }
+          : {
+              status: "pending",
+              cut: snapshot.accepted,
+              commitSha: parent,
+              reason: "authored worktree has concurrent edits",
+              conflicts,
+            },
     };
     recordPublishedOutbox(snapshot.accepted.revision, parent, true);
     return {

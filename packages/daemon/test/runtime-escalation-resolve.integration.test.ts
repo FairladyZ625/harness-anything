@@ -1,10 +1,10 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { runtimeDefinitionSnapshotArtifact, sha256Text } from "@harness-anything/kernel";
+import { resolveHarnessLayout, runtimeDefinitionSnapshotArtifact, sha256Text } from "@harness-anything/kernel";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { waitForArrival, watchDirectoryArrival } from "../../../tools/fixtures/event-arrival.ts";
@@ -31,6 +31,8 @@ for (const interrupted of [false, true])
     t.after(() => removeTempRepository(root));
     initIngressRepo(root, 0);
     let credential: string | undefined,
+      resolutionDocumentPath: { logical: string; absolute: string; workspace: string } | undefined,
+      resolutionConflictInjected = false,
       continuedPrompt = "",
       cleanupStarted!: () => void,
       allowCleanup!: () => void;
@@ -48,6 +50,19 @@ for (const interrupted of [false, true])
         endpoint: path.join(root, ".daemon-user", "daemon.sock"),
       },
       killpoint: (point) => {
+        if (
+          point === "after_store_commit" &&
+          !resolutionConflictInjected &&
+          resolutionDocumentPath !== undefined &&
+          events().some(
+            (event) =>
+              event.schema === "doc-event/v1" &&
+              event.payload.changes.some((change) => change.path === resolutionDocumentPath!.logical),
+          )
+        ) {
+          writeFileSync(resolutionDocumentPath.absolute, "Concurrent local resolution edit\n");
+          resolutionConflictInjected = true;
+        }
         if (
           point === "after_store_commit" &&
           failResolution &&
@@ -122,6 +137,8 @@ for (const interrupted of [false, true])
         (planPath) => cell.run({ kind: "doc-submit", paths: [planPath] }, ceo),
         "Ruling resume",
       );
+      const packagePath = String((created as Record<string, unknown>).packagePath),
+        authoredPackagePath = packagePath.replace(/^harness\//u, "");
       assert.equal((await cell.run({ kind: "task-start", taskId }, ceo)).outcome, "applied");
       const spawned = await cell.spawnRuntime(
           {
@@ -135,6 +152,14 @@ for (const interrupted of [false, true])
         ),
         dispatchId = String(spawned.dispatchId),
         runtimeSessionId = String(spawned.runtimeSessionId);
+      const authoredRoot = resolveHarnessLayout(root).authoredRoot,
+        resolutionLogicalPath = `${authoredPackagePath}/artifacts/rulings/${dispatchId}.resolution.md`,
+        resolutionAbsolutePath = path.join(authoredRoot, ...resolutionLogicalPath.split("/"));
+      resolutionDocumentPath = {
+        logical: resolutionLogicalPath,
+        absolute: resolutionAbsolutePath,
+        workspace: path.relative(root, resolutionAbsolutePath).split(path.sep).join("/"),
+      };
       assert.ok(credential);
       const principal = await authenticateRuntimeExecutionCredential(await policyTestCenter(), credential);
       assert.ok(principal);
@@ -274,6 +299,34 @@ for (const interrupted of [false, true])
         ).outcome,
         "applied",
       );
+      await waitForArrival(
+        async () =>
+          cell.status().receiptFollowers?.worktree.conflicts?.includes(resolutionDocumentPath!.workspace) ? true : null,
+        watchDirectoryArrival(root),
+      );
+      const followerAfterResolution = cell.status().receiptFollowers;
+      assert.equal(followerAfterResolution?.worktree.status, "pending", JSON.stringify(followerAfterResolution));
+      assert.ok(
+        followerAfterResolution?.worktree.conflicts?.includes(resolutionDocumentPath.workspace),
+        JSON.stringify(followerAfterResolution),
+      );
+      await assert.rejects(
+        cell.spawnRuntime(
+          {
+            runtimeInstanceId: definition.instanceId,
+            taskId,
+            cwd: { scope: "repo-root" },
+            dispatchKey: "after-answer-before-materialize",
+          },
+          ceo,
+        ),
+        (error: unknown) =>
+          error instanceof Error &&
+          error.message.includes(`local materialization conflict at ${resolutionDocumentPath.workspace}`) &&
+          error.message.includes(`ha doc materialize --path '${resolutionDocumentPath.workspace}'`),
+      );
+      const materialized = await cell.run({ kind: "doc-materialize", paths: [resolutionLogicalPath] }, ceo);
+      assert.equal(materialized.outcome, "applied", JSON.stringify(materialized));
       const rejected = await Promise.allSettled([
         cell.spawnRuntime(
           {
@@ -292,7 +345,13 @@ for (const interrupted of [false, true])
         "a rejected resume must not synthesize a dispatch without a RuntimeSession",
       );
       assert.equal(rejected[0]?.status, "rejected");
-      if (rejected[0]?.status === "rejected") assert.equal(rejected[0].reason.code, "runtime_resume_binding_mismatch");
+      if (rejected[0]?.status === "rejected")
+        assert.equal(rejected[0].reason.code, "runtime_resume_binding_mismatch", rejected[0].reason.message);
+      assert.equal(
+        cell.status().receiptFollowers?.worktree.status,
+        "verified",
+        "the next recovery attempt settles the pending worktree before validating the old dispatch binding",
+      );
       const next = await cell.spawnRuntime(
         {
           runtimeInstanceId: definition.instanceId,
