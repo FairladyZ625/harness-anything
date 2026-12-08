@@ -1,4 +1,5 @@
 import {
+  cliHelpTiers,
   defineEdgeReplicaQueryOnlyReadCommand,
   defineRepoQueryOnlyReadCommand,
   defineRepoReadCommand,
@@ -87,6 +88,7 @@ export const taskCommandsWithoutDocumentChanges: ReadonlySet<string> = new Set([
   "task-annotate",
   "task-attest",
   "task-escalation-resolve",
+  "task-land",
 ]);
 
 /**
@@ -242,6 +244,61 @@ export const taskExecutionProtocolCommands = Object.freeze([
       "remote-center": "direct" as const,
       "remote-edge": "direct" as const,
     },
+  }),
+  defineRepoReadCommand({
+    id: "task-pr-status",
+    actionKind: "task-pr-status",
+    helpTier: cliHelpTiers[1],
+    repositoryRead: true,
+    phase: "ResidentCeo",
+    path: ["task", "pr", "status", "<task-id>"],
+    summary:
+      "Read task-bound GitHub or GitLab pull request status, mergeability, and CI check breakdown through daemon hosting credentials.",
+    method: "repo.task.read",
+    payloadFields: [{ field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" }],
+    inputs: [],
+  }),
+  defineCenterForwardWriteCommand({
+    id: "task-pr-rerun-failed",
+    actionKind: "task-pr-rerun-failed",
+    helpTier: cliHelpTiers[1],
+    phase: "ResidentCeo",
+    path: ["task", "pr", "rerun-failed", "<task-id>"],
+    summary: "Rerun failed CI workflow runs or jobs for the task pull request through daemon-held hosting credentials.",
+    method: "repo.task.run",
+    payloadFields: [{ field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" }],
+    inputs: [],
+  }),
+  defineCenterForwardWriteCommand({
+    id: "task-pr-update-branch",
+    actionKind: "task-pr-update-branch",
+    helpTier: cliHelpTiers[1],
+    phase: "ResidentCeo",
+    path: ["task", "pr", "update-branch", "<task-id>"],
+    summary:
+      "Safely update or rebase the task pull request branch against its target base branch on the hosting provider.",
+    method: "repo.task.run",
+    payloadFields: [{ field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" }],
+    inputs: [],
+  }),
+  defineCenterForwardWriteCommand({
+    id: "task-land",
+    actionKind: "task-land",
+    helpTier: cliHelpTiers[1],
+    phase: "ResidentCeo",
+    path: ["task", "land", "<task-id>"],
+    summary:
+      "Verify approved review and green CI, merge the task PR via merge-commit, fetch origin, annotate merge_commit_sha, and complete the task.",
+    method: "repo.task.run",
+    payloadFields: [
+      { field: "taskId", type: "string", required: true, regex: "^[A-Za-z0-9_-]{1,96}$" },
+      { field: "executionId", type: "string", required: false, regex: "^[A-Za-z0-9_-]{1,96}$" },
+      { field: "rationale", type: "string", required: false, wire: { maxLength: 8 * 1024 } },
+    ],
+    inputs: [
+      cliInput("--execution-id", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+      cliInput("--rationale", "single", false, { code: "invalid_field" }, { pathKind: "non-path" }),
+    ],
   }),
   defineCenterForwardWriteCommand({
     id: "task-progress-append",

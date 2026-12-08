@@ -18,6 +18,8 @@ import {
   type ResidentCeoHaBrokerBridge,
 } from "../src/daemon-host/resident-ceo-ha-broker.ts";
 import type { DaemonAuthenticationContext } from "../src/daemon-host/transport/auth-context.ts";
+import { validateCatalogActionPayload } from "../src/daemon-host/protocol/daemon-protocol-validate-task.ts";
+import { buildResidentCeoApprovalGateState } from "../src/daemon-host/resident-ceo-delegation.ts";
 
 test("single-source daemonProtocolCommands has 100% explicit Resident CEO risk tier coverage and zero stale entries", () => {
   const catalog = residentCeoHaCommandCatalog();
@@ -468,4 +470,126 @@ test("single-source broker route coverage: 100% of non-internal non-forbidden co
   assert.match(agenda.detail, /task_left_0.*task_right_0.*packages\/shared-0\/long-source-file\.ts/u);
   assert.match(agenda.detail, /重叠摘要已截断/u);
   assert.ok(agenda.detail.length <= 1500);
+});
+
+test("controlled PR hosting commands enforce trust tiers, merge-commit guardrails, and receipt summary forwarding", async () => {
+  for (const [command, expectedTier] of [
+    ["task-pr-status", "read_only"],
+    ["task-pr-rerun-failed", "operational"],
+    ["task-pr-update-branch", "operational"],
+    ["task-land", "high_impact_governance"],
+  ] as const) {
+    const entry = residentCeoHaCommandCatalogEntry(command);
+    assert.ok(entry, `expected ${command} in catalog`);
+    assert.equal(entry.riskTier, expectedTier, `${command} must have riskTier=${expectedTier}`);
+  }
+
+  // Trust matrix across delegation-only, ha-operational, and ha-full-trusted peer senders.
+  const cases = [
+    { trust: "delegation-only" as const, tier: "read_only" as const, decision: "execute" },
+    { trust: "delegation-only" as const, tier: "operational" as const, decision: "propose" },
+    { trust: "ha-operational" as const, tier: "operational" as const, decision: "execute" },
+    { trust: "ha-operational" as const, tier: "high_impact_governance" as const, decision: "propose" },
+    { trust: "ha-full-trusted" as const, tier: "high_impact_governance" as const, decision: "execute" },
+  ] as const;
+  for (const row of cases) {
+    const authz = evaluateResidentCeoHaCommandAuthorization({
+      approvalGated: true,
+      channel: "peer-request",
+      actorIsPrincipal: false,
+      trust: row.trust,
+      riskTier: row.tier,
+      ownership: "own",
+      gateMode: "off",
+    });
+    assert.equal(authz.decision, row.decision, JSON.stringify(row));
+  }
+
+  // Wire schema & broker guards forbid squash/rebase/mergeMethod/force overrides.
+  const invalidPayloadErrors = validateCatalogActionPayload({
+    payload: {
+      action: { kind: "task-land", taskId: "task_abc", mergeMethod: "squash" },
+    },
+  });
+  assert.ok(invalidPayloadErrors.length > 0, "validateCatalogActionPayload must reject mergeMethod");
+
+  const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
+  const auth = { transportKind: "unix-socket" } as DaemonAuthenticationContext;
+  const host: ResidentCeoHaBrokerBridge["host"] = {
+    run: async (_repoId, action) => {
+      if (action.kind === "task-pr-status") {
+        return {
+          outcome: "applied",
+          evidence: JSON.stringify({
+            state: "OPEN",
+            mergeability: "CLEAN",
+            checks: { passed: 2, failed: 0, pending: 0 },
+          }),
+        } as never;
+      }
+      return {
+        outcome: "applied",
+        evidence: JSON.stringify({ ok: true }),
+        summary: `Landed PR #42 (${"a".repeat(40)}) via merge-commit and completed task ${String(action.taskId)}.`,
+      } as never;
+    },
+    read: async () => ({ ok: true }) as never,
+    spawnRuntime: async () => ({ runtimeSessionId: "rt_1" }),
+    cancelRuntime: async () => ({ ok: true }),
+    residentCeo: async () => ({ ok: true }),
+    runtimeInstance: async () => ({ ok: true }),
+  };
+  const broker = makeResidentCeoHaBroker({ host, codedError }, "repo_1", auth);
+
+  for (const [index, forbidden] of [
+    { squash: true },
+    { rebase: true },
+    { mergeMethod: "squash" },
+    { force: true },
+  ].entries()) {
+    const prep = await broker.prepare({
+      command: "task-land",
+      args: { taskId: "task_abc", ...forbidden },
+      principalPersonId: "person_owner",
+    });
+    assert.ok(prep.argErrors.length > 0, `task-land with ${JSON.stringify(forbidden)} must report argErrors`);
+    assert.match(prep.argErrors.join(" "), /accepts only|does not accept/u);
+    await assert.rejects(
+      () =>
+        broker.execute({
+          command: "task-land",
+          args: { taskId: "task_abc", ...forbidden },
+          idempotencyKey: `forbid-${index}`,
+        }),
+      /accepts only|does not accept/u,
+    );
+  }
+
+  const landed = await broker.execute({
+    command: "task-land",
+    args: { taskId: "task_abc" },
+    idempotencyKey: "land-summary-1",
+  });
+  assert.match(landed.detail, /Landed PR #42/u);
+  assert.match(landed.detail, /a{40}/u);
+
+  const lines = residentCeoHaCommandProtocolLines().join("\n");
+  assert.match(lines, /task-pr-status/u);
+  assert.match(lines, /task-pr-rerun-failed/u);
+  assert.match(lines, /task-pr-update-branch/u);
+  assert.match(lines, /task-land/u);
+
+  const gateState = buildResidentCeoApprovalGateState({
+    profile: { personId: "person_owner" } as never,
+    proposal: {
+      proposalId: "prop_land_1",
+      kind: "ha_command",
+      summary: "Land approved PR",
+      haCommand: { command: "task-land", args: { taskId: "task_abc" } },
+      rationale: "Green CI and approved review",
+    } as never,
+    mode: "secondary-guard",
+    verifiedTaskContext: null,
+  });
+  assert.match(gateState, /LEDGER VERIFICATION UNAVAILABLE/u);
 });

@@ -319,6 +319,8 @@ export function makeResidentCeoHaBroker(
         "resident_ceo_ha_command_unroutable",
         `${input.command} has no Resident CEO broker route.`,
       );
+    const argErrors = argumentErrors(entry, input.args);
+    if (argErrors.length > 0) throw bridge.codedError("resident_ceo_ha_command_invalid_args", argErrors.join(" "));
     const args = input.args as JsonObject;
     const targetRef = targetRefOf(input.args);
     switch (route) {
@@ -355,13 +357,16 @@ export function makeResidentCeoHaBroker(
           typeof (parsed.task as { taskId?: unknown }).taskId === "string"
             ? (parsed.task as { taskId: string }).taskId
             : null;
+        const summary = typeof receipt.summary === "string" ? receipt.summary.trim() : "";
         return {
           resultRef: createdTask ? `task/${createdTask}` : targetRef,
           taskId: createdTask ?? (nonEmptyString(args.taskId) ? args.taskId : null),
           detail: boundDetail(
-            entry.riskTier === "read_only" && evidence.length > 0
-              ? `${input.command} ${String(receipt.outcome)}: ${evidence}`
-              : `${input.command} ${String(receipt.outcome)}${targetRef ? ` on ${targetRef}` : ""}.`,
+            summary.length > 0
+              ? `${input.command} ${String(receipt.outcome)}: ${summary}`
+              : entry.method === "repo.task.read" && evidence.length > 0
+                ? `${input.command} ${String(receipt.outcome)}: ${evidence}`
+                : `${input.command} ${String(receipt.outcome)}${targetRef ? ` on ${targetRef}` : ""}.`,
           ),
         };
       }
@@ -468,6 +473,7 @@ export function residentCeoHaCommandProtocolLines(): readonly string[] {
       .join(", ");
   cachedProtocolLines = Object.freeze([
     'Brokered HA command (any registered `ha` command, wire field names as args): {"action":"ha_command","command":"<command-id>","args":{...},"rationale":"..."} (max 6/turn). Examples: {"action":"ha_command","command":"runtime-cancel","args":{"runtimeSessionId":"..."}} | {"action":"ha_command","command":"task-release","args":{"taskId":"...","reason":"..."}} | {"action":"ha_command","command":"runtime-instance-update","args":{"instanceId":"...","clearFreeze":true}} | {"action":"ha_command","command":"task-start","args":{"taskId":"..."}} then {"action":"ha_command","command":"agent-run","args":{"taskId":"...","agentId":"...","prompt":"..."}}.',
+    `Read-only commands (run for owner and delegation-only+ senders; PR inspection via task-pr-status): ${idsFor("read_only")}.`,
     `Operational commands (run for the owner and ha-operational/ha-full-trusted senders): ${idsFor("operational")}.`,
     `Governance commands (ha-full-trusted only, otherwise queued for owner approval): ${idsFor("high_impact_governance")}.`,
     "Host-admin commands (daemon/service/fleet/credentials/RBAC/storage, raw runtime-run, script-run) are always refused. Leases held by another principal are never overridden.",

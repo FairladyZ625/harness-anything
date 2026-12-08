@@ -574,8 +574,9 @@ test("daemon leaf action changes stay below 60 descriptors and detect a restored
   );
   // dec_166C5D2EAB57F8BCA3F15107E2/CH4 added `agent-share` and `agent-unshare` (60), and later host
   // actions including `edge-auto-upgrade` moved leaf todo-action scope to 65; retiring the
-  // `edge-join` kindRewrite (resolving to `rbac-bootstrap`) moved it to 67 (still far below >=200).
-  assert.ok(descriptors > 0 && descriptors < 69, `todo-action selected ${descriptors} descriptors; expected 1..68`);
+  // `edge-join` kindRewrite (resolving to `rbac-bootstrap`) moved it to 67, and task_734306f7d3c266e1a88aa81388
+  // added 3 controlled PR write actions (70, still far below >=200).
+  assert.ok(descriptors > 0 && descriptors < 72, `todo-action selected ${descriptors} descriptors; expected 1..71`);
   // Moving declarations alone is insufficient if their signatures still type-import the
   // composition root: every leaf importing the shared contracts joins the dispatcher again.
   const contracts = "packages/daemon/src/daemon-host/repo-cell-types.ts";

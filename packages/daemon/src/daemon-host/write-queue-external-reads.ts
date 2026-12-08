@@ -21,6 +21,7 @@ import { detectHostingProvider } from "./hosting-provider.ts";
 import { resolvePublicationGitEnvironment, type PublicationCredentialInstance } from "./runtime-github-credentials.ts";
 import { runtimeErrorCode } from "../runtime-engine/runtime-spawn-errors.ts";
 import { scrubProviderValue } from "./dispatch-stream.ts";
+import { prepareTaskPrOperation } from "./task-pr-actions.ts";
 
 type QueuedPublication = ((
   action: RepoTaskAction,
@@ -151,6 +152,8 @@ export function readBeforeWriteQueue(
       binding,
     );
   }
+  const prOperation = prepareTaskPrOperation(context, action);
+  if (prOperation) return prOperation;
   return null;
 }
 

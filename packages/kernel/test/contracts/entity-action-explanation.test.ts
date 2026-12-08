@@ -139,13 +139,14 @@ test("catalog and object modes share one strict schema with four honest criterio
   );
   assert.equal(
     actions.reduce((count, action) => count + action.criteria.length, 0),
-    58, // task_b61f743f: the center source request adds one invocation criterion.
+    61, // task_b61f743f: the center source request adds one invocation criterion.
     // dec_4190D5EA63D9DD208CE946F133: four GateRun criteria, alongside S8 assignment criteria.
     // 41 → 37: every code/doc criterion left with its Action (owner 2026-10-21 B3).
     // 37 → 40: task/rework adds three owner-return criteria to the task catalog.
     // 40 → 50: the ten catalog-runtime mutation actions each carry their invocation criterion.
     // task_c42e93a6c384624aba591b9b8b adds invocation criteria for escalation and resolution.
     // task_4e9b55c24da575cbf64ec8d3c9: task/transfer-owner adds three criteria to the task catalog.
+    // task_734306f7d3c266e1a88aa81388: controlled PR actions pr-rerun-failed, pr-update-branch, and land add three criteria (58 → 61).
   );
 
   const dishonestAvailability = structuredClone(object) as unknown as {

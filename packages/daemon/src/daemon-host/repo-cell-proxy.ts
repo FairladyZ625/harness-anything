@@ -51,6 +51,9 @@ const STAGED_LONG_PREP_WRITE_KINDS = new Set([
   "task-settle",
   "task-push",
   "task-dispatch-review",
+  "task-pr-rerun-failed",
+  "task-pr-update-branch",
+  "task-land",
   "script-run",
 ]);
 

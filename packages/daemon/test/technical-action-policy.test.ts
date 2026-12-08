@@ -150,7 +150,8 @@ test("policy metadata from both production providers omits technical actions and
     // task_9e36029863da238e2854384992: Fleet disaster backup pull/restore (199 -> 201).
     // task_4e9b55c24da575cbf64ec8d3c9: admin task-transfer-owner (201 -> 202).
     // task_bf961d768b4b3113b588f24b2f: retires agent-run declaration per dec_6C9E3399972A2F06C046BA89DC/CH3 (202 -> 201).
-    assert.equal(actions.length, 201);
+    // task_734306f7d3c266e1a88aa81388: controlled PR hosting actions task-pr-rerun-failed, task-pr-update-branch, task-land (201 -> 204).
+    assert.equal(actions.length, 204);
     assert.equal(actions.includes("agent-run"), false);
     assert.ok(actions.includes("task-transfer-owner"));
     assert.ok(actions.includes("dossier-synthesize"));

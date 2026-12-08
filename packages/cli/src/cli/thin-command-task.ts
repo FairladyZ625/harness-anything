@@ -37,6 +37,23 @@ export function parseTask(
   if (id === "task-artifact-read") return parseTaskArtifactRead(args, rootDir, repoId, json, inputs);
   if (id === "task-escalate") return parseTaskEscalate(args, rootDir, repoId, json, inputs, false);
   if (id === "task-escalation-resolve") return parseTaskEscalate(args, rootDir, repoId, json, inputs, true);
+  if (id === "task-pr-status" || id === "task-pr-rerun-failed" || id === "task-pr-update-branch") {
+    const subVerb = args[2];
+    const targetTaskId = args[3];
+    if (!nonEmpty(targetTaskId))
+      return rejected("missing_field", `Run ha task pr ${subVerb ?? "<action>"} <task-id>.`, json);
+    return parseProjected(
+      id,
+      args.slice(4),
+      rootDir,
+      repoId,
+      json,
+      inputs,
+      { taskId: targetTaskId },
+      {},
+      id === "task-pr-status" ? "repo.task.read" : "repo.task.run",
+    );
+  }
   const taskId = args[2];
   if (!nonEmpty(taskId)) return rejected("missing_field", `Run ha task ${verb ?? "<verb>"} <task-id>.`, json);
   if (id === "task-witness-run") {
@@ -75,7 +92,8 @@ export function parseTask(
     id === "task-reopen" ||
     id === "task-read-set" ||
     id === "task-delivery-certificate" ||
-    id === "task-review"
+    id === "task-review" ||
+    id === "task-land"
   ) {
     return parseProjected(id, args.slice(3), rootDir, repoId, json, inputs, {
       taskId,

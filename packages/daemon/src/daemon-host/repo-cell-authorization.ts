@@ -39,7 +39,7 @@ import type { RepoCellBinding, RepoTaskAction, TaskAuthorizationMetadata } from 
 import { authorizationFetch } from "./tls-ca-certificate.ts";
 
 const repositoryTarget: EntityRef = "settings/repository";
-const unattendedApprovalActions = new Set(["task-review-consent", "task-complete"]);
+const unattendedApprovalActions = new Set(["task-review-consent", "task-complete", "task-land"]);
 const nonEmptyList = (items: readonly string[]): boolean => Boolean(items.length);
 
 /** Resolve the provider-neutral credential carried by the authenticated repository request. */

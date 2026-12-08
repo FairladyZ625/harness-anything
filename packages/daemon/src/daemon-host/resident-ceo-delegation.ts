@@ -757,9 +757,11 @@ export function buildResidentCeoApprovalGateState(input: {
     proposedPrompt: input.proposal.proposedPrompt,
     rationale: input.proposal.rationale,
   });
+  const isCompletionOrLand =
+    input.proposal.haCommand?.command === "task-complete" || input.proposal.haCommand?.command === "task-land";
   const verifiedBlock = input.verifiedTaskContext
     ? ["", "LEDGER-VERIFIED TARGET TASK STATE (READ-ONLY TRUSTED SNAPSHOT):", JSON.stringify(input.verifiedTaskContext)]
-    : input.proposal.haCommand?.command === "task-complete"
+    : isCompletionOrLand
       ? ["", "LEDGER VERIFICATION UNAVAILABLE: no complete trusted task snapshot was read."]
       : [];
   return [
@@ -822,8 +824,10 @@ export function makeResidentCeoApprovalGate(input: {
             : null;
       const verifiedTaskContext =
         targetTaskId && input.readVerifiedTaskContext ? await input.readVerifiedTaskContext(targetTaskId) : null;
+      const commandName = request.proposal.haCommand?.command;
+      const blockerGate = verifiedTaskContext?.completionBlocker?.gate ?? null;
       const completionRequiresHuman =
-        request.proposal.haCommand?.command === "task-complete" &&
+        (commandName === "task-complete" || commandName === "task-land") &&
         (verifiedTaskContext?.taskId !== targetTaskId ||
           verifiedTaskContext?.status !== "in_review" ||
           !verifiedTaskContext.latestSubmittedExecutionId ||
@@ -831,7 +835,11 @@ export function makeResidentCeoApprovalGate(input: {
           !verifiedTaskContext.hasApprovedReviewForLatestSubmission ||
           !verifiedTaskContext.reviewDispatchesVerified ||
           verifiedTaskContext.unsettledReviewDispatchCount !== 0 ||
-          verifiedTaskContext.completionBlocker !== null);
+          (commandName === "task-complete"
+            ? verifiedTaskContext.completionBlocker !== null
+            : verifiedTaskContext.completionBlocker !== null &&
+              blockerGate !== "consent" &&
+              blockerGate !== "delivery"));
       const stateText = buildResidentCeoApprovalGateState({
         profile: request.profile,
         proposal: request.proposal,
