@@ -312,7 +312,7 @@ test("anti-regression gate: incremental mirror cut never scans unrelated tasks o
   }
 });
 
-test("anti-regression gate: 10,000-file synthetic mirror incremental confirmation stays O(delta) with 0 unrelated disk reads or hashes", () => {
+test("anti-regression gate: 10,000-file synthetic mirror policy reconciliation avoids unrelated document reads and hashes", () => {
   const f = makeSyntheticMirrorFixture(2000, 5); // 10,000 files
   const measureHashes = <T>(fn: () => T): { result: T; hashCalls: number } => {
     let hashCalls = 0;
