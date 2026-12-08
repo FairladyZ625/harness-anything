@@ -1012,6 +1012,13 @@ test(
       "objects referenced by the current ledger survive GC",
     );
 
+    const currentPath = path.join(viewDir1, "current.json"),
+      currentBytes = readFileSync(currentPath);
+    rmSync(currentPath);
+    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
+    assert.equal(existsSync(staleObjectPath), true, "GC skips a view without a current generation pointer");
+    writeFileSync(currentPath, currentBytes);
+
     const stagingPath = path.join(viewDir1, "generations", `${"d".repeat(64)}.staging`);
     mkdirSync(stagingPath);
     mkdirSync(path.dirname(staleObjectPath), { recursive: true });
@@ -1025,13 +1032,6 @@ test(
     mkdirSync(receiverStagingPath, { recursive: true });
     assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
     assert.equal(existsSync(staleObjectPath), true, "active receiver staging disables GC");
-
-    const currentPath = path.join(viewDir1, "current.json"),
-      currentBytes = readFileSync(currentPath);
-    rmSync(currentPath);
-    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
-    assert.equal(existsSync(staleObjectPath), true, "GC skips a view without a current generation pointer");
-    writeFileSync(currentPath, currentBytes);
 
     // 7. Shut down Center (go 100% offline): ALL hot & cold reads succeed locally!
     await closeCenter();
