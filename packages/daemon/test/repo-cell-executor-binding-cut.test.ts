@@ -711,8 +711,16 @@ function contextFor(
         }),
         ledgerMetadata: () => ({ repoId: "repository", generation: 1, revision: 3, storage: "sqlite" }),
         followerStatus: () => ({
-          git: { status: "pending", cut: null, commitSha: null },
-          worktree: { status: "pending", cut: null, commitSha: null },
+          git: {
+            status: "verified",
+            cut: { repoId: "repository", revision: 3, headDigest: "sha256:fixture" },
+            commitSha: "git-fixture",
+          },
+          worktree: {
+            status: "verified",
+            cut: { repoId: "repository", revision: 3, headDigest: "sha256:fixture" },
+            commitSha: "worktree-fixture",
+          },
         }),
       },
       projection: {
