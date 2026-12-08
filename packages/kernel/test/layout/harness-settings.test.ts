@@ -101,6 +101,27 @@ test("worktree setup steps round-trip as a block list and default to none", () =
   assert.doesNotMatch(cleared, /worktree:/u);
 });
 
+test("review routing settings round-trip allowlists and reject malformed node identifiers", () => {
+  const body = "settings:\n",
+    settings = readSettingsFacet(body),
+    routed = {
+      ...settings,
+      reviewRouting: {
+        ...settings.reviewRouting,
+        allowedReviewerNodes: ["reviewer-one", "reviewer-two"],
+        defaultAgent: "closeout-reviewer",
+        defaultInstance: "strong",
+      },
+    },
+    written = writeRepositorySettingsFacet(body, routed);
+  assert.deepEqual(readSettingsFacet(written).reviewRouting, routed.reviewRouting);
+  assert.match(written, /allowedReviewerNodes:\n/u);
+  assert.throws(
+    () => readSettingsFacet("settings:\n  reviewRouting:\n    allowedReviewerNodes: [../node]\n"),
+    /allowedReviewerNodes/u,
+  );
+});
+
 test("a reviewer authored at the pre-roles root key survives the first read and moves under roles on write", () => {
   const legacy = `${body}  defaultReviewer: closeout-reviewer\n`,
     read = readSettingsFacet(legacy);

@@ -163,6 +163,7 @@ export const settingValuePattern = "^[A-Za-z0-9][A-Za-z0-9/_.@-]*$";
  * whose whole subtree matches; any other path matches that exact file.
  */
 export const reviewPathReviewerEntryPattern = "^[a-z0-9][a-z0-9-]{0,62} [A-Za-z0-9.][A-Za-z0-9._/-]*$";
+export const reviewRoutingNodeIdPattern = "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$";
 export const settingsLocales = ["en-US", "zh-CN"] as const;
 export type SettingsLocale = (typeof settingsLocales)[number];
 export const reviewIndependenceLevels = ["execution", "principal"] as const;
@@ -334,6 +335,46 @@ export const SETTINGS_FIELD_DECLARATIONS = Object.freeze([
     group: "review-closeout",
     action: { field: "reviewIndependence", type: "string" },
     cli: { name: "--review-independence", kind: "single", enum: reviewIndependenceLevels },
+  }),
+  defineSettingsField({
+    path: ["reviewRouting", "allowedReviewerNodes"],
+    ownership: repository,
+    valueKind: "string-array",
+    defaultValue: Object.freeze([] as readonly string[]),
+    pattern: reviewRoutingNodeIdPattern,
+    uniqueItems: true,
+    description: "Fleet nodes allowed to receive automatic task reviews.",
+    effect: "A non-empty list routes submitted task reviews only to listed eligible nodes, queueing while offline.",
+    group: "review-closeout",
+    action: { field: "reviewRoutingAllowedReviewerNodes", type: "string-array" },
+    cli: { name: "--allowed-reviewer-node", kind: "repeated", regex: reviewRoutingNodeIdPattern },
+    yamlStyle: "block-list",
+  }),
+  defineSettingsField({
+    path: ["reviewRouting", "defaultAgent"],
+    ownership: repository,
+    valueKind: "string",
+    defaultValue: undefined,
+    optional: true,
+    pattern: settingValuePattern,
+    description: "Reviewer agent to prefer when dispatching to an allowed fleet node.",
+    effect: "The selected agent is used for automatic reviews routed by the fleet allowlist.",
+    group: "review-closeout",
+    action: { field: "reviewRoutingDefaultAgent", type: "string" },
+    cli: { name: "--review-routing-agent", kind: "single", regex: settingValuePattern },
+  }),
+  defineSettingsField({
+    path: ["reviewRouting", "defaultInstance"],
+    ownership: repository,
+    valueKind: "string",
+    defaultValue: undefined,
+    optional: true,
+    pattern: settingValuePattern,
+    description: "Runtime instance to prefer for automatic reviews routed by the fleet allowlist.",
+    effect: "The target node must report this instance enabled before a review is dispatched.",
+    group: "review-closeout",
+    action: { field: "reviewRoutingDefaultInstance", type: "string" },
+    cli: { name: "--review-routing-instance", kind: "single", regex: settingValuePattern },
   }),
   defineSettingsField({
     path: ["decisionReviewRequirement"],

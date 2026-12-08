@@ -185,6 +185,14 @@ export interface RepoCellBinding {
   readonly artifactKindResolver?: (kind: string) => string | null;
   /** Online directory facts resolved inside the center writer, never accepted from transport. */
   readonly taskClaimant?: TaskClaimant;
+  /** Center-selected reviewer placement derived from repository policy and authenticated fleet data. */
+  readonly reviewRoutingTarget?: {
+    readonly nodeId: string;
+    readonly agentId?: string;
+    readonly instanceId?: string;
+    readonly online: boolean;
+  };
+  readonly reviewRoutingRequired?: true;
   /** Repository-admin scope authorized by the read host for this request. */
   readonly personalReadScope?: { readonly personId: string; readonly teamIds: readonly string[] };
   readonly actor: ActorIdentity;

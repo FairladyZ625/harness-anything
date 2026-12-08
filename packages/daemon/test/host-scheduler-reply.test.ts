@@ -27,11 +27,16 @@ for (const kind of ["task-submit", "schedule-disable"]) {
           "probe",
           {
             status: () => ({ mode: "local", rootDir: "/unused" }),
+            read: async () => ({ settings: {} }),
             run: async () => receipt,
           },
         ],
       ]),
       binding: async () => ({ actor: { principal: { personId: "probe" }, executor: null }, source: "local" }),
+      code,
+      daemonErrorMessage,
+      diagnosticForError,
+      rejectHostAction,
       scheduleScheduler: {
         refresh: () => {
           refreshed += 1;

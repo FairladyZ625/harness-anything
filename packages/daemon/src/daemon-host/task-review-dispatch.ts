@@ -36,6 +36,7 @@ import { agentDeclaresExplicitModels } from "./agent-runtime-contract.ts";
 import { evaluateRepoCellAction } from "./repo-cell-authorization.ts";
 import { reviewDispatchKey, reviewResumeFallbackDispatchKey } from "./review-dispatch-key.ts";
 import { activeCutReviewDispatches, reviewDispatchGroupSettled } from "./review-dispatch-state.ts";
+import { dispatchReviewRouting, recordReviewRoutingAwait } from "./review-routing-dispatch.ts";
 
 export { reviewDispatchKey } from "./review-dispatch-key.ts";
 export { reviewDispatchPrompt };
@@ -1344,6 +1345,35 @@ export async function dispatchInReviewCutReview(
       ),
       warnings: [selection.reason],
     };
+  if (binding.reviewRoutingRequired && binding.reviewRoutingTarget) {
+    const routed = await dispatchReviewRouting({
+      cell,
+      taskId,
+      executionId: execution.executionId,
+      reviewerId: selection.seat.reviewerId,
+      reviewerSource: selection.seat.source,
+      binding,
+      enqueuePublication,
+      receipt,
+    });
+    return {
+      seat: selection.seat,
+      ...routed,
+    };
+  }
+  if (binding.reviewRoutingRequired) {
+    await recordReviewRoutingAwait(cell, taskId, binding, enqueuePublication);
+    const warning = `Task ${taskId} remains pending review because no allowed reviewer node is connected; it will not fall back to the submitter node.`;
+    return {
+      seat: selection.seat,
+      step: {
+        ...receipt,
+        outcome: "pending",
+        warnings: [...((receipt as { readonly warnings?: readonly string[] }).warnings ?? []), warning],
+      } as WriteReceiptDraft,
+      warnings: [warning],
+    };
+  }
   const placement = taskExecutionPlacement(cell, taskId, execution.executionId);
   if (placement.kind === "node") {
     const failure = recordedReviewFailureForCut(current.snapshot.task.reviewDispatchFailure, execution);

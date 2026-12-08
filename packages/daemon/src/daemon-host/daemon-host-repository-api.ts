@@ -101,6 +101,7 @@ import {
 import { removeFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { readPolicyMetadata } from "@harness-anything/application/queries";
 import { renderReplicaConfirmFailure, renderStuckRuntimeRecoveries } from "./runtime-recovery-watch.ts";
+import { resolveReviewRoutingBinding } from "./review-routing-node-resolution.ts";
 
 function isRepoCellReadMethod(method: DaemonGuiRpcReadMethod): method is RepoCellReadMethod {
   return (
@@ -1218,13 +1219,17 @@ export function createDaemonHostRepositoryApi(
           command.admission["remote-edge"] === "edge-replica" &&
           command.repoCellExecution === "query-only" &&
           mode === "remote-edge";
-        const serverBinding = await context.binding(
+        let serverBinding = await context.binding(
           rootDir,
           auth,
           undefined,
           command.commandClass === "repo-read" || mode === "remote-edge" ? undefined : repoId,
           edgeRead,
         );
+        if (action.kind === "task-submit") {
+          const settings = (await cell.read("repo.settings.read", {}, serverBinding, auth.connectionSignal)).settings;
+          serverBinding = await resolveReviewRoutingBinding(context, settings, serverBinding);
+        }
         if (
           !edgeRead &&
           (("repositoryRead" in command && command.repositoryRead === true) ||
