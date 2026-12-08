@@ -793,7 +793,12 @@ test("non-read protocol, Policy, receipt, residency, and entity catalogs close o
   // task_ea455c1073c11c23c40de1fafb: host-local CEO reset-session action (202 -> 203).
   // task_9e36029863da238e2854384992: Fleet disaster backup pull/restore (203 -> 205).
   // task_4e9b55c24da575cbf64ec8d3c9 adds admin task authority transfer (205 -> 206).
-  assert.equal(actionDeclarations.length, 206);
+  // task_bf961d768b4b3113b588f24b2f retires agent-run declaration per dec_6C9E3399972A2F06C046BA89DC/CH3 (206 -> 205).
+  assert.equal(actionDeclarations.length, 205);
+  assert.equal(
+    actionDeclarations.some(({ kind }) => kind === "agent-run"),
+    false,
+  );
   assert.equal(actionDeclarations.find(({ kind }) => kind === "task-transfer-owner")?.policyTier, "admin");
   for (const kind of ["task-escalate", "task-escalation-resolve", "edge-auto-upgrade"])
     assert.ok(
@@ -1015,7 +1020,6 @@ test("non-read protocol, Policy, receipt, residency, and entity catalogs close o
   }
   // Runtime launch, instance authentication, and PTY control live on the selected runtime host.
   for (const kind of [
-    "agent-run",
     "preset-run-start",
     "runtime-instance-login",
     "runtime-instance-logout",

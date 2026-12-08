@@ -948,7 +948,7 @@
   "views.repositories.centerExternalAddressSaving": "保存中…",
   "views.repositories.centerExternalAddressSaved": "中心服务地址已保存。",
   "views.repositories.centerCertificateTitle": "登录服务可达地址与证书",
-  "views.repositories.centerLoginAddressHint": "填写外部成员可访问的登录服务域名和端口。它们会用于邀请登录地址、Keycloak issuer 与证书 SAN；监听地址可以不同。更改登录域名会使旧登录会话重新认证。",
+  "views.repositories.centerLoginAddressHint": "填写外部成员可访问的登录服务域名和端口。它们会用于邀请登录地址、OIDC issuer 与证书 SAN；监听地址可以不同。更改登录域名会使旧登录会话重新认证。",
   "views.repositories.centerCertificateSelfSigned": "内网自签",
   "views.repositories.centerCertificateSelfSignedHint": "私有网络零配置。",
   "views.repositories.centerCertificateDomain": "我有域名证书",

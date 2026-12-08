@@ -602,7 +602,7 @@ export function createAccessServiceTab(host: KeycloakUiHost) {
           name="clientId"
           value="harness-center"
           readOnly
-          aria-label={t("identityAccess.clientId")}
+          aria-label={t("identityAccess.serviceClient")}
           className={INPUT}
         />
         <input
@@ -610,8 +610,8 @@ export function createAccessServiceTab(host: KeycloakUiHost) {
           name="clientSecret"
           type="password"
           autoComplete="new-password"
-          aria-label={t("identityAccess.clientSecret")}
-          placeholder={t("identityAccess.clientSecret")}
+          aria-label={t("identityAccess.serviceSecret")}
+          placeholder={t("identityAccess.serviceSecret")}
           className={INPUT}
         />
         <span className="self-start">

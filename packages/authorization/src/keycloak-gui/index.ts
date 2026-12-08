@@ -22,6 +22,7 @@ import type { OidcAuthApi } from "../gui/oidc-auth-contract.ts";
 import type { AccessScope } from "./access-model.js";
 export type { KeycloakUiHost } from "./ui-host.js";
 export type { AccessScope } from "./access-model.js";
+export type AuthorizationProviderUi = AuthorizationKeycloakUi;
 export interface AuthorizationKeycloakUi {
   readonly INPUT: string;
   readonly asRejection: (error: unknown) => AccessRejection;
@@ -105,3 +106,5 @@ export function createKeycloakUi(host: KeycloakUiHost): AuthorizationKeycloakUi 
     ...createAccessModel(host),
   };
 }
+/** Provider-neutral factory alias for GUI composition entrypoints. */
+export const createAuthorizationProviderUi = createKeycloakUi;

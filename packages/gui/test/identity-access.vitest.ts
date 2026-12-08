@@ -63,7 +63,7 @@ describe("IdentityAccessView", () => {
     );
     expect(container.textContent).toContain("ordinary-person");
     expect(container.textContent).toContain("https://center.example");
-    expect(container.textContent).not.toContain("尚未绑定 Keycloak");
+    expect(container.textContent).not.toContain("尚未绑定身份提供方");
     expect(container.querySelector('[data-testid="external-binding-form"]')).toBeNull();
   });
 
@@ -76,7 +76,7 @@ describe("IdentityAccessView", () => {
       }),
     );
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("center unavailable");
-    expect(container.textContent).not.toContain("尚未绑定 Keycloak");
+    expect(container.textContent).not.toContain("尚未绑定身份提供方");
     expect(container.querySelector('[data-testid="external-binding-form"]')).toBeNull();
   });
 
@@ -139,7 +139,7 @@ describe("IdentityAccessView", () => {
         bindingStatus: vi.fn(async () => ({ ok: true, configured: false })),
       }),
     );
-    expect(container.textContent).toContain("尚未绑定 Keycloak");
+    expect(container.textContent).toContain("尚未绑定身份提供方");
     const login = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("登录"));
     expect(login?.disabled).toBe(true);
   });
@@ -178,11 +178,12 @@ describe("IdentityAccessView", () => {
         ),
       }),
     );
-    expect(container.textContent).not.toContain("Keycloak");
+    expect(container.textContent).not.toContain("外部身份服务");
+    expect(container.textContent).not.toContain("身份提供方");
     await act(async () => resolveBinding({ ok: true, ready: true, mode: "builtin" }));
     await act(async () => undefined);
     expect(container.textContent).toContain("使用本机账号登录");
-    expect(container.textContent).not.toContain("使用 Keycloak 登录");
+    expect(container.textContent).not.toContain("外部身份服务");
   });
 
   it("does not claim Keycloak when the identity binding read fails", async () => {
@@ -193,7 +194,8 @@ describe("IdentityAccessView", () => {
         }),
       }),
     );
-    expect(container.textContent).not.toContain("Keycloak");
+    expect(container.textContent).not.toContain("外部身份服务");
+    expect(container.textContent).not.toContain("身份提供方");
   });
 
   it("invalidates the previous account when a later identity read fails", async () => {
@@ -565,7 +567,7 @@ describe("device identity modes", () => {
       (tab) => tab.textContent === "我的设备",
     );
     await act(async () => tab!.click());
-    expect(container.querySelector('[data-testid="devices-security-boundary"]')?.textContent).toContain("Keycloak");
+    expect(container.querySelector('[data-testid="devices-security-boundary"]')?.textContent).toContain("身份控制台");
     expect(container.querySelector('[data-testid="devices-empty"]')).not.toBeNull();
     expect(devices).toHaveBeenCalledOnce();
   });
