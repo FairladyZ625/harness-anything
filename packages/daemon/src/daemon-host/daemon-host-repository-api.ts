@@ -48,9 +48,9 @@ import {
   unbindDaemonRepo,
   updateDaemonConnection,
   updateDaemonRepo,
-  writeSourceNodeId,
   type WriteReceiptDraft,
 } from "@harness-anything/kernel";
+import { writeSourceNodeId } from "@harness-anything/kernel/internal/domain/write-source.ts";
 import {
   compileRepoRepositoryScaffold,
   compileRepoTaskPackage,

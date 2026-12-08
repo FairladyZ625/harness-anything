@@ -15,15 +15,22 @@ export function selectReviewRoutingNode(
 ): { readonly nodeId: string; readonly connected: boolean } | null {
   const routing = settings.reviewRouting;
   if (!routing || routing.allowedReviewerNodes.length === 0) return null;
-  for (const nodeId of routing.allowedReviewerNodes) {
+  const eligibleNode = (nodeId: string): ReviewRoutingNode | undefined => {
     const node = nodes.find((candidate) => candidate.nodeId === nodeId);
-    if (
-      node &&
+    return node &&
       node.reviewAllowed &&
       node.nodeId !== excludedNodeId &&
-      (!node.connected || !routing.defaultInstance || node.enabledInstances.includes(routing.defaultInstance))
-    )
-      return { nodeId: node.nodeId, connected: node.connected };
+      (!routing.defaultInstance || node.enabledInstances.includes(routing.defaultInstance))
+      ? node
+      : undefined;
+  };
+  for (const nodeId of routing.allowedReviewerNodes) {
+    const node = eligibleNode(nodeId);
+    if (node?.connected) return { nodeId: node.nodeId, connected: true };
+  }
+  for (const nodeId of routing.allowedReviewerNodes) {
+    const node = eligibleNode(nodeId);
+    if (node) return { nodeId: node.nodeId, connected: false };
   }
   return null;
 }
