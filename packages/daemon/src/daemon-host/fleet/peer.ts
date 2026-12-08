@@ -23,6 +23,7 @@ import {
 import { openWalReceiverGeneration, runWalReceiver } from "./walreceiver.ts";
 import {
   installReplicaGeneration,
+  collectReplicaContentObjects,
   readReplicaGeneration,
   replicaGenerationReaders,
   revokeReplicaView,
@@ -381,6 +382,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     // leaves superseded generations behind.
     await generations.discardStaging();
     await generations.collect();
+    await collectReplicaContentObjects(viewRoot);
     const current = readReplicaGeneration(viewRoot);
     opened = current ? openWalReceiverGeneration(current) : null;
     const target = {
@@ -548,6 +550,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     await failureReport;
     socket.destroy();
     await generations.collect();
+    await collectReplicaContentObjects(viewRoot);
   }
 }
 export async function runFleetWriteClient(options: FleetWriteClientOptions): Promise<FleetWriteClientResult> {

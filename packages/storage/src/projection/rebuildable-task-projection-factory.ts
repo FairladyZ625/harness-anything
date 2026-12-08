@@ -355,6 +355,7 @@ export interface TaskProjectionReaderFactoryOptions {
   readonly storage?: SqliteStorageBackendConfig;
   readonly rootDir: string;
   readonly projectionPath?: string;
+  readonly contentObjectRoots?: readonly string[];
   readonly now?: () => string;
   readonly readContentBlob?: EventStreamPort["readContentBlob"];
   readonly readEventsByRevisions?: EventStreamPort["readEventsByRevisions"];
@@ -394,7 +395,8 @@ export function makeTaskProjectionReader(
   requireSqliteBackend(options);
   const projectionPath = options.projectionPath ?? defaultLifecycleTaskProjectionPath(options.rootDir ?? ""),
     now = options.now ?? (() => new Date().toISOString()),
-    readContentBlob = options.readContentBlob ?? resolveContentBlobReader(projectionPath, options.rootDir),
+    readContentBlob =
+      options.readContentBlob ?? resolveContentBlobReader(projectionPath, options.rootDir, options.contentObjectRoots),
     readEventsByRevisions = options.readEventsByRevisions ?? resolveLedgerEventReader(projectionPath, options.rootDir);
   let publishedHead: ReturnType<EventStreamPort["readHead"]> = null;
   const readHead = () => publishedHead,

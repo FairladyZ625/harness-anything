@@ -99,6 +99,7 @@ export interface PromoteReplicaForSwitchoverInput {
   readonly repoId: string;
   readonly switchoverId: string;
   readonly replicaDatabasePath: string;
+  readonly replicaContentObjectRoot?: string;
   readonly replicaGeneration: number;
   readonly replicaPosition: ReplicationPosition;
   readonly expectedOldEpoch: number;
@@ -311,6 +312,7 @@ export async function promoteReplicaForSwitchover(
       databasePath: replicaDatabasePath,
       generation: input.replicaGeneration,
       readOnly: true,
+      contentObjectRoot: input.replicaContentObjectRoot,
     });
   let authority: ReturnType<typeof openPersistentWriterEpoch> | undefined;
   let stagingDirectory: string | undefined,
@@ -327,6 +329,7 @@ export async function promoteReplicaForSwitchover(
         input.repoId,
         input.replicaPosition,
         input.expectedFrozenCut,
+        input.replicaContentObjectRoot,
       ),
       activation = readGenerationThreeActivationAtPath(replicaDatabasePath, input.repoId);
     if (activation === null)
@@ -347,7 +350,9 @@ export async function promoteReplicaForSwitchover(
     } finally {
       sourceDatabase.close();
     }
-    const sourceObjects = path.join(path.dirname(replicaDatabasePath), "objects"),
+    const sourceObjects = input.replicaContentObjectRoot
+        ? path.dirname(input.replicaContentObjectRoot)
+        : path.join(path.dirname(replicaDatabasePath), "objects"),
       stagedObjects = path.join(stagingDirectory, "objects");
     if (localLedgerBackupFileSystem.exists(sourceObjects))
       localLedgerBackupFileSystem.copy(sourceObjects, stagedObjects, {
@@ -758,6 +763,7 @@ function verifyReplicaIntegrityAndBarrier(
   repoId: string,
   expectedPosition: ReplicationPosition,
   expectedFrozenCut: SwitchoverFrozenCut,
+  contentObjectRoot?: string,
 ): SwitchoverReplicaCut {
   const metadata = ledger.metadata(),
     position = ledger.replicationPosition(),
@@ -787,14 +793,13 @@ function verifyReplicaIntegrityAndBarrier(
       contentDigestsValid = false;
       continue;
     }
-    const objectPath = path.join(
-      path.dirname(ledger.databasePath),
-      "objects",
-      "sha256",
-      digest.slice(0, 2),
-      digest.slice(2),
-    );
-    if (!localLedgerBackupFileSystem.lstat(objectPath, { throwIfNoEntry: false })?.isFile()) {
+    const objectPaths = [contentObjectRoot, path.join(path.dirname(ledger.databasePath), "objects", "sha256")]
+        .filter((root): root is string => root !== undefined)
+        .map((root) => path.join(root, digest.slice(0, 2), digest.slice(2))),
+      objectPath = objectPaths.find((candidate) =>
+        localLedgerBackupFileSystem.lstat(candidate, { throwIfNoEntry: false })?.isFile(),
+      );
+    if (!objectPath) {
       contentDigestsValid = false;
       continue;
     }

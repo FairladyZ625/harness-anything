@@ -51,7 +51,7 @@ import { localSystemBinding, resolveBoundAccessToken } from "../daemon-host-bind
 import { readFleetCenterConfig } from "../fleet-center-config.ts";
 import { requireAuthorizedHostAction } from "../host-action-authorization.ts";
 import { oidcCenterSelections } from "../oidc-center-selection.ts";
-import { readReplicaGeneration } from "../../fleet-sync/fleet/replica-generation.ts";
+import { readReplicaGeneration, replicaObjectRoots } from "../../fleet-sync/fleet/replica-generation.ts";
 import { readReplicaHealth } from "../../fleet-sync/fleet/replica-health.ts";
 import type { FleetCenterRelocationOutcome } from "./center-relocation-command.ts";
 import {
@@ -752,6 +752,7 @@ async function runForwardSwitchoverCommand(
         repoId: activationInput.repoId,
         switchoverId: activationInput.switchoverId,
         replicaDatabasePath: targetReplica.generation.ledgerPath,
+        replicaContentObjectRoot: replicaObjectRoots(targetReplica.generation)[0],
         replicaGeneration: targetReplica.generation.metadata.ledgerGeneration,
         replicaPosition: targetReplica.generation.metadata.position,
         expectedOldEpoch: activationInput.expectedOldEpoch,
@@ -1309,6 +1310,7 @@ function resolveTargetReplicaInfo(
     repoId,
     generation: generation.metadata.ledgerGeneration,
     readOnly: true,
+    contentObjectRoot: replicaObjectRoots(generation)[0],
   });
   try {
     const position = ledger.replicationPosition(),

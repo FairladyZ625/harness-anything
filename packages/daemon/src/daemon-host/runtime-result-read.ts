@@ -1,5 +1,5 @@
 import { locateFleetMirrorView, type FleetMirrorView } from "./fleet-edge-mirror.ts";
-import { withReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
+import { replicaObjectRoots, withReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
 import { openSqliteEventStore } from "@harness-anything/storage";
 import { sha256Bytes } from "@harness-anything/kernel";
 import { readCanonicalRuntimeResult } from "@harness-anything/application/internal/queries/runtime-result-read.ts";
@@ -52,6 +52,7 @@ export function readEdgeViewBlobRange(
       repoId: generation.metadata.repoId,
       generation: generation.metadata.ledgerGeneration,
       readOnly: true,
+      contentObjectRoot: replicaObjectRoots(generation)[0],
     });
     try {
       const range = store.readContentObjectRange(sha256, offset, length);
@@ -85,6 +86,7 @@ function edgeObjectWithSchema(
       repoId: generation.metadata.repoId,
       generation: generation.metadata.ledgerGeneration,
       readOnly: true,
+      contentObjectRoot: replicaObjectRoots(generation)[0],
     });
     try {
       const bytes = store.readContentObject(sha256);

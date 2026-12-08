@@ -3,7 +3,11 @@ import { statSync, watch } from "node:fs";
 import { makeTaskProjectionReader } from "@harness-anything/storage";
 import { type EdgeReadFreshness, type TaskProjectionQueries } from "@harness-anything/kernel";
 import { locateFleetMirrorView, fleetMirrorViewAtProjection, type FleetMirrorView } from "./fleet-edge-mirror.ts";
-import { withReplicaGeneration, type ReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
+import {
+  replicaObjectRoots,
+  withReplicaGeneration,
+  type ReplicaGeneration,
+} from "../fleet-sync/fleet/replica-generation.ts";
 import {
   activeReplicaSyncProgress,
   formatReplicaSyncProgressHint,
@@ -59,7 +63,11 @@ export function withEdgeReadModel<T>(
     const owner = generation.metadata.readerProfile;
     if (!owner?.personId || owner.personId !== input.principalId || owner.nodeId !== input.nodeId)
       throw new EdgeReadError("authorization_denied", "Only the admitted node owner may read this replica.");
-    const reader = makeTaskProjectionReader({ rootDir: generation.rootDir, projectionPath: generation.projectionPath });
+    const reader = makeTaskProjectionReader({
+      rootDir: generation.rootDir,
+      projectionPath: generation.projectionPath,
+      contentObjectRoots: replicaObjectRoots(generation),
+    });
     try {
       return reader.withSession((projection) => {
         const view = fleetMirrorViewAtProjection(viewDir, input.repoId, generation, projection, {

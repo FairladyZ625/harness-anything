@@ -94,6 +94,8 @@ const mirrorHead = (ledgerPath: string): number => {
     }
     return false;
   },
+  sharedObjectRoot = (generationDir: string) =>
+    path.join(path.dirname(path.dirname(generationDir)), "objects", "sha256"),
   taskListDigest = (reader: ReturnType<typeof makeTaskProjectionReader>) =>
     reader.withSession((queries) =>
       queries
@@ -223,7 +225,7 @@ test("three process-level edges hold one consistent mirror of every center read"
     reader.close();
     // The whole-repo package carries authored content objects, not only ledger rows.
     assert.ok(
-      containsBytes(String(installed.generationDir), noteBytes),
+      containsBytes(sharedObjectRoot(String(installed.generationDir)), noteBytes),
       `edge ${edges[index]!.nodeId} mirror holds the seeded note bytes`,
     );
   }
@@ -271,8 +273,14 @@ test("three process-level edges hold one consistent mirror of every center read"
       ),
     ),
   );
-  assert.ok(containsBytes(String(installs[0]!.generationDir), edgeNote), "edge-one received the submitted object");
-  assert.ok(containsBytes(String(installs[2]!.generationDir), edgeNote), "edge-three received the submitted object");
+  assert.ok(
+    containsBytes(sharedObjectRoot(String(installs[0]!.generationDir)), edgeNote),
+    "edge-one received the submitted object",
+  );
+  assert.ok(
+    containsBytes(sharedObjectRoot(String(installs[2]!.generationDir)), edgeNote),
+    "edge-three received the submitted object",
+  );
   // An agent dispatch from an edge is one canonical runtime event, mirrored once everywhere.
   // 待对齐: runtime 派工帧按 A 分片 protocol 落地核对;事件唯一性以 runtimeSessionId 计数。
   // Dispatch identities are derived from the repository dispatch key.

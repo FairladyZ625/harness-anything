@@ -37,6 +37,7 @@ import {
 import type { BaseBackupMetadata } from "@harness-anything/storage";
 import {
   prepareStagingDirectory,
+  replicaSharedObjectRoot,
   removeStagingDirectory,
   type ReplicaGeneration,
 } from "../../fleet-sync/fleet/replica-generation.ts";
@@ -46,19 +47,23 @@ import { REPOINT_RESUME_ONLY } from "./repoint-lineage.ts";
 
 /** The receiver owns the only mutable ledger handle; projection application is the center's implementation. */
 export function openWalReceiverGeneration(generation: ReplicaGeneration) {
+  const sharedObjectRoot =
+    generation.contentObjectRoot ?? replicaSharedObjectRoot(path.dirname(path.dirname(generation.rootDir)));
   const store = openReplicaStore({
     databasePath: generation.ledgerPath,
     repoId: generation.metadata.repoId,
     generation: generation.metadata.ledgerGeneration,
+    contentObjectRoot: sharedObjectRoot,
   });
   try {
     const model = openReplicaProjection({
         ...generation,
         repoId: generation.metadata.repoId,
         generation: generation.metadata.ledgerGeneration,
+        contentObjectRoots: [sharedObjectRoot, path.join(path.dirname(generation.ledgerPath), "objects", "sha256")],
       }),
       projection = model.projection;
-    const objectRoot = path.join(path.dirname(generation.ledgerPath), "objects", "sha256");
+    const objectRoot = sharedObjectRoot;
     return {
       position: store.position,
       apply: (commit: ReplicationCommit<Iterable<SqliteEventRow>>) => store.apply(commit, []),
@@ -186,9 +191,10 @@ async function receiveBytes(
 }
 
 function findExistingObjectPaths(viewRoot: string): readonly string[] {
+  const sharedRoot = replicaSharedObjectRoot(viewRoot);
   const generationsDir = path.join(viewRoot, "generations");
-  if (!existsSync(generationsDir)) return [];
-  const roots: string[] = [];
+  const roots: string[] = existsSync(sharedRoot) ? [sharedRoot] : [];
+  if (!existsSync(generationsDir)) return roots;
   for (const genEntry of readdirSync(generationsDir, { withFileTypes: true })) {
     if (!genEntry.isDirectory()) continue;
     const storeGensDir = path.join(generationsDir, genEntry.name, BASE_BACKUP_ARCHIVE_ROOT, "store", "generations");

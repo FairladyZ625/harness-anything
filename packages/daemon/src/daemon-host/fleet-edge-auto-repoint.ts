@@ -4,7 +4,7 @@ import path from "node:path";
 import { checkServerIdentity, connect as tlsConnect, type DetailedPeerCertificate, type TLSSocket } from "node:tls";
 import { evaluateEdgeAutoRepointTarget } from "@harness-anything/kernel/internal/domain/center-switchover.ts";
 import { openSqliteEventStore, type CenterMovedDetails } from "@harness-anything/storage";
-import { readReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
+import { readReplicaGeneration, replicaObjectRoots } from "../fleet-sync/fleet/replica-generation.ts";
 import { recordReplicaHealth, replicaFailure } from "../fleet-sync/fleet/replica-health.ts";
 import {
   FleetEdgeConfigError,
@@ -105,6 +105,7 @@ export async function autoRepointFleetEdgeOnCenterMovedInsideFence(
     repoId: input.repoId,
     generation: generation.metadata.ledgerGeneration,
     readOnly: true,
+    contentObjectRoot: replicaObjectRoots(generation)[0],
   });
   let ledgerEpoch: number;
   try {

@@ -2,7 +2,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -30,7 +39,12 @@ import {
   type ReplicationFrame,
   type ReplicationPeer,
 } from "../src/fleet-sync/fleet/protocol.ts";
-import { installReplicaGeneration, readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
+import {
+  collectReplicaContentObjects,
+  installReplicaGeneration,
+  readReplicaGeneration,
+  replicaSharedObjectRoot,
+} from "../src/fleet-sync/fleet/replica-generation.ts";
 import { runWalReceiver, type ReplicationTarget } from "../src/daemon-host/fleet/walreceiver.ts";
 import { runWalSender, type ReplicationSource } from "../src/daemon-host/fleet/walsender.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center-listener.ts";
@@ -975,6 +989,51 @@ test(
     assert.equal(prefetched.fetchedCount, 1);
     assert.equal(prefetched.fetchedBytes, seeded.coldBody2.length);
     assert.equal(prefetched.remainingMissing, 0);
+
+    const sharedObjects = replicaSharedObjectRoot(viewDir1),
+      staleBytes = Buffer.from("unreferenced shared object"),
+      staleSha = sha256(staleBytes),
+      staleObjectPath = path.join(sharedObjects, staleSha.slice(0, 2), staleSha.slice(2)),
+      graceBytes = Buffer.from("recent unreferenced object"),
+      graceSha = sha256(graceBytes),
+      graceObjectPath = path.join(sharedObjects, graceSha.slice(0, 2), graceSha.slice(2));
+    mkdirSync(path.dirname(staleObjectPath), { recursive: true });
+    writeFileSync(staleObjectPath, staleBytes);
+    utimesSync(staleObjectPath, 1_500_000_000, 1_500_000_000);
+    mkdirSync(path.dirname(graceObjectPath), { recursive: true });
+    writeFileSync(graceObjectPath, graceBytes);
+    const gcNow = Date.parse("2026-12-08T00:00:00.000Z");
+    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 1);
+    assert.equal(existsSync(staleObjectPath), false, "unreferenced objects past the grace window are removed");
+    assert.equal(existsSync(graceObjectPath), true, "recent unreferenced objects stay within the grace window");
+    assert.equal(
+      existsSync(path.join(sharedObjects, seeded.hotSha.slice(0, 2), seeded.hotSha.slice(2))),
+      true,
+      "objects referenced by the current ledger survive GC",
+    );
+
+    const currentPath = path.join(viewDir1, "current.json"),
+      currentBytes = readFileSync(currentPath);
+    writeFileSync(staleObjectPath, staleBytes);
+    utimesSync(staleObjectPath, 1_500_000_000, 1_500_000_000);
+    rmSync(currentPath);
+    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
+    assert.equal(existsSync(staleObjectPath), true, "GC skips a view without a current generation pointer");
+    writeFileSync(currentPath, currentBytes);
+
+    const stagingPath = path.join(viewDir1, "generations", `${"d".repeat(64)}.staging`);
+    mkdirSync(stagingPath);
+    mkdirSync(path.dirname(staleObjectPath), { recursive: true });
+    writeFileSync(staleObjectPath, staleBytes);
+    utimesSync(staleObjectPath, 1_500_000_000, 1_500_000_000);
+    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
+    assert.equal(existsSync(staleObjectPath), true, "an active generation staging directory disables GC");
+    rmdirSync(stagingPath);
+
+    const receiverStagingPath = path.join(viewDir1, "staging", "snapshots", "active");
+    mkdirSync(receiverStagingPath, { recursive: true });
+    assert.equal(await collectReplicaContentObjects(viewDir1, { nowMs: gcNow }), 0);
+    assert.equal(existsSync(staleObjectPath), true, "active receiver staging disables GC");
 
     // 7. Shut down Center (go 100% offline): ALL hot & cold reads succeed locally!
     await closeCenter();
