@@ -291,41 +291,50 @@ partitionedTest("an AuthorizationPort decision for another action does not autho
   );
 });
 
-const rewriteRows = ["agent-run", "runtime-batch", "edge-join"];
+const canonicalAliasRows = ["agent-run", "runtime-batch", "edge-join"];
 
-partitionedTest("a kind-rewrite route is traced against the kind it actually authorizes", (t) => {
-  // dec_2BF45FF7E52020380F5F35CE2D/CH6: agent-run and runtime-batch are authorized as runtime-run.
-  // Removing that decision's denial exit turns both red even though the declaration still stands.
-  const today = { today: "2026-11-07" };
+partitionedTest("former kindRewrite routes authorize without rewrite debt", (t) => {
+  const descriptors = new Map(inputs.descriptors.map((descriptor) => [descriptor.id, descriptor]));
+  assert.equal(descriptors.get("agent-run")?.actionKind, "runtime-run");
+  assert.equal(descriptors.get("runtime-batch")?.actionKind, undefined);
+  assert.equal(descriptors.get("edge-join")?.actionKind, "rbac-bootstrap");
+  for (const id of canonicalAliasRows)
+    assert.equal(descriptors.get(id)?.kindRewrite, undefined, `${id}: rewrite removed`);
   const dir = repoRoot,
     mutation = sourceCopy(t);
-  for (const id of rewriteRows) assert.ok(rows(dir, rewriteRows, undefined, today)[id].ok, `${id}: green`);
-  const restore = edit(
+  const restoreRuntime = edit(
     mutation,
     "packages/daemon/src/daemon-host/repo-cell-authorization.ts",
     'if (authorizationDecision.outcome === "denied")\n    throw cellCodedError(\n      "authorization_denied",\n      authorizationDecision.nextActions.join(" ") || `${input.action.kind} requires repository write authority.`,',
     'if (authorizationDecision.outcome === "denied")\n    void cellCodedError(\n      "authorization_denied",\n      authorizationDecision.nextActions.join(" ") || `${input.action.kind} requires repository write authority.`,',
   );
-  const mutated = rows(mutation, ["agent-run", "runtime-batch"], undefined, today);
+  const restoreBatch = edit(
+    mutation,
+    "packages/daemon/src/daemon-host/host-action-authorization.ts",
+    'if (decision.outcome === "denied")\n    throw Object.assign(',
+    'if (decision.outcome === "denied")\n    void Object.assign(',
+  );
+  const mutated = rows(mutation, ["agent-run", "runtime-batch"]);
   assert.equal(mutated["agent-run"].ok, false);
   assert.equal(mutated["runtime-batch"].ok, false);
-  restore();
-  const restored = rows(dir, rewriteRows, undefined, today);
-  for (const id of rewriteRows) assert.ok(restored[id].ok, `${id}: restored green`);
+  restoreBatch();
+  restoreRuntime();
+  const restored = rows(dir, canonicalAliasRows);
+  for (const id of canonicalAliasRows) assert.ok(restored[id].ok, `${id}: restored green`);
 });
 
-partitionedTest("a kind-rewrite declaration turns red after its expiry date", () => {
-  const before = rows(repoRoot, rewriteRows, undefined, { today: "2026-12-07" }),
-    after = rows(repoRoot, rewriteRows, undefined, { today: "2026-12-08" });
-  for (const id of rewriteRows) {
-    assert.ok(before[id].ok, `${id}: green through its expiry day`);
-    assert.equal(after[id].ok, false, `${id}: red the day after expiry`);
-    assert.match(after[id].violations.join("; "), /kindRewrite expired on 2026-12-07/);
-  }
+partitionedTest("the expired rewrite debt is absent from all three routes", () => {
+  for (const id of canonicalAliasRows)
+    assert.equal(inputs.descriptors.find((descriptor) => descriptor.id === id)?.kindRewrite, undefined, id);
 });
 
 partitionedTest("a kind-rewrite declaration must cite an indexed decision and owner task", () => {
-  const valid = inputs.descriptors.find((descriptor) => descriptor.id === "agent-run").kindRewrite;
+  const valid = {
+    authorizedKind: "runtime-run",
+    sourceDecision: "dec_2BF45FF7E52020380F5F35CE2D/CH6",
+    ownerTask: "task_0db67484d039c6f44bb815ba7c",
+    expires: "2026-12-07",
+  };
   assert.deepEqual(kindRewriteViolations(valid, "2026-11-07"), []);
   assert.match(
     kindRewriteViolations({ ...valid, sourceDecision: "dec_00000000000000000000000000/CH1" }, "2026-11-07").join(),
@@ -459,7 +468,7 @@ partitionedTest("an equivalent prepared publication written as a function expres
   assert.ok(traced.ok, traced.violations.join("; "));
 });
 
-partitionedTest("edge-join is red once its daemon-repo-register denial no longer exits", (t) => {
+partitionedTest("edge-join is red once its rbac-bootstrap denial no longer exits", (t) => {
   threeStage(t, ["edge-join"], (dir) =>
     edit(
       dir,
@@ -1261,7 +1270,7 @@ partitionedTest(
     const byRewriteId = auditDurableActionAuthorization(repoRoot, inputs, { only: ["edge-join"] });
     assert.deepEqual(
       byRewriteId.rows.map((row) => [row.id, row.kind, row.ok]),
-      [["edge-join", "daemon-repo-register", true]],
+      [["edge-join", "rbac-bootstrap", true]],
     );
     assert.ok(byRewriteId.sourceRows.length > 0);
     assert.ok(byRewriteId.sourceRows.every((row) => row.route === "edge-join" && row.ok));
@@ -1272,10 +1281,7 @@ partitionedTest(
     });
     assert.deepEqual(
       byRewriteAuthorizedKind.rows.map((row) => [row.id, row.kind, row.ok]).sort((a, b) => a[0].localeCompare(b[0])),
-      [
-        ["daemon-repo-register", "daemon-repo-register", true],
-        ["edge-join", "daemon-repo-register", true],
-      ],
+      [["daemon-repo-register", "daemon-repo-register", true]],
     );
     assert.ok(byRewriteAuthorizedKind.sourceRows.length > 0);
     assert.ok(byRewriteAuthorizedKind.sourceRows.every((row) => row.route === "daemon-repo-register" && row.ok));
