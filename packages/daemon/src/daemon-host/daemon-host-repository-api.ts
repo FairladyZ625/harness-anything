@@ -102,6 +102,8 @@ import { removeFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { readPolicyMetadata } from "@harness-anything/application/queries";
 import { renderReplicaConfirmFailure, renderStuckRuntimeRecoveries } from "./runtime-recovery-watch.ts";
 import { resolveReviewRoutingBinding } from "./review-routing-node-resolution.ts";
+import { nodeMaterializationPolicyForMode } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
+import { readLocalState } from "./repo-cell-settings-state.ts";
 
 function isRepoCellReadMethod(method: DaemonGuiRpcReadMethod): method is RepoCellReadMethod {
   return (
@@ -1245,6 +1247,12 @@ export function createDaemonHostRepositoryApi(
             signal: auth.connectionSignal,
           });
         const resolvedAction = await resolveVerticalKindCommandAction(cell, action as RepoTaskAction);
+        const previousNodeMaterializationPolicy =
+          mode === "remote-edge" &&
+          resolvedAction.kind === "settings-update" &&
+          resolvedAction.taskMaterializationPolicy !== undefined
+            ? readLocalState(rootDir, nodeMaterializationPolicyForMode(mode)).value.nodeTaskMaterializationPolicy
+            : undefined;
         if (mode === "remote-edge" && resolvedAction.kind === "doc-materialize")
           return await materializeFleetEdgeDocuments({
             userRoot: context.input.userRoot,
@@ -1293,6 +1301,7 @@ export function createDaemonHostRepositoryApi(
             binding: serverBinding,
             action: resolvedAction,
             receipt,
+            previousPolicy: previousNodeMaterializationPolicy ?? nodeMaterializationPolicyForMode("remote-edge"),
           });
         if (
           (command.commandClass !== "repo-read" &&

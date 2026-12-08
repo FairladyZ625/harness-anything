@@ -31,6 +31,7 @@ export function reconcileFleetNodeMaterialization(input: {
   readonly binding: RepoCellBinding;
   readonly action: RepoTaskAction;
   readonly receipt: WriteReceipt;
+  readonly previousPolicy: import("@harness-anything/kernel/internal/domain/task-wip-policy.ts").NodeTaskMaterializationPolicy;
 }): WriteReceipt {
   const replica = edgeReplica(input.userRoot, input.repoId, input.binding);
   // A preference may precede the first join/backup; every later pull reads the same local setting.
@@ -39,6 +40,7 @@ export function reconcileFleetNodeMaterialization(input: {
   return withEdgeReadModel(replica, (projection, _frame, view, generation) => {
     const result = materializeFleetMirrorView(input.rootDir, view, projection, generation, {
       request: { reconcileNodePolicy: true },
+      previousPolicy: input.previousPolicy,
     });
     return result.dirtyPaths.length === 0
       ? input.receipt

@@ -180,7 +180,7 @@
         "order": 518
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-mirror.ts#materializeFleetMirrorView.requirePreviousPaths:c3638a733b6e762e85a75716a06ffd60",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-mirror.ts#materializeFleetMirrorView.result.requirePreviousPaths:c3638a733b6e762e85a75716a06ffd60",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
