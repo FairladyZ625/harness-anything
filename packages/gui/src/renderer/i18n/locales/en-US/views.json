@@ -2320,5 +2320,14 @@
   "views.work.filterNode": "Filter works by node",
   "views.work.allMembers": "All members",
   "views.work.allNodes": "All nodes",
-  "views.work.meOption": "Me ({name})"
+  "views.work.meOption": "Me ({name})",
+  "views.settingsView.reviewRoutingAllowedReviewerNodesLabel": "Allowed reviewer nodes",
+  "views.settingsView.reviewRoutingAllowedReviewerNodesDescription": "Fleet nodes allowed to receive automatic task reviews.",
+  "views.settingsView.reviewRoutingAllowedReviewerNodesEffect": "A non-empty list routes submitted task reviews only to listed eligible nodes, queueing while offline.",
+  "views.settingsView.reviewRoutingDefaultAgentLabel": "Default routed reviewer agent",
+  "views.settingsView.reviewRoutingDefaultAgentDescription": "Reviewer agent to prefer when dispatching to an allowed fleet node.",
+  "views.settingsView.reviewRoutingDefaultAgentEffect": "The selected agent is used for automatic reviews routed by the fleet allowlist.",
+  "views.settingsView.reviewRoutingDefaultInstanceLabel": "Default routed review instance",
+  "views.settingsView.reviewRoutingDefaultInstanceDescription": "Runtime instance to prefer for automatic reviews routed by the fleet allowlist.",
+  "views.settingsView.reviewRoutingDefaultInstanceEffect": "The target node must report this instance enabled before a review is dispatched."
 }

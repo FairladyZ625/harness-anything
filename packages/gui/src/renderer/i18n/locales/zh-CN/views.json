@@ -2320,5 +2320,14 @@
   "views.work.filterNode": "按节点筛选工作",
   "views.work.allMembers": "全部成员",
   "views.work.allNodes": "全部节点",
-  "views.work.meOption": "我 ({name})"
+  "views.work.meOption": "我 ({name})",
+  "views.settingsView.reviewRoutingAllowedReviewerNodesLabel": "允许接收评审的节点",
+  "views.settingsView.reviewRoutingAllowedReviewerNodesDescription": "允许接收自动任务评审的机群节点白名单。",
+  "views.settingsView.reviewRoutingAllowedReviewerNodesEffect": "列表非空时，已提交的任务评审仅路由至列表内符合条件的节点，节点离线时排队等待。",
+  "views.settingsView.reviewRoutingDefaultAgentLabel": "默认路由评审 Agent",
+  "views.settingsView.reviewRoutingDefaultAgentDescription": "向白名单机群节点派发评审时优先选用的评审 Agent。",
+  "views.settingsView.reviewRoutingDefaultAgentEffect": "按机群白名单路由的自动评审会优先使用所选 Agent。",
+  "views.settingsView.reviewRoutingDefaultInstanceLabel": "默认路由评审实例",
+  "views.settingsView.reviewRoutingDefaultInstanceDescription": "按机群白名单路由自动评审时优先选用的运行时实例。",
+  "views.settingsView.reviewRoutingDefaultInstanceEffect": "目标节点必须先上报该实例已启用，才会派发评审。"
 }
