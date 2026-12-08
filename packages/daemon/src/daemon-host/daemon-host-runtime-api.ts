@@ -35,11 +35,13 @@ import {
   type RuntimeInstanceAccountCut,
 } from "@harness-anything/kernel";
 import {
-  effectiveResidentCeoApprovalGate,
-  effectiveResidentCeoExecutionPolicy,
+  effectiveResidentCeoProposalActionKind,
+  explainResidentCeoProposalBlock,
   isResidentCeoApprovalGateMode,
   isResidentCeoExecutionPolicy,
   isResidentCeoHistoryCauseFilter,
+  isResidentCeoMode,
+  summarizeResidentCeoEffectivePermissions,
   type ResidentCeoProposalStatus,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import { catalogRereadReceipt } from "./gui-catalog.ts";
@@ -81,7 +83,11 @@ import {
   type RuntimeOrchestrationContext,
 } from "./runtime-orchestration.ts";
 import { buildResidentCeoHumanChatPrompt } from "./resident-ceo-action-executor.ts";
-import { formatResidentCeoHistorySummary, formatResidentCeoProposalsSummary } from "./resident-ceo-delegation.ts";
+import {
+  formatResidentCeoHistorySummary,
+  formatResidentCeoProposalsSummary,
+  formatResidentCeoStatusSummary,
+} from "./resident-ceo-delegation.ts";
 import { createResidentCeoRuntimeController, type ResidentCeoRestoreOptions } from "./resident-ceo-runtime.ts";
 import { parseResidentCeoTrustedSendersPayload } from "./resident-ceo-ha-broker.ts";
 
@@ -217,31 +223,32 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       });
       if (operation === "status") {
         const watcher = residentCeoRuntime.inspectWatcher(repoId, principalPersonId, saved);
-        const pendingProposals = (saved?.proposals ?? []).filter((entry) => entry.status === "pending_approval").length;
-        const gate = saved ? effectiveResidentCeoApprovalGate(saved) : null;
-        const gateText =
-          gate === null
-            ? ""
-            : gate.mode === "off"
-              ? " · gate=off"
-              : ` · gate=${gate.mode}${gate.providerId ? `(${gate.providerId})` : ""}@${gate.minConfidence}`;
-        const trustedText =
-          saved?.trustedSenders && saved.trustedSenders.length > 0
-            ? ` · trusted=${saved.trustedSenders.map((entry) => `${entry.personId}=${entry.trust}`).join(",")}`
-            : "";
-        const statusHeadline = !saved
-          ? "Resident CEO is not configured."
-          : saved.status === "running" && !watcher.active
-            ? `degraded (watcher=${watcher.state}${watcher.lastErrorCode ? `: ${watcher.lastErrorCode}` : ""})`
-            : saved.status;
         return {
-          ...receipt(
-            saved,
-            saved
-              ? `${statusHeadline} · ${saved.runtimeInstanceId} · ${saved.model} · ${saved.heartbeatIntervalSec === 0 ? "0s (event-only)" : `${saved.heartbeatIntervalSec}s`} · policy=${effectiveResidentCeoExecutionPolicy(saved)}${gateText}${trustedText}${pendingProposals > 0 ? ` · pendingProposals=${pendingProposals}` : ""}${saved.lastWake ? `\nLast wake: ${saved.lastWake.cause} · ${saved.lastWake.status} · ${saved.lastWake.requestedAt}` : ""}${!watcher.active && saved.status === "running" && watcher.lastErrorMessage ? `\nWatcher diagnostic: ${watcher.lastErrorMessage}` : ""}`
-              : "Resident CEO is not configured.",
-          ),
+          ...receipt(saved, formatResidentCeoStatusSummary(saved, watcher)),
           watcher: watcher as unknown as JsonObject,
+          ...(saved
+            ? {
+                effectivePermissions: summarizeResidentCeoEffectivePermissions(saved) as unknown as JsonObject,
+                pendingProposals: (saved.proposals ?? [])
+                  .filter((entry) => entry.status === "pending_approval")
+                  .map((entry) => {
+                    const block = explainResidentCeoProposalBlock(saved, entry);
+                    return {
+                      proposalId: entry.proposalId,
+                      fromPersonId: entry.fromPersonId,
+                      actionKind: effectiveResidentCeoProposalActionKind(entry),
+                      ...(entry.haCommand
+                        ? { command: entry.haCommand.command, riskTier: entry.haCommand.riskTier }
+                        : {}),
+                      blockReason: block.code,
+                      blockSummary: block.summary,
+                      requiredTrust: block.requiredTrust,
+                      senderTrust: block.currentSenderTrust,
+                      remedy: block.remedy,
+                    };
+                  }) as unknown as JsonObject[],
+              }
+            : {}),
         };
       }
       if (saved?.repoId !== undefined && saved.repoId !== repoId)
@@ -291,8 +298,18 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           ? await service.listProposals(principalPersonId, statusFilter ? { status: statusFilter } : undefined, repoId)
           : [];
         return {
-          ...receipt(saved, formatResidentCeoProposalsSummary(proposals)),
+          ...receipt(saved, formatResidentCeoProposalsSummary(proposals, saved)),
           proposals: proposals as unknown as JsonObject[],
+          ...(saved
+            ? {
+                pendingProposalBlocks: proposals
+                  .filter((entry) => entry.status === "pending_approval")
+                  .map((entry) => ({
+                    proposalId: entry.proposalId,
+                    ...explainResidentCeoProposalBlock(saved, entry),
+                  })) as unknown as JsonObject[],
+              }
+            : {}),
         };
       }
       if (operation === "config") {
@@ -305,6 +322,12 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
         const instance = context.instances.list().find((entry) => entry.instanceId === runtimeInstanceId);
         if (!instance?.enabled || !instance.models.includes(model))
           throw context.hostCodedError("invalid_field", "Select an enabled runtime instance and one of its models.");
+        const mode = payload.mode;
+        if (mode !== undefined && !isResidentCeoMode(mode))
+          throw context.hostCodedError("invalid_field", "mode must be advisory, supervised, or autonomous.");
+        const clearSenders = payload.clearSenders;
+        if (clearSenders !== undefined && typeof clearSenders !== "boolean")
+          throw context.hostCodedError("invalid_field", "clearSenders must be a boolean.");
         const executionPolicy = payload.executionPolicy;
         if (executionPolicy !== undefined && !isResidentCeoExecutionPolicy(executionPolicy))
           throw context.hostCodedError("invalid_field", "executionPolicy must be advisory-only or approval-gated.");
@@ -349,9 +372,17 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
         )
           throw context.hostCodedError("invalid_field", "gateMinConfidence must be a finite number in (0, 1].");
         const hasGateUpdate = gateMode !== undefined || gateProviderId !== undefined || gateMinConfidence !== undefined;
+        const inferredGateMode =
+          gateMode ??
+          (mode === "autonomous" &&
+          gateProviderId !== undefined &&
+          gateProviderId !== null &&
+          (trustedSenders === undefined || trustedSenders.length === 0)
+            ? "auto-promote"
+            : (saved?.approvalGate?.mode ?? "off"));
         const approvalGate = hasGateUpdate
           ? {
-              mode: gateMode ?? saved?.approvalGate?.mode ?? "off",
+              mode: inferredGateMode,
               ...(gateProviderId !== undefined
                 ? { providerId: gateProviderId }
                 : saved?.approvalGate?.providerId !== undefined
@@ -377,6 +408,8 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             ? { sessionMaxInputTokens: payload.sessionMaxInputTokens }
             : {}),
           ...(typeof payload.sessionMaxTurns === "number" ? { sessionMaxTurns: payload.sessionMaxTurns } : {}),
+          ...(mode === undefined ? {} : { mode }),
+          ...(clearSenders === undefined ? {} : { clearSenders }),
           ...(executionPolicy === undefined ? {} : { executionPolicy }),
           ...(payload.defaultWorkId === null || typeof payload.defaultWorkId === "string"
             ? { defaultWorkId: payload.defaultWorkId }
@@ -389,7 +422,18 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
           ...(approvalGate === undefined ? {} : { approvalGate }),
         });
         if (profile.status === "running") residentCeoRuntime.startWatcher(repoId, principalPersonId);
-        return receipt(profile, "Resident CEO configuration saved.");
+        const perms = summarizeResidentCeoEffectivePermissions(profile);
+        const senderSummary =
+          perms.senders.length > 0
+            ? perms.senders
+                .map((s) => `${s.personId}=${s.trust}${s.source === "auto-approve-legacy" ? "(auto-approve)" : ""}`)
+                .join(",")
+            : "none";
+        const warningSuffix = perms.warnings.length > 0 ? `\nWarning: ${perms.warnings.join(" ")}` : "";
+        return receipt(
+          profile,
+          `Resident CEO configuration saved (mode=${perms.mode}, policy=${perms.executionPolicy}, owner=${perms.owner.personId}=${perms.owner.trust}, trusted=${senderSummary}).${warningSuffix}`,
+        );
       }
       if (operation === "start") {
         const profile = await service.start(principalPersonId, repoId);

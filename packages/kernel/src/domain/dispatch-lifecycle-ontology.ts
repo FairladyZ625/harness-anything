@@ -1000,6 +1000,76 @@ export const daemonResidentCeoPolicySources = [
     "daemonResidentCeo",
     "Daemon Resident CEO wire validation preserves optional session-rotation metadata types.",
   ],
+  [
+    "policy:packages/application:packages/application/src/resident-ceo.ts#makeResidentCeoService.recordProposal:d1757878d7c28188dbcd8257b1f27d5e",
+    "residentCeoApprovalGate",
+    "Resident CEO secondary-guard mode rejects non-allowlisted senders (checking merged autoApproveSenders and trustedSenders).",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#residentCeoRequiredTrustForRiskTier:3ed518cb66e40ac7b88e390565dffc2e",
+    "residentCeoTieredActions",
+    "Resident CEO requires at least delegation-only trust for read_only HA commands.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#residentCeoRequiredTrustForRiskTier:53417e9a5ea59c25fce4b53be14995b7",
+    "residentCeoTieredActions",
+    "Resident CEO requires ha-operational trust for operational HA commands.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#residentCeoRequiredTrustForRiskTier:2da28bd48375122cbb92bf0ab266fc7e",
+    "residentCeoTieredActions",
+    "Resident CEO requires ha-full-trusted trust for high_impact_governance HA commands.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#effectiveResidentCeoMode:62f9405dda69cae502213a788eb5711b",
+    "residentCeoExecutionPolicy",
+    "Resident CEO derives advisory mode whenever executionPolicy is not approval-gated.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#summarizeResidentCeoEffectivePermissions:0117216a7fdedaa2d497028275027a9a",
+    "residentCeoExecutionPolicy",
+    "Effective permission summary warns when autoApproveSenders grants delegation-only trust without operational HA command rights.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#summarizeResidentCeoEffectivePermissions:75db4e799a2300448e26877fb76a6a90",
+    "residentCeoExecutionPolicy",
+    "Effective permission summary warns when advisory mode has dormant sender trust or approval-gate settings.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo-auth-policy.ts#summarizeResidentCeoEffectivePermissions:cd4b718bea65ec8d67c65e95a2798bd8",
+    "residentCeoApprovalGate",
+    "Effective permission summary warns when an active approval gate has no providerId configured.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#explainResidentCeoProposalBlock:72ca237bb7e63da44e251b5469d8b707",
+    "residentCeoExecutionPolicy",
+    "Proposal block diagnostics surface advisory_only when executionPolicy blocks execution.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#explainResidentCeoProposalBlock:6d6cdac08a9fd5326ccfcf81e2a2fcbb",
+    "residentCeoTieredActions",
+    "Proposal block diagnostics report host_admin_forbidden commands with human-only remedy.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#resolveResidentCeoProfileConfiguration:ca951aeda9bb38a51828219345f4aea9",
+    "residentCeoExecutionPolicy",
+    "Profile configuration promotes omitted policy to approval-gated when --trust-sender, --auto-approve-sender, or an active --gate-mode is supplied.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#resolveResidentCeoProfileConfiguration:134aee9e2fdea935076e7436d88e0572",
+    "residentCeoExecutionPolicy",
+    "Profile configuration rejects mode=supervised combined with --policy advisory-only.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#resolveResidentCeoProfileConfiguration:037877ec8755643e1f82b6dc86b59014",
+    "residentCeoExecutionPolicy",
+    "Profile configuration rejects mode=autonomous combined with --policy advisory-only.",
+  ],
+  [
+    "policy:packages/kernel:packages/kernel/src/domain/resident-ceo.ts#resolveResidentCeoProfileConfiguration:962e6f473cb7a6a9c3192800bb3f95b4",
+    "residentCeoExecutionPolicy",
+    "Profile configuration rejects --policy advisory-only combined with --trust-sender, --auto-approve-sender, or an active --gate-mode.",
+  ],
 ] as const;
 
 export const residentCeoJudgments = [

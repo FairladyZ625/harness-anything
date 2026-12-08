@@ -19,9 +19,11 @@ import {
   parseResidentCeoHistoryCursor,
   recordResidentCeoProposalGateVerdict,
   recordResidentCeoProposalTerminalOutcome,
+  residentCeoDelegationAllowlist,
   ResidentCeoProfileError,
   residentCeoWakeDue,
   residentCeoWakeReceipt,
+  resolveResidentCeoProfileConfiguration,
   transitionResidentCeoProposal,
   upsertResidentCeoProposal,
   type ResidentCeoActionAuditEntry,
@@ -30,6 +32,7 @@ import {
   type ResidentCeoApprovalGateMode,
   type ResidentCeoApprovalMode,
   type ResidentCeoCleanupMode,
+  type ResidentCeoConfigurationRequest,
   type ResidentCeoDelegationProposal,
   type ResidentCeoGateObservation,
   type ResidentCeoHistoryEntry,
@@ -38,7 +41,6 @@ import {
   type ResidentCeoHistoryPageQuery,
   type ResidentCeoPeerReplyOutcome,
   type ResidentCeoProfile,
-  type ResidentCeoProfileInput,
   type ResidentCeoPromotedTaskTerminalState,
   type ResidentCeoProposalSourceChannel,
   type ResidentCeoProposalStatus,
@@ -852,42 +854,12 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
           : {}),
       });
     },
-    configure: async (principalPersonId: string, configuration: Omit<ResidentCeoProfileInput, "principalPersonId">) => {
+    configure: async (principalPersonId: string, configuration: ResidentCeoConfigurationRequest) => {
       const previous = await input.profiles.read(principalPersonId);
       if (previous !== null) assertResidentCeoPrincipal(previous, principalPersonId);
       if (previous?.lastWake?.status === "running")
         throw codedError("resident_ceo_busy", "Resident CEO has a turn in progress.");
-      const mergedConfig: ResidentCeoProfileInput = {
-        ...configuration,
-        principalPersonId,
-        ...(configuration.sessionIdleRotateSec === undefined && previous?.sessionIdleRotateSec !== undefined
-          ? { sessionIdleRotateSec: previous.sessionIdleRotateSec }
-          : {}),
-        ...(configuration.sessionMaxInputTokens === undefined && previous?.sessionMaxInputTokens !== undefined
-          ? { sessionMaxInputTokens: previous.sessionMaxInputTokens }
-          : {}),
-        ...(configuration.sessionMaxTurns === undefined && previous?.sessionMaxTurns !== undefined
-          ? { sessionMaxTurns: previous.sessionMaxTurns }
-          : {}),
-        ...(configuration.executionPolicy === undefined && previous?.executionPolicy !== undefined
-          ? { executionPolicy: previous.executionPolicy }
-          : {}),
-        ...(configuration.defaultWorkId === undefined && previous?.defaultWorkId !== undefined
-          ? { defaultWorkId: previous.defaultWorkId }
-          : {}),
-        ...(configuration.defaultAgentId === undefined && previous?.defaultAgentId !== undefined
-          ? { defaultAgentId: previous.defaultAgentId }
-          : {}),
-        ...(configuration.autoApproveSenders === undefined && previous?.autoApproveSenders !== undefined
-          ? { autoApproveSenders: previous.autoApproveSenders }
-          : {}),
-        ...(configuration.trustedSenders === undefined && previous?.trustedSenders !== undefined
-          ? { trustedSenders: previous.trustedSenders }
-          : {}),
-        ...(configuration.approvalGate === undefined && previous?.approvalGate !== undefined
-          ? { approvalGate: previous.approvalGate }
-          : {}),
-      };
+      const mergedConfig = resolveResidentCeoProfileConfiguration(principalPersonId, previous, configuration);
       const created = createResidentCeoProfile(mergedConfig, input.now());
       if (previous) await migrateLegacyHistory(principalPersonId, previous);
       const providerUnchanged =
@@ -1385,7 +1357,7 @@ export function makeResidentCeoService(input: ResidentCeoServiceInput) {
         }
         return { profile: saved, proposal, autoApproved: false };
       }
-      if (gate.mode === "secondary-guard" && !(saved.autoApproveSenders ?? []).includes(proposal.fromPersonId)) {
+      if (gate.mode === "secondary-guard" && !residentCeoDelegationAllowlist(saved).includes(proposal.fromPersonId)) {
         return { profile: saved, proposal, autoApproved: false };
       }
       const precheck = checkResidentCeoGatePreconditions(saved, proposal);

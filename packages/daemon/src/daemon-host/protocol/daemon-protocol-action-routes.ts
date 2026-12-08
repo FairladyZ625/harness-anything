@@ -9,6 +9,7 @@ import {
   residentCeoApprovalGateModeWords,
   residentCeoExecutionPolicyWords,
   residentCeoHistoryCauseFilterWords,
+  residentCeoModeWords,
   residentCeoProposalStatusWords,
 } from "./daemon-protocol-vocabulary.ts";
 import { daemonReadRoutes } from "./daemon-protocol-read-routes.ts";
@@ -66,11 +67,13 @@ export const daemonActionRoutes = Object.freeze([
         sessionIdleRotateSec: "number?",
         sessionMaxInputTokens: "number?",
         sessionMaxTurns: "number?",
+        mode: optionalEnum(residentCeoModeWords),
         executionPolicy: optionalEnum(residentCeoExecutionPolicyWords),
         defaultWorkId: "string-null?",
         defaultAgentId: "string-null?",
         autoApproveSenders: "array?",
         trustedSenders: "array?",
+        clearSenders: "boolean?",
         gateMode: optionalEnum(residentCeoApprovalGateModeWords),
         gateProviderId: "string-null?",
         gateMinConfidence: "number?",

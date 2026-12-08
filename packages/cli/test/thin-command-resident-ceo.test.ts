@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseThinCommand } from "../src/cli/thin-command.ts";
+import { parseThinCommand, renderThinHelp } from "../src/cli/thin-command.ts";
 
 test("peer delegate CLI compiles to the canonical PeerRequest ask action", () => {
   const parsed = parseThinCommand(["peer", "delegate", "--to", "person_bob", "--title", "Review the migration"]);
@@ -352,4 +352,64 @@ test("resident CEO CLI parses --trust-sender trust tiers and runtime instance --
     instanceId: "inst_codex",
     clearFreeze: true,
   });
+});
+
+test("resident CEO CLI parses --mode preset, --clear-senders, rejects invalid mode, and renders clear --help", () => {
+  for (const mode of ["advisory", "supervised", "autonomous"] as const) {
+    const parsed = parseThinCommand([
+      "ceo",
+      "config",
+      "--instance",
+      "instance_owner",
+      "--model",
+      "model-a",
+      "--heartbeat-interval-sec",
+      "0",
+      "--mode",
+      mode,
+    ]);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) continue;
+    assert.equal(parsed.command.method, "repo.residentCeo.config");
+    assert.equal(parsed.command.action.mode, mode);
+  }
+
+  const invalidMode = parseThinCommand([
+    "ceo",
+    "config",
+    "--instance",
+    "instance_owner",
+    "--model",
+    "model-a",
+    "--heartbeat-interval-sec",
+    "0",
+    "--mode",
+    "yolo",
+  ]);
+  assert.equal(invalidMode.ok, false);
+
+  const cleared = parseThinCommand([
+    "ceo",
+    "config",
+    "--instance",
+    "instance_owner",
+    "--model",
+    "model-a",
+    "--heartbeat-interval-sec",
+    "0",
+    "--mode",
+    "supervised",
+    "--clear-senders",
+  ]);
+  assert.equal(cleared.ok, true);
+  if (cleared.ok) {
+    assert.equal(cleared.command.action.clearSenders, true);
+  }
+
+  const help = renderThinHelp([], "ceo", "ha ceo config");
+  assert.ok(help.includes("--mode"), help);
+  assert.ok(help.includes("advisory, supervised, autonomous"), help);
+  assert.ok(help.includes("--trust-sender"), help);
+  assert.ok(help.includes("--auto-approve-sender"), help);
+  assert.ok(help.includes("--clear-senders"), help);
 });

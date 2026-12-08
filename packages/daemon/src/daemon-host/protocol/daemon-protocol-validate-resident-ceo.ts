@@ -100,13 +100,47 @@ export function validateResidentCeoRpcResult(method: string, value: unknown): re
     return [validationError(method, "summary", value.summary, "must be a string")];
   if (value.watcher !== undefined && !isValidWatcherStatus(value.watcher))
     return [validationError(method, "watcher", value.watcher, "must be a valid resident CEO watcher status")];
+  if (method === "repo.residentCeo.status") {
+    if (value.effectivePermissions !== undefined && !isJsonObject(value.effectivePermissions))
+      return [
+        validationError(
+          method,
+          "effectivePermissions",
+          value.effectivePermissions,
+          "must be an effective permissions summary object",
+        ),
+      ];
+    if (
+      value.pendingProposals !== undefined &&
+      (!Array.isArray(value.pendingProposals) || !value.pendingProposals.every(isJsonObject))
+    )
+      return [
+        validationError(
+          method,
+          "pendingProposals",
+          value.pendingProposals,
+          "must be an array of pending proposal diagnostics",
+        ),
+      ];
+  }
   if (method === "repo.residentCeo.chat" && value.response !== undefined && !isNullableString(value.response))
     return [validationError(method, "response", value.response, "must be a string or null")];
-  if (
-    method === "repo.residentCeo.proposals" &&
-    (!Array.isArray(value.proposals) || !value.proposals.every(isJsonObject))
-  )
-    return [validationError(method, "proposals", value.proposals, "must be an array of delegation proposals")];
+  if (method === "repo.residentCeo.proposals") {
+    if (!Array.isArray(value.proposals) || !value.proposals.every(isJsonObject))
+      return [validationError(method, "proposals", value.proposals, "must be an array of delegation proposals")];
+    if (
+      value.pendingProposalBlocks !== undefined &&
+      (!Array.isArray(value.pendingProposalBlocks) || !value.pendingProposalBlocks.every(isJsonObject))
+    )
+      return [
+        validationError(
+          method,
+          "pendingProposalBlocks",
+          value.pendingProposalBlocks,
+          "must be an array of pending proposal block explanations",
+        ),
+      ];
+  }
   if (method === "repo.residentCeo.history") {
     if (!Array.isArray(value.history) || !value.history.every(isValidHistoryEntry))
       return [validationError(method, "history", value.history, "must be an array of resident CEO history entries")];

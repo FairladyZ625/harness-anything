@@ -1649,10 +1649,10 @@
       {
         "id": "daemon/src/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult",
         "symbol": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult",
-        "explain": "Daemon protocol result validator for all repo.residentCeo.* JSON-RPC methods so custom Resident CEO responses do not fall through to command-receipt/v2 validation.",
+        "explain": "Daemon protocol result validator for all repo.residentCeo.* JSON-RPC methods so custom Resident CEO responses (including additive status/proposal diagnostics) do not fall through to command-receipt/v2 validation.",
         "sources": [
           {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:c467ffd2a4311d5ffad3e125cae202a3",
+            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult:3291b316d051fab9096e4f862ed98090",
             "route": "packages/daemon/src/daemon-host/protocol/daemon-protocol-validate-resident-ceo.ts#validateResidentCeoRpcResult"
           }
         ]

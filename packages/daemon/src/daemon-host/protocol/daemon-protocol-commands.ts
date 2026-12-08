@@ -48,6 +48,7 @@ import {
   residentCeoApprovalGateModeWords,
   residentCeoExecutionPolicyWords,
   residentCeoHistoryCauseFilterWords,
+  residentCeoModeWords,
   residentCeoProposalStatusWords,
 } from "./daemon-protocol-vocabulary.ts";
 
@@ -528,7 +529,7 @@ const residentCeoProtocolCommands = Object.freeze([
     phase: "ResidentCeo",
     path: ["ceo", "config"],
     summary:
-      "Configure the signed-in person's resident CEO provider instance, model, heartbeat interval, and optional Phase 2 execution policy (default: advisory-only).",
+      "Configure the signed-in person's resident CEO provider instance, model, heartbeat interval, and trust mode (--mode advisory|supervised|autonomous; default: advisory).",
     method: "repo.residentCeo.config",
     payloadFields: [],
     inputs: [
@@ -592,6 +593,19 @@ const residentCeoProtocolCommands = Object.freeze([
         },
       ),
       cliInput(
+        "--mode",
+        "single",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "mode",
+          pathKind: "non-path",
+          enum: residentCeoModeWords,
+          description:
+            "Trust preset: advisory (read-only replies), supervised (owner executes directly, external peers require approval), autonomous (requires --trust-sender <id>=ha-operational|ha-full-trusted or --gate-mode auto-promote).",
+        },
+      ),
+      cliInput(
         "--policy",
         "single",
         false,
@@ -600,6 +614,8 @@ const residentCeoProtocolCommands = Object.freeze([
           field: "executionPolicy",
           pathKind: "non-path",
           enum: residentCeoExecutionPolicyWords,
+          description:
+            "Legacy execution policy override (prefer --mode): advisory-only blocks all actions, approval-gated enables owner execution and peer proposals/trust.",
         },
       ),
       cliInput(
@@ -607,21 +623,34 @@ const residentCeoProtocolCommands = Object.freeze([
         "single",
         false,
         { code: "invalid_field" },
-        { field: "defaultWorkId", pathKind: "non-path" },
+        {
+          field: "defaultWorkId",
+          pathKind: "non-path",
+          description: "Default parent work id used when promoting delegation proposals that omit workId.",
+        },
       ),
       cliInput(
         "--default-agent",
         "single",
         false,
         { code: "invalid_field" },
-        { field: "defaultAgentId", pathKind: "non-path" },
+        {
+          field: "defaultAgentId",
+          pathKind: "non-path",
+          description: "Default worker agent id dispatched for promoted delegation proposals.",
+        },
       ),
       cliInput(
         "--auto-approve-sender",
         "repeated",
         false,
         { code: "invalid_field" },
-        { field: "autoApproveSenders", pathKind: "non-path" },
+        {
+          field: "autoApproveSenders",
+          pathKind: "non-path",
+          description:
+            "Legacy delegation-only allowlist (Tier 0/1 and read-only HA commands only; operational HA commands require --trust-sender <id>=ha-operational).",
+        },
       ),
       cliInput(
         "--trust-sender",
@@ -633,7 +662,17 @@ const residentCeoProtocolCommands = Object.freeze([
           pathKind: "non-path",
           regex: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}=(?:delegation-only|ha-operational|ha-full-trusted)$",
           description:
-            "Per-sender HA command trust as <person-id>=<delegation-only|ha-operational|ha-full-trusted>; naming yourself sets your own human-chat trust (default ha-operational).",
+            "Per-sender HA command trust as <person-id>=<delegation-only|ha-operational|ha-full-trusted>; includes delegation auto-approval, implies approval-gated when --mode/--policy are omitted, and naming yourself overrides your human-chat trust (default ha-operational).",
+        },
+      ),
+      cliInput(
+        "--clear-senders",
+        "boolean",
+        false,
+        { code: "invalid_field" },
+        {
+          field: "clearSenders",
+          description: "Clear configured autoApproveSenders and non-principal trustedSenders entries.",
         },
       ),
       cliInput(
@@ -645,6 +684,8 @@ const residentCeoProtocolCommands = Object.freeze([
           field: "gateMode",
           pathKind: "non-path",
           enum: residentCeoApprovalGateModeWords,
+          description:
+            "Optional AI Decision Model gate (off, secondary-guard on allowlisted senders, or auto-promote for untrusted peers).",
         },
       ),
       cliInput(
@@ -652,7 +693,11 @@ const residentCeoProtocolCommands = Object.freeze([
         "single",
         false,
         { code: "invalid_field" },
-        { field: "gateProviderId", pathKind: "non-path" },
+        {
+          field: "gateProviderId",
+          pathKind: "non-path",
+          description: "Decision provider id used when --gate-mode is secondary-guard or auto-promote.",
+        },
       ),
       cliInput(
         "--gate-min-confidence",
@@ -664,6 +709,7 @@ const residentCeoProtocolCommands = Object.freeze([
           pathKind: "non-path",
           projection: "number",
           regex: "^(?:0\\.(?:0*[1-9][0-9]*)|1(?:\\.0+)?)$",
+          description: "Minimum decision confidence in (0, 1] required for gate auto-approval (default 0.85).",
         },
       ),
     ],
@@ -704,7 +750,8 @@ const residentCeoProtocolCommands = Object.freeze([
     hostAuthority: "own-session",
     phase: "ResidentCeo",
     path: ["ceo", "status"],
-    summary: "Read the signed-in person's resident CEO status, execution policy, and most recent wake receipt.",
+    summary:
+      "Read the signed-in person's resident CEO status, effective trust mode and per-sender permissions, pending proposal blockers, and most recent wake receipt.",
     method: "repo.residentCeo.status",
     payloadFields: [],
     inputs: [],
@@ -752,7 +799,8 @@ const residentCeoProtocolCommands = Object.freeze([
     hostAuthority: "own-session",
     phase: "ResidentCeo",
     path: ["ceo", "proposals"],
-    summary: "List resident CEO delegation proposals awaiting approval, promoted, or rejected.",
+    summary:
+      "List resident CEO delegation and HA command proposals with effective blocking reasons for pending approvals.",
     method: "repo.residentCeo.proposals",
     payloadFields: [],
     inputs: [
