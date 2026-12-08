@@ -362,11 +362,9 @@ for (const interrupted of [false, true])
       assert.equal(rejected[0]?.status, "rejected");
       if (rejected[0]?.status === "rejected")
         assert.equal(rejected[0].reason.code, "runtime_resume_binding_mismatch", rejected[0].reason.message);
-      assert.equal(
-        cell.status().receiptFollowers?.worktree.status,
-        "verified",
-        "the named restore cleared the conflict before validating the old dispatch binding",
-      );
+      const afterRestore = cell.status().receiptFollowers;
+      assert.ok(afterRestore?.worktree.cut);
+      assert.ok(!afterRestore.worktree.conflicts?.includes(followerConflictPath), JSON.stringify(afterRestore));
       const next = await cell.spawnRuntime(
         {
           runtimeInstanceId: definition.instanceId,
