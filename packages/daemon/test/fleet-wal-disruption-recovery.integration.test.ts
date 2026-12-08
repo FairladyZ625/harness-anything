@@ -60,8 +60,8 @@ const stagedFiles = (mirrorRoot: string): string[] => {
   return existsSync(staging) ? readdirSync(staging) : [];
 };
 
-/** The sha256 object root of the installed generation: `objects/sha256` next to the ledger file. */
-const objectRootOf = (ledgerPath: string): string => path.join(path.dirname(ledgerPath), "objects", "sha256");
+/** The view-level shared CAS object root: `<mirrorRoot>/objects/sha256`. */
+const objectRootOf = (mirrorRoot: string): string => path.join(mirrorRoot, "objects", "sha256");
 
 /** Forwards replication lines and cuts both sides on the first payload frame after `replica.object`. */
 async function cuttingRelay(
@@ -196,7 +196,7 @@ test(
       installed = await cutEdge.waitForEvent("installed"),
       ledgerPath = String(installed.ledgerPath),
       cutGenerationId = readReplicaGenerationId(cutEdge.mirrorRoot),
-      objectRoot = objectRootOf(ledgerPath),
+      objectRoot = objectRootOf(cutEdge.mirrorRoot),
       beforeCut = mirrorPosition(ledgerPath),
       eventsBeforeCut = eventRows(ledgerPath);
 
