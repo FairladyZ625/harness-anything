@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { resolveHarnessLayout, sha256Text, type TaskProjectionQueries } from "@harness-anything/kernel";
+import { localSettings, resolveHarnessLayout, sha256Text, type TaskProjectionQueries } from "@harness-anything/kernel";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
 import type { ReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { materializeFleetMirrorView, type FleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
@@ -77,7 +77,10 @@ function makeSyntheticMirrorFixture(taskCount: number, filesPerTask: number) {
   const layout = resolveHarnessLayout(workspaceRoot);
   mkdirSync(layout.authoredRoot, { recursive: true });
   mkdirSync(layout.localRoot, { recursive: true });
-  writeFileSync(layout.settingsLocalPath, JSON.stringify({ nodeTaskMaterializationPolicy: "in_flight" }));
+  writeFileSync(
+    layout.settingsLocalPath,
+    JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "in_flight" })),
+  );
 
   const tasks = new Map<string, SyntheticTask>();
   const docsByPrefix = new Map<string, SyntheticDoc[]>();
@@ -358,7 +361,10 @@ test("anti-regression gate: 10,000-file synthetic mirror incremental confirmatio
     assert.equal(revoked.hashCalls, 5, "policy reconciliation must hash only the five revoked files");
 
     // 4. Returning to include_done restores only those five files from the replica object store.
-    writeFileSync(f.layout.settingsLocalPath, JSON.stringify({ nodeTaskMaterializationPolicy: "include_done" }));
+    writeFileSync(
+      f.layout.settingsLocalPath,
+      JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "include_done" })),
+    );
     const rev3 = f.advanceRevision();
     const restored = measureHashes(() =>
       captureAuthoredReads(f.layout.authoredRoot, () =>
@@ -465,7 +471,7 @@ test("anti-regression gate: in_flight and none edge doc materialize --all honors
     assert.equal(existsSync(path.join(f.layout.authoredRoot, donePaths[1]!)), false);
 
     // 5. Under policy="none", `doc materialize --all` must not inflate historical done tasks either.
-    writeFileSync(f.layout.settingsLocalPath, JSON.stringify({ nodeTaskMaterializationPolicy: "none" }));
+    writeFileSync(f.layout.settingsLocalPath, JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "none" })));
     const noneAll = materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
       request: {},
     });
