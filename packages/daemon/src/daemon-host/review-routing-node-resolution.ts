@@ -23,12 +23,16 @@ export async function resolveReviewRoutingBinding(
           session = sessionByNode.get(nodeId),
           forbidden = registeredNode?.limits?.forbiddenActions.includes("task-review-execution") ?? false;
         return registeredNode && !forbidden
-          ? [{
-              nodeId,
-              connected: session?.connected === true,
-              reviewAllowed: !forbidden,
-              enabledInstances: (session?.runtimeInstances ?? []).filter((instance) => instance.enabled).map((instance) => instance.instanceId),
-            }]
+          ? [
+              {
+                nodeId,
+                connected: session?.connected === true,
+                reviewAllowed: !forbidden,
+                enabledInstances: (session?.runtimeInstances ?? [])
+                  .filter((instance) => instance.enabled)
+                  .map((instance) => instance.instanceId),
+              },
+            ]
           : [];
       }),
       target = selectReviewRoutingNode(settings, nodes, writeSourceNodeId(serverBinding.source) ?? undefined);

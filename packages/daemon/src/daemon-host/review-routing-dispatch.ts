@@ -1,26 +1,22 @@
 import { deriveRelationId, type TaskReviewDispatchIntentV1, type WriteReceiptDraft } from "@harness-anything/kernel";
 import type { RepoCellBinding, RepoCellContinuationWrite, RepoCellOperationalContext } from "./repo-cell-types.ts";
 
-export async function dispatchReviewRouting(
-  input: {
-    readonly cell: RepoCellOperationalContext;
-    readonly taskId: string;
-    readonly executionId: string;
-    readonly reviewerId: string;
-    readonly reviewerSource: string;
-    readonly binding: RepoCellBinding;
-    readonly enqueuePublication?: RepoCellContinuationWrite;
-    readonly receipt: WriteReceiptDraft;
-  },
-): Promise<{ readonly step: WriteReceiptDraft; readonly warnings: readonly string[] }> {
+export async function dispatchReviewRouting(input: {
+  readonly cell: RepoCellOperationalContext;
+  readonly taskId: string;
+  readonly executionId: string;
+  readonly reviewerId: string;
+  readonly reviewerSource: string;
+  readonly binding: RepoCellBinding;
+  readonly enqueuePublication?: RepoCellContinuationWrite;
+  readonly receipt: WriteReceiptDraft;
+}): Promise<{ readonly step: WriteReceiptDraft; readonly warnings: readonly string[] }> {
   const { cell, taskId, executionId, binding, enqueuePublication, receipt } = input,
     target = binding.reviewRoutingTarget!;
   const intent: TaskReviewDispatchIntentV1 = {
       executionId,
       reviewerId:
-        target.agentId && ["settings", "bundled"].includes(input.reviewerSource)
-          ? target.agentId
-          : input.reviewerId,
+        target.agentId && ["settings", "bundled"].includes(input.reviewerSource) ? target.agentId : input.reviewerId,
       targetNodeId: target.nodeId,
       ...(target.instanceId ? { runtimeInstanceId: target.instanceId } : {}),
     },
@@ -80,7 +76,10 @@ export async function recordReviewRoutingAwait(
   enqueuePublication?: RepoCellContinuationWrite,
 ): Promise<void> {
   if (!enqueuePublication)
-    throw cell.cellCodedError("review_dispatch_failed", "Review routing requires the repository writer publication port.");
+    throw cell.cellCodedError(
+      "review_dispatch_failed",
+      "Review routing requires the repository writer publication port.",
+    );
   const ownerPersonId = cell.projection.read(taskId).snapshot.task?.createdBy.principal.personId;
   if (!ownerPersonId) throw cell.cellCodedError("task_not_found", `Task ${taskId} has no owner for review routing.`);
   const sourceRef = `task/${taskId}`,
