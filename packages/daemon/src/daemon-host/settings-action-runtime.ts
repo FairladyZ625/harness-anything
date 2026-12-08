@@ -84,7 +84,7 @@ export function makeSettingsActionRuntime(
     const fields = Object.keys(action),
       actionFields = action as unknown as Readonly<Record<string, unknown>>,
       currentSettingsActionValues = SETTINGS_DECLARATION_RUNTIME.actionValues(
-        settingsState.read() as unknown as Readonly<Record<string, unknown>>,
+        settingsState.readLocal() as unknown as Readonly<Record<string, unknown>>,
       ),
       backupChange = backupFields.some(
         (field) =>
