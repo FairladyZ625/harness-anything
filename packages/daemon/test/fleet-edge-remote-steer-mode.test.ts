@@ -8,6 +8,10 @@ import {
   validateCurrentAgentRuntimeEvent,
   type RuntimeSession,
 } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
+import {
+  serializeSchema,
+  validateDaemonGuiCommandReceipt,
+} from "../src/daemon-host/protocol/daemon-protocol-validate-results.ts";
 import { openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { steerRuntime } from "../src/daemon-host/runtime-spawn-control.ts";
 import { createActiveRuntime } from "../src/daemon-host/runtime-spawn-active.ts";
@@ -167,6 +171,7 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
   ]);
 
   let latestDispatchId = codexDispatchId;
+  let replayRemoteSteerEvent = false;
   const publishedEvents: Array<{ readonly type: string; readonly payload: Record<string, unknown> }> = [];
   const storeAppends: unknown[] = [];
   const scheduledCallbacks: unknown[] = [];
@@ -262,7 +267,7 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
     requiredRuntimeProjection: () => projection,
     requiredRuntimeStore: () => ({
       readHead: () => ({ revision: 20 }),
-      readEvent: () => null,
+      readEvent: () => (replayRemoteSteerEvent ? { workspaceRevision: 21 } : null),
       append: (entry: unknown) => {
         storeAppends.push(entry);
         return { revision: 21 };
@@ -368,9 +373,23 @@ test("F-7C2A9E41: task-target steer on remote/edge dispatch never enqueues or sp
       ),
     { code: "runtime_steer_unavailable" },
   );
+
+  replayRemoteSteerEvent = true;
+  const replayReceipt = await steerRuntime(
+    centerContext,
+    { taskId, mode: "auto", prompt: "Replay the recorded remote request.", idempotencyKey: "ctrl-recorded" },
+    { actor, source: "local" },
+  );
+  assert.equal(replayReceipt.outcome, "no_changes");
+  assert.equal(replayReceipt.acceptance, null);
+  assert.equal(replayReceipt.status, "settled_no_write");
+  assert.doesNotThrow(
+    () => serializeSchema(replayReceipt, validateDaemonGuiCommandReceipt),
+    "a replayed center receipt for an edge runtime must satisfy command-receipt/v2",
+  );
 });
 
-test("F-7C2A9E41: edge control consumer preserves optional mode, stays N-1 compatible without mode, and edge rejects queue without interrupting", async (t) => {
+test("F-7C2A9E41: edge control consumer preserves optional mode and accepts each steer mode with a valid receipt", async (t) => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-f7c2a9e41-edge-"));
   t.after(() => removeTempRepository(rootDir));
 
@@ -426,14 +445,34 @@ test("F-7C2A9E41: edge control consumer preserves optional mode, stays N-1 compa
       },
     },
   };
+  const withInterruptMode: Extract<RemoteRuntimeControlEvent, { readonly type: "runtime_session_liveness_changed" }> = {
+    ...withAutoMode,
+    eventId: "event-op-interrupt-mode",
+    opId: "op-interrupt-mode",
+    workspaceRevision: 14,
+    payload: {
+      runtimeSessionId: sessionId,
+      liveness: "live",
+      controlRequest: {
+        action: "steer",
+        controlRequestId: "ctrl-interrupt-mode",
+        targetNodeId: "node-a",
+        dispatchId,
+        prompt: "Frame with interrupt mode.",
+        mode: "interrupt",
+      },
+    },
+  };
 
   assert.deepEqual(validateCurrentAgentRuntimeEvent(legacyNoMode), []);
   assert.deepEqual(validateCurrentAgentRuntimeEvent(withAutoMode), []);
   assert.deepEqual(validateCurrentAgentRuntimeEvent(withQueueMode), []);
+  assert.deepEqual(validateCurrentAgentRuntimeEvent(withInterruptMode), []);
   assert.equal(extractRemoteControlRequest(legacyNoMode)?.kind, "steer");
   assert.equal((extractRemoteControlRequest(legacyNoMode) as { mode?: string }).mode, undefined);
   assert.equal((extractRemoteControlRequest(withAutoMode) as { mode?: string }).mode, "auto");
   assert.equal((extractRemoteControlRequest(withQueueMode) as { mode?: string }).mode, "queue");
+  assert.equal((extractRemoteControlRequest(withInterruptMode) as { mode?: string }).mode, "interrupt");
 
   openDispatchStream(rootDir, {
     dispatchId,
@@ -522,16 +561,18 @@ test("F-7C2A9E41: edge control consumer preserves optional mode, stays N-1 compa
   } as unknown as RuntimeSpawnerContext;
 
   const observedModes: Array<string | undefined> = [];
+  const edgeSteerReceipts: Array<{ readonly mode: string | undefined; readonly receipt: Record<string, unknown> }> = [];
   const rejections: Array<{ readonly controlRequestId: string; readonly code: string }> = [];
   const consumer = createFleetEdgeRuntimeControlConsumer({
     nodeId: () => "node-a",
     activeRuntimeSessionIds: () => [sessionId],
     isRuntimeActive: (id) => id === sessionId,
-    readControlEventsPage: makePagedReader([legacyNoMode, withAutoMode, withQueueMode]).readControlEventsPage,
+    readControlEventsPage: makePagedReader([legacyNoMode, withAutoMode, withQueueMode, withInterruptMode])
+      .readControlEventsPage,
     executeCancel: async () => undefined,
     executeSteer: async (req) => {
       observedModes.push(req.mode);
-      await steerRuntime(
+      const receipt = await steerRuntime(
         edgeContext,
         {
           runtimeSessionId: req.runtimeSessionId,
@@ -541,6 +582,7 @@ test("F-7C2A9E41: edge control consumer preserves optional mode, stays N-1 compa
         { actor, source: { kind: "node", nodeId: "node-a" } },
         { remoteControlRequestId: req.controlRequestId, remoteControlOpId: req.opId },
       );
+      edgeSteerReceipts.push({ mode: req.mode, receipt });
     },
     reportSteerRejection: (req, rejection) => {
       rejections.push({ controlRequestId: req.controlRequestId, code: rejection.code });
@@ -551,13 +593,40 @@ test("F-7C2A9E41: edge control consumer preserves optional mode, stays N-1 compa
   });
 
   await consumer.drain();
-  assert.deepEqual(observedModes, [undefined, "auto", "queue"]);
+  assert.deepEqual(observedModes, [undefined, "auto", "queue", "interrupt"]);
   assert.equal(
     readRuntimeSteerVersion(rootDir, dispatchId),
-    2,
-    "only N-1 no-mode and auto steers append live interrupts; queue must acknowledge non-destructively without interrupting",
+    3,
+    "no-mode, auto, and interrupt append live steers; queue must acknowledge without interrupting",
   );
   assert.deepEqual(rejections, [], "queue steer on consumable edge runtime must acknowledge cleanly without rejection");
+  assert.equal(edgeSteerReceipts.length, 4);
+  for (const { mode, receipt } of edgeSteerReceipts) {
+    assert.equal(
+      receipt.outcome,
+      "applied",
+      `edge ${mode ?? "default auto"} acknowledgement preserves its delivery outcome`,
+    );
+    assert.equal(receipt.status, "settled_no_write");
+    assert.equal(receipt.acceptance, null);
+    assert.equal(receipt.visibility, "center");
+    assert.doesNotThrow(
+      () => serializeSchema(receipt, validateDaemonGuiCommandReceipt),
+      `edge ${mode ?? "default auto"} steer receipt must satisfy command-receipt/v2`,
+    );
+  }
+  const replayReceipt = await steerRuntime(
+    edgeContext,
+    { runtimeSessionId: sessionId, prompt: "Frame with explicit auto mode.", mode: "auto" },
+    { actor, source: { kind: "node", nodeId: "node-a" } },
+    { remoteControlRequestId: "ctrl-auto-mode", remoteControlOpId: "op-auto-mode" },
+  );
+  assert.equal(replayReceipt.outcome, "no_changes", "a repeated edge steer reuses the original dispatch record");
+  assert.equal(replayReceipt.acceptance, null);
+  assert.doesNotThrow(
+    () => serializeSchema(replayReceipt, validateDaemonGuiCommandReceipt),
+    "a replayed edge steer receipt must satisfy command-receipt/v2",
+  );
 });
 
 test("PR2 Constraint 3: owning Edge consumes Center-written task:<id> queued steers on turn settlement and wrong node refuses", async () => {
