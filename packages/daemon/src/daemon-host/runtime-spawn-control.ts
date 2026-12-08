@@ -73,9 +73,8 @@ function buildUnacceptedSteerReceipt(input: {
   readonly opId: string;
   readonly runtimeSessionId: string;
   readonly dispatchId: string;
-  readonly outcome?: "applied" | "queued" | "no_changes";
+  readonly outcome?: "applied" | "no_changes";
   readonly mode?: RuntimeSteerMode;
-  readonly visibility?: "center" | "edge";
   readonly taskId?: string;
   readonly inboxId?: string;
   readonly evidence: string;
@@ -88,7 +87,6 @@ function buildUnacceptedSteerReceipt(input: {
     command: "runtime-steer",
     outcome: input.outcome ?? "applied",
     ...(input.outcome === "no_changes" ? { code: "no_changes", origin: "runtime-steer" } : {}),
-    ...(input.outcome === "queued" ? { origin: "runtime-steer" } : {}),
     ...(input.mode ? { mode: input.mode } : {}),
     opId: input.opId,
     ...(input.taskId ? { taskId: input.taskId } : {}),
@@ -100,7 +98,7 @@ function buildUnacceptedSteerReceipt(input: {
     projection: { state: "pending", cut: null },
     worktree: { state: "pending", cut: null },
     replica: { state: "not_configured", cut: null },
-    visibility: input.visibility ?? "center",
+    visibility: "center",
     evidence: input.evidence,
     summary: input.summary,
     ...(input.steerTarget ? { steerTarget: input.steerTarget } : {}),
@@ -967,9 +965,8 @@ export async function steerRuntime(
       inboxId: `task:${boundTaskId}`,
       runtimeSessionId,
       dispatchId: header.dispatchId,
-      outcome: "queued",
+      outcome: "applied",
       mode: "queue",
-      visibility: "edge",
       evidence: `inbox:task:${boundTaskId}`,
       summary: `Remote queued steer acknowledged on owning edge for task ${boundTaskId} without interrupting active turn.`,
       steerTarget: runtimeSteerReceiptTarget(queueTarget) as unknown as JsonObject,

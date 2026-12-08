@@ -604,13 +604,12 @@ test("F-7C2A9E41: edge control consumer preserves optional mode and accepts each
   for (const { mode, receipt } of edgeSteerReceipts) {
     assert.equal(
       receipt.outcome,
-      mode === "queue" ? "queued" : "applied",
+      "applied",
       `edge ${mode ?? "default auto"} acknowledgement preserves its delivery outcome`,
     );
     assert.equal(receipt.status, "settled_no_write");
     assert.equal(receipt.acceptance, null);
-    assert.equal(receipt.visibility, mode === "queue" ? "edge" : "center");
-    if (mode === "queue") assert.equal(receipt.origin, "runtime-steer");
+    assert.equal(receipt.visibility, "center");
     assert.doesNotThrow(
       () => serializeSchema(receipt, validateDaemonGuiCommandReceipt),
       `edge ${mode ?? "default auto"} steer receipt must satisfy command-receipt/v2`,
