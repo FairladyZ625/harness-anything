@@ -114,17 +114,25 @@ test(
         "applied",
       );
     const done = one.file("task_done_mirror"),
-      initialCenterYaml = readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8"),
+      backupSettingsFile = resolveHarnessLayout(one.edgeRoot).settingsLocalPath;
+    const retention = await one.command({ kind: "settings-update", fleetBackupRetentionCount: 5 });
+    assert.equal(retention.outcome, "applied", JSON.stringify(retention));
+    const beforeBackup = readFileSync(backupSettingsFile, "utf8");
+    assert.equal(JSON.parse(beforeBackup).fleetBackup.retentionCount, 5);
+    const initialCenterYaml = readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8"),
       twoSettings = readFileSync(resolveHarnessLayout(two.edgeRoot).settingsLocalPath, "utf8"),
       initialRevision = f.eventCount();
-    const backupSettingsFile = resolveHarnessLayout(one.edgeRoot).settingsLocalPath;
-    const beforeBackup = readFileSync(backupSettingsFile, "utf8");
     const noKey = await one.command({ kind: "settings-update", fleetBackupEnabled: true });
     assert.equal(noKey.outcome, "op_rejected", JSON.stringify(noKey));
     assert.equal(noKey.code, "invalid_field", JSON.stringify(noKey));
     assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
-    const mixed = await one.command({ kind: "settings-update", fleetBackupEnabled: false, reviewReturnBudget: 3 });
+    const mixed = await one.command({
+      kind: "settings-update",
+      fleetBackupRetentionCount: 6,
+      wipLimit: 61,
+    });
     assert.equal(mixed.outcome, "op_rejected");
+    assert.equal(mixed.code, "invalid_field");
     assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
     const backup = await one.command({
       kind: "settings-update",
@@ -132,7 +140,7 @@ test(
       fleetBackupEncryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY",
     });
     assert.equal(backup.outcome, "applied", JSON.stringify(backup));
-    const expectedBackup = { enabled: true, retentionCount: 3, encryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY" };
+    const expectedBackup = { enabled: true, retentionCount: 5, encryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY" };
     assert.deepEqual(JSON.parse(readFileSync(backupSettingsFile, "utf8")).fleetBackup, expectedBackup);
     assert.ok(existsSync(done));
     assert.ok(existsSync(two.file("task_done_mirror")));
@@ -199,6 +207,27 @@ test(
     assert.ok(existsSync(two.file("task_done_mirror")));
   },
 );
+
+test("edge WIP update accepts unchanged Fleet backup values", { timeout: 180_000 }, async (t) => {
+  const { edge } = await fixture(t),
+    one = await edge("node-one"),
+    retention = await one.command({ kind: "settings-update", fleetBackupRetentionCount: 5 });
+  assert.equal(retention.outcome, "applied", JSON.stringify(retention));
+  const backupSettingsFile = resolveHarnessLayout(one.edgeRoot).settingsLocalPath,
+    beforeBackup = readFileSync(backupSettingsFile, "utf8"),
+    backup = JSON.parse(beforeBackup).fleetBackup,
+    fullSettingsUpdate = await one.command({
+      kind: "settings-update",
+      wipLimit: 60,
+      fleetBackupEnabled: backup.enabled,
+      fleetBackupRetentionCount: backup.retentionCount,
+      fleetBackupEncryptionKeyEnv: backup.encryptionKeyEnv,
+    });
+
+  assert.equal(fullSettingsUpdate.outcome, "applied", JSON.stringify(fullSettingsUpdate));
+  assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
+  assert.equal(JSON.parse(String(fullSettingsUpdate.evidence)).settings.tasks.wipLimit, 60);
+});
 
 test(
   "a demoted remote-edge materializes via its replica with a retired writer epoch and stale migration marker",
