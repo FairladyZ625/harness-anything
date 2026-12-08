@@ -1166,6 +1166,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           }
         }
         if (request.operation === "edge-join") {
+          await requireAuthorizedFleetAction({
+            kind: "rbac-bootstrap",
+            userRoot: input.userRoot,
+            auth,
+            actionId: "rbac-bootstrap:edge-join",
+            evaluatedAtCut: "daemon-rbac:current",
+          });
           return startFleetEdgeJoin(request, {
             session: async (rootDir) => {
               const bound = await oidc.bind(auth, rootDir);

@@ -504,7 +504,7 @@ describe("账号与访问控制页", () => {
     const { keycloak, access } = await stack();
     await openTab(access, "服务与会话");
     const card = byTestId("access-service-card").textContent ?? "";
-    for (const shown of ["授权服务 · Keycloak", "Harness 托管", keycloakUrl, keycloakRealm, "正常"])
+    for (const shown of ["授权服务 · 身份提供方", "Harness 托管", keycloakUrl, keycloakRealm, "正常"])
       expect(card).toContain(shown);
     expect(byTestId("access-lifetime-authority").textContent).toContain(keycloakUrl);
     expect(byTestId("access-lifetime-authority").textContent).toContain(keycloakRealm);

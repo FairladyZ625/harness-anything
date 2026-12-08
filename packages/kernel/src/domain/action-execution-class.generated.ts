@@ -9,7 +9,6 @@ export const actionExecutionClasses: Readonly<Record<string, ActionExecutionClas
     ["agent-delete", "repo-write"],
     ["agent-install", "repo-write"],
     ["agent-retire", "repo-write"],
-    ["agent-run", "repo-write"],
     ["agent-unassign", "repo-write"],
     ["assignment-migrate", "repo-write"],
     ["ceo-approve", "admin"],

@@ -948,9 +948,9 @@ const settingsDoc: EntityKindDoc = {
 const personDoc: EntityKindDoc = {
   kind: "person",
   ...kernelContract("person"),
-  storage: "Keycloak 当前人员映射",
+  storage: "当前身份提供方人员映射",
   definition:
-    "人:由 Keycloak 账号映射到稳定 personId 的当前身份。决策与执行 actor 引用此 ID；权限由 Keycloak 策略组求值。",
+    "人:由当前身份提供方账号映射到稳定 personId 的当前身份。决策与执行 actor 引用此 ID；权限由授权策略组求值。",
   fields: [
     field("personId", true, "string", "人的稳定 ID。"),
     field("displayName", true, "string", "显示名。"),

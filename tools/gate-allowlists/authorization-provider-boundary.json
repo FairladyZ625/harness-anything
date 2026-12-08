@@ -8,13 +8,6 @@
         "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
         "expiresOn": "2026-12-21",
         "reason": "Legacy provider-specific daemon implementation and RPC wiring; exact source rows are enumerated in the task audit artifact. Pure OpenInput contract relocation in task_8cbccd711211f24ff006bda248 preserves the same four legacy provider rows (two identical context rows); three exact destination fingerprints track those rows without widening the provider surface."
-      },
-      {
-        "scope": "packages/gui/src/** (62 audit lines; 45 remain)",
-        "paths": ["packages/gui/src/**"],
-        "remediationTask": "task_273e5317cfe2d8740fadaee7e7",
-        "expiresOn": "2026-12-21",
-        "reason": "Legacy provider-specific GUI IPC, presentation and copy; exact source rows are enumerated in the task audit artifact."
       }
     ],
     "lineFingerprints": []

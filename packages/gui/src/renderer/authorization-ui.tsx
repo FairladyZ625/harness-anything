@@ -1,4 +1,7 @@
-import { createKeycloakUi, type AuthorizationKeycloakUi } from "@harness-anything/authorization/keycloak-gui";
+import {
+  createAuthorizationProviderUi,
+  type AuthorizationProviderUi,
+} from "@harness-anything/authorization/keycloak-gui";
 import { t, type MessageKey } from "./i18n/index.tsx";
 import { formatTime } from "./model/time.ts";
 import { Button } from "./components/primitives/Button.tsx";
@@ -17,7 +20,7 @@ import { IdText } from "./components/IdText.tsx";
 import { Modal } from "./components/primitives/Modal.tsx";
 import { RecordRow } from "./components/primitives/RecordRow.tsx";
 import { SegCtl } from "./components/primitives/SegCtl.tsx";
-export const keycloakUi: AuthorizationKeycloakUi = createKeycloakUi({
+const authorizationUi: AuthorizationProviderUi = createAuthorizationProviderUi({
   formatTime: (value, options) => formatTime(String(value), { style: options?.style ?? "date-time" }),
   Button,
   DenseRow,
@@ -63,5 +66,5 @@ export const {
   grantsByPerson,
   roleLabel,
   sessionDuration,
-} = keycloakUi;
+} = authorizationUi;
 export type { AccessScope } from "@harness-anything/authorization/keycloak-gui";

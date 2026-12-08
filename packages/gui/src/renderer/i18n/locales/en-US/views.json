@@ -948,7 +948,7 @@
   "views.repositories.centerExternalAddressSaving": "Saving…",
   "views.repositories.centerExternalAddressSaved": "Center service address saved.",
   "views.repositories.centerCertificateTitle": "Sign-in address and certificate",
-  "views.repositories.centerLoginAddressHint": "Enter the externally reachable login hostname and port. They form the invitation's sign-in address, Keycloak issuer, and certificate SAN; the listener bind can differ. Changing the sign-in hostname requires existing sessions to authenticate again.",
+  "views.repositories.centerLoginAddressHint": "Enter the externally reachable login hostname and port. They form the invitation's sign-in address, OIDC issuer, and certificate SAN; the listener bind can differ. Changing the sign-in hostname requires existing sessions to authenticate again.",
   "views.repositories.centerCertificateSelfSigned": "Internal self-signed",
   "views.repositories.centerCertificateSelfSignedHint": "Zero setup for a private network.",
   "views.repositories.centerCertificateDomain": "I have a domain certificate",
