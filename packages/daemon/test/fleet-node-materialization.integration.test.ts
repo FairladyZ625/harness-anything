@@ -118,6 +118,7 @@ test(
     const retention = await one.command({ kind: "settings-update", fleetBackupRetentionCount: 5 });
     assert.equal(retention.outcome, "applied", JSON.stringify(retention));
     const beforeBackup = readFileSync(backupSettingsFile, "utf8");
+    assert.equal(JSON.parse(beforeBackup).fleetBackup.retentionCount, 5);
     const fullSettingsUpdate = await one.command({
       kind: "settings-update",
       wipLimit: 60,
@@ -135,9 +136,8 @@ test(
     assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
     const mixed = await one.command({
       kind: "settings-update",
-      fleetBackupEnabled: true,
-      fleetBackupEncryptionKeyEnv: "HA_TEST_FLEET_BACKUP_KEY",
-      reviewReturnBudget: 3,
+      fleetBackupRetentionCount: 6,
+      wipLimit: 61,
     });
     assert.equal(mixed.outcome, "op_rejected");
     assert.equal(mixed.code, "invalid_field");

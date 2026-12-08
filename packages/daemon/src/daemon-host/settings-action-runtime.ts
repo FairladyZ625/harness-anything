@@ -50,6 +50,29 @@ const strictLocalFields = new Set([
   ...backupFields,
 ]);
 
+/** Compare Fleet action fields with the node-local values and prepare the repository-only forwarded action. */
+export function compareFleetBackupAction(
+  action: Readonly<Record<string, unknown>> & { readonly kind: string },
+  currentLocalSettings: LocalSettingsV1,
+): {
+  readonly changedFields: readonly string[];
+  readonly repositoryAction: Readonly<Record<string, unknown>> & { readonly kind: string };
+} {
+  const actionFields = action as Readonly<Record<string, unknown>>,
+    currentActionValues = SETTINGS_DECLARATION_RUNTIME.actionValues(
+      currentLocalSettings as unknown as Readonly<Record<string, unknown>>,
+    ),
+    changedFields = backupFields.filter(
+      (field) =>
+        Object.hasOwn(actionFields, field) &&
+        actionFields[field] !== undefined &&
+        !Object.is(actionFields[field], currentActionValues[field]),
+    ),
+    repositoryAction: Record<string, unknown> & { readonly kind: string } = { ...action };
+  for (const field of backupFields) delete repositoryAction[field];
+  return { changedFields, repositoryAction };
+}
+
 export type SettingsActionCell = Pick<
   RepoCellRuntimeContext,
   | "cellCodedError"
@@ -82,16 +105,11 @@ export function makeSettingsActionRuntime(
     // The GUI sends the current form values with repository edits, so field presence alone is not a
     // backup write. Compare the declared action values with this node's current local settings.
     const fields = Object.keys(action),
-      actionFields = action as unknown as Readonly<Record<string, unknown>>,
-      currentSettingsActionValues = SETTINGS_DECLARATION_RUNTIME.actionValues(
-        settingsState.readLocal() as unknown as Readonly<Record<string, unknown>>,
+      { changedFields: changedBackupFields } = compareFleetBackupAction(
+        action as unknown as Readonly<Record<string, unknown>> & { readonly kind: string },
+        settingsState.readLocal(),
       ),
-      backupChange = backupFields.some(
-        (field) =>
-          Object.hasOwn(actionFields, field) &&
-          actionFields[field] !== undefined &&
-          !Object.is(actionFields[field], currentSettingsActionValues[field]),
-      ),
+      backupChange = changedBackupFields.length > 0,
       localOnly = fields.every(
         (field) =>
           ["kind", "expectedVersion", "idempotencyKey"].includes(field) ||

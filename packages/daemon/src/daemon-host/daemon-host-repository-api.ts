@@ -10,6 +10,8 @@ import { runEdgeLocalKbAction } from "./kb-action.ts";
 import { runHostKbPublishAction } from "./kb-publish-action.ts";
 import { edgeReplicaDoctor } from "./edge-replica-doctor.ts";
 import { openGuiCatalog } from "./gui-catalog.ts";
+import { compareFleetBackupAction } from "./settings-action-runtime.ts";
+import { readLocalState } from "./repo-cell-settings-state.ts";
 import type { RepositoryReadFrame } from "./protocol/repository-read-frame.ts";
 /** @daemon-transport-authority Daemon ingress filtering and repository dispatch. */
 import { repositoryReadDescriptor } from "./repository-read-contract.ts";
@@ -1094,10 +1096,30 @@ export function createDaemonHostRepositoryApi(
       }
       if (forwardThroughPort) {
         try {
+          let forwardingAction = action;
+          if (action.kind === "settings-update") {
+            const localRepo = readDaemonRegistry({ userRoot: relocationUserRoot }).repos.find(
+                (entry) => entry.repoId === repoId,
+              ),
+              localSettings = localRepo?.canonicalRoot ? readLocalState(localRepo.canonicalRoot).value : undefined;
+            if (localSettings === undefined)
+              return context.rejectHostAction(action, "repo_namespace_unknown", `Unknown repo namespace: ${repoId}.`);
+            const comparison = compareFleetBackupAction(
+              action as unknown as Readonly<Record<string, unknown>> & { readonly kind: string },
+              localSettings,
+            );
+            if (comparison.changedFields.length > 0)
+              return context.rejectHostAction(
+                action,
+                "invalid_field",
+                "Update Fleet backup settings in a separate command on this node.",
+              );
+            forwardingAction = comparison.repositoryAction as RepoTaskAction;
+          }
           const forwarded = await forward({
             userRoot: context.input.userRoot,
             repoId,
-            intent: forwardingIntentForAction(descriptor.method, action),
+            intent: forwardingIntentForAction(descriptor.method, forwardingAction),
             auth,
             oidc: context.oidc,
             signal: context.closeSignal,
