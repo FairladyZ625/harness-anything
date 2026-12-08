@@ -24,7 +24,7 @@ export type IdentitySnapshot =
 /**
  * Read the identity port: the session reply says who is signed in, the binding reply says which
  * provider owns the session. The binding may fail without hiding a session the daemon already
- * confirmed; an unreadable binding stays `unknown` rather than assuming Keycloak.
+ * confirmed; an unreadable binding stays `unknown` rather than assuming a specific provider.
  */
 export async function readIdentity(
   auth: OidcAuthApi,
