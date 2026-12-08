@@ -174,13 +174,13 @@ test("the reaper preserves a silent live print runtime and owner cancellation st
     assert.equal(originalChild.exitCode, null, "silence beyond two minutes does not reap a held worker");
 
     const originalExit = once(originalChild, "exit"),
-      cancellation = await cell.cancelRuntime({ runtimeSessionId }, ceo);
-    assert.equal(cancellation.ok, true, JSON.stringify(cancellation));
+      reaped = await reapLocalZombieSessions(cell, ceo, new Date(Date.now() + 3 * 60_000).toISOString());
+    assert.deepEqual([...reaped], [runtimeSessionId]);
     await originalExit;
     assert.equal(
       originalChild.exitCode !== null || originalChild.signalCode !== null,
       true,
-      `owner cancellation terminates the worker process: ${JSON.stringify(cancellation)}`,
+      "reaper cancellation terminates the worker process",
     );
     if (process.platform !== "win32")
       assert.throws(() => process.kill(-originalPid, 0), { code: "ESRCH" }, "the worker process group is gone");
