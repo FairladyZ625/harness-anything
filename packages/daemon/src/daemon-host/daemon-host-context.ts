@@ -201,7 +201,6 @@ export interface DaemonHostApiContext extends HostMaps, DaemonHostAdmissionConte
   readonly scheduleScheduler: ReturnType<typeof makeScheduleScheduler>;
   readonly onAutoClaimTrigger: DaemonHostRegistryContext["onAutoClaimTrigger"];
   readonly forwardRuntime: DaemonHostRegistryContext["forwardRuntime"];
-  readonly recoverCenterConnection?: import("./fleet/forwarding-port.ts").FleetCenterRecoveryHooks;
   readonly migrateEdgeWorkspace: (repoId: string, oldRoot: string, newRoot: string) => Promise<void>;
   readonly instances: ReturnType<typeof openRuntimeInstanceStore>;
   readonly decisionProviders: ReturnType<typeof openDecisionProviderService>;

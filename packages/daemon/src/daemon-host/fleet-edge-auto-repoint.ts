@@ -1,4 +1,5 @@
 import { hash, X509Certificate } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { checkServerIdentity, connect as tlsConnect, type DetailedPeerCertificate, type TLSSocket } from "node:tls";
@@ -669,6 +670,58 @@ export async function discoverAndRepointFromKnownCentersInsideFence(input: {
   return { repointed: false, reason: lastCandidateReason ?? "no_reachable_promoted_candidate" };
 }
 
+export interface FleetCenterRecoveryHooks {
+  readonly onCenterMoved: (repoId: string, centerMoved: CenterMovedDetails) => Promise<boolean>;
+  readonly onCenterUnreachable: (repoId: string, error: unknown) => Promise<boolean>;
+}
+
+export type FleetCenterRecoveryRequest =
+  | { readonly kind: "center-moved"; readonly repoId: string; readonly centerMoved: CenterMovedDetails }
+  | { readonly kind: "unreachable"; readonly repoId: string; readonly error: unknown };
+
+interface PendingFleetCenterRecovery {
+  readonly request: FleetCenterRecoveryRequest;
+  readonly resolve: (recovered: boolean) => void;
+  readonly reject: (error: unknown) => void;
+}
+
+const recoveryChannelsByUserRoot = new Map<string, EventEmitter | undefined>();
+
+/** Registers host-owned edge recovery listeners for forwarded requests over a decoupled event channel. */
+export function registerFleetCenterRecoveryHooks(userRoot: string, hooks: FleetCenterRecoveryHooks): () => void {
+  const key = path.resolve(userRoot),
+    channel = new EventEmitter();
+  channel.on("recover", (pending: PendingFleetCenterRecovery) => {
+    const task =
+      pending.request.kind === "center-moved"
+        ? hooks.onCenterMoved(pending.request.repoId, pending.request.centerMoved)
+        : hooks.onCenterUnreachable(pending.request.repoId, pending.request.error);
+    void Promise.resolve(task).then(pending.resolve, pending.reject);
+  });
+  recoveryChannelsByUserRoot.set(key, channel);
+  return () => {
+    if (recoveryChannelsByUserRoot.get(key) === channel) recoveryChannelsByUserRoot.set(key, undefined);
+  };
+}
+
+/** Returns whether an open daemon host is registered to recover center endpoints for a user root. */
+export function hasFleetCenterRecoveryHooks(userRoot: string): boolean {
+  return recoveryChannelsByUserRoot.get(path.resolve(userRoot)) !== undefined;
+}
+
+/** Dispatches a forwarded center-recovery request to the active daemon host channel for a user root. */
+export function requestFleetCenterRecovery(
+  userRoot: string | undefined,
+  request: FleetCenterRecoveryRequest,
+): Promise<boolean> {
+  if (!userRoot) return Promise.resolve(false);
+  const channel = recoveryChannelsByUserRoot.get(path.resolve(userRoot));
+  if (!channel) return Promise.resolve(false);
+  return new Promise<boolean>((resolve, reject) => {
+    channel.emit("recover", { request, resolve, reject } satisfies PendingFleetCenterRecovery);
+  });
+}
+
 /**
  * Host-owned coordinator for resident edge `CENTER_MOVED` auto-repoint and candidate rediscovery.
  * Serializes every attempt through `withReplicaSyncFence(repoId)`, latches deterministic refusals
@@ -678,7 +731,11 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
   readonly userRoot: string;
   readonly closeSignal: AbortSignal;
   readonly isClosing: () => boolean;
-  readonly withReplicaSyncFence: <T>(repoId: string, operation: () => Promise<T>) => Promise<T>;
+  readonly withReplicaSyncFence: <T>(
+    repoId: string,
+    operation: () => Promise<T>,
+    options?: { readonly handoffReplicaSync?: () => void },
+  ) => Promise<T>;
   readonly repointStreamHooks: (repoId: string) => FleetEdgeRepointStreamHooks;
   readonly startReplicaSyncs: (admittedRepoId?: string) => void;
   readonly refreshEdgeReplicaStatus: (repoId: string) => void;
@@ -721,12 +778,13 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
     readonly centerMoved: CenterMovedDetails;
     readonly readAccessToken?: () => Promise<string | undefined>;
   }): Promise<boolean> => {
-    const viewDir = path.join(params.viewRoot, "repos", params.repoId, "views", params.nodeId);
-    handedOffTargets.set(params.repoId, {
-      viewRoot: params.viewRoot,
-      repoId: params.repoId,
-      nodeId: params.nodeId,
-    });
+    const viewDir = path.join(params.viewRoot, "repos", params.repoId, "views", params.nodeId),
+      handoffTarget = {
+        viewRoot: params.viewRoot,
+        repoId: params.repoId,
+        nodeId: params.nodeId,
+      };
+    handedOffTargets.set(params.repoId, handoffTarget);
     if (input.isClosing() || input.closeSignal.aborted) {
       failHandedOff(params.repoId, new Error("Daemon host is closing."));
       return Promise.resolve(false);
@@ -740,37 +798,51 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
     const task = Promise.resolve()
       .then(async () => {
         if (prior && (await prior)) {
+          handedOffTargets.delete(params.repoId);
           return true;
         }
         if (input.isClosing() || input.closeSignal.aborted) {
           failHandedOff(params.repoId, new Error("Daemon host is closing."));
           return false;
         }
+        if (latched.get(params.repoId) === params.connectionKey) {
+          failHandedOff(params.repoId, new Error("Auto-repoint is latched for this connection."));
+          return false;
+        }
         const attempt = await input.withReplicaSyncFence<
           { readonly ok: true } | { readonly ok: false; readonly error: unknown }
-        >(params.repoId, async () => {
-          try {
-            await autoRepointFleetEdgeOnCenterMovedInsideFence({
-              userRoot: input.userRoot,
-              workspaceRoot: params.workspaceRoot,
-              repoId: params.repoId,
-              centerMoved: params.centerMoved,
-              repointStream: input.repointStreamHooks(params.repoId),
-              ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
-              signal: input.closeSignal,
-            });
-            handedOffTargets.delete(params.repoId);
-            latched.delete(params.repoId);
-            input.refreshEdgeReplicaStatus(params.repoId);
-            input.onRepointCommitted?.(params.repoId);
-            return { ok: true };
-          } catch (error) {
-            // Latch before withReplicaSyncFence's finally calls startReplicaSyncs() so a refusal
-            // does not immediately reopen a stream to the retired center and clobber replica-health.json.
-            latched.set(params.repoId, params.connectionKey);
-            return { ok: false, error };
-          }
-        });
+        >(
+          params.repoId,
+          async () => {
+            try {
+              await autoRepointFleetEdgeOnCenterMovedInsideFence({
+                userRoot: input.userRoot,
+                workspaceRoot: params.workspaceRoot,
+                repoId: params.repoId,
+                centerMoved: params.centerMoved,
+                repointStream: input.repointStreamHooks(params.repoId),
+                ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
+                signal: input.closeSignal,
+              });
+              handedOffTargets.delete(params.repoId);
+              latched.delete(params.repoId);
+              input.refreshEdgeReplicaStatus(params.repoId);
+              input.onRepointCommitted?.(params.repoId);
+              return { ok: true };
+            } catch (error) {
+              // Latch before withReplicaSyncFence's finally calls startReplicaSyncs() so a refusal
+              // does not immediately reopen a stream to the retired center and clobber replica-health.json.
+              latched.set(params.repoId, params.connectionKey);
+              return { ok: false, error };
+            }
+          },
+          {
+            handoffReplicaSync: () => {
+              handedOffTargets.set(params.repoId, handoffTarget);
+              handoffFleetReplicaSync(handoffTarget);
+            },
+          },
+        );
         if (attempt.ok) return true;
         const { error } = attempt;
         if (input.isClosing() || input.closeSignal.aborted) {
@@ -860,18 +932,25 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
       .then(async () => {
         if (input.isClosing() || input.closeSignal.aborted) return false;
         const handoffTarget = { viewRoot: params.viewRoot, repoId: params.repoId, nodeId: params.nodeId };
-        handedOffTargets.set(params.repoId, handoffTarget);
-        handoffFleetReplicaSync(handoffTarget);
-        const outcome = await input.withReplicaSyncFence(params.repoId, async () => {
-          return discoverAndRepointFromKnownCentersInsideFence({
-            userRoot: input.userRoot,
-            workspaceRoot: params.workspaceRoot,
-            repoId: params.repoId,
-            repointStream: input.repointStreamHooks(params.repoId),
-            ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
-            signal: input.closeSignal,
-          });
-        });
+        const outcome = await input.withReplicaSyncFence(
+          params.repoId,
+          async () => {
+            return discoverAndRepointFromKnownCentersInsideFence({
+              userRoot: input.userRoot,
+              workspaceRoot: params.workspaceRoot,
+              repoId: params.repoId,
+              repointStream: input.repointStreamHooks(params.repoId),
+              ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
+              signal: input.closeSignal,
+            });
+          },
+          {
+            handoffReplicaSync: () => {
+              handedOffTargets.set(params.repoId, handoffTarget);
+              handoffFleetReplicaSync(handoffTarget);
+            },
+          },
+        );
         handedOffTargets.delete(params.repoId);
         if (outcome.repointed) {
           latched.delete(params.repoId);

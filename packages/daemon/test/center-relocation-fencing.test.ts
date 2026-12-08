@@ -31,7 +31,13 @@ import {
   syncFleetEdgeMirror,
   type FleetEdgeSyncConfigFence,
 } from "../src/daemon-host/fleet-center-admission.ts";
-import { autoRepointFleetEdgeOnCenterMovedInsideFence } from "../src/daemon-host/fleet-edge-auto-repoint.ts";
+import {
+  autoRepointFleetEdgeOnCenterMovedInsideFence,
+  createFleetEdgeAutoRepointCoordinator,
+  hasFleetCenterRecoveryHooks,
+  registerFleetCenterRecoveryHooks,
+  requestFleetCenterRecovery,
+} from "../src/daemon-host/fleet-edge-auto-repoint.ts";
 import { locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
 import {
   centerMovedFleetFault,
@@ -1868,3 +1874,114 @@ test(
   { timeout: 120_000 },
   (t) => runCenterSwitchoverRediscoveryNegativeTest(t),
 );
+
+test("external CENTER_MOVED recovery hands off an active replica stream before fencing so revision waiters stay alive", async () => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-handoff-race-")),
+    viewRoot = path.join(userRoot, "view"),
+    repoId = "handoff-repo",
+    nodeId = "edge-handoff",
+    closeController = new AbortController();
+  const hooks = {
+    onCenterMoved: async () => true,
+    onCenterUnreachable: async () => false,
+  };
+  const unregister = registerFleetCenterRecoveryHooks(userRoot, hooks);
+  assert.equal(hasFleetCenterRecoveryHooks(userRoot), true);
+  assert.equal(
+    await requestFleetCenterRecovery(userRoot, {
+      kind: "center-moved",
+      repoId,
+      centerMoved: {
+        newExternalUrl: "https://127.0.0.1:9443",
+        newLoginUrl: "https://127.0.0.1:9444",
+        newEpoch: 2,
+        spkiSha256: `sha256:${"a".repeat(64)}`,
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    await requestFleetCenterRecovery(userRoot, { kind: "unreachable", repoId, error: new Error("down") }),
+    false,
+  );
+
+  let streamCtrl: AbortController | null = null,
+    streamTask: Promise<void> | null = null,
+    handoffInvokedBeforeAbort = false;
+  const startDummyStream = () => {
+    streamCtrl = new AbortController();
+    streamTask = runFleetReplicaSync({
+      hostname: "127.0.0.1",
+      port: 1,
+      ca: Buffer.alloc(0),
+      nodeId,
+      credential: "unused",
+      repoId,
+      viewRoot,
+      diskQuotaBytes: 1024 * 1024,
+      signal: streamCtrl.signal,
+    });
+  };
+  startDummyStream();
+  try {
+    const waiter = waitForFleetReplicaRevision({ viewRoot, repoId, nodeId }, 999, AbortSignal.timeout(5_000));
+    let rejectedEarly: unknown = null;
+    void waiter.catch((error) => {
+      rejectedEarly = error;
+    });
+    const coordinator = createFleetEdgeAutoRepointCoordinator({
+      userRoot,
+      closeSignal: closeController.signal,
+      isClosing: () => false,
+      withReplicaSyncFence: async (_repoId, operation, options) => {
+        if (options?.handoffReplicaSync) {
+          handoffInvokedBeforeAbort = true;
+          options.handoffReplicaSync();
+        }
+        streamCtrl?.abort();
+        if (streamTask) await streamTask;
+        // Immediately after aborting the handed-off stream, the pending waiter must still be alive.
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        assert.equal(rejectedEarly, null, `Waiter rejected prematurely: ${String(rejectedEarly)}`);
+        return operation();
+      },
+      repointStreamHooks: () => ({
+        startStagedStream: () => undefined,
+        abortStagedStream: async () => undefined,
+        commitStagedStream: () => undefined,
+      }),
+      startReplicaSyncs: () => undefined,
+      refreshEdgeReplicaStatus: () => undefined,
+    });
+    // Triggers deterministic fleet_edge_config_invalid inside the fence after handoff; proves handoff happened
+    // before abort and deterministic refusal settles waiters with the real refusal error rather than replica stream stopped.
+    const result = await coordinator.triggerFromReplicaStream({
+      repoId,
+      nodeId,
+      workspaceRoot: userRoot,
+      viewRoot,
+      connectionKey: "k1",
+      centerMoved: {
+        newExternalUrl: "https://127.0.0.1:9443",
+        newLoginUrl: "https://127.0.0.1:9444",
+        newEpoch: 2,
+        spkiSha256: `sha256:${"a".repeat(64)}`,
+      },
+    });
+    assert.equal(result, false);
+    assert.equal(handoffInvokedBeforeAbort, true);
+    await assert.rejects(waiter, /fleet-edge\.json is required|replica stream is down/u);
+    await coordinator.close();
+  } finally {
+    unregister();
+    assert.equal(hasFleetCenterRecoveryHooks(userRoot), false);
+    assert.equal(
+      await requestFleetCenterRecovery(userRoot, { kind: "unreachable", repoId, error: new Error("down") }),
+      false,
+    );
+    closeController.abort();
+    streamCtrl?.abort();
+    if (streamTask) await streamTask;
+    removeTempRepository(userRoot);
+  }
+});

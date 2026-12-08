@@ -267,14 +267,25 @@ export async function runCenterSwitchoverRediscoveryPositiveTest(t: TestContext)
 
   t.after(async () => {
     fleetBaseBackupTrace.start.unsubscribe(onBasebackup);
-    if (edgeHost) await edgeHost.close();
-    if (centerB) await centerB.close();
-    if (hostB) await hostB.close();
-    if (centerA) await centerA.close();
-    if (hostA) await hostA.close();
-    await h.owners.close();
-    closeSqliteEventStoresUnder(h.root);
-    removeTempRepository(h.root);
+    const steps: (() => unknown)[] = [
+      () => edgeHost?.close(),
+      () => centerB?.close(),
+      () => hostB?.close(),
+      () => centerA?.close(),
+      () => hostA?.close(),
+      () => h.owners.close(),
+      () => closeSqliteEventStoresUnder(h.root),
+      () => removeTempRepository(h.root),
+    ];
+    let firstError: unknown;
+    for (const step of steps) {
+      try {
+        await step();
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError !== undefined) throw firstError;
   });
 
   const startCenterOn = async (
@@ -510,9 +521,28 @@ export async function runCenterSwitchoverRediscoveryPositiveTest(t: TestContext)
   });
   centerB = await startCenterOn(hostA, h.certB, reservedPortB, retiredRootB);
 
-  await waitForFleetReplicaRevision(
+  // Trigger forwarded CENTER_MOVED recovery concurrently with an active revision waiter:
+  // withReplicaSyncFence must hand off the live stream before aborting it so waiters stay alive.
+  const movedWaiter = waitForFleetReplicaRevision(
     { viewRoot: h.viewRoot, repoId, nodeId: "edge-node" },
     rev3,
+    AbortSignal.timeout(20_000),
+  );
+  const forwardedDuringMoved = await edgeHost.run(
+    repoId,
+    { kind: "task-create", taskId: "task-forwarded-during-moved", title: "Forwarded during CENTER_MOVED" },
+    auth,
+  );
+  assert.equal(
+    forwardedDuringMoved.outcome,
+    "applied",
+    `${JSON.stringify(forwardedDuringMoved)} edgeCfg=${JSON.stringify(readFleetEdgeConfig(h.edgeUser, repoId))} lifecycle=${JSON.stringify(edgeLifecycle)}`,
+  );
+  await movedWaiter;
+  const revAfterMovedWrite = readRepoRevision(h.centerRepo);
+  await waitForFleetReplicaRevision(
+    { viewRoot: h.viewRoot, repoId, nodeId: "edge-node" },
+    revAfterMovedWrite,
     AbortSignal.timeout(20_000),
   );
   assert.equal(readFleetEdgeConfig(h.edgeUser, repoId)?.port, centerA.port);
@@ -526,11 +556,22 @@ export async function runCenterSwitchoverRediscoveryNegativeTest(t: TestContext)
   let host: Awaited<ReturnType<typeof openDaemonHost>> | null = null,
     center: FleetTlsCenter | null = null;
   t.after(async () => {
-    if (center) await center.close();
-    if (host) await host.close();
-    await h.owners.close();
-    closeSqliteEventStoresUnder(h.root);
-    removeTempRepository(h.root);
+    const steps: (() => unknown)[] = [
+      () => center?.close(),
+      () => host?.close(),
+      () => h.owners.close(),
+      () => closeSqliteEventStoresUnder(h.root),
+      () => removeTempRepository(h.root),
+    ];
+    let firstError: unknown;
+    for (const step of steps) {
+      try {
+        await step();
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError !== undefined) throw firstError;
   });
 
   host = await openDaemonHost({

@@ -170,12 +170,15 @@ import {
 } from "./authorization-provider.ts";
 
 import { openSkillEvalProduction } from "./skill-eval-production.ts";
-import { createFleetEdgeAutoRepointCoordinator, createFleetEdgeTransitionControls } from "./fleet-edge-auto-repoint.ts";
+import {
+  createFleetEdgeAutoRepointCoordinator,
+  createFleetEdgeTransitionControls,
+  registerFleetCenterRecoveryHooks,
+} from "./fleet-edge-auto-repoint.ts";
 import { syncFleetEdgeKnownCenters } from "./fleet-center-admission.ts";
 import { runFleetReplicaSync, waitForFleetReplicaReady } from "./fleet/replica-sync.ts";
 import { createFleetReplicaAccessTokenReader } from "./fleet/replica-token.ts";
 import { readFleetRepositoryMetadataClient, type FleetVersionWarning } from "./fleet/peer.ts";
-import type { FleetCenterRecoveryHooks } from "./fleet/forwarding-port.ts";
 import { migrateFleetEdgeWorkspace } from "./fleet-edge-workspace-migration.ts";
 import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.ts";
 import { authoritySessionFor, centerCredentialFor } from "./authorization-provider.ts";
@@ -403,55 +406,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           };
     return writerRepoId ? daemonWriterBinding(writerRepoId, base) : base;
   };
-  let autoRepointCoordinatorRef: ReturnType<typeof createFleetEdgeAutoRepointCoordinator> | null = null;
-  const resolveEdgeRecoveryParams = (repoId: string) => {
-    const repo = readDaemonRegistry({ userRoot: input.userRoot }).repos.find(
-      (candidate) => candidate.repoId === repoId && candidate.state === "enabled" && candidate.mode === "remote-edge",
-    );
-    if (!repo?.canonicalRoot) return null;
-    const config = readFleetEdgeConfig(input.userRoot, repoId, repo.canonicalRoot);
-    if (!config || config.repoId !== repoId) return null;
-    const rootDir = repo.canonicalRoot,
-      viewRoot = path.isAbsolute(config.viewRoot) ? config.viewRoot : path.resolve(rootDir, config.viewRoot),
-      { writerEpoch: _w, resumeOnly: _r, knownCenters: _k, ...latchConfig } = config,
-      connectionKey = JSON.stringify([rootDir, latchConfig]),
-      readAccessToken = createFleetReplicaAccessTokenReader({
-        config,
-        configDir: fleetEdgeConfigDir(input.userRoot, repoId),
-        preferMachineToken: Boolean(config.resumeOnly),
-        readUserAccessToken: async () =>
-          resolveBoundAccessToken(await oidc.bind({ transportKind: "unix-socket" }, rootDir)),
-      });
-    return { config, rootDir, viewRoot, connectionKey, readAccessToken };
-  };
-  const recoverCenterConnection: FleetCenterRecoveryHooks = {
-    onCenterMoved: async (repoId, centerMoved) => {
-      if (!autoRepointCoordinatorRef) return false;
-      const resolved = resolveEdgeRecoveryParams(repoId);
-      if (!resolved) return false;
-      return autoRepointCoordinatorRef.triggerFromReplicaStream({
-        repoId,
-        nodeId: resolved.config.nodeId,
-        workspaceRoot: resolved.rootDir,
-        viewRoot: resolved.viewRoot,
-        connectionKey: resolved.connectionKey,
-        centerMoved,
-      });
-    },
-    onCenterUnreachable: async (repoId) => {
-      if (!autoRepointCoordinatorRef) return false;
-      const resolved = resolveEdgeRecoveryParams(repoId);
-      if (!resolved) return false;
-      return autoRepointCoordinatorRef.triggerCandidateDiscovery({
-        repoId,
-        nodeId: resolved.config.nodeId,
-        workspaceRoot: resolved.rootDir,
-        viewRoot: resolved.viewRoot,
-        readAccessToken: resolved.readAccessToken,
-        ignoreCooldown: true,
-      });
-    },
-  };
   const {
     autoClaimLoop,
     autoDispatchLoop,
@@ -468,7 +422,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     binding: hostBinding,
     oidc,
     forwardRuntime,
-    recoverCenterConnection,
     onAutoClaimTrigger: (reason, releasedTask) => extracted.onAutoClaimTrigger(reason, releasedTask),
     fleetCenter: () => fleetCenter,
   });
@@ -522,7 +475,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
               auth: { transportKind: "unix-socket" },
               oidc,
               signal: closeController.signal,
-              recovery: recoverCenterConnection,
               runRuntime: async () => {
                 throw new Error("Squad task actions must use the repository command intent.");
               },
@@ -560,7 +512,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       auth: request.auth,
       oidc,
       signal: closeController.signal,
-      recovery: recoverCenterConnection,
       runtimeInstances: runtimePorts.runtimeInstances,
       runRuntime: async (value, requestAuth, operation) => {
         const payload = value as unknown as FleetEdgeRuntimeRequest["payload"],
@@ -599,7 +550,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     startReplicaSyncs: (repoId) => startReplicaSyncs(repoId),
     clearAutoRepointLatch: (repoId) => autoRepointCoordinator.clearLatch(repoId),
   });
-  async function withReplicaSyncFence<T>(repoId: string, operation: () => Promise<T>): Promise<T> {
+  async function withReplicaSyncFence<T>(
+    repoId: string,
+    operation: () => Promise<T>,
+    options?: { readonly handoffReplicaSync?: () => void },
+  ): Promise<T> {
     if (replicaSyncFences.has(repoId))
       throw new FleetEdgeConfigError(
         "repoint_in_progress",
@@ -610,6 +565,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     try {
       const running = replicaSyncControllers.get(repoId);
       if (running) {
+        options?.handoffReplicaSync?.();
         running.controller.abort();
         await running.task;
         if (replicaSyncControllers.get(repoId) === running) replicaSyncControllers.delete(repoId);
@@ -993,7 +949,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     scheduleScheduler,
     onAutoClaimTrigger: extracted.onAutoClaimTrigger,
     forwardRuntime,
-    recoverCenterConnection,
     migrateEdgeWorkspace,
     instances,
     decisionProviders,
@@ -1077,7 +1032,6 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       auth: { transportKind: auth.transportKind, connectionSignal: auth.connectionSignal },
       oidc,
       signal: closeController.signal,
-      recovery: recoverCenterConnection,
       runRuntime: (request, requestAuth) => host.fleet.edgeRuntime(request, requestAuth),
     });
   const host: DaemonHost = {
@@ -1448,6 +1402,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       });
     },
     close: async () => {
+      closing = true;
+      unregisterCenterRecovery();
       closeController.abort(new Error("daemon closed"));
       // Run every teardown step even when one fails: a rejected step must not strand the rest of
       // the daemon's handles. The first failure still surfaces once teardown has completed.
@@ -1495,7 +1451,52 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     onRepointCommitted: (repoId) => restoreResidentCeos({ repoId, resetEventCursor: true }),
     recordLifecycle: input.recordLifecycle,
   });
-  autoRepointCoordinatorRef = autoRepointCoordinator;
+  const resolveEdgeRecoveryParams = (repoId: string) => {
+    const repo = readDaemonRegistry({ userRoot: input.userRoot }).repos.find(
+      (candidate) => candidate.repoId === repoId && candidate.state === "enabled" && candidate.mode === "remote-edge",
+    );
+    if (!repo?.canonicalRoot) return null;
+    const config = readFleetEdgeConfig(input.userRoot, repoId, repo.canonicalRoot);
+    if (!config || config.repoId !== repoId) return null;
+    const rootDir = repo.canonicalRoot,
+      viewRoot = path.isAbsolute(config.viewRoot) ? config.viewRoot : path.resolve(rootDir, config.viewRoot),
+      { writerEpoch: _w, resumeOnly: _r, knownCenters: _k, ...latchConfig } = config,
+      connectionKey = JSON.stringify([rootDir, latchConfig]),
+      readAccessToken = createFleetReplicaAccessTokenReader({
+        config,
+        configDir: fleetEdgeConfigDir(input.userRoot, repoId),
+        preferMachineToken: Boolean(config.resumeOnly),
+        readUserAccessToken: async () =>
+          resolveBoundAccessToken(await oidc.bind({ transportKind: "unix-socket" }, rootDir)),
+      });
+    return { config, rootDir, viewRoot, connectionKey, readAccessToken };
+  };
+  const unregisterCenterRecovery = registerFleetCenterRecoveryHooks(input.userRoot, {
+    onCenterMoved: async (repoId, centerMoved) => {
+      const resolved = resolveEdgeRecoveryParams(repoId);
+      if (!resolved) return false;
+      return autoRepointCoordinator.triggerFromReplicaStream({
+        repoId,
+        nodeId: resolved.config.nodeId,
+        workspaceRoot: resolved.rootDir,
+        viewRoot: resolved.viewRoot,
+        connectionKey: resolved.connectionKey,
+        centerMoved,
+      });
+    },
+    onCenterUnreachable: async (repoId) => {
+      const resolved = resolveEdgeRecoveryParams(repoId);
+      if (!resolved) return false;
+      return autoRepointCoordinator.triggerCandidateDiscovery({
+        repoId,
+        nodeId: resolved.config.nodeId,
+        workspaceRoot: resolved.rootDir,
+        viewRoot: resolved.viewRoot,
+        readAccessToken: resolved.readAccessToken,
+        ignoreCooldown: true,
+      });
+    },
+  });
   const knownCenterRefreshAt = new Map<string, number>();
   const refreshKnownCentersFromCenter = (
     repoId: string,

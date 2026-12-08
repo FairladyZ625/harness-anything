@@ -1035,7 +1035,6 @@ export function createDaemonHostRepositoryApi(
                 auth,
                 oidc: context.oidc,
                 signal: context.closeSignal,
-                ...(context.recoverCenterConnection ? { recovery: context.recoverCenterConnection } : {}),
                 runtimeInstances: context.runtimePorts?.runtimeInstances,
                 runRuntime: (request, requestAuth) => context.host.fleet.edgeRuntime(request, requestAuth),
               }),
@@ -1124,7 +1123,6 @@ export function createDaemonHostRepositoryApi(
             auth,
             oidc: context.oidc,
             signal: context.closeSignal,
-            ...(context.recoverCenterConnection ? { recovery: context.recoverCenterConnection } : {}),
             runtimeInstances: context.runtimePorts?.runtimeInstances,
             runRuntime: (request, requestAuth) => context.host.fleet.edgeRuntime(request, requestAuth),
           });
@@ -1454,7 +1452,6 @@ export function createDaemonHostRepositoryApi(
               auth,
               oidc: context.oidc,
               signal: context.closeSignal,
-              ...(context.recoverCenterConnection ? { recovery: context.recoverCenterConnection } : {}),
               runRuntime: (request, requestAuth) => context.host.fleet.edgeRuntime(request, requestAuth),
             });
             const result = parseDaemonReadResult(

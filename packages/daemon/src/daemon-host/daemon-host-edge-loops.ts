@@ -48,7 +48,6 @@ export interface DaemonHostEdgeLoopsContext {
     releasedTask?: { readonly repoId: string; readonly taskId: string },
   ) => void;
   readonly fleetCenter: () => FleetTlsCenter | null;
-  readonly recoverCenterConnection?: import("./fleet/forwarding-port.ts").FleetCenterRecoveryHooks;
 }
 
 export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
@@ -282,7 +281,6 @@ export function openDaemonHostEdgeLoops(ctx: DaemonHostEdgeLoopsContext) {
         auth: { transportKind: "unix-socket" },
         oidc: ctx.oidc,
         signal: signal ? AbortSignal.any([signal, ctx.closeSignal]) : ctx.closeSignal,
-        ...(ctx.recoverCenterConnection ? { recovery: ctx.recoverCenterConnection } : {}),
         runRuntime: async () => {
           throw new Error("Review-dispatch state must use the repository command intent.");
         },
