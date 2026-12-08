@@ -170,7 +170,7 @@ export function EdgeJoinWizard({
     settleJoined(outcome);
   };
 
-  /** Keycloak 的 interval/expiresAt 驱动轮询;登录服务暂时不可达时继续等,其它错误就地收口。 */
+  /** 身份提供方的 interval/expiresAt 驱动轮询;登录服务暂时不可达时继续等,其它错误就地收口。 */
   const waitForApproval = async (run: number, begun: EdgeJoinDeviceLogin) => {
     let interval = Math.max(1, begun.interval);
     // 终止信号来自 daemon:它按同一份 expiresAt 判过期,超时后 poll 返回 oidc_device_expired;

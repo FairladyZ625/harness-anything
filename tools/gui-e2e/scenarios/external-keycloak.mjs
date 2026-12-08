@@ -33,7 +33,7 @@ export default {
       await page.getByRole("tab", { name: /^(?:服务与会话|Service & session)$/u }).click();
       await page
         .locator("summary")
-        .filter({ hasText: /(?:改接外部 Keycloak|Connect external Keycloak)/u })
+        .filter({ hasText: /(?:改接外部身份提供方|Connect external identity provider)/u })
         .click();
       await form.waitFor();
       await form.locator('[name="url"]').fill(`http://127.0.0.1:${authority.address().port}`);
