@@ -226,7 +226,7 @@ test("edge WIP update accepts unchanged Fleet backup values", { timeout: 180_000
 
   assert.equal(fullSettingsUpdate.outcome, "applied", JSON.stringify(fullSettingsUpdate));
   assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
-  assert.match(readFileSync(path.join(f.repo, "harness/harness.yaml"), "utf8"), /wipLimit: 60/u);
+  assert.equal(JSON.parse(String(fullSettingsUpdate.evidence)).settings.tasks.wipLimit, 60);
 });
 
 test(
