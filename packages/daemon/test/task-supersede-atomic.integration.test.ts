@@ -121,6 +121,90 @@ test("supersede with a new task accepts both events atomically and retries after
   }
 });
 
+test("supersede derives replacement profiles from risk tiers", async (context) => {
+  for (const scenario of [
+    {
+      name: "automatically selected low-risk lightweight profile",
+      taskId: "task_supersede_low",
+      riskTier: "low",
+      sourceProfileId: undefined,
+      expectedProfileId: "lightweight",
+      createMode: undefined,
+    },
+    {
+      name: "normal-risk imported task with a lightweight profile",
+      taskId: "task_supersede_medium_imported",
+      riskTier: "medium",
+      sourceProfileId: "lightweight",
+      expectedProfileId: "baseline",
+      createMode: "import",
+    },
+  ] as const)
+    await context.test(scenario.name, async () => {
+      const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-supersede-profile-")),
+        repoId = workspaceId("task-supersede-profile"),
+        binding = withPolicyGroup({ actor, source: "local" as const }, "admin");
+      let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
+      try {
+        initRepo(rootDir);
+        cell = await openRepoCell({
+          repoId,
+          rootDir: canonicalRoot(rootDir),
+          ownerId: scenario.taskId,
+        });
+
+        const created = await cell.run(
+          {
+            kind: "task-create",
+            taskId: scenario.taskId,
+            title: `Original ${scenario.riskTier} task`,
+            workKind: "chore",
+            riskTier: scenario.riskTier,
+            ...(scenario.sourceProfileId === undefined ? {} : { profileId: scenario.sourceProfileId }),
+            ...(scenario.createMode === undefined ? {} : { createMode: scenario.createMode }),
+          },
+          binding,
+        );
+        assert.equal(created.outcome, "applied", JSON.stringify(created));
+        const before = makeTaskEventReader({ repoId, rootDir }),
+          original = before
+            .read()
+            .events.find((event) => event.schema === "task-bootstrap-event/v1" && event.taskId === scenario.taskId);
+        assert.ok(original?.schema === "task-bootstrap-event/v1");
+        assert.equal(original.payload.task.metadata.riskTier, scenario.riskTier);
+        assert.equal(original.payload.task.metadata.profileId, scenario.sourceProfileId ?? scenario.expectedProfileId);
+        await before.drain();
+
+        const superseded = await cell.run(
+          {
+            kind: "task-supersede",
+            oldTaskId: scenario.taskId,
+            title: `Replacement ${scenario.riskTier} task`,
+            reason: "Derive the profile from the declared risk tier",
+          },
+          binding,
+        );
+        assert.equal(superseded.outcome, "applied", JSON.stringify(superseded));
+        assert.equal(typeof superseded.replacementTaskId, "string");
+
+        const after = makeTaskEventReader({ repoId, rootDir }),
+          replacement = after
+            .read()
+            .events.find(
+              (event) => event.schema === "task-bootstrap-event/v1" && event.taskId === superseded.replacementTaskId,
+            );
+        assert.ok(replacement?.schema === "task-bootstrap-event/v1");
+        assert.equal(replacement.payload.task.metadata.riskTier, scenario.riskTier);
+        assert.equal(replacement.payload.task.metadata.profileId, scenario.expectedProfileId);
+        assert.equal(replacement.payload.task.metadata.riskTierFlowVersion, 1);
+        await after.drain();
+      } finally {
+        await cell?.close();
+        removeTempRepository(rootDir);
+      }
+    });
+});
+
 test("supersede lands an active task in cancelled and points the receipt at the replacement", async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-task-supersede-active-")),
     repoId = workspaceId("task-supersede-active"),
