@@ -859,7 +859,7 @@ test("a path-scoped materialization restores the named document and keeps its lo
   }
 });
 
-test("settlement clears a pending worktree after named materialization resolves its last conflict", async (t) => {
+test("a named restore clears its resolved conflict at the existing cut", async (t) => {
   const rootDir = fixture("materialize-paths-clears-conflict", t),
     target = path.join(rootDir, "harness/context/named.md");
   initRepo(rootDir);
@@ -874,9 +874,7 @@ test("settlement clears a pending worktree after named materialization resolves 
 
     store.materialize({ paths: ["context/named.md"] });
     assert.equal(readFileSync(target, "utf8"), "named canonical\n");
-    assert.equal(store.followerStatus().worktree.status, "pending");
 
-    await store.settlePendingMaterialization!("settle after named conflict restoration");
     assert.equal(store.followerStatus().worktree.status, "verified");
     assert.deepEqual(store.followerStatus().worktree.conflicts, []);
   } finally {

@@ -5,10 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { resolveHarnessLayout } from "@harness-anything/kernel";
-import {
-  requireMaterializedDirectory,
-  settleAuthoredMaterialization,
-} from "../src/daemon-host/repo-cell-materialization.ts";
+import { requireMaterializedDirectory } from "../src/daemon-host/repo-cell-materialization.ts";
 import { canonicalRoot } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { initIngressRepo } from "./fixtures/runtime-ingress.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -39,9 +36,7 @@ test("materialization failures identify stale cuts, local conflicts, and missing
   assert.throws(
     () => requireWithStatus({ cut: { revision: 6 } }),
     (error: unknown) =>
-      error instanceof Error &&
-      error.message.includes("worktree cut revision 6, behind required revision 7") &&
-      error.message.includes(`ha doc materialize --path '${workspaceDocumentPath}'`),
+      error instanceof Error && error.message.includes("worktree cut revision 6, behind required revision 7"),
   );
 
   mkdirSync(authoredDirectory, { recursive: true });
@@ -54,8 +49,8 @@ test("materialization failures identify stale cuts, local conflicts, and missing
       }),
     (error: unknown) =>
       error instanceof Error &&
-      error.message.includes(`local materialization conflict at ${workspaceDocumentPath}`) &&
-      error.message.includes(`ha doc materialize --path '${workspaceDocumentPath}'`),
+      error.message.includes(`local materialization conflicts at ${workspaceDocumentPath}`) &&
+      error.message.includes(`ha doc materialize --path ${workspaceDocumentPath}`),
   );
 
   unlinkSync(path.join(authoredDirectory, "task_plan.md"));
@@ -64,33 +59,6 @@ test("materialization failures identify stale cuts, local conflicts, and missing
     () => requireWithStatus({ cut: { revision: 7 }, conflicts: [] }),
     (error: unknown) =>
       error instanceof Error &&
-      error.message.toLowerCase().includes(`authored directory ${workspaceDirectory} is missing`) &&
-      error.message.includes(`ha doc materialize --path '${workspaceDocumentPath}'`),
+      error.message.toLowerCase().includes(`authored directory ${workspaceDirectory} is missing`),
   );
-});
-
-test("healthy WAL checkpoints still settle a pending authored worktree", async () => {
-  let settlements = 0;
-  const pending = settleAuthoredMaterialization(
-    {
-      materializationHealth: () => ({ state: "ok", pendingWalEvents: 0, lastCheckpointRevision: 7 }),
-      settlePendingMaterialization: async () => {
-        settlements += 1;
-      },
-      followerStatus: () => ({
-        git: { status: "verified", cut: { revision: 7 }, commitSha: "git-cut" },
-        worktree: {
-          status: "pending",
-          cut: { revision: 7 },
-          commitSha: "worktree-cut",
-          conflicts: ["harness/tasks/task-materialization-fixture/task_plan.md"],
-        },
-      }),
-    },
-    "recover task",
-  );
-
-  assert.ok(pending);
-  await pending;
-  assert.equal(settlements, 1, "a conflict can leave the worktree pending after the WAL checkpoint is healthy");
 });

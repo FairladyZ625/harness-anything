@@ -322,10 +322,6 @@ test("scanner routes multi-megabyte JSONL to artifact add without reading it and
         {
           materializationHealth: () => ({ state: "ok", pendingWalEvents: 1, lastCheckpointRevision: 0 }),
           settlePendingMaterialization: async () => undefined,
-          followerStatus: () => ({
-            git: { status: "pending", cut: null, commitSha: null },
-            worktree: { status: "pending", cut: null, commitSha: null },
-          }),
         },
         "scanner fixture submit",
       ),
