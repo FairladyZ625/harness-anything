@@ -34,7 +34,7 @@ export function entityActionCommandTopology(
     };
   const localOnlyFields = action.kind ? (getExecutableEntityAction(action.kind)?.execution?.localOnlyFields ?? []) : [],
     mutationFields = Object.keys(action).filter(
-      (field) => !["kind", "idempotencyKey", "expectedVersion"].includes(field),
+      (field) => !["kind", "executor", "idempotencyKey", "expectedVersion"].includes(field),
     );
   if (mutationFields.length === 0 || mutationFields.some((field) => !localOnlyFields.includes(field))) return command;
   return {
