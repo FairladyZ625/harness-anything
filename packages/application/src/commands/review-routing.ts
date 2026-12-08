@@ -14,23 +14,19 @@ export function selectReviewRoutingNode(
   excludedNodeId?: string,
 ): { readonly nodeId: string; readonly connected: boolean } | null {
   const routing = settings.reviewRouting;
-  if (!routing || routing.allowedReviewerNodes.length === 0) return null;
-  const eligibleNode = (nodeId: string): ReviewRoutingNode | undefined => {
+  if (!routing) return null;
+  let offline: ReviewRoutingNode | undefined;
+  for (const nodeId of routing.allowedReviewerNodes) {
     const node = nodes.find((candidate) => candidate.nodeId === nodeId);
-    return node &&
-      node.reviewAllowed &&
-      node.nodeId !== excludedNodeId &&
-      (!routing.defaultInstance || node.enabledInstances.includes(routing.defaultInstance))
-      ? node
-      : undefined;
-  };
-  for (const nodeId of routing.allowedReviewerNodes) {
-    const node = eligibleNode(nodeId);
-    if (node?.connected) return { nodeId: node.nodeId, connected: true };
+    if (
+      !node ||
+      !node.reviewAllowed ||
+      node.nodeId === excludedNodeId ||
+      (routing.defaultInstance !== undefined && !node.enabledInstances.includes(routing.defaultInstance))
+    )
+      continue;
+    if (node.connected) return { nodeId: node.nodeId, connected: true };
+    offline ??= node;
   }
-  for (const nodeId of routing.allowedReviewerNodes) {
-    const node = eligibleNode(nodeId);
-    if (node) return { nodeId: node.nodeId, connected: false };
-  }
-  return null;
+  return offline ? { nodeId: offline.nodeId, connected: false } : null;
 }

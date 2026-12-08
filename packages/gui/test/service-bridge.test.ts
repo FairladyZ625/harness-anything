@@ -402,6 +402,7 @@ test("GUI client reaches every shipped read through a real resident daemon", asy
       decisionReviewRequirement: "off",
       review: { pathReviewers: [], circuitBreakerMaxReturns: 0, circuitBreakerWindowMinutes: 60 },
       reviewReturnBudget: 2,
+      reviewRouting: { allowedReviewerNodes: [] },
       restoreDrillRetention: 3,
       locale: "en-US",
       nodeTaskMaterializationPolicy: "include_done",
