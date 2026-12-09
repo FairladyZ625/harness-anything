@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -641,7 +642,7 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
   }
 }
 function randomCode(): string {
-  return `${Math.floor(100000 + Math.random() * 900000)}`;
+  return `${randomInt(100_000, 1_000_000)}`;
 }
 function parseSessionFile(
   text: string,

@@ -325,6 +325,29 @@ export default tseslint.config(
     },
   },
   {
+    files: ["packages/authorization/src/**/*.{ts,tsx,js,mjs}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...packageSyntaxRestrictions,
+        {
+          selector:
+            "CallExpression[callee.object.object.name='globalThis'][callee.object.property.name='Math'][callee.property.name='random']",
+          message:
+            "Use node:crypto CSPRNG (randomInt/randomBytes) instead of globalThis.Math.random() in authorization source.",
+        },
+      ],
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "Math",
+          property: "random",
+          message: "Use node:crypto CSPRNG (randomInt/randomBytes) instead of Math.random() in authorization source.",
+        },
+      ],
+    },
+  },
+  {
     files: ["packages/daemon/src/**/*.{ts,tsx,js,mjs}"],
     rules: {
       // schema-closure/derived-contracts 门在无依赖上下文加载 daemon parser 图，不得触到 effect；根 barrel 经 disposition→sqlite-task-projection→session 触到 effect，故此纯模块单独放行。

@@ -714,6 +714,20 @@ test("identity ignores comments, blank lines, CRLF and quotes but preserves chan
   assert.deepEqual(jsxIds(jsx), jsxIds(jsx.replaceAll("\n", "\r\n")));
 });
 
+test("native crypto createHmac update calls are excluded from business effect candidates", () => {
+  const candidates = scanOntologyText(
+    "packages/application/src/queries/token-usage-detail-read.ts",
+    'import { createHash, createHmac } from "node:crypto";\n' +
+      'const digest = createHash("sha256").update("payload").digest();\n' +
+      'const signature = createHmac("sha256", key).update("payload").digest();\n' +
+      'const document = writer.update("entity", value);',
+  );
+  assert.deepEqual(
+    candidates.filter((candidate) => candidate.kind === "effect-call").map((candidate) => candidate.name),
+    ["update", "update"],
+  );
+});
+
 // CH1 / review F1: every semantic text token must survive the normalized AST identity.
 for (const change of JSON.parse(
   readFileSync(new URL("./fixtures/ontology-closure/literal-changes.json", import.meta.url), "utf8"),

@@ -392,6 +392,14 @@ function callName(node) {
   return "";
 }
 
+function cryptoHashUpdateCall(node) {
+  if (!ts.isCallExpression(node) || callName(node) !== "update") return false;
+  const expression = node.expression;
+  if (!ts.isPropertyAccessExpression(expression) || !ts.isCallExpression(expression.expression)) return false;
+  const factory = expression.expression.expression;
+  return ts.isIdentifier(factory) && factory.text === "createHmac";
+}
+
 function isFunction(node) {
   return (
     ts.isFunctionDeclaration(node) ||
@@ -520,7 +528,7 @@ export function scanOntologyText(file, textOrSource, onCandidate = () => {}) {
         children.get(args[0])?.effects
       )
         add("action", "scheduled-occurrence", method, `${method} callback contains effect calls`, node, symbol, facts);
-      else if (effects.has(method))
+      else if (effects.has(method) && !cryptoHashUpdateCall(node))
         add("action", "effect-call", method, `${method}() may change state or trigger execution`, node, symbol, facts);
     }
     if (isFunction(node) && node.body) {
