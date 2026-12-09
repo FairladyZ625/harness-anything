@@ -580,7 +580,11 @@ function isReplicaCutCaughtUp(cut: SwitchoverReplicaCut | null, target: Switchov
 export function createDaemonSwitchoverControlHandler(input: {
   readonly userRoot: string;
   readonly stateRoot?: string;
-  readonly withReplicaSyncFence?: <T>(repoId: string, operation: () => Promise<T>) => Promise<T>;
+  readonly withReplicaSyncFence?: <T>(
+    repoId: string,
+    operation: () => Promise<T>,
+    options?: { readonly preemptBackground?: boolean },
+  ) => Promise<T>;
   readonly closeCell?: (repoId: string) => Promise<void>;
   readonly attachLocalRepo?: (canonicalRoot: string, repoId: string) => Promise<void>;
   readonly resetWriterEpochCache?: (repoId: string) => void;
@@ -900,7 +904,7 @@ export function createDaemonSwitchoverControlHandler(input: {
         };
       };
       return input.withReplicaSyncFence
-        ? await input.withReplicaSyncFence(request.repoId, runActivation)
+        ? await input.withReplicaSyncFence(request.repoId, runActivation, { preemptBackground: true })
         : await runActivation();
     },
 
@@ -1586,7 +1590,11 @@ export function resolveListenerSwitchoverControl(options: {
 export function createHostContextSwitchoverControl(
   hostContext: {
     readonly input: { readonly userRoot: string; readonly daemonId: string };
-    readonly withReplicaSyncFence: <T>(repoId: string, operation: () => Promise<T>) => Promise<T>;
+    readonly withReplicaSyncFence: <T>(
+      repoId: string,
+      operation: () => Promise<T>,
+      options?: { readonly preemptBackground?: boolean },
+    ) => Promise<T>;
     readonly closeCell: (repoId: string) => Promise<void>;
     readonly attach: (rootDir: string, repoId: string, mode?: DaemonRepoMode) => Promise<unknown>;
     readonly resetWriterEpochHandle: (repoId: string) => void;

@@ -4,6 +4,7 @@ import { decisionDirectoryFiles, decisionDirectoryRetirements } from "./store/de
 import { localGitWorktreeSettlement } from "./store/local-version-control-system.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, type Stats } from "node:fs";
 import { sha256Bytes } from "@harness-anything/kernel";
+import type { NodeTaskMaterializationPolicy } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
 import { writeFileDurably, writeSymbolicLinkDurably, removeFileDurably, type WriteFence } from "./durable-file.ts";
 import { projectedDocumentMode } from "./document-node-kind.ts";
 import type { MaterializationSettlement } from "@harness-anything/kernel";
@@ -68,6 +69,10 @@ export function applyCanonicalTree(input: {
   readonly generation: number;
   readonly revision: number;
   readonly entries: ReadonlyMap<string, CanonicalTreeEntry>;
+  readonly nodeTaskMaterializationPolicy?: {
+    readonly requested: NodeTaskMaterializationPolicy;
+    readonly previouslyApplied: NodeTaskMaterializationPolicy;
+  };
   readonly changedPaths?: readonly string[];
   readonly selectedPaths?: readonly string[];
   readonly preview?: boolean;
@@ -86,6 +91,8 @@ export function applyCanonicalTree(input: {
       readonly statTime?: number;
       readonly stats?: Record<string, MaterializedFileStat>;
       readonly symbolicLinkPointers?: readonly string[];
+      /** Last node task policy whose mirror reconciliation completed without conflicts. */
+      readonly nodeTaskMaterializationPolicy?: NodeTaskMaterializationPolicy;
     } = markerExists ? JSON.parse(readFileSync(markerPath, "utf8")) : {},
     previous = { revision: marker.revision ?? null, generation: marker.generation, entries: marker.entries ?? {} },
     hasMaterializationBaseline =
@@ -120,6 +127,9 @@ export function applyCanonicalTree(input: {
       ? new Set(input.changedPaths)
       : null;
   const coldDecisionPass = !input.selectedPaths && (!hasMaterializationBaseline || !input.changedPaths);
+  const taskPolicyChanged =
+    input.nodeTaskMaterializationPolicy !== undefined &&
+    marker.nodeTaskMaterializationPolicy !== input.nodeTaskMaterializationPolicy.requested;
   if (
     selected !== null &&
     selected.size === 0 &&
@@ -128,7 +138,10 @@ export function applyCanonicalTree(input: {
   ) {
     if (
       !input.preview &&
-      (!hasMaterializationBaseline || previous.revision !== input.revision || previous.generation !== input.generation)
+      (!hasMaterializationBaseline ||
+        previous.revision !== input.revision ||
+        previous.generation !== input.generation ||
+        taskPolicyChanged)
     ) {
       writeFileDurably(
         markerPath,
@@ -138,6 +151,11 @@ export function applyCanonicalTree(input: {
           entries,
           statTime: typeof marker.statTime === "number" ? marker.statTime : nowMs,
           stats,
+          ...(input.nodeTaskMaterializationPolicy
+            ? { nodeTaskMaterializationPolicy: input.nodeTaskMaterializationPolicy.requested }
+            : marker.nodeTaskMaterializationPolicy === undefined
+              ? {}
+              : { nodeTaskMaterializationPolicy: marker.nodeTaskMaterializationPolicy }),
           ...(Object.keys(symbolicLinkPointers).length > 0 ? { symbolicLinkPointers: symbolicLinkPointerList() } : {}),
         }),
         undefined,
@@ -297,6 +315,12 @@ export function applyCanonicalTree(input: {
     }
   }
   if (!input.preview) {
+    const nodeTaskMaterializationPolicy =
+      input.nodeTaskMaterializationPolicy === undefined
+        ? marker.nodeTaskMaterializationPolicy
+        : dirtyPaths.length === 0
+          ? input.nodeTaskMaterializationPolicy.requested
+          : (marker.nodeTaskMaterializationPolicy ?? input.nodeTaskMaterializationPolicy.previouslyApplied);
     const deletedPaths = settlements.filter(({ action }) => action === "delete").map(({ path }) => path);
     if (deletedPaths.length > 0 || coldDecisionPass) {
       const taskDirectories = new Set<string>();
@@ -325,6 +349,7 @@ export function applyCanonicalTree(input: {
         entries,
         statTime: nowMs,
         stats,
+        ...(nodeTaskMaterializationPolicy === undefined ? {} : { nodeTaskMaterializationPolicy }),
         ...(Object.keys(symbolicLinkPointers).length > 0 ? { symbolicLinkPointers: symbolicLinkPointerList() } : {}),
       }),
       undefined,

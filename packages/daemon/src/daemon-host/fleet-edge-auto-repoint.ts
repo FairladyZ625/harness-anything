@@ -745,6 +745,8 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
 }) {
   const inFlight = new Set<Promise<unknown>>(),
     activeByRepo = new Map<string, Promise<boolean> | undefined>(),
+    activeAbortsByRepo = new Map<string, Set<AbortController>>(),
+    preemptDepthByRepo = new Map<string, number>(),
     latched = new Map<string, string>(),
     retryTimers = new Map<string, ReturnType<typeof setTimeout>>(),
     lastDiscoveryAttemptAt = new Map<string, number>(),
@@ -760,6 +762,25 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
       clearTimeout(timer);
       retryTimers.delete(repoId);
     }
+  };
+
+  const isPreempted = (repoId: string): boolean => (preemptDepthByRepo.get(repoId) ?? 0) > 0;
+
+  const trackAttemptAbort = (repoId: string, controller: AbortController): (() => void) => {
+    let active = activeAbortsByRepo.get(repoId);
+    if (!active) {
+      active = new Set();
+      activeAbortsByRepo.set(repoId, active);
+    }
+    active.add(controller);
+    return () => {
+      active.delete(controller);
+      if (active.size === 0 && activeAbortsByRepo.get(repoId) === active) activeAbortsByRepo.delete(repoId);
+    };
+  };
+
+  const clearHandedOff = (repoId: string): void => {
+    handedOffTargets.delete(repoId);
   };
 
   const failHandedOff = (repoId: string, error: unknown): void => {
@@ -789,12 +810,19 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
       failHandedOff(params.repoId, new Error("Daemon host is closing."));
       return Promise.resolve(false);
     }
+    if (isPreempted(params.repoId)) {
+      failHandedOff(params.repoId, new Error("Auto-repoint preempted by explicit transition."));
+      return Promise.resolve(false);
+    }
     if (latched.get(params.repoId) === params.connectionKey) {
       failHandedOff(params.repoId, new Error("Auto-repoint is latched for this connection."));
       return Promise.resolve(false);
     }
     const prior = activeByRepo.get(params.repoId);
     clearRetryTimer(params.repoId);
+    const attemptAbort = new AbortController(),
+      untrackAbort = trackAttemptAbort(params.repoId, attemptAbort),
+      attemptSignal = AbortSignal.any([input.closeSignal, attemptAbort.signal]);
     const task = Promise.resolve()
       .then(async () => {
         if (prior && (await prior)) {
@@ -805,12 +833,19 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
           failHandedOff(params.repoId, new Error("Daemon host is closing."));
           return false;
         }
+        if (attemptAbort.signal.aborted || isPreempted(params.repoId)) {
+          failHandedOff(
+            params.repoId,
+            attemptAbort.signal.reason ?? new Error("Auto-repoint preempted by explicit transition."),
+          );
+          return false;
+        }
         if (latched.get(params.repoId) === params.connectionKey) {
           failHandedOff(params.repoId, new Error("Auto-repoint is latched for this connection."));
           return false;
         }
         const attempt = await input.withReplicaSyncFence<
-          { readonly ok: true } | { readonly ok: false; readonly error: unknown }
+          { readonly ok: true } | { readonly ok: false; readonly error: unknown; readonly preempted: boolean }
         >(
           params.repoId,
           async () => {
@@ -822,7 +857,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
                 centerMoved: params.centerMoved,
                 repointStream: input.repointStreamHooks(params.repoId),
                 ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
-                signal: input.closeSignal,
+                signal: attemptSignal,
               });
               handedOffTargets.delete(params.repoId);
               latched.delete(params.repoId);
@@ -830,10 +865,13 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
               input.onRepointCommitted?.(params.repoId);
               return { ok: true };
             } catch (error) {
+              if (attemptAbort.signal.aborted || isPreempted(params.repoId)) {
+                return { ok: false, error, preempted: true };
+              }
               // Latch before withReplicaSyncFence's finally calls startReplicaSyncs() so a refusal
               // does not immediately reopen a stream to the retired center and clobber replica-health.json.
               latched.set(params.repoId, params.connectionKey);
-              return { ok: false, error };
+              return { ok: false, error, preempted: false };
             }
           },
           {
@@ -846,6 +884,10 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
         if (attempt.ok) return true;
         const { error } = attempt;
         if (input.isClosing() || input.closeSignal.aborted) {
+          failHandedOff(params.repoId, error);
+          return false;
+        }
+        if (attempt.preempted || attemptAbort.signal.aborted || isPreempted(params.repoId)) {
           failHandedOff(params.repoId, error);
           return false;
         }
@@ -884,10 +926,16 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
       })
       .catch((error: unknown) => {
         if (typeof error === "object" && error !== null && "code" in error && error.code === "repoint_in_progress") {
+          clearHandedOff(params.repoId);
           return false;
         }
         failHandedOff(params.repoId, error);
-        if (input.isClosing() || input.closeSignal.aborted) {
+        if (
+          input.isClosing() ||
+          input.closeSignal.aborted ||
+          attemptAbort.signal.aborted ||
+          isPreempted(params.repoId)
+        ) {
           return false;
         }
         input.recordLifecycle?.({
@@ -899,8 +947,9 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
       });
     inFlight.add(task);
     activeByRepo.set(params.repoId, task);
-    void task.finally(() => inFlight.delete(task));
     void task.finally(() => {
+      untrackAbort();
+      inFlight.delete(task);
       if (activeByRepo.get(params.repoId) === task) activeByRepo.set(params.repoId, undefined);
     });
     return task;
@@ -914,11 +963,11 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
     readonly readAccessToken?: () => Promise<string | undefined>;
     readonly ignoreCooldown?: boolean;
   }): Promise<boolean> => {
-    if (input.isClosing() || input.closeSignal.aborted) return false;
+    if (input.isClosing() || input.closeSignal.aborted || isPreempted(params.repoId)) return false;
     const existing = activeByRepo.get(params.repoId);
     if (existing) {
       const recovered = await existing;
-      if (recovered || !params.ignoreCooldown) return recovered;
+      if (recovered || !params.ignoreCooldown || isPreempted(params.repoId)) return recovered;
     }
     const config = readFleetEdgeConfig(input.userRoot, params.repoId);
     if (!config || config.repoId !== params.repoId || !config.knownCenters?.length) return false;
@@ -927,22 +976,48 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
     if (!params.ignoreCooldown && nowMs - lastAt < discoveryCooldownMs) return false;
     lastDiscoveryAttemptAt.set(params.repoId, nowMs);
 
-    const viewDir = path.join(params.viewRoot, "repos", params.repoId, "views", params.nodeId);
+    const viewDir = path.join(params.viewRoot, "repos", params.repoId, "views", params.nodeId),
+      attemptAbort = new AbortController(),
+      untrackAbort = trackAttemptAbort(params.repoId, attemptAbort),
+      attemptSignal = AbortSignal.any([input.closeSignal, attemptAbort.signal]);
     const task = Promise.resolve()
       .then(async () => {
-        if (input.isClosing() || input.closeSignal.aborted) return false;
+        if (
+          input.isClosing() ||
+          input.closeSignal.aborted ||
+          attemptAbort.signal.aborted ||
+          isPreempted(params.repoId)
+        ) {
+          return false;
+        }
         const handoffTarget = { viewRoot: params.viewRoot, repoId: params.repoId, nodeId: params.nodeId };
-        const outcome = await input.withReplicaSyncFence(
+        const result = await input.withReplicaSyncFence(
           params.repoId,
           async () => {
-            return discoverAndRepointFromKnownCentersInsideFence({
-              userRoot: input.userRoot,
-              workspaceRoot: params.workspaceRoot,
-              repoId: params.repoId,
-              repointStream: input.repointStreamHooks(params.repoId),
-              ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
-              signal: input.closeSignal,
-            });
+            try {
+              const outcome = await discoverAndRepointFromKnownCentersInsideFence({
+                userRoot: input.userRoot,
+                workspaceRoot: params.workspaceRoot,
+                repoId: params.repoId,
+                repointStream: input.repointStreamHooks(params.repoId),
+                ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
+                signal: attemptSignal,
+              });
+              return {
+                outcome,
+                preempted: attemptAbort.signal.aborted || isPreempted(params.repoId),
+                error: undefined as unknown,
+              };
+            } catch (error) {
+              if (attemptAbort.signal.aborted || isPreempted(params.repoId)) {
+                return {
+                  outcome: { repointed: false, reason: "preempted" } as const,
+                  preempted: true,
+                  error,
+                };
+              }
+              throw error;
+            }
           },
           {
             handoffReplicaSync: () => {
@@ -951,7 +1026,15 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
             },
           },
         );
+        if (result.preempted || attemptAbort.signal.aborted || isPreempted(params.repoId)) {
+          failHandedOff(
+            params.repoId,
+            result.error ?? attemptAbort.signal.reason ?? new Error("Auto-repoint preempted by explicit transition."),
+          );
+          return false;
+        }
         handedOffTargets.delete(params.repoId);
+        const { outcome } = result;
         if (outcome.repointed) {
           latched.delete(params.repoId);
           clearRetryTimer(params.repoId);
@@ -970,11 +1053,17 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
         return false;
       })
       .catch((error: unknown) => {
+        if (typeof error === "object" && error !== null && "code" in error && error.code === "repoint_in_progress") {
+          clearHandedOff(params.repoId);
+          return false;
+        }
         if (
           input.isClosing() ||
           input.closeSignal.aborted ||
-          (typeof error === "object" && error !== null && "code" in error && error.code === "repoint_in_progress")
+          attemptAbort.signal.aborted ||
+          isPreempted(params.repoId)
         ) {
+          failHandedOff(params.repoId, error);
           return false;
         }
         if (isDeterministicAutoRepointRefusal(error)) {
@@ -1001,8 +1090,9 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
       });
     inFlight.add(task);
     activeByRepo.set(params.repoId, task);
-    void task.finally(() => inFlight.delete(task));
     void task.finally(() => {
+      untrackAbort();
+      inFlight.delete(task);
       if (activeByRepo.get(params.repoId) === task) activeByRepo.set(params.repoId, undefined);
     });
     return task;
@@ -1011,6 +1101,36 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
   return {
     triggerFromReplicaStream,
     triggerCandidateDiscovery,
+    beginPreemption: async (repoId: string): Promise<() => void> => {
+      preemptDepthByRepo.set(repoId, (preemptDepthByRepo.get(repoId) ?? 0) + 1);
+      clearRetryTimer(repoId);
+      const preemptionError = new FleetEdgeConfigError(
+        "auto_repoint_preempted",
+        "Auto-repoint preempted by explicit transition.",
+      );
+      const active = activeAbortsByRepo.get(repoId);
+      if (active) {
+        for (const controller of [...active]) controller.abort(preemptionError);
+      }
+      let finalized = false;
+      const release = (): void => {
+        if (finalized) return;
+        finalized = true;
+        const remaining = (preemptDepthByRepo.get(repoId) ?? 1) - 1;
+        if (remaining <= 0) preemptDepthByRepo.delete(repoId);
+        else preemptDepthByRepo.set(repoId, remaining);
+      };
+      try {
+        while (activeByRepo.get(repoId)) {
+          await activeByRepo.get(repoId);
+        }
+        return release;
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+    isPreempted,
     onCenterMovedFor:
       (
         repoId: string,
