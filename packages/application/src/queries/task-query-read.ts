@@ -745,13 +745,15 @@ export function makeTaskQueryReadModel(input: {
               limit: sourceLimit,
               ...(cursor?.awaitingYou ? { cursor: cursor.awaitingYou } : {}),
             }),
-      // 「已答复,待你跟进」候选:全部已退役的 awaits 边,再按源实体归属读者、答复后源实体未再写入收窄。
+      // 「已答复,待你跟进」候选:读者本人提问的已退役 awaits 边——源实体归属在 SQL 内先于 LIMIT
+      // 收窄,别人的边不会占满这一页;答复后源实体未再写入等其余判据仍在下方逐行收窄。
       answered =
         attentionOnly || cursor?.answeredForYou === null || query.principalId === undefined
           ? null
           : projection.readRelationQuery({
               relationType: "awaits",
               state: "retired",
+              sourceOwnerPersonId: query.principalId,
               limit: sourceLimit,
               ...(cursor?.answeredForYou ? { cursor: cursor.answeredForYou } : {}),
             }),

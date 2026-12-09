@@ -218,6 +218,12 @@ export interface TaskRelationQuery {
   readonly relationType?: string;
   readonly state?: string;
   readonly ownerRef?: string;
+  /**
+   * Only edges whose source entity belongs to this person: a `task/<id>` source created by them or
+   * a `decision/<id>` source they proposed. Evaluated before the page limit, so one person's page
+   * is never filled (and starved) by other people's edges.
+   */
+  readonly sourceOwnerPersonId?: string;
   readonly freshness?: RelationFreshness;
   readonly updatedAfter?: string;
   readonly updatedBefore?: string;

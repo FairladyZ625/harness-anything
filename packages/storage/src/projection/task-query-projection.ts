@@ -1053,6 +1053,19 @@ export function readTaskRelationPage(
     where.push("updated_at <= ?");
     values.push(query.updatedBefore);
   }
+  // The owner is a primary-key probe per candidate edge, applied before LIMIT so other people's
+  // edges never consume this reader's page.
+  if (query.sourceOwnerPersonId !== undefined) {
+    where.push(
+      "(EXISTS (SELECT 1 FROM task_snapshot AS owner_task WHERE source_ref >= 'task/' AND source_ref < 'task0'" +
+        " AND owner_task.task_id = substr(source_ref, 6)" +
+        " AND json_extract(owner_task.snapshot_json, '$.task.createdBy.principal.personId') = ?)" +
+        " OR EXISTS (SELECT 1 FROM decision AS owner_decision WHERE source_ref >= 'decision/' AND source_ref < 'decision0'" +
+        " AND owner_decision.decision_id = substr(source_ref, 10)" +
+        " AND json_extract(owner_decision.proposer_json, '$.principal.personId') = ?))",
+    );
+    values.push(query.sourceOwnerPersonId, query.sourceOwnerPersonId);
+  }
   // Freshness is the relation's stored global value (dec_E34C4284B48AFAF152D7BF1980), so the filter
   // is one more column predicate served by relation_edge_freshness_page.
   if (query.freshness !== undefined) {
