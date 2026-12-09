@@ -363,7 +363,7 @@ test("ha init still mints Settings as the owner's agent, because repo-bootstrap 
           } as unknown as DaemonAuthenticationContext,
         ),
         actor: bootstrapping.actor,
-        keycloakAuthorization: bootstrapping.keycloakAuthorization,
+        identityAuthorization: bootstrapping.identityAuthorization,
       },
       defaultWriterEpochFence: {
         schema: "harness-writer-epoch-fence/v1",

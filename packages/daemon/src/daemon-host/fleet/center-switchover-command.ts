@@ -1,3 +1,4 @@
+import { AUTHORITY_CLIENT_ID_FIELD, AUTHORITY_CLIENT_SECRET_FIELD, AUTHORITY_REALM_FIELD } from "../authorization-provider.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync, statfsSync } from "node:fs";
 import http from "node:http";
@@ -257,7 +258,7 @@ async function runForwardSwitchoverCommand(
     targetLoginCaPath = flagValue(argv, "--target-login-ca")
       ? path.resolve(flagValue(argv, "--target-login-ca")!)
       : undefined,
-    priorKnownAuthority = oidcCenterSelections(sourceUserRoot).read(sourceRoot)?.authority,
+    priorKnownAuthority = oidcCenterSelections(sourceUserRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).read(sourceRoot)?.authority,
     loginSameOriginAsFleet = sameHttpOrigin(targetLoginUrl, targetExternalUrl),
     targetLoginCertificate =
       targetLoginCaPath && localRuntimeStateFileSystem.exists(targetLoginCaPath)
@@ -826,7 +827,7 @@ async function runForwardSwitchoverCommand(
         caPath = defaultEdgeCaPath;
         spkiPinOnly = true;
       }
-      let priorOidcSelection = oidcCenterSelections(sourceUserRoot).read(sourceRoot);
+      let priorOidcSelection = oidcCenterSelections(sourceUserRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).read(sourceRoot);
       if (!priorOidcSelection) {
         const refreshed = await tryRefreshPriorOidcSelection(sourceUserRoot, sourceRoot);
         if (refreshed.ok) priorOidcSelection = refreshed.selection;
@@ -865,7 +866,7 @@ async function runForwardSwitchoverCommand(
               spkiSha256: normalizedSpki,
               ...(targetServername ? { servername: targetServername } : {}),
               ...(demoteInput.targetLoginUrl ? { loginUrl: demoteInput.targetLoginUrl } : {}),
-              ...(priorOidcSelection?.authority.realm ? { loginRealm: priorOidcSelection.authority.realm } : {}),
+              ...(priorOidcSelection?.authority[AUTHORITY_REALM_FIELD] ? { loginRealm: priorOidcSelection.authority[AUTHORITY_REALM_FIELD] } : {}),
               ...(demotedLoginCertificate ? { loginCertificate: demotedLoginCertificate } : {}),
               ...(demotedLoginServername ? { loginServername: demotedLoginServername } : {}),
             }
@@ -905,7 +906,7 @@ async function runForwardSwitchoverCommand(
         ...(trustAnchors ? { trustAnchors } : {}),
         ...(knownCenters && knownCenters.length > 0 ? { knownCenters } : {}),
         ...(demoteInput.targetLoginUrl ? { loginUrl: demoteInput.targetLoginUrl } : {}),
-        ...(priorOidcSelection?.authority.realm ? { loginRealm: priorOidcSelection.authority.realm } : {}),
+        ...(priorOidcSelection?.authority[AUTHORITY_REALM_FIELD] ? { loginRealm: priorOidcSelection.authority[AUTHORITY_REALM_FIELD] } : {}),
         ...(demotedLoginCertificate ? { loginCertificate: demotedLoginCertificate } : {}),
         ...(demotedLoginServername ? { loginServername: demotedLoginServername } : {}),
         nodeId: resolvedIdentity.nodeId,
@@ -919,7 +920,7 @@ async function runForwardSwitchoverCommand(
         demoteInput.targetLoginUrl &&
         priorOidcSelection.authority.url.replace(/\/$/u, "") === demoteInput.targetLoginUrl.replace(/\/$/u, "")
       ) {
-        oidcCenterSelections(sourceUserRoot).carryOver(sourceRoot, priorOidcSelection);
+        oidcCenterSelections(sourceUserRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).carryOver(sourceRoot, priorOidcSelection);
       }
       if (helpers?.reloadLocalDaemonRepoMode) {
         await helpers.reloadLocalDaemonRepoMode({
@@ -1223,7 +1224,7 @@ async function tryRefreshPriorOidcSelection(
 > {
   try {
     await createIdentitySession(sourceUserRoot).status(sourceRoot);
-    return { ok: true, selection: oidcCenterSelections(sourceUserRoot).read(sourceRoot) };
+    return { ok: true, selection: oidcCenterSelections(sourceUserRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).read(sourceRoot) };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, reason };

@@ -116,7 +116,7 @@ test("evaluateRepoCellAction skips readTask for task-create without targetOverri
   const binding: RepoCellBinding = {
     actor: { principal: { personId: "person-scope" }, executor: null },
     source: "local",
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider,
         personId: "person-scope",

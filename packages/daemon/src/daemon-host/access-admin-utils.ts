@@ -6,7 +6,7 @@ export function coded(code: string, message: string): Error {
 
 export async function requiredUserId(adapter: AuthorizationProvider, token: string, personId: string): Promise<string> {
   const userId = await adapter.findUserId(token, personId);
-  if (!userId) throw coded("access_person_unknown", `No Keycloak account carries Harness person ${personId}.`);
+  if (!userId) throw coded("access_person_unknown", `No Identity account carries Harness person ${personId}.`);
   return userId;
 }
 

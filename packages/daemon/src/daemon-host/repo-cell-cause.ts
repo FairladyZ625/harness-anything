@@ -1,3 +1,4 @@
+import { AUTHORIZATION_UNAVAILABLE_CODE, AUTHORIZATION_ADMIN_REJECTED_CODE } from "./authorization-provider.ts";
 import { VcsCommandError } from "@harness-anything/kernel";
 import { cellErrorCode } from "./repo-cell-errors.ts";
 
@@ -9,7 +10,7 @@ const projectionFailurePatterns = [
 const infrastructureFailurePatterns = [
   /fetch failed/iu,
   /(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EHOSTUNREACH)/u,
-  /(?:network|transport|Keycloak).*(?:unavailable|unreachable|failed)/iu,
+  /(?:network|transport|Identity).*(?:unavailable|unreachable|failed)/iu,
 ];
 const pgInfrastructureErrorCodes = new Set<string | null>([
   "pg_schema_migration_required",
@@ -23,7 +24,7 @@ const pgInfrastructureErrorCodes = new Set<string | null>([
  */
 export function causeClassOf(error: unknown): "data-shape" | "infrastructure" | "projection" {
   return error instanceof VcsCommandError ||
-    ["writer_rejected", "publication_indeterminate", "repo_attach_revoked", "keycloak_admin_rejected"].includes(
+    ["writer_rejected", "publication_indeterminate", "repo_attach_revoked", AUTHORIZATION_ADMIN_REJECTED_CODE].includes(
       cellErrorCode(error),
     ) ||
     pgInfrastructureErrorCodes.has(cellErrorCode(error))

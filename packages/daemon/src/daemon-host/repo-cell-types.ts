@@ -1,3 +1,4 @@
+import { AUTHORITY_REALM_FIELD, AUTHORITY_CLIENT_ID_FIELD } from "./authorization-provider.ts";
 import type { AgentRuntimeInstanceView } from "./agent-entities.ts";
 import type { RepoCellCore } from "./repo-cell.ts";
 import type { makeTaskLifecycleService } from "@harness-anything/application/internal/task-lifecycle-service";
@@ -41,7 +42,7 @@ import type {
 import type { JsonObject } from "./protocol/json-rpc-types.ts";
 import type { RepoBootstrapReceipt } from "./repo-bootstrap.ts";
 import type { TerminalHost, TrustedTerminalLaunch } from "./terminal-host.ts";
-import type { KeycloakCenterAuthority } from "./transport/auth-context.ts";
+import type { IdentityCenterAuthority } from "./transport/auth-context.ts";
 import type { WriterEpochFenceDescriptor, createLedgerBackup } from "@harness-anything/storage";
 import type { NodeTaskMaterializationPolicy } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
 import type { runTaskActionCatalogRuntime as lifecycleActionImpl } from "./task-action-catalog-runtime.ts";
@@ -201,11 +202,11 @@ export interface RepoCellBinding {
   readonly daemonSocketOwner?: true;
   readonly sessionEnvironment?: Readonly<Record<string, string | undefined>>;
   /**
-   * Daemon-established material for online Keycloak evaluation; never accepted from action payloads. A
+   * Daemon-established material for online Identity evaluation; never accepted from action payloads. A
    * signed-in person must match the actor and pass user-token authorization; when center authority
    * is present, its realm must also authorize that same person.
    */
-  readonly keycloakAuthorization?: {
+  readonly identityAuthorization?: {
     /** Center-created proof that a machine token was bound to this node and owner for replica reads. */
     readonly fleetReplicaPrincipal?: { readonly nodeId: string; readonly personId: string; readonly expiresAt: number };
     readonly session?: {
@@ -220,12 +221,12 @@ export interface RepoCellBinding {
       readonly azp?: string;
       readonly scopes?: readonly string[];
       readonly url: string;
-      readonly realm: string;
-      readonly clientId: string;
+      readonly [AUTHORITY_REALM_FIELD]: string;
+      readonly [AUTHORITY_CLIENT_ID_FIELD]: string;
       readonly certificate?: string;
       readonly servername?: string;
     };
-    readonly center?: KeycloakCenterAuthority;
+    readonly center?: IdentityCenterAuthority;
   };
   /**
    * Center-verified DelegatedExecutionToken covering the one Action currently executing; resolved from the
@@ -236,12 +237,12 @@ export interface RepoCellBinding {
   readonly authorizationDecision?: AuthorizationDecision;
   /** Separately authorized owner-consent capability carried by task complete's explicit --consent. */
   readonly taskConsentAuthorizationDecision?: AuthorizationDecision;
-  /** Keycloak-resolved Person identity and per-action decisions prepared before a synchronous read cut. */
+  /** Identity-resolved Person identity and per-action decisions prepared before a synchronous read cut. */
   readonly personExplanation?: {
     readonly existsIds: ReadonlySet<string>;
     readonly decisions: ReadonlyMap<string, AuthorizationDecision>;
   };
-  /** Keycloak user IDs resolved at the writer cut for Person endpoints used by this Action. */
+  /** Identity user IDs resolved at the writer cut for Person endpoints used by this Action. */
   readonly personIdentityWitnesses?: ReadonlyMap<string, string>;
   readonly explanationDecisions?: ReadonlyMap<string, AuthorizationDecision>;
   readonly writerEpoch?: number;
@@ -841,8 +842,8 @@ export interface RepoCellOpenInput {
   readonly runtimeLaunch?: RuntimeLauncher;
   readonly runtimeDaemonRoute?: RuntimeDaemonRoute;
   readonly fleetCursorSecret?: () => string | Buffer | Uint8Array | undefined;
-  readonly keycloakCenter?: import("./transport/auth-context.ts").KeycloakCenterAuthority;
-  readonly keycloakSession?: (rootDir: string) => Promise<RuntimeOperatorSession>;
+  readonly authorizationCenter?: import("./transport/auth-context.ts").IdentityCenterAuthority;
+  readonly identitySession?: (rootDir: string) => Promise<RuntimeOperatorSession>;
   readonly runtimeInstanceDispatchState?: import("@harness-anything/kernel/internal/domain/runtime-instance-scheduling.ts").RuntimeInstanceDispatchState;
   readonly selectRuntimeInstance?: import("./runtime-spawn-types.ts").RuntimeSpawnerInput["selectRuntimeInstance"];
   readonly runtimeInstances?: () => readonly RuntimeInstanceSummary[];

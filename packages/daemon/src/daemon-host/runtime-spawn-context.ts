@@ -178,8 +178,8 @@ export async function prepareBoundRuntimeLaunch(args: {
   const expiresAt = remote?.expiresAt ?? new Date(Date.parse(input.now()) + runtimeExecutionLifetimeMs).toISOString(),
     credential =
       remote?.credential ??
-      (args.execution && input.keycloakCenter
-        ? await issueRuntimeExecutionCredential(await input.keycloakCenter(), { ...args.execution, expiresAt })
+      (args.execution && input.authorizationCenter
+        ? await issueRuntimeExecutionCredential(await input.authorizationCenter(), { ...args.execution, expiresAt })
         : undefined),
     { baseEnv, existingPath } = withoutCaseInsensitivePathKeys(prepared.env);
   return {

@@ -1,3 +1,4 @@
+import { AUTHORITY_CLIENT_ID_FIELD, AUTHORITY_CLIENT_SECRET_FIELD, AUTHORITY_REALM_FIELD } from "./authorization-provider.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { lookup } from "node:dns/promises";
@@ -5,7 +6,7 @@ import { createSecureContext } from "node:tls";
 import { readDaemonRegistry } from "@harness-anything/kernel";
 import { listenFleetTls, type FleetTlsCenter } from "./fleet/center.ts";
 import type { EdgeJoinAdmission, FleetCenterOptions } from "./fleet/center-types.ts";
-import type { KeycloakCenterAuthority } from "./transport/auth-context.ts";
+import type { IdentityCenterAuthority } from "./transport/auth-context.ts";
 import {
   readReplicaGeneration,
   replicaObjectRoots,
@@ -57,9 +58,9 @@ import { oidcCenterSelections } from "./oidc-center-selection.ts";
 import { openSqliteEventStore } from "@harness-anything/storage";
 import { requestFleetReplicaToken } from "./fleet/replica-token.ts";
 import { systemCaCertificates } from "./tls-ca-certificate.ts";
-/** The center's node registry: Keycloak verifies the machine credential and names the node's owner. */
-export function keycloakNodeRegistry(
-  center: KeycloakCenterAuthority,
+/** The center's node registry: Identity verifies the machine credential and names the node's owner. */
+export function identityNodeRegistry(
+  center: IdentityCenterAuthority,
 ): Pick<FleetCenterOptions, "authenticate" | "nodeOwner"> {
   const open = async () => {
     const authority = await center();
@@ -258,8 +259,8 @@ export interface FleetEdgeSyncRequest {
   /** Center-published OIDC metadata used to repair an older edge config missing loginRealm. */
   readonly loginAuthority?: {
     readonly url: string;
-    readonly realm: string;
-    readonly clientId: string;
+    readonly [AUTHORITY_REALM_FIELD]: string;
+    readonly [AUTHORITY_CLIENT_ID_FIELD]: string;
     readonly certificate?: string;
     readonly servername?: string;
     readonly browserUrl?: string;
@@ -752,7 +753,7 @@ export async function repointFleetEdgeMirrorFenced(
     }
     throw error;
   }
-  oidcCenterSelections(input.userRoot).clearAll();
+  oidcCenterSelections(input.userRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).clearAll();
   writeFleetEdgeConfig(input.userRoot, request.repoId, steadyConfig);
   removeFleetEdgePendingRepoint(input.userRoot, request.repoId);
   repointStream.commitStagedStream();
@@ -791,10 +792,10 @@ function buildEdgeConnectionConfig(
   }
   const knownCenters = mergeFleetEdgeKnownCenters(previous?.knownCenters, incomingKnownCenters);
   trustAnchors = buildCandidateTrustAnchors(trustAnchors, knownCenters);
-  const advertisedRealm = loginAuthority?.realm;
+  const advertisedRealm = loginAuthority?.[AUTHORITY_REALM_FIELD];
   const loginUrl = replaceLoginAuthority
       ? loginAuthority?.url
-      : previous?.loginRealm === undefined && loginAuthority?.realm
+      : previous?.loginRealm === undefined && loginAuthority?.[AUTHORITY_REALM_FIELD]
         ? loginAuthority.url
         : (previous?.loginUrl ?? loginAuthority?.url),
     loginRealm = replaceLoginAuthority ? advertisedRealm : (previous?.loginRealm ?? advertisedRealm),

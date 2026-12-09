@@ -5,7 +5,7 @@ import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak"
 import { code as hostErrorCode } from "../src/daemon-host/daemon-host-errors.ts";
 import { isAuthorizationTransportFailure } from "../src/daemon-host/authorization-provider.ts";
 import { rpcServerErrorCode } from "../src/daemon-host/protocol/json-rpc-dispatch-support.ts";
-import { evaluateKeycloakPerson, evaluateRepoCellAction } from "../src/daemon-host/repo-cell-authorization.ts";
+import { evaluateIdentityPerson, evaluateRepoCellAction } from "../src/daemon-host/repo-cell-authorization.ts";
 import { fakeKeycloak, keycloakRealm, keycloakUrl } from "./keycloak.fixtures.ts";
 
 const url = "http://127.0.0.1:1";
@@ -26,7 +26,7 @@ test("a Keycloak transport failure keeps the real cause but is not a generic dae
     center = async () => ({ url, realm: "harness", accessToken: "center-token", provider });
 
   await assert.rejects(
-    evaluateKeycloakPerson({
+    evaluateIdentityPerson({
       credential: {
         session: {
           provider,
@@ -110,7 +110,7 @@ test("a cold center token before execution-credential verification is a retryabl
           source: "local",
           expiresAt: new Date(Date.now() + 60_000).toISOString(),
         } as never,
-        keycloakAuthorization: {
+        identityAuthorization: {
           session: {
             provider,
             personId: "person-f3",
@@ -176,7 +176,7 @@ test("a valid identity without a policy grant still receives the grant remediati
     binding: {
       actor: { principal: { personId }, executor: null },
       source: "local",
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId,
@@ -247,7 +247,7 @@ for (const certificateCode of [
       () => provider.syncBasePolicy("center-token"),
       () => provider.authenticateNode("tls-node", "secret"),
       () =>
-        evaluateKeycloakPerson({
+        evaluateIdentityPerson({
           credential: { session },
           personId: "tls-person",
           action: "task-push",

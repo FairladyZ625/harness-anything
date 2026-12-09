@@ -1,18 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { defaultAssets } from "@harness-anything/preset/internal/preset-resolver-common";
-import {
-  authoritySessionFor as sessionAuthorityAdapter,
-  authorityForIssuer as parseAuthorityIssuer,
-  centerCredentialFor as centerAuthorityAdapter,
-  centerSessionFor as centerSessionAdapter,
-  interactiveAuthorityFor as interactiveAuthorityAdapter,
-  KeycloakPolicyAdapter,
-  keycloakLoginAttributes,
-  keycloakLoginMappers,
-  managedListenerProblem as readManagedListenerProblem,
-  type KeycloakPolicyAdapterConfig,
-} from "@harness-anything/authorization/keycloak";
+import * as authorizationAdapter from "@harness-anything/authorization/keycloak";
 import {
   BuiltinIdentityManagement,
   BuiltinIdentitySession,
@@ -26,18 +15,26 @@ import {
   type AuthorizationProvider,
 } from "@harness-anything/kernel";
 import { decodeVerticalDefinition, parseVerticalDeclarationDocument } from "@harness-anything/kernel/schemas";
-import { authorizationUnavailableFailure, isAuthorizationTransportFailure } from "@harness-anything/authorization/keycloak";
 
-export { authorizationUnavailableFailure, isAuthorizationTransportFailure };
+export const authorizationUnavailableFailure = authorizationAdapter.authorizationUnavailableFailure,
+  isAuthorizationTransportFailure = authorizationAdapter.isAuthorizationTransportFailure,
+  AUTHORIZATION_ADMIN_REJECTED_CODE = authorizationAdapter.AUTHORIZATION_ADMIN_REJECTED_CODE,
+  AUTHORIZATION_EVALUATION_MISSING_CODE = authorizationAdapter.AUTHORIZATION_EVALUATION_MISSING_CODE,
+  AUTHORIZATION_UNAVAILABLE_CODE = authorizationAdapter.AUTHORIZATION_UNAVAILABLE_CODE;
+export const AUTHORITY_REALM_FIELD = authorizationAdapter.AUTHORITY_REALM_FIELD,
+  AUTHORITY_CLIENT_ID_FIELD = authorizationAdapter.AUTHORITY_CLIENT_ID_FIELD,
+  AUTHORITY_CLIENT_SECRET_FIELD = authorizationAdapter.AUTHORITY_CLIENT_SECRET_FIELD,
+  AUTHORITY_REALMS_PATH = authorizationAdapter.AUTHORITY_REALMS_PATH,
+  AUTHORITY_CENTER_CALLBACK_FIELD = authorizationAdapter.AUTHORITY_CENTER_CALLBACK_FIELD;
 
-export const authoritySessionFor = sessionAuthorityAdapter,
-  authorityForIssuer = parseAuthorityIssuer,
-  centerCredentialFor = centerAuthorityAdapter,
-  centerSessionFor = centerSessionAdapter,
-  interactiveAuthorityFor = interactiveAuthorityAdapter;
+export const authoritySessionFor = authorizationAdapter.authoritySessionFor,
+  authorityForIssuer = authorizationAdapter.authorityForIssuer,
+  centerCredentialFor = authorizationAdapter.centerCredentialFor,
+  centerSessionFor = authorizationAdapter.centerSessionFor,
+  interactiveAuthorityFor = authorizationAdapter.interactiveAuthorityFor;
 
 /** Default implementation selection. Only process/service composition roots import this module. */
-export type AuthorizationProviderConfig = KeycloakPolicyAdapterConfig & {
+export type AuthorizationProviderConfig = authorizationAdapter.AuthorizationPolicyAdapterConfig & {
   readonly mode?: "builtin" | "managed" | "external";
   readonly userRoot?: string;
   readonly certificate?: string;
@@ -58,18 +55,27 @@ export const createAuthorizationProvider = (
         userRoot: userRoot ?? process.env.HARNESS_USER_ROOT ?? process.cwd(),
         readArtifactActionScopes: readArtifactActionScopes(userRoot ?? process.env.HARNESS_USER_ROOT ?? process.cwd()),
       })
-    : new KeycloakPolicyAdapter(config, fetchPort, refreshAdminAccessToken);
+    : new authorizationAdapter.AuthorizationPolicyAdapter(config, fetchPort, refreshAdminAccessToken);
 };
-export { keycloakLoginAttributes, keycloakLoginMappers };
+export const identityLoginAttributes = authorizationAdapter.identityLoginAttributes,
+  identityLoginMappers = authorizationAdapter.identityLoginMappers;
 
-import { OidcSessionService } from "@harness-anything/authorization/keycloak";
+async function reportFleetDeviceLogin(...args: Parameters<(typeof import("./fleet/peer.ts"))["reportFleetDeviceLogin"]>) {
+  const { reportFleetDeviceLogin: report } = await import("./fleet/peer.ts");
+  return report(...args);
+}
+async function readFleetLoginAuthorityClient(...args: Parameters<(typeof import("./fleet/peer.ts"))["readFleetLoginAuthorityClient"]>) {
+  const { readFleetLoginAuthorityClient: read } = await import("./fleet/peer.ts");
+  return read(...args);
+}
+
 import type { IdentitySessionPort, OidcSessionPorts } from "@harness-anything/kernel";
 import {
   hasAnyFleetEdgeConfig,
   readFleetEdgeConfigForRoot,
   resolveFleetEdgeRepoIdForRoot,
 } from "./client/fleet-edge-config.ts";
-import { reportFleetDeviceLogin, readFleetLoginAuthorityClient } from "./fleet/peer.ts";
+
 import { oidcCenterSelections } from "./oidc-center-selection.ts";
 import { errorMessageWithCause } from "./error-cause.ts";
 import {
@@ -81,10 +87,14 @@ import {
 } from "./tls-ca-certificate.ts";
 export function createIdentitySession(userRoot: string, ports: Partial<OidcSessionPorts> = {}): IdentitySessionPort {
   const mode = readProviderMode(userRoot);
-  const external = new OidcSessionService(
+  const external = new authorizationAdapter.IdentitySessionService(
     userRoot,
     {
-      centers: oidcCenterSelections(userRoot),
+      centers: oidcCenterSelections(userRoot, {
+        partitionField: AUTHORITY_REALM_FIELD,
+        clientField: AUTHORITY_CLIENT_ID_FIELD,
+        secretField: AUTHORITY_CLIENT_SECRET_FIELD,
+      }),
       readFleetEdgeConfig: (target: string) => readFleetEdgeConfigForRoot(userRoot, target),
       reportFleetDeviceLogin,
       readFleetLoginAuthorityClient,
@@ -108,17 +118,19 @@ export function createIdentitySession(userRoot: string, ports: Partial<OidcSessi
     : external;
 }
 
-import { ManagedRbacService, type ManagedRbacPorts } from "@harness-anything/authorization/keycloak";
 import { runProcessText, runProcessTextAsync, runProcessExitAsync } from "./process-port.ts";
 import { mapListenerBindError, validateCertificateNames } from "./tls-listener-admission.ts";
 import { managedRbacReceiptJournal } from "./access-admin-state.ts";
 export function managedListenerProblem(userRoot: string) {
-  return readManagedListenerProblem(userRoot, validateCertificateNames);
+  return authorizationAdapter.managedListenerProblem(userRoot, validateCertificateNames);
 }
-export function createIdentityManagement(userRoot: string, ports: Partial<ManagedRbacPorts> = {}) {
+export function createIdentityManagement(
+  userRoot: string,
+  ports: Partial<authorizationAdapter.IdentityManagementPorts> = {},
+) {
   const mode = readProviderMode(userRoot);
   const journal = managedRbacReceiptJournal(userRoot);
-  const managed = new ManagedRbacService(
+  const managed = new authorizationAdapter.IdentityManagementService(
     userRoot,
     { runProcessText, runProcessTextAsync, runProcessExitAsync, mapListenerBindError, validateCertificateNames },
     {
@@ -192,7 +204,7 @@ export function readArtifactActionScopes(userRoot: string): () => Promise<readon
 export function readProviderMode(userRoot: string): "builtin" | "managed" | "external" | "legacy" {
   const file = path.join(userRoot, "rbac", "config.json");
   // A pre-provider edge root has no selector but carries its durable fleet binding. Keep
-  // resolving that root through the Keycloak implementation until the operator writes an
+  // resolving that root through the Identity implementation until the operator writes an
   // explicit mode; a brand-new local root remains builtin by default.
   if (!existsSync(file))
     return hasAnyFleetEdgeConfig(userRoot) ||

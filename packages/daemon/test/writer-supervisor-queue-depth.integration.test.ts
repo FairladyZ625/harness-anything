@@ -106,11 +106,11 @@ test("writer supervisor observes internal runtime work draining to zero", { time
         repoId,
         rootDir,
         ownerId: "writer-queue-depth",
-        keycloakCenter: policyTestCenter,
+        authorizationCenter: policyTestCenter,
         defaultWriterEpochFence: fence,
-        keycloakSession: async () => {
+        identitySession: async () => {
           runtimeSessionLookups += 1;
-          return binding.keycloakAuthorization.session;
+          return binding.identityAuthorization.session;
         },
         runtimeInstances: () => [instance],
         prepareRuntimeLaunch: async (_instanceId, request) => ({

@@ -7,7 +7,7 @@ export {
 import type { RepoCellBinding } from "./repo-cell-types.ts";
 
 async function principalDirectory(binding: RepoCellBinding) {
-  const centerAuthority = binding.keycloakAuthorization?.center;
+  const centerAuthority = binding.identityAuthorization?.center;
   if (!centerAuthority)
     throw cellCodedError("authorization_denied", "Assignment target resolution requires the center directory.");
   const center = await centerAuthority();

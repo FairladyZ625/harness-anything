@@ -19,7 +19,7 @@ import {
   writeFleetEdgeConfig,
 } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
-import { keycloakNodeRegistry } from "../src/daemon-host/fleet-center-admission.ts";
+import { identityNodeRegistry } from "../src/daemon-host/fleet-center-admission.ts";
 import { AccessAdminService } from "../src/daemon-host/access-admin-service.ts";
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { FleetFault } from "../src/daemon-host/fleet/center-types.ts";
@@ -123,7 +123,7 @@ test(
     );
     let droppedCredential: string | undefined;
     const center = await f.openCenter(f.host, undefined, {
-      ...keycloakNodeRegistry(async () => ({
+      ...identityNodeRegistry(async () => ({
         url: f.owners.url,
         realm: "harness",
         clientId: "harness-center",

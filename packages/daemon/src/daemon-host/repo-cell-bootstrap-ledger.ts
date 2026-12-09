@@ -20,7 +20,7 @@ export async function initializeBootstrapLedger(
     baseBinding = {
       actor: bootstrap.actor,
       source: "local" as const,
-      ...(bootstrap.keycloakAuthorization ? { keycloakAuthorization: bootstrap.keycloakAuthorization } : {}),
+      ...(bootstrap.identityAuthorization ? { identityAuthorization: bootstrap.identityAuthorization } : {}),
     },
     revision = store.readHead()?.revision ?? 0,
     authorizationDecision = await evaluateRepoCellAction({

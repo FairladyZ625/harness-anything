@@ -1,3 +1,4 @@
+import { AUTHORIZATION_UNAVAILABLE_CODE } from "../daemon-host/authorization-provider.ts";
 import path from "node:path";
 import { appendProgress } from "@harness-anything/application/internal/commands/task-progress-append.ts";
 import { taskMutation } from "@harness-anything/application/internal/commands/task-mutation.ts";
@@ -379,7 +380,7 @@ async function authorize(
   const decision = await authorizer.authorizeRepositoryWrite({ token, repoId, signal });
   if (decision.outcome === "unauthenticated")
     throw new WriteFault(401, "authentication_required", BEARER_CHALLENGE_HEADERS);
-  if (decision.outcome === "unavailable") throw new WriteFault(503, "identity_unavailable");
+  if (decision.outcome === "unavailable") throw new WriteFault(503, AUTHORIZATION_UNAVAILABLE_CODE);
   if (decision.outcome !== "allowed") throw new WriteFault(403, "authorization_denied");
   return decision;
 }

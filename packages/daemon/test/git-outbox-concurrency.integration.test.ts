@@ -458,14 +458,14 @@ for (const scenario of ["fast-import", "update-ref", "first-attempt-fails"] as c
           repoId: repoAId,
           rootDir: repoARoot,
           ownerId: "dm2-owner-a",
-          keycloakCenter: policyTestCenter,
+          authorizationCenter: policyTestCenter,
           defaultWriterEpochFence: fenceA,
         });
         cellB = await openRepoCellProxy({
           repoId: repoBId,
           rootDir: repoBRoot,
           ownerId: "dm2-owner-b",
-          keycloakCenter: policyTestCenter,
+          authorizationCenter: policyTestCenter,
           defaultWriterEpochFence: fenceB,
         });
         assert.equal(cellA.status().state, "attached");

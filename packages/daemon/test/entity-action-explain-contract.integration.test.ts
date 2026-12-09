@@ -37,7 +37,7 @@ async function openExplainFixture() {
     binding: RepoCellBinding = {
       actor,
       source: "local",
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId,
@@ -247,8 +247,8 @@ test("HTTP 5xx from the session or center authority is unavailable, not a denial
       ),
       centerBinding: RepoCellBinding = {
         ...binding,
-        keycloakAuthorization: {
-          ...binding.keycloakAuthorization!,
+        identityAuthorization: {
+          ...binding.identityAuthorization!,
           center: async () => ({
             provider: centerProvider,
             url: realm.url,
@@ -291,8 +291,8 @@ test("person explain reports person-directory 503 and connection failure as unav
         ),
       centerBinding = (fetchPort: typeof fetch): RepoCellBinding => ({
         ...binding,
-        keycloakAuthorization: {
-          ...binding.keycloakAuthorization!,
+        identityAuthorization: {
+          ...binding.identityAuthorization!,
           center: async () => ({
             provider: centerProvider(fetchPort),
             url: realm.url,
@@ -338,8 +338,8 @@ test("person explain reports person-directory 503 and connection failure as unav
     await assert.rejects(
       cell.read(method, explainPayload([personRef]), {
         ...binding,
-        keycloakAuthorization: {
-          ...binding.keycloakAuthorization!,
+        identityAuthorization: {
+          ...binding.identityAuthorization!,
           center: async () => {
             throw Object.assign(new Error("center token unavailable"), { code: "daemon_error" });
           },

@@ -1,3 +1,4 @@
+import { AUTHORIZATION_UNAVAILABLE_CODE } from "../authorization-provider.ts";
 import path from "node:path";
 import {
   openPersistentWriterEpoch,
@@ -196,9 +197,9 @@ export function createCenterNodePrincipals(input: {
         return connectionSignal ? { ...principal, connectionSignal } : principal;
       } catch (error) {
         if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
-          // `daemon_error` is the Keycloak adapters' transport sentinel; a fleet session check that
+          // `daemon_error` is the Identity adapters' transport sentinel; a fleet session check that
           // could not reach the identity authority is a retryable outage, not an unclassified fault.
-          const code = error.code === "daemon_error" ? "keycloak_unavailable" : error.code;
+          const code = error.code === "daemon_error" ? AUTHORIZATION_UNAVAILABLE_CODE : error.code;
           throw new FleetFault(code, error instanceof Error ? error.message : "Device session was rejected.");
         }
         throw error;
@@ -293,7 +294,7 @@ export function createCenterNodePrincipals(input: {
         if (typeof error === "object" && error !== null && "code" in error && typeof error.code === "string") {
           if (error.code === "daemon_error")
             throw new FleetFault(
-              "keycloak_unavailable",
+              AUTHORIZATION_UNAVAILABLE_CODE,
               "The identity authority could not verify the replica credential.",
               true,
             );

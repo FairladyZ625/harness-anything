@@ -220,7 +220,7 @@ test("Fleet binding requires a request user session even when center authority e
   const auth = {
     transportKind: "fleet-tls" as const,
     nodePrincipal: { nodeId: "a", personId: "person-a" },
-    keycloakCenter: async () => {
+    authorizationCenter: async () => {
       centerCalls += 1;
       throw new Error("center must not lend user authority");
     },
@@ -231,8 +231,8 @@ test("Fleet binding requires a request user session even when center authority e
   const bound = await binding("/unused", verified);
   assert.equal(bound.actor.principal.personId, "person-a");
   assert.deepEqual(bound.source, { kind: "node", nodeId: "a" });
-  assert.equal(bound.keycloakAuthorization?.session?.accessToken, "request-token");
-  assert.equal(bound.keycloakAuthorization?.center, undefined);
+  assert.equal(bound.identityAuthorization?.session?.accessToken, "request-token");
+  assert.equal(bound.identityAuthorization?.center, undefined);
   const other = await binding("/unused", {
     ...verified,
     oidcPrincipal: { ...verified.oidcPrincipal!, personId: "person-b" },

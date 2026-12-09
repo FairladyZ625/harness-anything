@@ -444,7 +444,7 @@ test("Decision scope authorization and human approval govern judgment and review
         consentAt: approval.consentAt,
         consentChannel: approval.consentChannel,
       },
-      { ...repoWriter, keycloakAuthorization: undefined },
+      { ...repoWriter, identityAuthorization: undefined },
     );
     assert.deepEqual(
       { outcome: unqualifiedApproval.outcome, code: unqualifiedApproval.code },

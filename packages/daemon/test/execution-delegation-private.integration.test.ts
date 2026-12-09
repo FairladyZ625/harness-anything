@@ -47,7 +47,7 @@ test("center private delegation survives restart and narrows online Keycloak per
     binding = {
       actor: { principal: { personId: issuerPersonId }, executor: null },
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           personId: issuerPersonId,
           accessToken,
@@ -138,8 +138,8 @@ test("center private delegation survives restart and narrows online Keycloak per
   const otherPrincipal = {
     ...binding,
     actor: { principal: { personId: "person_other" }, executor: null },
-    keycloakAuthorization: {
-      session: { ...binding.keycloakAuthorization.session, personId: "person_other", accessToken: otherToken },
+    identityAuthorization: {
+      session: { ...binding.identityAuthorization.session, personId: "person_other", accessToken: otherToken },
     },
   };
   assert.equal((await cell.run(amend, otherPrincipal)).code, "executor_binding_invalid");
@@ -147,13 +147,13 @@ test("center private delegation survives restart and narrows online Keycloak per
   const deniedBinding = {
     ...binding,
     authorizationDecision: delegated.authorizationDecision,
-    keycloakAuthorization: { session: { ...binding.keycloakAuthorization.session, accessToken: "unknown" } },
+    identityAuthorization: { session: { ...binding.identityAuthorization.session, accessToken: "unknown" } },
   };
   const denied = await cell.run(amend, deniedBinding);
   assert.equal(denied.code, "authorization_denied", JSON.stringify(denied));
   const offlineBinding = {
     ...binding,
-    keycloakAuthorization: { session: { ...binding.keycloakAuthorization.session, url: "http://127.0.0.1:1" } },
+    identityAuthorization: { session: { ...binding.identityAuthorization.session, url: "http://127.0.0.1:1" } },
   };
   const beforeOffline = makeTaskEventReader({ repoId: "delegated-ledger-ops", rootDir }).read().revision;
   assert.equal(typeof beforeOffline, "number");

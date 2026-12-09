@@ -13,7 +13,7 @@ import {
 } from "@harness-anything/authorization/keycloak/keycloak-session-lifetime";
 import { managedRbacReceiptJournal } from "../src/daemon-host/access-admin-state.ts";
 import { fleetCenterConfigPath } from "../src/daemon-host/fleet-center-config.ts";
-import { keycloakIssuer, keycloakRealm, keycloakUrl, keycloakSessionStore } from "./keycloak.fixtures.ts";
+import { keycloakIssuer, keycloakRealm, keycloakUrl, identitySessionStore } from "./keycloak.fixtures.ts";
 
 import { accessAdminFixture as fixture, edgeJoinCenter } from "./access-admin-service.fixture.ts";
 
@@ -1159,7 +1159,7 @@ test(
       members: new Set([adminUser.id]),
     });
     // 30.5s of access-token life: the entry role check does not renew; the invite's first round trips do.
-    keycloakSessionStore(root).write(
+    identitySessionStore(root).write(
       JSON.stringify({
         schema: "harness-oidc-session/v3",
         issuer: keycloakIssuer,

@@ -82,7 +82,7 @@ test(
         repoId,
         rootDir: canonicalRoot(root),
         ownerId: "office-owner",
-        keycloakCenter: policyTestCenter,
+        authorizationCenter: policyTestCenter,
         defaultWriterEpochFence: fence,
       },
       lock,

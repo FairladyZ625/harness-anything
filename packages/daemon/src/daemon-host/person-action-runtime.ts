@@ -34,7 +34,7 @@ export function makePersonActionRuntime(cell: RepoCellRuntimeContext): EntityAct
   return async (contract, rawAction, binding, catalogOpId): Promise<WriteReceipt> => {
     const action = resolvePersonAction(cell.rootDir, contract, rawAction);
     if (binding.authorizationDecision?.outcome !== "allowed")
-      throw cell.cellCodedError("actor_unauthorized", "Execution delegation requires Keycloak approval.");
+      throw cell.cellCodedError("actor_unauthorized", "Execution delegation requires Identity approval.");
     const route = cell.input.runtimeDaemonRoute;
     if (!route)
       throw cell.cellCodedError(

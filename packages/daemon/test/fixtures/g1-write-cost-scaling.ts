@@ -569,7 +569,7 @@ export async function measureWriteCostScaling(
   const fixtureBinding = (personId: string) => ({
       actor: { principal: { personId }, executor: null },
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           personId,
           accessToken: realm.keycloak.account(personId),

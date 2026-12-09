@@ -1,3 +1,4 @@
+import { AUTHORITY_CLIENT_ID_FIELD, AUTHORITY_CLIENT_SECRET_FIELD, AUTHORITY_REALM_FIELD } from "./authorization-provider.ts";
 import { existsSync, realpathSync, renameSync } from "node:fs";
 import path from "node:path";
 import { readFleetEdgeConfig, writeFleetEdgeConfig } from "./client/fleet-edge-config.ts";
@@ -20,7 +21,7 @@ export function migrateFleetEdgeWorkspace(oldRoot: string, newRoot: string, repo
   const selection =
     userRoot === undefined
       ? undefined
-      : oidcCenterSelections(userRoot).read(sourceRoot, {
+      : oidcCenterSelections(userRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).read(sourceRoot, {
           repoId: config.repoId,
           host: config.host,
           port: config.port,
@@ -57,7 +58,7 @@ export function migrateFleetEdgeWorkspace(oldRoot: string, newRoot: string, repo
     }
   }
   if (selection !== undefined && userRoot !== undefined)
-    oidcCenterSelections(userRoot).write(targetRoot, selection, {
+    oidcCenterSelections(userRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).write(targetRoot, selection, {
       repoId: config.repoId,
       host: config.host,
       port: config.port,

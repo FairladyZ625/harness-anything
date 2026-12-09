@@ -164,7 +164,7 @@ for (const kind of ["local", "cloud"] as const) {
           repoId,
           rootDir,
           ownerId: "runtime-target",
-          keycloakSession: async () => binding.keycloakAuthorization.session,
+          identitySession: async () => binding.identityAuthorization.session,
           runtimeDaemonRoute: {
             userRoot: rootDir,
             daemonId: "runtime-target",

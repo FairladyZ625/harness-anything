@@ -8,7 +8,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { AccessAdminService, type AccessAdminRequest } from "../src/daemon-host/access-admin-service.ts";
 import { binding as deriveBinding } from "../src/daemon-host/daemon-host-binding.ts";
-import { keycloakNodeRegistry } from "../src/daemon-host/fleet-center-admission.ts";
+import { identityNodeRegistry } from "../src/daemon-host/fleet-center-admission.ts";
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import { managedRbacReceiptJournal, reserveCredentialFile } from "../src/daemon-host/access-admin-state.ts";
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
@@ -39,7 +39,7 @@ async function fixture(t: TestContext) {
     provider,
     run,
     ...user,
-    registry: keycloakNodeRegistry(async () => ({
+    registry: identityNodeRegistry(async () => ({
       ...center,
       provider: new KeycloakPolicyAdapter(
         { url: keycloakUrl, realm: keycloakRealm, resourceServerClientId: center.clientId },
@@ -73,14 +73,14 @@ async function fixture(t: TestContext) {
 // registered to that person. Each entry holds a user session.
 const entries = (
   personId: string,
-  provider: NonNullable<NonNullable<RepoCellBinding["keycloakAuthorization"]>["session"]>["provider"],
+  provider: NonNullable<NonNullable<RepoCellBinding["identityAuthorization"]>["session"]>["provider"],
 ): Readonly<Record<string, RepoCellBinding>> => {
   const actor = { principal: { personId }, executor: null };
   return {
     local: {
       actor,
       source: "local",
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId,
@@ -94,7 +94,7 @@ const entries = (
     "edge-a": {
       actor,
       source: { kind: "node", nodeId: "edge-a" },
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId,
@@ -108,7 +108,7 @@ const entries = (
     "edge-b": {
       actor,
       source: { kind: "node", nodeId: "edge-b" },
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId,
@@ -772,7 +772,7 @@ test("an actor reported by the frame never reaches the decision", async (t) => {
       deriveBinding(root, {
         transportKind: "fleet-tls",
         nodePrincipal: { nodeId: "edge-a", personId: "alice" },
-        keycloakCenter: async () => ({
+        authorizationCenter: async () => ({
           ...center,
           provider: new KeycloakPolicyAdapter(
             { url: keycloakUrl, realm: keycloakRealm, resourceServerClientId: center.clientId },
@@ -800,7 +800,7 @@ test("an actor reported by the frame never reaches the decision", async (t) => {
     deriveBinding(root, {
       transportKind: "fleet-tls",
       actor: selfReported,
-      keycloakCenter: async () => center,
+      authorizationCenter: async () => center,
     } as Parameters<typeof deriveBinding>[1]),
     { code: "authentication_required" },
   );
@@ -817,7 +817,7 @@ test("a device action needs its own user session and a Keycloak account", async 
     await evaluate(
       {
         ...edge,
-        keycloakAuthorization: { session: { ...entries("bob", provider).local!.keycloakAuthorization!.session! } },
+        identityAuthorization: { session: { ...entries("bob", provider).local!.identityAuthorization!.session! } },
       },
       { kind: "task-create" },
     ),

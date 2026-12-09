@@ -21,7 +21,7 @@ test(
       submitCommit: true,
       guiDelivery: true,
       create: { presetId: "standard-task" },
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 1,
     });
@@ -155,7 +155,7 @@ test(
       submitCommit: true,
       guiDelivery: true,
       create: { presetId: "standard-task" },
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 1,
     });
@@ -213,7 +213,7 @@ test(
     const f = await fixture(1, true, false, false, false, {
       autoSubmit: false,
       closeoutProfile: "standard",
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 1,
       symlinkAuthoredRoot: externalHarness,
@@ -296,7 +296,7 @@ test(
       submitCommit: true,
       guiDelivery: true,
       create: { presetId: "standard-task" },
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 1,
     });
@@ -348,7 +348,7 @@ test(
     const f = await fixture(false, true, false, false, false, {
       autoSubmit: false,
       closeoutProfile: "standard",
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       symlinkAuthoredRoot: externalHarness,
     });
     try {
@@ -410,7 +410,7 @@ test(
     const f = await fixture(1, true, false, false, false, {
       autoSubmit: false,
       closeoutProfile: "standard",
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 60,
       now: () => new Date(nowMs).toISOString(),
@@ -477,7 +477,7 @@ for (const removeOldCheckout of [false, true]) {
         submitCommit: true,
         guiDelivery: true,
         create: { presetId: "standard-task" },
-        keycloakSession: async () => owner.keycloakAuthorization.session,
+        identitySession: async () => owner.identityAuthorization.session,
         providerMaxRetries: 0,
         providerRoundBackoffBaseSeconds: 60,
         now: () => new Date(nowMs).toISOString(),
@@ -588,7 +588,7 @@ test(
       submitCommit: true,
       guiDelivery: true,
       create: { presetId: "standard-task" },
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 0,
       rejectLaunch: (instanceId) =>
@@ -641,7 +641,7 @@ test(
       submitCommit: true,
       guiDelivery: true,
       create: { presetId: "standard-task" },
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 0,
       reviewInstanceIds: ["review-first", "review-second", "review-third"],
@@ -704,7 +704,7 @@ test(
       submitCommit: true,
       guiDelivery: true,
       create: { presetId: "standard-task" },
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 60,
       now: () => new Date(nowMs).toISOString(),
@@ -786,7 +786,7 @@ test(
       submitCommit: true,
       guiDelivery: true,
       create: { presetId: "standard-task" },
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 0,
       rejectLaunch: (instanceId) =>

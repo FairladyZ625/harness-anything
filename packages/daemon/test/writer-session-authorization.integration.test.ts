@@ -89,7 +89,7 @@ for (const scenario of ["init", "delayed-write", "ended-session"] as const) {
           ownerId: "session-test",
           bootstrap,
           defaultWriterEpochFence: fence,
-          keycloakSession: async () => {
+          identitySession: async () => {
             if (currentPerson === null)
               throw Object.assign(new Error("session ended"), { code: "authentication_required" });
             return { ...auth.oidcPrincipal!.authority, personId: currentPerson, accessToken: token };
@@ -297,7 +297,7 @@ for (const exitCode of [0, 1]) {
           ownerId: "runtime-test",
           defaultWriterEpochFence: fence,
           bootstrap: resolveRepoBootstrap({ rootDir, repoId, personId: "runtime-owner", displayName: "Runtime" }, auth),
-          keycloakSession: async () => {
+          identitySession: async () => {
             throw new Error("node-origin runtime must not borrow the local operator");
           },
           runtimeInstances: () => [

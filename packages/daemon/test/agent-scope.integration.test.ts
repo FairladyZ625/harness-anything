@@ -633,7 +633,7 @@ test("registered daemon host passes userRoot end-to-end for local Agents (F-ROOT
     daemonId: "agent-scope-host-daemon",
     userRoot,
     runtimeDiscover: async () => [installation],
-    keycloakCenter: async () => ({
+    authorizationCenter: async () => ({
       url: policyTestRealm.url,
       realm: "harness",
       clientId: "harness-center",
@@ -641,7 +641,7 @@ test("registered daemon host passes userRoot end-to-end for local Agents (F-ROOT
       provider: withPolicyGroup(
         { actor: { principal: { personId: "person-scope-host" }, executor: null } },
         "contributor",
-      ).keycloakAuthorization.session.provider,
+      ).identityAuthorization.session.provider,
     }),
   });
   try {

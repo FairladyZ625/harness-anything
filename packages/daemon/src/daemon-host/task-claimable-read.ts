@@ -1,6 +1,7 @@
+import { AUTHORIZATION_UNAVAILABLE_CODE } from "./authorization-provider.ts";
 import type { AssignmentRelationLike, SettingsV1, TaskProjection } from "@harness-anything/kernel";
 import { readClaimableTasks as readApplicationClaimableTasks } from "@harness-anything/application/internal/queries/task-claimable-read.ts";
-import { canonicalResourceAncestors, evaluateKeycloakPerson } from "./repo-cell-authorization.ts";
+import { canonicalResourceAncestors, evaluateIdentityPerson } from "./repo-cell-authorization.ts";
 import type { TaskAncestorAuthorizationMetadata } from "./repo-cell-authorization.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
@@ -27,19 +28,19 @@ export async function readClaimableTasks(input: {
 }) {
   const { binding, repoId } = input,
     source = binding.source,
-    centerAuthority = binding.keycloakAuthorization?.center;
+    centerAuthority = binding.identityAuthorization?.center;
   if (typeof source !== "object" || source.kind !== "node" || !centerAuthority)
     throw cellCodedError("authentication_required", "Claimable tasks require an authenticated execution node.");
   const center = await centerAuthority(),
     personId = binding.actor.principal.personId,
-    permission = await evaluateKeycloakPerson({
-      credential: { session: binding.keycloakAuthorization!.session },
+    permission = await evaluateIdentityPerson({
+      credential: { session: binding.identityAuthorization!.session },
       personId,
       action: "task-start",
       resource: { kind: "repository", repoId },
     });
-  if (permission.reasonCode === "keycloak_unavailable")
-    throw cellCodedError("keycloak_unavailable", "Cannot refresh task claim permissions.");
+  if (permission.reasonCode === AUTHORIZATION_UNAVAILABLE_CODE)
+    throw cellCodedError(AUTHORIZATION_UNAVAILABLE_CODE, "Cannot refresh task claim permissions.");
   const teamIds = await center.provider.readPersonTeams(center.accessToken, personId);
   return readApplicationClaimableTasks({
     settings: input.settings,
@@ -49,8 +50,8 @@ export async function readClaimableTasks(input: {
     claimant: { personId, nodeId: source.nodeId, teamIds },
     authorizeRepository: async () => permission,
     authorizeTask: async (taskId) => {
-      const taskPermission = await evaluateKeycloakPerson({
-        credential: { session: binding.keycloakAuthorization!.session },
+      const taskPermission = await evaluateIdentityPerson({
+        credential: { session: binding.identityAuthorization!.session },
         personId,
         action: "task-start",
         resource: { kind: "entity", repoId, entityRef: `task/${taskId}` },

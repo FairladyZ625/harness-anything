@@ -1,3 +1,4 @@
+import { AUTHORITY_REALM_FIELD, AUTHORITY_CLIENT_ID_FIELD } from "./authorization-provider.ts";
 import type * as AccessStatus from "@harness-anything/kernel/internal/domain/access-status.ts";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { readPolicyMetadata } from "@harness-anything/application/queries";
@@ -71,8 +72,8 @@ interface Conflict {
 interface Session {
   readonly adapter: AuthorizationProvider;
   readonly token: string;
-  readonly authority: { readonly url: string; readonly realm: string; readonly clientId: string };
-  readonly realmAdmin: { readonly url: string; readonly realm: string; readonly accessToken: string };
+  readonly authority: { readonly url: string; readonly [AUTHORITY_REALM_FIELD]: string; readonly [AUTHORITY_CLIENT_ID_FIELD]: string };
+  readonly realmAdmin: { readonly url: string; readonly [AUTHORITY_REALM_FIELD]: string; readonly accessToken: string };
 }
 
 interface MutationAdmission {
@@ -518,7 +519,7 @@ export class AccessAdminService {
       ok: true,
       seconds,
       version: String(seconds),
-      authority: { url: session.realmAdmin.url, name: session.realmAdmin.realm },
+      authority: { url: session.realmAdmin.url, name: session.realmAdmin[AUTHORITY_REALM_FIELD] },
       ...session.adapter.sessionLifetimeBounds,
     };
   }
@@ -990,8 +991,8 @@ ${JSON.stringify(planned.preview, null, 2)}`,
       expect: { kind: "node", nodeId, version: "1" },
       abandon: () => reserved.discard(),
       apply: async () => {
-        // The minted credential is 32 random bytes in the shape real Keycloak 26 was probed with
-        // (F-2CBA6A96). Every fallible local step ends before Keycloak is written: once the client
+        // The minted credential follows the configured device-credential protocol
+        // (F-2CBA6A96). Every fallible local step ends before Identity is written: once the client
         // exists, nothing stands between it and the operator holding this credential.
         const credential = randomBytes(32).toString("base64url");
         try {
@@ -1001,7 +1002,7 @@ ${JSON.stringify(planned.preview, null, 2)}`,
           throw error;
         }
         // A POST that fails here may still have created the client, so the credential stays in its
-        // file and the intent stays unsettled: reconcile settles the operation by what Keycloak shows.
+        // file and the intent stays unsettled: reconcile settles the operation by what Identity shows.
         await session.adapter.createNode(session.token, next, credential);
         return { credentialFile: reserved.file };
       },

@@ -198,8 +198,8 @@ export async function performOpenRegistered(
       userRoot: context.input.userRoot,
       runtimeDaemonRoute: context.runtimeDaemonRoute,
       ...(context.fleetCursorSecret ? { fleetCursorSecret: context.fleetCursorSecret } : {}),
-      keycloakCenter: context.keycloakCenter,
-      keycloakSession: context.keycloakSession,
+      authorizationCenter: context.authorizationCenter,
+      identitySession: context.identitySession,
       ...(repo.authoredBranch ? { authoredBranch: repo.authoredBranch } : {}),
       ...(context.input.shutdownRequested ? { shouldStop: context.input.shutdownRequested } : {}),
       ...(context.input.recordLifecycle ? { recordLifecycle: context.input.recordLifecycle } : {}),
@@ -322,9 +322,9 @@ export async function performOpenRegistered(
       .decisionPointExecutorFor(repo.repoId, repo.canonicalRoot)
       .settle(cell, event)
       .catch((error: unknown) => console.error(error));
-    if (context.identityCenter)
+    if (context.authorizationCenter)
       void triggerExpiredRuntimeExecutionClientSweep(
-        context.identityCenter,
+        context.authorizationCenter,
         context.input.now ? Date.parse(context.input.now()) : Date.now(),
       );
   }

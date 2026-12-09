@@ -188,9 +188,9 @@ test("a Keycloak authorization that never answers times out and releases the rep
     ),
     hungBinding = {
       ...authorized,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
-          ...authorized.keycloakAuthorization.session,
+          ...authorized.identityAuthorization.session,
           url: hangUrl,
           accessToken: keycloak.account("person-keycloak-hang"),
         },
@@ -199,7 +199,7 @@ test("a Keycloak authorization that never answers times out and releases the rep
             rejectedTokens.push(rejectedAccessToken);
             centerToken = "live-center-token";
           }
-          return { ...(await authorized.keycloakAuthorization.center()), url: hangUrl, accessToken: centerToken };
+          return { ...(await authorized.identityAuthorization.center()), url: hangUrl, accessToken: centerToken };
         },
       },
     };
@@ -212,7 +212,7 @@ test("a Keycloak authorization that never answers times out and releases the rep
       rootDir: canonicalRoot(rootDir),
       ownerId: "keycloak-hang-center",
       // The worker revives center callbacks from the open input, not from the transported binding.
-      keycloakCenter: hungBinding.keycloakAuthorization.center,
+      authorizationCenter: hungBinding.identityAuthorization.center,
       now: () => "2026-09-11T02:00:00.000Z",
     });
     keycloak.permit("person-keycloak-hang", "keycloak-hang", ["task-create"]);
@@ -273,7 +273,7 @@ test("a center-only binding rejects one action without latching the repository",
     rejectedBinding = {
       actor: { principal: { personId: "person-keycloak-rejected" }, executor: null },
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         center: async () => ({
           url: centerUrl,
           realm: "harness",
@@ -290,7 +290,7 @@ test("a center-only binding rejects one action without latching the repository",
       repoId: workspaceId("keycloak-admin-rejected"),
       rootDir: canonicalRoot(rootDir),
       ownerId: "keycloak-admin-rejected-center",
-      keycloakCenter: rejectedBinding.keycloakAuthorization.center,
+      authorizationCenter: rejectedBinding.identityAuthorization.center,
     });
     const receipt = await cell.run(
       { kind: "task-create", taskId: "keycloak-rejected", title: "Rejected authorization" },

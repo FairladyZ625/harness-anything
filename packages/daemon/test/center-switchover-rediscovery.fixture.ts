@@ -38,7 +38,7 @@ import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generatio
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import { fleetHostWriterOptions, fleetNodeOwners } from "./fleet-store.fixture.ts";
-import { keycloakSessionStore } from "./keycloak.fixtures.ts";
+import { identitySessionStore } from "./keycloak.fixtures.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 
 const repoId = "lease-repo";
@@ -215,7 +215,7 @@ async function setupCenterAndEdgeHarness(t: import("node:test").TestContext) {
     issuer = String(issuerDoc.issuer);
   owners.signIn(edgeUser, "edge-node", edgeRoot);
   oidcCenterSelections(edgeUser).write(edgeRoot, { issuer, authority });
-  keycloakSessionStore(edgeUser, issuer, "harness").write(
+  identitySessionStore(edgeUser, issuer, "harness").write(
     JSON.stringify({
       schema: "harness-oidc-session/v3",
       issuer,

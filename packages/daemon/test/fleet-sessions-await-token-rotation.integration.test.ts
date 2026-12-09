@@ -225,7 +225,7 @@ test(
         return {
           actor: { principal: { personId: "person-owner" }, executor: null },
           source: { kind: "node", nodeId },
-          keycloakAuthorization: {
+          identityAuthorization: {
             session: {
               provider: {} as never,
               personId: "person-owner",

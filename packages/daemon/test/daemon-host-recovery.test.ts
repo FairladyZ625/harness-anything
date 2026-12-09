@@ -1240,7 +1240,7 @@ test("local system binding identifies the socket owner without repository author
     assert.equal(binding.source, "local");
     assert.equal(binding.authorizationBindingMode, undefined);
     assert.equal(binding.daemonSocketOwner, true);
-    assert.equal(binding.keycloakAuthorization, undefined);
+    assert.equal(binding.identityAuthorization, undefined);
     assert.equal(binding.actor.principal.personId, `local-user-${ownerUid}`);
   } finally {
     removeTempRepository(rootDir);
@@ -1259,7 +1259,7 @@ test("Windows socket-owner identity does not install repository authorization", 
     assert.equal(binding.source, "local");
     assert.equal(binding.authorizationBindingMode, undefined);
     assert.equal(binding.daemonSocketOwner, true);
-    assert.equal(binding.keycloakAuthorization, undefined);
+    assert.equal(binding.identityAuthorization, undefined);
   } finally {
     if (originalGetuid === undefined) delete process.getuid;
     else Object.defineProperty(process, "getuid", originalGetuid);

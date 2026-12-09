@@ -15,7 +15,7 @@ export const keycloakUrl = "http://127.0.0.1:8080",
   keycloakRealm = "harness",
   keycloakIssuer = `${keycloakUrl}/realms/${keycloakRealm}`;
 
-export const keycloakSessionStore = (userRoot: string, issuer = keycloakIssuer, realm = keycloakRealm) =>
+export const identitySessionStore = (userRoot: string, issuer = keycloakIssuer, realm = keycloakRealm) =>
   managedRbacSessionStore(userRoot, issuer, realm);
 
 type Named = { id: string; name: string };
@@ -808,7 +808,7 @@ export function signInAt(
     issuer = `${issuerBase}/realms/${realm}`,
     authority = { url: issuerBase, realm, clientId: "harness-gui" };
   if (loginTarget) oidcCenterSelections(userRoot).write(loginTarget, { issuer, authority });
-  keycloakSessionStore(userRoot, issuer, realm).write(
+  identitySessionStore(userRoot, issuer, realm).write(
     JSON.stringify({
       schema: "harness-oidc-session/v3",
       issuer,
@@ -837,7 +837,7 @@ export function signOutAt(userRoot: string): void {
       config.listener?.hostname && config.listener.port
         ? `https://${config.listener.hostname}:${config.listener.port}`
         : (config.url ?? keycloakUrl);
-  keycloakSessionStore(userRoot, `${issuerBase}/realms/${realm}`, realm).delete();
+  identitySessionStore(userRoot, `${issuerBase}/realms/${realm}`, realm).delete();
 }
 
 /** A daemon user root bound to the fake realm, with one signed-in session holding `roles`. */

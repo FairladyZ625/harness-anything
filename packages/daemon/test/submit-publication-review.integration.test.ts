@@ -29,7 +29,7 @@ async function openPublicationCell(input: Parameters<typeof openRepoWriterCell>[
     runtimeInstances: input.runtimeInstances?.(),
   });
   return openRepoWriterCell(
-    { keycloakCenter: policyTestCenter, ...input, defaultWriterEpochFence: fence },
+    { authorizationCenter: policyTestCenter, ...input, defaultWriterEpochFence: fence },
     await acquireWorkspaceLock(input.rootDir),
   );
 }

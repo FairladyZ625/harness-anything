@@ -246,10 +246,10 @@ function buildAutoClaimScaleFixture(options: {
   const binding: RepoCellBinding = {
     actor: { principal: { personId }, executor: null },
     source: { kind: "node", nodeId },
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider: provider as unknown as NonNullable<
-          NonNullable<RepoCellBinding["keycloakAuthorization"]>["session"]
+          NonNullable<RepoCellBinding["identityAuthorization"]>["session"]
         >["provider"],
         personId,
         accessToken: "user-token",
@@ -258,7 +258,7 @@ function buildAutoClaimScaleFixture(options: {
         clientId: "harness-center",
       },
       center: centerAuthority as unknown as NonNullable<
-        NonNullable<RepoCellBinding["keycloakAuthorization"]>["center"]
+        NonNullable<RepoCellBinding["identityAuthorization"]>["center"]
       >,
     },
   };
@@ -401,7 +401,7 @@ function buildAutoClaimScaleFixture(options: {
     binding: async () => binding,
     now: () => NOW,
     hostCodedError,
-    keycloakCenter: centerAuthority,
+    authorizationCenter: centerAuthority,
   } as unknown as DaemonHostApiContext);
 
   const fleetAuth = {
@@ -853,7 +853,7 @@ test("excludes active executions parked by stopped or cancelled implementation d
       ({
         actor: { principal: { personId: "person_owner" }, executor: null },
         source: { kind: "node", nodeId: "node-target" },
-        keycloakAuthorization: {
+        identityAuthorization: {
           session: {
             provider: {
               policyRef: "test-policy@1",

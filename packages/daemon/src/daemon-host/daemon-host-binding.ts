@@ -114,7 +114,7 @@ export function localOperatorBinding(
     binding: RepoCellBinding = {
       ...base,
       actor: { principal: { personId: session.personId }, executor: null },
-      keycloakAuthorization: { session },
+      identityAuthorization: { session },
     };
   return fence === undefined ? binding : withDaemonWriterEpochFence(binding, fence);
 }
@@ -126,7 +126,7 @@ function withSessionEnvironment(binding: RepoCellBinding, auth: DaemonAuthentica
     ...(auth.oidcPrincipal === undefined
       ? {}
       : {
-          keycloakAuthorization: {
+          identityAuthorization: {
             session: authoritySessionFor({
               authority: auth.oidcPrincipal.authority,
               provider: auth.oidcPrincipal.provider,

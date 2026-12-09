@@ -121,7 +121,7 @@ test(
         bootstrap: {
           ...resolveRepoBootstrap({ rootDir, repoId, personId: "fresh-owner", displayName: "Fresh Owner" }, auth),
           actor: owner.actor,
-          keycloakAuthorization: owner.keycloakAuthorization,
+          identityAuthorization: owner.identityAuthorization,
         },
         runtimeInstances: () => [instance("fresh-review")],
         prepareRuntimeLaunch: (instanceId, request) => ({

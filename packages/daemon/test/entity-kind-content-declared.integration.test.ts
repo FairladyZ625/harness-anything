@@ -31,7 +31,7 @@ const binding = withPolicyGroup(
       executor: { kind: "agent" as const, id: "declared-kind-content-reader-edge" },
     },
     source: "remote_direct" as const,
-    keycloakAuthorization: undefined,
+    identityAuthorization: undefined,
   };
 
 const surveyKind = {

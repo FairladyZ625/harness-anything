@@ -3,6 +3,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import path from "node:path";
 import { readRegularFileIfPresent } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
 import { readFleetEdgeConfigForRoot, type FleetEdgeConfig } from "./client/fleet-edge-config.ts";
+import {
+  AUTHORITY_CLIENT_ID_FIELD,
+  AUTHORITY_CLIENT_SECRET_FIELD,
+  AUTHORITY_REALM_FIELD,
+} from "./authorization-provider.ts";
 import type { OidcLoginAuthority } from "@harness-anything/kernel";
 
 export interface OidcCenterSelection {
@@ -19,11 +24,11 @@ const edgeIdentity = (edge: FleetEdgeConfig) => ({
   ...(edge.spkiSha256 ? { spkiSha256: edge.spkiSha256 } : {}),
 });
 
-function persistedSelection(selection: OidcCenterSelection): OidcCenterSelection {
-  const issuer = selection.issuer,
-    { clientSecret: _secret, ...authority } = selection.authority,
-    stored = { issuer, authority };
-  return stored;
+function persistedSelection(selection: OidcCenterSelection, secretField: string): OidcCenterSelection {
+  const authority = Object.fromEntries(
+    Object.entries(selection.authority).filter(([key]) => key !== secretField),
+  ) as unknown as OidcLoginAuthority;
+  return { issuer: selection.issuer, authority };
 }
 
 function isHttpUrl(url: string): boolean {
@@ -47,7 +52,14 @@ function canonicalSelectionTarget(target: string | undefined): string | null {
 }
 
 /** Discovery identifies a binding once; persisted selection lets a restarted daemon use sessions while its center is offline. */
-export function oidcCenterSelections(userRoot: string) {
+export function oidcCenterSelections(
+  userRoot: string,
+  fields: { readonly partitionField: string; readonly clientField: string; readonly secretField: string } = {
+    partitionField: AUTHORITY_REALM_FIELD,
+    clientField: AUTHORITY_CLIENT_ID_FIELD,
+    secretField: AUTHORITY_CLIENT_SECRET_FIELD,
+  },
+) {
   const directory = path.join(userRoot, "rbac", "oidc-centers");
   const binding = (rawTarget?: string, identityOverride?: Readonly<Record<string, unknown>>): string => {
     const target = canonicalSelectionTarget(rawTarget),
@@ -65,7 +77,7 @@ export function oidcCenterSelections(userRoot: string) {
       targetIdentity ??
       (config && typeof config === "object"
         ? Object.fromEntries(
-            ["url", "realm", "clientId", "listener"]
+            ["url", fields.partitionField, fields.clientField, "listener"]
               .filter((field) => Object.hasOwn(config, field))
               .map((field) => [field, (config as Record<string, unknown>)[field]]),
           )
@@ -108,7 +120,7 @@ export function oidcCenterSelections(userRoot: string) {
           .filter((entry) => entry.endsWith(".json"))
           .map((entry) => path.join(directory, entry))
       : [path.join(directory, `${binding(target, identityOverride)}.json`)];
-    const stored = selection ? persistedSelection(selection) : null;
+    const stored = selection ? persistedSelection(selection, fields.secretField) : null;
     for (const file of files) {
       const temporary = `${file}.tmp`;
       /* @gate-identity state-store/runtime-instance.oidc-center-selection */ writeFileSync(

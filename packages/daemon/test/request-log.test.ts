@@ -342,7 +342,7 @@ exec "${process.execPath}" --input-type=module -e '
 `,
       { mode: 0o755 },
     );
-    const supervisor = await openWriterSupervisor({ ...config, keycloakCenter: policyTestCenter }),
+    const supervisor = await openWriterSupervisor({ ...config, authorizationCenter: policyTestCenter }),
       host = {
         ...stubHost(rootDir),
         spawnRuntime: (_repo: string, payload: Record<string, unknown>) =>

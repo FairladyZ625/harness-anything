@@ -59,7 +59,7 @@ async function seedActiveDispatch(
       repoId: workspaceId(repoId),
       rootDir: canonicalRoot(rootDir),
       ownerId: `seed-${repoId}`,
-      keycloakCenter: policyTestCenter,
+      authorizationCenter: policyTestCenter,
       defaultWriterEpochFence: fixtureFence(repoId, rootDir, path.join(rootDir, ".harness/fixture-writer-epochs")),
     },
     { close: async () => undefined } as never,
@@ -146,7 +146,7 @@ test("RepoCell.close() waits for in-flight runtime adoption recovery before clos
         ownerId: "close-drain-test",
         defaultWriterEpochFence: fixtureFence(repoId, rootDir, path.join(rootDir, ".harness/fixture-writer-epochs")),
         recordLifecycle: (entry) => lifecycleEntries.push(entry),
-        keycloakSession: async () => {
+        identitySession: async () => {
           markSessionEntered();
           await sessionGate;
           return fakeOperatorSession();
@@ -156,7 +156,7 @@ test("RepoCell.close() waits for in-flight runtime adoption recovery before clos
     );
 
     // Wait deterministically until startup setImmediate -> recoveryWork -> runtimeSpawner.adopt()
-    // is mid-flight inside onlineBinding/keycloakSession, and settle initial follower work so
+    // is mid-flight inside onlineBinding/identitySession, and settle initial follower work so
     // an unfixed close() cannot hide behind slow git drain before closing projection.
     await sessionEntered;
     await cell.settlePendingMaterialization?.("before-close");
@@ -240,7 +240,7 @@ test("RepoCell.close() drains without deadlock when in-flight recovery enters re
         rootDir: canonicalRoot(rootDir),
         ownerId: "close-nodeadlock-test",
         defaultWriterEpochFence: fixtureFence(repoId, rootDir, path.join(rootDir, ".harness/fixture-writer-epochs")),
-        keycloakSession: async () => {
+        identitySession: async () => {
           markSessionEntered();
           await sessionGate;
           return fakeOperatorSession();

@@ -173,9 +173,9 @@ syncBuiltinESMExports();
           repoId,
           rootDir,
           ownerId: "writer-queue-depth",
-          keycloakCenter: policyTestCenter,
+          authorizationCenter: policyTestCenter,
           defaultWriterEpochFence: fence,
-          keycloakSession: async () => binding.keycloakAuthorization.session,
+          identitySession: async () => binding.identityAuthorization.session,
           runtimeInstances: () => [instance],
           prepareRuntimeLaunch: async (_instanceId, request) => ({
             definition,

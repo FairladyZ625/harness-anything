@@ -51,7 +51,7 @@ import {
 } from "@harness-anything/preset/internal/preset-command-contract";
 import type { DaemonHost } from "./daemon-host-types.ts";
 import {
-  keycloakNodeRegistry,
+  identityNodeRegistry,
   prepareFleetCenterAdmission,
   startFleetCenterAdmission,
   syncFleetEdgeMirror,
@@ -663,7 +663,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             >,
           )
           .catch((error: unknown) => console.error(error));
-        if (context.identityCenter) void triggerExpiredRuntimeExecutionClientSweep(context.identityCenter);
+        if (context.sessionCenter) void triggerExpiredRuntimeExecutionClientSweep(context.sessionCenter);
       }
       return receipt;
     },
@@ -955,7 +955,7 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
             }),
             payload: request,
             nodes: {
-              ...keycloakNodeRegistry(context.keycloakCenter),
+              ...identityNodeRegistry(context.authorizationCenter),
               loginAuthority: (nodeId) => context.oidc.discovery(nodeId),
               ...(context.oidc.revokeDeviceSessions
                 ? { revokeDeviceSessions: (nodeId: string) => context.oidc.revokeDeviceSessions!(nodeId) }

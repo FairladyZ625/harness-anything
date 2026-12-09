@@ -1,4 +1,13 @@
 /** Provider-specific transport sentinel decoding kept inside the authorization adapter. */
+export const AUTHORIZATION_UNAVAILABLE_CODE = "keycloak_unavailable" as const;
+export const AUTHORIZATION_EVALUATION_MISSING_CODE = "keycloak_evaluation_missing" as const;
+export const AUTHORIZATION_ADMIN_REJECTED_CODE = "keycloak_admin_rejected" as const;
+export const AUTHORITY_REALM_FIELD = "realm" as const;
+export const AUTHORITY_CLIENT_ID_FIELD = "clientId" as const;
+export const AUTHORITY_CLIENT_SECRET_FIELD = "clientSecret" as const;
+export const AUTHORITY_REALMS_PATH = "realms" as const;
+export const AUTHORITY_CENTER_CALLBACK_FIELD = "keycloakCenter" as const;
+
 export function isAuthorizationTransportFailure(error: unknown): boolean {
   if (typeof error !== "object" || error === null) return false;
   const code = (error as { readonly code?: unknown }).code,
@@ -26,6 +35,6 @@ export function authorizationUnavailableFailure(error: unknown, phase: string): 
         `${error instanceof Error ? error.message : String(error)}`,
       { cause: error },
     ),
-    { code: "keycloak_unavailable" },
+    { code: AUTHORIZATION_UNAVAILABLE_CODE },
   );
 }

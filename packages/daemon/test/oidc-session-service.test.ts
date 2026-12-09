@@ -11,7 +11,7 @@ import test, { type TestContext } from "node:test";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { type OidcSessionPorts, type OidcLoginAuthority } from "@harness-anything/kernel";
-import { evaluateKeycloakPerson } from "../src/daemon-host/repo-cell-authorization.ts";
+import { evaluateIdentityPerson } from "../src/daemon-host/repo-cell-authorization.ts";
 import { fakeKeycloak } from "./keycloak.fixtures.ts";
 import { localDefaultBinding } from "../src/daemon-host/daemon-host-binding.ts";
 import type { DaemonHost } from "../src/daemon-host/daemon-host.ts";
@@ -842,7 +842,7 @@ test("offline identity is confined to replica reads and expires independently of
   const sessionEnvironment = { TEST_OFFLINE_SESSION: "retained" };
   const replicaBinding = localDefaultBinding({ ...bound, sessionEnvironment }, null, true);
   assert.deepEqual(replicaBinding.sessionEnvironment, sessionEnvironment);
-  assert.equal(replicaBinding.keycloakAuthorization, undefined);
+  assert.equal(replicaBinding.identityAuthorization, undefined);
   const withOnlinePrincipal = {
     ...bound,
     oidcPrincipal: {
@@ -855,7 +855,7 @@ test("offline identity is confined to replica reads and expires independently of
   };
   const preferredReplica = localDefaultBinding(withOnlinePrincipal, null, true);
   assert.equal(preferredReplica.actor.principal.personId, "person-zeyu");
-  assert.equal(preferredReplica.keycloakAuthorization, undefined);
+  assert.equal(preferredReplica.identityAuthorization, undefined);
   assert.equal(localDefaultBinding(withOnlinePrincipal).actor.principal.personId, "online-person");
   const expiredReplica = {
     ...withOnlinePrincipal,
@@ -977,8 +977,8 @@ test("authorization after delayed preparation renews the originally bound local 
     binding = localDefaultBinding(auth),
     seen: unknown[] = [],
     evaluate = () =>
-      evaluateKeycloakPerson({
-        credential: binding.keycloakAuthorization!,
+      evaluateIdentityPerson({
+        credential: binding.identityAuthorization!,
         personId: binding.actor.principal.personId,
         action: "task-complete",
         resource: { kind: "repository", repoId: "repo-delayed" },
@@ -1011,8 +1011,8 @@ for (const endedBy of ["revoked", "expired", "logout", "new-login", "unreachable
     if (endedBy === "unreachable") active.keycloak.reachable = false;
     let evaluations = 0;
     await assert.rejects(
-      evaluateKeycloakPerson({
-        credential: binding.keycloakAuthorization!,
+      evaluateIdentityPerson({
+        credential: binding.identityAuthorization!,
         personId: binding.actor.principal.personId,
         action: "task-complete",
         resource: { kind: "repository", repoId: "repo-delayed" },
@@ -1102,7 +1102,7 @@ for (const rejectedStatus of [401, 403, 503]) {
       active = fixture(1_000, { fetch: fetchPort }, t);
     writeFileSync(path.join(active.root, "rbac", "center-client-secret"), "fixture-secret");
     const evaluate = () =>
-      evaluateKeycloakPerson({
+      evaluateIdentityPerson({
         credential: {
           session: {
             personId: "person-1",
@@ -1156,7 +1156,7 @@ test("a second center 401 surfaces without a third policy request or token acqui
     active = fixture(1_000, { fetch: fetchPort }, t);
   writeFileSync(path.join(active.root, "rbac", "center-client-secret"), "fixture-secret");
   await assert.rejects(
-    evaluateKeycloakPerson({
+    evaluateIdentityPerson({
       credential: {
         session: {
           personId: "person-1",
@@ -1330,7 +1330,7 @@ test("center token HTTP timeout bounds hung Keycloak endpoints and surfaces keyc
 
   await assert.rejects(centerCall, { code: "daemon_error" });
 
-  const authCall = evaluateKeycloakPerson({
+  const authCall = evaluateIdentityPerson({
     credential: {
       session: {
         personId: "person-1",
@@ -1346,7 +1346,7 @@ test("center token HTTP timeout bounds hung Keycloak endpoints and surfaces keyc
     resource: { kind: "repository", repoId: "repo-1" },
     fetchPort: hangingFetch,
   });
-  // Advance past the 10s timeout for the #centerToken() call inside evaluateKeycloakPerson.
+  // Advance past the 10s timeout for the #centerToken() call inside evaluateIdentityPerson.
   await Promise.resolve();
   t.mock.timers.tick(10_000);
   await assert.rejects(authCall, { code: "keycloak_unavailable" });

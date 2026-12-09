@@ -1,3 +1,4 @@
+import { AUTHORITY_CLIENT_ID_FIELD, AUTHORITY_CLIENT_SECRET_FIELD, AUTHORITY_REALM_FIELD } from "../authorization-provider.ts";
 import { createPrivateKey, hash, sign, verify, X509Certificate } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statfsSync } from "node:fs";
 import path from "node:path";
@@ -1439,7 +1440,7 @@ export async function announceSwitchoverCandidateToCenter(input: {
       input.listenerBind === "0.0.0.0" || input.listenerBind === "::" ? "127.0.0.1" : input.listenerBind;
     const targetExternalUrl = input.listenerExternalUrl ?? `https://${fallbackHost}:${String(input.listenerPort)}`;
     const selectedAuthority = input.canonicalRoot
-      ? oidcCenterSelections(input.userRoot).read(input.canonicalRoot)?.authority
+      ? oidcCenterSelections(input.userRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).read(input.canonicalRoot)?.authority
       : undefined;
     let targetLoginUrl = targetExternalUrl;
     let targetLoginCertificate: string | undefined;

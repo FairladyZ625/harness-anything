@@ -511,7 +511,7 @@ export async function openRepoCellProxy(
             revision: at.revision,
             repoId: input.repoId,
             now: () => input.now?.() ?? new Date().toISOString(),
-            binding: { ...binding, ...at.binding, keycloakAuthorization: binding?.keycloakAuthorization },
+            binding: { ...binding, ...at.binding, identityAuthorization: binding?.identityAuthorization },
           },
           payload,
         );

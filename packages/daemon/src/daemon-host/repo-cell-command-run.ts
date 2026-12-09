@@ -897,7 +897,7 @@ async function bindCurrentPersonIdentityWitnesses(
   }
   if (typeof action.decisionId === "string" && ["decision-review", "decision-respond-review"].includes(action.kind)) {
     // The review-await reconcile after these writes relates decision/<id> awaits person/<proposer>.
-    // Person entities left the projection with the Keycloak migration, so that target resolves only
+    // Person entities left the projection with the Identity migration, so that target resolves only
     // through this binding's witness; the proposer must be collected before the write. CLI packets
     // are resolved at execute time, so the same packet is resolved here to read its verdict.
     const decision = projection.readDecision(action.decisionId).decision;
@@ -920,7 +920,7 @@ async function bindCurrentPersonIdentityWitnesses(
       throw Object.assign(new Error("Assignment requires exactly one person, node or team target."), {
         code: "invalid_field",
       });
-    const credential = binding.keycloakAuthorization;
+    const credential = binding.identityAuthorization;
     if (!credential?.center)
       throw Object.assign(new Error("Assignment targets require the center directory."), {
         code: "authentication_required",
@@ -929,7 +929,7 @@ async function bindCurrentPersonIdentityWitnesses(
       adapter = center.provider,
       [kind, id] = targetIds[0]!;
     if (kind === "person" && !(await adapter.findUserId(center.accessToken, id)))
-      throw Object.assign(new Error(`Person ${id} was not found in the current Keycloak realm.`), {
+      throw Object.assign(new Error(`Person ${id} was not found in the current identity directory.`), {
         code: "entity_not_found",
       });
     if (kind === "node" && (await adapter.readNode(center.accessToken, id))?.state !== "active")
@@ -938,10 +938,10 @@ async function bindCurrentPersonIdentityWitnesses(
   }
   const recoveryDispatchId = edgeReviewerRecoveryDispatchId(action, binding);
   if (ids.size === 0 && recoveryDispatchId === null) return binding;
-  const credential = binding.keycloakAuthorization;
+  const credential = binding.identityAuthorization;
   if (!credential && ids.size === 0) return binding;
   if (!credential)
-    throw Object.assign(new Error("Person identity references require Keycloak."), { code: "authentication_required" });
+    throw Object.assign(new Error("Person identity references require Identity."), { code: "authentication_required" });
   const center = credential.center ? await credential.center() : undefined,
     adapter = center ? center.provider : null,
     witnesses = new Map(binding.personIdentityWitnesses ?? []);
@@ -978,7 +978,7 @@ async function bindCurrentPersonIdentityWitnesses(
           ? await adapter.findUserId(center.accessToken, personId)
           : undefined;
     if (!userId)
-      throw Object.assign(new Error(`Person ${personId} was not found in the current Keycloak realm.`), {
+      throw Object.assign(new Error(`Person ${personId} was not found in the current identity directory.`), {
         code: "entity_not_found",
       });
     witnesses.set(personId, userId);

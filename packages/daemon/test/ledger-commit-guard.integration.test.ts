@@ -67,7 +67,7 @@ test("the ledger commit guard protects the ledger repository and leaves the proj
       bootstrap: {
         ...resolveRepoBootstrap(request, auth),
         actor: workerBinding.actor,
-        keycloakAuthorization: workerBinding.keycloakAuthorization,
+        identityAuthorization: workerBinding.identityAuthorization,
       },
       defaultWriterEpochFence: writerEpochFence,
     });

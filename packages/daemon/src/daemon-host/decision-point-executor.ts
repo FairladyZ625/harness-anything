@@ -44,8 +44,8 @@ export function openDecisionPointExecutor(input: {
   readonly providers: { readonly list: () => readonly DecisionProviderRecord[]; readonly port: DecisionPort };
   readonly now: () => string;
   /** The daemon's current local operator session, the same source a manual runtime launch uses. */
-  readonly keycloakSession: () => Promise<RuntimeOperatorSession>;
-  readonly keycloakCenter?: NonNullable<RepoCellBinding["keycloakAuthorization"]>["center"];
+  readonly identitySession: () => Promise<RuntimeOperatorSession>;
+  readonly authorizationCenter?: NonNullable<RepoCellBinding["identityAuthorization"]>["center"];
 }) {
   const annotations = openDecisionAnnotationStore(input.rootDir);
   // The single settlement path every executable disposition funnels into: the durable dispatch
@@ -71,8 +71,8 @@ export function openDecisionPointExecutor(input: {
         plan: args.plan,
         binding: incidentActionBinding(input.rootDir, args.dispatchId),
         dispatchId: args.dispatchId,
-        keycloakSession: input.keycloakSession,
-        keycloakCenter: input.keycloakCenter,
+        identitySession: input.identitySession,
+        authorizationCenter: input.authorizationCenter,
       }),
       decidedAt = input.now(),
       reason = outcome.reason ?? args.note,
@@ -557,8 +557,8 @@ export function decisionPointBindingDigestForVertical(vertical: VerticalDefiniti
 export function openDecisionPointExecutorFactory(input: {
   readonly providers: { readonly list: () => readonly DecisionProviderRecord[]; readonly port: DecisionPort };
   readonly now: () => string;
-  readonly keycloakSession: (rootDir: string) => Promise<RuntimeOperatorSession>;
-  readonly keycloakCenter?: NonNullable<RepoCellBinding["keycloakAuthorization"]>["center"];
+  readonly identitySession: (rootDir: string) => Promise<RuntimeOperatorSession>;
+  readonly authorizationCenter?: NonNullable<RepoCellBinding["identityAuthorization"]>["center"];
 }) {
   const executors = new Map<
     string,
@@ -569,7 +569,7 @@ export function openDecisionPointExecutorFactory(input: {
     if (current?.rootDir === rootDir) return current.executor;
     const executor = openDecisionPointExecutor({
       ...input,
-      keycloakSession: () => input.keycloakSession(rootDir),
+      identitySession: () => input.identitySession(rootDir),
       rootDir,
     });
     executors.set(repoId, { rootDir, executor });

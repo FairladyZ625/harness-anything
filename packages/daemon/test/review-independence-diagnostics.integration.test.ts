@@ -124,7 +124,7 @@ test("#1541: each Execution Review refusal names its own cause and its own repai
     // Missing Keycloak authority is a permission problem, not an independence problem.
     const withoutRole = await cell.run(
       { kind: "task-review-execution", taskId, executionId, reviewId: "r1", fromFile: "review.json" },
-      { ...human, keycloakAuthorization: undefined, authorizationBindingMode: "declared" },
+      { ...human, identityAuthorization: undefined, authorizationBindingMode: "declared" },
     );
     assert.equal(withoutRole.code, "authorization_denied");
 

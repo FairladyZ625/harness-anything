@@ -1,3 +1,4 @@
+import { AUTHORITY_REALM_FIELD, AUTHORITY_CLIENT_ID_FIELD } from "./authorization-provider.ts";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -208,8 +209,8 @@ export class EdgeJoinAdminService {
         ...(nodeLabel ? { nodeLabel } : {}),
         ...(platform ? { platform } : {}),
         spkiSha256,
-        loginRealm: login.realm,
-        loginClientId: login.clientId,
+        loginRealm: login[AUTHORITY_REALM_FIELD],
+        loginClientId: login[AUTHORITY_CLIENT_ID_FIELD],
         ...(login.certificate ? { loginCertificate: login.certificate } : {}),
         createdBy: actor,
         ttlMs: 72 * 60 * 60 * 1000,

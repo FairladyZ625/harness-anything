@@ -18,7 +18,7 @@ import { runtimeErrorCode } from "../../runtime-engine/runtime-spawn-errors.ts";
 import type { RepoCell, RepoCellBinding } from "../repo-cell-types.ts";
 import { taskStatusWords } from "../protocol/daemon-protocol-vocabulary.ts";
 import { daemonBuildStamp } from "../build-identity.ts";
-import type { KeycloakCenterAuthority } from "../transport/auth-context.ts";
+import type { IdentityCenterAuthority } from "../transport/auth-context.ts";
 import type { DaemonTaskSnapshotListResult } from "../protocol/daemon-protocol-results.ts";
 
 /**
@@ -115,7 +115,7 @@ export interface FleetOverviewInput {
   readonly leaseReads: FleetLeaseReads;
   readonly events: readonly FleetCanonicalEventFact[];
   readonly nodeActivity?: readonly FleetNodeActivity[];
-  /** Keycloak 节点登记的 owner personId;查询失败按节点给 unavailable 原因。 */
+  /** Identity 节点登记的 owner personId;查询失败按节点给 unavailable 原因。 */
   readonly nodeOwners: ReadonlyMap<string, FleetFieldState>;
   /** projection sourceRevision;读面拿不到时为 null(事件尾部仍带自己的 revision)。 */
   readonly centerRevision: number | null;
@@ -725,7 +725,7 @@ function validateFieldState(state: unknown, at: string): readonly string[] {
 const EVENT_PAGE_LIMIT = daemonProtocolFleetPolicy.defaultValue.fleet.overviewEventPageLimit;
 
 /** Host 侧装配:把 daemon 既有事实源(副本账本、任务租约投影、派工行、canonical 事件尾部、
- * Keycloak 节点登记、daemon build)聚成一次 overview 读。全部子读只读且走 viewer binding。 */
+ * Identity 节点登记、daemon build)聚成一次 overview 读。全部子读只读且走 viewer binding。 */
 export async function readFleetOverviewFromHost(input: {
   readonly repoId: string;
   readonly mode: string;
@@ -734,7 +734,7 @@ export async function readFleetOverviewFromHost(input: {
   readonly signal?: AbortSignal;
   readonly fleetReplicas: readonly FleetReplicaStatus[];
   readonly nodeSessions: readonly FleetNodeSessionStatus[];
-  readonly keycloakCenter: KeycloakCenterAuthority;
+  readonly authorizationCenter: IdentityCenterAuthority;
   readonly now: string;
   readonly userRoot: string;
   readonly daemon: { readonly daemonId: string; readonly startedAt: string };
@@ -824,7 +824,7 @@ export async function readFleetOverviewFromHost(input: {
   const nodeOwners = new Map<string, FleetFieldState>();
   const retiredNodes = new Set<string>();
   const readDirectory = async () => {
-    const authority = await input.keycloakCenter(),
+    const authority = await input.authorizationCenter(),
       { provider, accessToken } = authority;
     return {
       readNode: (nodeId: string) => provider.readNode(accessToken, nodeId),
@@ -839,7 +839,7 @@ export async function readFleetOverviewFromHost(input: {
       const personId = node?.state === "active" && node.revocation === "complete" ? node.personId : null;
       return { kind: "value", text: personId ?? "not-in-registry" };
     } catch (error) {
-      // Keycloak 是外部登记服务:查不到 owner 时该节点字段显式 unavailable(带原因),
+      // Identity 是外部登记服务:查不到 owner 时该节点字段显式 unavailable(带原因),
       // 不吞错也不让整个拓扑读失败——失败作为字段状态与 warning 显式浮出。
       return {
         kind: "unavailable",

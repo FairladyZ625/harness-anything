@@ -611,16 +611,16 @@ test("remote-edge personal session completes review-consent while agent and unsc
     "person-owner",
     nodeId,
     policyTestRealm.url,
-    edgeOwnerBase.keycloakAuthorization.session.accessToken,
+    edgeOwnerBase.identityAuthorization.session.accessToken,
     `harness-node-${nodeId}`,
     "openid profile email offline_access consent",
   );
   const edgeSession = (azp: string | undefined, scopes: readonly string[]) => ({
     ...edgeOwnerBase,
-    keycloakAuthorization: {
-      ...edgeOwnerBase.keycloakAuthorization,
+    identityAuthorization: {
+      ...edgeOwnerBase.identityAuthorization,
       session: {
-        ...edgeOwnerBase.keycloakAuthorization.session,
+        ...edgeOwnerBase.identityAuthorization.session,
         ...(azp ? { azp } : {}),
         scopes,
       },
@@ -767,16 +767,16 @@ test("edge personal session consents an edge-node execution even when N-1 edge a
     "person-owner",
     nodeId,
     policyTestRealm.url,
-    edgeOwnerBase.keycloakAuthorization.session.accessToken,
+    edgeOwnerBase.identityAuthorization.session.accessToken,
     `harness-node-${nodeId}`,
     "openid profile email offline_access consent",
   );
   const edgeSession = (scopes: readonly string[]) => ({
     ...edgeOwnerBase,
-    keycloakAuthorization: {
-      ...edgeOwnerBase.keycloakAuthorization,
+    identityAuthorization: {
+      ...edgeOwnerBase.identityAuthorization,
       session: {
-        ...edgeOwnerBase.keycloakAuthorization.session,
+        ...edgeOwnerBase.identityAuthorization.session,
         azp: `harness-node-${nodeId}`,
         scopes,
       },

@@ -64,7 +64,7 @@ const repoWriteBinding = withPolicyGroup(
 test("projection rebuild repairs a repository that has no authored settings document", async () => {
   const rootDir = mkdtempSync(path.join(tmpdir(), "ha-projection-rebuild-bare-")); let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
-    initRepo(rootDir); provisionPolicyTestRepository("projection-rebuild-bare"); cell = await openProductRepoCell({ repoId: workspaceId("projection-rebuild-bare"), rootDir: canonicalRoot(rootDir), ownerId: "projection-rebuild-bare", keycloakCenter: policyTestCenter });
+    initRepo(rootDir); provisionPolicyTestRepository("projection-rebuild-bare"); cell = await openProductRepoCell({ repoId: workspaceId("projection-rebuild-bare"), rootDir: canonicalRoot(rootDir), ownerId: "projection-rebuild-bare", authorizationCenter: policyTestCenter });
     const repaired = await cell.run({ kind: "projection-rebuild" }, withPolicyGroup(repoWriteBinding, "admin")) as Record<string, unknown>;
     assert.equal(repaired.outcome, "applied", JSON.stringify(repaired)); assert.equal(repaired.revision, 0); assert.deepEqual(makeTaskEventReader({ repoId: "projection-rebuild-bare", rootDir }).read().events, []);
   } finally { await cell?.close(); removeTempRepository(rootDir); }

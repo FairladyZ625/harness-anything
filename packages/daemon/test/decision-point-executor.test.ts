@@ -120,10 +120,10 @@ const testOperatorSession = {
 /** Production always supplies the daemon's local session; tests opt in explicitly so a missing
  * wiring cannot silently reproduce the credential-less automatic resume. */
 function openTestExecutor(
-  input: Omit<Parameters<typeof openDecisionPointExecutor>[0], "keycloakSession">,
-  keycloakSession: Parameters<typeof openDecisionPointExecutor>[0]["keycloakSession"] = async () => testOperatorSession,
+  input: Omit<Parameters<typeof openDecisionPointExecutor>[0], "identitySession">,
+  identitySession: Parameters<typeof openDecisionPointExecutor>[0]["identitySession"] = async () => testOperatorSession,
 ) {
-  return openDecisionPointExecutor({ ...input, keycloakSession });
+  return openDecisionPointExecutor({ ...input, identitySession });
 }
 
 function fakeCell(input: {
@@ -778,14 +778,14 @@ test("an admissible resume choice launches one successor through the existing sp
     "runtime-session:runtime-1",
   );
   const spawnedBinding = spawns[0]?.binding as {
-    keycloakAuthorization?: { session?: { personId?: string; accessToken?: string } };
+    identityAuthorization?: { session?: { personId?: string; accessToken?: string } };
   };
   assert.equal(
-    spawnedBinding.keycloakAuthorization?.session?.personId,
+    spawnedBinding.identityAuthorization?.session?.personId,
     "person_owner_1",
     "the automatic resume reuses the daemon's current operator session",
   );
-  assert.equal(spawnedBinding.keycloakAuthorization?.session?.accessToken, "test-operator-access-token");
+  assert.equal(spawnedBinding.identityAuthorization?.session?.accessToken, "test-operator-access-token");
   assert.equal(
     "authorizationDecision" in (spawns[0]?.binding as object),
     false,

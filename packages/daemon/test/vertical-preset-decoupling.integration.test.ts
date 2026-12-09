@@ -419,7 +419,7 @@ async function openInitializedVerticalCell(input: {
     bootstrap: {
       ...bootstrap,
       actor: owner.actor,
-      keycloakAuthorization: owner.keycloakAuthorization,
+      identityAuthorization: owner.identityAuthorization,
     },
     defaultWriterEpochFence: {
       schema: "harness-writer-epoch-fence/v1",

@@ -9,7 +9,7 @@ import { deriveBasePolicyGroups, effectivePolicyGroupScopes } from "@harness-any
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { managedRbacReceiptJournal } from "../src/daemon-host/access-admin-state.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
-import { keycloakRealm, keycloakSessionStore, keycloakUserRoot, serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
+import { keycloakRealm, identitySessionStore, keycloakUserRoot, serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { fleetNodeOwners } from "./fleet-store.fixture.ts";
 import { git, initRepo } from "./fleet-runtime-recovery.fixtures.ts";
@@ -136,7 +136,7 @@ test("registered edges read only their current repository's member directory wit
   const edgeSession = createIdentitySession(edgeUserRoot);
   function signIn(personId: string): void {
     owners.keycloak.interactiveSession(personId, nodeId, owners.url);
-    keycloakSessionStore(edgeUserRoot, issuer, keycloakRealm).write(
+    identitySessionStore(edgeUserRoot, issuer, keycloakRealm).write(
       JSON.stringify({
         schema: "harness-oidc-session/v3",
         issuer,

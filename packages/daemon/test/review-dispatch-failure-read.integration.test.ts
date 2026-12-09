@@ -76,7 +76,7 @@ test(
       providerMaxRetries: 0,
       providerRoundBackoffBaseSeconds: 0,
       rejectLaunch: () => (reject ? Object.assign(new Error("CUT_ONE_PROVIDER_FAILURE"), { code: "ENOENT" }) : null),
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
     });
     try {
       await f.install(null);

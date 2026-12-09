@@ -15,7 +15,7 @@ import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-p
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 import { policyTestRealm, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import type { RuntimeOperatorSession } from "../src/daemon-host/runtime-online-binding.ts";
-import type { KeycloakCenterAuthority } from "../src/daemon-host/transport/auth-context.ts";
+import type { IdentityCenterAuthority } from "../src/daemon-host/transport/auth-context.ts";
 import { openBootstrappedRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 import { definition, initHarnessRepo, scheduleRuntimePorts } from "./schedule-actions.fixtures.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -73,7 +73,7 @@ test(
     }
     const original = await createIdentity("person-original"),
       rebuilt = await createIdentity("person-rebuilt");
-    let current: { session: RuntimeOperatorSession; center: KeycloakCenterAuthority } = original;
+    let current: { session: RuntimeOperatorSession; center: IdentityCenterAuthority } = original;
     let child: ReturnType<typeof spawn> | undefined,
       stopped: Promise<unknown> | undefined,
       containment: Promise<unknown[]> | undefined,
@@ -81,7 +81,7 @@ test(
     const actorBinding = (): RepoCellBinding => ({
       actor: { principal: { personId: current.session.personId }, executor: null },
       source: "local",
-      keycloakAuthorization: { session: current.session, center: current.center },
+      identityAuthorization: { session: current.session, center: current.center },
     });
     const failedSettlement = Promise.withResolvers<void>();
     const cell = await openBootstrappedRepoCell({
@@ -89,8 +89,8 @@ test(
       rootDir,
       ownerId: "orphan-runtime-test",
       ...scheduleRuntimePorts(),
-      keycloakCenter: () => current.center(),
-      keycloakSession: async () => current.session,
+      authorizationCenter: () => current.center(),
+      identitySession: async () => current.session,
       runtimeDaemonRoute: { userRoot: fixture, daemonId: "fixture", endpoint: path.join(fixture, "daemon.sock") },
       onRuntimeSignal: (_session, signal) => {
         if (signal.type === "exit" && signal.outcome === "unknown") failedSettlement.resolve();
@@ -205,7 +205,7 @@ test(
     assert.equal((await release({ forceTakeover: true })).code, "invalid_command");
 
     policyTestRealm.keycloak.account(original.session.personId);
-    const bothPeople = withPolicyGroup(actorBinding(), "admin").keycloakAuthorization,
+    const bothPeople = withPolicyGroup(actorBinding(), "admin").identityAuthorization,
       coexistenceCenter = await bothPeople.center();
     await coexistenceCenter.provider.claimRepositoryOwner(
       coexistenceCenter.accessToken,

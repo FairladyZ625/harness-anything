@@ -587,7 +587,7 @@ export interface RuntimeSpawnerInput {
   readonly reclaimSettledRuntimeTempDirectories?: (
     settledRuntimeSessionIds: readonly string[],
   ) => { readonly instanceId: string; readonly runtimeSessionId: string; readonly error: Error }[];
-  readonly keycloakCenter?: import("./transport/auth-context.ts").KeycloakCenterAuthority;
+  readonly authorizationCenter?: import("./transport/auth-context.ts").IdentityCenterAuthority;
   readonly prepareDaemonGitEnvironment?: (
     instanceId: string,
     provider: "github" | "gitlab",

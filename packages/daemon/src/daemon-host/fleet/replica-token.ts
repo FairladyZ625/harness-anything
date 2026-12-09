@@ -1,3 +1,4 @@
+import { AUTHORITY_REALM_FIELD, AUTHORITY_CLIENT_ID_FIELD, AUTHORITY_REALMS_PATH } from "../authorization-provider.ts";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { consumeKnownError, type OidcLoginAuthority } from "@harness-anything/kernel";
@@ -127,12 +128,12 @@ export function resolveFleetReplicaAuthority(
   centerAuthority: OidcLoginAuthority | null,
 ): OidcLoginAuthority | null {
   if (!config.loginUrl) return null;
-  const clientId = `harness-node-${config.nodeId}`;
-  if (!config.loginRealm) return centerAuthority?.clientId === clientId ? centerAuthority : null;
+  const clientIdentifier = `harness-node-${config.nodeId}`;
+  if (!config.loginRealm) return centerAuthority?.[AUTHORITY_CLIENT_ID_FIELD] === clientIdentifier ? centerAuthority : null;
   return {
     url: config.loginUrl,
-    realm: config.loginRealm,
-    clientId,
+    [AUTHORITY_REALM_FIELD]: config.loginRealm,
+    [AUTHORITY_CLIENT_ID_FIELD]: clientIdentifier,
     ...(config.loginCertificate ? { certificate: config.loginCertificate } : {}),
     ...(config.loginServername ? { servername: config.loginServername } : {}),
   };
@@ -141,7 +142,7 @@ export function resolveFleetReplicaAuthority(
 export async function requestFleetReplicaToken(
   input: {
     readonly url: string;
-    readonly realm: string;
+    readonly [AUTHORITY_REALM_FIELD]: string;
     readonly nodeId: string;
     readonly credential: string;
     readonly ca: string | readonly string[];
@@ -154,7 +155,7 @@ export async function requestFleetReplicaToken(
     throw Object.assign(new Error("The Fleet identity authority must be HTTPS without embedded credentials."), {
       code: "fleet_replica_token_unavailable",
     });
-  const endpoint = `${authority.toString().replace(/\/$/u, "")}/realms/${encodeURIComponent(input.realm)}/protocol/openid-connect/token`,
+  const endpoint = `${authority.toString().replace(/\/$/u, "")}/${AUTHORITY_REALMS_PATH}/${encodeURIComponent(input[AUTHORITY_REALM_FIELD])}/protocol/openid-connect/token`,
     response = await fetchWithTlsCa(
       fetcher,
       input.ca,

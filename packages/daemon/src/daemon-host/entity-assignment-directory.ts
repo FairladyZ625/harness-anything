@@ -1,4 +1,4 @@
-import { canonicalResourceAncestors, evaluateKeycloakPerson } from "./repo-cell-authorization.ts";
+import { canonicalResourceAncestors, evaluateIdentityPerson } from "./repo-cell-authorization.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
 import type { TaskV2 } from "@harness-anything/kernel";
@@ -11,9 +11,9 @@ export async function readEntityAssignmentDirectory(
   binding: RepoCellBinding,
   readEntity?: (taskId: string) => Promise<TaskV2 | null>,
 ): Promise<TaskAssignmentDirectory> {
-  const credential = binding.keycloakAuthorization;
-  if (!credential?.center) throw cellCodedError("authentication_required", "Assignment requires Keycloak.");
-  const decision = await evaluateKeycloakPerson({
+  const credential = binding.identityAuthorization;
+  if (!credential?.center) throw cellCodedError("authentication_required", "Assignment requires Identity.");
+  const decision = await evaluateIdentityPerson({
     credential: { session: credential.session },
     personId: binding.actor.principal.personId,
     action: `${entityRef.split("/", 1)[0]}-assign`,

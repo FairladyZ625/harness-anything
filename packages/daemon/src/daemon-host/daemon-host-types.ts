@@ -72,7 +72,7 @@ export interface DaemonHost {
     ) => Promise<SkillEvalRunResult>;
   };
   readonly remoteProxy: RemoteProxyManager;
-  readonly identityCenter: import("@harness-anything/kernel").IdentitySessionPort["center"];
+  readonly sessionCenter: import("@harness-anything/kernel").IdentitySessionPort["center"];
   readonly readRepositoryMembers: (
     repoId: string,
     auth: DaemonAuthenticationContext,

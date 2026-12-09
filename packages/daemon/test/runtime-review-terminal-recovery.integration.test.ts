@@ -25,7 +25,7 @@ for (const recovery of ["exit", "recorded-exit", "terminal"] as const) {
         autoSubmit: false,
         closeoutProfile: "standard",
         runtimePid: 2_147_483_647,
-        keycloakSession: async () => owner.keycloakAuthorization.session,
+        identitySession: async () => owner.identityAuthorization.session,
       });
       t.after(() => f.close());
       {
@@ -105,7 +105,7 @@ test(
       autoSubmit: false,
       closeoutProfile: "standard",
       runtimePid: 2_147_483_647,
-      keycloakSession: async () => owner.keycloakAuthorization.session,
+      identitySession: async () => owner.identityAuthorization.session,
     });
     t.after(() => f.close());
     {

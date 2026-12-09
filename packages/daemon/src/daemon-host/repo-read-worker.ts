@@ -65,7 +65,7 @@ function executeRead(request: RepoWriterRequestV1): unknown {
   // Live policy resolution stays on the host's asynchronous authority port. Query sessions
   // receive its completed decisions, never a provider object or refresh callback.
   const binding: RepoCellBinding | undefined = request.binding
-    ? { ...request.binding, keycloakAuthorization: undefined }
+    ? { ...request.binding, identityAuthorization: undefined }
     : undefined;
   let value: unknown;
   switch (frame.method) {

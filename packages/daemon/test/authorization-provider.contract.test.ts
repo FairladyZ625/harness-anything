@@ -13,7 +13,7 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
 
 test("an injected non-Keycloak provider authorizes through the real daemon and kernel boundary", async () => {
   const requests: string[] = [];
-  const provider: NonNullable<NonNullable<RepoCellBinding["keycloakAuthorization"]>["session"]>["provider"] = {
+  const provider: NonNullable<NonNullable<RepoCellBinding["identityAuthorization"]>["session"]>["provider"] = {
     policyRef: "local-policy@1",
     authority: "local",
     deniedReasonCode: "local_denied",
@@ -30,7 +30,7 @@ test("an injected non-Keycloak provider authorizes through the real daemon and k
   const binding: RepoCellBinding = {
     actor: { principal: { personId: "local-person" }, executor: null },
     source: "local",
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider,
         personId: "local-person",

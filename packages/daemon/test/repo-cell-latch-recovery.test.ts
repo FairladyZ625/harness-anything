@@ -514,7 +514,7 @@ for (const surface of ["cell", "writer"] as const)
         repoId,
         rootDir: canonicalRoot(rootDir),
         ownerId: `${surface}-recovered-cut`,
-        keycloakCenter: policyTestCenter,
+        authorizationCenter: policyTestCenter,
         defaultWriterEpochFence: fixtureFence(repoId, rootDir, path.join(rootDir, ".harness/fixture-writer-epochs")),
         killpoint: (point: string) => {
           if (point === "after_store_commit" && failAfterCommit) {
@@ -743,8 +743,8 @@ test(
           repoId,
           rootDir: canonicalRoot(rootDir),
           ownerId: "cell-squad-latch-recovery",
-          keycloakSession: async () => binding.keycloakAuthorization.session,
-          keycloakCenter: policyTestCenter,
+          identitySession: async () => binding.identityAuthorization.session,
+          authorizationCenter: policyTestCenter,
           defaultWriterEpochFence: fence,
           runtimeDaemonRoute: {
             userRoot,

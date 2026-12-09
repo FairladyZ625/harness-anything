@@ -865,7 +865,7 @@ function assignmentBinding(_repoId: string, _paths: readonly string[]): RepoCell
   return {
     actor,
     source: assignmentSource,
-    keycloakAuthorization: withPolicyGroup({ actor }, "admin").keycloakAuthorization,
+    identityAuthorization: withPolicyGroup({ actor }, "admin").identityAuthorization,
   };
 }
 function remoteAction(baseLedgerSha: unknown, relativePath: string, ref: string, body: string) {
