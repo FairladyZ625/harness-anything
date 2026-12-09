@@ -185,6 +185,9 @@ export interface TaskProjectionListQuery {
   readonly parentTaskId?: string | null;
   /** Root, all descendants and its ancestor chain at the same projection cut. */
   readonly scopeRootTaskId?: string;
+  /** `readTaskIndex` only: these roots and all of their descendants (any package disposition) at one
+   *  projection cut, in one batched read rather than one subtree read per root. No ancestors. */
+  readonly subtreeRootTaskIds?: readonly string[];
   readonly workKind?: string;
   readonly riskTier?: string;
   readonly urgency?: string;

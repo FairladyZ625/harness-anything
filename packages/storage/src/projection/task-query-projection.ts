@@ -190,6 +190,7 @@ export function readTaskIndexRows(
   now = new Date().toISOString(),
 ): { readonly rows: readonly TaskIndexProjectionRow[]; readonly page: ProjectionPage | null } {
   if (query.scopeRootTaskId !== undefined) return readTaskScopeRows(db, query, now);
+  if (query.subtreeRootTaskIds !== undefined) return readTaskSubtreeRows(db, query, now);
   const values: (string | number | null)[] = [],
     where: string[] = [],
     field = (jsonPath: string) => `json_extract(task_snapshot.snapshot_json, '${jsonPath}')`;
@@ -392,6 +393,31 @@ function readTaskScopeRows(
 
   const memberIds = [...members.keys()],
     selectedIds = query.taskIds === undefined ? memberIds : query.taskIds.filter((taskId) => members.has(taskId));
+  return readTaskIndexRows(db, { ...unscopedQuery, taskIds: selectedIds }, now);
+}
+
+/** One parent-index seek per frontier id, one statement per tree level for every root together. */
+function readTaskSubtreeRows(
+  db: DatabaseSync,
+  query: TaskProjectionListQuery,
+  now: string,
+): { readonly rows: readonly TaskIndexProjectionRow[]; readonly page: ProjectionPage | null } {
+  const { subtreeRootTaskIds, ...unscopedQuery } = query,
+    members = new Set(subtreeRootTaskIds);
+  for (let frontier = [...members]; frontier.length > 0; ) {
+    const children = queryRows<{ readonly task_id: string }>(
+      db,
+      "SELECT task_id FROM task_snapshot WHERE json_extract(snapshot_json, '$.task.metadata.parentTaskId') IN (SELECT value FROM json_each(?))",
+      JSON.stringify(frontier),
+    );
+    frontier = [];
+    for (const { task_id: taskId } of children)
+      if (!members.has(taskId)) {
+        members.add(taskId);
+        frontier.push(taskId);
+      }
+  }
+  const selectedIds = query.taskIds === undefined ? [...members] : query.taskIds.filter((taskId) => members.has(taskId));
   return readTaskIndexRows(db, { ...unscopedQuery, taskIds: selectedIds }, now);
 }
 

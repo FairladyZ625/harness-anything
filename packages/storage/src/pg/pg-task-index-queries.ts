@@ -108,6 +108,36 @@ export async function readScopedTaskIds(
   return result.rows.map(({ task_id }) => task_id);
 }
 
+/** Every root's descendants through the parent index in one recursive statement; no ancestors. */
+async function readSubtreeTaskIds(
+  client: PoolClient,
+  scope: { readonly tenantId: string; readonly projectId: string; readonly policyEpoch: number },
+  readers: readonly string[],
+  rootTaskIds: readonly string[],
+): Promise<string[]> {
+  if (rootTaskIds.length === 0) return [];
+  const visible = `tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+    AND (cardinality($4::text[])=0 OR readers && $4::text[])`,
+    childVisible = `child.tenant_id=$1 AND child.project_id=$2 AND child.policy_epoch=$3
+    AND (cardinality($4::text[])=0 OR child.readers && $4::text[])`;
+  const result = await client.query<{ task_id: string }>(
+    getClientDialectCapabilities(client).supportsLateralJoin
+      ? `WITH RECURSIVE descendants(task_id) AS (
+           SELECT task_id FROM ha_task_snapshots WHERE ${visible} AND task_id=ANY($5::text[])
+           UNION SELECT child.task_id FROM descendants parent CROSS JOIN LATERAL (
+             SELECT task_id FROM ha_task_snapshots WHERE ${visible} AND parent_task_id=parent.task_id OFFSET 0
+           ) child
+         ) SELECT task_id FROM descendants`
+      : `WITH RECURSIVE descendants(task_id) AS (
+           SELECT task_id FROM ha_task_snapshots WHERE ${visible} AND task_id=ANY($5::text[])
+           UNION SELECT child.task_id FROM descendants parent
+             JOIN ha_task_snapshots child ON ${childVisible} AND child.parent_task_id=parent.task_id
+         ) SELECT task_id FROM descendants`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch, readers, [...new Set(rootTaskIds)]],
+  );
+  return result.rows.map(({ task_id }) => task_id);
+}
+
 export function pgTaskIndexQueries(
   options: PgTaskProjectionSourceOptions,
   source: Pick<PgTaskProjectionSource, "read" | "list">,
@@ -183,6 +213,10 @@ export function pgTaskIndexQueries(
         if (query.scopeRootTaskId !== undefined) {
           scopedTaskIds = await readScopedTaskIds(client, scope, readers, query.scopeRootTaskId);
           values.push(scopedTaskIds);
+          where.push(`task_id=ANY($${values.length}::text[])`);
+        }
+        if (query.subtreeRootTaskIds !== undefined) {
+          values.push(await readSubtreeTaskIds(client, scope, readers, query.subtreeRootTaskIds));
           where.push(`task_id=ANY($${values.length}::text[])`);
         }
         if (query.status !== undefined) {

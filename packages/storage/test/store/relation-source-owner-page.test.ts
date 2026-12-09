@@ -4,7 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createDecisionProjectionTables } from "../../src/projection/decision-event-projection.ts";
 import { createRelationGraphProjectionTables } from "../../src/projection/relation-graph-projection.ts";
-import { readTaskRelationPage } from "../../src/projection/task-query-projection.ts";
+import { REPLAY_TASK_GRAPH } from "@harness-anything/kernel/internal/domain/task-graph.ts";
+import { readTaskIndexRows, readTaskRelationPage } from "../../src/projection/task-query-projection.ts";
 
 const NOISE_EDGES = 150;
 
@@ -113,6 +114,103 @@ test("the source-owner page is driven by the type/state page index with primary-
     );
     assert.equal(
       plan.some((detail) => /USE TEMP B-TREE FOR ORDER BY/u.test(detail)),
+      false,
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("batched subtree reads walk every root's descendants per tree level through the parent index", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(
+      "CREATE TABLE task_snapshot (task_id TEXT PRIMARY KEY, status TEXT, updated_at TEXT NOT NULL, snapshot_json TEXT NOT NULL, package_disposition TEXT GENERATED ALWAYS AS (coalesce(json_extract(snapshot_json, '$.task.packageDisposition'), 'active')) VIRTUAL); " +
+        "CREATE INDEX task_snapshot_parent ON task_snapshot(json_extract(snapshot_json, '$.task.metadata.parentTaskId')); " +
+        "CREATE TABLE task_package (task_id TEXT PRIMARY KEY, package_path TEXT)",
+    );
+    const insert = db.prepare("INSERT INTO task_snapshot VALUES (?, 'planned', '2026-12-01T00:00:00.000Z', ?)"),
+      task = (taskId: string, parentTaskId: string | null, packageDisposition = "active") =>
+        insert.run(
+          taskId,
+          JSON.stringify({
+            task: {
+              schema: "task/v2",
+              taskId,
+              title: taskId,
+              taskClass: "standard",
+              status: "planned",
+              graph: REPLAY_TASK_GRAPH,
+              currentNode: "implementation",
+              iteration: 0,
+              pinned: false,
+              createdBy: { principal: { personId: "person-fixture" }, executor: null },
+              completionGateIds: [],
+              presetSnapshotDigest: null,
+              packageDisposition,
+              metadata: {
+                idempotencyKey: taskId,
+                parentTaskId,
+                workKind: "refactor",
+                riskTier: "low",
+                urgency: "low",
+                verticalId: "software/coding",
+                presetId: "standard-task",
+                profileId: "baseline",
+                moduleKey: null,
+                slug: taskId,
+                surfaces: [],
+                fromLegacyId: null,
+              },
+            },
+          }),
+        );
+    // 40 Works, each with an archived group holding two leaves, plus unrelated archived history.
+    for (let work = 0; work < 40; work += 1) {
+      const id = `w${String(work).padStart(2, "0")}`;
+      task(id, null);
+      task(`${id}-group`, id, "archived");
+      task(`${id}-group-a`, `${id}-group`);
+      task(`${id}-group-b`, `${id}-group`, "archived");
+    }
+    for (let index = 0; index < 200; index += 1) task(`history-${String(index)}`, null, "archived");
+    const statements: string[] = [];
+    const prepare = db.prepare.bind(db);
+    db.prepare = ((sql: string) => {
+      const statement = prepare(sql);
+      return new Proxy(statement, {
+        get(target, key) {
+          const value: unknown = Reflect.get(target, key);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            if (key === "all" || key === "get" || key === "iterate") statements.push(sql);
+            return Reflect.apply(value, target, args);
+          };
+        },
+      });
+    }) as typeof db.prepare;
+    const roots = Array.from({ length: 40 }, (_, work) => `w${String(work).padStart(2, "0")}`);
+    const all = readTaskIndexRows(db, { subtreeRootTaskIds: roots });
+    assert.equal(all.rows.length, 160);
+    assert.equal(
+      all.rows.some(({ taskId }) => taskId.startsWith("history-")),
+      false,
+    );
+    // Two tree levels below the roots plus the empty frontier probe and the final row read: constant in W.
+    assert.equal(statements.length, 4, statements.join("\n"));
+    const active = readTaskIndexRows(db, { subtreeRootTaskIds: ["w07"], activePackagesOnly: true });
+    assert.deepEqual(
+      active.rows.map(({ taskId }) => taskId),
+      ["w07", "w07-group-a"],
+    );
+    const level = statements.find((sql) => sql.includes("json_each(?))") && sql.startsWith("SELECT task_id FROM"))!;
+    const plan = (prepare(`EXPLAIN QUERY PLAN ${level}`).all(JSON.stringify(roots)) as { detail: string }[]).map(
+      ({ detail }) => detail,
+    );
+    console.log(`EXPLAIN QUERY PLAN (sqlite subtree level):\n${plan.join("\n")}`);
+    assert.ok(plan.some((detail) => /SEARCH task_snapshot USING INDEX task_snapshot_parent/u.test(detail)), plan.join("\n"));
+    assert.equal(
+      plan.some((detail) => /^SCAN task_snapshot\b/u.test(detail)),
       false,
     );
   } finally {
