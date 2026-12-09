@@ -512,7 +512,8 @@ export async function discoverAndRepointFromKnownCentersInsideFence(input: {
       candidateHost = parsed.hostname.replace(/^\[|\]$/gu, ""),
       candidatePort = parsed.port ? Number(parsed.port) : 443;
     if (candidateHost === currentHostNormalized && candidatePort === config.port) continue;
-    if (input.daemonId && centerMovedNamesLocalCenter(input.userRoot, input.daemonId, input.repoId, candidate)) continue;
+    if (input.daemonId && centerMovedNamesLocalCenter(input.userRoot, input.daemonId, input.repoId, candidate))
+      continue;
     const normalizedCandidateSpki = normalizeSpkiSha256(candidate.spkiSha256);
     if (!normalizedCandidateSpki) {
       lastCandidateReason = "candidate_invalid_spki";
