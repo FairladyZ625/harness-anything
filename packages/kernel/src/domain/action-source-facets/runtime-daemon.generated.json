@@ -1744,6 +1744,20 @@
           "order": 517
         },
         {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-auto-repoint.ts#createFleetEdgeAutoRepointCoordinator.beginPreemption.release:877bfde645b782cec08448b4657403f5",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+          "order": 1412
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-auto-repoint.ts#createFleetEdgeAutoRepointCoordinator.clearHandedOff:dc3dbb5ee5187494a668e8f6a4bebb41",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+          "order": 1413
+        },
+        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-auto-repoint.ts#createFleetEdgeAutoRepointCoordinator.clearLatch:12521c061ea401a7d5bc940fc41e3ff7",
           "route": "daemon-local-state",
           "role": "technical-port",
@@ -1763,6 +1777,20 @@
           "role": "technical-port",
           "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
           "order": 1400
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-auto-repoint.ts#createFleetEdgeAutoRepointCoordinator.trackAttemptAbort:58ba48d35ef7989f97531e46597d441b",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Map.delete",
+          "order": 1414
+        },
+        {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-auto-repoint.ts#createFleetEdgeAutoRepointCoordinator.trackAttemptAbort:d1a35f94f3c48afc911573bbd5d3b65c",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/typescript/lib/lib.es2015.collection.d.ts#Set.delete",
+          "order": 1415
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-auto-repoint.ts#createFleetEdgeAutoRepointCoordinator.triggerCandidateDiscovery.task:07fc208b287e7f13649d529449e25340",

@@ -553,28 +553,40 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   async function withReplicaSyncFence<T>(
     repoId: string,
     operation: () => Promise<T>,
-    options?: { readonly handoffReplicaSync?: () => void },
+    options?: {
+      readonly handoffReplicaSync?: () => void;
+      readonly preemptBackground?: boolean;
+    },
   ): Promise<T> {
-    if (replicaSyncFences.has(repoId))
-      throw new FleetEdgeConfigError(
-        "repoint_in_progress",
-        `A replica stream transition for ${repoId} is already active.`,
-      );
-    replicaSyncFences.add(repoId);
-    replicaTransitions.bumpTransitionSeq(repoId);
+    const releasePreemption = options?.preemptBackground
+      ? await autoRepointCoordinator.beginPreemption(repoId)
+      : undefined;
+    let acquired = false;
     try {
-      const running = replicaSyncControllers.get(repoId);
-      if (running) {
-        options?.handoffReplicaSync?.();
-        running.controller.abort();
-        await running.task;
-        if (replicaSyncControllers.get(repoId) === running) replicaSyncControllers.delete(repoId);
+      if (replicaSyncFences.has(repoId))
+        throw new FleetEdgeConfigError(
+          "repoint_in_progress",
+          `A replica stream transition for ${repoId} is already active.`,
+        );
+      replicaSyncFences.add(repoId);
+      acquired = true;
+      replicaTransitions.bumpTransitionSeq(repoId);
+      try {
+        const running = replicaSyncControllers.get(repoId);
+        if (running) {
+          options?.handoffReplicaSync?.();
+          running.controller.abort();
+          await running.task;
+          if (replicaSyncControllers.get(repoId) === running) replicaSyncControllers.delete(repoId);
+        }
+        return await operation();
+      } finally {
+        replicaTransitions.clearStagedConfig(repoId);
+        replicaSyncFences.delete(repoId);
       }
-      return await operation();
     } finally {
-      replicaTransitions.clearStagedConfig(repoId);
-      replicaSyncFences.delete(repoId);
-      startReplicaSyncs();
+      releasePreemption?.();
+      if (acquired && !autoRepointCoordinator.isPreempted(repoId)) startReplicaSyncs();
     }
   }
   let fleetCenter: FleetTlsCenter | null = null;

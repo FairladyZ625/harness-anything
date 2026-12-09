@@ -217,7 +217,11 @@ export interface DaemonHostApiContext extends HostMaps, DaemonHostAdmissionConte
   /** Starts, restarts (changed fleet-edge.json) or stops each remote-edge replica stream. */
   readonly startReplicaSyncs: () => void;
   readonly startReplicaSyncsFor: (repoId: string) => void;
-  readonly withReplicaSyncFence: <T>(repoId: string, operation: () => Promise<T>) => Promise<T>;
+  readonly withReplicaSyncFence: <T>(
+    repoId: string,
+    operation: () => Promise<T>,
+    options?: { readonly handoffReplicaSync?: () => void; readonly preemptBackground?: boolean },
+  ) => Promise<T>;
   readonly repointStreamHooks: (repoId: string) => import("./fleet-center-admission.ts").FleetEdgeRepointStreamHooks;
   readonly edgeSyncConfigFence: import("./fleet-center-admission.ts").FleetEdgeSyncConfigFence;
   readonly fleetVersionWarnings: Map<string, FleetVersionWarning>;
