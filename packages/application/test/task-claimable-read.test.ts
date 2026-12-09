@@ -286,3 +286,87 @@ test("readClaimableTasks excludes blocked and unknown rows from row.blockingAsse
   assert.deepEqual(emptyResult.tasks, []);
   assert.equal(zeroCalls, 0);
 });
+
+function claimRow(taskId: string, status: TaskV2["status"] = "planned") {
+  return {
+    taskId,
+    packagePath: `tasks/${taskId}`,
+    generation: "v1" as const,
+    workspaceRevision: 1,
+    createdAt: NOW,
+    completedAt: null,
+    updatedAt: NOW,
+    snapshot: makeSnapshot(makeTask(taskId, status)),
+  };
+}
+
+test("a denied repository asks task permission only for startable rows, in bounded concurrent batches", async () => {
+  const startable = Array.from({ length: 40 }, (_, index) => claimRow(`task_open_${String(index).padStart(2, "0")}`));
+  const closed = Array.from({ length: 200 }, (_, index) => claimRow(`task_done_${String(index)}`, "done"));
+  const queries: unknown[] = [];
+  const asked: string[] = [];
+  let inFlight = 0,
+    peak = 0;
+  const result = await readClaimableTasks({
+    settings: INITIAL_SETTINGS_V1,
+    now: NOW,
+    page: async (query) => {
+      queries.push(query);
+      // A backend honoring openOnly skips the closed history entirely.
+      return {
+        status: "ready",
+        rows: query.openOnly ? startable : [...startable, ...closed],
+        watermark: 1,
+        sourceRevision: 1,
+        warnings: [],
+      };
+    },
+    readAssignments: async () => startable.map(({ taskId }) => makeAssignment(taskId)),
+    claimant: { personId: "person_owner", nodeId: "node-one", teamIds: [] },
+    authorizeRepository: async () => ({ outcome: "denied" }),
+    authorizeTask: async (taskId) => {
+      asked.push(taskId);
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      inFlight -= 1;
+      return { outcome: taskId.endsWith("7") ? "allowed" : "denied" };
+    },
+    codedError: (code, message) => Object.assign(new Error(message), { code }),
+  });
+  assert.deepEqual(queries, [{ activePackagesOnly: true, statusSource: "raw", openOnly: true, limit: 500 }]);
+  assert.equal(asked.length, 40, "closed rows never ask for permission");
+  assert.ok(peak > 1 && peak <= 16, `peak concurrency ${String(peak)}`);
+  assert.deepEqual(
+    result.tasks.map(({ taskId }) => taskId),
+    ["task_open_07", "task_open_17", "task_open_27", "task_open_37"],
+  );
+});
+
+test("the denial answer is unchanged: a permitted closed task still means the repository is not denied", async () => {
+  const run = (allowed: (taskId: string) => boolean) =>
+    readClaimableTasks({
+      settings: INITIAL_SETTINGS_V1,
+      now: NOW,
+      page: async (query) => ({
+        status: "ready",
+        rows: query.openOnly
+          ? [claimRow("task_open")]
+          : [claimRow("task_open"), claimRow("task_done", "done"), claimRow("task_cancelled", "cancelled")],
+        watermark: 1,
+        sourceRevision: 1,
+        warnings: [],
+      }),
+      readAssignments: async () => [makeAssignment("task_open")],
+      claimant: { personId: "person_owner", nodeId: "node-one", teamIds: [] },
+      authorizeRepository: async () => ({ outcome: "denied" }),
+      authorizeTask: async (taskId) => ({ outcome: allowed(taskId) ? "allowed" : "denied" }),
+      codedError: (code, message) => Object.assign(new Error(message), { code }),
+    });
+  assert.deepEqual((await run((taskId) => taskId === "task_done")).tasks, []);
+  await assert.rejects(run(() => false), { code: "authorization_denied" });
+  assert.deepEqual(
+    (await run((taskId) => taskId === "task_open")).tasks.map(({ taskId }) => taskId),
+    ["task_open"],
+  );
+});

@@ -67,6 +67,9 @@ export function assessCandidateTaskBlocking(input: {
   );
 }
 
+/** Concurrent task-permission evaluations per step; bounds the load on the authorization provider. */
+const TASK_AUTHORIZATION_BATCH = 16;
+
 /** A fresh eligibility hint. Starting still re-evaluates permission, assignment and the canonical lease. */
 export async function readClaimableTasks(input: {
   readonly settings: SettingsV1;
@@ -77,6 +80,8 @@ export async function readClaimableTasks(input: {
     readonly activePackagesOnly: true;
     /** Claimability uses lifecycle status; skip presentation subtree derivation. */
     readonly statusSource: "raw";
+    /** done/cancelled tasks can never start; a backend that honors this skips their history. */
+    readonly openOnly?: true;
     readonly limit: 500;
     readonly cursor?: string;
   }) => Promise<ClaimableTaskPage>;
@@ -107,34 +112,36 @@ export async function readClaimableTasks(input: {
   const assignmentBySource = new Map(
     (await input.readAssignments?.())?.map((relation) => [relation.sourceRef, relation] as const) ?? [],
   );
+  // Tasks that failed a state filter keep their authorization unasked; they only matter for the
+  // repository-level denial answer, which looks at them once no startable task was permitted.
+  const unasked: string[] = [];
   let cursor: string | undefined;
   do {
     const page = await input.page({
       activePackagesOnly: true,
       statusSource: "raw",
+      openOnly: true,
       limit: 500,
       ...(cursor ? { cursor } : {}),
     });
     if (page.status !== "ready") throw input.codedError("projection_pending", "Task candidates are not ready.");
+    const eligible: typeof candidates = [];
     for (const row of page.rows) {
       const snapshot = row.snapshot,
         task = snapshot.task;
       if (!task || task.packageDisposition !== "active") continue;
-      if (permission.outcome !== "allowed") {
-        const taskPermission = await input.authorizeTask(task.taskId);
-        if (taskPermission.outcome !== "allowed") continue;
-        sawPermittedTask = true;
-      }
-      if (row.blockingAssessment !== undefined && row.blockingAssessment.state !== "clear") continue;
       const execution = snapshot.executions.find(
         (entry) => isNativeExecution(entry) && entry.iteration === task.iteration && entry.state === "active",
       );
       const assignment = assignmentBySource.get(`task/${task.taskId}`) ?? null;
       if (
+        (row.blockingAssessment !== undefined && row.blockingAssessment.state !== "clear") ||
         !canStartExecution(snapshot, execution?.executionId ?? `claimable-${task.taskId}`) ||
         !assignmentMatchesClaimant(assignment, claimant, now, scope)
-      )
+      ) {
+        if (!sawPermittedTask) unasked.push(task.taskId);
         continue;
+      }
       const visibleAssignment =
         assignment &&
         (() => {
@@ -143,7 +150,7 @@ export async function readClaimableTasks(input: {
         })()
           ? assignmentToTaskAssignment(assignment)
           : null;
-      candidates.push({
+      eligible.push({
         taskId: task.taskId,
         status: task.status,
         hasBlockingAssessment: row.blockingAssessment !== undefined,
@@ -160,8 +167,22 @@ export async function readClaimableTasks(input: {
         createdAt: row.createdAt ?? "",
       });
     }
+    if (permission.outcome === "allowed") candidates.push(...eligible);
+    else {
+      // Only startable rows ask for task permission, a bounded batch at a time instead of one by one.
+      for (let start = 0; start < eligible.length; start += TASK_AUTHORIZATION_BATCH) {
+        const batch = eligible.slice(start, start + TASK_AUTHORIZATION_BATCH),
+          verdicts = await Promise.all(batch.map(({ taskId }) => input.authorizeTask(taskId)));
+        for (const [index, candidate] of batch.entries())
+          if (verdicts[index]!.outcome === "allowed") {
+            sawPermittedTask = true;
+            candidates.push(candidate);
+          }
+      }
+    }
     cursor = page.page?.nextCursor ?? undefined;
   } while (cursor);
+  if (!sawPermittedTask) sawPermittedTask = await anyTaskPermitted(input, unasked);
   if (!sawPermittedTask)
     throw input.codedError("authorization_denied", "No permission to start tasks in this repository.");
   let filteredCandidates = candidates;
@@ -187,6 +208,41 @@ export async function readClaimableTasks(input: {
     scope,
     tasks: filteredCandidates.slice(0, 50).map(({ taskId, title, assignment }) => ({ taskId, title, assignment })),
   };
+}
+
+/**
+ * The repository-denial answer still means "no active-package task of this repository is permitted":
+ * ask the open tasks that failed a state filter first, then the closed tasks the open page skipped,
+ * stopping at the first permitted one. Only a denied caller with no startable permitted task gets here.
+ */
+async function anyTaskPermitted(
+  input: Pick<Parameters<typeof readClaimableTasks>[0], "page" | "authorizeTask" | "codedError">,
+  unasked: readonly string[],
+): Promise<boolean> {
+  const asked = new Set<string>();
+  for (const taskId of unasked) {
+    asked.add(taskId);
+    if ((await input.authorizeTask(taskId)).outcome === "allowed") return true;
+  }
+  let cursor: string | undefined;
+  do {
+    const page = await input.page({
+      activePackagesOnly: true,
+      statusSource: "raw",
+      limit: 500,
+      ...(cursor ? { cursor } : {}),
+    });
+    if (page.status !== "ready") throw input.codedError("projection_pending", "Task candidates are not ready.");
+    for (const { snapshot } of page.rows) {
+      const task = snapshot.task;
+      if (!task || task.packageDisposition !== "active" || asked.has(task.taskId)) continue;
+      if (task.status !== "done" && task.status !== "cancelled") continue;
+      asked.add(task.taskId);
+      if ((await input.authorizeTask(task.taskId)).outcome === "allowed") return true;
+    }
+    cursor = page.page?.nextCursor ?? undefined;
+  } while (cursor);
+  return false;
 }
 
 function assignmentMatchesClaimant(
