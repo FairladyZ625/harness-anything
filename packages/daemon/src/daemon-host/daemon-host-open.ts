@@ -19,7 +19,10 @@ import {
 import { restoreSavedFleetCenter } from "./daemon-host-fleet-center-restore.ts";
 import { createStandbyCandidateAnnouncer } from "./fleet/center-switchover-transport.ts";
 import { executionCredentialRejected, runtimeExecutionActor } from "./runtime-execution-credential.ts";
-import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
+import {
+  daemonProtocolFleetPolicy,
+  daemonRuntimePolicy,
+} from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { openRuntimeZombieReaper, reapLocalZombieSessions } from "./runtime-zombie-reaper.ts";
 /** @daemon-transport-authority Host composition and RepoCell ownership. */
 import path from "node:path";
@@ -167,10 +170,15 @@ import {
 } from "./authorization-provider.ts";
 
 import { openSkillEvalProduction } from "./skill-eval-production.ts";
-import { createFleetEdgeAutoRepointCoordinator, createFleetEdgeTransitionControls } from "./fleet-edge-auto-repoint.ts";
+import {
+  createFleetEdgeAutoRepointCoordinator,
+  createFleetEdgeTransitionControls,
+  registerFleetCenterRecoveryHooks,
+} from "./fleet-edge-auto-repoint.ts";
+import { syncFleetEdgeKnownCenters } from "./fleet-center-admission.ts";
 import { runFleetReplicaSync, waitForFleetReplicaReady } from "./fleet/replica-sync.ts";
 import { createFleetReplicaAccessTokenReader } from "./fleet/replica-token.ts";
-import type { FleetVersionWarning } from "./fleet/peer.ts";
+import { readFleetRepositoryMetadataClient, type FleetVersionWarning } from "./fleet/peer.ts";
 import { migrateFleetEdgeWorkspace } from "./fleet-edge-workspace-migration.ts";
 import { commandDescriptorForAction } from "./protocol/daemon-protocol-commands.ts";
 import { authoritySessionFor, centerCredentialFor } from "./authorization-provider.ts";
@@ -542,7 +550,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     startReplicaSyncs: (repoId) => startReplicaSyncs(repoId),
     clearAutoRepointLatch: (repoId) => autoRepointCoordinator.clearLatch(repoId),
   });
-  async function withReplicaSyncFence<T>(repoId: string, operation: () => Promise<T>): Promise<T> {
+  async function withReplicaSyncFence<T>(
+    repoId: string,
+    operation: () => Promise<T>,
+    options?: { readonly handoffReplicaSync?: () => void },
+  ): Promise<T> {
     if (replicaSyncFences.has(repoId))
       throw new FleetEdgeConfigError(
         "repoint_in_progress",
@@ -553,6 +565,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     try {
       const running = replicaSyncControllers.get(repoId);
       if (running) {
+        options?.handoffReplicaSync?.();
         running.controller.abort();
         await running.task;
         if (replicaSyncControllers.get(repoId) === running) replicaSyncControllers.delete(repoId);
@@ -1389,6 +1402,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       });
     },
     close: async () => {
+      closing = true;
+      unregisterCenterRecovery();
       closeController.abort(new Error("daemon closed"));
       // Run every teardown step even when one fails: a rejected step must not strand the rest of
       // the daemon's handles. The first failure still surfaces once teardown has completed.
@@ -1436,6 +1451,98 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     onRepointCommitted: (repoId) => restoreResidentCeos({ repoId, resetEventCursor: true }),
     recordLifecycle: input.recordLifecycle,
   });
+  const resolveEdgeRecoveryParams = (repoId: string) => {
+    const repo = readDaemonRegistry({ userRoot: input.userRoot }).repos.find(
+      (candidate) => candidate.repoId === repoId && candidate.state === "enabled" && candidate.mode === "remote-edge",
+    );
+    if (!repo?.canonicalRoot) return null;
+    const config = readFleetEdgeConfig(input.userRoot, repoId, repo.canonicalRoot);
+    if (!config || config.repoId !== repoId) return null;
+    const rootDir = repo.canonicalRoot,
+      viewRoot = path.isAbsolute(config.viewRoot) ? config.viewRoot : path.resolve(rootDir, config.viewRoot),
+      { writerEpoch: _w, resumeOnly: _r, knownCenters: _k, ...latchConfig } = config,
+      connectionKey = JSON.stringify([rootDir, latchConfig]),
+      readAccessToken = createFleetReplicaAccessTokenReader({
+        config,
+        configDir: fleetEdgeConfigDir(input.userRoot, repoId),
+        preferMachineToken: Boolean(config.resumeOnly),
+        readUserAccessToken: async () =>
+          resolveBoundAccessToken(await oidc.bind({ transportKind: "unix-socket" }, rootDir)),
+      });
+    return { config, rootDir, viewRoot, connectionKey, readAccessToken };
+  };
+  const unregisterCenterRecovery = registerFleetCenterRecoveryHooks(input.userRoot, {
+    onCenterMoved: async (repoId, centerMoved) => {
+      const resolved = resolveEdgeRecoveryParams(repoId);
+      if (!resolved) return false;
+      return autoRepointCoordinator.triggerFromReplicaStream({
+        repoId,
+        nodeId: resolved.config.nodeId,
+        workspaceRoot: resolved.rootDir,
+        viewRoot: resolved.viewRoot,
+        connectionKey: resolved.connectionKey,
+        centerMoved,
+      });
+    },
+    onCenterUnreachable: async (repoId) => {
+      const resolved = resolveEdgeRecoveryParams(repoId);
+      if (!resolved) return false;
+      return autoRepointCoordinator.triggerCandidateDiscovery({
+        repoId,
+        nodeId: resolved.config.nodeId,
+        workspaceRoot: resolved.rootDir,
+        viewRoot: resolved.viewRoot,
+        readAccessToken: resolved.readAccessToken,
+        ignoreCooldown: true,
+      });
+    },
+  });
+  const knownCenterRefreshAt = new Map<string, number>();
+  const refreshKnownCentersFromCenter = (
+    repoId: string,
+    rootDir: string,
+    viewRoot: string,
+    config: NonNullable<ReturnType<typeof readFleetEdgeConfig>>,
+    caPath: string,
+    readAccessToken: ReturnType<typeof createFleetReplicaAccessTokenReader>,
+    latchKey: string,
+    minIntervalMs: number,
+  ): void => {
+    if (closing || closeController.signal.aborted || replicaSyncFences.has(repoId)) return;
+    const nowMs = Date.now(),
+      lastAt = knownCenterRefreshAt.get(repoId) ?? 0;
+    if (minIntervalMs > 0 && nowMs - lastAt < minIntervalMs) return;
+    knownCenterRefreshAt.set(repoId, nowMs);
+    void readFleetRepositoryMetadataClient({
+      hostname: config.host,
+      port: config.port,
+      ca: readFileSync(caPath),
+      ...(config.servername ? { servername: config.servername } : {}),
+      ...(config.spkiSha256 ? { spkiSha256: config.spkiSha256 } : {}),
+      ...(config.spkiPinOnly ? { spkiPinOnly: true } : {}),
+      nodeId: config.nodeId,
+      credential: config.credential,
+      repoId,
+      actionKind: "repository-read",
+      // Probe without a retry token-rejection callback so background candidate refresh never poisons the stream's token state.
+      readAccessToken: (rejectedAccessToken) =>
+        rejectedAccessToken !== undefined ? Promise.resolve(undefined) : readAccessToken(),
+      timeoutMs: daemonProtocolFleetPolicy.defaultValue.client.reconnectMaxDelayMs,
+      signal: closeController.signal,
+    })
+      .then((metadata) => {
+        if (closing || closeController.signal.aborted || replicaSyncFences.has(repoId)) return;
+        syncFleetEdgeKnownCenters({
+          userRoot: input.userRoot,
+          repoId,
+          expectedHost: config.host,
+          expectedPort: config.port,
+          expectedSpkiSha256: config.spkiSha256,
+          knownCenters: metadata.knownCenters,
+        });
+      })
+      .catch((error: unknown) => consumeKnownError(error));
+  };
   const setFleetVersionWarning = (repoId: string, warning: FleetVersionWarning | null): void => {
     if (warning === null) fleetVersionWarnings.delete(repoId);
     else fleetVersionWarnings.set(repoId, warning);
@@ -1480,11 +1587,24 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       }
       activeRemoteEdges.add(repo.repoId);
       if (replicaSyncFences.has(repo.repoId) && repo.repoId !== admittedRepoId) continue;
-      // Recording the center epoch for repoint preflight does not change the active transport.
-      const { writerEpoch: _writerEpoch, resumeOnly: _resumeOnly, ...streamConfig } = config;
+      // Recording the center epoch or refreshing standby candidates must not drop an active healthy stream.
+      const {
+        writerEpoch: _writerEpoch,
+        resumeOnly: _resumeOnly,
+        knownCenters: _knownCenters,
+        trustAnchors: _trustAnchors,
+        ...streamConfig
+      } = config;
+      const {
+        writerEpoch: _latchEpoch,
+        resumeOnly: _latchResumeOnly,
+        knownCenters: _latchKnownCenters,
+        ...latchConfig
+      } = config;
       const running = replicaSyncControllers.get(repo.repoId),
-        connection = JSON.stringify([rootDir, streamConfig]);
-      if (!stagedConfig && autoRepointCoordinator.isLatched(repo.repoId, connection)) continue;
+        connection = JSON.stringify([rootDir, streamConfig]),
+        latchKey = JSON.stringify([rootDir, latchConfig]);
+      if (!stagedConfig && autoRepointCoordinator.isLatched(repo.repoId, latchKey)) continue;
       if (running?.config === connection) continue;
       setFleetVersionWarning(repo.repoId, null);
       edgeAutoUpgradeService.observeCenterBuild(repo.repoId, null);
@@ -1605,6 +1725,18 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           });
           refreshEdgeReplicaStatus();
           standbyCandidateAnnouncer.announceIfReady(repo.repoId, rootDir);
+          if (!stagedConfig) {
+            refreshKnownCentersFromCenter(
+              repo.repoId,
+              rootDir,
+              viewRoot,
+              config,
+              caPath,
+              readAccessToken,
+              latchKey,
+              15_000,
+            );
+          }
         },
         onConfirmedFailure: (error) => {
           refreshEdgeReplicaStatus();
@@ -1626,12 +1758,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
             error: error instanceof Error ? error.message : String(error),
           });
         },
-        onCenterMoved: autoRepointCoordinator.onCenterMovedFor(
+        onCenterMoved: autoRepointCoordinator.onCenterMovedFor(repo.repoId, config.nodeId, rootDir, viewRoot, latchKey),
+        onCenterUnreachable: autoRepointCoordinator.onCenterUnreachableFor(
           repo.repoId,
           config.nodeId,
           rootDir,
           viewRoot,
-          connection,
+          readAccessToken,
         ),
       });
       replicaSync.task = task;
@@ -1646,6 +1779,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       controller.abort();
       replicaSyncControllers.delete(repoId);
       standbyCandidateAnnouncer.clear(repoId);
+      knownCenterRefreshAt.set(repoId, 0);
       autoRepointCoordinator.clearLatch(repoId);
       setFleetVersionWarning(repoId, null);
       edgeAutoUpgradeService.observeCenterBuild(repoId, null);

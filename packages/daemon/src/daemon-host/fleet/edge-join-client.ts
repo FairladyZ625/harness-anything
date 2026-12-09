@@ -7,7 +7,13 @@ import { existsSync, mkdirSync, readdirSync, statfsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { writeFileDurably } from "@harness-anything/storage";
-import { fleetEdgeCaPath, readFleetEdgeConfig, writeFleetEdgeConfig } from "../client/fleet-edge-config.ts";
+import {
+  buildCandidateTrustAnchors,
+  fleetEdgeCaPath,
+  mergeFleetEdgeKnownCenters,
+  readFleetEdgeConfig,
+  writeFleetEdgeConfig,
+} from "../client/fleet-edge-config.ts";
 import { daemonUserRoot } from "../client/local-daemon-target.ts";
 import { runProcessExitAsync, runProcessTextAsync } from "../process-port.ts";
 import type { JsonObject } from "../protocol/json-rpc-types.ts";
@@ -283,7 +289,12 @@ export async function joinFleetEdge(
       });
     },
   );
-  const certificate = new X509Certificate(Buffer.from(admitted.certificate, "base64")).toString(),
+  const rawCertificateBytes = Buffer.from(admitted.certificate, "base64"),
+    rawCertificateText = rawCertificateBytes.toString("utf8"),
+    pemBlocks = [...rawCertificateText.matchAll(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/gu)].map(
+      ([block]) => new X509Certificate(block!).toString(),
+    ),
+    certificate = pemBlocks.length > 0 ? pemBlocks.join("\n") : new X509Certificate(rawCertificateBytes).toString(),
     repositories = [] as {
       readonly repoId: string;
       readonly workspaceRoot: string;
@@ -337,6 +348,8 @@ export async function joinFleetEdge(
         saved?.quotaBytes ??
         deriveEdgeJoinQuotaBytes(root, ports.availableBytes ?? ((directory) => availableFilesystemBytes(directory)));
     writeFileDurably(caPath, certificate, 0o600);
+    const knownCenters = mergeFleetEdgeKnownCenters(saved?.knownCenters, admitted.knownCenters);
+    const trustAnchors = buildCandidateTrustAnchors(saved?.trustAnchors, knownCenters);
     writeFleetEdgeConfig(userRoot, repository.repoId, {
       ...(savedWaitTimeoutMs === undefined ? {} : { waitTimeoutMs: savedWaitTimeoutMs }),
       ...(savedMaxAgeMs === undefined ? {} : { maxAgeMs: savedMaxAgeMs }),
@@ -347,6 +360,8 @@ export async function joinFleetEdge(
       servername: centerServername,
       spkiSha256: link.spkiSha256,
       caPath,
+      ...(trustAnchors ? { trustAnchors } : {}),
+      ...(knownCenters && knownCenters.length > 0 ? { knownCenters } : {}),
       nodeId: admitted.nodeId,
       credential: admitted.credential,
       loginUrl: authority.url,

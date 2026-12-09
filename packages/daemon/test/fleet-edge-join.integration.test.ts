@@ -33,6 +33,7 @@ import { keycloakUrl } from "./keycloak.fixtures.ts";
 import { accessAdminFixture, edgeJoinCenter } from "./access-admin-service.fixture.ts";
 import { readFleetCenterConfig } from "../src/daemon-host/fleet-center-config.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
+import { runCenterSwitchoverRediscoveryPositiveTest } from "./center-switchover-rediscovery.fixture.ts";
 import { fleetNodeClaimFixture, localAuthFixture } from "./fleet-node-claim.fixtures.ts";
 
 test(
@@ -584,4 +585,10 @@ test(
       f.admin.close();
     }
   },
+);
+
+test(
+  "sync without manual trustAnchors auto-provisions candidate anchors and recovers when old center goes offline or moves",
+  { timeout: 180_000 },
+  (t) => runCenterSwitchoverRediscoveryPositiveTest(t),
 );

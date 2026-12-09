@@ -11,6 +11,7 @@ import {
   evaluateRpoZeroCatchupBarrier,
   evaluateSwitchoverPreflight,
   evaluateSwitchoverRollbackEligibility,
+  mergeFleetEdgeTrustAnchors,
   normalizeFleetEdgeTrustAnchors,
   normalizeSpkiSha256,
   transitionCenterSwitchoverState,
@@ -413,4 +414,20 @@ test("trust-anchor auto-repoint gate enforces pre-provisioned CA/SPKI anchors, s
     assert.equal(rejected.ok, false, label);
     assert.equal(rejected.code, "center_moved_epoch_not_advanced", label);
   }
+});
+
+test("mergeFleetEdgeTrustAnchors deduplicates SPKI prefixes and preserves CA paths", () => {
+  assert.equal(mergeFleetEdgeTrustAnchors(undefined, undefined), undefined);
+  assert.equal(mergeFleetEdgeTrustAnchors(undefined, { spkiSha256: [] }), undefined);
+
+  const spkiA = "a".repeat(64);
+  const spkiB = "b".repeat(64);
+  const merged = mergeFleetEdgeTrustAnchors(
+    { caPaths: ["/etc/ha/ca.pem"], spkiSha256: [`sha256:${spkiA}`] },
+    { caPaths: ["/etc/ha/ca.pem", "/etc/ha/ca-2.pem"], spkiSha256: [spkiA, `sha256:${spkiB}`] },
+  );
+  assert.deepEqual(merged, {
+    caPaths: ["/etc/ha/ca.pem", "/etc/ha/ca-2.pem"],
+    spkiSha256: [spkiA, spkiB],
+  });
 });

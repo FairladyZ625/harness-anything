@@ -794,7 +794,9 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
           pollMs: REPLICATION_HEAD_POLL_MS,
           waitSignal,
           registerWakeWait: control?.registerWakeWait,
-          hasAdvanced: () => store.replicationPosition().sequence > after.sequence,
+          hasAdvanced: () =>
+            store.replicationPosition().sequence > after.sequence ||
+            readListenerCenterRelocated(options, frame.repoId) !== null,
         }),
       backup: async (
         backupSignal: AbortSignal,

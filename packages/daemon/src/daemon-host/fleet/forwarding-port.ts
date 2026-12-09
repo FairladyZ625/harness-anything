@@ -24,6 +24,9 @@ import type { RepoTaskAction } from "../repo-cell-types.ts";
 import type { FleetEdgeRuntimeRequest } from "../fleet-edge-runtime.ts";
 import { FleetEdgeTaskError, runFleetEdgeTask } from "../fleet-edge-task.ts";
 import { readFleetOperationalClient, readFleetRepositoryMetadataClient, raceLifetime } from "../fleet-edge-write.ts";
+import { hasFleetCenterRecoveryHooks, requestFleetCenterRecovery } from "../fleet-edge-auto-repoint.ts";
+import type { CenterMovedDetails } from "@harness-anything/storage";
+import { isUnreachableCenterError } from "../../fleet-sync/fleet/replica-retry.ts";
 import { forwardingIntentIssue, type ForwardingIntent } from "./forwarding-intent.ts";
 import { resolveDecisionReviewAction } from "../repo-cell-action-parse.ts";
 
@@ -47,21 +50,24 @@ export type RuntimeForwardingRequest = {
   readonly auth: DaemonAuthenticationContext;
 };
 
-export async function forward(input: {
-  readonly userRoot?: string;
-  readonly repoId: string;
-  readonly intent: ForwardingIntent;
-  readonly auth: DaemonAuthenticationContext;
-  readonly oidc: IdentitySessionPort;
-  /** Daemon-close lifetime; combined with the request connection lifetime and carried into retries. */
-  readonly signal?: AbortSignal;
-  readonly runtimeInstances?: () => readonly FleetRuntimeInstanceSummary[];
-  readonly runRuntime: (
-    payload: JsonObject,
-    auth: DaemonAuthenticationContext,
-    operation?: "run" | "reconcile",
-  ) => Promise<Record<string, unknown>>;
-}): Promise<Record<string, unknown> | null> {
+export async function forward(
+  input: {
+    readonly userRoot?: string;
+    readonly repoId: string;
+    readonly intent: ForwardingIntent;
+    readonly auth: DaemonAuthenticationContext;
+    readonly oidc: IdentitySessionPort;
+    /** Daemon-close lifetime; combined with the request connection lifetime and carried into retries. */
+    readonly signal?: AbortSignal;
+    readonly runtimeInstances?: () => readonly FleetRuntimeInstanceSummary[];
+    readonly runRuntime: (
+      payload: JsonObject,
+      auth: DaemonAuthenticationContext,
+      operation?: "run" | "reconcile",
+    ) => Promise<Record<string, unknown>>;
+  },
+  recoveredUnreachable = false,
+): Promise<Record<string, unknown> | null> {
   if (input.intent.kind === "command") {
     const issue = forwardingIntentIssue(input.intent);
     if (issue) throw new FleetEdgeTaskError("invalid_field", issue);
@@ -78,6 +84,7 @@ export async function forward(input: {
           : undefined,
     config = runtimeLocation(edge, input.repoId, requiredNodeId);
   if (!config) invalidRuntimeLocation();
+  const attemptedTarget = { host: config.host, port: config.port };
   const { workspaceRoot } = config;
   const signal =
       input.signal && input.auth.connectionSignal
@@ -87,186 +94,217 @@ export async function forward(input: {
   const readAccessToken = async (rejectedAccessToken?: string) =>
     resolveBoundAccessToken(await bindPersonSession(input, workspaceRoot, rejectedAccessToken));
   signal?.throwIfAborted();
-  if (input.intent.kind === "node-unregister") {
-    const bound = await bindPersonSession(input, workspaceRoot);
-    if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    const { writePeer } = runtimeForwardingContext(config, readAccessToken);
-    return raceLifetime(
-      unregisterFleetNodeClient(
-        { ...writePeer, signal },
-        {
-          ...input.intent.inputs,
-          nodeId: text(input.intent.inputs.nodeId, "nodeId"),
-        },
-      ),
-      signal,
-    );
-  }
-  if (input.intent.kind === "operational-read") {
-    const bound = await bindPersonSession(input, workspaceRoot);
-    if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    const { runtimeReadPeer } = runtimeForwardingContext(config, readAccessToken);
-    return raceLifetime(
-      readFleetOperationalClient({
-        ...runtimeReadPeer,
-        method: input.intent.method,
-        payload: input.intent.inputs,
-        connectionSignal: signal,
-      }),
-      signal,
-    );
-  }
-  if (input.intent.kind === "runtime") {
-    const payload = { ...config, method: input.intent.method, action: input.intent.inputs.action },
-      operation = input.intent.inputs.operation,
-      receipt = (await raceLifetime(
-        forwardedRuntimeAuthContext.run(runtimeAuth, () =>
-          input.runRuntime(payload as unknown as JsonObject, runtimeAuth, operation),
+  try {
+    if (input.intent.kind === "node-unregister") {
+      const bound = await bindPersonSession(input, workspaceRoot);
+      if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+      const { writePeer } = runtimeForwardingContext(config, readAccessToken);
+      return await raceLifetime(
+        unregisterFleetNodeClient(
+          { ...writePeer, signal },
+          {
+            ...input.intent.inputs,
+            nodeId: text(input.intent.inputs.nodeId, "nodeId"),
+          },
         ),
         signal,
-      )) as JsonObject;
-    return receipt;
-  }
-  const action = input.intent.inputs as RepoTaskAction;
-  const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule";
-  if (scheduleAction) {
-    if (input.auth.executionPrincipal || input.auth.executionCredential) throw executionCredentialRejected();
-    const bound = await bindPersonSession(input, workspaceRoot);
-    if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    const {
-      kind: _kind,
-      executor: _executor,
-      wait: _wait,
-      noStream: _noStream,
-      detach: _detach,
-      ...runtimeAction
-    } = action;
-    return raceLifetime(
-      input.runRuntime(
-        {
-          ...config,
-          method: "repo.schedule.run",
-          action: { ...runtimeAction, kind: action.kind } as JsonObject,
-        },
-        { ...bound, ...(signal ? { connectionSignal: signal } : {}) },
-      ),
-      signal,
-    );
-  }
-  if (action.kind === "decision-dispatch-review") {
+      );
+    }
+    if (input.intent.kind === "operational-read") {
+      const bound = await bindPersonSession(input, workspaceRoot);
+      if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+      const { runtimeReadPeer } = runtimeForwardingContext(config, readAccessToken);
+      return await raceLifetime(
+        readFleetOperationalClient({
+          ...runtimeReadPeer,
+          method: input.intent.method,
+          payload: input.intent.inputs,
+          connectionSignal: signal,
+        }),
+        signal,
+      );
+    }
+    if (input.intent.kind === "runtime") {
+      const payload = { ...config, method: input.intent.method, action: input.intent.inputs.action },
+        operation = input.intent.inputs.operation,
+        receipt = (await raceLifetime(
+          forwardedRuntimeAuthContext.run(runtimeAuth, () =>
+            input.runRuntime(payload as unknown as JsonObject, runtimeAuth, operation),
+          ),
+          signal,
+        )) as JsonObject;
+      return receipt;
+    }
+    const action = input.intent.inputs as RepoTaskAction;
+    const scheduleAction = getExecutableEntityAction(action.kind)?.target.kind === "schedule";
+    if (scheduleAction) {
+      if (input.auth.executionPrincipal || input.auth.executionCredential) throw executionCredentialRejected();
+      const bound = await bindPersonSession(input, workspaceRoot);
+      if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+      const {
+        kind: _kind,
+        executor: _executor,
+        wait: _wait,
+        noStream: _noStream,
+        detach: _detach,
+        ...runtimeAction
+      } = action;
+      return await raceLifetime(
+        input.runRuntime(
+          {
+            ...config,
+            method: "repo.schedule.run",
+            action: { ...runtimeAction, kind: action.kind } as JsonObject,
+          },
+          { ...bound, ...(signal ? { connectionSignal: signal } : {}) },
+        ),
+        signal,
+      );
+    }
+    if (action.kind === "decision-dispatch-review") {
+      if (input.auth.executionPrincipal && !input.auth.executionCredential) throw executionCredentialRejected();
+      if (input.auth.executionPrincipal && input.auth.executionPrincipal.role !== "session")
+        throw executionCredentialRejected("self-approval");
+      const bound = await bindPersonSession(input, workspaceRoot);
+      if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+      if (
+        input.auth.executionPrincipal &&
+        input.auth.executionPrincipal.personId !== localDefaultBinding(bound).actor.principal.personId
+      )
+        throw executionCredentialRejected();
+      const {
+        kind: _kind,
+        executor: _executor,
+        wait: _wait,
+        noStream: _noStream,
+        detach: _detach,
+        createMode: _createMode,
+        verb: _verb,
+        commandType: _commandType,
+        planSource: _planSource,
+        ...runtimeAction
+      } = action;
+      const forwardedAuth = {
+        ...bound,
+        ...(input.auth.executionPrincipal ? { executionPrincipal: input.auth.executionPrincipal } : {}),
+        ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
+        ...(signal ? { connectionSignal: signal } : {}),
+      };
+      return await raceLifetime(
+        forwardedRuntimeAuthContext.run(forwardedAuth, () =>
+          input.runRuntime(
+            {
+              ...config,
+              method: "repo.decision.dispatchReview",
+              action: { ...runtimeAction, kind: action.kind } as JsonObject,
+            },
+            forwardedAuth,
+          ),
+        ),
+        signal,
+      );
+    }
     if (input.auth.executionPrincipal && !input.auth.executionCredential) throw executionCredentialRejected();
-    if (input.auth.executionPrincipal && input.auth.executionPrincipal.role !== "session")
-      throw executionCredentialRejected("self-approval");
-    const bound = await bindPersonSession(input, workspaceRoot);
-    if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-    if (
-      input.auth.executionPrincipal &&
-      input.auth.executionPrincipal.personId !== localDefaultBinding(bound).actor.principal.personId
-    )
-      throw executionCredentialRejected();
     const {
-      kind: _kind,
       executor: _executor,
-      wait: _wait,
-      noStream: _noStream,
-      detach: _detach,
       createMode: _createMode,
       verb: _verb,
       commandType: _commandType,
       planSource: _planSource,
-      ...runtimeAction
+      ...wireAction
     } = action;
-    const forwardedAuth = {
-      ...bound,
-      ...(input.auth.executionPrincipal ? { executionPrincipal: input.auth.executionPrincipal } : {}),
-      ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
-      ...(signal ? { connectionSignal: signal } : {}),
-    };
-    return raceLifetime(
-      forwardedRuntimeAuthContext.run(forwardedAuth, () =>
-        input.runRuntime(
-          {
-            ...config,
-            method: "repo.decision.dispatchReview",
-            action: { ...runtimeAction, kind: action.kind } as JsonObject,
-          },
-          forwardedAuth,
-        ),
-      ),
-      signal,
-    );
-  }
-  if (input.auth.executionPrincipal && !input.auth.executionCredential) throw executionCredentialRejected();
-  const {
-    executor: _executor,
-    createMode: _createMode,
-    verb: _verb,
-    commandType: _commandType,
-    planSource: _planSource,
-    ...wireAction
-  } = action;
-  const bound = await bindPersonSession(input, workspaceRoot);
-  if (bound.sessionUnavailable) throw bound.sessionUnavailable;
-  const personId = input.auth.executionPrincipal?.personId ?? localDefaultBinding(bound).actor.principal.personId;
-  if (input.auth.executionPrincipal && personId !== localDefaultBinding(bound).actor.principal.personId)
-    throw executionCredentialRejected();
-  const forwardedAction = (() => {
-    if (wireAction.kind === "decision-review" && typeof wireAction.fromFile === "string") {
-      const { fromFile: _droppedFromFile, ...expanded } = resolveDecisionReviewAction(
-        workspaceRoot,
-        wireAction as RepoTaskAction,
-      );
-      return expanded;
-    }
-    return wireAction;
-  })();
-  const receipt = await runFleetEdgeTask(
-    {
-      ...(signal ? { signal } : {}),
-      ...(input.runtimeInstances === undefined ? {} : { runtimeInstances: input.runtimeInstances() }),
-      payload: {
-        ...config,
-        principalId: personId,
-        ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
-        action: forwardedAction as never,
-      },
-    },
-    readAccessToken,
-    "domain",
-  );
-  if (
-    action.kind === "task-escalate" &&
-    input.auth.executionPrincipal &&
-    (receipt.outcome === "applied" || receipt.outcome === "no_changes")
-  ) {
-    const edgeCancellation = await input.runRuntime(
+    const bound = await bindPersonSession(input, workspaceRoot);
+    if (bound.sessionUnavailable) throw bound.sessionUnavailable;
+    const personId = input.auth.executionPrincipal?.personId ?? localDefaultBinding(bound).actor.principal.personId;
+    if (input.auth.executionPrincipal && personId !== localDefaultBinding(bound).actor.principal.personId)
+      throw executionCredentialRejected();
+    const forwardedAction = (() => {
+      if (wireAction.kind === "decision-review" && typeof wireAction.fromFile === "string") {
+        const { fromFile: _droppedFromFile, ...expanded } = resolveDecisionReviewAction(
+          workspaceRoot,
+          wireAction as RepoTaskAction,
+        );
+        return expanded;
+      }
+      return wireAction;
+    })();
+    const canRecover = !recoveredUnreachable && hasFleetCenterRecoveryHooks(input.userRoot ?? daemonUserRoot());
+    const receipt = await runFleetEdgeTask(
       {
-        ...config,
-        method: "repo.agentRuntime.cancel",
-        action: {
-          runtimeSessionId: input.auth.executionPrincipal.runtimeSessionId,
-          escalation: true,
+        ...(signal ? { signal } : {}),
+        ...(canRecover ? { rethrowCenterRecovery: true, failFastOnUnreachable: true } : {}),
+        ...(input.runtimeInstances === undefined ? {} : { runtimeInstances: input.runtimeInstances() }),
+        payload: {
+          ...config,
+          principalId: personId,
+          ...(input.auth.executionCredential ? { executionCredential: input.auth.executionCredential } : {}),
+          action: forwardedAction as never,
         },
       },
-      runtimeAuth,
-    );
-    return { ...receipt, edgeCancellation };
-  }
-  if (
-    ["task-submit", "task-dispatch-review"].includes(action.kind) &&
-    ["applied", "no_changes", "pending"].includes(String(receipt.outcome))
-  ) {
-    const { runtimeReadPeer } = runtimeForwardingContext(config, readAccessToken);
-    return observeForwardedReviewReadiness({
-      receipt,
-      config,
-      principalId: personId,
       readAccessToken,
-      peer: { ...runtimeReadPeer, signal },
-      taskIds: action.kind === "task-submit" ? [String(action.taskId)] : (action.taskIds as readonly string[]),
-    });
+      "domain",
+    );
+    if (
+      action.kind === "task-escalate" &&
+      input.auth.executionPrincipal &&
+      (receipt.outcome === "applied" || receipt.outcome === "no_changes")
+    ) {
+      const edgeCancellation = await input.runRuntime(
+        {
+          ...config,
+          method: "repo.agentRuntime.cancel",
+          action: {
+            runtimeSessionId: input.auth.executionPrincipal.runtimeSessionId,
+            escalation: true,
+          },
+        },
+        runtimeAuth,
+      );
+      return { ...receipt, edgeCancellation };
+    }
+    if (
+      ["task-submit", "task-dispatch-review"].includes(action.kind) &&
+      ["applied", "no_changes", "pending"].includes(String(receipt.outcome))
+    ) {
+      const { runtimeReadPeer } = runtimeForwardingContext(config, readAccessToken);
+      return await observeForwardedReviewReadiness({
+        receipt,
+        config,
+        principalId: personId,
+        readAccessToken,
+        peer: { ...runtimeReadPeer, signal },
+        taskIds: action.kind === "task-submit" ? [String(action.taskId)] : (action.taskIds as readonly string[]),
+      });
+    }
+    return receipt;
+  } catch (error) {
+    const recoveryUserRoot = input.userRoot ?? daemonUserRoot();
+    if (recoveredUnreachable || input.signal?.aborted || !hasFleetCenterRecoveryHooks(recoveryUserRoot)) throw error;
+    const centerMoved =
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "CENTER_MOVED" &&
+      "centerMoved" in error
+        ? ((error as { readonly centerMoved?: CenterMovedDetails }).centerMoved ?? null)
+        : null;
+    if (centerMoved) {
+      if (
+        await requestFleetCenterRecovery(recoveryUserRoot, { kind: "center-moved", repoId: input.repoId, centerMoved })
+      )
+        return await forward(input, true);
+      const refreshed = registeredRemoteEdge(input.userRoot, input.repoId)?.config;
+      if (refreshed && (refreshed.host !== attemptedTarget.host || refreshed.port !== attemptedTarget.port)) {
+        return await forward(input, true);
+      }
+      throw error;
+    }
+    if (isUnreachableCenterError(error)) {
+      await requestFleetCenterRecovery(recoveryUserRoot, { kind: "unreachable", repoId: input.repoId, error });
+      return await forward(input, true);
+    }
+    throw error;
   }
-  return receipt;
 }
 
 export function resolveRuntimeLocation(userRoot: string | undefined, repoId: string, requiredNodeId?: string) {

@@ -513,6 +513,18 @@ export function normalizeFleetEdgeTrustAnchors(
   };
 }
 
+/** Merges additional trusted CA paths or SPKI digests into existing pre-provisioned anchors without dropping entries. */
+export function mergeFleetEdgeTrustAnchors(
+  existing: FleetEdgeTrustAnchors | undefined,
+  additions: FleetEdgeTrustAnchors | undefined,
+): FleetEdgeTrustAnchors | undefined {
+  const merged = normalizeFleetEdgeTrustAnchors({
+    caPaths: [...(existing?.caPaths ?? []), ...(additions?.caPaths ?? [])],
+    spkiSha256: [...(existing?.spkiSha256 ?? []), ...(additions?.spkiSha256 ?? [])],
+  });
+  return merged.ok ? merged.value : existing;
+}
+
 /**
  * Pure trust-anchor and epoch-advance gate for controlled edge auto-repoint (dec_AAEC26DBB6F23BDF80876ABB2C CH4/RJ3).
  * Never treats `centerMoved.spkiSha256` as a trust root: authorization comes strictly from pre-provisioned local
