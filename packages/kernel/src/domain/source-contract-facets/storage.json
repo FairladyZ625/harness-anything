@@ -233,6 +233,18 @@
         "order": 93
       },
       {
+        "id": "storage/src/store/generation-three-selection.ts#assertFutureVersionedSiblingDoesNotExceedLedger",
+        "symbol": "packages/storage/src/store/generation-three-selection.ts#assertFutureVersionedSiblingDoesNotExceedLedger",
+        "explain": "Read-only witness checks coexisting future-version projection files against the active ledger cut before rollback selection; no entity eligibility is recomputed.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/storage:packages/storage/src/store/generation-three-selection.ts#assertFutureVersionedSiblingDoesNotExceedLedger:302759ef01f438e99e688947002a4b56",
+            "route": "packages/storage/src/store/generation-three-selection.ts#assertFutureVersionedSiblingDoesNotExceedLedger"
+          }
+        ],
+        "order": 97
+      },
+      {
         "id": "storage/src/store/generation-three-selection.ts#assertGenerationThreeActivationLedger",
         "symbol": "packages/storage/src/store/generation-three-selection.ts#assertGenerationThreeActivationLedger",
         "explain": "Read-only generation certificate witness validates the selected physical ledger metadata, accepted prefix cut and projection bound; preserves accepted-history bytes.",
@@ -250,11 +262,23 @@
         "explain": "Read-only physical cache witness prevents serving a projection beyond the selected ledger cut; no entity qualification or live admission is re-evaluated.",
         "sources": [
           {
-            "candidateId": "judgment:packages/storage:packages/storage/src/store/generation-three-selection.ts#assertGenerationThreeProjectionDoesNotExceedLedger:8fa5a4fd3c6cf162ebbe5cc72cc0a59a",
+            "candidateId": "judgment:packages/storage:packages/storage/src/store/generation-three-selection.ts#assertGenerationThreeProjectionDoesNotExceedLedger:900a18384ff51789aa1ab2608cd3a52d",
             "route": "packages/storage/src/store/generation-three-selection.ts#assertGenerationThreeProjectionDoesNotExceedLedger"
           }
         ],
         "order": 95
+      },
+      {
+        "id": "storage/src/store/generation-three-selection.ts#assertReadableProjectionDoesNotExceedLedger",
+        "symbol": "packages/storage/src/store/generation-three-selection.ts#assertReadableProjectionDoesNotExceedLedger",
+        "explain": "Read-only witness rejects serving any selected projection past the accepted L1 ledger cut, including versioned sibling caches.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/storage:packages/storage/src/store/generation-three-selection.ts#assertReadableProjectionDoesNotExceedLedger:c4c5949dc87758d90fdc1471dd07ec3a",
+            "route": "packages/storage/src/store/generation-three-selection.ts#assertReadableProjectionDoesNotExceedLedger"
+          }
+        ],
+        "order": 98
       },
       {
         "id": "storage/src/store/sqlite-event-store.ts#assertMetadata",

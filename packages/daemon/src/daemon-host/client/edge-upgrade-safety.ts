@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { resolveHarnessLayout } from "@harness-anything/kernel";
+import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import {
   createPreUpgradeLedgerSnapshot,
   pruneOldUpgradeSnapshots,
@@ -24,8 +25,7 @@ import {
   type EdgeUpgradeSafetyGateResult,
 } from "./edge-upgrade-support.ts";
 
-export const DEFAULT_DRAIN_TIMEOUT_MS = 30_000;
-const DEFAULT_SNAPSHOT_RETENTION_COUNT = 3;
+export const DEFAULT_DRAIN_TIMEOUT_MS = daemonRuntimePolicy.defaultValue.daemon.edgeUpgradeDrainTimeoutMs;
 
 export interface SafetyGateRepoTarget {
   readonly repoId: string;
@@ -168,7 +168,7 @@ export async function prepareEdgeUpgradeSafetyGate(
         attemptCowClone: input.attemptCowClone,
         onStageBeforePublish: input.onStageBeforePublish,
       });
-      pruneOldUpgradeSnapshots(snapshotRoot, DEFAULT_SNAPSHOT_RETENTION_COUNT);
+      pruneOldUpgradeSnapshots(snapshotRoot, daemonRuntimePolicy.defaultValue.daemon.edgeUpgradeSnapshotRetentionCount);
       snapshots.push({
         repoId: manifest.repoId,
         rootDir: resolvedRoot,

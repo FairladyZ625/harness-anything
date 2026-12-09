@@ -1707,6 +1707,8 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
       shutdownDeadlineMs: 30_000,
       drainRecheckMs: 1_000,
       fleetDrainDeadlineMs: 30 * 60_000,
+      edgeUpgradeDrainTimeoutMs: 30_000,
+      edgeUpgradeSnapshotRetentionCount: 3,
     },
     evidence: {
       snapshotLimitBytes: 4 * 1024 * 1024,
@@ -1801,6 +1803,13 @@ test("daemon runtime Policy owns concrete defaults and consumers have no leaf bu
       ],
     ],
     ["packages/daemon/src/daemon-host/runtime.ts", ["daemonRuntimePolicy.defaultValue.daemon"]],
+    [
+      "packages/daemon/src/daemon-host/client/edge-upgrade-safety.ts",
+      [
+        "daemonRuntimePolicy.defaultValue.daemon.edgeUpgradeDrainTimeoutMs",
+        "daemonRuntimePolicy.defaultValue.daemon.edgeUpgradeSnapshotRetentionCount",
+      ],
+    ],
     [
       "packages/daemon/src/daemon-host/daemon-host-recovery.ts",
       ["daemonRuntimePolicy.defaultValue.daemon.initialAttachConcurrency"],

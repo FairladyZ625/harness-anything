@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { canonicalEventSchemas } from "../packages/kernel/src/domain/doc-sync-canonical-events.ts";
 import { seedSettingsEvent } from "../packages/daemon/test/repo-settings.fixture.ts";
+import { defaultLifecycleTaskProjectionPath } from "../packages/storage/src/projection/rebuildable-task-projection-factory.ts";
 import { processAlive } from "./old-data-copy-evidence.mjs";
 import { generateGoldenOldDataSnapshot, GOLDEN_REQUIRED_EVENT_SCHEMAS } from "./fixtures/old-data-copy-golden.mjs";
 
@@ -99,7 +100,7 @@ test(
       const source = path.join(parent, "golden-source");
       generateGoldenOldDataSnapshot(source, { workloadEvents: 80 });
       // Tamper the warm projection's archived Fact descriptor in document_history so warm != cold.
-      const cachePath = path.join(source, ".harness", "cache", "task.sqlite");
+      const cachePath = defaultLifecycleTaskProjectionPath(source);
       const db = new DatabaseSync(cachePath);
       try {
         const row = db

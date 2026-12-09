@@ -324,6 +324,24 @@
         "order": 123
       },
       {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-database.ts#pruneObsoleteVersionedProjections:5c1b4e8dd3b713977b2cd2e4ce729f50",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-database.ts#seedVersionedProjectionIfNeeded:71d9f5e38718f8420517490a01fab81b",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-database.ts#seedVersionedProjectionIfNeeded:71d9f5e38718f8420517490a01fab81b:2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
+      },
+      {
         "candidateId": "action:packages/storage:packages/storage/src/projection/rebuildable-task-projection-runtime.ts#replayClaim:53c3bebb0775e094657d6c50f8411e9a",
         "route": "daemon-local-state",
         "role": "technical-port",

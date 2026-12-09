@@ -8,7 +8,10 @@ import test from "node:test";
 import { compileFactWrite, type FactEventDraftV1 } from "@harness-anything/kernel/internal/domain/fact-event.ts";
 import { listDecisionRowsPage } from "../../src/projection/decision-event-projection.ts";
 import { taskProjectionSchemaVersion } from "../../src/projection/projection-schema.ts";
-import { makeTaskProjection } from "../../src/projection/rebuildable-task-projection.ts";
+import {
+  defaultLifecycleTaskProjectionPath,
+  makeTaskProjection,
+} from "../../src/projection/rebuildable-task-projection.ts";
 import { taskCreatedAtSql } from "../../src/projection/task-query-projection.ts";
 import { makeTaskEventStore } from "../../src/store/task-event-store.ts";
 import { lifecycleFixture } from "../../../kernel/test/store/task-lifecycle-fixture.ts";
@@ -369,7 +372,7 @@ function tasklessFactLedger(rootDir: string, repoId: string, factId: string) {
       },
     };
   eventStore.append(compileFactWrite({ event }));
-  return { eventStore, projectionPath: path.join(rootDir, ".harness/cache/task.sqlite") };
+  return { eventStore, projectionPath: defaultLifecycleTaskProjectionPath(rootDir) };
 }
 
 function writeLegacyFactProjection(projectionPath: string, schemaVersion: number): void {

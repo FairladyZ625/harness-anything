@@ -1,8 +1,8 @@
 import path from "node:path";
-import { resolveHarnessLayout } from "@harness-anything/kernel";
 import { daemonUserRoot } from "../src/daemon-host/client/local-daemon-target.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { sqliteLedgerPath, startBaseBackup } from "@harness-anything/storage";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { installReplicaGeneration, readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 
 /**
@@ -19,11 +19,10 @@ export async function materializeCellReplica(
 ) {
   const viewRoot = path.join(rootDir, ".fleet-view"),
     viewDir = path.join(viewRoot, "repos", repoId, "views", "test-edge"),
-    layout = resolveHarnessLayout(rootDir),
     transfer = await startBaseBackup({
       readerProfile: { personId, nodeId: "test-edge" },
       ledgerPath: sqliteLedgerPath(rootDir),
-      projectionPath: path.join(layout.localRoot, "cache", "task.sqlite"),
+      projectionPath: defaultLifecycleTaskProjectionPath(rootDir),
       directory: path.join(rootDir, ".fleet-transfer"),
     }),
     archive = await transfer.complete,

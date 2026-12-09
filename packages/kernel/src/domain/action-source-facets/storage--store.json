@@ -27,11 +27,10 @@
         "port": "packages/storage/src/store/audit-window-revisions.ts#auditWindowRevisionKey.start.append"
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/store/completion-generation-conversion.ts#runCompletionGenerationConversion:49a371bfa421cd001893e3db7af6ce8e",
+        "candidateId": "action:packages/storage:packages/storage/src/store/completion-generation-conversion.ts#runCompletionGenerationConversion:9edb46e97bf01922504c3703aa77db9b",
         "route": "daemon-local-state",
         "role": "technical-port",
-        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove",
-        "order": 140
+        "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove"
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/store/durable-follower-publisher.ts#createDurableFollowerPublisher.publish.receipt:bb0ae6d00d531e8549225b70b0b08dd7",
@@ -67,6 +66,12 @@
         "role": "technical-port",
         "port": "packages/kernel/src/local/local-layout-file-system.ts#localRuntimeStateFileSystem.remove",
         "order": 145
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/generation-three-upgrade-snapshot.ts#streamCopyAndHash.chunks:891cf706fc2f3e7e9e9d4577001c173f",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node:crypto Hash.update"
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup-retention.ts#applyLedgerBackupRetention.removeOne:8b9d0075d5cf9781e7d5a2e0fee60a30",

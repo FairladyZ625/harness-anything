@@ -8,6 +8,7 @@ import test from "node:test";
 import { REPLAY_TASK_GRAPH, canonicalizeContractValue, serializeEventHead, sha256Text } from "@harness-anything/kernel";
 import { readMigrationProjectionOracle } from "../src/daemon-host/migration-import-oracle.ts";
 import { makeTaskProjection } from "../../storage/src/projection/rebuildable-task-projection.ts";
+import { defaultLifecycleTaskProjectionPath } from "../../storage/src/projection/rebuildable-task-projection-factory.ts";
 import {
   compileRestatedTaskContract,
   restateLegacyTaskEvents,
@@ -26,7 +27,7 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
   test("mismatched same-cut oracle rejects when disposable replay cannot reach the canonical event head", () => {
     const root = mkdtempSync(path.join(tmpdir(), "migration-oracle-cut-")),
       authored = path.join(root, "harness"),
-      local = path.join(root, ".harness/cache");
+      local = path.dirname(defaultLifecycleTaskProjectionPath(root));
     try {
       mkdirSync(path.join(authored, "events"), { recursive: true });
       mkdirSync(local, { recursive: true });
@@ -35,7 +36,7 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
         "schema: harness-anything/v1\nlayout:\n  authoredRoot: harness\n  localRoot: .harness\n",
       );
       writeFileSync(path.join(authored, "events/head.json"), '{"revision":7}\n');
-      const database = new DatabaseSync(path.join(local, "task.sqlite"));
+      const database = new DatabaseSync(defaultLifecycleTaskProjectionPath(root));
       database.exec("CREATE TABLE projection_meta(singleton INTEGER PRIMARY KEY, watermark INTEGER NOT NULL)");
       database.prepare("INSERT INTO projection_meta VALUES(1, 6)").run();
       database.close();
@@ -131,7 +132,7 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
         ),
       );
       assert.ok(oracle.formatObservations.some(({ code }) => code === "source_projection_rebuilt"));
-      const sourceDatabase = new DatabaseSync(path.join(root, ".harness/cache/task.sqlite"), { readOnly: true });
+      const sourceDatabase = new DatabaseSync(defaultLifecycleTaskProjectionPath(root), { readOnly: true });
       try {
         assert.equal(
           (
