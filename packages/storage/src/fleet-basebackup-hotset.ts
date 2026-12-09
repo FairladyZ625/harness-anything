@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { Worker } from "node:worker_threads";
+import { isMainThread, Worker } from "node:worker_threads";
 import path from "node:path";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { RAW_ARTIFACT_POLICY_ID as RAW_ARTIFACT_KIND } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
@@ -365,6 +365,7 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
 
 /** Lists all distinct content object SHA-256 digests claimed by events in a SQLite replica ledger. */
 export function listLedgerClaimedContentObjects(ledgerPath: string): Promise<readonly string[]> {
+  if (!isMainThread) return Promise.resolve(listLedgerClaimedContentObjectsInWorker(ledgerPath));
   return new Promise((resolve, reject) => {
     const worker = new Worker(
       new URL(`./fleet-content-claims-worker${path.extname(import.meta.filename)}`, import.meta.url),

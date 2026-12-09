@@ -36,7 +36,7 @@ test("a post-initialize open failure releases the workspace lock for the next at
         rootDir: canonicalRoot(rootDir),
         repoId: workspaceId("lock-release"),
         ownerId: "lock-release-failure",
-        bootstrap: { ...bootstrap, actor: owner.actor, keycloakAuthorization: owner.keycloakAuthorization },
+        bootstrap: { ...bootstrap, actor: owner.actor, identityAuthorization: owner.identityAuthorization },
         killpoint: (point) => {
           if (point === "before_event_write") throw new Error("post-initialize failure");
         },

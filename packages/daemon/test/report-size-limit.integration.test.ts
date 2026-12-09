@@ -53,13 +53,13 @@ test("an oversized dispatch report no longer wedges task completion", { timeout:
   let delaySettlement = false;
   const f = await fixture(false, true, false, false, false, {
     closeoutProfile: "standard",
-    keycloakSession: async () => {
+    identitySession: async () => {
       if (delaySettlement) {
         delaySettlement = false;
         // Model a busy authorization boundary after provider exit, beyond the old fixture poll budget.
         await new Promise((resolve) => setTimeout(resolve, 6_500));
       }
-      return owner.keycloakAuthorization.session;
+      return owner.identityAuthorization.session;
     },
   });
   try {

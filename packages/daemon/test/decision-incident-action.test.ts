@@ -63,7 +63,7 @@ test("an automatic action without a persisted binding escalates as a guard, not 
       plan: { action: "resume", payload: {} },
       binding: null,
       dispatchId,
-      keycloakSession: async () => ({}) as never,
+      identitySession: async () => ({}) as never,
     }),
     attention = (outcome as { readonly attention?: string }).attention;
   assert.equal(outcome.action, "needs_attention");
@@ -86,7 +86,7 @@ test("a rerun that cannot launch hands the owner the fenced recovery, not a bare
     plan,
     binding: null,
     dispatchId,
-    keycloakSession: async () => ({}) as never,
+    identitySession: async () => ({}) as never,
   });
   assert.equal(outcome.action, "needs_attention");
   assert.match(
@@ -120,10 +120,10 @@ test("an automatic local continuation restores the current provider authority", 
       plan: { action: "resume", payload: {} },
       binding,
       dispatchId,
-      keycloakSession: async () => session,
-      keycloakCenter: center,
+      identitySession: async () => session,
+      authorizationCenter: center,
     });
   assert.equal(outcome.action, "resume");
-  assert.equal(launched?.keycloakAuthorization?.session, session);
-  assert.equal(launched?.keycloakAuthorization?.center, center);
+  assert.equal(launched?.identityAuthorization?.session, session);
+  assert.equal(launched?.identityAuthorization?.center, center);
 });

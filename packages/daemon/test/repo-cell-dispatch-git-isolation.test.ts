@@ -159,8 +159,8 @@ async function setupIsolationFixture(options: {
       repoId,
       rootDir: canonicalRoot(rootDir),
       ownerId: `dispatch-git-iso-${options.name}`,
-      keycloakSession: async () => binding.keycloakAuthorization.session,
-      keycloakCenter: policyTestCenter,
+      identitySession: async () => binding.identityAuthorization.session,
+      authorizationCenter: policyTestCenter,
       defaultWriterEpochFence: fence,
       runtimeDaemonRoute: {
         userRoot,

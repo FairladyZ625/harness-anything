@@ -1,3 +1,8 @@
+import {
+  AUTHORITY_CENTER_CALLBACK_FIELD,
+  AUTHORITY_REALM_FIELD,
+  AUTHORITY_CLIENT_ID_FIELD,
+} from "./authorization-provider.ts";
 import { configuredDaemonAttachTimeoutMs } from "./attach-timeout.ts";
 import type { DaemonHostOpenInput } from "./daemon-host-types.ts";
 import { readHostFleetRuntimeInstances } from "./fleet/node-session-status.ts";
@@ -147,7 +152,7 @@ import { type RepoModeAdmission } from "./repo-mode.ts";
 import { readAgentDeclaration } from "./agent-declaration-resolution.ts";
 import { agentRuntimeSelectionIssue } from "./agent-entities.ts";
 import { makeScheduleScheduler } from "./schedule-scheduler.ts";
-import type { DaemonAuthenticationContext, KeycloakCenterAuthority } from "./transport/auth-context.ts";
+import type { DaemonAuthenticationContext, IdentityCenterAuthority } from "./transport/auth-context.ts";
 import type { DaemonHostApiContext, DaemonHostRegistryContext } from "./daemon-host-context.ts";
 import { openRemoteProxyManager } from "./remote-proxy.ts";
 import { credentialPort } from "./agent-runtime-credential-port.ts";
@@ -162,12 +167,8 @@ import { AccessAdminService } from "./access-admin-service.ts";
 import { managedRbacReceiptJournal, restoreManagedRbacAccessJournal } from "./access-admin-state.ts";
 
 import { accessAdminOperations } from "./protocol/daemon-protocol.contract.ts";
-import {
-  createIdentityManagement,
-  createIdentitySession,
-  managedListenerProblem,
-  readProviderMode,
-} from "./authorization-provider.ts";
+import { createIdentityManagement, managedListenerProblem, readProviderMode } from "./authorization-provider.ts";
+import { createIdentitySession } from "./identity-session.ts";
 
 import { openSkillEvalProduction } from "./skill-eval-production.ts";
 import {
@@ -291,17 +292,17 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     resume: () => managedRbac.resume(),
     ...(input.recordLifecycle ? { recordLifecycle: input.recordLifecycle } : {}),
   });
-  const identityCenter: import("@harness-anything/kernel").IdentitySessionPort["center"] = async (
+  const sessionCenter: import("@harness-anything/kernel").IdentitySessionPort["center"] = async (
     rejectedAccessToken,
   ) => {
     await ensureRbacResumed();
     return oidc.center(rejectedAccessToken);
   };
-  const keycloakCenter: KeycloakCenterAuthority = async (rejectedAccessToken) => {
+  const authorizationCenter: IdentityCenterAuthority = async (rejectedAccessToken) => {
     await ensureRbacResumed();
     return centerCredentialFor(await oidc.center(rejectedAccessToken));
   };
-  const keycloakSession = async (rootDir: string) => {
+  const identitySession = async (rootDir: string) => {
     await ensureRbacResumed();
     const bound = await oidc.bind({ transportKind: "unix-socket" }, rootDir);
     if (bound.sessionUnavailable) throw bound.sessionUnavailable;
@@ -317,8 +318,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   const decisionPointExecutorFor = openDecisionPointExecutorFactory({
     providers: { list: decisionProviders.list, port: decisionProviders.port },
     now,
-    keycloakSession,
-    keycloakCenter,
+    identitySession,
+    authorizationCenter,
   });
   const hostBinding: DaemonHostApiContext["binding"] = async (
     rootDir,
@@ -341,8 +342,8 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         actor: { principal: { personId: replicaPrincipal.personId }, executor: null },
         source: { kind: "node" as const, nodeId: replicaPrincipal.nodeId },
         fleetReplicaPrincipal: replicaPrincipal,
-        keycloakAuthorization: {
-          center: keycloakCenter,
+        identityAuthorization: {
+          center: authorizationCenter,
           fleetReplicaPrincipal: replicaPrincipal,
         },
       };
@@ -392,8 +393,17 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       ),
       principal =
         edge && replicaRead
-          ? await deriveBinding(rootDir, { ...(await oidc.bind(auth, rootDir, true)), keycloakCenter }, executor, true)
-          : await deriveBinding(rootDir, { ...(await oidc.bind(auth, rootDir)), keycloakCenter }, executor),
+          ? await deriveBinding(
+              rootDir,
+              { ...(await oidc.bind(auth, rootDir, true)), [AUTHORITY_CENTER_CALLBACK_FIELD]: authorizationCenter },
+              executor,
+              true,
+            )
+          : await deriveBinding(
+              rootDir,
+              { ...(await oidc.bind(auth, rootDir)), [AUTHORITY_CENTER_CALLBACK_FIELD]: authorizationCenter },
+              executor,
+            ),
       base = edge
         ? principal
         : {
@@ -402,7 +412,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
               typeof principal.source === "object" && principal.source.kind === "node"
                 ? principal.source.nodeId
                 : `local:${input.daemonId}`,
-            keycloakAuthorization: { ...principal.keycloakAuthorization, center: keycloakCenter },
+            identityAuthorization: { ...principal.identityAuthorization, center: authorizationCenter },
           };
     return writerRepoId ? daemonWriterBinding(writerRepoId, base) : base;
   };
@@ -745,9 +755,9 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       resolveFleetCursorSecret(
         readFleetCenterConfig(input.userRoot, input.daemonId)?.stateRoot ?? path.join(input.userRoot, "fleet"),
       ),
-    identityCenter,
-    keycloakCenter,
-    keycloakSession,
+    sessionCenter,
+    authorizationCenter,
+    identitySession,
     scheduleScheduler,
     onAutoClaimTrigger: (reason, releasedTask) => {
       void autoClaimLoop.trigger(reason, releasedTask).catch((error: unknown) => {
@@ -912,10 +922,10 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     failedConfigureVerify,
     hostCodedError,
     binding: hostBinding,
-    keycloakCenter,
-    keycloakSession,
+    authorizationCenter,
+    identitySession,
     triggerCenterReviewFallback,
-    identityCenter,
+    sessionCenter,
     oidc,
     ensureRbacResumed,
     loginListenerCertificate: () => managedRbac.loginListenerCertificate(),
@@ -1078,7 +1088,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
     },
     configureEdgeAutoUpgrade: (request, auth) => edgeAutoUpgradeService.configure(request, auth),
     home,
-    identityCenter: keycloakCenter,
+    sessionCenter,
     readRepositoryMembers: async (repoId, auth) => {
       if (!auth.oidcPrincipal || auth.executionPrincipal)
         throw hostCodedError("authorization_denied", "The repository member directory requires a signed-in person.");
@@ -1292,7 +1302,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           return oidc.beginDevice(
             loginTarget,
             request.loginUrl && request.loginRealm && request.loginClientId
-              ? { url: request.loginUrl, realm: request.loginRealm, clientId: request.loginClientId }
+              ? {
+                  url: request.loginUrl,
+                  [AUTHORITY_REALM_FIELD]: request.loginRealm,
+                  [AUTHORITY_CLIENT_ID_FIELD]: request.loginClientId,
+                }
               : undefined,
           );
         if (request.operation === "login-poll") return oidc.pollDevice();
@@ -1349,7 +1363,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
               userRoot: input.userRoot,
               auth,
               actionId: `${accessAction}:${request.requestId ?? request.operationId ?? "request"}`,
-              evaluatedAtCut: "keycloak:current",
+              evaluatedAtCut: "authorization:current",
               ...(request.repoId ? { repoId: request.repoId } : {}),
             });
           return accessAdmin.run(

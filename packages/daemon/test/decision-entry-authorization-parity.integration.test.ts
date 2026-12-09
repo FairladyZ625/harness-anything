@@ -187,7 +187,7 @@ function scopedBinding(actor: ActorIdentity, accessToken: string, url: string) {
   return {
     actor,
     source: "local" as const,
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: { personId: actor.principal.personId, url, realm: "fixture", clientId: "fixture", accessToken },
     },
   };

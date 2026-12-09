@@ -54,7 +54,7 @@ test("production writer requests open the epoch database once and never block on
         rootDir,
         ownerId: "writer-request-cost",
         defaultWriterEpochFence: fence,
-        keycloakCenter: policyTestCenter,
+        authorizationCenter: policyTestCenter,
       },
       {
         createWorker: (url, options) => {
@@ -163,7 +163,7 @@ test("host sync capability round trips reuse one shared buffer pair for the orch
         repoId,
         rootDir,
         ownerId: "writer-sab-cost",
-        keycloakCenter: policyTestCenter,
+        authorizationCenter: policyTestCenter,
         defaultWriterEpochFence: fence,
         now: () => new Date((clock += 1_000)).toISOString(),
       },

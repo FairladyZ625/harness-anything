@@ -6,15 +6,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { deriveBasePolicyGroups, effectivePolicyGroupScopes } from "@harness-anything/kernel";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { managedRbacReceiptJournal } from "../src/daemon-host/access-admin-state.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
-import { keycloakRealm, keycloakSessionStore, keycloakUserRoot, serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
+import { keycloakRealm, identitySessionStore, keycloakUserRoot, serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { fleetNodeOwners } from "./fleet-store.fixture.ts";
 import { git, initRepo } from "./fleet-runtime-recovery.fixtures.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { startDaemon, type RunningDaemon } from "../src/daemon-host/runtime.ts";
 import { requestDaemonJsonRpcAt } from "../src/daemon-host/client/local-json-rpc-client.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -131,12 +131,12 @@ test("registered edges read only their current repository's member directory wit
       userRoot: edgeUserRoot,
       createConvenienceLinks: false,
     });
-    oidcCenterSelections(edgeUserRoot).write(canonicalRoot, { issuer, authority });
+    daemonOidcCenterSelections(edgeUserRoot).write(canonicalRoot, { issuer, authority });
   }
   const edgeSession = createIdentitySession(edgeUserRoot);
   function signIn(personId: string): void {
     owners.keycloak.interactiveSession(personId, nodeId, owners.url);
-    keycloakSessionStore(edgeUserRoot, issuer, keycloakRealm).write(
+    identitySessionStore(edgeUserRoot, issuer, keycloakRealm).write(
       JSON.stringify({
         schema: "harness-oidc-session/v3",
         issuer,

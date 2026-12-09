@@ -123,7 +123,7 @@ function isRepoCellReadMethod(method: DaemonGuiRpcReadMethod): method is RepoCel
 }
 
 async function personTeamsForBinding(binding: RepoCellBinding, personId: string): Promise<readonly string[] | null> {
-  const credential = binding.keycloakAuthorization;
+  const credential = binding.identityAuthorization;
   if (!credential?.center) return null;
   const center = await credential.center();
   return center.provider.readPersonTeams(center.accessToken, personId);
@@ -393,13 +393,13 @@ export function createDaemonHostRepositoryApi(
           `This repository is already registered as ${registeredRoot.repoId}; ` +
             `rerun without --repo-id or with --repo-id ${registeredRoot.repoId}.`,
         );
-      // dec_D60FAA451F24160E970323B6F3: even a single-user machine authorizes through the Keycloak that
+      // dec_D60FAA451F24160E970323B6F3: even a single-user machine authorizes through the Identity that
       // ha bootstrap installs. Without that authority init cannot publish its first ledger event, so it
       // stops here rather than scaffolding the workspace and failing the ledger authorization afterwards.
       if (!request.configureOnly && !context.oidc.configured())
         throw context.hostCodedError(
           "rbac_not_configured",
-          "This daemon has no Keycloak authority. Run ha bootstrap once on this machine to install it, create the " +
+          "This daemon has no authorization service. Run ha bootstrap once on this machine to install it, create the " +
             "first administrator with ha bootstrap --operation bootstrap-admin, sign in with ha bootstrap " +
             "--operation login, then rerun ha init.",
         );
@@ -444,7 +444,7 @@ export function createDaemonHostRepositoryApi(
       });
       if (!request.configureOnly) {
         if (context.oidc.centerConfigured()) {
-          const center = await context.keycloakCenter();
+          const center = await context.authorizationCenter();
           await center.provider.claimRepositoryOwner(
             center.accessToken,
             bootstrap.repoId,
@@ -478,8 +478,8 @@ export function createDaemonHostRepositoryApi(
             storage: bootstrapStorage,
             defaultWriterEpochFence: context.writerEpochFence(prepared.repoId, prepared.rootDir),
             runtimeDaemonRoute: context.runtimeDaemonRoute,
-            keycloakCenter: context.keycloakCenter,
-            keycloakSession: context.keycloakSession,
+            authorizationCenter: context.authorizationCenter,
+            identitySession: context.identitySession,
             bootstrap,
             onBootstrap: (receipt) => {
               published = receipt;
@@ -1428,7 +1428,7 @@ export function createDaemonHostRepositoryApi(
         (method.startsWith("repo.") || (method === "observe.tail" && payload.kind === "events")) &&
         method !== "repo.terminal.sessions.list" &&
         method !== "repo.agent.skills.list" &&
-        // Live Keycloak directory/eligibility operations keep their actual authority source.
+        // Live identity directory and eligibility operations keep their actual authority source.
         method !== "repo.tasks.claimable" &&
         method !== "repo.tasks.assignmentDirectory" &&
         readDaemonRegistry({ userRoot: context.input.userRoot }).repos.find(
@@ -1576,7 +1576,8 @@ export function createDaemonHostRepositoryApi(
         });
       const readBinding = await bindPersonalRead(binding, repoId, method, payload);
       let result: unknown;
-      if (method === "repo.policy.metadata.read") result = await readPolicyMetadata(await context.keycloakCenter());
+      if (method === "repo.policy.metadata.read")
+        result = await readPolicyMetadata(await context.authorizationCenter());
       else if (method === "repo.tasks.claimable")
         result = await readClaimableTasks({
           repoId,
@@ -1633,7 +1634,7 @@ export function createDaemonHostRepositoryApi(
           signal,
           fleetReplicas: (fleetStatus?.replicas ?? []).filter((replica) => replica.repoId === repoId),
           nodeSessions: fleetStatus?.nodeSessions ?? [],
-          keycloakCenter: context.keycloakCenter,
+          authorizationCenter: context.authorizationCenter,
           now: context.now(),
           userRoot: context.input.userRoot,
           daemon: context.point(),

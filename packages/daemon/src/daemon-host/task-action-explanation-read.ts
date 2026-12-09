@@ -1,3 +1,4 @@
+import { AUTHORIZATION_EVALUATION_MISSING_CODE } from "./authorization-provider.ts";
 import {
   explainAuthenticationRequired,
   readTaskActionExplanation as readApplicationTaskActionExplanation,
@@ -11,7 +12,7 @@ import {
   type EntityRef,
 } from "@harness-anything/kernel";
 import { evaluateRepoCellAction } from "./repo-cell-authorization.ts";
-import { isKeycloakTransportFailure, keycloakUnavailableFailure } from "./keycloak-transport-failure.ts";
+import { isAuthorizationTransportFailure, authorizationUnavailableFailure } from "./authorization-provider.ts";
 import { taskActionCommandUsage } from "./protocol/daemon-protocol-commands.ts";
 import { compiledArtifactKinds } from "./artifact-entity-action.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
@@ -25,7 +26,7 @@ export type TaskActionExplanationReadDependencies = Omit<
 
 function daemonAuthorizationUnavailableReasonCodes(): readonly string[] {
   const decision = {
-    reasonCodes: ["keycloak_evaluation_missing"],
+    reasonCodes: [AUTHORIZATION_EVALUATION_MISSING_CODE],
   };
   return decision.reasonCodes;
 }
@@ -53,7 +54,7 @@ export function readTaskActionExplanation(
 }
 
 /** Resolve Person identity and action decisions online before entering the synchronous read cut.
- * Transport failures already surface as `keycloak_unavailable` from the authorization port; every
+ * Transport failures already surface as `identity_unavailable` from the authorization port; every
  * other error keeps its own code so a malformed authority response is not mistaken for an outage. */
 export async function preparePersonActionExplanationBinding(
   input: {
@@ -76,7 +77,7 @@ export async function preparePersonActionExplanationBinding(
       : [];
   });
   if (refs.length === 0) return binding;
-  const credential = binding.keycloakAuthorization;
+  const credential = binding.identityAuthorization;
   if (!credential)
     return {
       ...binding,
@@ -100,8 +101,8 @@ export async function preparePersonActionExplanationBinding(
         // This is a read-only authority call before the action loop. A transport or 5xx answer
         // means the identity authority is unavailable; malformed responses and other defects
         // keep their own error instead of being relabeled as an outage.
-        if (!isKeycloakTransportFailure(cause)) throw cause;
-        throw keycloakUnavailableFailure(cause, "resolving the Person identity");
+        if (!isAuthorizationTransportFailure(cause)) throw cause;
+        throw authorizationUnavailableFailure(cause, "resolving the Person identity");
       }
       if (exists) personExistsIds.add(entity.id);
       if (!exists) continue;

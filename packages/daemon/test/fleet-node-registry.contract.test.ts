@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { keycloakNodeRegistry, prepareFleetCenterAdmission } from "../src/daemon-host/fleet-center-admission.ts";
+import { identityNodeRegistry, prepareFleetCenterAdmission } from "../src/daemon-host/fleet-center-admission.ts";
 import { validateCertificateNames } from "../src/daemon-host/tls-listener-admission.ts";
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import { fakeKeycloak, keycloakRealm, keycloakUrl } from "./keycloak.fixtures.ts";
@@ -14,7 +14,7 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
 test("the node registry asks Keycloak who a node is and whether its credential is its own", async () => {
   const keycloak = fakeKeycloak(),
     credential = keycloak.node("edge-one", "operator-one"),
-    registry = keycloakNodeRegistry(async () => ({
+    registry = identityNodeRegistry(async () => ({
       url: keycloakUrl,
       realm: keycloakRealm,
       clientId: "harness-center",

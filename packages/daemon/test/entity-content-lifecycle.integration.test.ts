@@ -32,7 +32,7 @@ const researchKind = "entity-kind/KND-3b7e2c9a1d5f6e8c0a4b2d3f5e7c9a16",
       executor: { kind: "agent" as const, id: "entity-content-reader-edge" },
     },
     source: "remote_direct" as const,
-    keycloakAuthorization: undefined,
+    identityAuthorization: undefined,
   },
   secondaryNodeBinding = withPolicyGroup(
     {

@@ -399,7 +399,7 @@ test("a center admin can settle an unreachable edge orphan with a separate audit
     actor,
     source: "local",
     authorizationDecision: { outcome: "allowed" },
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: { personId: actor.principal.personId },
       center: async () => ({
         accessToken: "fixture",

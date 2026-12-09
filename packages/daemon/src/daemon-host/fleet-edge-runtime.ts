@@ -1372,7 +1372,7 @@ export function openFleetEdgeRuntime(input: {
         throw error;
       }
       let handoffControlBinding: import("./repo-cell-types.ts").RepoCellBinding | undefined;
-      if (method === "repo.agentRuntime.sessions.await" && readBinding.keycloakAuthorization === undefined)
+      if (method === "repo.agentRuntime.sessions.await" && readBinding.identityAuthorization === undefined)
         return awaitLocalRuntimeSessions(action, readReplica, connectionSignal);
       if (method === "repo.tasks.autoClaimCandidates" || method === "repo.tasks.autoDispatchCandidates")
         return (await readFleetOperationalClient({

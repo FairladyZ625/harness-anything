@@ -1,3 +1,4 @@
+import { AUTHORITY_CLIENT_ID_FIELD } from "../authorization-provider.ts";
 import { randomUUID } from "node:crypto";
 import { coded } from "../agent-runtime-contract.ts";
 import type { IdentitySessionPort } from "@harness-anything/kernel";
@@ -75,7 +76,7 @@ export async function authenticateEdgeJoin(
   const auth = await oidc.bind({
     transportKind: "fleet-tls",
     humanAccessToken: accessToken,
-    fleetExpectedAzps: [{ clientId: record.loginClientId, personId: record.personId }],
+    fleetExpectedAzps: [{ [AUTHORITY_CLIENT_ID_FIELD]: record.loginClientId, personId: record.personId }],
     nodePrincipal: { nodeId, personId: record.personId },
   });
   if (auth.oidcPrincipal?.personId !== record.personId)

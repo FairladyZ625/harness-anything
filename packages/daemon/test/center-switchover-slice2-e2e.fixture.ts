@@ -20,8 +20,8 @@ import {
   openSqliteEventStore,
   writeCenterSwitchoverFence,
 } from "@harness-anything/storage";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import {
   fleetEdgeConfigPath,
@@ -1267,7 +1267,7 @@ export async function runSwitchoverSlice2Mode2E2e(t: TestContext): Promise<void>
           probeAuth: async () => ({ ok: true }),
           freezeAndDrain: async () => undefined,
           afterTargetActivated: async () => {
-            oidcCenterSelections(edgeB.edgeUser).clearAll();
+            daemonOidcCenterSelections(edgeB.edgeUser).clearAll();
             ownersB.bind(edgeB.edgeUser);
             signInAt(edgeB.edgeUser, "lease-owner");
             hostBAsCenter = await openDaemonHost({
@@ -1470,7 +1470,7 @@ export async function runSwitchoverSlice2Mode2E2e(t: TestContext): Promise<void>
 
     // F-26862506 & F-B3467402: Expose restartedHostF on its real local Unix socket and invoke REAL CLI
     // `ha daemon fleet edge repoint` (without and with `--allow-basebackup`, including legacy `resumeOnly: true` state)!
-    oidcCenterSelections(edgeFStale.edgeUser).clearAll();
+    daemonOidcCenterSelections(edgeFStale.edgeUser).clearAll();
     ownersB.bind(edgeFStale.edgeUser);
     signInAt(edgeFStale.edgeUser, "person-one", [], "b-device-token-node-f-stale");
     const startEdgeFCliSocket = async (hostInstance: Awaited<ReturnType<typeof openDaemonHost>>) => {

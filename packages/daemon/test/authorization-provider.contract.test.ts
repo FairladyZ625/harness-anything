@@ -6,14 +6,43 @@ import path from "node:path";
 import test from "node:test";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
 import { readArtifactActionScopes } from "../src/daemon-host/authorization-provider.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { authorizationFetch } from "../src/daemon-host/tls-ca-certificate.ts";
 import { evaluateRepoCellAction, authorizeRepoCellAction } from "../src/daemon-host/repo-cell-authorization.ts";
 import type { RepoCellBinding } from "../src/daemon-host/repo-cell-types.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
+test("the daemon OIDC selection entrypoint binds provider field names for one-argument callers", () => {
+  const userRoot = mkdtempSync(path.join(tmpdir(), "ha-oidc-center-selection-contract-"));
+  try {
+    const selections = daemonOidcCenterSelections(userRoot),
+      selection = {
+        issuer: "https://center.example.test/realms/harness",
+        authority: {
+          url: "https://center.example.test",
+          realm: "harness",
+          clientId: "harness-gui",
+          clientSecret: "must-not-persist",
+        },
+      };
+    selections.write(undefined, selection);
+    assert.deepEqual(selections.read(), {
+      issuer: selection.issuer,
+      authority: {
+        url: selection.authority.url,
+        realm: selection.authority.realm,
+        clientId: selection.authority.clientId,
+      },
+    });
+    assert.equal(selections.key().length, 64);
+  } finally {
+    removeTempRepository(userRoot);
+  }
+});
+
 test("an injected non-Keycloak provider authorizes through the real daemon and kernel boundary", async () => {
   const requests: string[] = [];
-  const provider: NonNullable<NonNullable<RepoCellBinding["keycloakAuthorization"]>["session"]>["provider"] = {
+  const provider: NonNullable<NonNullable<RepoCellBinding["identityAuthorization"]>["session"]>["provider"] = {
     policyRef: "local-policy@1",
     authority: "local",
     deniedReasonCode: "local_denied",
@@ -30,7 +59,7 @@ test("an injected non-Keycloak provider authorizes through the real daemon and k
   const binding: RepoCellBinding = {
     actor: { principal: { personId: "local-person" }, executor: null },
     source: "local",
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider,
         personId: "local-person",

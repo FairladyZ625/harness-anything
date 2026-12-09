@@ -516,7 +516,7 @@ export async function measureTaskReviewDispatchBatch(rootDir, size) {
     binding = {
       actor: { principal: { personId: "cost-owner" }, executor: null },
       source: { kind: "node" },
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           personId: "cost-owner",
           accessToken: "g38-token",

@@ -507,7 +507,7 @@ export async function proofFor(
     // dec_E610E1D99A39003886D1B5EE7C CH1: a personal token may delegate confirmation to its
     // issued-to client. Only the IdP-granted consent scope admits that client; device or execution
     // authority alone cannot consent. The client is responsible for displaying the current cut.
-    const session = binding.keycloakAuthorization?.session;
+    const session = binding.identityAuthorization?.session;
     const node = typeof command.source === "object" && command.source.kind === "node" ? command.source.nodeId : null;
     if (binding.executionPrincipal || (node !== null && (!session?.azp || !session.scopes?.includes("consent")))) {
       const retry = `ha task complete ${command.taskId} --consent`;

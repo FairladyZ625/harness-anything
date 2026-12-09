@@ -84,7 +84,7 @@ test("a read-only execution credential is delivered through the launch environme
         rootDir: "/repo",
         repoId: "repo",
         now: () => "2026-11-08T00:00:00.000Z",
-        keycloakCenter: async () => center,
+        authorizationCenter: async () => center,
       } as unknown as RuntimeSpawnerInput,
       prepared: { env: {}, permissionMode: "read-only" } as Parameters<typeof prepareBoundRuntimeLaunch>[0]["prepared"],
       daemonRoute: { userRoot: "/state", daemonId: "test", endpoint: "/daemon.sock" },
@@ -134,7 +134,7 @@ test("a launch for a dispatch whose execution client already exists reuses that 
         rootDir: "/repo",
         repoId: "repo-existing",
         now: () => "2026-11-10T00:00:00.000Z",
-        keycloakCenter: async () => ({
+        authorizationCenter: async () => ({
           provider: adapter,
           url: keycloakUrl,
           realm: keycloakRealm,

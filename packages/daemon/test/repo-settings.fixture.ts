@@ -220,7 +220,7 @@ export const openFencedRepoCell: typeof openProductRepoCell = async (input) => {
       path.join(resolveHarnessLayout(input.rootDir).localRoot, "fixture-writer-epochs"),
       input.storage,
     );
-  return openProductRepoCell({ keycloakCenter: policyTestCenter, ...input, defaultWriterEpochFence });
+  return openProductRepoCell({ authorizationCenter: policyTestCenter, ...input, defaultWriterEpochFence });
 };
 
 export async function waitForFixturePublication(
@@ -253,7 +253,7 @@ export const openBootstrappedRepoCell: typeof openProductRepoCell = async (input
   });
   // Settings were accepted above and writer open verifies its completed projection cut.
   // A cold query here measures reader startup after product open and delays fixture callbacks.
-  return openProductRepoCell({ keycloakCenter: policyTestCenter, ...input, defaultWriterEpochFence });
+  return openProductRepoCell({ authorizationCenter: policyTestCenter, ...input, defaultWriterEpochFence });
 };
 
 export async function settleSettingsEvent(input: {

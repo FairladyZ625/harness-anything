@@ -466,7 +466,7 @@ test("the host assembly maps task snapshots, dispatch rows, the event tail and r
     binding: {} as never,
     nodeSessions: [],
     fleetReplicas: [replica("cc90-ubuntu")],
-    keycloakCenter: (async () => {
+    authorizationCenter: (async () => {
       throw new Error("keycloak-unreachable");
     }) as never,
     now: "2026-10-06T01:00:00.000Z",
@@ -606,7 +606,7 @@ test("the collaboration read omits a retired node even when force preserved its 
     binding: {} as never,
     nodeSessions: [],
     fleetReplicas: [replica("retired-node"), replica("healthy-node")],
-    keycloakCenter: (async () => ({
+    authorizationCenter: (async () => ({
       accessToken: "token",
       provider: {
         readNode: async (_token: string, nodeId: string) => ({
@@ -648,7 +648,7 @@ test("a disconnect during Fleet node-owner lookup reaches the event tail", async
       signal: disconnect.signal,
       nodeSessions: [],
       fleetReplicas: [replica("edge-one")],
-      keycloakCenter: (async () => {
+      authorizationCenter: (async () => {
         disconnect.abort();
         throw new Error("owner lookup failed");
       }) as never,
@@ -734,7 +734,7 @@ test("a completed edge task keeps its event provenance after releasing its lease
         binding: {} as never,
         nodeSessions: [],
         fleetReplicas: [replica("node-edge-a")],
-        keycloakCenter: (async () => {
+        authorizationCenter: (async () => {
           throw new Error("keycloak-unreachable");
         }) as never,
         now: "2026-10-06T01:00:00.000Z",

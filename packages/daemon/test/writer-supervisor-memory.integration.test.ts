@@ -95,7 +95,7 @@ test("five attached writers report comparable mount and post-write working sets"
       );
       supervisors.push(
         await openWriterSupervisor(
-          { repoId, rootDir, ownerId: "memory", defaultWriterEpochFence: fence, keycloakCenter: policyTestCenter },
+          { repoId, rootDir, ownerId: "memory", defaultWriterEpochFence: fence, authorizationCenter: policyTestCenter },
           {
             createWorker: (url, options) => {
               const worker = new Worker(url, {

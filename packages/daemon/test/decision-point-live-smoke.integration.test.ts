@@ -107,7 +107,7 @@ test(
         },
       },
       now: () => new Date().toISOString(),
-      keycloakSession: async () => ({
+      identitySession: async () => ({
         personId: "person_live_smoke",
         accessToken: "test-access-token",
         url: "https://keycloak.test",

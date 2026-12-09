@@ -333,11 +333,11 @@ for (const authorized of [true, false]) {
         type: string,
         _payload: unknown,
         _opId: string,
-        current: { source: unknown; keycloakAuthorization?: { session?: { currentAccessToken?: unknown } } },
+        current: { source: unknown; identityAuthorization?: { session?: { currentAccessToken?: unknown } } },
       ) => {
-        if (!current.keycloakAuthorization)
+        if (!current.identityAuthorization)
           throw Object.assign(new Error("owner must authorize recovery"), { code: "authentication_required" });
-        assert.equal(current.keycloakAuthorization.session?.currentAccessToken, freshAuthorization);
+        assert.equal(current.identityAuthorization.session?.currentAccessToken, freshAuthorization);
         assert.deepEqual(current.source, ownerBinding.source, "recovery keeps the original write provenance");
         published.push(type);
         if (type === "runtime_session_outcome_observed") lifecycleSettled = true;
@@ -354,7 +354,7 @@ for (const authorized of [true, false]) {
     const current = {
       ...binding("local"),
       actor: authorized ? ownerBinding.actor : { principal: { personId: "other-person" }, executor: null },
-      keycloakAuthorization: { session: { currentAccessToken: freshAuthorization } },
+      identityAuthorization: { session: { currentAccessToken: freshAuthorization } },
     };
     const cancellation = cancelRuntime(context, { runtimeSessionId }, current);
     if (authorized) {

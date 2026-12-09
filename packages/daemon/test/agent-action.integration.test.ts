@@ -39,7 +39,7 @@ const unauthorized = {
     executor: { kind: "agent" as const, id: "agent-action-reader-edge" },
   },
   source: "remote_direct" as const,
-  keycloakAuthorization: undefined,
+  identityAuthorization: undefined,
 };
 const declaration = {
   schema: "agent-declaration/v1",
@@ -773,7 +773,7 @@ test("RepoCell fixtures preserve an unnamed local caller's missing authority", a
     reader = makeTaskEventReader({ repoId, rootDir });
   try {
     const local = { actor: binding.actor, source: "local" as const };
-    for (const caller of [local, { ...local, keycloakAuthorization: undefined }]) {
+    for (const caller of [local, { ...local, identityAuthorization: undefined }]) {
       const denied = await cell.run({ kind: "agent-install", declaration }, caller);
       assert.equal(denied.code, "authorization_denied", JSON.stringify(denied));
       assert.equal(denied.authorizationDecision?.outcome, "denied");

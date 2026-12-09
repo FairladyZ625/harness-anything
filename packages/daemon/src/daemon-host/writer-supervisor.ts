@@ -24,7 +24,7 @@ import {
   REPO_WRITER_PROTOCOL_VERSION,
   deserializeWriterError,
   serializableRepoCellBinding,
-  serializableKeycloakAuthorization,
+  serializableIdentityAuthorization,
   serializeWriterError,
   type RepoWriterBootstrapV1,
   type RepoWriterCanonicalStoreCall,
@@ -261,7 +261,7 @@ export async function openWriterSupervisor(
           },
           cleanup = () => signal?.removeEventListener("abort", cancel);
         signal?.addEventListener("abort", cancel, { once: true });
-        const currentAccessToken = binding?.keycloakAuthorization?.session?.currentAccessToken;
+        const currentAccessToken = binding?.identityAuthorization?.session?.currentAccessToken;
         if (currentAccessToken) sessionTokens.set(requestId, { resolve: currentAccessToken, references: 1 });
         if (publishFleetBackupTrace) fleetBackupTraces.set(requestId, { publish: publishFleetBackupTrace });
         pending.set(requestId, {
@@ -796,7 +796,7 @@ export async function openWriterSupervisor(
         const requestId = call.payload as string | null,
           resolver =
             requestId === null
-              ? input.bootstrap?.keycloakAuthorization?.session?.currentAccessToken
+              ? input.bootstrap?.identityAuthorization?.session?.currentAccessToken
               : sessionTokens.get(requestId)?.resolve;
         if (!resolver) throw new Error("Writer session token resolver is unavailable");
         return resolver();
@@ -810,12 +810,12 @@ export async function openWriterSupervisor(
       case "releaseCurrentAccessToken":
         releaseSessionToken(call.payload as string);
         return;
-      case "keycloakSession": {
-        const { provider: _provider, ...session } = await input.keycloakSession!(call.payload as string);
+      case "identitySession": {
+        const { provider: _provider, ...session } = await input.identitySession!(call.payload as string);
         return session;
       }
-      case "keycloakCenter": {
-        const { provider: _provider, ...credential } = await input.keycloakCenter!(
+      case "authorizationCenter": {
+        const { provider: _provider, ...credential } = await input.authorizationCenter!(
           call.payload === null ? undefined : (call.payload as string),
         );
         return credential;
@@ -973,8 +973,8 @@ function bootstrapMessage(
         ? {
             bootstrap: {
               ...input.bootstrap,
-              keycloakAuthorization: input.bootstrap.keycloakAuthorization
-                ? serializableKeycloakAuthorization(input.bootstrap.keycloakAuthorization)
+              identityAuthorization: input.bootstrap.identityAuthorization
+                ? serializableIdentityAuthorization(input.bootstrap.identityAuthorization)
                 : undefined,
             },
           }
@@ -990,8 +990,8 @@ function bootstrapMessage(
       shouldStop: input.shouldStop !== undefined,
       runtimeInstances: input.runtimeInstances !== undefined,
       fleetRuntimeInstances: input.fleetRuntimeInstances !== undefined,
-      keycloakCenter: input.keycloakCenter !== undefined,
-      keycloakSession: input.keycloakSession !== undefined,
+      authorizationCenter: input.authorizationCenter !== undefined,
+      identitySession: input.identitySession !== undefined,
       prepareRuntimeLaunch: input.prepareRuntimeLaunch !== undefined,
       reclaimRuntimeTempDirectory: input.reclaimRuntimeTempDirectory !== undefined,
       listRuntimeTempSessionIds: input.listRuntimeTempSessionIds !== undefined,

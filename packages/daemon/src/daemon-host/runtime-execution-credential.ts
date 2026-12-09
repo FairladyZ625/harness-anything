@@ -7,7 +7,7 @@ import {
   type PruneExpiredExecutionClientsReceipt,
   type RuntimeExecutionPrincipal,
 } from "@harness-anything/kernel";
-import { isKeycloakTransportFailure, keycloakUnavailableFailure } from "./keycloak-transport-failure.ts";
+import { isAuthorizationTransportFailure, authorizationUnavailableFailure } from "./authorization-provider.ts";
 export { runtimeExecutionLifetimeMs, executionCredentialRejected } from "@harness-anything/kernel";
 export type {
   PruneExpiredExecutionClientsOptions,
@@ -54,8 +54,8 @@ export async function authenticateRuntimeExecutionPrincipal(
   try {
     return await authenticateRuntimeExecutionCredential(await center(), credential, fetchPort);
   } catch (error) {
-    if (!isKeycloakTransportFailure(error)) throw error;
-    throw keycloakUnavailableFailure(error, "authenticating the runtime execution credential");
+    if (!isAuthorizationTransportFailure(error)) throw error;
+    throw authorizationUnavailableFailure(error, "authenticating the runtime execution credential");
   }
 }
 export function readRuntimeExecutionPrincipal(

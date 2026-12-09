@@ -254,7 +254,7 @@ export function findFleetForwardingBypasses(sourceText, fileName = "inline.ts") 
       // A local principal/session binding or a node join response alone is not one.
       if (
         properties.has("credential") &&
-        ["accessToken", "executionCredential", "keycloakAuthorization"].some((key) => properties.has(key))
+        ["accessToken", "executionCredential", "identityAuthorization"].some((key) => properties.has(key))
       )
         add(node, "forwardingCredentialAssembly");
     }

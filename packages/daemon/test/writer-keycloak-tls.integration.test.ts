@@ -11,8 +11,8 @@ import { policyActionDeclarations } from "@harness-anything/kernel";
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import { openPersistentWriterEpoch } from "@harness-anything/storage";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
-import { evaluateKeycloakPerson } from "../src/daemon-host/repo-cell-authorization.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
+import { evaluateIdentityPerson } from "../src/daemon-host/repo-cell-authorization.ts";
 import { createAuthorizationProvider, createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { localDefaultBinding } from "../src/daemon-host/daemon-host-binding.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
@@ -185,7 +185,7 @@ for (const trust of ["trusted", "missing-ca", "wrong-ca", "wrong-host"] as const
       ownerId: "tls-test",
       defaultWriterEpochFence: fence,
       bootstrap: resolveRepoBootstrap({ rootDir, repoId, personId: "tls-person", displayName: "TLS" }, auth),
-      keycloakCenter: async () => ({ ...selected, provider, accessToken: "center-token" }),
+      authorizationCenter: async () => ({ ...selected, provider, accessToken: "center-token" }),
     });
     if (trust !== "trusted") {
       await assert.rejects(open, (error: Error & { code?: string }) => {
@@ -214,8 +214,8 @@ for (const trust of ["trusted", "missing-ca", "wrong-ca", "wrong-host"] as const
         },
         {
           ...binding,
-          keycloakAuthorization: {
-            ...binding.keycloakAuthorization,
+          identityAuthorization: {
+            ...binding.identityAuthorization,
             ...(center ? { center: async () => ({ ...selected, provider, accessToken: "center-token" }) } : {}),
           },
         },
@@ -284,7 +284,7 @@ for (const trusted of [true, false]) {
       await assert.rejects(service.bind({ transportKind: "unix-socket" }), { code: "keycloak_tls_certificate_error" });
       await assert.rejects(service.center(), { code: "keycloak_tls_certificate_error" });
       // Bypass discovery to prove a failing refresh also surfaces the TLS diagnosis.
-      oidcCenterSelections(userRoot).write(undefined, { issuer, authority });
+      daemonOidcCenterSelections(userRoot).write(undefined, { issuer, authority });
       managedRbacSessionStore(userRoot, issuer, realm.realm).write(
         JSON.stringify({
           schema: "harness-oidc-session/v3",
@@ -310,10 +310,10 @@ for (const trusted of [true, false]) {
       observed.push(String(input instanceof Request ? input.url : input));
       return answer(input, init);
     }) as typeof fetch;
-    let result: Awaited<ReturnType<typeof evaluateKeycloakPerson>>;
+    let result: Awaited<ReturnType<typeof evaluateIdentityPerson>>;
     try {
-      result = await evaluateKeycloakPerson({
-        credential: binding.keycloakAuthorization!,
+      result = await evaluateIdentityPerson({
+        credential: binding.identityAuthorization!,
         personId: "tls-person",
         action: "task-push",
         resource: { kind: "repository", repoId: "tls-repo" },

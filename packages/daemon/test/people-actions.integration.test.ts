@@ -17,7 +17,7 @@ test("people.yaml and retired People mutations have no repository authority", as
     binding = {
       actor,
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           personId: actor.principal.personId,
           accessToken: realm.keycloak.account(actor.principal.personId),

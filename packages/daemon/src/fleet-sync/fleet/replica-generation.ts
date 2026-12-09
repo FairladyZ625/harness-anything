@@ -374,6 +374,11 @@ const objectGcLastStarted = new Map<string, number>();
 /** Schedules replica CAS collection after a generation cutover without holding up replication. */
 export function scheduleReplicaContentObjectCollection(root: string): void {
   if (objectGcInFlight.get(root)) return;
+  const generations = path.join(root, "generations");
+  const priorGenerationCount = existsSync(generations)
+    ? readdirSync(generations, { withFileTypes: true }).filter((entry) => entry.isDirectory()).length
+    : 0;
+  if (!existsSync(path.join(root, ".deleting")) && priorGenerationCount <= 1) return;
   const nowMs = Date.now();
   if (nowMs - (objectGcLastStarted.get(root) ?? 0) < OBJECT_GC_COOLDOWN_MS) return;
   objectGcLastStarted.set(root, nowMs);
@@ -408,6 +413,14 @@ export function collectReplicaContentObjects(
   root: string,
   options?: { readonly graceMs?: number; readonly nowMs?: number },
 ): Promise<number> {
+  const objectRoot = replicaSharedObjectRoot(root);
+  if (
+    !existsSync(objectRoot) ||
+    !readdirSync(objectRoot, { withFileTypes: true }).some(
+      (prefix) => prefix.isDirectory() && /^[0-9a-f]{2}$/u.test(prefix.name),
+    )
+  )
+    return Promise.resolve(0);
   return new Promise((resolve, reject) => {
     const worker = new Worker(
       new URL(`./replica-object-gc-worker${path.extname(import.meta.filename)}`, import.meta.url),
@@ -437,13 +450,13 @@ export async function collectReplicaContentObjectsInProcess(
     (existsSync(receiverStaging) && readdirSync(receiverStaging).length > 0)
   )
     return 0;
+  const objectRoot = replicaSharedObjectRoot(root);
+  if (!existsSync(objectRoot)) return 0;
   const referenced = new Set<string>();
   for (const sha256 of await listLedgerClaimedContentObjects(current.ledgerPath)) referenced.add(sha256);
   for (const ledgerPath of replicaLedgerPaths(root))
     if (ledgerPath !== current.ledgerPath)
       for (const sha256 of await listLedgerClaimedContentObjects(ledgerPath)) referenced.add(sha256);
-  const objectRoot = replicaSharedObjectRoot(root);
-  if (!existsSync(objectRoot)) return 0;
   const graceMs = options?.graceMs ?? DEFAULT_OBJECT_GRACE_MS;
   const nowMs = options?.nowMs ?? Date.now();
   let removed = 0;

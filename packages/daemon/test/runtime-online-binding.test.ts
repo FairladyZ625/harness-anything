@@ -23,8 +23,8 @@ test("a persisted local binding regains the daemon's current operator session", 
   const binding = localBinding(),
     center = async () => ({ accessToken: "test-center-access-token" }) as never,
     online = await withOnlineRuntimeSession(binding, async () => operatorSession, center);
-  assert.deepEqual(online.keycloakAuthorization?.session, operatorSession);
-  assert.equal(online.keycloakAuthorization?.center, center);
+  assert.deepEqual(online.identityAuthorization?.session, operatorSession);
+  assert.equal(online.identityAuthorization?.center, center);
   assert.equal(online.actor, binding.actor);
   assert.equal(online.source, "local");
 });
@@ -42,7 +42,7 @@ test("a device-scoped binding never borrows the daemon's local session", async (
     },
   );
   assert.equal(reads, 0);
-  assert.equal(online.keycloakAuthorization, undefined);
+  assert.equal(online.identityAuthorization, undefined);
 });
 
 test("a session owned by another person is rejected before any launch", async () => {

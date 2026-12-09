@@ -131,7 +131,7 @@ for (const scenario of [
     let providerCalls = 0;
     const executor = openDecisionPointExecutor({
       rootDir,
-      keycloakSession: async () => {
+      identitySession: async () => {
         throw new Error("This settlement must not acquire another lifecycle actor.");
       },
       now: () => "2026-11-05T07:02:32.232Z",

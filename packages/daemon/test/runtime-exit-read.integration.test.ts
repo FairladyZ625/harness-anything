@@ -157,7 +157,7 @@ test("local runtime claims do not establish a principal after interactive logout
       userRoot,
       {
         ...(await oidc.bind(provenance)),
-        keycloakCenter: async () => {
+        authorizationCenter: async () => {
           throw new Error("principal binding must precede online authorization");
         },
       },

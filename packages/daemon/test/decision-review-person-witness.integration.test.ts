@@ -69,7 +69,7 @@ async function stageDecision(reviewId: string): Promise<ReviewStage> {
       bootstrap: {
         ...resolveRepoBootstrap({ rootDir, repoId, personId: "person-owner", displayName: "Owner" }, auth),
         actor: owner.actor,
-        keycloakAuthorization: owner.keycloakAuthorization,
+        identityAuthorization: owner.identityAuthorization,
       },
       defaultWriterEpochFence: {
         schema: "harness-writer-epoch-fence/v1",

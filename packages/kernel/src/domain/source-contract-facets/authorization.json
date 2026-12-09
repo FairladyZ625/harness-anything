@@ -62,6 +62,18 @@
         "order": 4
       },
       {
+        "id": "oidc-transport-failure",
+        "symbol": "packages/authorization/src/keycloak/transport-failure.ts#isAuthorizationTransportFailure",
+        "explain": "OIDC identity-authority network error classifier distinguishing transport reachability errors from policy denials.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/transport-failure.ts#isAuthorizationTransportFailure:6cb8696efd013270c65768fc607a6cb1",
+            "route": "packages/authorization/src/keycloak/transport-failure.ts#isAuthorizationTransportFailure"
+          }
+        ],
+        "order": 10
+      },
+      {
         "id": "permission-request-command",
         "symbol": "packages/authorization/src/keycloak-gui/PermissionRequestsTab.tsx#createPermissionRequestsTab.PermissionRequestsTab.decide",
         "explain": "PermissionRequestsService: Permission-request decision command handler; it sends a decision and does not compute eligibility.",

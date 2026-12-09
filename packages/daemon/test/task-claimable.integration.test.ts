@@ -99,7 +99,7 @@ test("fresh claimable query applies three scopes, live membership, task permissi
   const binding = {
       actor: { principal: { personId: "owner" }, executor: null },
       source: { kind: "node", nodeId: "node-a" } as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider: adapter,
           personId: "owner",
@@ -144,11 +144,11 @@ test("fresh claimable query applies three scopes, live membership, task permissi
   assert.equal(JSON.stringify(rows), before);
   const directory = await readEntityAssignmentDirectory("repo", "task/task-node", binding);
   assert.ok(directory.people.some((person) => person.personId === "owner"));
-  for (const session of [undefined, { ...binding.keycloakAuthorization.session, personId: "someone-else" }]) {
+  for (const session of [undefined, { ...binding.identityAuthorization.session, personId: "someone-else" }]) {
     await assert.rejects(
       readEntityAssignmentDirectory("repo", "task/task-node", {
         ...binding,
-        keycloakAuthorization: { ...binding.keycloakAuthorization, session },
+        identityAuthorization: { ...binding.identityAuthorization, session },
       }),
       { code: "authorization_denied" },
     );

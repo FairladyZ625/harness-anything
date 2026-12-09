@@ -465,11 +465,11 @@ export async function openRepoWriterCell(
   // Async work outlives its initiating RPC. Resolve the daemon's current local session at acceptance;
   // a device request must keep its own verified session and can never borrow this local one.
   const onlineBinding = async (binding: RepoCellBinding): Promise<RepoCellBinding> =>
-    input.keycloakSession
+    input.identitySession
       ? withOnlineRuntimeSession(
           binding,
-          () => input.keycloakSession!(input.rootDir),
-          input.keycloakCenter ? () => input.keycloakCenter!() : undefined,
+          () => input.identitySession!(input.rootDir),
+          input.authorizationCenter ? () => input.authorizationCenter!() : undefined,
         )
       : binding;
   const authorizeRuntimeAction = async (
@@ -501,10 +501,10 @@ export async function openRepoWriterCell(
     now,
     schedule,
     writeRuntime: recoveryWork.write,
-    ...(input.keycloakSession
+    ...(input.identitySession
       ? {
           localRecoveryBinding: async () =>
-            localOperatorBinding(await input.keycloakSession!(rootDir), input.defaultWriterEpochFence),
+            localOperatorBinding(await input.identitySession!(rootDir), input.defaultWriterEpochFence),
         }
       : {}),
     runtimeInstances: input.runtimeInstances,
@@ -512,7 +512,7 @@ export async function openRepoWriterCell(
     selectRuntimeInstance: input.selectRuntimeInstance,
     runtimeInstanceCapacities: input.runtimeInstanceCapacities,
     runtimeProviderHealth: input.runtimeProviderHealth,
-    keycloakCenter: input.keycloakCenter,
+    authorizationCenter: input.authorizationCenter,
     cloudRuntime: input.cloudRuntime,
     prepareLaunch: input.prepareRuntimeLaunch ?? unavailableRuntimeInstanceStore,
     ...(input.prepareCloudRelay ? { prepareCloudRelay: input.prepareCloudRelay } : {}),

@@ -119,7 +119,7 @@ test("provider fallback switches attempts, exhausts without blocking the task, a
       repoId: workspaceId("provider-fallback"),
       rootDir: canonicalRoot(root),
       ownerId: "provider-fallback",
-      keycloakSession: async () => binding.keycloakAuthorization.session,
+      identitySession: async () => binding.identityAuthorization.session,
       runtimeDaemonRoute: {
         userRoot,
         daemonId: "provider-fallback",
@@ -1171,7 +1171,7 @@ for (const recovery of ["reconcile", "adoption", "timer"] as const) {
         daemonId: "fallback-replay",
         endpoint: path.join(root, ".daemon-user", "daemon.sock"),
       },
-      keycloakSession: async () => binding.keycloakAuthorization.session,
+      identitySession: async () => binding.identityAuthorization.session,
       runtimeInstances: () => [instance, runtimeInstance("provider-reset-second")],
       prepareRuntimeLaunch: async (id, request) => ({
         definition: definition(id, request.model ?? `${id}-model`),
@@ -1258,7 +1258,7 @@ for (const recovery of ["reconcile", "adoption", "timer"] as const) {
             if (exhaustion && rejectPublication) throw interrupted;
             const receipt = await cell.runtimeIngress(
               { kind: "event", type, payload, opId, resultBody },
-              { ...eventBinding, keycloakAuthorization: binding.keycloakAuthorization },
+              { ...eventBinding, identityAuthorization: binding.identityAuthorization },
             );
             assert.ok(["applied", "no_changes"].includes(String(receipt.outcome)), JSON.stringify(receipt));
             return { receipt, ...(receipt.event ? { event: receipt.event } : {}) };

@@ -929,7 +929,7 @@ test(
             rootDir: canonicalRoot(root),
             ownerId,
             defaultWriterEpochFence,
-            keycloakSession: async () => oldBinding.keycloakAuthorization.session,
+            identitySession: async () => oldBinding.identityAuthorization.session,
             runtimeDaemonRoute: {
               userRoot: path.join(parent, "daemon-user"),
               daemonId: "runtime-re-adopt-test",
@@ -1354,7 +1354,7 @@ test(
             rootDir: canonicalRoot(root),
             ownerId,
             defaultWriterEpochFence,
-            keycloakSession: async () => oldBinding.keycloakAuthorization.session,
+            identitySession: async () => oldBinding.identityAuthorization.session,
             runtimeDaemonRoute: {
               userRoot: path.join(parent, "daemon-user"),
               daemonId: "runtime-re-adopt-test",

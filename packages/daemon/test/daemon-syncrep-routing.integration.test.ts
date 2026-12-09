@@ -66,7 +66,14 @@ test(
     let attemptedOpId: string | undefined;
     const requests: RepoWriterRequestV1[] = [];
     const cell = await openRepoCellProxy(
-      { repoId, rootDir, storage, ownerId: "s3", defaultWriterEpochFence: fence, keycloakCenter: policyTestCenter },
+      {
+        repoId,
+        rootDir,
+        storage,
+        ownerId: "s3",
+        defaultWriterEpochFence: fence,
+        authorizationCenter: policyTestCenter,
+      },
       {
         createWriterWorker: (url, options) => {
           const worker = new Worker(url, options),
@@ -100,7 +107,7 @@ test(
         rootDir: independentRoot,
         ownerId: "s3-independent",
         defaultWriterEpochFence: independentFence,
-        keycloakCenter: policyTestCenter,
+        authorizationCenter: policyTestCenter,
       }),
       independentBinding = { ...binding, writerEpochFence: independentFence, writerEpoch: independentFence.epoch };
     let inflight: Promise<unknown> | undefined;

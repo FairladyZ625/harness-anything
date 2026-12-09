@@ -30,7 +30,7 @@ import { fleetNodeClaimFixture } from "./fleet-node-claim.fixtures.ts";
 import { runCenterSwitchoverSlice1E2e } from "./center-switchover-e2e.fixture.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import { fleetHostWriterOptions } from "./fleet-store.fixture.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { localUserDaemonEndpoint, mkdirSecurely } from "../src/daemon-host/client/local-daemon-target.ts";
 import { readFleetEdgeConfig, writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";

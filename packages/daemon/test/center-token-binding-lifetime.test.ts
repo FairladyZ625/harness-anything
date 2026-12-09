@@ -60,9 +60,9 @@ test("a retained user-device binding uses its current session after token rotati
       retainAuthorization: () => () => undefined,
     };
 
-  assert.equal(typeof retained.keycloakAuthorization?.session?.currentAccessToken, "function");
+  assert.equal(typeof retained.identityAuthorization?.session?.currentAccessToken, "function");
   assert.equal("retainAuthorization" in structuredClone(serializableRepoCellBinding(retained)), false);
-  assert.deepEqual(serializableRepoCellBinding(retained).keycloakAuthorization, {
+  assert.deepEqual(serializableRepoCellBinding(retained).identityAuthorization, {
     session: {
       personId: "person_rotation",
       accessToken: "token-A",
@@ -94,7 +94,7 @@ test("a retained user-device binding uses its current session after token rotati
         t.diagnostic(
           JSON.stringify({
             action: "task-create",
-            centerBinding: typeof retained.keycloakAuthorization?.center,
+            centerBinding: typeof retained.identityAuthorization?.center,
             current: currentToken,
             centerCalls,
             requests,
@@ -113,14 +113,14 @@ test("a retained user-device binding uses its current session after token rotati
       borrowed += 1;
       throw new Error("must not borrow center authority");
     };
-    assert.equal((await evaluate({ ...retained, keycloakAuthorization: { center } })).outcome, "denied");
+    assert.equal((await evaluate({ ...retained, identityAuthorization: { center } })).outcome, "denied");
     assert.equal(
       (
         await evaluate({
           ...retained,
-          keycloakAuthorization: {
+          identityAuthorization: {
             center,
-            session: { ...retained.keycloakAuthorization!.session!, personId: "another-person" },
+            session: { ...retained.identityAuthorization!.session!, personId: "another-person" },
           },
         })
       ).outcome,
@@ -130,7 +130,7 @@ test("a retained user-device binding uses its current session after token rotati
       (
         await evaluateFleetAction({
           kind: "daemon-repo-register",
-          binding: { ...retained, keycloakAuthorization: { center } },
+          binding: { ...retained, identityAuthorization: { center } },
           actionId: "host-no-session",
           evaluatedAtCut: "test",
           fetchPort,
@@ -182,7 +182,7 @@ test("a local socket owner requires a user session for repository work", async (
 
   assert.equal(local.actor.principal.personId, `local-user-${ownerUid}`);
   assert.equal(local.daemonSocketOwner, true);
-  assert.equal(local.keycloakAuthorization, undefined);
+  assert.equal(local.identityAuthorization, undefined);
   assert.equal(repoDecision.outcome, "denied");
   assert.deepEqual(repoDecision.bindingsUsed, []);
   // dec_F01770FD0DCF72683B7C4C7A47/CH5 and the owner ruling: socket ownership is not a user session.
@@ -205,7 +205,7 @@ test("a local socket owner requires a user session for repository work", async (
     bindDaemonPrincipal("/unused", {
       transportKind: "unix-socket",
       unixSocketOwnerBoundary: { ownerUid, source: "unix-socket-filesystem-owner-boundary" },
-      keycloakCenter: async () => {
+      authorizationCenter: async () => {
         throw new Error("no principal may borrow center authority");
       },
     }),
@@ -222,7 +222,7 @@ test("a local socket owner requires a user session for repository work", async (
     bindDaemonPrincipal("/unused", {
       transportKind: "fleet-tls",
       nodePrincipal: { nodeId: "node-no-session", personId: "person-owner" },
-      keycloakCenter: async () => {
+      authorizationCenter: async () => {
         throw new Error("fleet transport must not borrow center authorization");
       },
     }),

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import { openPeer, readFleetLoginAuthorityClient } from "../src/daemon-host/fleet/peer.ts";
+import { AUTHORITY_CLIENT_ID_FIELD } from "../src/daemon-host/authorization-provider.ts";
 import { readEdgeRepository, withEdgeReadModel } from "../src/daemon-host/fleet-edge-task-read.ts";
 import { fleetFixture, replicaQuota } from "./fleet-tls-session.fixture.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
@@ -132,7 +133,11 @@ test("fresh device approval revokes its prior consent before returning login aut
   const read = (peer: typeof a) =>
     peer.request({ schema: "fleet.repo.metadata.get/v1", messageId: peer.messageId(), repoId: fixture.subject.repoId });
   assert.equal((await read(a)).schema, "fleet.repo.metadata.result/v1");
-  const authority = await readFleetLoginAuthorityClient({ ...connect(fixture.subject.nodeId), resetSession: true });
+  const authority = await readFleetLoginAuthorityClient({
+    ...connect(fixture.subject.nodeId),
+    resetSession: true,
+    authorityClientField: AUTHORITY_CLIENT_ID_FIELD,
+  });
   assert.equal(authority.clientId, `harness-node-${fixture.subject.nodeId}`);
   await assert.rejects(read(a), { code: "human_confirmation_required" });
   assert.equal((await read(b)).schema, "fleet.repo.metadata.result/v1");

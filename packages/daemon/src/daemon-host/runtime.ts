@@ -349,7 +349,7 @@ export async function startDaemon(input: {
       writeQueues: () => host?.writeQueues() ?? [],
     });
     const authenticateExecutionPrincipal = (credential: string) =>
-      authenticateRuntimeExecutionPrincipal(() => host!.identityCenter(), credential);
+      authenticateRuntimeExecutionPrincipal(() => host!.sessionCenter(), credential);
     host = await observation.withDaemonObservation(diagnostics.observer, () =>
       openDaemonHost({
         ...input,

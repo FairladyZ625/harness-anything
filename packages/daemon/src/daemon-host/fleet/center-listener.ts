@@ -1,3 +1,4 @@
+import { AUTHORIZATION_UNAVAILABLE_CODE } from "../authorization-provider.ts";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { fleetVersionWarningMessages } from "@harness-anything/application/internal/queries/fleet-version-warning-read.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -150,7 +151,7 @@ const FLEET_NODE_ACTIVE_UPLOADS = 16;
 const isReadAuthorizationFault = (code: string | null): code is string => {
   // prettier-ignore
   return code !== null &&
-    ["authentication_required", "authorization_denied", "keycloak_unavailable", "projection_pending"].includes(
+    ["authentication_required", "authorization_denied", AUTHORIZATION_UNAVAILABLE_CODE, "projection_pending"].includes(
       code,
     );
 };
@@ -935,7 +936,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     auth = writerAuth;
   const versionWarnings = new Map<string, string>();
   // Every frame after the hello belongs to one TLS session, and that session's hello named the
-  // interactive client Keycloak minted its human token under. Carrying it here means each branch
+  // interactive client Identity minted its human token under. Carrying it here means each branch
   // inherits the session's client instead of re-deriving one per frame (the center audits `azp`).
   const nodeContext = async (nodeId: string, repoId: string, accessToken?: string) => {
     const node = { nodeId, repoId, accessToken };

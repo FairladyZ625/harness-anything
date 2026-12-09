@@ -34,7 +34,7 @@ import {
   type RuntimeProcessEventV1,
   type RuntimeWriteTurnTiming,
   type SerializableRepoCellBindingV1,
-  type SerializableKeycloakAuthorization,
+  type SerializableIdentityAuthorization,
 } from "./repo-writer-protocol.ts";
 import type { LiveDescendantProbeResult, RuntimeProcess } from "./runtime-spawn.ts";
 import {
@@ -189,18 +189,21 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           bootstrap: config.bootstrap
             ? {
                 ...config.bootstrap,
-                keycloakAuthorization: config.bootstrap.keycloakAuthorization
-                  ? reviveKeycloakAuthorization(
-                      config.bootstrap.keycloakAuthorization,
+                identityAuthorization: config.bootstrap.identityAuthorization
+                  ? reviveIdentityAuthorization(
+                      config.bootstrap.identityAuthorization,
                       () => asyncCapability("currentAccessToken", null) as Promise<string>,
                       (rejectedAccessToken) =>
                         reviveCenterCredential(
-                          asyncCapability("keycloakCenter", rejectedAccessToken ?? null) as Promise<
-                            Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["keycloakCenter"]>>>, "provider">
+                          asyncCapability("authorizationCenter", rejectedAccessToken ?? null) as Promise<
+                            Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>, "provider">
                           >,
                           (token) =>
-                            asyncCapability("keycloakCenter", token ?? null) as Promise<
-                              Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["keycloakCenter"]>>>, "provider">
+                            asyncCapability("authorizationCenter", token ?? null) as Promise<
+                              Omit<
+                                Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>,
+                                "provider"
+                              >
                             >,
                         ),
                     )
@@ -260,20 +263,20 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
                 ) => syncCapability<string[]>("runtimeInstanceScheduling", { operation: "select", input: selection }),
               }
             : {}),
-          ...(bootstrap.capabilities.keycloakSession
+          ...(bootstrap.capabilities.identitySession
             ? {
-                keycloakSession: (rootDir: string) =>
-                  asyncCapability("keycloakSession", rootDir) as ReturnType<
-                    NonNullable<RepoCellOpenInput["keycloakSession"]>
+                identitySession: (rootDir: string) =>
+                  asyncCapability("identitySession", rootDir) as ReturnType<
+                    NonNullable<RepoCellOpenInput["identitySession"]>
                   >,
               }
             : {}),
-          ...(bootstrap.capabilities.keycloakCenter
+          ...(bootstrap.capabilities.authorizationCenter
             ? {
-                keycloakCenter: (rejectedAccessToken) =>
+                authorizationCenter: (rejectedAccessToken) =>
                   (
-                    asyncCapability("keycloakCenter", rejectedAccessToken ?? null) as ReturnType<
-                      NonNullable<RepoCellOpenInput["keycloakCenter"]>
+                    asyncCapability("authorizationCenter", rejectedAccessToken ?? null) as ReturnType<
+                      NonNullable<RepoCellOpenInput["authorizationCenter"]>
                     >
                   ).then((data) => ({
                     ...data,
@@ -281,7 +284,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
                       { ...centerCredentialFor(data), resourceServerClientId: "harness-center" },
                       undefined,
                       async (token) =>
-                        ((await asyncCapability("keycloakCenter", token)) as { accessToken: string }).accessToken,
+                        ((await asyncCapability("authorizationCenter", token)) as { accessToken: string }).accessToken,
                     ),
                   })),
               }
@@ -503,16 +506,16 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
           () => asyncCapability("currentAccessToken", request.requestId) as Promise<string>,
           (rejectedAccessToken) =>
             reviveCenterCredential(
-              asyncCapability("keycloakCenter", rejectedAccessToken ?? null) as Promise<
-                Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["keycloakCenter"]>>>, "provider">
+              asyncCapability("authorizationCenter", rejectedAccessToken ?? null) as Promise<
+                Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>, "provider">
               >,
               (token) =>
-                asyncCapability("keycloakCenter", token ?? null) as Promise<
-                  Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["keycloakCenter"]>>>, "provider">
+                asyncCapability("authorizationCenter", token ?? null) as Promise<
+                  Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>, "provider">
                 >,
             ),
         );
-        if (binding?.keycloakAuthorization?.session?.currentAccessToken)
+        if (binding?.identityAuthorization?.session?.currentAccessToken)
           Object.assign(binding, {
             retainAuthorization: () => {
               notify("retainCurrentAccessToken", request.requestId);
@@ -783,7 +786,7 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     binding: SerializableRepoCellBindingV1 | undefined,
     descriptor: SerializableRepoCellBindingV1["writerEpochFence"] | null,
     currentAccessToken: () => Promise<string>,
-    currentCenter: NonNullable<RepoCellOpenInput["keycloakCenter"]>,
+    currentCenter: NonNullable<RepoCellOpenInput["authorizationCenter"]>,
   ): RepoCellBinding | undefined {
     if (!binding) return undefined;
     if (descriptor) trackWriterEpochDescriptor(descriptor);
@@ -793,8 +796,8 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
       throw new Error("writer epoch descriptor changed in transit");
     return {
       ...binding,
-      keycloakAuthorization: binding.keycloakAuthorization
-        ? reviveKeycloakAuthorization(binding.keycloakAuthorization, currentAccessToken, currentCenter)
+      identityAuthorization: binding.identityAuthorization
+        ? reviveIdentityAuthorization(binding.identityAuthorization, currentAccessToken, currentCenter)
         : undefined,
       ...(descriptor
         ? { withWriterEpochFence: <T>(operation: () => T) => withWriterEpochFenceDescriptor(descriptor, operation) }
@@ -802,11 +805,11 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     };
   }
 
-  function reviveKeycloakAuthorization(
-    credential: SerializableKeycloakAuthorization,
+  function reviveIdentityAuthorization(
+    credential: SerializableIdentityAuthorization,
     currentAccessToken: () => Promise<string>,
-    currentCenter: NonNullable<RepoCellOpenInput["keycloakCenter"]>,
-  ): NonNullable<RepoCellBinding["keycloakAuthorization"]> {
+    currentCenter: NonNullable<RepoCellOpenInput["authorizationCenter"]>,
+  ): NonNullable<RepoCellBinding["identityAuthorization"]> {
     const { session, center } = credential;
     const revivedCenter = center ? { center: currentCenter } : {};
     if (!session) return revivedCenter;
@@ -826,11 +829,11 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
 
   /** Recreate the provider after a capability crosses the worker boundary as plain data. */
   async function reviveCenterCredential(
-    credential: Promise<Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["keycloakCenter"]>>>, "provider">>,
+    credential: Promise<Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>, "provider">>,
     refresh: (
       rejectedAccessToken?: string,
-    ) => Promise<Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["keycloakCenter"]>>>, "provider">>,
-  ): Promise<Awaited<ReturnType<NonNullable<RepoCellOpenInput["keycloakCenter"]>>>> {
+    ) => Promise<Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>, "provider">>,
+  ): Promise<Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>> {
     const data = await credential;
     return {
       ...data,

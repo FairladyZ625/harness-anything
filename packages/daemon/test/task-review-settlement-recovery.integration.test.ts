@@ -49,7 +49,7 @@ for (const registeredByWorker of [true, false]) {
         if (registeredByWorker) {
           const binding = reviewerExecutionBinding(runtimeSessionId, dispatchId),
             executionPrincipal = await readRuntimeExecutionPrincipal(
-              await binding.keycloakAuthorization.center(),
+              await binding.identityAuthorization.center(),
               dispatchId,
             );
           const registered = await f

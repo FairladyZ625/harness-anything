@@ -9,7 +9,7 @@ import path from "node:path";
 import test from "node:test";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { createIdentityManagement, createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { managedRbacVersions } from "@harness-anything/authorization/keycloak/managed-rbac-service";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
@@ -371,11 +371,11 @@ test("local socket owner recovers a managed listener whose private key was delet
     };
     const selfSignedPem = readFileSync(selfSignedConfig.listener.certificateFile, "utf8");
     assert.equal(
-      oidcCenterSelections(userRoot).read()?.authority.browserUrl,
+      daemonOidcCenterSelections(userRoot).read()?.authority.browserUrl,
       `https://center.example.test:${recoveredPort}`,
     );
     assert.equal(
-      oidcCenterSelections(userRoot).read()?.authority.certificate,
+      daemonOidcCenterSelections(userRoot).read()?.authority.certificate,
       selfSignedPem,
       "recovered center selection carries the new listener certificate immediately",
     );
@@ -419,7 +419,7 @@ test("local socket owner recovers a managed listener whose private key was delet
       assert.notEqual(diskCert, "corrupted-pem\n");
       const authority = oidc.discovery("edge-node");
       assert.equal(authority?.url, `https://center.example.test:${repairedPort}`);
-      const selection = oidcCenterSelections(userRoot).read(rootDir);
+      const selection = daemonOidcCenterSelections(userRoot).read(rootDir);
       assert.equal(selection?.authority.browserUrl, `https://center.example.test:${repairedPort}`);
       return { diskCert, authority, selection, repairedConfig };
     });
@@ -439,8 +439,8 @@ test("local socket owner recovers a managed listener whose private key was delet
     );
     assert.equal(loopbackRecovered.ok, true);
     assert.equal(loopbackRecovered.listener, null);
-    assert.equal(oidcCenterSelections(userRoot).read(rootDir)?.authority.certificate, undefined);
-    assert.equal(oidcCenterSelections(userRoot).read(rootDir)?.authority.url, "http://127.0.0.1:1");
+    assert.equal(daemonOidcCenterSelections(userRoot).read(rootDir)?.authority.certificate, undefined);
+    assert.equal(daemonOidcCenterSelections(userRoot).read(rootDir)?.authority.url, "http://127.0.0.1:1");
     assert.equal((await host.manageRbac({ operation: "health" }, auth)).ready, true);
 
     // Once recovered and an administrator exists, non-broken listener-set enforces OIDC access-admin again.
@@ -819,7 +819,7 @@ test("post-commit authority sync failures defer cleanly without RPC error or mem
     await oidc.status(rootDir);
     assert.equal(oidc.discovery("edge-node")?.url, `https://center-1.example.test:${port1}`);
     assert.equal(
-      oidcCenterSelections(userRoot).read(rootDir)?.authority.browserUrl,
+      daemonOidcCenterSelections(userRoot).read(rootDir)?.authority.browserUrl,
       `https://center-1.example.test:${port1}`,
     );
 
@@ -847,8 +847,8 @@ test("post-commit authority sync failures defer cleanly without RPC error or mem
       assert.equal(writeDeferred.authoritySync?.ok, false);
       assert.equal(writeDeferred.authoritySync?.pending, true);
       assert.equal(oidc.discovery("edge-node")?.url, `https://center-2.example.test:${port2}`);
-      assert.equal(oidcCenterSelections(userRoot).read(rootDir), undefined);
-      const selector = oidcCenterSelections(userRoot);
+      assert.equal(daemonOidcCenterSelections(userRoot).read(rootDir), undefined);
+      const selector = daemonOidcCenterSelections(userRoot);
       assert.throws(() =>
         selector.write(rootDir, {
           issuer: `https://center-2.example.test:${port2}/realms/harness`,
@@ -861,7 +861,7 @@ test("post-commit authority sync failures defer cleanly without RPC error or mem
       await oidc.status(rootDir);
       assert.equal(oidc.discovery("edge-node")?.url, `https://center-2.example.test:${port2}`);
       assert.equal(
-        oidcCenterSelections(userRoot).read(rootDir)?.authority.browserUrl,
+        daemonOidcCenterSelections(userRoot).read(rootDir)?.authority.browserUrl,
         `https://center-2.example.test:${port2}`,
       );
     }

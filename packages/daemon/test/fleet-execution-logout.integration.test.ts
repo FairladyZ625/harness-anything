@@ -17,7 +17,8 @@ import {
   runFleetRuntimeEventClient,
   runFleetWriteClient,
 } from "../src/daemon-host/fleet/peer.ts";
-import { IdentitySessionPort, keycloakSessionStore, signInAt } from "./keycloak.fixtures.ts";
+import { identitySessionStore, signInAt } from "./keycloak.fixtures.ts";
+import { createIdentitySession as IdentitySessionPort } from "../src/daemon-host/identity-session.ts";
 import { fleetFixture, git, localAuthFixture } from "./fleet-runtime-recovery.fixtures.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { spawnCli } from "./fixtures/runtime-ingress.ts";
@@ -93,7 +94,7 @@ test(
         undefined,
         loginAuthorityUrl,
         (auth) => IdentitySessionPort(path.join(f.root, "user")).bind(auth),
-        (credential) => authenticateRuntimeExecutionPrincipal(() => f.host.identityCenter(), credential),
+        (credential) => authenticateRuntimeExecutionPrincipal(() => f.host.sessionCenter(), credential),
       ),
       repoId = f.subject.repoId,
       taskId = f.subject.taskId;
@@ -143,7 +144,7 @@ test(
       f.owners.keycloak.endInteractiveSession(session.accessToken);
       const accessToken = `approved-${nodeId}-${++loginVersion}`;
       f.owners.keycloak.interactiveSession(session.personId, nodeId, loginAuthorityUrl, accessToken);
-      keycloakSessionStore(userRoot, loginIssuer).write(JSON.stringify({ ...session, accessToken }));
+      identitySessionStore(userRoot, loginIssuer).write(JSON.stringify({ ...session, accessToken }));
       deviceAccessTokens.set(nodeId, accessToken);
     };
     const peer = {
@@ -183,7 +184,7 @@ test(
   `,
     );
     f.owners.keycloak.interactiveSession("person-owner", f.subject.nodeId, loginAuthorityUrl);
-    keycloakSessionStore(userRoot, loginIssuer).write(
+    identitySessionStore(userRoot, loginIssuer).write(
       JSON.stringify({
         schema: "harness-oidc-session/v3",
         issuer: loginIssuer,
@@ -317,7 +318,7 @@ test(
     applyFleetMirrorCut(viewRoot, repoId, edgeRoot, "pull");
     const initialLocalRead = await cli(["task", "show", taskId]);
     assert.equal(initialLocalRead.outcome, "applied", JSON.stringify(initialLocalRead));
-    const initialDeviceSession = keycloakSessionStore(userRoot, loginIssuer).read()!;
+    const initialDeviceSession = identitySessionStore(userRoot, loginIssuer).read()!;
     const edgeLogout = await rpc("daemon.rbac.manage", { operation: "logout", rootDir: edgeRoot });
     assert.equal(edgeLogout.ok, true, JSON.stringify(edgeLogout));
     const logout = await IdentitySessionPort(path.join(f.root, "user")).logout();
@@ -451,7 +452,7 @@ test(
     f.setOwner("person-other");
     // dec_F01770FD0DCF72683B7C4C7A47: the previous owner's session ends at transfer.
     f.owners.keycloak.endInteractiveSession(
-      JSON.parse(keycloakSessionStore(userRoot, loginIssuer).read()!).accessToken,
+      JSON.parse(identitySessionStore(userRoot, loginIssuer).read()!).accessToken,
     );
     const reassigned = await cli(["task", "progress", "append", taskId, "--text", "Owner was reassigned."]);
     assert.equal(reassigned.outcome, "op_rejected", JSON.stringify(reassigned));
@@ -460,7 +461,7 @@ test(
     const restoredAccessToken = `approved-after-owner-return-${config.nodeId}`;
     deviceAccessTokens.set(config.nodeId, restoredAccessToken);
     f.owners.keycloak.interactiveSession("person-owner", config.nodeId, loginAuthorityUrl, restoredAccessToken);
-    keycloakSessionStore(userRoot, loginIssuer).write(
+    identitySessionStore(userRoot, loginIssuer).write(
       JSON.stringify({ ...restoredSession, accessToken: restoredAccessToken }),
     );
     f.owners.keycloak.interactiveSession("person-owner", config.nodeId, loginAuthorityUrl, restoredAccessToken);
@@ -521,7 +522,7 @@ test(
       createConvenienceLinks: false,
     });
     f.owners.keycloak.interactiveSession("person-owner", "node-slow", loginAuthorityUrl);
-    keycloakSessionStore(reviewUser, loginIssuer).write(
+    identitySessionStore(reviewUser, loginIssuer).write(
       JSON.stringify({
         schema: "harness-oidc-session/v3",
         issuer: loginIssuer,
@@ -621,7 +622,7 @@ test(
     };
     assert.equal(reviewProviderConfig.mode, "external");
     assert.equal(reviewProviderConfig.url, undefined, "the edge needs a provider selector, not center configuration");
-    const savedReviewSession = keycloakSessionStore(reviewUser, loginIssuer).read()!;
+    const savedReviewSession = identitySessionStore(reviewUser, loginIssuer).read()!;
     assert.equal((await reviewRpc("daemon.rbac.manage", { operation: "logout", rootDir: reviewRoot })).ok, true);
     await IdentitySessionPort(path.join(f.root, "user")).logout();
     const reviewCli = async (args: string[]) => {
@@ -741,7 +742,7 @@ test(
       loginTarget: edgeRoot,
     };
     f.owners.keycloak.interactiveSession("person-owner", f.subject.nodeId, loginAuthorityUrl, ownerSession.accessToken);
-    keycloakSessionStore(userRoot, loginIssuer).write(JSON.stringify(ownerSession));
+    identitySessionStore(userRoot, loginIssuer).write(JSON.stringify(ownerSession));
     const closeout = path.join(edgeRoot, "harness/tasks/task-fleet-fleet/closeout.md");
     writeFileSync(
       closeout,
@@ -844,7 +845,7 @@ test(
     assert.equal(s2.task.status, "in_review", "amend preserves the already forwarded review stage");
     deviceAccessTokens.set("node-slow", "owner-return-node-slow");
     f.owners.keycloak.interactiveSession("person-owner", "node-slow", loginAuthorityUrl, "owner-return-node-slow");
-    keycloakSessionStore(reviewUser, loginIssuer).write(
+    identitySessionStore(reviewUser, loginIssuer).write(
       JSON.stringify({ ...ownerSession, accessToken: "owner-return-node-slow", loginTarget: reviewRoot }),
     );
     writeFileSync(path.join(f.root, `${reviewRuntime}.finish`), "finish");
@@ -928,7 +929,7 @@ test(
     );
     assert.ok(reviewEnv.HARNESS_EXECUTION_CREDENTIAL);
     assert.notEqual(reviewEnv.HARNESS_EXECUTION_CREDENTIAL, oldSecret);
-    const s2DeviceSession = keycloakSessionStore(reviewUser, loginIssuer).read()!;
+    const s2DeviceSession = identitySessionStore(reviewUser, loginIssuer).read()!;
     assert.equal((await reviewRpc("daemon.rbac.manage", { operation: "logout", rootDir: reviewRoot })).ok, true);
     await IdentitySessionPort(path.join(f.root, "user")).logout();
     assert.equal((await reviewCli(["task", "show", taskId])).code, "authentication_required");

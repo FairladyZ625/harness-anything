@@ -782,7 +782,7 @@
     ],
     "task-submit": [
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:162cecb9cc5aa00e075bc6aef2aee891",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:2b6f21e12766ffd10f38deff13e15b9a",
         "route": "task-submit",
         "role": "support",
         "order": 10
@@ -800,22 +800,22 @@
         "order": 6
       },
       {
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:6e1df6fd8099c46bccd427ea3a0fc0d6",
+        "route": "task-submit",
+        "role": "support",
+        "order": 11
+      },
+      {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:7cbba593ffc359331cd3f1deabcb0574",
         "route": "task-submit",
         "role": "support",
         "order": 9
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:90f9e763b64833b8393ba39acb9cf3cf",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:bcca4145e6e759303bfc19a8c3711748",
         "route": "task-submit",
         "role": "support",
         "order": 8
-      },
-      {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:c187b04986c00aa822e3826ac9361f52",
-        "route": "task-submit",
-        "role": "support",
-        "order": 11
       },
       {
         "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#requiredPublishedGitCommit:b2efaf2976ac33398307c3c8b6d8bdb0",

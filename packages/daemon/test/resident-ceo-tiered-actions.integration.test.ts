@@ -1146,7 +1146,7 @@ test(
           daemonId: "pr2-ttl",
           endpoint: path.join(root, ".daemon.sock"),
         },
-        keycloakSession: async () => owner.keycloakAuthorization.session as never,
+        identitySession: async () => owner.identityAuthorization.session as never,
         runtimeInstances: () => [makeInstance("agy-main", "agy")],
         prepareRuntimeLaunch: (instanceId, request) => ({
           definition: makeDefinition(instanceId, "agy"),

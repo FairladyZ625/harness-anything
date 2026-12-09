@@ -76,7 +76,7 @@ export function withPolicyGroup<T extends { readonly actor: ActorIdentity }>(bin
   }
   return {
     ...binding,
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider,
         personId,

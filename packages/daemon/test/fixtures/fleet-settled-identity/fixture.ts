@@ -13,7 +13,8 @@ import { authenticateRuntimeExecutionPrincipal } from "../../../src/daemon-host/
 import { startDaemon } from "../../../src/daemon-host/runtime.ts";
 import { fleetFixture, git } from "../../fleet-runtime-recovery.fixtures.ts";
 import { fleetHostWriterOptions } from "../../fleet-store.fixture.ts";
-import { IdentitySessionPort, keycloakSessionStore } from "../../keycloak.fixtures.ts";
+import { identitySessionStore } from "../../keycloak.fixtures.ts";
+import { createIdentitySession as IdentitySessionPort } from "../../../src/daemon-host/identity-session.ts";
 import { catchUpReplica } from "../../replica-catch-up.fixture.ts";
 import { registerBootstrappedDaemonRepo } from "../../repo-settings.fixture.ts";
 import { spawnCli } from "../runtime-ingress.ts";
@@ -111,7 +112,7 @@ export async function settledIdentityFixture(t: TestContext, label: string) {
       nodeOwner: f.owners.nodeOwner,
       verifyHuman: f.owners.verifyHuman,
       authenticateExecutionPrincipal: (credential) =>
-        authenticateRuntimeExecutionPrincipal(() => f.host.identityCenter(), credential),
+        authenticateRuntimeExecutionPrincipal(() => f.host.sessionCenter(), credential),
       loginAuthority: (nodeId) => ({ url: loginAuthorityUrl, realm: "harness", clientId: `harness-node-${nodeId}` }),
     }),
   );
@@ -149,7 +150,7 @@ export async function settledIdentityFixture(t: TestContext, label: string) {
     JSON.stringify({ schema: "harness-managed-rbac/v1", mode: "external" }),
   );
   const issuer = `${loginAuthorityUrl}/realms/harness`;
-  keycloakSessionStore(userRoot, issuer).write(
+  identitySessionStore(userRoot, issuer).write(
     JSON.stringify({
       schema: "harness-oidc-session/v3",
       issuer,

@@ -2,7 +2,7 @@ import { consumeKnownError, readDaemonRegistry, type FleetDeviceLoginNotice } fr
 import type { DaemonHostApiContext } from "./daemon-host-context.ts";
 import { hostCodedError } from "./daemon-host-errors.ts";
 import {
-  keycloakNodeRegistry,
+  identityNodeRegistry,
   prepareFleetCenterAdmission,
   startFleetCenterAdmission,
 } from "./fleet-center-admission.ts";
@@ -57,7 +57,7 @@ export async function restoreSavedFleetCenter(
         ),
         payload: config,
         nodes: {
-          ...keycloakNodeRegistry(hostContext.keycloakCenter),
+          ...identityNodeRegistry(hostContext.authorizationCenter),
           loginAuthority: (nodeId) => oidc.discovery(nodeId),
           ...(oidc.revokeDeviceSessions && {
             revokeDeviceSessions: (nodeId: string) => oidc.revokeDeviceSessions!(nodeId),

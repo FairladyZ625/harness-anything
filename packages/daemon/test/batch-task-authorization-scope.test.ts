@@ -132,7 +132,7 @@ test("50-task batch on a 1,377-deep parentTaskId chain uses 1 IPC call and O(1) 
   const binding: RepoCellBinding = {
     actor: { principal: { personId: "person-soak" }, executor: null },
     source: "local",
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider,
         personId: "person-soak",
@@ -235,7 +235,7 @@ test("mixed Work ancestors allow shared authorized Work in O(1) evaluations and 
   const binding: RepoCellBinding = {
     actor: { principal: { personId: "person-work-a" }, executor: null },
     source: "local",
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider,
         personId: "person-work-a",
@@ -306,7 +306,7 @@ test("preserves explicit per-task deny on custom providers without authorizePers
   let validateCalls = 0;
   const evaluatedRefs: string[] = [];
   const deniedTaskId = "task_custom_0475";
-  const customProvider: NonNullable<NonNullable<RepoCellBinding["keycloakAuthorization"]>["session"]>["provider"] = {
+  const customProvider: NonNullable<NonNullable<RepoCellBinding["identityAuthorization"]>["session"]>["provider"] = {
     policyRef: "custom-deny-policy@1",
     authority: "custom",
     deniedReasonCode: "custom_denied",
@@ -334,7 +334,7 @@ test("preserves explicit per-task deny on custom providers without authorizePers
   const binding: RepoCellBinding = {
     actor: { principal: { personId: "person-custom" }, executor: null },
     source: "local",
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider: customProvider,
         personId: "person-custom",
@@ -405,7 +405,7 @@ test("metadata-only cell fallback batches frontier lookups instead of O(N*depth)
   const binding: RepoCellBinding = {
     actor: { principal: { personId: "person-leaf" }, executor: null },
     source: "local",
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         provider,
         personId: "person-leaf",

@@ -59,7 +59,7 @@ async function withRepository(run) {
           rootDir,
           ownerId: "journey",
           now: clock,
-          keycloakCenter: policyTestCenter,
+          authorizationCenter: policyTestCenter,
           defaultWriterEpochFence: fence,
         },
         lock,

@@ -2,7 +2,7 @@
   "sources": {
     "daemon-local-state": [
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-edge-join.ts#EdgeJoinAdminService.create.created:1874b66fb2ac777640afed2740f57f8e",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-edge-join.ts#EdgeJoinAdminService.create.created:94681acbbd233927b764112bfc30cd06",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "packages/daemon/src/daemon-host/fleet/edge-join.ts#createEdgeJoinStore.create",

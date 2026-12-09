@@ -222,7 +222,7 @@ test("Task execution rejects with the exact Action criterion and performs no rej
 
     const deniedBinding = {
       ...owner,
-      keycloakAuthorization: undefined,
+      identityAuthorization: undefined,
       authorizationBindingMode: "declared" as const,
     };
     const denied = await assertRejectedWithoutMutation(
@@ -257,7 +257,7 @@ test("holding every action in Keycloak does not lift self-review, lease, or huma
       return {
         actor: { principal: { personId }, executor: { kind: "agent" as const, id: executorId } },
         source: "local" as const,
-        keycloakAuthorization: {
+        identityAuthorization: {
           session: {
             personId,
             accessToken: `token-${personId}`,

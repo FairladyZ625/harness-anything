@@ -22,7 +22,7 @@ async function openInProcessHostingCell(input: Parameters<typeof openRepoWriterC
     runtimeInstances: input.runtimeInstances?.(),
   });
   return openRepoWriterCell(
-    { keycloakCenter: policyTestCenter, ...input, defaultWriterEpochFence: fence },
+    { authorizationCenter: policyTestCenter, ...input, defaultWriterEpochFence: fence },
     await acquireWorkspaceLock(input.rootDir),
   );
 }

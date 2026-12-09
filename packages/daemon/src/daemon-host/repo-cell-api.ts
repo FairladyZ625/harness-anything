@@ -1060,7 +1060,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
             action.type !== "runtime_session_started" &&
             action.type !== "runtime_session_cancelled"))
       ) {
-        const centerAuthority = authorizedBinding.keycloakAuthorization?.center;
+        const centerAuthority = authorizedBinding.identityAuthorization?.center;
         if (!centerAuthority)
           throw context.cellCodedError("execution_credential_rejected", "Execution authority is unavailable.");
         // Host/owner exit & archive settlement for an admitted dispatch must continue even after
@@ -1115,7 +1115,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
           executionRole !== null &&
           typeof authorizedBinding.source === "object" &&
           authorizedBinding.source.kind === "node" &&
-          authorizedBinding.keycloakAuthorization?.center
+          authorizedBinding.identityAuthorization?.center
             ? {
                 personId: dispatch.actor.principal.personId,
                 repoId: context.input.repoId,
@@ -1149,7 +1149,7 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
             now: context.now(),
           });
         const executionCredential = execution
-          ? await issueRuntimeExecutionCredential(await authorizedBinding.keycloakAuthorization!.center!(), execution)
+          ? await issueRuntimeExecutionCredential(await authorizedBinding.identityAuthorization!.center!(), execution)
           : undefined;
         return {
           schema: "command-receipt/v2",

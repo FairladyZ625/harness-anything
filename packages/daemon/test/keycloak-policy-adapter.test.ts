@@ -18,7 +18,7 @@ import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak"
 import {
   authorizeRepoCellAction,
   evaluateRepoCellAction,
-  evaluateKeycloakPerson,
+  evaluateIdentityPerson,
 } from "../src/daemon-host/repo-cell-authorization.ts";
 import { fakeKeycloak } from "./keycloak.fixtures.ts";
 
@@ -442,7 +442,7 @@ test("RepoCell online evaluation uses the authenticated token and asks for the r
     binding = {
       actor: { principal: { personId: "person-a" }, executor: null },
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId: "person-a",
@@ -499,7 +499,7 @@ test("Task pin scope cannot authorize a non-Task EntityRef", async () => {
     binding = {
       actor: { principal: { personId: "person-pin-scope" }, executor: null },
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId: "person-pin-scope",
@@ -596,7 +596,7 @@ test("synchronous RepoCell authorization does not fall back to roster for a mism
       binding: {
         actor: { principal: { personId: "person-keycloak" }, executor: null },
         source: "local",
-        keycloakAuthorization: {
+        identityAuthorization: {
           session: {
             personId: "person-keycloak",
             accessToken: "user-token",
@@ -909,8 +909,8 @@ test("center policy evaluates the matching live session once and can still deny 
       };
     },
     authenticatedSession = { ...session, provider },
-    evaluate = (credential: Parameters<typeof evaluateKeycloakPerson>[0]["credential"]) =>
-      evaluateKeycloakPerson({
+    evaluate = (credential: Parameters<typeof evaluateIdentityPerson>[0]["credential"]) =>
+      evaluateIdentityPerson({
         credential,
         personId: "person-center",
         action: "task-create",
@@ -965,7 +965,7 @@ test("center policy rejects a session after its current user token is rejected",
       center: async () => ({ ...config, accessToken: "admin-token", provider }),
     },
     evaluate = () =>
-      evaluateKeycloakPerson({
+      evaluateIdentityPerson({
         credential,
         personId: "person-live-token",
         action: "task-create",
@@ -1014,7 +1014,7 @@ test("center policy reuses a valid JWT user token check", async () => {
       center: async () => ({ ...config, accessToken: "admin-token", provider }),
     },
     evaluate = () =>
-      evaluateKeycloakPerson({
+      evaluateIdentityPerson({
         credential,
         personId: "person-jwt-token",
         action: "task-create",
@@ -1040,7 +1040,7 @@ test("center policy rejects an expired JWT before center evaluation", async () =
       return keycloak.fetch(url, init);
     },
     provider = new KeycloakPolicyAdapter(config, fetchPort),
-    decision = await evaluateKeycloakPerson({
+    decision = await evaluateIdentityPerson({
       credential: {
         session: {
           provider,
@@ -1198,7 +1198,7 @@ test("two runtime Artifact kinds authorize on their own scope and deny the other
     binding = {
       actor: { principal: { personId: "person-artifact-scope" }, executor: null },
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId: "person-artifact-scope",

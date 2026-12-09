@@ -103,9 +103,9 @@ export interface DaemonHostRegistryContext extends HostMaps, DaemonHostAdmission
   readonly decisionPointExecutorFor: (repoId: string, rootDir: string) => ReturnType<typeof openDecisionPointExecutor>;
   readonly runtimeDaemonRoute: RuntimeDaemonRoute;
   readonly fleetCursorSecret?: () => string | Buffer | Uint8Array | undefined;
-  readonly identityCenter?: import("@harness-anything/kernel").IdentitySessionPort["center"];
-  readonly keycloakCenter: import("./transport/auth-context.ts").KeycloakCenterAuthority;
-  readonly keycloakSession: NonNullable<import("./repo-cell-types.ts").RepoCellOpenInput["keycloakSession"]>;
+  readonly sessionCenter?: import("@harness-anything/kernel").IdentitySessionPort["center"];
+  readonly authorizationCenter: import("./transport/auth-context.ts").IdentityCenterAuthority;
+  readonly identitySession: NonNullable<import("./repo-cell-types.ts").RepoCellOpenInput["identitySession"]>;
   readonly scheduleScheduler: ReturnType<typeof makeScheduleScheduler>;
   readonly onAutoClaimTrigger: (
     reason: string,
@@ -177,9 +177,9 @@ export interface DaemonHostApiContext extends HostMaps, DaemonHostAdmissionConte
     readonly certificateFile: string;
     readonly certificateKeyFile: string;
   } | null;
-  readonly keycloakCenter: import("./transport/auth-context.ts").KeycloakCenterAuthority;
-  readonly keycloakSession: NonNullable<import("./repo-cell-types.ts").RepoCellOpenInput["keycloakSession"]>;
-  readonly identityCenter?: import("@harness-anything/kernel").IdentitySessionPort["center"];
+  readonly authorizationCenter: import("./transport/auth-context.ts").IdentityCenterAuthority;
+  readonly identitySession: NonNullable<import("./repo-cell-types.ts").RepoCellOpenInput["identitySession"]>;
+  readonly sessionCenter?: import("@harness-anything/kernel").IdentitySessionPort["center"];
   readonly oidc: import("@harness-anything/kernel").IdentitySessionPort;
   readonly ensureRbacResumed?: () => Promise<void>;
   readonly accessAdmin: import("./access-admin-service.ts").AccessAdminService;

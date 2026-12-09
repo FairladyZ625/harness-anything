@@ -56,7 +56,7 @@ test("the bootstrap owner is a Person a review awaits edge can target in a fresh
           auth,
         ),
         actor: owner.actor,
-        keycloakAuthorization: owner.keycloakAuthorization,
+        identityAuthorization: owner.identityAuthorization,
       },
       defaultWriterEpochFence: {
         schema: "harness-writer-epoch-fence/v1",

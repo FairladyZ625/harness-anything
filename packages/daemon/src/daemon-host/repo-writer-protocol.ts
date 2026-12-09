@@ -40,8 +40,8 @@ export interface RepoWriterBootstrapV1 {
     readonly runtimeDaemonRoute?: RuntimeDaemonRoute;
     readonly runtimeInstanceCapacities?: Readonly<Record<string, number>>;
     readonly cloudRuntimeTargets?: NonNullable<RepoWriterInputPorts["cloudRuntime"]>["instanceTargets"];
-    readonly bootstrap?: Omit<RepoBootstrapInput, "keycloakAuthorization"> & {
-      readonly keycloakAuthorization?: SerializableKeycloakAuthorization;
+    readonly bootstrap?: Omit<RepoBootstrapInput, "identityAuthorization"> & {
+      readonly identityAuthorization?: SerializableIdentityAuthorization;
     };
     readonly defaultWriterEpochFence?: NonNullable<RepoCellBinding["writerEpochFence"]>;
   };
@@ -55,8 +55,8 @@ export interface RepoWriterBootstrapV1 {
     readonly shouldStop: boolean;
     readonly runtimeInstances: boolean;
     readonly fleetRuntimeInstances?: boolean;
-    readonly keycloakCenter: boolean;
-    readonly keycloakSession: boolean;
+    readonly authorizationCenter: boolean;
+    readonly identitySession: boolean;
     readonly prepareRuntimeLaunch: boolean;
     readonly reclaimRuntimeTempDirectory: boolean;
     readonly listRuntimeTempSessionIds: boolean;
@@ -152,23 +152,23 @@ export type RepoWriterMessageV1 =
   | RepoWriterStatusV1
   | RepoWriterControlV1;
 
-type KeycloakAuthorization = NonNullable<RepoCellBinding["keycloakAuthorization"]>;
-export type SerializableKeycloakAuthorization = Omit<KeycloakAuthorization, "session" | "center"> & {
-  readonly session?: Omit<NonNullable<KeycloakAuthorization["session"]>, "currentAccessToken" | "provider"> & {
+type IdentityAuthorization = NonNullable<RepoCellBinding["identityAuthorization"]>;
+export type SerializableIdentityAuthorization = Omit<IdentityAuthorization, "session" | "center"> & {
+  readonly session?: Omit<NonNullable<IdentityAuthorization["session"]>, "currentAccessToken" | "provider"> & {
     readonly currentAccessToken?: true;
   };
   readonly center?: true;
 };
 export type SerializableRepoCellBindingV1 = Omit<
   RepoCellBinding,
-  "withWriterEpochFence" | "keycloakAuthorization" | "retainAuthorization"
+  "withWriterEpochFence" | "identityAuthorization" | "retainAuthorization"
 > & {
-  readonly keycloakAuthorization?: SerializableKeycloakAuthorization;
+  readonly identityAuthorization?: SerializableIdentityAuthorization;
 };
 
-export function serializableKeycloakAuthorization(
-  credential: KeycloakAuthorization,
-): SerializableKeycloakAuthorization {
+export function serializableIdentityAuthorization(
+  credential: IdentityAuthorization,
+): SerializableIdentityAuthorization {
   const { session, center } = credential;
   const marker = center ? { center: true as const } : {};
   if (!session) return marker;
@@ -180,13 +180,13 @@ export function serializableRepoCellBinding(binding: RepoCellBinding): Serializa
   const {
     withWriterEpochFence: _fence,
     retainAuthorization: _retain,
-    keycloakAuthorization,
+    identityAuthorization,
     ...serializable
   } = binding;
   return {
     ...serializable,
-    ...(keycloakAuthorization
-      ? { keycloakAuthorization: serializableKeycloakAuthorization(keycloakAuthorization) }
+    ...(identityAuthorization
+      ? { identityAuthorization: serializableIdentityAuthorization(identityAuthorization) }
       : {}),
   };
 }
@@ -209,8 +209,8 @@ export type RepoWriterCapabilityName =
   | "fleetRuntimeInstances"
   | "runtimeInstanceScheduling"
   | "channelOutbound"
-  | "keycloakCenter"
-  | "keycloakSession"
+  | "authorizationCenter"
+  | "identitySession"
   | "currentAccessToken"
   | "retainCurrentAccessToken"
   | "releaseCurrentAccessToken"

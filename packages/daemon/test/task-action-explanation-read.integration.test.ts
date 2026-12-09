@@ -34,7 +34,7 @@ test("typed Entity Action read preserves one cut for 1..500 refs and has no writ
     binding = {
       actor,
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId: actor.principal.personId,

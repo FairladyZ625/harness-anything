@@ -74,7 +74,7 @@ test(
           rootDir,
           ownerId: "terminal-registry",
           defaultWriterEpochFence: fence,
-          keycloakCenter: policyTestCenter,
+          authorizationCenter: policyTestCenter,
         },
         {
           createWorker: (url, options) => {

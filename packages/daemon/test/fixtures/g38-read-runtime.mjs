@@ -103,7 +103,7 @@ export async function createReadFixtureRuntime({ projection, store, rootDir }, n
       { url, realm: "harness", resourceServerClientId: "harness-center" },
       realm.fetch,
     ),
-    keycloakCenter = async () => ({
+    authorizationCenter = async () => ({
       url,
       realm: "harness",
       clientId: "harness-center",
@@ -118,7 +118,7 @@ export async function createReadFixtureRuntime({ projection, store, rootDir }, n
   const binding = {
       actor: { principal: { personId }, executor: null },
       source: "local",
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId,
@@ -127,7 +127,7 @@ export async function createReadFixtureRuntime({ projection, store, rootDir }, n
           realm: "harness",
           clientId: "harness-center",
         },
-        center: keycloakCenter,
+        center: authorizationCenter,
       },
     },
     userRoot = path.join(rootDir, ".harness/g38-user-root");
@@ -156,7 +156,7 @@ export async function createReadFixtureRuntime({ projection, store, rootDir }, n
     actionContext: context,
     binding,
     nodeBinding: { ...binding, source: { kind: "node", nodeId: "node-g38" } },
-    keycloakCenter,
+    authorizationCenter,
     userRoot,
     settings,
     status: () => ({ state: "attached", mode: "local", rootDir, repoId: input.repoId }),

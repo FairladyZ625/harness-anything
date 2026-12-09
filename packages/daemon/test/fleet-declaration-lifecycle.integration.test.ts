@@ -17,7 +17,7 @@ import { openSqliteEventStore } from "@harness-anything/storage";
 import { classifyTextualArtifactPath, isTaskEvent, sha256Text } from "@harness-anything/kernel";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { signInAt, signOutAt } from "./keycloak.fixtures.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
 
 test(

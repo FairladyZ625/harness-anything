@@ -1,3 +1,4 @@
+import { AUTHORITY_REALM_FIELD, AUTHORITY_CLIENT_ID_FIELD } from "../authorization-provider.ts";
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
 import { edgeJoinStateWords } from "@harness-anything/kernel/internal/domain/access-status.ts";
 // dec_9284BD6119D453EEECEED62450: command frames only; replica frames live in protocol.ts.
@@ -63,8 +64,8 @@ export type FleetDescriptor = FleetBlob & Readonly<{ ref: string }>;
 export type FleetTaskCommandKind = string;
 export interface FleetLoginAuthority {
   readonly url: string;
-  readonly realm: string;
-  readonly clientId: string;
+  readonly [AUTHORITY_REALM_FIELD]: string;
+  readonly [AUTHORITY_CLIENT_ID_FIELD]: string;
   readonly certificate?: string;
   readonly servername?: string;
   readonly browserUrl?: string;
@@ -727,8 +728,8 @@ const loginAuthority: FrameCheck = (value, inbound = false) =>
   record(value) &&
   (inbound || (Object.keys(value).length >= 3 && Object.keys(value).length <= 6)) &&
   typeof value.url === "string" &&
-  typeof value.realm === "string" &&
-  typeof value.clientId === "string" &&
+  typeof value[AUTHORITY_REALM_FIELD] === "string" &&
+  typeof value[AUTHORITY_CLIENT_ID_FIELD] === "string" &&
   (inbound
     ? Object.entries(value).every(
         ([field, entry]) => !["certificate", "servername", "browserUrl"].includes(field) || typeof entry === "string",

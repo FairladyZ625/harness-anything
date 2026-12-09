@@ -65,7 +65,7 @@ test(
       writerEpoch.close();
       provisionPolicyTestRepository(repoId);
       const cell = await openRepoCell({
-        keycloakCenter: policyTestCenter,
+        authorizationCenter: policyTestCenter,
         repoId,
         rootDir: canonicalRoot(root),
         ownerId: holderId,
@@ -341,7 +341,7 @@ test(
           )
             await settlementProjectionGate;
         },
-        keycloakCenter: policyTestCenter,
+        authorizationCenter: policyTestCenter,
         repoId,
         rootDir: canonicalRoot(root),
         ownerId: holderId,

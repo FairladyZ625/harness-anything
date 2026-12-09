@@ -22,7 +22,7 @@ test("Person explanations resolve Keycloak identity and evaluate online permissi
     binding = {
       actor,
       source: "local" as const,
-      keycloakAuthorization: {
+      identityAuthorization: {
         session: {
           provider,
           personId: actor.principal.personId,

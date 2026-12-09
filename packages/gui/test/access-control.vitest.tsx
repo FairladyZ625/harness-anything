@@ -119,7 +119,7 @@ async function stack() {
           binding: {
             actor: { principal: { personId }, executor: null },
             source: "local",
-            keycloakAuthorization: {
+            identityAuthorization: {
               session: {
                 provider,
                 personId,

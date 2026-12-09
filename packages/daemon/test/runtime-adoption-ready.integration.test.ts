@@ -90,12 +90,12 @@ for (const fault of ["authorization hold", "HEAD timeout", "HEAD signal"] as con
             daemonId: `adoption-ready-${caseId}`,
             endpoint: path.join(rootDir, ".daemon-user/daemon.sock"),
           },
-          keycloakSession: async () => {
+          identitySession: async () => {
             if (holdRecovery) {
               recoveryEntered.resolve();
               await authorization.promise;
             }
-            return binding.keycloakAuthorization.session;
+            return binding.identityAuthorization.session;
           },
           onStatus: (status: RepoCellStatus) => statuses.push(status),
           recordLifecycle: (entry: { event: string }) => {

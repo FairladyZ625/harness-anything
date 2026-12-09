@@ -17,7 +17,7 @@ import {
   openSqliteEventStore,
   retireCenter,
 } from "@harness-anything/storage";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import {
   fleetEdgeConfigPath,
@@ -40,14 +40,14 @@ import {
   waitForFleetReplicaReady,
   waitForFleetReplicaRevision,
 } from "../src/daemon-host/fleet/replica-sync.ts";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import { fleetHostWriterOptions, fleetNodeOwners } from "./fleet-store.fixture.ts";
-import { keycloakSessionStore } from "./keycloak.fixtures.ts";
+import { identitySessionStore } from "./keycloak.fixtures.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 
 const repoId = "lease-repo";
@@ -223,8 +223,8 @@ async function setupCenterAndEdgeHarness(t: import("node:test").TestContext) {
     ).json()) as { readonly issuer: string },
     issuer = String(issuerDoc.issuer);
   owners.signIn(edgeUser, "edge-node", edgeRoot);
-  oidcCenterSelections(edgeUser).write(edgeRoot, { issuer, authority });
-  keycloakSessionStore(edgeUser, issuer, "harness").write(
+  daemonOidcCenterSelections(edgeUser).write(edgeRoot, { issuer, authority });
+  identitySessionStore(edgeUser, issuer, "harness").write(
     JSON.stringify({
       schema: "harness-oidc-session/v3",
       issuer,

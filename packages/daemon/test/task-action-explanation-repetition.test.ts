@@ -13,7 +13,7 @@ function authority() {
   const binding: RepoCellBinding = {
     actor: { principal: { personId: "same-id" }, executor: null },
     source: "local",
-    keycloakAuthorization: {
+    identityAuthorization: {
       session: {
         personId: "same-id",
         accessToken: "test-token",

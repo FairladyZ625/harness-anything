@@ -60,7 +60,7 @@ export interface RepoBootstrapInput {
   readonly repoId: WorkspaceId;
   readonly machineDocuments: readonly BootstrapDocument[];
   readonly settingsBootstrap: readonly [settings: SettingsV1, documentBody: string];
-  readonly keycloakAuthorization?: import("./repo-cell-types.ts").RepoCellBinding["keycloakAuthorization"];
+  readonly identityAuthorization?: import("./repo-cell-types.ts").RepoCellBinding["identityAuthorization"];
   readonly repositoryPlan: RepositoryScaffoldPlan;
   readonly outputShape: string | null;
   readonly actor: ActorIdentity;
@@ -190,7 +190,7 @@ export function resolveRepoBootstrap(
     ...(auth.oidcPrincipal === undefined
       ? {}
       : {
-          keycloakAuthorization: {
+          identityAuthorization: {
             session: authoritySessionFor({
               authority: auth.oidcPrincipal.authority,
               provider: auth.oidcPrincipal.provider,

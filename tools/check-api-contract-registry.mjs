@@ -214,7 +214,7 @@ function checkPrincipalBindings(graph, violations) {
     "OIDC verification before repository binding",
     null,
     call,
-    "deriveBinding(rootDir,{...(awaitoidc.bind(auth,rootDir)),keycloakCenter},executor)",
+    "deriveBinding(rootDir,{...(awaitoidc.bind(auth,rootDir)),[AUTHORITY_CENTER_CALLBACK_FIELD]:authorizationCenter},executor)",
   );
   requireSyntax(
     "assignment dispatch",
@@ -279,14 +279,14 @@ function checkPrincipalBindings(graph, violations) {
   );
   requireSyntax("verified client forwarding", "withSessionEnvironment", property, "azp:auth.oidcPrincipal.azp");
   requireSyntax("verified scope forwarding", "withSessionEnvironment", property, "scopes:auth.oidcPrincipal.scopes");
-  requireSyntax("center node registry connection", null, call, "keycloakNodeRegistry(context.keycloakCenter)");
+  requireSyntax("center node registry connection", null, call, "identityNodeRegistry(context.authorizationCenter)");
   requireSyntax(
     "center node credential validation",
-    "keycloakNodeRegistry",
+    "identityNodeRegistry",
     call,
     "(awaitopen()).adapter.authenticateNode(nodeId,credential)",
   );
-  requireSyntax("center owner lookup", "keycloakNodeRegistry", call, "adapter.readNode(token,nodeId)");
+  requireSyntax("center owner lookup", "identityNodeRegistry", call, "adapter.readNode(token,nodeId)");
   const closedLocalIngress = modules.some((file) =>
     nodes(file, (node) => ts.isFunctionDeclaration(node) && node.name?.text === "binding").some((binding) => {
       const last = binding.body?.statements.at(-1);

@@ -229,8 +229,8 @@ export async function fixture(
     readonly autoProviderSession?: boolean;
     readonly failProviderResume?: boolean;
     readonly closeoutProfile?: "standard" | "strict";
-    readonly keycloakSession?: Parameters<typeof openRepoCell>[0]["keycloakSession"];
-    readonly keycloakCenter?: Parameters<typeof openRepoCell>[0]["keycloakCenter"];
+    readonly identitySession?: Parameters<typeof openRepoCell>[0]["identitySession"];
+    readonly authorizationCenter?: Parameters<typeof openRepoCell>[0]["authorizationCenter"];
     readonly create?: Readonly<Record<string, unknown>>;
     /** Override reviewer catalog and declaration model spellings for runtime-resolution tests. */
     readonly catalogModel?: string;
@@ -297,8 +297,8 @@ export async function fixture(
       rootDir: canonicalRoot(root),
       ownerId: "completion-review",
       ...(options.now ? { now: options.now } : {}),
-      ...(options.keycloakSession ? { keycloakSession: options.keycloakSession } : {}),
-      ...(options.keycloakCenter ? { keycloakCenter: options.keycloakCenter } : {}),
+      ...(options.identitySession ? { identitySession: options.identitySession } : {}),
+      ...(options.authorizationCenter ? { authorizationCenter: options.authorizationCenter } : {}),
       runtimeDaemonRoute: {
         userRoot: path.join(root, "user"),
         daemonId: "fixture",

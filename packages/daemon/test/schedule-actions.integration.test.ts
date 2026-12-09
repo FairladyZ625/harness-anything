@@ -48,7 +48,7 @@ test("run-now launches only after an applied claim, stays single-flight, and set
       repoId: workspaceId("schedule-actions"),
       rootDir: canonicalRoot(root),
       ownerId: "schedule-test",
-      keycloakSession: async () => actor.keycloakAuthorization!.session!,
+      identitySession: async () => actor.identityAuthorization!.session!,
       runtimeDaemonRoute: {
         userRoot: path.join(root, ".daemon"),
         daemonId: "schedule-test",
@@ -967,7 +967,7 @@ test("scheduled single-agent runs honor declared permissionMode ceilings across 
       repoId: workspaceId("schedule-perm-ceiling"),
       rootDir: canonicalRoot(root),
       ownerId: "schedule-perm-test",
-      keycloakSession: async () => actor.keycloakAuthorization!.session!,
+      identitySession: async () => actor.identityAuthorization!.session!,
       runtimeDaemonRoute: {
         userRoot: path.join(root, ".daemon"),
         daemonId: "schedule-perm-test",

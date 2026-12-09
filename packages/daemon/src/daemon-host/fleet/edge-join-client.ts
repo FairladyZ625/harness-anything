@@ -1,3 +1,4 @@
+import { AUTHORITY_REALM_FIELD, AUTHORITY_CLIENT_ID_FIELD, AUTHORITY_REALMS_PATH } from "../authorization-provider.ts";
 import type * as AccessStatus from "@harness-anything/kernel/internal/domain/access-status.ts";
 // `ha edge join <link>`: authenticate the invited person over the center's pinned TLS channel,
 // then register and sync one local mirror for each repository carried by the invitation.
@@ -84,7 +85,7 @@ export interface EdgeJoinClientPorts {
         readonly accessToken: string;
         readonly authority: {
           readonly url: string;
-          readonly realm: string;
+          readonly [AUTHORITY_REALM_FIELD]: string;
           readonly certificate?: string;
           readonly servername?: string;
         };
@@ -154,8 +155,8 @@ export async function joinFleetEdge(
     throw Object.assign(new Error("Edge join quota must be a positive integer."), { code: "edge_join_quota_invalid" });
   const authority = {
     url: link.loginUrl,
-    realm: link.loginRealm,
-    clientId: link.loginClientId,
+    [AUTHORITY_REALM_FIELD]: link.loginRealm,
+    [AUTHORITY_CLIENT_ID_FIELD]: link.loginClientId,
     ...(link.loginServername ? { servername: link.loginServername } : {}),
     ...(link.loginBrowserUrl ? { browserUrl: link.loginBrowserUrl } : {}),
     ...(link.loginCertificate ? { certificate: link.loginCertificate } : {}),
@@ -242,7 +243,7 @@ export async function joinFleetEdge(
   if (
     !session ||
     session.authority.url !== authority.url ||
-    session.authority.realm !== authority.realm ||
+    session.authority[AUTHORITY_REALM_FIELD] !== authority[AUTHORITY_REALM_FIELD] ||
     session.authority.servername !== authority.servername ||
     (link.loginCertificate !== undefined &&
       normalizePem(session.authority.certificate) !== normalizePem(link.loginCertificate))
@@ -365,7 +366,7 @@ export async function joinFleetEdge(
       nodeId: admitted.nodeId,
       credential: admitted.credential,
       loginUrl: authority.url,
-      loginRealm: authority.realm,
+      loginRealm: authority[AUTHORITY_REALM_FIELD],
       ...(authority.servername ? { loginServername: authority.servername } : {}),
       ...(authority.browserUrl ? { loginBrowserUrl: authority.browserUrl } : {}),
       ...(authority.certificate ? { loginCertificate: authority.certificate } : {}),
@@ -684,7 +685,10 @@ async function validateFleetOriginAddress(
 }
 
 async function probeLoginAddress(authority: OidcLoginAuthority): Promise<void> {
-  const realmUrl = new URL(`realms/${encodeURIComponent(authority.realm)}`, `${authority.url.replace(/\/$/u, "")}/`),
+  const realmUrl = new URL(
+      `${AUTHORITY_REALMS_PATH}/${encodeURIComponent(authority[AUTHORITY_REALM_FIELD])}`,
+      `${authority.url.replace(/\/$/u, "")}/`,
+    ),
     address = new URL(authority.url).origin;
   try {
     const request = authority.servername

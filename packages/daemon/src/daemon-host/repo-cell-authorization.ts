@@ -1,7 +1,7 @@
 import { cellCodedError } from "./repo-cell-errors.ts";
 import { scrubSecretText } from "../runtime-engine/secret-scrub.ts";
 import { verifyRuntimeExecutionPrincipal, executionCredentialRejected } from "./runtime-execution-credential.ts";
-import { isKeycloakTransportFailure, keycloakUnavailableFailure } from "./keycloak-transport-failure.ts";
+import { isAuthorizationTransportFailure, authorizationUnavailableFailure } from "./authorization-provider.ts";
 import { isCurrentSubmittedWorkerWrite, requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { composeDurableActionEnvelope } from "@harness-anything/application/internal/durable-action-envelope";
 import path from "node:path";
@@ -44,7 +44,7 @@ const nonEmptyList = (items: readonly string[]): boolean => Boolean(items.length
 
 /** Resolve the provider-neutral credential carried by the authenticated repository request. */
 export function onlineAuthorizationCredential(input: { readonly binding: RepoCellBinding }) {
-  const credential = input.binding.keycloakAuthorization;
+  const credential = input.binding.identityAuthorization;
   return credential;
 }
 
@@ -78,7 +78,7 @@ export async function evaluateRepoCellAction(input: {
   // A stated kind the runtime cannot resolve has no declared <kind>/<action> scope. Fail closed
   // with the domain code so callers see the kind problem, not a generic policy denial.
   if (isArtifactActionIngressKind(input.action.kind) && policyAction === input.action.kind)
-    return keycloakDecision(
+    return identityDecision(
       envelope,
       `canonical:${input.revision}`,
       "denied",
@@ -138,8 +138,8 @@ async function verifyExecutionPrincipalOnce(input: {
       input.fetchPort,
     );
   } catch (error) {
-    if (!isKeycloakTransportFailure(error)) throw error;
-    throw keycloakUnavailableFailure(error, "verifying the runtime execution credential");
+    if (!isAuthorizationTransportFailure(error)) throw error;
+    throw authorizationUnavailableFailure(error, "verifying the runtime execution credential");
   }
 }
 
@@ -157,7 +157,7 @@ export async function evaluateOnlinePersonAction(input: {
 }): Promise<AuthorizationDecision> {
   await verifyExecutionPrincipalOnce(input);
   const resourceAncestors = await canonicalResourceAncestors(input.readTask, input.resource);
-  const result = await evaluateKeycloakPerson({
+  const result = await evaluateIdentityPerson({
     credential: input.credential,
     personId: input.envelope.actor.principal.personId,
     action: input.action,
@@ -166,7 +166,7 @@ export async function evaluateOnlinePersonAction(input: {
     policyRef: input.envelope.authorizationRef,
     fetchPort: input.fetchPort,
   });
-  const decision = keycloakDecision(
+  const decision = identityDecision(
     input.envelope,
     input.evaluatedAtCut,
     result.outcome,
@@ -563,35 +563,35 @@ export async function resolveTaskResourceAncestorsBatch(
   return results;
 }
 
-type KeycloakPersonEvaluation = Pick<AuthorizationPermissionDecision, "outcome" | "reasonCode"> & {
+type IdentityPersonEvaluation = Pick<AuthorizationPermissionDecision, "outcome" | "reasonCode"> & {
   readonly policyRef: string;
   readonly authority: string;
 };
 
 /**
- * One evaluation for every entry point: the acting person's Keycloak grants on one action and one
+ * One evaluation for every entry point: the acting person's Identity grants on one action and one
  * resource. Every caller evaluates its acting person, so center administration cannot substitute
  * for a missing or mismatched user session.
  *
  * A transport failure is not a policy decision and not an unclassified programming error: it means
  * the identity authority did not answer while this action was being authorized, so nothing was
- * applied. It is reported as `keycloak_unavailable` with its original cause, which is the same code
+ * applied. It is reported as `identity_unavailable` with its original cause, which is the same code
  * the read faces already use for a temporarily unreachable center.
  */
 function onlineAuthorizationTransportFailure(error: unknown): never {
-  if (!isKeycloakTransportFailure(error)) throw error;
-  throw keycloakUnavailableFailure(error, "authorizing this action");
+  if (!isAuthorizationTransportFailure(error)) throw error;
+  throw authorizationUnavailableFailure(error, "authorizing this action");
 }
 
-export async function evaluateKeycloakPerson(input: {
-  readonly credential: NonNullable<RepoCellBinding["keycloakAuthorization"]>;
+export async function evaluateIdentityPerson(input: {
+  readonly credential: NonNullable<RepoCellBinding["identityAuthorization"]>;
   readonly personId: string;
   readonly action: string;
   readonly resource: AuthorizationResource;
   readonly resourceAncestors?: readonly AuthorizationResource[];
   readonly policyRef?: string;
   readonly fetchPort?: typeof fetch;
-}): Promise<KeycloakPersonEvaluation> {
+}): Promise<IdentityPersonEvaluation> {
   try {
     const { session, center } = input.credential;
     const replicaPrincipal = input.credential.fleetReplicaPrincipal;
@@ -898,7 +898,7 @@ function buildOnlineAuthorizationDecision(
   });
 }
 
-export function keycloakDecision(
+export function identityDecision(
   action: ReturnType<typeof composeDurableActionEnvelope>,
   evaluatedAtCut: string,
   outcome: AuthorizationDecision["outcome"],
@@ -922,7 +922,7 @@ export function keycloakDecision(
 
 function authorizationRefForBinding(binding: RepoCellBinding): string {
   return (
-    binding.keycloakAuthorization?.session?.provider?.policyRef ??
+    binding.identityAuthorization?.session?.provider?.policyRef ??
     binding.authorizationDecision?.policyRef ??
     "authorization-provider@1"
   );

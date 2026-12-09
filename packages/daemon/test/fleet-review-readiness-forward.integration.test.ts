@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import { probeSuccessExecutable } from "./fixtures/runtime-stub.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
 import { forward } from "../src/daemon-host/fleet/forwarding-port.ts";
 import { forwardingIntentForAction } from "../src/daemon-host/fleet/forwarding-intent.ts";

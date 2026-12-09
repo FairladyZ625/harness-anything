@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 export const IdentitySessionPort = createIdentitySession;
@@ -15,7 +15,7 @@ export const keycloakUrl = "http://127.0.0.1:8080",
   keycloakRealm = "harness",
   keycloakIssuer = `${keycloakUrl}/realms/${keycloakRealm}`;
 
-export const keycloakSessionStore = (userRoot: string, issuer = keycloakIssuer, realm = keycloakRealm) =>
+export const identitySessionStore = (userRoot: string, issuer = keycloakIssuer, realm = keycloakRealm) =>
   managedRbacSessionStore(userRoot, issuer, realm);
 
 type Named = { id: string; name: string };
@@ -807,8 +807,8 @@ export function signInAt(
         : (config.url ?? keycloakUrl),
     issuer = `${issuerBase}/realms/${realm}`,
     authority = { url: issuerBase, realm, clientId: "harness-gui" };
-  if (loginTarget) oidcCenterSelections(userRoot).write(loginTarget, { issuer, authority });
-  keycloakSessionStore(userRoot, issuer, realm).write(
+  if (loginTarget) daemonOidcCenterSelections(userRoot).write(loginTarget, { issuer, authority });
+  identitySessionStore(userRoot, issuer, realm).write(
     JSON.stringify({
       schema: "harness-oidc-session/v3",
       issuer,
@@ -837,7 +837,7 @@ export function signOutAt(userRoot: string): void {
       config.listener?.hostname && config.listener.port
         ? `https://${config.listener.hostname}:${config.listener.port}`
         : (config.url ?? keycloakUrl);
-  keycloakSessionStore(userRoot, `${issuerBase}/realms/${realm}`, realm).delete();
+  identitySessionStore(userRoot, `${issuerBase}/realms/${realm}`, realm).delete();
 }
 
 /** A daemon user root bound to the fake realm, with one signed-in session holding `roles`. */
@@ -886,7 +886,7 @@ export async function serveKeycloak(): Promise<{
       response.setHeader("content-type", "application/json");
       const location = answer.headers.get("location");
       if (location) response.setHeader("location", location);
-      response.end(await answer.text());
+      response.end(request.method === "HEAD" ? undefined : await answer.text());
     })().catch((error: unknown) => {
       response.statusCode = 500;
       response.end(JSON.stringify({ error: String(error) }));
