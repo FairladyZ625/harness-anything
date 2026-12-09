@@ -12,10 +12,11 @@ import type {
   TaskV2,
   WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
-import { isTerminalStatus, isWorkRoot } from "@harness-anything/kernel";
+import { dispatchLifecycleSummary, isNativeExecution, isTerminalStatus, isWorkRoot } from "@harness-anything/kernel";
 import type { QueryAction, QueryBinding, WorkQueryCell } from "./query-ports.ts";
 import { requireSameProjectionCut, type ProjectionCut } from "./projection-cut.ts";
 import { readReceiptOverlapCandidates, unrelatedCandidates } from "./task-overlap-read.ts";
+import { presetSnapshotReader, taskWorktreeBinding } from "./task-workspace-read.ts";
 import {
   taskChildren,
   workPresentationStatus,
@@ -432,6 +433,113 @@ export function workShowFromProjection(
   };
 }
 
+export function workSettlementReceiptFromProjection(projection: TaskProjection, workId: string) {
+  const read = projection.readTaskIndex({ scopeRootTaskId: workId }),
+    root = read.rows.find((row) => row.taskId === workId);
+  if (!root) throw new Error(`Work root task not found: ${workId}`);
+  const children = taskChildren(read.rows),
+    descendants: TaskIndexProjectionRow[] = [],
+    pending = [...(children.get(workId) ?? [])];
+  for (let index = 0; index < pending.length; index += 1) {
+    const row = pending[index]!;
+    descendants.push(row);
+    pending.push(...(children.get(row.taskId) ?? []));
+  }
+  const leaves = descendants
+      .filter((row) => row.taskClass !== "work" && !children.has(row.taskId))
+      .sort((left, right) => left.taskId.localeCompare(right.taskId)),
+    taskRead = leaves.length === 0 ? null : projection.list({ taskIds: leaves.map(({ taskId }) => taskId) });
+  if (taskRead) requireSameProjectionCut("work settlement receipt", [read, taskRead]);
+  const taskSnapshots = new Map(
+      taskRead?.rows.map((task) => [task.snapshot.task?.taskId ?? "", task.snapshot] as const),
+    ),
+    readPresetSnapshot = presetSnapshotReader(projection);
+  const tasks = leaves.map((row) => {
+      const snapshot = taskSnapshots.get(row.taskId)!,
+        task = snapshot.task,
+        executions = snapshot.executions.filter(isNativeExecution).toSorted((a, b) => b.iteration - a.iteration),
+        execution = executions[0],
+        review = snapshot.reviews.toSorted(
+          (a, b) => b.reviewedAt.localeCompare(a.reviewedAt) || b.reviewId.localeCompare(a.reviewId),
+        )[0],
+        submission = execution?.submission,
+        branch = taskWorktreeBinding(task, readPresetSnapshot)?.branch ?? null;
+      return {
+        taskId: row.taskId,
+        title: row.title,
+        status: row.status,
+        branch,
+        deliveryHeadSha: submission?.riskTierAssessment?.deliveryHeadSha ?? null,
+        commitSha: submission?.commitSha ?? null,
+        latestReviewVerdict: review?.verdict ?? null,
+        closeoutPath: row.packagePath === null ? null : `${row.packagePath}/closeout.md`,
+        artifactRefs: [...new Set([...(submission?.outputs ?? []), ...(submission?.deliverables ?? [])])].sort(),
+        updatedAt: row.updatedAt,
+      };
+    }),
+    counts = {
+      open: leaves.filter(({ status }) => !["done", "cancelled"].includes(status)).length,
+      done: leaves.filter(({ status }) => status === "done").length,
+      blocked: leaves.filter(({ status }) => status === "blocked").length,
+      cancelled: leaves.filter(({ status }) => status === "cancelled").length,
+    },
+    settled = leaves.length === 0 ? isTerminalStatus(root.status) : counts.open === 0;
+  return {
+    schema: "work-settlement-receipt/v1" as const,
+    work: { taskId: root.taskId, title: root.title, status: root.status, counts, settled },
+    tasks,
+    status: read.status,
+    watermark: read.watermark,
+    sourceRevision: read.sourceRevision,
+    warnings: read.warnings,
+  };
+}
+
+export function workWatchSnapshotFromProjection(projection: TaskProjection, workId: string) {
+  const receipt = workSettlementReceiptFromProjection(projection, workId),
+    taskIds = receipt.tasks.map(({ taskId }) => taskId),
+    dispatches: ReturnType<TaskProjection["readLatestRuntimeDispatchesByTaskIds"]>[number][] = [];
+  for (let offset = 0; offset < taskIds.length; offset += 500)
+    dispatches.push(...projection.readLatestRuntimeDispatchesByTaskIds(taskIds.slice(offset, offset + 500)));
+  const lifecycle = dispatches.length
+      ? projection.readDispatchLifecycle({
+          by: "dispatch-batch",
+          dispatchIds: dispatches.map(({ payload }) => payload.dispatchId),
+        })
+      : null,
+    lifecycleCut = lifecycle
+      ? { status: lifecycle.status, watermark: lifecycle.watermark, sourceRevision: lifecycle.sourceRevision }
+      : null,
+    lifecycleByDispatch = new Map(
+      lifecycle?.status === "ready"
+        ? lifecycle.rows.map(
+            (row) =>
+              [
+                row.attempt.dispatchId,
+                dispatchLifecycleSummary({
+                  status: "ready",
+                  rows: [row],
+                  watermark: lifecycle.watermark,
+                  sourceRevision: lifecycle.sourceRevision,
+                  nextCursor: null,
+                }).displayStatus,
+              ] as const,
+          )
+        : [],
+    ),
+    dispatchByTask = new Map(dispatches.map((event) => [event.payload.taskId, event.payload.dispatchId] as const));
+  if (lifecycleCut) requireSameProjectionCut("work watch snapshot", [receipt, lifecycleCut]);
+  const { schema: _schema, ...receiptFields } = receipt;
+  return {
+    schema: "work-watch-snapshot/v1" as const,
+    ...receiptFields,
+    tasks: receipt.tasks.map((task) => ({
+      ...task,
+      dispatchStatus: lifecycleByDispatch.get(dispatchByTask.get(task.taskId) ?? "") ?? null,
+    })),
+  };
+}
+
 /** Render the owner-facing work page from the same projection cut as work show. */
 export function renderWorkExplainer(projection: TaskProjectionQueries, taskId: string): string {
   const payload = workShowFromProjection(projection, { taskId }),
@@ -514,16 +622,30 @@ function renderCounts(counts: WorkspaceScopeStatusCounts): string {
 }
 
 export function readWork(cell: WorkQueryCell, action: QueryAction, binding: QueryBinding): WriteReceipt {
-  const taskId = action.kind === "work-show" ? cell.requiredCellText(action.taskId, "taskId") : null;
+  const taskId = action.kind === "work-list" ? null : cell.requiredCellText(action.taskId, "taskId");
   if (taskId !== null && !cell.projection.readTaskExists(taskId))
     throw cell.cellCodedError("task_not_found", `No task ${taskId}; list works with ha work list.`);
+  if (taskId !== null && !["work-receipt", "work-watch", "work-show"].includes(action.kind))
+    throw cell.cellCodedError("unsupported_command", `Unsupported Work read: ${action.kind}.`);
+  if (taskId !== null && ["work-receipt", "work-watch"].includes(action.kind)) {
+    const root = cell.projection.readTaskIndex({ taskIds: [taskId] }).rows[0];
+    if (
+      !root ||
+      !isWorkRoot(root.taskClass, root.parentTaskId, cell.projection.readTaskChildCounts([taskId])[taskId] ?? 0)
+    )
+      throw cell.cellCodedError("task_not_found", `No Work ${taskId}; list works with ha work list.`);
+  }
   const payload =
       taskId === null
         ? workListFromProjection(cell.projection, {
             all: action.all === true,
             ...(action.limit === undefined ? {} : { limit: Number(action.limit) }),
           })
-        : workShowFromProjection(cell.projection, { taskId }),
+        : action.kind === "work-receipt"
+          ? workSettlementReceiptFromProjection(cell.projection, taskId)
+          : action.kind === "work-watch"
+            ? workWatchSnapshotFromProjection(cell.projection, taskId)
+            : workShowFromProjection(cell.projection, { taskId }),
     receipt = cell.readResult(
       cell.operationId(action, binding, cell.input.repoId, payload.sourceRevision),
       payload,

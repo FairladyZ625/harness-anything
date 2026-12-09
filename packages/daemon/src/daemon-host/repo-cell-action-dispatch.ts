@@ -226,7 +226,8 @@ export function executeRepoAction(
       cell.input.nodeTaskMaterializationPolicy,
     );
   if (action.kind === "task-list") return cell.listTasks(action, binding);
-  if (action.kind === "work-list" || action.kind === "work-show") return readWork(cell, action, binding);
+  if (["work-list", "work-show", "work-receipt", "work-watch"].includes(action.kind))
+    return readWork(cell, action, binding);
   if (action.kind === "relation-list") return cell.listRelations(action, binding);
   if (action.kind === "event-list") return cell.listEvents(action, binding);
   if (action.kind === "human-attention") return readHumanAttentionAction(cell, action, binding);

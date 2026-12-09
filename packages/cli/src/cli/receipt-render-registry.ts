@@ -13,6 +13,7 @@ import {
 import { renderTaskPrStatusReceipt, renderTaskShow } from "./receipt-render-task-show.ts";
 import { renderHumanAttentionReceipt } from "./receipt-render-human-attention.ts";
 import { isRecord, nonEmptyText } from "./receipt-render-values.ts";
+import { renderWorkSettlementReceipt } from "./receipt-render-work.ts";
 import { contractMigrationDryRunSummary, renderDispatchRow, renderRuntimeBatchRow } from "../cli-render.ts";
 import {
   renderEntityActionExplanation,
@@ -188,6 +189,8 @@ function renderCliReceiptBase(
 ): RenderedCliReceipt {
   if (receipt.schema === "audit-verify-receipt/v1")
     return { stream: receipt.ok === true ? "stdout" : "stderr", text: renderLedgerAuditVerifyReceipt(receipt) };
+  const workReceipt = renderWorkSettlementReceipt(receipt);
+  if (workReceipt !== null) return { stream: "stdout", text: workReceipt };
   const schemaRenderer = typeof receipt.schema === "string" ? schemaRenderers.get(receipt.schema) : undefined;
   if (schemaRenderer) return { stream: "stdout", text: schemaRenderer(receipt, explainRequestRefs) };
   if (receipt.command === "edge-join" && Array.isArray(receipt.repositories))

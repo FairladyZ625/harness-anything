@@ -25,6 +25,7 @@ import { runLedgerAuditExport, runLedgerAuditVerify, runTaskDeliveryCertificate 
 import { parseBackupRetentionInvocation, runBackupRetention } from "./cli/thin-command-backup-retention.ts";
 import { runDoctorHealth } from "./cli/thin-command-doctor-health.ts";
 import { renderCliReceipt } from "./cli/receipt-render-registry.ts";
+import { runWorkWatch } from "./cli-work-watch.ts";
 import { exportSubmissionArtifacts } from "./cli/submission-artifact-export.ts";
 import { presentTaskList } from "./cli/task-list-presentation.ts";
 import { withFactStatementGuidance, withTitleFocusGuidance } from "./cli/guidance-plane.ts";
@@ -175,6 +176,7 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
   // emit is inside the dispatch try by design, so a render throw still lands on the classified
   // failure path. The flag keeps that shape while stopping the catch from adding the dispatch
   // window a second time when the throw came from the renderer rather than the dispatcher.
+  if (typedCommand.workWatch) return runWorkWatchCommand(typedCommand);
   const dispatchStartedAt = cliPhaseStart();
   let dispatchMeasured = false;
   let returnedReceipt: Record<string, unknown> | undefined;
@@ -214,6 +216,15 @@ async function runThinCli(argv: readonly string[]): Promise<number> {
       direct = cliDispatchFailureCode(error);
     const failure = cliDispatchError({ error, directCode: direct, timeoutCode, returnedReceipt });
     emit(cliFailure(parsed.command.action.kind, failure.code, failure.hint), parsed.command.json);
+    return 1;
+  }
+}
+
+async function runWorkWatchCommand(typedCommand: ThinCommand): Promise<number> {
+  try {
+    return await runWorkWatch(typedCommand);
+  } catch (error) {
+    emit(cliFailure("work-watch", cliDispatchFailureCode(error) ?? "work_watch_failed", cliErrorMessage(error)), false);
     return 1;
   }
 }

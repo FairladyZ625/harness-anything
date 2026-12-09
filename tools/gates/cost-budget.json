@@ -969,8 +969,14 @@
         "command:work-list": {
           "measurements": ["cli-work-list"]
         },
+        "command:work-receipt": {
+          "measurements": ["cli-work-receipt"]
+        },
         "command:work-show": {
           "measurements": ["cli-work-show"]
+        },
+        "command:work-watch": {
+          "measurements": ["cli-work-watch"]
         },
         "method:daemon.gui.home.read": {
           "measurements": ["home-overview"]

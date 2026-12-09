@@ -32,6 +32,8 @@ import { appendRuntimeQueryFixtures } from "../../../storage/test/postgres/pg-ru
 export const READ_TASK_ID = "task_111111111111111111111111";
 export const READ_DONE_TASK_ID = "task_222222222222222222222222";
 export const HISTORY_OUTPUT_TASK_ID = "task_333333333333333333333333";
+export const READ_WORK_ID = "task_444444444444444444444444";
+export const READ_WORK_LEAF_ID = "task_555555555555555555555555";
 export const READ_ACTIVE_SESSION_ID = "history-active";
 export const READ_HISTORY_BATCH_SIZE = 100;
 export const READ_SESSION_ID = "runtime-query-session";
@@ -300,7 +302,48 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
     ),
   );
 
-  const settledSession = async (id, settled = true) => {
+  const workRoot = eventAt(next);
+  workRoot.taskId = READ_WORK_ID;
+  Object.assign(workRoot, {
+    eventId: "read-work-root",
+    opId: "read-work-root",
+    occurredAt: "2026-11-04T00:00:00.000Z",
+  });
+  Object.assign(workRoot.payload.task, { taskId: READ_WORK_ID, title: "G38 Work", taskClass: "work" });
+  await add({ event: workRoot, plan: taskLifecycleWritePlan(workRoot), blobs: [] });
+
+  const workLeaf = eventAt(next);
+  workLeaf.taskId = READ_WORK_LEAF_ID;
+  Object.assign(workLeaf, {
+    eventId: "read-work-leaf",
+    opId: "read-work-leaf",
+    occurredAt: "2026-11-04T00:00:00.000Z",
+  });
+  Object.assign(workLeaf.payload.task, {
+    taskId: READ_WORK_LEAF_ID,
+    title: "G38 Work Leaf",
+    metadata: {
+      idempotencyKey: null,
+      parentTaskId: READ_WORK_ID,
+      workKind: null,
+      riskTier: null,
+      urgency: null,
+      verticalId: definition.id,
+      presetId: "standard-task",
+      profileId: "standard-task",
+      moduleKey: null,
+      slug: "g38-work-leaf",
+      surfaces: [],
+      fromLegacyId: null,
+    },
+  });
+  await add({ event: workLeaf, plan: taskLifecycleWritePlan(workLeaf), blobs: [] });
+
+  const settledSession = async (
+    id,
+    settled = true,
+    taskBinding = { taskId: "history-task", executionId: "history-execution" },
+  ) => {
     const start = {
       schema: "agent-runtime-event/v1",
       type: "runtime_session_started",
@@ -316,7 +359,7 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
         installationId: "runtime-query-installation",
         kindId: "codex",
         definitionSnapshotRef: "artifact:runtime-definitions/codex/v1",
-        taskBinding: { taskId: "history-task", executionId: "history-execution" },
+        taskBinding,
         launchGeneration: 1,
         attachable: !settled,
       },
@@ -370,6 +413,31 @@ export async function seedReadLedger({ append, beginHistory = () => {} }, dimens
     plan: canonicalEventWritePlan(activeDispatch, "agent-runtime/v1", activeDispatch.opId),
     blobs: [],
   });
+  const workLeafDispatch = structuredClone(dispatchSource);
+  Object.assign(workLeafDispatch, {
+    eventId: "read-work-leaf-dispatch",
+    opId: "read-work-leaf-dispatch",
+    workspaceRevision: next,
+    occurredAt: "2026-11-04T00:00:00.000Z",
+  });
+  Object.assign(workLeafDispatch.payload, {
+    dispatchId: "read-work-leaf-dispatch",
+    dispatchKey: "read-work-leaf",
+    runtimeSessionId: "history-work-leaf",
+    taskId: READ_WORK_LEAF_ID,
+    executionId: "execution-work-leaf",
+    attemptGroupId: "read-work-leaf",
+    attemptIndex: 1,
+    startedAt: "2026-11-04T00:00:00.000Z",
+  });
+  delete workLeafDispatch.payload.resumedFromDispatchId;
+  delete workLeafDispatch.payload.reviewTarget;
+  await add({
+    event: workLeafDispatch,
+    plan: canonicalEventWritePlan(workLeafDispatch, "agent-runtime/v1", workLeafDispatch.opId),
+    blobs: [],
+  });
+  await settledSession("work-leaf", true, { taskId: READ_WORK_LEAF_ID, executionId: "execution-work-leaf" });
 
   const baseRevision = next - 1;
   beginHistory();
