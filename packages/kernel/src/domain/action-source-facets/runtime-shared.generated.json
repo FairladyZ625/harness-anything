@@ -526,13 +526,6 @@
           "order": 268
         },
         {
-          "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:11490bf9469d17fe579991a10bae215a",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.update",
-          "order": 246
-        },
-        {
           "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:49d3d2687d78568bfde6233d1f095a84",
           "route": "daemon:bin",
           "role": "support",
@@ -626,13 +619,6 @@
           "route": "daemon:bin",
           "role": "support",
           "order": 265
-        },
-        {
-          "candidateId": "action:packages/authorization:packages/authorization/src/builtin/state.ts#writeState:83277789daa3546d3c67f7091f83bb5c",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
-          "order": 251
         },
         {
           "candidateId": "action:packages/authorization:packages/authorization/src/keycloak-gui/AccessServiceTab.tsx#createAccessServiceTab.AccessServiceTab.signIn:d5f5ccb8e4cca2a0ec079d86691edfe1",
@@ -1278,12 +1264,6 @@
           "order": 20
         },
         {
-          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.authorizePerson:789edc5a1f5f65e224140d525db4e076",
-          "route": "rbac-bootstrap",
-          "role": "support",
-          "order": 21
-        },
-        {
           "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.claimRepositoryOwner:2b2d8b5ea3f29504dcdecfee35318e46",
           "route": "rbac-bootstrap",
           "role": "support",
@@ -1300,12 +1280,6 @@
           "route": "rbac-bootstrap",
           "role": "support",
           "order": 14
-        },
-        {
-          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.readPersonTeams:523efbc837e9c9897182712777d8d293",
-          "route": "rbac-bootstrap",
-          "role": "support",
-          "order": 18
         },
         {
           "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.send:c8b3269ee8b9988126bc31642dadfef9",
@@ -1476,22 +1450,10 @@
           "order": 44
         },
         {
-          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica.current:48418f71c3e18ded2ac91bfe623602df",
-          "route": "rbac-bootstrap",
-          "role": "support",
-          "order": 43
-        },
-        {
           "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica.reject:ade3a507a75702b67071976f52c1932a",
           "route": "rbac-bootstrap",
           "role": "support",
           "order": 41
-        },
-        {
-          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica.request:ef3331b0eec1f7ab33326569581c2421",
-          "route": "rbac-bootstrap",
-          "role": "support",
-          "order": 42
         },
         {
           "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-helpers.ts#coded:5e760bf72f2e4e84a5d8c4f6eddc5d65",

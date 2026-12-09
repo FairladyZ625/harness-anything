@@ -1,6 +1,11 @@
-import type { AuthorizationGrant, AuthorizationPolicyGroup, RuntimeExecutionPrincipal } from "@harness-anything/kernel";
+import {
+  runtimeExecutionLifetimeMs,
+  type AuthorizationGrant,
+  type AuthorizationPolicyGroup,
+  type RuntimeExecutionPrincipal,
+} from "@harness-anything/kernel";
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 export interface BuiltinUser {
   readonly userId: string;
@@ -76,6 +81,119 @@ export function defaultState(): BuiltinState {
     sessionLifetimeSeconds: builtinSessionLifetimeBounds.defaultSeconds,
   };
 }
+export const builtinSessionRetentionBounds = Object.freeze({
+  maxSessions: 512,
+  executionGraceMs: runtimeExecutionLifetimeMs,
+});
+
+/**
+ * Removes expired human sessions immediately, removes expired execution sessions past their
+ * host-settlement grace window, and enforces a hard capacity ceiling so `builtin-state.json`
+ * stays bounded over long-lived daemon lifetimes.
+ */
+export function pruneExpiredSessions(
+  sessions: readonly BuiltinSessionRecord[],
+  nowMs = Date.now(),
+  options: { readonly maxSessions?: number; readonly executionGraceMs?: number } = {},
+): readonly BuiltinSessionRecord[] {
+  const maxSessions = Math.max(1, options.maxSessions ?? builtinSessionRetentionBounds.maxSessions);
+  const executionGraceMs = Math.max(0, options.executionGraceMs ?? builtinSessionRetentionBounds.executionGraceMs);
+  const live: BuiltinSessionRecord[] = [];
+  const graceExecution: BuiltinSessionRecord[] = [];
+  for (const session of sessions) {
+    if (session.executionPrincipal === undefined) {
+      if (session.expiresAt > nowMs && (session.sessionExpiresAt === null || session.sessionExpiresAt > nowMs)) {
+        live.push(session);
+      }
+      continue;
+    }
+    if (session.expiresAt > nowMs) {
+      live.push(session);
+    } else if (session.expiresAt + executionGraceMs > nowMs) {
+      graceExecution.push(session);
+    }
+  }
+  if (live.length >= maxSessions) return live.slice(live.length - maxSessions);
+  const remainingBudget = maxSessions - live.length;
+  const keptGrace =
+    graceExecution.length > remainingBudget
+      ? graceExecution.slice(graceExecution.length - remainingBudget)
+      : graceExecution;
+  return [...keptGrace, ...live];
+}
+
+interface StatCachedBuiltinState {
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly size: bigint;
+  readonly ino: bigint;
+  readonly state: BuiltinState;
+}
+
+/** Instance-scoped stat-validated cache avoiding repeated synchronous JSON.parse on every RPC. */
+export class BuiltinStateCache {
+  #cached: StatCachedBuiltinState | undefined;
+
+  read(userRoot: string): BuiltinState {
+    const file = stateFile(userRoot);
+    let stat;
+    try {
+      stat = statSync(file, { bigint: true });
+    } catch {
+      this.#cached = undefined;
+      return defaultState();
+    }
+    if (
+      this.#cached &&
+      this.#cached.mtimeNs === stat.mtimeNs &&
+      this.#cached.ctimeNs === stat.ctimeNs &&
+      this.#cached.size === stat.size &&
+      this.#cached.ino === stat.ino
+    ) {
+      return this.#cached.state;
+    }
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as BuiltinState;
+    if (parsed.schema !== "harness-builtin-identity/v2")
+      throw Object.assign(new Error("The built-in identity state format is unsupported."), {
+        code: "rbac_state_invalid",
+      });
+    this.#cached = {
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      size: stat.size,
+      ino: stat.ino,
+      state: parsed,
+    };
+    return parsed;
+  }
+
+  write(userRoot: string, state: BuiltinState, nowMs = Date.now()): BuiltinState {
+    const pruned: BuiltinState = {
+      ...state,
+      sessions: pruneExpiredSessions(state.sessions, nowMs),
+    };
+    writeState(userRoot, pruned, nowMs);
+    const file = stateFile(userRoot);
+    try {
+      const stat = statSync(file, { bigint: true });
+      this.#cached = {
+        mtimeNs: stat.mtimeNs,
+        ctimeNs: stat.ctimeNs,
+        size: stat.size,
+        ino: stat.ino,
+        state: pruned,
+      };
+    } catch {
+      this.#cached = undefined;
+    }
+    return pruned;
+  }
+
+  invalidate(): void {
+    this.#cached = undefined;
+  }
+}
+
 export function readState(userRoot: string): BuiltinState {
   const file = stateFile(userRoot);
   if (!existsSync(file)) return defaultState();
@@ -86,14 +204,18 @@ export function readState(userRoot: string): BuiltinState {
     });
   return parsed;
 }
-export function writeState(userRoot: string, state: BuiltinState): void {
+export function writeState(userRoot: string, state: BuiltinState, nowMs = Date.now()): void {
   const root = path.join(userRoot, "rbac"),
     file = stateFile(userRoot),
-    temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
+    temporary = `${file}.${process.pid}.${randomUUID()}.tmp`,
+    pruned: BuiltinState = {
+      ...state,
+      sessions: pruneExpiredSessions(state.sessions, nowMs),
+    };
   /* @gate-identity state-store/runtime-instance.builtin-identity */ mkdirSync(root, { recursive: true, mode: 0o700 });
   /* @gate-identity state-store/runtime-instance.builtin-identity */ writeFileSync(
     temporary,
-    `${JSON.stringify(state, null, 2)}\n`,
+    `${JSON.stringify(pruned, null, 2)}\n`,
     { mode: 0o600 },
   );
   chmodSync(temporary, 0o600);

@@ -198,61 +198,55 @@ test("a read-only ceiling narrows only a taskless session execution role", () =>
   );
 });
 
-test("independent Keycloak client authenticates only its secret, expiry, and current enabled state", async () => {
-  const realm = fakeKeycloak(),
+test("signed execution capability token authenticates locally without Keycloak HTTP calls and rejects tampering, expiry, and revocation", async () => {
+  let httpCalls = 0;
+  const countingFetch: typeof fetch = async () => {
+    httpCalls += 1;
+    throw new Error("Local signed capability token verification must not call Keycloak");
+  };
+  const provider = new KeycloakPolicyAdapter(
+      { url: center.url, realm: center.realm, resourceServerClientId: center.clientId },
+      countingFetch,
+    ),
+    localCenter = { ...center, provider },
     p = { ...principal(), surfaces: ["harness/skills/test-isolation/**"] },
-    credential = await issueRuntimeExecutionCredential(center, p, realm.fetch);
-  assert.deepEqual(await authenticateRuntimeExecutionCredential(center, credential, realm.fetch), p);
+    credential = await issueRuntimeExecutionCredential(localCenter, p, countingFetch);
+  assert.deepEqual(await authenticateRuntimeExecutionCredential(localCenter, credential, countingFetch), p);
+  assert.equal(httpCalls, 0, "local capability token issuance and RPC authentication make zero Keycloak HTTP calls");
+  // Tampering with the Ed25519 signature or payload must fail closed as authentication failure.
   await assert.rejects(
     authenticateRuntimeExecutionCredential(
-      center,
+      localCenter,
       credential.slice(0, -1) + (credential.endsWith("A") ? "B" : "A"),
-      realm.fetch,
+      countingFetch,
     ),
     {
       code: "execution_credential_rejected",
-      message:
-        /Execution credential authentication was rejected for implementation dispatch dispatch-worker\..*HTTP 401/u,
+      message: /Execution credential authentication was rejected for .*dispatch-worker\./u,
     },
   );
-  const response = await realm.fetch(
-      `${center.url}/admin/realms/harness/clients?clientId=harness-execution-${p.dispatchId}`,
-    ),
-    [client] = await response.json();
-  const edit = async (body: object) =>
-    realm.fetch(`${center.url}/admin/realms/harness/clients/${client.id}`, {
-      method: "PUT",
-      body: JSON.stringify(body),
-    });
-  await edit({
-    attributes: { harness_execution: JSON.stringify({ ...p, expiresAt: new Date(Date.now() - 1).toISOString() }) },
-  });
-  await assert.rejects(authenticateRuntimeExecutionCredential(center, credential, realm.fetch), {
+  // Expired capability token fails closed with exact expiry diagnostic.
+  const expiredPrincipal = {
+      ...p,
+      dispatchId: "dispatch-expired-cap",
+      expiresAt: new Date(Date.now() - 1_000).toISOString(),
+    },
+    expiredCredential = await issueRuntimeExecutionCredential(localCenter, expiredPrincipal, countingFetch);
+  await assert.rejects(authenticateRuntimeExecutionCredential(localCenter, expiredCredential, countingFetch), {
     code: "execution_credential_rejected",
-    message: /Execution credential for implementation dispatch .* expired at .*20\d\d-/u,
+    message: /Execution credential for implementation dispatch dispatch-expired-cap expired at .*20\d\d-/u,
   });
-  await edit({ enabled: false, attributes: { harness_execution: JSON.stringify(p) } });
-  await assert.rejects(verifyRuntimeExecutionPrincipal(center, p, realm.fetch), {
+  // Explicit revocation rejects the unexpired capability token immediately.
+  provider.revokeExecutionCredential(p.dispatchId);
+  await assert.rejects(verifyRuntimeExecutionPrincipal(localCenter, p, countingFetch), {
     code: "execution_credential_rejected",
     message: /Execution credential is revoked\..*submitted.*CEO.*sync.*return/u,
   });
-  await assert.rejects(authenticateRuntimeExecutionCredential(center, credential, realm.fetch), {
+  await assert.rejects(authenticateRuntimeExecutionCredential(localCenter, credential, countingFetch), {
     code: "execution_credential_rejected",
     message: /Execution credential is revoked\..*submitted.*CEO.*sync.*return/u,
   });
-  await assert.rejects(
-    authenticateRuntimeExecutionCredential(center, credential, async () => {
-      throw new Error("Keycloak offline");
-    }),
-    (error: Error & { readonly code?: string; readonly cause?: unknown }) => {
-      // The execution credential path exposes the policy adapter's named transport error rather
-      // than unwrapping it; the adapter keeps the original fetch rejection as the cause.
-      assert.equal(error.code, "daemon_error");
-      assert.match(error.message, /Keycloak Admin REST .*could not be reached/u);
-      assert.equal((error.cause as Error).message, "Keycloak offline");
-      return true;
-    },
-  );
+  assert.equal(httpCalls, 0);
 });
 
 test("execution requests exclude other tasks, repos, controls, and human consent", () => {

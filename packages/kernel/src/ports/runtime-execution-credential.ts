@@ -23,6 +23,13 @@ export interface RuntimeExecutionPrincipal {
   readonly reviewTaskId?: string;
   readonly source: WriteSource;
   readonly expiresAt: string;
+  /** Tenant / project / fence bindings sealed inside local capability tokens (dec_3F31A2184E7777459444545963/CH3). */
+  readonly tenantId?: string;
+  readonly projectId?: string;
+  readonly claimFence?: string | null;
+  readonly writerEpoch?: number | null;
+  readonly policyEpoch?: number;
+  readonly actionScopes?: readonly string[];
 }
 
 export interface ExecutionCredentialRejectionContext {
@@ -67,6 +74,7 @@ export function executionCredentialRejected(
     | "read-only-allowlist"
     | "expired"
     | "revoked"
+    | "fence-mismatch"
     | "authentication" = "scope",
   context?: ExecutionCredentialRejectionContext,
 ): Error {
@@ -88,6 +96,10 @@ export function executionCredentialRejected(
     message = context?.dispatchId
       ? `Execution credential is revoked. (${context.role ?? "runtime"} dispatch ${context.dispatchId})${context?.detail ? ` ${context.detail}` : ""}`
       : `Execution credential is revoked.${context?.detail ? ` ${context.detail}` : ""}`;
+  } else if (reason === "fence-mismatch") {
+    message = context?.detail
+      ? `Execution write fence or epoch is no longer active${dispatchPrefix}. ${context.detail}`
+      : `Execution write fence or epoch is no longer active${dispatchPrefix}.`;
   } else if (reason === "authentication") {
     message = context?.detail
       ? `Execution credential authentication was rejected${dispatchPrefix}. ${context.detail}`

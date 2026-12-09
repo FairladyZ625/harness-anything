@@ -127,7 +127,11 @@ import { runtimeDispatchRequestedPayload } from "../runtime-engine/runtime-spawn
 import { daemonCliBinDirectory, prepareBoundRuntimeLaunch } from "./runtime-spawn-context.ts";
 import type { RuntimeEventOf, RuntimeEventType, RuntimeSpawnerContext } from "./runtime-spawn-context.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
-import { scheduledRunIsReadOnlyScoped, taskExecutionSurfaces } from "./runtime-execution-scope.ts";
+import {
+  activeTaskClaimFence,
+  scheduledRunIsReadOnlyScoped,
+  taskExecutionSurfaces,
+} from "./runtime-execution-scope.ts";
 import {
   assertReviewerTarget,
   parseTaskReviewTarget,
@@ -1559,6 +1563,13 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                 executionId: taskBinding!.executionId,
                 role: resolvedRole.taskExecutionRole,
                 surfaces: taskExecutionSurfaces(taskSnapshot?.task ?? null, resolvedRole.taskExecutionRole),
+                ...((resolvedRole.taskExecutionRole === "implementation" ||
+                  resolvedRole.taskExecutionRole === "coordinator") &&
+                (trustedSchedule?.claimFence ?? activeTaskClaimFence(taskSnapshot?.lease)) !== null
+                  ? {
+                      claimFence: trustedSchedule?.claimFence ?? activeTaskClaimFence(taskSnapshot?.lease),
+                    }
+                  : {}),
               },
             }
           : {}),

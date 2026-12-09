@@ -48,7 +48,8 @@ const tokenKey = /token/iu,
   // and remotes other than git (proxies, API clients) print it verbatim. The host stays so the
   // sentence still names the remote that failed.
   urlUserInfo = /(https?:\/\/)[^\s/@]+@/giu,
-  executionCredential = /harness-execution-[A-Za-z0-9._-]+:[A-Za-z0-9_-]{43}/gu,
+  executionCredential =
+    /harness-execution-[A-Za-z0-9._-]+:(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{43})/gu,
   // The leading `(?:[A-Za-z0-9]+[-_])*` is what catches env spellings such as `OPENAI_API_KEY`,
   // `AWS_SECRET_ACCESS_KEY` and `GITHUB_TOKEN`: a `\bapi` anchor fails after `_`, so the key name
   // is matched as a whole. The separator and the value's opening quote are kept, which makes the

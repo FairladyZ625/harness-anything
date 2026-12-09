@@ -315,6 +315,28 @@ export function requireExecutionDocumentSelection(
   }
 }
 
+/** Derives a deterministic claim-fence token from an active held task lease. */
+export function activeTaskClaimFence(
+  lease:
+    | {
+        readonly phase?: string;
+        readonly executionId?: string | null;
+        readonly actor?: {
+          readonly principal?: { readonly personId?: string };
+          readonly executor?: { readonly id?: string } | null;
+        };
+      }
+    | null
+    | undefined,
+): string | null {
+  if (!lease || (lease.phase !== undefined && lease.phase !== "held")) return null;
+  const executionId = lease.executionId ?? "";
+  const personId = lease.actor?.principal?.personId ?? "";
+  const executorId = lease.actor?.executor?.id ?? "human";
+  if (!executionId && !personId) return null;
+  return `${executionId}:${personId}:${executorId}`;
+}
+
 /** Rechecked in the current writer turn; the credential never grants a second execution lease. */
 export function requireCurrentExecutionScope(input: {
   readonly action: RepoTaskAction;
@@ -329,6 +351,10 @@ export function requireCurrentExecutionScope(input: {
   readonly now: string;
   /** Admits owner/host physical exit & archive settlement after the 12h worker lease expires. */
   readonly hostSettlement?: boolean;
+  /** Optional explicit write-boundary fence overrides for capability-token verification. */
+  readonly currentClaimFence?: string | null;
+  readonly currentWriterEpoch?: number | null;
+  readonly currentPolicyEpoch?: number;
 }): void {
   const p = input.binding.executionPrincipal;
   if (!p) return;
@@ -340,6 +366,34 @@ export function requireCurrentExecutionScope(input: {
       dispatchId: p.dispatchId,
       role: p.role,
     });
+  if (
+    p.policyEpoch !== undefined &&
+    input.currentPolicyEpoch !== undefined &&
+    p.policyEpoch < input.currentPolicyEpoch
+  ) {
+    throw executionCredentialRejected("revoked", {
+      dispatchId: p.dispatchId,
+      role: p.role,
+      detail: `Capability token policyEpoch ${p.policyEpoch} is behind active revocation epoch ${input.currentPolicyEpoch}.`,
+    });
+  }
+  const activeWriterEpoch =
+    input.currentWriterEpoch !== undefined
+      ? input.currentWriterEpoch
+      : (input.binding.writerEpoch ?? input.binding.writerEpochFence?.epoch);
+  if (
+    !input.hostSettlement &&
+    p.writerEpoch !== undefined &&
+    p.writerEpoch !== null &&
+    activeWriterEpoch !== undefined &&
+    activeWriterEpoch !== p.writerEpoch
+  ) {
+    throw executionCredentialRejected("fence-mismatch", {
+      dispatchId: p.dispatchId,
+      role: p.role,
+      detail: `Capability token writerEpoch ${p.writerEpoch} does not match active writer epoch ${String(activeWriterEpoch)}.`,
+    });
+  }
   // A read-only dispatch holds no task lease, so lease-coupled checks cannot apply; the writer
   // turn re-decides the same allowlist rule the request entry used — command-run rechecks
   // arrive for allowlisted query-only reads too, and those still pass.
@@ -436,6 +490,30 @@ export function requireCurrentExecutionScope(input: {
   // still need to publish a CI fix and amend that same cut. Keep this exception on the exact
   // task/execution and current submission; every other worker write remains lease-bound.
   const exitedPostSubmitWorkerWrite = postSubmitWorkerWrite && lifecycle?.policy.canPublish === true;
+  const actionClass =
+    input.action.kind === repositoryReadActionKind ? "repo-read" : commandClassForAction(input.action.kind);
+  if (
+    !hostSettling &&
+    !exitedPostSubmitWorkerWrite &&
+    !postSubmitWorkerWrite &&
+    p.claimFence !== undefined &&
+    p.claimFence !== null &&
+    (ingress !== null || actionClass !== "repo-read")
+  ) {
+    const activeClaimFence =
+      input.currentClaimFence !== undefined
+        ? input.currentClaimFence
+        : p.taskId !== null && typeof input.projection.currentLease === "function"
+          ? activeTaskClaimFence(input.projection.currentLease(p.taskId))
+          : undefined;
+    if (activeClaimFence !== undefined && activeClaimFence !== p.claimFence) {
+      throw executionCredentialRejected("fence-mismatch", {
+        dispatchId: p.dispatchId,
+        role: p.role,
+        detail: `Capability token claimFence ${p.claimFence} does not match active task lease fence ${String(activeClaimFence)}.`,
+      });
+    }
+  }
   if (!isSameExecution(actor, input.binding.actor)) {
     const allowedIngressActor =
       ingress &&

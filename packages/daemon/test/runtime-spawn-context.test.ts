@@ -151,9 +151,9 @@ test("a launch for a dispatch whose execution client already exists reuses that 
   assert.equal(
     launch.env.HARNESS_EXECUTION_CREDENTIAL,
     issued,
-    "launch admission resolves the existing client instead of failing the dispatch",
+    "launch admission reuses the existing live capability token idempotently",
   );
-  assert.equal(keycloak.nodeClients.size, 1, "the retry created no second client");
+  assert.equal(keycloak.nodeClients.size, 0, "local capability tokens create zero Keycloak OAuth2 clients");
 });
 
 test("runtime CLI bin resolves from the nearest daemon installation", (context) => {
