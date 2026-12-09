@@ -26,6 +26,9 @@ import {
   type AuthorizationProvider,
 } from "@harness-anything/kernel";
 import { decodeVerticalDefinition, parseVerticalDeclarationDocument } from "@harness-anything/kernel/schemas";
+import { authorizationUnavailableFailure, isAuthorizationTransportFailure } from "@harness-anything/authorization/keycloak";
+
+export { authorizationUnavailableFailure, isAuthorizationTransportFailure };
 
 export const authoritySessionFor = sessionAuthorityAdapter,
   authorityForIssuer = parseAuthorityIssuer,

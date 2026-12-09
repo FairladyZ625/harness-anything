@@ -39,3 +39,4 @@ export {
   managedListenerProblem,
   readRegularListenerCertificateIfPresent,
 } from "./managed-rbac-listener-certificate.ts";
+export { authorizationUnavailableFailure, isAuthorizationTransportFailure } from "./transport-failure.ts";

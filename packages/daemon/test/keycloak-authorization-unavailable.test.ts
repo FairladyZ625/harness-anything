@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import { code as hostErrorCode } from "../src/daemon-host/daemon-host-errors.ts";
-import { isKeycloakTransportFailure } from "../src/daemon-host/keycloak-transport-failure.ts";
+import { isAuthorizationTransportFailure } from "../src/daemon-host/authorization-provider.ts";
 import { rpcServerErrorCode } from "../src/daemon-host/protocol/json-rpc-dispatch-support.ts";
 import { evaluateKeycloakPerson, evaluateRepoCellAction } from "../src/daemon-host/repo-cell-authorization.ts";
 import { fakeKeycloak, keycloakRealm, keycloakUrl } from "./keycloak.fixtures.ts";
@@ -55,7 +55,7 @@ test("a Keycloak transport failure keeps the real cause but is not a generic dae
 
 test("an HTTP 5xx from the authority is a transport failure, not a policy rejection", () => {
   assert.equal(
-    isKeycloakTransportFailure(
+    isAuthorizationTransportFailure(
       Object.assign(new Error("Keycloak userinfo returned HTTP 503."), {
         code: "keycloak_admin_rejected",
         status: 503,
@@ -64,7 +64,7 @@ test("an HTTP 5xx from the authority is a transport failure, not a policy reject
     true,
   );
   assert.equal(
-    isKeycloakTransportFailure(
+    isAuthorizationTransportFailure(
       Object.assign(new Error("Keycloak userinfo returned HTTP 401."), {
         code: "keycloak_admin_rejected",
         status: 401,
@@ -81,7 +81,7 @@ test("a typed session failure keeps its code instead of inheriting a nested fetc
     }),
     { code: "oidc_session_unavailable" },
   );
-  assert.equal(isKeycloakTransportFailure(sessionFailure), false);
+  assert.equal(isAuthorizationTransportFailure(sessionFailure), false);
 });
 
 test("a cold center token before execution-credential verification is a retryable identity outage", async () => {
@@ -138,7 +138,7 @@ test("a cold center token before execution-credential verification is a retryabl
     },
   );
   assert.equal(
-    isKeycloakTransportFailure(new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } })),
+    isAuthorizationTransportFailure(new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } })),
     true,
     "a raw fetch rejection is recognized by the shared classifier",
   );
@@ -264,7 +264,7 @@ for (const certificateCode of [
         assert.equal(error.certificateCode, certificateCode);
         assert.ok(error.message.includes(certificateCode));
         assert.match(error.message, /CA certificate/u);
-        assert.equal(isKeycloakTransportFailure(error), false);
+        assert.equal(isAuthorizationTransportFailure(error), false);
         assert.equal(rpcServerErrorCode(error), "keycloak_tls_certificate_error");
         assert.equal(hostErrorCode(error), "keycloak_tls_certificate_error");
         assert.equal(error.cause, cause);

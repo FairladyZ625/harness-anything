@@ -1,7 +1,7 @@
 import { cellCodedError } from "./repo-cell-errors.ts";
 import { scrubSecretText } from "../runtime-engine/secret-scrub.ts";
 import { verifyRuntimeExecutionPrincipal, executionCredentialRejected } from "./runtime-execution-credential.ts";
-import { isKeycloakTransportFailure, keycloakUnavailableFailure } from "./keycloak-transport-failure.ts";
+import { isAuthorizationTransportFailure, authorizationUnavailableFailure } from "./authorization-provider.ts";
 import { isCurrentSubmittedWorkerWrite, requireCurrentExecutionScope } from "./runtime-execution-scope.ts";
 import { composeDurableActionEnvelope } from "@harness-anything/application/internal/durable-action-envelope";
 import path from "node:path";
@@ -138,8 +138,8 @@ async function verifyExecutionPrincipalOnce(input: {
       input.fetchPort,
     );
   } catch (error) {
-    if (!isKeycloakTransportFailure(error)) throw error;
-    throw keycloakUnavailableFailure(error, "verifying the runtime execution credential");
+    if (!isAuthorizationTransportFailure(error)) throw error;
+    throw authorizationUnavailableFailure(error, "verifying the runtime execution credential");
   }
 }
 
@@ -579,8 +579,8 @@ type KeycloakPersonEvaluation = Pick<AuthorizationPermissionDecision, "outcome" 
  * the read faces already use for a temporarily unreachable center.
  */
 function onlineAuthorizationTransportFailure(error: unknown): never {
-  if (!isKeycloakTransportFailure(error)) throw error;
-  throw keycloakUnavailableFailure(error, "authorizing this action");
+  if (!isAuthorizationTransportFailure(error)) throw error;
+  throw authorizationUnavailableFailure(error, "authorizing this action");
 }
 
 export async function evaluateKeycloakPerson(input: {
