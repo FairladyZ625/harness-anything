@@ -1,4 +1,5 @@
 import { DEFAULT_AGENT_HOST_ACCESS, type AgentHostAccess, type AgentRole } from "@harness-anything/kernel";
+import type { HostingProviderKind } from "./hosting-provider.ts";
 
 // The only source of the host-access and secret-value boundaries a dispatch states; the Agent
 // declaration's hostAccess selects the host line, and every other surface points here.
@@ -63,16 +64,29 @@ const reviewerDiscipline = [
     "accept, reject, defer, consent to, or complete it. A changes_requested verdict returns the cut for rework while the automatic budget remains; after exhaustion the owner must run ha task rework with a reason. Provider success is not review approval.",
 ].join("\n");
 
-const repositoryDiffReviewerDiscipline = [
-  "- Read another commit in a plain directory outside the repository that registers no worktree and shares no " +
-    "dependency store, or use the repository's declared read-only checkout entry when it has one.",
-  "- For a Task delivery with a repository commit, read the PR head with `gh pr view <task-id> --json headRefOid` " +
-    "before and after inspecting the cut; both reads must equal the pinned delivery commit. `gh run view <run-id> " +
-    "--log-failed` reads a failure's log.",
-  "- The merge gate exclusively decides CI: `tools/pr-merge.mjs` and the repository ruleset require every required " +
-    "check to pass before merge. A pending or failing check is an observation you may record, never a blocking finding " +
-    "or a reason for changes_requested; decide only from the frozen cut's content.",
-].join("\n");
+function repositoryDiffReviewerDiscipline(provider: HostingProviderKind | null): string {
+  const headCheck =
+    provider === "github"
+      ? "read the PR head with `gh pr view <task-id> --json headRefOid --jq .headRefOid`"
+      : provider === "gitlab"
+        ? "read the merge request head with `glab mr view <task-id> --output json --jq .sha`"
+        : "read the repository worktree HEAD with `git rev-parse HEAD`";
+  const failureLogCommand =
+    provider === "github"
+      ? " `gh run view <run-id> --log-failed` reads a failure's log."
+      : provider === "gitlab"
+        ? " `glab ci trace <job-id>` reads a job's log."
+        : "";
+  return [
+    "- Read another commit in a plain directory outside the repository that registers no worktree and shares no " +
+      "dependency store, or use the repository's declared read-only checkout entry when it has one.",
+    `- For a Task delivery with a repository commit, ${headCheck} before and after inspecting the cut; both reads ` +
+      `must equal the pinned delivery commit.${failureLogCommand}`,
+    "- The merge gate exclusively decides CI: `tools/pr-merge.mjs` and the repository ruleset require every required " +
+      "check to pass before merge. A pending or failing check is an observation you may record, never a blocking finding " +
+      "or a reason for changes_requested; decide only from the frozen cut's content.",
+  ].join("\n");
+}
 
 const artifactReviewerDiscipline = "- Review the frozen task package and its configured gates.";
 
@@ -139,13 +153,17 @@ export function agentRolePrompt(
   role: AgentRole | undefined,
   hostAccess: AgentHostAccess = DEFAULT_AGENT_HOST_ACCESS,
   outputShape?: string | null,
+  hostingProvider: HostingProviderKind | null = null,
 ): string {
   const artifactDelivery = outputShape === "task-package-artifact";
   return [
     sharedExecutionDiscipline(hostAccess),
     ...(!artifactDelivery && role !== "reviewer" ? [repositoryDiffDiscipline] : []),
     ...(role === "reviewer"
-      ? [reviewerDiscipline, artifactDelivery ? artifactReviewerDiscipline : repositoryDiffReviewerDiscipline]
+      ? [
+          reviewerDiscipline,
+          artifactDelivery ? artifactReviewerDiscipline : repositoryDiffReviewerDiscipline(hostingProvider),
+        ]
       : [mutatorDiscipline, role === "commander" ? commanderDiscipline(outputShape) : workerDiscipline(outputShape)]),
   ].join("\n\n");
 }

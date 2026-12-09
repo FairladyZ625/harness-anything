@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readBundledAgentDeclaration } from "@harness-anything/preset";
 import { agentRolePrompt } from "../src/daemon-host/agent-role-prompts.ts";
+import { hostingProviderFromRemote } from "../src/daemon-host/hosting-provider.ts";
 import {
   assembleAgentPrompt,
   assembleUnboundPrompt,
@@ -208,12 +209,16 @@ test("the bundled reviewer stays read-only and bound to its exact review cut", (
     "Review the pinned execution.",
     "Honor declared gates.",
     [{ id: "review", sourceDir: "/skills/review", skillFile: "/skills/review/SKILL.md" }],
+    null,
+    undefined,
+    "reviewer",
+    "github",
   );
   assert.match(prompt, /Repository files are read-only.*Do not modify the reviewed cut or publish it/u);
   assert.match(prompt, /For a Task.*pinned execution.*For a Decision.*reviewContentDigest/su);
   assert.match(
     prompt,
-    /read the PR head with `gh pr view <task-id> --json headRefOid` before and after inspecting the cut/u,
+    /read the PR head with `gh pr view <task-id> --json headRefOid --jq \.headRefOid` before and after inspecting the cut/u,
   );
   assert.match(prompt, /For a Task delivery with a repository commit/u);
   assert.match(
@@ -247,6 +252,49 @@ test("the bundled reviewer stays read-only and bound to its exact review cut", (
   );
   for (const grant of writeGrants) assert.equal(prompt.includes(grant), false, grant);
   assert.doesNotMatch(prompt, /preconditions hold and its dependencies|facts are not a completion quota/u);
+});
+
+test("reviewer head guidance follows the configured hosting provider", () => {
+  const fixtures = [
+    {
+      name: "GitHub",
+      provider: hostingProviderFromRemote("https://github.com/acme/project.git").kind,
+      command: /gh pr view <task-id> --json headRefOid/u,
+      rejectedCommands: /glab mr view|git rev-parse HEAD/u,
+    },
+    {
+      name: "GitLab",
+      provider: hostingProviderFromRemote("https://code.delicloud.com/group/project.git", {
+        provider: "gitlab",
+        host: "code.delicloud.com",
+      }).kind,
+      command: /glab mr view <task-id> --output json --jq \.sha/u,
+      rejectedCommands: /gh pr view|git rev-parse HEAD/u,
+    },
+    {
+      name: "no hosting remote",
+      provider: null,
+      command: /git rev-parse HEAD/u,
+      rejectedCommands: /gh pr view|glab mr view/u,
+    },
+  ] as const;
+
+  for (const fixture of fixtures) {
+    const prompt = assembleAgentPrompt(
+      { id: "reviewer", name: "Reviewer", instructions: "Review the cut.", runtimes: [], role: "reviewer" },
+      "Review the frozen delivery.",
+      undefined,
+      [],
+      null,
+      "repository-diff",
+      "reviewer",
+      fixture.provider,
+    );
+    assert.match(prompt, fixture.command, fixture.name);
+    assert.doesNotMatch(prompt, fixture.rejectedCommands, fixture.name);
+    assert.match(prompt, /before and after inspecting the cut/u, fixture.name);
+    assert.match(prompt, /both reads must equal the pinned delivery commit/u, fixture.name);
+  }
 });
 
 for (const role of [undefined, "worker"] as const)

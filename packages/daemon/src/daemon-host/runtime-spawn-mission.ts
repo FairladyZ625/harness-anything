@@ -15,6 +15,7 @@ import {
 } from "@harness-anything/kernel";
 import { projectedRepositorySettings } from "./repo-cell-settings-state.ts";
 import { agentRolePrompt } from "./agent-role-prompts.ts";
+import type { HostingProviderKind } from "./hosting-provider.ts";
 import { runtimeExecutionRoleForLaunch } from "./runtime-execution-scope.ts";
 import {
   agentRuntimeModelMatches,
@@ -153,11 +154,12 @@ export function assembleAgentPrompt(
   privateReads: string | null = null,
   outputShape?: string | null,
   dispatchRole: AgentRole | undefined = agent.role,
+  hostingProvider: HostingProviderKind | null = null,
 ): string {
   return [
     `# Agent Identity: ${agent.name} (${agent.id})`,
     agent.instructions.trim(),
-    agentRolePrompt(dispatchRole, agent.hostAccess, outputShape),
+    agentRolePrompt(dispatchRole, agent.hostAccess, outputShape, hostingProvider),
     ...(agent.prompts ?? []).map((prompt) => prompt.trim()).filter(Boolean),
     ...(preset?.trim() ? [preset.trim()] : []),
     ...(skills.length
@@ -183,9 +185,10 @@ export function assembleUnboundPrompt(
   role?: AgentRole,
   privateReads: string | null = null,
   outputShape?: string | null,
+  hostingProvider: HostingProviderKind | null = null,
 ): string {
   return [
-    agentRolePrompt(role, undefined, outputShape),
+    agentRolePrompt(role, undefined, outputShape, hostingProvider),
     ...(privateReads === null ? [] : [privateReads]),
     "# Mission",
     mission,

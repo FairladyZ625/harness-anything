@@ -112,6 +112,7 @@ import * as runtimeSpawnerDelegates from "./runtime-spawner-delegates.ts";
 import { runtimeBindingForDispatch } from "./runtime-spawn-types.ts";
 import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { configureWorkerGitIdentity } from "./runtime-worker-push.ts";
+import { detectHostingProvider } from "./hosting-provider.ts";
 import type {
   ActiveRuntime,
   ResumeProcessObservation,
@@ -956,6 +957,10 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                   }),
                 }),
               ),
+              reviewHostingProvider =
+                resolvedRole.promptRole === "reviewer" && outputShape !== "task-package-artifact"
+                  ? ((await detectHostingProvider(input.rootDir, undefined, true))?.kind ?? null)
+                  : null,
               assembledPrompt = agent
                 ? assembleAgentPrompt(
                     agent,
@@ -965,6 +970,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                     privateReads,
                     outputShape,
                     resolvedRole.promptRole,
+                    reviewHostingProvider,
                   )
                 : taskMission || role === "reviewer"
                   ? assembleUnboundPrompt(
@@ -972,6 +978,7 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                       role === "reviewer" ? resolvedRole.promptRole : undefined,
                       privateReads,
                       outputShape,
+                      reviewHostingProvider,
                     )
                   : dispatchMission,
               // Scheduled Squad leaders answer the squad decision protocol; the run settles
