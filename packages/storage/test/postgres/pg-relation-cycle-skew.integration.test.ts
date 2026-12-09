@@ -9,7 +9,14 @@ import {
 import type { TaskEventV1 } from "@harness-anything/kernel/internal/domain/task-lifecycle-event.ts";
 import { lifecycleFixture } from "../../../kernel/test/store/task-lifecycle-fixture.ts";
 import { withPostgresTransaction } from "../../src/postgres/transaction.ts";
-import { admitPgRelationEdge, materializePgProjectionEvent, type PgProjectionScope } from "../../src/pg/index.ts";
+import {
+  admitPgRelationEdge,
+  materializePgProjectionEvent,
+  materializePgProjectionEvents,
+  type PgProjectionScope,
+} from "../../src/pg/index.ts";
+import { compileRelationCreatedEvent } from "@harness-anything/kernel/internal/domain/relation-event.ts";
+import { deriveRelationId } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
 import { createPgTaskProjectionSource } from "../../src/pg/pg-task-source.ts";
 import { pgRuntimeFixture } from "./pg-runtime.fixture.ts";
 
@@ -216,6 +223,88 @@ test("real PostgreSQL dual-session barrier: sharded pg_advisory_xact_lock closes
       byCommit.rows.map((r) => [r.taskId, r.submissionCommitShas]),
       [[taskId, [commitSha]]],
     );
+  } finally {
+    await pool.end();
+    await fixture.close();
+  }
+});
+
+function dependsOn(from: string, to: string, workspaceRevision: number) {
+  const identity = {
+    source: `task/task-live-${from.toLowerCase()}`,
+    target: `task/task-live-${to.toLowerCase()}`,
+    type: "depends-on" as const,
+    direction: "directed" as const,
+  };
+  return compileRelationCreatedEvent({
+    opId: `op-live-${from.toLowerCase()}-${to.toLowerCase()}`,
+    workspaceRevision,
+    actor: { principal: { personId: "person-live" }, executor: null },
+    source: "local",
+    occurredAt: "2026-12-09T12:00:00.000Z",
+    record: {
+      relation_id: deriveRelationId(identity),
+      ...identity,
+      origin: "declared",
+      state: "active",
+      rationale: "live cycle admission",
+      targetObservedVersion: null,
+    },
+  });
+}
+
+test("live PostgreSQL append path: opted-in materialization rejects A->B || B->A while replay mirrors stock cycles", async () => {
+  const fixture = await pgRuntimeFixture();
+  const pool = new Pool({ connectionString: fixture.connectionString, max: 4 });
+  const live = { ...SCOPE, tenantId: "tenant-pg-live" },
+    replay = { ...SCOPE, tenantId: "tenant-pg-replay" };
+  const project = (scope: typeof SCOPE, revision: number, from: string, to: string, admit: boolean) =>
+    withPostgresTransaction(
+      pool,
+      (client) =>
+        materializePgProjectionEvents(client, scope, { revision, events: [dependsOn(from, to, revision)] }, undefined, {
+          admitLiveRelationCycles: admit,
+        }),
+      scope,
+    );
+  const relationCount = async (scope: typeof SCOPE) =>
+    Number(
+      (
+        await withPostgresTransaction(
+          pool,
+          (client) =>
+            client.query<{ n: string }>(
+              "SELECT count(*) AS n FROM ha_relations WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3",
+              [scope.tenantId, scope.projectId, scope.policyEpoch],
+            ),
+          scope,
+        )
+      ).rows[0]!.n,
+    );
+  try {
+    // Seed membership sequentially so both racing sessions start from a warm projection.
+    await project(live, 1, "X", "Y", true);
+    const barrier = createBarrier(2);
+    const raced = await Promise.allSettled([
+      (async () => {
+        await barrier();
+        await project(live, 2, "A", "B", true);
+      })(),
+      (async () => {
+        await barrier();
+        await project(live, 3, "B", "A", true);
+      })(),
+    ]);
+    const rejected = raced.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    assert.equal(rejected.length, 1, `expected exactly 1 rejected live append, got ${rejected.length}`);
+    assert.equal((rejected[0]!.reason as { readonly code?: string }).code, "relation_cycle");
+    assert.equal(await relationCount(live), 2);
+
+    // Direct replay/parity callers keep the default and mirror an already-admitted stock cycle.
+    await project(replay, 1, "A", "B", false);
+    await project(replay, 2, "B", "C", false);
+    await project(replay, 3, "C", "A", false);
+    assert.equal(await relationCount(replay), 3);
   } finally {
     await pool.end();
     await fixture.close();

@@ -310,12 +310,15 @@ async function materializeProjectionEvent(
 }
 
 /** A2 calls this only for a newly accepted batch, inside the ledger transaction.
+ * Only the multi-session external PostgreSQL writer opts into live relation-cycle admission;
+ * direct projection, replay and parity callers mirror ledger-admitted relations unchanged.
  * Replayed commands return at canonical op-id admission before invoking this hook. */
 export async function materializePgProjectionEvents(
   client: PoolClient,
   scope: PgProjectionScope,
   input: { readonly revision: number; readonly events: readonly PersistedCanonicalEventV1[] },
   blobStore?: ContentBlobStore,
+  options: { readonly admitLiveRelationCycles?: boolean } = {},
 ): Promise<void> {
   if (!Number.isSafeInteger(input.revision) || input.revision < 0)
     throw new TypeError("projection source head must be a non-negative safe integer");
@@ -353,7 +356,11 @@ export async function materializePgProjectionEvents(
         artifacts,
         blobStore,
       },
-      { decisionReadStatusReady: true, terminalMembershipReady: true, admitRelationCycles: true },
+      {
+        decisionReadStatusReady: true,
+        terminalMembershipReady: true,
+        admitRelationCycles: options.admitLiveRelationCycles === true,
+      },
     );
   await flushPgArtifactDocuments(
     client,

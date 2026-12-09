@@ -79,7 +79,8 @@ const data = workerData as StandalonePgWorkerInput | undefined;
 if (!isMainThread && parentPort && typeof data?.connectionString === "string") {
   const pool = createPostgresPool(data.connectionString, { max: 4 }),
     authority = data.authorityConnectionString ? createPostgresPool(data.authorityConnectionString, { max: 1 }) : null,
-    session = startWorker({ ...data, requestPort: parentPort }, pool, authority);
+    // Only this multi-connection external PostgreSQL writer can race relation appends across sessions.
+    session = startWorker({ ...data, requestPort: parentPort }, pool, authority, { admitLiveRelationCycles: true });
   process.on("uncaughtExceptionMonitor", (error) => session.fail(error, true));
   process.on("exit", (code) =>
     session.fail(
@@ -96,6 +97,7 @@ function startWorker(
   authorityPool: Pool | null,
   options: {
     readonly ownsPools?: boolean;
+    readonly admitLiveRelationCycles?: boolean;
     readonly beforeCommitCasHook?: () => Promise<void>;
     readonly afterCommitCasHook?: () => Promise<void>;
     readonly onClose?: () => void;
@@ -120,6 +122,7 @@ function startWorker(
     repoId: input.repoId,
     scope: { ...input.scope, readers: input.scope.readers ?? [] },
     blobStore,
+    admitLiveRelationCycles: options.admitLiveRelationCycles === true,
     readAuthoredDocument: input.authoredRoot
       ? (logical) => {
           const node = readAuthoredNode(path.join(input.authoredRoot!, ...logical.split("/")));
