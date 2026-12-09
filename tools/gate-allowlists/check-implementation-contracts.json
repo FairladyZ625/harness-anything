@@ -66,12 +66,6 @@
         "reason": "Effect version is pinned by the implementation contract."
       },
       {
-        "path": "node_modules/@effect/platform",
-        "version": "0.96.2",
-        "ref": "task_01KWNFNGG9H41724SADGFSMEZ3",
-        "reason": "Effect platform version is pinned by the implementation contract."
-      },
-      {
         "path": "node_modules/typescript",
         "version": "5.9.3",
         "ref": "ADR-0023#D6",

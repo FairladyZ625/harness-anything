@@ -101,7 +101,8 @@
     "@electric-sql/pglite": "^0.5.14",
     "@harness-anything/kernel": "0.1.0",
     "pg": "^8.23.1",
-    "tar": "^8.0.5"
+    "tar": "^8.0.5",
+    "yaml": "2.9.0"
   },
   "devDependencies": {
     "@harness-anything/authorization": "0.1.0",

@@ -1,7 +1,7 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -70,6 +70,28 @@ test("Legacy Intake readiness allows old runtime references in tests and behavio
     const violations = await evaluateLegacyIntakeReadiness(root);
 
     assert.deepEqual(violations, []);
+  });
+});
+
+test("Legacy Intake readiness allows CLI to omit effect while rejecting version drift when declared", async () => {
+  await withFixtureRepo(async (root) => {
+    const cliManifestPath = path.join(root, "packages/cli/package.json");
+    const cliManifest = JSON.parse(readFileSync(cliManifestPath, "utf8"));
+    delete cliManifest.dependencies.effect;
+    writeFileSync(cliManifestPath, JSON.stringify(cliManifest));
+
+    assert.deepEqual(await evaluateLegacyIntakeReadiness(root), []);
+
+    cliManifest.dependencies.effect = "3.0.0";
+    writeFileSync(cliManifestPath, JSON.stringify(cliManifest));
+
+    const driftViolations = await evaluateLegacyIntakeReadiness(root);
+    assert.equal(
+      driftViolations.some((violation) =>
+        violation.includes("effect dependency must match the root package dependency"),
+      ),
+      true,
+    );
   });
 });
 

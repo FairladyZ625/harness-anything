@@ -63,23 +63,20 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "@effect/experimental": "0.60.0",
-    "@effect/platform": "0.96.2",
-    "@effect/sql": "0.51.1",
-    "@effect/sql-sqlite-node": "0.52.0",
     "@harness-anything/application": "0.1.0",
     "@harness-anything/authorization": "0.1.0",
     "@harness-anything/kernel": "0.1.0",
     "@harness-anything/storage": "0.1.0",
     "@harness-anything/preset": "0.1.0",
-    "@openrouter/sdk": "1.4.25",
     "@streamparser/json": "0.0.26",
-    "cron-parser": "5.10.0",
     "effect": "3.22.5",
     "node-pty": "1.2.0-beta.15",
     "smol-toml": "^1.9.1",
     "tar": "^8.0.5",
     "undici": "7.30.1"
+  },
+  "devDependencies": {
+    "better-sqlite3": "12.11.1"
   },
   "homepage": "https://github.com/FairladyZ625/harness-anything#readme",
   "bugs": {
