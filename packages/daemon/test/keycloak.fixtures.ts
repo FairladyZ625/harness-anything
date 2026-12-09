@@ -886,7 +886,7 @@ export async function serveKeycloak(): Promise<{
       response.setHeader("content-type", "application/json");
       const location = answer.headers.get("location");
       if (location) response.setHeader("location", location);
-      response.end(await answer.text());
+      response.end(request.method === "HEAD" ? undefined : await answer.text());
     })().catch((error: unknown) => {
       response.statusCode = 500;
       response.end(JSON.stringify({ error: String(error) }));

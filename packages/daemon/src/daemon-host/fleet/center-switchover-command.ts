@@ -1524,6 +1524,8 @@ async function defaultProbeAuth(
       parsed,
       {
         method: "HEAD",
+        agent: false,
+        headers: { connection: "close" },
         timeout: cliOperationalPolicy.defaultValue.probe.timeoutMs,
         ...(parsed.protocol === "https:" && loginCaPem ? { ca: loginCaPem } : {}),
         ...(parsed.protocol === "https:" && loginServername ? { servername: loginServername } : {}),
