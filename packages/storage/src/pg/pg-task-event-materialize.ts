@@ -227,6 +227,7 @@ interface MaterializeProjectionEventOptions {
   readonly terminalMembershipReady?: boolean;
   readonly deferDecisionReads?: boolean;
   readonly deferProjectionMeta?: boolean;
+  readonly admitRelationCycles?: boolean;
 }
 
 async function materializeProjectionEvent(
@@ -245,20 +246,41 @@ async function materializeProjectionEvent(
     taskId = event.taskId;
     snapshot = await reduceAndStoreTaskSnapshot(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
+      await storeRelation(
+        client,
+        scope,
+        relationEvent,
+        tables,
+        input.rebuildMaterialization,
+        options.admitRelationCycles,
+      );
     }
   } else if (isFactEvent(event)) {
     await storeFact(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
+      await storeRelation(
+        client,
+        scope,
+        relationEvent,
+        tables,
+        input.rebuildMaterialization,
+        options.admitRelationCycles,
+      );
     }
   } else if (isDecisionEvent(event)) {
     await storeDecision(client, scope, event, tables);
     for (const relationEvent of embeddedRelationEventsForReplay(event)) {
-      await storeRelation(client, scope, relationEvent, tables, input.rebuildMaterialization);
+      await storeRelation(
+        client,
+        scope,
+        relationEvent,
+        tables,
+        input.rebuildMaterialization,
+        options.admitRelationCycles,
+      );
     }
   } else if (isRelationEvent(event)) {
-    await storeRelation(client, scope, event, tables, input.rebuildMaterialization);
+    await storeRelation(client, scope, event, tables, input.rebuildMaterialization, options.admitRelationCycles);
   } else if (isTaskBootstrapEvent(event)) {
     taskId = event.taskId;
     snapshot = await storeTaskBootstrap(client, scope, event, tables);
@@ -276,7 +298,7 @@ async function materializeProjectionEvent(
   await projectPgInbox(client, scope, event);
   await projectPgPeerRequest(client, scope, event);
   await projectPgKbDocument(client, scope, event, input.readContentBlob);
-  await storeEmbeddedRelations(client, scope, event, tables, input.rebuildMaterialization);
+  await storeEmbeddedRelations(client, scope, event, tables, input.rebuildMaterialization, options.admitRelationCycles);
   if (!options.terminalMembershipReady)
     await initializePgTerminalMaterialization(client, scope, revision, input.rebuildMaterialization, input.blobStore);
   await materializePgQueryModels(client, scope, { ...input, event }, snapshot);
@@ -331,7 +353,7 @@ export async function materializePgProjectionEvents(
         artifacts,
         blobStore,
       },
-      { decisionReadStatusReady: true, terminalMembershipReady: true },
+      { decisionReadStatusReady: true, terminalMembershipReady: true, admitRelationCycles: true },
     );
   await flushPgArtifactDocuments(
     client,
@@ -805,6 +827,7 @@ async function storeRelation(
   originalEvent: RelationEventV1 | Extract<PersistedCanonicalEventV1, { readonly schema: "migration-import-event/v1" }>,
   tables: Set<string>,
   tracker?: PgRebuildMaterializationTracker,
+  admitRelationCycles = false,
 ): Promise<void> {
   const event = await relationEventWithTargetWitness(client, scope, originalEvent),
     relationId =
@@ -823,7 +846,7 @@ async function storeRelation(
   // Live relation writes enforce sharded-lock WITH RECURSIVE cycle admission in the same transaction
   // to close concurrent READ COMMITTED write-skew. Historical cold rebuilds replay already-accepted
   // ledger history (which may contain legacy imported cycles audited separately).
-  if (tracker === undefined && event.schema === "relation-event/v1") {
+  if (admitRelationCycles && event.schema === "relation-event/v1") {
     await admitPgRelationCycleFree(client, scope, {
       relationId,
       sourceRef: relation.source,
@@ -1550,6 +1573,7 @@ async function storeEmbeddedRelations(
   event: PersistedCanonicalEventV1,
   tables: Set<string>,
   tracker?: PgRebuildMaterializationTracker,
+  admitRelationCycles = false,
 ): Promise<void> {
   const executionSourceVersions: { readonly relationId: string; readonly workspaceRevision: number }[] = [];
   for (const record of derivedRelationRecordsForReplay(event)) {
@@ -1576,7 +1600,7 @@ async function storeEmbeddedRelations(
         ...relation,
         targetObservedVersion: await relationTargetVersion(client, scope, record.target),
       });
-      await storeRelation(client, scope, derived, tables, tracker);
+      await storeRelation(client, scope, derived, tables, tracker, admitRelationCycles);
     }
     if (record.source.startsWith("execution/"))
       executionSourceVersions.push({ relationId, workspaceRevision: event.workspaceRevision });

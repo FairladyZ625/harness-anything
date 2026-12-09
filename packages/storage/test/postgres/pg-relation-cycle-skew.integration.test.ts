@@ -131,6 +131,24 @@ test("real PostgreSQL dual-session barrier: sharded pg_advisory_xact_lock closes
     const submitted = baseEvents[2]! as Extract<TaskEventV1, { readonly type: "execution_submitted" }>;
     const commitSha = "b".repeat(40);
 
+    // This projection-only fixture writes revisions 10–12 directly. Keep the repository's
+    // authoritative ledger head aligned so projection watermark validation sees a real source cut.
+    await withPostgresTransaction(
+      pool,
+      async (client) => {
+        await client.query(
+          `INSERT INTO ha_repo_heads
+             (tenant_id, project_id, policy_epoch, repo_id, revision, head_op_id, head_event_digest, head_digest, readers)
+           VALUES ($1, $2, $3, $4, 12, 'op-pg-12', 'sha256:fixture-head', 'sha256:fixture-head', $5)
+           ON CONFLICT (tenant_id, project_id, repo_id) DO UPDATE
+             SET revision = 12, head_op_id = 'op-pg-12',
+                 head_event_digest = 'sha256:fixture-head', head_digest = 'sha256:fixture-head'`,
+          [SCOPE.tenantId, SCOPE.projectId, SCOPE.policyEpoch, "repo-pg-skew", SCOPE.readers],
+        );
+      },
+      SCOPE,
+    );
+
     await withPostgresTransaction(
       pool,
       async (client) => {

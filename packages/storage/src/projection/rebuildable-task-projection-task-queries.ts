@@ -26,6 +26,7 @@ import {
   readTaskRuntimeBatchPage,
   readTaskStatusRows,
   readTaskExists,
+  findSqliteRelationCycleWitness,
   readTaskByIdempotencyKey,
 } from "./task-query-projection.ts";
 import type { TaskProjection } from "@harness-anything/kernel";
@@ -48,7 +49,6 @@ import {
 } from "./rebuildable-task-projection-sql.ts";
 import { readWorkspaceSummaryRows } from "./workspace-summary-projection.ts";
 import { readRelationProjectionRow } from "./relation-entity-projection.ts";
-import { findSqliteRelationCycleWitness } from "./relation-cycle-admission.ts";
 import { readEntityVersionWitness } from "./entity-freshness-projection.ts";
 import { readDispatchLifecycleRows } from "./dispatch-lifecycle-projection.ts";
 import { readInboxRows } from "./inbox-projection.ts";
