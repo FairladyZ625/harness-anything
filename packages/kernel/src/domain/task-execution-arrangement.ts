@@ -70,16 +70,17 @@ export function arrangeExecution(
   >,
 ): TaskV2 {
   const cut = snapshot.executions.find((value) => value.executionId === command.executionId)!,
+    digest = command.submissionDigest ?? submissionDigest(cut.submission!),
     existing = snapshot.task?.executionArrangement,
     arrangement: TaskExecutionArrangement =
       command.handoffId !== undefined
         ? { ...existing!, ready: true }
-        : existing?.executionId === command.executionId && existing.submissionDigest === command.submissionDigest
+        : existing?.executionId === command.executionId && existing.submissionDigest === digest
           ? existing
           : {
               id: command.opId,
               executionId: command.executionId,
-              submissionDigest: command.submissionDigest!,
+              submissionDigest: digest,
               iteration: cut.iteration + 1,
               actor: command.actor,
               source: command.source,

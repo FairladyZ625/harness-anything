@@ -160,13 +160,13 @@ export function buildCommand(
       executionId,
       ...(review ? { reviewId: review.reviewId } : {}),
       reason: requiredCellText(action.reason, "reason"),
+      ...(typeof action.agentId === "string" ? { agentId: action.agentId } : {}),
+      ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),
+      ...(typeof action.model === "string" ? { model: action.model } : {}),
       ...(action.takeover === true
         ? {
             takeover: true as const,
             submissionDigest: requiredCellText(action.submissionDigest, "submissionDigest") as `sha256:${string}`,
-            ...(typeof action.agentId === "string" ? { agentId: action.agentId } : {}),
-            ...(typeof action.runtimeInstanceId === "string" ? { runtimeInstanceId: action.runtimeInstanceId } : {}),
-            ...(typeof action.model === "string" ? { model: action.model } : {}),
           }
         : {}),
       ...(hasHandoff ? { handoffId: requiredCellText(action.handoffId, "handoffId") } : {}),

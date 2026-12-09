@@ -777,3 +777,37 @@ test("declaredFleetActionFields admits >512-char structured and prose fields acr
     );
   }
 });
+
+test("remote-edge rework transports a 600-character reason through its declaration", (t) => {
+  const { root } = setupRoot(t),
+    reason = "边".repeat(600),
+    parsed = parseThinCommand(["task", "rework", taskId, "--reason", reason, "--agent", "astra-worker"], root);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(parsed.command.action.reason, reason);
+  assert.doesNotThrow(() => wireFrame(parsed.command.action), "the center must accept the same declared reason");
+  const serialized = serializeFleetAction(parsed.command);
+  assert.equal(serialized.reason, reason);
+  assert.equal(serialized.agentId, "astra-worker");
+  assert.doesNotThrow(() => wireFrame(serialized), "the edge serializer and center parser must share the field limit");
+});
+
+test("remote-edge runtime steer declares the task target and queue mode", (t) => {
+  const { root } = setupRoot(t),
+    parsed = parseThinCommand(
+      ["runtime", "steer", "task_0123456789abcdef", "--mode", "queue", "--message", "Queue this follow-up."],
+      root,
+    );
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.deepEqual(parsed.command.action, {
+    kind: "runtime-steer",
+    taskId: "task_0123456789abcdef",
+    prompt: "Queue this follow-up.",
+    mode: "queue",
+  });
+  assert.doesNotThrow(() => wireFrame(parsed.command.action), "the Fleet frame must admit a task-id queue steer");
+  const serialized = serializeFleetAction(parsed.command);
+  assert.equal(serialized.taskId, "task_0123456789abcdef");
+  assert.doesNotThrow(() => wireFrame(serialized));
+});

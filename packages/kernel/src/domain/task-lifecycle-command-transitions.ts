@@ -698,7 +698,10 @@ export const rework: Transition = {
         status: "active",
         currentNode: "implementation",
         iteration: (snapshot.task?.iteration ?? 0) + 1,
-        ...(command.takeover === true
+        ...(command.takeover === true ||
+        command.agentId !== undefined ||
+        command.runtimeInstanceId !== undefined ||
+        command.model !== undefined
           ? { executionArrangement: arrangeExecution(snapshot, command).executionArrangement }
           : {}),
       };

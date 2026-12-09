@@ -269,7 +269,7 @@ export const taskCreateDescriptorProjection = {
           cli: { name: "--admin", kind: "boolean", error: "invalid_field" },
         },
         { field: "createMode", type: "string", required: false, enum: ["migration", "import", "admin"] },
-        { field: "plan", type: "string", required: false },
+        { field: "plan", type: "string", required: false, wire: { maxLength: 32768 } },
         { field: "requirePlan", type: "boolean", required: false },
         { field: "commandType", type: "string", required: false, enum: ["CreateReplayTask"] },
       ],

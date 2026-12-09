@@ -879,7 +879,9 @@ const isFleetForwardCommand = (command: (typeof daemonProtocolCommands)[number])
       return [
         { field: "runtimeSessionId", type: "string", required: false },
         { field: "dispatchId", type: "string", required: false },
+        { field: "taskId", type: "string", required: false },
         { field: "prompt", type: "string", required: true },
+        { field: "mode", type: "string", required: false, enum: ["auto", "queue", "interrupt"] },
         { field: "expected", type: "json-object", required: false },
         { field: "idempotencyKey", type: "string", required: false },
       ];

@@ -80,9 +80,16 @@ export function nodeReworkDispatchCandidate(
   },
 ): NodeAutoDispatchCandidate | null {
   const read = input.taskRow ?? cell.projection.read(input.taskId),
-    task = read.snapshot.task;
+    task = read.snapshot.task,
+    arrangement = currentExecutionArrangement(read.snapshot);
   if (task?.status !== "active" || !read.packagePath) return null;
-  if (!currentExecutionArrangement(read.snapshot)?.agentId && !automaticReworkIsUnclaimed(read.snapshot)) return null;
+  if (
+    !arrangement?.agentId &&
+    !arrangement?.runtimeInstanceId &&
+    !arrangement?.model &&
+    !automaticReworkIsUnclaimed(read.snapshot)
+  )
+    return null;
   const execution = read.snapshot.executions
     .filter(
       (candidate): candidate is ExecutionV1 =>
@@ -93,12 +100,9 @@ export function nodeReworkDispatchCandidate(
   const placement = taskExecutionPlacement(cell, input.taskId, execution.executionId);
   if (placement.kind !== "node" || placement.nodeId !== input.requiredNodeId) return null;
   const review = read.snapshot.reviews
-      .filter(
-        (candidate) => candidate.executionId === execution.executionId && candidate.verdict === "changes_requested",
-      )
-      .toSorted((left, right) => Date.parse(left.reviewedAt) - Date.parse(right.reviewedAt))
-      .at(-1),
-    arrangement = currentExecutionArrangement(read.snapshot);
+    .filter((candidate) => candidate.executionId === execution.executionId && candidate.verdict === "changes_requested")
+    .toSorted((left, right) => Date.parse(left.reviewedAt) - Date.parse(right.reviewedAt))
+    .at(-1);
   if (arrangement && !arrangement.ready) return null;
   if (!arrangement && evaluateTaskSubmissionCircuitBreaker(cell, input.taskId, read.snapshot, null).tripped)
     return null;
@@ -536,7 +540,7 @@ async function dispatchContinuation(
       );
     if (completed.outcome !== "applied") return { continuation: { mode: "handoff", ...completed }, steps: [completed] };
   }
-  if (arrangement && !arrangement.agentId)
+  if (arrangement && !arrangement.agentId && !arrangement.runtimeInstanceId && !arrangement.model)
     return {
       continuation: { mode: "owner", outcome: "applied", arrangementId, taskId: input.taskId, ready: true },
       next: [
