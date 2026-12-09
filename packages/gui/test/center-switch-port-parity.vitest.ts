@@ -37,6 +37,7 @@ import {
   measureFleetTransferPayload,
 } from "../../daemon/src/daemon-host/fleet/command-protocol.ts";
 import { measureSwitchoverRemoteActivationTransfer } from "../../daemon/src/daemon-host/fleet/center-switchover-transport.ts";
+import { centerMovedNamesLocalCenter } from "../../daemon/src/daemon-host/fleet-edge-auto-repoint.ts";
 import { verifyCertificateChainAgainstAnchors } from "../../daemon/src/daemon-host/fleet/switchover-x509-trust.ts";
 import { readCenterFrozenCut } from "../../storage/src/center-switchover.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -1625,6 +1626,14 @@ it("F8/F12/F11: intermediate CA chain switchover & rollback, pre-Phase-1 target 
       );
 
       // F8.3 POSITIVE: Formal live switchover A -> B with Root CA -> Intermediate CA -> Leaf SUCCEEDS!
+      // B's replica stream receives CENTER_MOVED naming B's own listener at Phase 1; B must recognize itself as the
+      // successor so it never takes the replica fence its own activation needs (repoint_in_progress regression).
+      assert.equal(
+        centerMovedNamesLocalCenter(edgeB.edgeUser, edgeB.host.status().daemonId, repoId, {
+          spkiSha256: certB.spkiSha256,
+        }),
+        true,
+      );
       const liveChainSwitch = await preloadA.centerSwitch!({
         repoId,
         targetNodeId: nodeBId,
