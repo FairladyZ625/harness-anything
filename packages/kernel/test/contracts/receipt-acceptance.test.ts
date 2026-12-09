@@ -474,6 +474,18 @@ test("a draft that wrote nothing settles as settled_no_write instead of unknown,
   );
 });
 
+test("a query-only store without command outcomes leaves applied receipts unknown", () => {
+  const receipt = attachReceiptAcceptance(
+    { outcome: "applied", opId: "outcome-reader-unavailable" },
+    {} as never,
+    { readCut: () => ({ watermark: 0 }) } as never,
+  );
+
+  assert.equal(receipt.status, "unknown");
+  assert.equal(receipt.outcome, "indeterminate");
+  assert.equal(receipt.code, "acceptance_unknown");
+});
+
 test("a writer that already settled its own no-write keeps that verdict instead of becoming unknown", () => {
   // runtime-steer publishes to the dispatch stream, never to the ledger, and says so on its own
   // receipt. Re-judging it against an absent command outcome used to rewrite applied to

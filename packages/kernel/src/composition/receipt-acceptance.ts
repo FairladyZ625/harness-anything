@@ -19,7 +19,7 @@ type AcceptedCommandOutcome = NonNullable<ReturnType<CanonicalEventStore["readCo
 
 /** Resolve only a committed command with its complete acceptance interval. */
 export function readAcceptedCommandOutcome(store: CanonicalEventStore, opId: string): AcceptedCommandOutcome | null {
-  const outcome = store.readCommandOutcome(opId);
+  const outcome = readCommandOutcome(store, opId);
   return outcome?.status === "accepted_durable" && outcome.firstRevision !== null && outcome.lastRevision !== null
     ? (outcome as AcceptedCommandOutcome)
     : null;
@@ -51,7 +51,7 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
   if (!outcome) {
     // A draft that wrote nothing (no_changes) has no command to verify: it settles as a determinate
     // no-write rather than unknown or rejected, and keeps the ledger revision it observed as the caller's anchor.
-    const rejected = store.readCommandOutcome(receipt.opId)?.status === "rejected",
+    const rejected = readCommandOutcome(store, receipt.opId)?.status === "rejected",
       // A writer whose effect never reaches the ledger (a runtime steer that only appends to the
       // dispatch stream) declares that on its own receipt. That effect is already done, so judging
       // it against an absent command outcome would turn a successful write into an unknown one.
@@ -146,6 +146,10 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
     },
     commitSha: artifactOnlySubmission ? null : gitCommitSha,
   } as R & ReceiptAcceptanceFields;
+}
+
+function readCommandOutcome(store: CanonicalEventStore, opId: string) {
+  return typeof store.readCommandOutcome === "function" ? store.readCommandOutcome(opId) : null;
 }
 
 export async function waitForReceiptAcceptance<R extends WriteReceiptDraft>(
