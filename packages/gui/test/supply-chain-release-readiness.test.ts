@@ -7,13 +7,13 @@ import {
   type SupplyChainReleaseReadinessPolicy,
 } from "../src/index.ts";
 
-const reviewTime = Date.parse("2026-11-19T00:00:00.000Z");
+const reviewTime = Date.parse("2026-12-10T00:00:00.000Z");
 const registration = {
   packageName: "picomatch",
   ghsaId: "GHSA-fc5q-39xc-vjpf",
   maxUnpatchedVersion: "4.0.7",
-  reviewedAt: "2026-11-18T01:04:11.526Z",
-  expiresAt: "2026-12-17T00:00:00.000Z",
+  reviewedAt: "2026-12-09T06:45:00.000Z",
+  expiresAt: "2027-01-08T00:00:00.000Z",
   rationale: "Reviewed under dec_BCA5A4DEE5D184BE8F3B14E800.",
 };
 
@@ -33,10 +33,10 @@ test("supply-chain policy rejects malformed, overlong and expired registrations"
     [{ ghsaId: "GHSA-fc5q-39xc-vjp" }, reviewTime],
     [{ maxUnpatchedVersion: "4.0.07" }, reviewTime],
     [{ maxUnpatchedVersion: "4.0.7-rc.01" }, reviewTime],
-    [{ reviewedAt: "2026-11-18" }, reviewTime],
+    [{ reviewedAt: "2026-12-09" }, reviewTime],
     [{ reviewedAt: "2026-11-31T00:00:00.000Z" }, reviewTime],
-    [{ expiresAt: "2026-11-18T01:04:11.526Z" }, reviewTime],
-    [{ expiresAt: "2026-12-18T01:04:11.527Z" }, reviewTime],
+    [{ expiresAt: "2026-12-09T06:45:00.000Z" }, reviewTime],
+    [{ expiresAt: "2027-01-08T06:45:00.001Z" }, reviewTime],
     [{ rationale: " " }, reviewTime],
     [{}, Date.parse(registration.expiresAt) + 1],
   ] as const) {
@@ -53,7 +53,7 @@ test("supply-chain policy rejects malformed, overlong and expired registrations"
 });
 
 test("supply-chain policy accepts a 30 day registration at its exact expiry", () => {
-  const expiresAt = "2026-12-18T01:04:11.526Z";
+  const expiresAt = "2027-01-08T06:45:00.000Z";
   const policy = {
     ...harnessSupplyChainReleaseReadiness,
     reviewedUnpatchedDevAdvisories: [{ ...registration, expiresAt }],

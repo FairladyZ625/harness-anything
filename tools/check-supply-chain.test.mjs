@@ -8,8 +8,8 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 const scriptPath = path.resolve(import.meta.dirname, "check-supply-chain.mjs");
-const reviewedAt = Date.parse("2026-11-19T00:00:00.000Z");
-const expiresAt = Date.parse("2026-12-17T00:00:00.000Z");
+const reviewedAt = Date.parse("2026-12-10T00:00:00.000Z");
+const expiresAt = Date.parse("2027-01-08T00:00:00.000Z");
 const picomatchPath = "node_modules/picomatch";
 const reviewedRoot = {
   name: "picomatch",
@@ -282,7 +282,7 @@ test("supply-chain check warns for a reviewed root through a mixed transitive ch
     assert.equal(result.status, 0, result.stderr);
     assert.match(
       result.stdout,
-      /::warning title=Reviewed unpatched dev advisory active::.*GHSA-fc5q-39xc-vjpf.*picomatch.*4\.0\.7.*2026-12-17T00:00:00\.000Z/u,
+      /::warning title=Reviewed unpatched dev advisory active::.*GHSA-fc5q-39xc-vjpf.*picomatch.*4\.0\.7.*2027-01-08T00:00:00\.000Z/u,
     );
   });
 });
