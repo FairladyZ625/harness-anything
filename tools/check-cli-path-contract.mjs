@@ -6,7 +6,7 @@
  * covered without editing this file:
  *
  *   1. Every value-taking input in the registry declares the coordinate it is read in:
- *      `ledger-document` / `workspace-file` / `cli-local` / `host-path` / `non-path`. The
+ *      `task-artifact` / `ledger-document` / `workspace-file` / `cli-local` / `host-path` / `non-path`. The
  *      declaration is mandatory rather than inferred from the flag name, so a new command cannot
  *      hide a path behind an ordinary-looking flag such as `--input` or `--candidate`. A field
  *      that is not a path states that explicitly instead of being absent.
@@ -44,7 +44,14 @@ import { workspaceText } from "../packages/daemon/src/daemon-host/repo-cell-pack
 // (fact F-0B58827E) and `task artifact add --source` is the caller-local artifact source; neither
 // is repository content, so neither is normalized to a repository path.
 const CLI_LOCAL_PATH_KIND = "cli-local";
-const PATH_KINDS = new Set(["ledger-document", "workspace-file", CLI_LOCAL_PATH_KIND, "host-path", "non-path"]);
+const PATH_KINDS = new Set([
+  "task-artifact",
+  "ledger-document",
+  "workspace-file",
+  CLI_LOCAL_PATH_KIND,
+  "host-path",
+  "non-path",
+]);
 const WORKSPACE_FILE_READERS = new Set(["workspace-text"]);
 const WRITE_CLASSES = new Set(["repo-write", "arbiter", "admin"]);
 // Silence is the defect: a write command may not leave its zero-hit behaviour implicit. The
@@ -319,6 +326,8 @@ function checkPathInput(command, label, input, counts, actionKind, root, known, 
         );
     }
   }
+  if (input.pathKind === "task-artifact" && actionKind !== "task-artifact-add")
+    violations.push(`${command.id} ${label}: task-artifact destinations must reach the task artifact writer`);
   if (input.pathKind === CLI_LOCAL_PATH_KIND) {
     counts.cliLocalInputs += 1;
     // The exempt category still names its reader, so a new command cannot use `cli-local` as a

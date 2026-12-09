@@ -92,9 +92,7 @@ test("probe closure archives the failing scenario screenshot in the task package
   );
   assert.ok(screenshotAttach, "the screenshot source must be attached before closure returns");
   assert.ok(
-    screenshotAttach.includes(
-      "harness/tasks/task-e2eclosurefake/artifacts/e2e-probe/gui-e2e-test-run-edge-invite-failure.png",
-    ),
+    screenshotAttach.includes("artifacts/e2e-probe/gui-e2e-test-run-edge-invite-failure.png"),
     "the screenshot must have a run-specific task artifact path",
   );
 });
@@ -125,7 +123,7 @@ test("probe closure archives a new screenshot when it reuses an existing failure
         args[1] === "artifact" &&
         args[2] === "add" &&
         args.includes(screenshotPath) &&
-        args.includes("harness/tasks/task-existing-probe/artifacts/e2e-probe/gui-e2e-test-run-edge-invite-failure.png"),
+        args.includes("artifacts/e2e-probe/gui-e2e-test-run-edge-invite-failure.png"),
     ),
     "deduplication must not discard evidence from this occurrence",
   );

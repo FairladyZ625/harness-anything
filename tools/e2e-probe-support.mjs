@@ -84,21 +84,12 @@ export async function recordE2EProbeFailure({
     existing = cliRows(
       await invoke(workspaceRoot, rootDir, ["task", "list", "--search", title, "--updated-after", updatedAfter], env),
     )[0];
-  const attachScreenshot = async (taskId, packagePath) => {
+  const attachScreenshot = async (taskId) => {
     if (screenshotDestination === null || screenshotPath === null) return;
     await invoke(
       workspaceRoot,
       rootDir,
-      [
-        "task",
-        "artifact",
-        "add",
-        taskId,
-        "--source",
-        screenshotPath,
-        "--destination",
-        `${requiredText(packagePath, "packagePath")}/${screenshotDestination}`,
-      ],
+      ["task", "artifact", "add", taskId, "--source", screenshotPath, "--destination", screenshotDestination],
       env,
     );
   };
@@ -134,7 +125,7 @@ export async function recordE2EProbeFailure({
   };
   if (existing) {
     const taskId = String(existing.taskId);
-    await attachScreenshot(taskId, existing.workspacePackagePath);
+    await attachScreenshot(taskId);
     return {
       schema: "e2e-probe-result/v1",
       outcome: "failed",
@@ -184,15 +175,14 @@ export async function recordE2EProbeFailure({
     rmSync(planFile, { force: true });
   }
   const taskId = requiredText(created.taskId, "taskId"),
-    packagePath = requiredText(created.workspacePackagePath, "workspacePackagePath"),
-    destination = `${packagePath}/artifacts/e2e-probe/${path.basename(bundlePath)}`;
+    destination = `artifacts/e2e-probe/${path.basename(bundlePath)}`;
   await invoke(
     workspaceRoot,
     rootDir,
     ["task", "artifact", "add", taskId, "--source", bundlePath, "--destination", destination],
     env,
   );
-  await attachScreenshot(taskId, packagePath);
+  await attachScreenshot(taskId);
   return {
     schema: "e2e-probe-result/v1",
     outcome: "failed",

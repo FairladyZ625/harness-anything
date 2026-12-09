@@ -90,7 +90,7 @@ export type Input = {
    * the workspace spelling; daemon-internal callers keep the ledger's canonical authored keys.
    */
   readonly workspaceCoordinate?: boolean;
-  readonly artifactDestinationWorkspaceCoordinate?: boolean;
+  readonly artifactDestinationCoordinate?: "workspace" | "task-artifact";
 };
 
 export type DocSettlementReceipt = WriteReceipt & {
@@ -528,7 +528,7 @@ export function runArtifactAdd(input: Input): ArtifactAddReceipt {
       ...input,
       action: artifactAction,
       workspaceCoordinate,
-      artifactDestinationWorkspaceCoordinate: pathCoordinate === "workspace",
+      artifactDestinationCoordinate: workspaceCoordinate ? pathCoordinate : undefined,
     },
     toWorkspace = workspacePathOf(normalizedInput),
     taskId = requiredDocSyncText(artifactAction.taskId, "taskId"),
@@ -597,29 +597,26 @@ function taskArtifactTarget(input: Input, taskId: string, destinationValue: stri
   if (task.watermark !== task.sourceRevision || !task.packagePath || !task.snapshot.task)
     throw docSyncError("content_not_ready", `Task ${taskId} is not ready for artifact add`);
   let destination: ReturnType<typeof documentPath>;
-  if (input.artifactDestinationWorkspaceCoordinate === true) {
+  const invalidDestination = () =>
+    docSyncError(
+      "invalid_artifact_path",
+      "Use a path under this task's artifacts/ directory, for example artifacts/report.md.",
+    );
+  if (input.artifactDestinationCoordinate === "workspace") {
     const resolved = resolveWorkspaceDocumentPath(input.rootDir, destinationValue);
-    if (!resolved.ok) throw docSyncError("invalid_artifact_path", resolved.reason);
-    try {
-      destination = documentPath(resolved.documentPath);
-    } catch {
-      throw docSyncError(
-        "invalid_artifact_path",
-        "destination must be an artifact path under the current task artifacts/ directory",
-      );
-    }
+    if (!resolved.ok) throw invalidDestination();
+    destinationValue = resolved.documentPath;
   } else {
-    const relativeDestination = destinationValue.startsWith("artifacts/")
-      ? destinationValue
-      : `artifacts/${destinationValue}`;
-    try {
-      destination = documentPath(`${task.packagePath}/${relativeDestination}`);
-    } catch {
-      throw docSyncError(
-        "invalid_artifact_path",
-        "destination must be an artifact path under the current task artifacts/ directory",
-      );
-    }
+    const relative =
+      input.artifactDestinationCoordinate === "task-artifact" || destinationValue.startsWith("artifacts/")
+        ? destinationValue
+        : `artifacts/${destinationValue}`;
+    destinationValue = `${task.packagePath}/${relative}`;
+  }
+  try {
+    destination = documentPath(destinationValue);
+  } catch {
+    throw invalidDestination();
   }
   const classification = classifyTextualArtifactPath(destination),
     rawClassification = classifyRawArtifactPath(destination);
@@ -628,10 +625,7 @@ function taskArtifactTarget(input: Input, taskId: string, destinationValue: stri
     (classification === null && rawClassification === null) ||
     !directPaths(input.rootDir, [destination])
   )
-    throw docSyncError(
-      "invalid_artifact_path",
-      "destination must be an artifact path under the current task artifacts/ directory",
-    );
+    throw invalidDestination();
   const layout = resolveHarnessLayout(input.rootDir),
     ledger = findCanonicalLedgerGitLayout(input.rootDir, input.store),
     authoredTarget = path.join(layout.authoredRoot, ...destination.split("/")),

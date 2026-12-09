@@ -9,6 +9,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
+import { renderCliReceipt } from "@harness-anything/cli/internal/cli/receipt-render-registry";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { OPAQUE_TEXTUAL_POLICY_ID, RAW_ARTIFACT_POLICY_ID, sha256Bytes, sha256Text } from "@harness-anything/kernel";
 import { readEdgeDocWorkspace } from "../src/daemon-host/fleet-edge-doc-read.ts";
@@ -957,3 +959,70 @@ test(
     assert.equal(staleSubmit.code, "base_blob_changed", JSON.stringify(staleSubmit));
   },
 );
+
+test("edge doc sync gives the artifact add command for a new file in a slugged task package", async (t) => {
+  const fixture = await dualSyncFixture();
+  t.after(() => fixture.close());
+  const { taskId, packagePath } = await fixture.createTask("node-one", "task-rework", "CEO notes"),
+    other = await fixture.createTask("node-one", "task-other", "Other package"),
+    otherExisting = `${other.packagePath}/artifacts/notes/already-added.md`,
+    otherExistingSource = path.join(fixture.repo, "already-added.md");
+  writeFileSync(otherExistingSource, "# Existing attachment\n");
+  const existingAdded = await fixture.centerRun({
+    kind: "task-artifact-add",
+    taskId: other.taskId,
+    source: "already-added.md",
+    destination: "notes/already-added.md",
+  });
+  assert.equal(existingAdded.outcome, "applied", JSON.stringify(existingAdded));
+  await fixture.waitPublished(String(existingAdded.opId));
+  assert.equal((await fixture.edgeDocSync("node-one")).ok, true);
+
+  const started = await fixture.edgeTask("node-one", { kind: "task-start", taskId, executionId: "exec-rework" });
+  assert.equal(started.outcome, "applied", JSON.stringify(started));
+  await fixture.waitPublished(String(started.opId));
+
+  const destination = "artifacts/notes/rework request.md",
+    logical = `${packagePath}/${destination}`,
+    source = `harness/${logical}`;
+  fixture.writeWorktree("node-one", logical, "# Rework\n");
+  const otherPath = `${other.packagePath}/artifacts/other.md`;
+  fixture.writeWorktree("node-one", otherPath, "# Other\n");
+  const command = `ha task artifact add ${taskId} --source '${source}' --destination '${destination}'`;
+  const refused = await fixture.edgeTask("node-one", {
+    kind: "doc-submit",
+    paths: [source, `harness/${otherPath}`, `harness/${otherExisting}`],
+    pathCoordinate: "workspace",
+  });
+  assert.equal(refused.code, "task_docs_require_task_command", JSON.stringify(refused));
+  const rendered = renderCliReceipt(refused).text;
+  assert.ok(rendered.includes(command), `${JSON.stringify(refused)}\n${rendered}`);
+  assert.ok(
+    rendered.includes(
+      `ha task artifact add ${other.taskId} --source harness/${otherPath} --destination artifacts/other.md`,
+    ),
+    rendered,
+  );
+  assert.equal(
+    rendered.includes(
+      `ha task artifact add ${other.taskId} --source harness/${otherExisting} --destination artifacts/notes/already-added.md`,
+    ),
+    false,
+    rendered,
+  );
+  assert.match(rendered, /write lease/u);
+
+  const parsed = parseThinCommand(
+    ["task", "artifact", "add", taskId, "--source", source, "--destination", destination],
+    fixture.channel("node-one").workspaceRoot,
+  );
+  assert.ok(parsed.ok);
+  const added = await fixture.edgeTask("node-one", {
+    ...parsed.command.action,
+    pathCoordinate: parsed.command.pathCoordinate,
+  });
+  assert.equal(added.outcome, "applied", JSON.stringify(added));
+  await fixture.waitPublished(String(added.opId));
+  const shown = await fixture.centerRun({ kind: "doc-show", path: logical });
+  assert.equal(shown.evidence, "# Rework\n");
+});

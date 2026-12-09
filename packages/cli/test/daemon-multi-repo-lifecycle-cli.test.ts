@@ -451,7 +451,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
       "--source",
       "cli-artifact.md",
       "--destination",
-      "harness/tasks/task-alpha-alpha/artifacts/evidence/cli.md",
+      "artifacts/evidence/cli.md",
     ]);
     assert.equal(artifact.outcome, "applied", JSON.stringify(artifact));
     assert.equal(artifact.destination, "harness/tasks/task-alpha-alpha/artifacts/evidence/cli.md");

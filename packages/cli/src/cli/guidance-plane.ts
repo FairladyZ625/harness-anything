@@ -421,9 +421,12 @@ function fleetTaskDocsGuidance(
     touchText = touches.map((touch) => `${String(touch.path)}: ${String(touch.reason)}`).join("; "),
     explanation = typeof receipt.rejectionExplanation === "string" ? receipt.rejectionExplanation : null,
     taskId = typeof receipt.taskId === "string" ? receipt.taskId : null,
-    next = taskId
-      ? `next: run ha task start ${taskId} to reacquire an execution, then rerun ha doc sync --submit --task ${taskId}`
-      : "next: reacquire the task execution with ha task start <task-id>, then rerun ha doc sync --submit --task <task-id>";
+    next =
+      Array.isArray(receipt.next) && receipt.next.length === touches.length && touches.length > 0
+        ? null
+        : taskId
+          ? `next: run ha task start ${taskId} to reacquire an execution, then rerun ha doc sync --submit --task ${taskId}`
+          : "next: reacquire the task execution with ha task start <task-id>, then rerun ha doc sync --submit --task <task-id>";
   return { code, hint: [explanation, touchText || null, next].filter(Boolean).join(" ") };
 }
 

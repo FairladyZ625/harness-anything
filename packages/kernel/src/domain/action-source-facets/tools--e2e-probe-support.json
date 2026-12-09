@@ -62,7 +62,7 @@
     ],
     "task-artifact-add": [
       {
-        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure.attachScreenshot:e1d3e3df0214a26e171351b2ffcfffcf",
+        "candidateId": "action:tools:tools/e2e-probe-support.mjs#recordE2EProbeFailure.attachScreenshot:29d07a322443b93f42b3207b264cbd1d",
         "route": "task-artifact-add",
         "role": "client",
         "port": "tools/e2e-probe-support.mjs#runCliJson",

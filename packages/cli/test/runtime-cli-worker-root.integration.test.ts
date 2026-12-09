@@ -43,7 +43,7 @@ test("a task-worktree dispatch hands the worker only paths under its own root, l
       'const prompt = fs.readFileSync(0, "utf8");',
       'const packageRoot = prompt.split("Task package root: ")[1].split("\\n")[0];',
       'const taskId = prompt.split("Canonical Task ID: ")[1].split("\\n")[0];',
-      'const destination = path.relative(process.cwd(), packageRoot).split(path.sep).join("/") + "/artifacts/worker-probe.json";',
+      'const destination = "artifacts/worker-probe.json";',
       'const plan = fs.readFileSync(path.join(packageRoot, "task_plan.md"), "utf8");',
       // The CLI run from the worker root still reaches the registered repository, not the worktree as a repository.
       `const shown = require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(cli)}, "--root", process.cwd(), "--json", "task", "show", taskId], { encoding: "utf8", env: process.env });`,
