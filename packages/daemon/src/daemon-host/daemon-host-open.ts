@@ -176,7 +176,7 @@ import {
   registerFleetCenterRecoveryHooks,
 } from "./fleet-edge-auto-repoint.ts";
 import { syncFleetEdgeKnownCenters } from "./fleet-center-admission.ts";
-import { runFleetReplicaSync, waitForFleetReplicaReady } from "./fleet/replica-sync.ts";
+import { runFleetReplicaSync, waitForFleetReplicaReady, wakeFleetReplicaSync } from "./fleet/replica-sync.ts";
 import { createFleetReplicaAccessTokenReader } from "./fleet/replica-token.ts";
 import { readFleetRepositoryMetadataClient, type FleetVersionWarning } from "./fleet/peer.ts";
 import { migrateFleetEdgeWorkspace } from "./fleet-edge-workspace-migration.ts";
@@ -524,11 +524,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       },
     }) as Promise<JsonObject | null>;
   }
+  const repoMirrorMaterializations = new Map<string, Promise<void>>();
   async function migrateEdgeWorkspace(repoId: string, oldRoot: string, newRoot: string): Promise<void> {
     const running = replicaSyncControllers.get(repoId);
     if (running) {
       running.controller.abort();
       await running.task;
+      await repoMirrorMaterializations.get(repoId);
       replicaSyncControllers.delete(repoId);
     }
     try {
@@ -545,6 +547,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
       if (running) {
         running.controller.abort();
         await running.task;
+        await repoMirrorMaterializations.get(repoId);
       }
     },
     startReplicaSyncs: (repoId) => startReplicaSyncs(repoId),
@@ -577,6 +580,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           options?.handoffReplicaSync?.();
           running.controller.abort();
           await running.task;
+          await repoMirrorMaterializations.get(repoId);
           if (replicaSyncControllers.get(repoId) === running) replicaSyncControllers.delete(repoId);
         }
         return await operation();
@@ -1404,7 +1408,10 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           typeof result === "object" &&
           "authenticated" in result &&
           (result as { authenticated?: unknown }).authenticated === true;
-        if (request.operation === "edge-join" || authenticated) restoreResidentCeos();
+        if (request.operation === "edge-join" || authenticated) {
+          wakeFleetReplicaSync();
+          restoreResidentCeos();
+        }
         if (authenticated && (request.operation === "login-poll" || request.operation === "login-complete")) {
           autoDispatchSessionGuard.clearAll();
           extracted.onAutoClaimTrigger("oidc-login");
@@ -1431,9 +1438,12 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         [
           "replica-sync.close",
           async () => {
+            const tasks = [...replicaSyncControllers.values()].map(({ task }) => task);
             for (const { controller } of replicaSyncControllers.values()) controller.abort();
             replicaSyncControllers.clear();
             await autoRepointCoordinator.close();
+            await Promise.allSettled(tasks);
+            await Promise.allSettled(repoMirrorMaterializations.values());
           },
         ],
         [
@@ -1617,7 +1627,13 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
         connection = JSON.stringify([rootDir, streamConfig]),
         latchKey = JSON.stringify([rootDir, latchConfig]);
       if (!stagedConfig && autoRepointCoordinator.isLatched(repo.repoId, latchKey)) continue;
-      if (running?.config === connection) continue;
+      if (running?.config === connection) {
+        if (admittedRepoId === repo.repoId) {
+          const viewRoot = path.isAbsolute(config.viewRoot) ? config.viewRoot : path.resolve(rootDir, config.viewRoot);
+          wakeFleetReplicaSync({ viewRoot, repoId: config.repoId, nodeId: config.nodeId });
+        }
+        continue;
+      }
       setFleetVersionWarning(repo.repoId, null);
       edgeAutoUpgradeService.observeCenterBuild(repo.repoId, null);
       running?.controller.abort();
@@ -1688,12 +1704,16 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
                       ? latched.dirtyPaths
                       : undefined
                     : changedPaths,
-                materialized = await applyFleetMirrorCutInWorker({
+                materializing = applyFleetMirrorCutInWorker({
                   viewRoot,
                   repoId: config.repoId,
                   workspaceRoot: rootDir,
                   changedPaths: effectivePaths,
-                });
+                }),
+                previousMaterialization = repoMirrorMaterializations.get(repo.repoId),
+                materializingDone = Promise.allSettled([previousMaterialization, materializing]).then(() => undefined);
+              repoMirrorMaterializations.set(repo.repoId, materializingDone);
+              const materialized = await materializing;
               if (materialized.degradedSymbolicLinks?.length)
                 input.recordLifecycle?.({
                   event: "diagnostics",

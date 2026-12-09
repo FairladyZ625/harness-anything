@@ -16,6 +16,16 @@ export interface FixtureDispatchPersistence {
 }
 
 /**
+ * Synthetic non-existent OS PID strictly above Linux PID_MAX_LIMIT (4,194,304) and macOS (99,999),
+ * so process-group probes deterministically observe ESRCH instead of colliding with live runner processes.
+ */
+export const MAX_SYNTHETIC_STOPPED_PID = 2_147_483_647;
+
+export function syntheticStoppedPid(sequence = 0): number {
+  return MAX_SYNTHETIC_STOPPED_PID - sequence;
+}
+
+/**
  * Record a closed Windows Job Object witness for a test-owned runtime that either
  * has no OS process (synthetic stopped PID) or whose test-owned child has already exited.
  * Never call while a real fixture child is still alive.

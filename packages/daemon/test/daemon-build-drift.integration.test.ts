@@ -9,6 +9,7 @@ import test from "node:test";
 import { signInPolicyTestUser } from "./keycloak-policy.fixtures.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
@@ -42,7 +43,7 @@ test("a dist rebuild is observable while the daemon keeps serving and its runtim
     runtimeFile,
     runtimeDiscover: () => [installation],
     runtimeLaunch: () => ({
-      pid: 4242,
+      pid: syntheticStoppedPid(),
       onOutput: () => undefined,
       onErrorOutput: () => undefined,
       onExit: () => undefined,

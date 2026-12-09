@@ -8,6 +8,7 @@ import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-p
 import { openBootstrappedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
 import { withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { definition, initHarnessRepo, scheduleRuntimePorts } from "./schedule-actions.fixtures.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const binding = withPolicyGroup(
@@ -71,7 +72,7 @@ for (const route of ["agent", "schedule"] as const) {
           runtimeLaunch: (launch) => {
             launched.push(launch.prompt);
             return {
-              pid: 4242,
+              pid: syntheticStoppedPid(launched.length),
               onOutput: () => undefined,
               onErrorOutput: () => undefined,
               onExit: () => undefined,

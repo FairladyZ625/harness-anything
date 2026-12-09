@@ -21,7 +21,7 @@ import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
 import { startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
 import { initHarnessRepo, pullScheduleView, scheduleRuntimePorts } from "./schedule-actions.fixtures.ts";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const actor = withPolicyGroup(
@@ -703,7 +703,7 @@ test(
             launch: (_prepared, persistence) => {
               launches[index] += 1;
               let output: ((chunk: string) => void) | undefined;
-              const pid = 4300 + index;
+              const pid = syntheticStoppedPid(index);
               recordStoppedFixtureContainment(persistence, pid);
               return {
                 pid,
