@@ -567,7 +567,7 @@ function buildSessionProgressSummary(input: {
       progressInfo.lastWorkspaceActivityAt !== null ? Date.parse(progressInfo.lastWorkspaceActivityAt) : Number.NaN,
     sinceLastWorktreeChangeSec = Number.isFinite(wsMs) ? Math.max(0, Math.floor((nowMs - wsMs) / 1000)) : null,
     activeChildProcesses =
-      input.processAlive && progressInfo.process !== null && !progressInfo.process.exited
+      input.processAlive && progressInfo.process !== null
         ? summarizeDescendantProcesses(progressInfo.process.pid, input.getProcessTable())
         : { available: true, processes: [] };
   return {

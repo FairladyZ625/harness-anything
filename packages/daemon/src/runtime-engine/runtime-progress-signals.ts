@@ -3,7 +3,7 @@ import { scrubSecretText } from "./secret-scrub.ts";
 export interface ExtractedProviderCommand {
   readonly invocationKey: string | null;
   readonly command: string;
-  readonly phase: "start" | "update" | "end";
+  readonly completed: boolean;
 }
 
 export interface RecentCommandSummary {
@@ -87,7 +87,7 @@ interface ParsedSemanticSignals {
   readonly nonCommandToolSignatures: readonly {
     readonly invocationKey: string | null;
     readonly signature: string;
-    readonly phase: "start" | "update" | "end";
+    readonly completed: boolean;
   }[];
   readonly wholeMessages: readonly string[];
   readonly hasDeltaText: boolean;
@@ -128,23 +128,22 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
       const item = isRecord(value.item) ? value.item : null;
       if (!item) return { ...empty, isNonProgressMeta: true };
       const itemType = String(item.type ?? ""),
-        phase: "start" | "update" | "end" =
-          type === "item.started" ? "start" : type === "item.completed" ? "end" : "update",
+        completed = type === "item.completed",
         invocationKey = nonEmptyString(item.id) ? `codex:${item.id}` : null;
       if (itemType === "error") return { ...empty, isFailureOrReconnect: true };
       if (itemType === "command_execution") {
         const command = nonEmptyString(item.command);
         return {
           ...empty,
-          commands: command ? [{ invocationKey, command, phase }] : [],
-          nonCommandToolSignatures: command ? [] : [{ invocationKey, signature: "codex:command_execution", phase }],
+          commands: command ? [{ invocationKey, command, completed }] : [],
+          nonCommandToolSignatures: command ? [] : [{ invocationKey, signature: "codex:command_execution", completed }],
         };
       }
       if (itemType === "file_change") return { ...empty, hasWrite: true };
       if (CODEX_WRITE_OR_WORK_ITEMS.has(itemType)) {
         return {
           ...empty,
-          nonCommandToolSignatures: [{ invocationKey, signature: toolSignature(`codex:${itemType}`, item), phase }],
+          nonCommandToolSignatures: [{ invocationKey, signature: toolSignature(`codex:${itemType}`, item), completed }],
         };
       }
       if (itemType === "agent_message" || itemType === "reasoning") {
@@ -176,7 +175,7 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
         nonCommandToolSignatures: {
           invocationKey: string | null;
           signature: string;
-          phase: "start" | "update" | "end";
+          completed: boolean;
         }[] = [],
         wholeMessages: string[] = [];
       let hasWrite = false;
@@ -188,14 +187,14 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
             invocationKey = nonEmptyString(item.id) ? `claude:${item.id}` : null,
             cmd = commandFromInput(input);
           if (COMMAND_TOOL_NAME.test(name) || cmd !== null) {
-            commands.push({ invocationKey, command: cmd ?? name, phase: "start" });
+            commands.push({ invocationKey, command: cmd ?? name, completed: false });
           } else if (WRITE_TOOL_NAME.test(name)) {
             hasWrite = true;
           } else {
             nonCommandToolSignatures.push({
               invocationKey,
               signature: toolSignature(`claude:${name}`, input),
-              phase: "start",
+              completed: false,
             });
           }
         } else if (itemType === "text" && nonEmptyString(item.text)) {
@@ -224,7 +223,7 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
         return {
           ...empty,
           nonCommandToolSignatures: [
-            { invocationKey: `claude:${toolUseId}`, signature: `claude:tool_result:${toolUseId}`, phase: "end" },
+            { invocationKey: `claude:${toolUseId}`, signature: `claude:tool_result:${toolUseId}`, completed: true },
           ],
         };
       }
@@ -250,19 +249,19 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
           invocationKey = Number.isInteger(update.step_index)
             ? `agy:${String(update.conversation_id ?? "")}:${String(update.step_index)}`
             : null,
-          phase: "start" | "end" = update.state === "DONE" || update.state === "ERROR" ? "end" : "start",
+          completed = update.state === "DONE" || update.state === "ERROR",
           cmd = agyToolCommandText(update);
         if (COMMAND_TOOL_NAME.test(toolName) || cmd !== null) {
           return {
             ...empty,
-            commands: [{ invocationKey, command: cmd ?? toolName, phase }],
+            commands: [{ invocationKey, command: cmd ?? toolName, completed }],
           };
         }
         if (WRITE_TOOL_NAME.test(toolName)) return { ...empty, hasWrite: true };
         return {
           ...empty,
           nonCommandToolSignatures: [
-            { invocationKey, signature: toolSignature(`agy:${toolName}`, update.tool_info), phase },
+            { invocationKey, signature: toolSignature(`agy:${toolName}`, update.tool_info), completed },
           ],
         };
       }
@@ -288,13 +287,13 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
           invocationKey = nonEmptyString(payload.toolCallId) ? `zcode:${payload.toolCallId}` : null,
           cmd = commandFromInput(input);
         if (COMMAND_TOOL_NAME.test(toolName) || cmd !== null) {
-          return { ...empty, commands: [{ invocationKey, command: cmd ?? toolName, phase: "start" }] };
+          return { ...empty, commands: [{ invocationKey, command: cmd ?? toolName, completed: false }] };
         }
         if (WRITE_TOOL_NAME.test(toolName)) return { ...empty, hasWrite: true };
         return {
           ...empty,
           nonCommandToolSignatures: [
-            { invocationKey, signature: toolSignature(`zcode:${toolName}`, input), phase: "start" },
+            { invocationKey, signature: toolSignature(`zcode:${toolName}`, input), completed: false },
           ],
         };
       }
@@ -326,14 +325,14 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
           rawInput = isRecord(update.rawInput) ? update.rawInput : null,
           cmd = commandFromInput(rawInput) ?? (update.kind === "execute" ? nonEmptyString(update.title) : null);
         if (["edit", "delete", "move"].includes(String(update.kind ?? ""))) return { ...empty, hasWrite: true };
-        if (cmd !== null) return { ...empty, commands: [{ invocationKey, command: cmd, phase: "start" }] };
+        if (cmd !== null) return { ...empty, commands: [{ invocationKey, command: cmd, completed: false }] };
         return {
           ...empty,
           nonCommandToolSignatures: [
             {
               invocationKey,
               signature: toolSignature(`acp:${String(update.kind ?? update.title ?? "tool")}`, rawInput),
-              phase: "start",
+              completed: false,
             },
           ],
         };
@@ -344,7 +343,7 @@ function inspectProviderEvent(kindId: string | undefined, value: unknown): Parse
         if (status === "completed" && invocationKey !== null) {
           return {
             ...empty,
-            nonCommandToolSignatures: [{ invocationKey, signature: `acp:completed:${invocationKey}`, phase: "end" }],
+            nonCommandToolSignatures: [{ invocationKey, signature: `acp:completed:${invocationKey}`, completed: true }],
           };
         }
         return { ...empty, isNonProgressMeta: true };
@@ -425,7 +424,7 @@ export function createDispatchProgressTracker(kindId?: string) {
     for (const cmd of signals.commands) {
       if (cmd.invocationKey !== null && duplicateKeys.has(cmd.invocationKey)) continue;
       if (cmd.invocationKey !== null && activeKeys.has(cmd.invocationKey) && !completedKeys.has(cmd.invocationKey)) {
-        if (cmd.phase === "end") addBoundedKey(completedKeys, cmd.invocationKey);
+        if (cmd.completed) addBoundedKey(completedKeys, cmd.invocationKey);
         hasTurnWork = true;
         substantive = true;
         continue;
@@ -437,7 +436,7 @@ export function createDispatchProgressTracker(kindId?: string) {
       }
       lastCommand = normalized;
       lastMessageText = null;
-      if (cmd.invocationKey !== null && cmd.phase !== "end") addBoundedKey(activeKeys, cmd.invocationKey);
+      if (cmd.invocationKey !== null && !cmd.completed) addBoundedKey(activeKeys, cmd.invocationKey);
       hasTurnWork = true;
       substantive = true;
     }
@@ -445,12 +444,12 @@ export function createDispatchProgressTracker(kindId?: string) {
     for (const tool of signals.nonCommandToolSignatures) {
       if (tool.invocationKey !== null && duplicateKeys.has(tool.invocationKey)) continue;
       if (tool.invocationKey !== null && activeKeys.has(tool.invocationKey) && !completedKeys.has(tool.invocationKey)) {
-        if (tool.phase === "end") addBoundedKey(completedKeys, tool.invocationKey);
+        if (tool.completed) addBoundedKey(completedKeys, tool.invocationKey);
         hasTurnWork = true;
         substantive = true;
         continue;
       }
-      if (tool.phase === "end" && tool.invocationKey !== null) {
+      if (tool.completed && tool.invocationKey !== null) {
         // Standalone end without a tracked start (e.g. tool_result or tool_call_update): not progress if prior tool was duplicate.
         continue;
       }

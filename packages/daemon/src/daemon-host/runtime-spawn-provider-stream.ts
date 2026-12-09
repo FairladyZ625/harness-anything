@@ -158,10 +158,7 @@ export async function consumeProviderLine(
     }
   }
   if (observation.substantive) {
-    await active.recordProviderProgress?.({
-      substantive: true,
-      ...(Number.isFinite(observedAtMs) ? { observedAtMs } : {}),
-    });
+    await active.recordProviderProgress?.({ substantive: true });
   }
   // A parser-mapped usage record is the canonical interpretation of this frame. Do not also
   // account its raw wire usage before applying that mapping; ACP result usage is present in both.

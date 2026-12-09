@@ -1,5 +1,4 @@
 import { daemonRuntimePolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
-import { consumeKnownError } from "@harness-anything/kernel";
 import { runProcessText } from "./process-text.ts";
 import { scrubSecretText } from "./secret-scrub.ts";
 
@@ -146,8 +145,7 @@ export function readHostProcessTable(platform: NodeJS.Platform = process.platfor
     }
     const output = runProcessText("ps", ["-axo", "pid=,ppid=,args="], undefined, undefined, timeoutMs);
     return { available: true, rows: parsePosixProcessCommandRows(output) };
-  } catch (error) {
-    consumeKnownError(error);
+  } catch {
     return { available: false, rows: [] };
   }
 }
