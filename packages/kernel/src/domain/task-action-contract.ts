@@ -626,7 +626,7 @@ export const declarations: readonly Declaration[] = Object.freeze([
       cli("takeover", "boolean", false, "--takeover", "boolean"),
       cli("submissionDigest", "string", false, "--submission-digest"),
       field("reviewId", "string", false),
-      cli("reason", "string", true, "--reason"),
+      wire(cli("reason", "string", true, "--reason"), { maxLength: 8 * 1024 }),
       cli("agentId", "string", false, "--agent"),
       cli("runtimeInstanceId", "string", false, "--instance"),
       cli("model", "string", false, "--model"),

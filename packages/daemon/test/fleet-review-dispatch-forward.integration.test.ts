@@ -10,14 +10,15 @@ import {
   resolveHarnessLayout,
   runtimeDefinitionSnapshotArtifact,
   sha256Bytes,
-  submissionDigest,
 } from "@harness-anything/kernel";
 import { makeTaskEventReader } from "@harness-anything/storage";
+import { waitForDurableCondition } from "../../../tools/fixtures/event-arrival.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import type { FleetDescriptor } from "../src/daemon-host/fleet/command-protocol.ts";
-import { openPeer } from "../src/daemon-host/fleet/peer.ts";
+import { openPeer, readFleetOperationalClient } from "../src/daemon-host/fleet/peer.ts";
+import { openNodeAutoDispatchLoop, parseNodeAutoDispatchSnapshot } from "../src/daemon-host/node-auto-dispatch.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import { readRuntimeExecutionPrincipal } from "../src/daemon-host/runtime-execution-principal-store.ts";
 import { definition as fixtureRuntimeDefinition } from "./fixtures/runtime-ingress.ts";
@@ -37,8 +38,8 @@ function fixtureProbeExecutable(rootDir: string): string {
 }
 
 test(
-  "remote-edge owner rework authorizes manual dispatch-review while refusing another implementation process",
-  { timeout: 120_000 },
+  "remote-edge owner rework dispatches its selected worker and accepts task-id queue steer",
+  { timeout: 90_000 },
   async (t) => {
     let probeExecutable = "/usr/bin/true";
     const installation = () => ({
@@ -64,6 +65,7 @@ test(
       actionDeclarations.map((declaration) => declaration.kind),
     );
     await f.owners.keycloak.permit("person-one", "lease-repo", effectivePolicyGroupScopes(policyGroups, "contributor"));
+    await f.owners.keycloak.permit("person-one", "lease-repo", ["runtime-steer"]);
     await centerIdentity.provider.writeGrant(
       centerIdentity.accessToken,
       { groupId: "maintainer", resource: "lease-repo", userIds: [adminUserId] },
@@ -117,6 +119,28 @@ test(
       localAuthFixture(),
     );
     assert.equal(operatorAgent.outcome, "applied", JSON.stringify(operatorAgent));
+    const fallbackWorker = await f.host.run(
+      "lease-repo",
+      {
+        kind: "agent-install",
+        declaration: {
+          schema: "agent-declaration/v1",
+          id: "edge-review-forward-default",
+          name: "Edge review forward default worker",
+          instructions: "This worker is the deterministic fallback for the edge rework fixture.",
+          runtimes: [{ type: "codex", model: "gpt-5.6-sol" }],
+          role: "worker",
+        },
+      },
+      localAuthFixture(),
+    );
+    assert.equal(fallbackWorker.outcome, "applied", JSON.stringify(fallbackWorker));
+    const defaultWorker = await f.host.run(
+      "lease-repo",
+      { kind: "settings-update", roles: { defaultWorker: "edge-review-forward-default" } },
+      localAuthFixture(),
+    );
+    assert.equal(defaultWorker.outcome, "applied", JSON.stringify(defaultWorker));
     const launches: {
       readonly dispatchId: string;
       readonly env: NodeJS.ProcessEnv;
@@ -218,15 +242,33 @@ test(
       path.join(edge.edgeRoot, "harness", ...reworkReport.split("/")),
       "# Edge-only rework report\n\nThis local report must stay on the edge.\n",
     );
-    const reserved = await edge.command({
-      kind: "task-rework",
-      taskId,
-      takeover: true,
-      executionId: firstExecution,
-      submissionDigest: submissionDigest(firstCut.payload.execution.submission),
-      reason: "The owner requests another implementation pass.",
-    });
-    assert.equal(reserved.outcome, "applied", JSON.stringify(reserved));
+    const reworkFailures: string[] = [],
+      selectedAgentId = "edge-review-forward-worker",
+      longReason = "边".repeat(600);
+    let returned: Record<string, unknown> | undefined;
+    try {
+      returned = await edge.command({ kind: "task-rework", taskId, reason: longReason, agentId: selectedAgentId });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      reworkFailures.push(`600-character rework reason was rejected: ${detail}`);
+      t.diagnostic(`修前复现 rework 长 reason：${detail}`);
+    }
+    if (returned?.outcome !== "applied") {
+      const detail = returned
+        ? String(returned.rejectionExplanation ?? JSON.stringify(returned))
+        : "the edge command did not return a receipt";
+      if (!reworkFailures.some((failure) => failure.startsWith("600-character rework reason")))
+        reworkFailures.push(`600-character rework reason was rejected: ${detail}`);
+      t.diagnostic(`修前复现 rework 长 reason：${detail}`);
+      returned = await edge.command({
+        kind: "task-rework",
+        taskId,
+        reason: "边".repeat(205),
+        agentId: selectedAgentId,
+      });
+    }
+    assert.ok(returned);
+    assert.equal(returned.outcome, "applied", JSON.stringify(returned));
     assert.equal(
       locateFleetMirrorView(edge.viewRoot, "lease-repo", "node-one", { entryPaths: [reworkReport] })?.entries.has(
         reworkReport,
@@ -234,28 +276,70 @@ test(
       false,
       "the rework command must not publish the edge-only report",
     );
-    const returned = await edge.command({
-      kind: "task-rework",
-      taskId,
-      reason: "Return the reserved cut for the owner's manual implementation.",
-    });
-    assert.equal(returned.outcome, "applied", JSON.stringify(returned));
     await syncEdgeReplica();
-    const secondExecution = "execution-edge-review-forward-1",
-      secondStarted = await edge.command({ kind: "task-start", taskId, executionId: secondExecution });
-    assert.equal(secondStarted.outcome, "applied", JSON.stringify(secondStarted));
-    await syncEdgeReplica();
-    const spawned = await edge.host.spawnRuntime(
-      "lease-repo",
-      {
-        agentId: "edge-review-forward-worker",
-        taskId,
-        prompt: "Complete the rework and submit the task.",
-        dispatchKey: "edge-review-forward-rework-worker",
+    const readReworkCandidates = async () => {
+        const snapshot = await readFleetOperationalClient({
+          ...f.peer("node-one"),
+          method: "repo.tasks.autoDispatchCandidates",
+          payload: {},
+        });
+        return parseNodeAutoDispatchSnapshot(snapshot).candidates.filter(
+          (candidate) => candidate.taskId === taskId && candidate.kind === "rework",
+        );
       },
-      localAuthFixture(),
-    );
-    assert.equal(spawned.outcome, "applied", JSON.stringify(spawned));
+      candidates = await readReworkCandidates(),
+      candidate = candidates[0];
+    if (!candidate) {
+      const detail = `edge auto-dispatch returned no rework candidate for ${taskId}`;
+      reworkFailures.push(detail);
+      t.diagnostic(`修前复现 rework 边缘派工：${detail}`);
+    }
+    if (candidate && candidate.payload.agentId !== selectedAgentId) {
+      const detail = `requested ${selectedAgentId}, edge candidate selected ${String(candidate.payload.agentId)}`;
+      reworkFailures.push(detail);
+      t.diagnostic(`修前复现 rework --agent：${detail}`);
+    }
+    let dispatchFailure: string | null = null,
+      spawnReceipt: Record<string, unknown> | null = null;
+    const dispatchLoop = openNodeAutoDispatchLoop({
+      read: async () => (candidate ? [candidate] : []),
+      spawn: async (work) => {
+        try {
+          spawnReceipt = await edge.host.spawnRuntime("lease-repo", work.payload, localAuthFixture());
+          if (!["applied", "no_changes"].includes(String(spawnReceipt.outcome)))
+            throw new Error(`edge runtime spawn returned ${JSON.stringify(spawnReceipt)}`);
+        } catch (error) {
+          dispatchFailure = error instanceof Error ? error.message : String(error);
+        }
+      },
+    });
+    await dispatchLoop.trigger("remote-edge-rework");
+    await dispatchLoop.close();
+    if (dispatchFailure !== null) {
+      reworkFailures.push(`edge auto-dispatch failed: ${dispatchFailure}`);
+      t.diagnostic(`修前复现 rework 边缘派工：${dispatchFailure}`);
+    }
+    if (candidate && candidate.payload.agentId !== selectedAgentId) {
+      const detail = `requested ${selectedAgentId}, edge auto-dispatch selected ${String(candidate.payload.agentId)}`;
+      if (!reworkFailures.some((failure) => failure.startsWith("requested "))) reworkFailures.push(detail);
+      t.diagnostic(`修前复现 rework --agent：${detail}`);
+    }
+    if (spawnReceipt?.outcome === "applied" && candidate?.payload.agentId === selectedAgentId)
+      t.diagnostic(`rework runtime dispatched on edge with agentId=${selectedAgentId}`);
+    const spawned =
+        spawnReceipt?.outcome === "applied" &&
+        typeof spawnReceipt.dispatchId === "string" &&
+        typeof spawnReceipt.runtimeSessionId === "string"
+          ? {
+              outcome: "applied" as const,
+              dispatchId: spawnReceipt.dispatchId,
+              runtimeSessionId: spawnReceipt.runtimeSessionId,
+            }
+          : null,
+      returnedExecutionId = candidate?.executionId ?? null;
+    assert.deepEqual(reworkFailures, [], "remote-edge reason, selected worker, and task-id steer must all work");
+    assert.ok(spawned && returnedExecutionId);
+    await waitForDurableCondition(() => launches.some((launch) => launch.dispatchId === spawned.dispatchId));
     const launchCount = launches.length;
     await assert.rejects(
       edge.host.spawnRuntime(
@@ -278,6 +362,39 @@ test(
     const workerCredential = launches.find((launch) => launch.dispatchId === spawned.dispatchId)?.env
       .HARNESS_EXECUTION_CREDENTIAL;
     assert.ok(workerCredential, "the rework worker must receive an execution credential");
+    const workerPrincipal = readRuntimeExecutionPrincipal(edge.edgeRoot, workerCredential),
+      secondExecution = workerPrincipal?.executionId;
+    assert.equal(workerPrincipal?.taskId, taskId);
+    assert.ok(secondExecution, "the dispatched runtime identity names the current rework execution");
+    // Queue while the rework task is still active. Submitting below freezes it in
+    // review, where queued task-inbox instructions are intentionally refused.
+    let taskSteer: Record<string, unknown> | null;
+    try {
+      taskSteer = await edge.command({
+        kind: "runtime-steer",
+        taskId,
+        mode: "queue",
+        prompt: "Queue a follow-up on the rework task inbox.",
+      });
+    } catch (error) {
+      taskSteer = null;
+      const detail = error instanceof Error ? error.message : String(error);
+      reworkFailures.push(`task-id queue steer was rejected: ${detail}`);
+      t.diagnostic(`修前复现 runtime steer task id：${detail}`);
+    }
+    if (taskSteer) {
+      if (taskSteer.outcome === "queued") {
+        assert.equal(taskSteer.taskId, taskId);
+        assert.equal(taskSteer.mode, "queue");
+        assert.equal(taskSteer.status, "accepted_durable");
+        t.diagnostic(`task-id queue steer accepted with outcome=${String(taskSteer.outcome)}`);
+      } else {
+        const detail = String(taskSteer.rejectionExplanation ?? JSON.stringify(taskSteer));
+        reworkFailures.push(`task-id queue steer was rejected: ${detail}`);
+        t.diagnostic(`修前复现 runtime steer task id：${detail}`);
+      }
+    }
+    assert.deepEqual(reworkFailures, [], "remote-edge reason, selected worker, and task-id steer must all work");
     // Select the intended reviewer before submit can automatically claim its review seat.
     const edgeReviewer = await f.host.run(
       "lease-repo",
@@ -302,12 +419,8 @@ test(
     );
     assert.equal(reviewerDefault.outcome, "applied", JSON.stringify(reviewerDefault));
     await syncEdgeReplica();
-    writeFileSync(
-      path.join(edge.edgeRoot, "harness", packagePath, "closeout.md"),
-      "## Summary\nSecond edge delivery.\n## Verification\nRework agent was selected.\n## Residual Risk\nNone.\n## Same Mechanism Elsewhere\nReview forwarding.\n",
-    );
     const secondSubmit = await edge.command(
-      { kind: "task-submit", taskId, executionId: secondExecution },
+      { kind: "task-submit", taskId, executionId: String(secondExecution) },
       workerCredential,
     );
     assert.equal(secondSubmit.outcome, "applied", JSON.stringify(secondSubmit));

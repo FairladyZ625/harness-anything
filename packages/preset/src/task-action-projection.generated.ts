@@ -388,6 +388,7 @@ export const taskActionDescriptorProjection = {
             field: "reason",
             type: "string",
             required: true,
+            wire: { maxLength: 8192 },
             cli: { name: "--reason", kind: "single", error: "missing_field" },
           },
           {

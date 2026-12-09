@@ -26,6 +26,7 @@ function projectField(field) {
     field: field.field,
     type: field.type,
     required: field.required,
+    ...(field.wire?.maxLength === undefined ? {} : { wire: { maxLength: field.wire.maxLength } }),
     ...(field.enum ? { enum: field.enum } : {}),
     ...(field.regex ? { regex: field.regex } : {}),
     ...(field.cli

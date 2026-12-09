@@ -99,6 +99,7 @@ export type RpcShape = {
 export type GeneratedTaskActionInputField = Pick<EntityActionInputField, "field" | "enum" | "regex"> & {
   readonly type: NonNullable<EntityActionInputField["type"]>;
   readonly required: boolean;
+  readonly wire?: { readonly maxLength: number };
   readonly cli?: Omit<NonNullable<EntityActionInputField["cli"]>, "jsonSchema" | "error"> & {
     readonly error: string;
   };

@@ -520,7 +520,11 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
         (inheritedFallback?.rootDispatchKey === arrangementKey ||
           resumeKey === arrangementKey ||
           resumeKey?.startsWith(`${arrangementKey}:fallback:`)),
-      arrangementId = requestedArrangementId ?? (continuesArrangement ? arrangement?.id : undefined);
+      arrangementId =
+        requestedArrangementId ??
+        (continuesArrangement || (arrangement?.agentId !== undefined && arrangement.agentId === agentId)
+          ? arrangement?.id
+          : undefined);
     if (taskId && !input.remote && !reviewerBinding) {
       if (
         !dryRun &&
