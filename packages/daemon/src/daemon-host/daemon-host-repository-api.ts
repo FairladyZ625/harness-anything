@@ -103,7 +103,6 @@ import { readPolicyMetadata } from "@harness-anything/application/queries";
 import { renderReplicaConfirmFailure, renderStuckRuntimeRecoveries } from "./runtime-recovery-watch.ts";
 import { resolveReviewRoutingBinding } from "./review-routing-node-resolution.ts";
 import { nodeMaterializationPolicyForMode } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
-import { readLocalState } from "./repo-cell-settings-state.ts";
 
 function isRepoCellReadMethod(method: DaemonGuiRpcReadMethod): method is RepoCellReadMethod {
   return (
