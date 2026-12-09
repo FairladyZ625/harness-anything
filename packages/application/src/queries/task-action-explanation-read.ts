@@ -25,6 +25,7 @@ import {
 import { readEffectiveCloseoutGates } from "./task-settings-read.ts";
 import { readCompletionContext } from "./task-completion-read.ts";
 import type { TaskCoreQueryPorts } from "./task-query-ports.ts";
+import { catalogActionRow, checkedActionExplanation } from "../action-explanation-common.ts";
 
 export interface TaskActionExplanationBinding {
   readonly actor: ActorIdentity;
@@ -340,45 +341,28 @@ function catalogExplanation(
     catalog = artifact?.entityKindContract.actionCatalog;
   if (artifact && catalog) {
     const result: EntityActionExplanationSetV1 = {
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "catalog",
-        subjects: [
-          {
-            kind,
-            ref: null,
-            revision: null,
-            actions: catalog.actions.map((action) => ({
-              action: {
-                kind,
-                id: action.id,
-                catalogRef: catalog.ref,
-                contractVersion: `${action.version.major}.${action.version.minor}`,
-                explain: action.explain,
-                syntax: {
-                  usage: `ha entity import --kind ${kind} --locator <locator> --mode <reference|snapshot> --expected-version <revision>`,
-                  inputs: action.input.fields,
-                },
-              },
-              target: null,
-              available: null,
-              criteria: action.criteria.map((criterion) => ({
-                ...criterion,
-                status: "not-evaluated" as const,
-                nextActions: [],
-              })),
-              unmetCriteria: [],
-              authorizationDecision: null,
-              nextActions: [],
-              evaluatedAtCut: null,
-            })),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: null,
-      },
-      issues = validateEntityActionExplanationSet(result);
-    if (issues.length) throw new Error(`Invalid Artifact Action explanation: ${issues.join("; ")}`);
-    return Object.freeze(result);
+      schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+      mode: "catalog",
+      subjects: [
+        {
+          kind,
+          ref: null,
+          revision: null,
+          actions: catalog.actions.map((action) =>
+            catalogActionRow(
+              kind,
+              catalog.ref,
+              action,
+              () =>
+                `ha entity import --kind ${kind} --locator <locator> --mode <reference|snapshot> --expected-version <revision>`,
+            ),
+          ),
+          failure: null,
+        },
+      ],
+      evaluatedAtCut: null,
+    };
+    return checkedActionExplanation(result, "Artifact");
   }
   throw invalidCommand(`Entity Action catalog explain does not support ${kind}.`);
 }

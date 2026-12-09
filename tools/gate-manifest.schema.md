@@ -177,7 +177,7 @@ The registry records:
   required context: `check-cli-help-contract`, `check-cli-error-codes`,
   `check-error-classification`, `check-integrity-single-source`,
   `check-docs-release-map`, `check-template-command-surface`,
-  `check-service-mappability`, `check-api-contract-registry`,
+  `check-api-contract-registry`,
   `check-schema-field-coverage`, and `smoke-legacy-intake`.
   (`check-duplicate-definitions` was retired 2026-09-14; exported-name
   collisions remain covered by `npm run typecheck`.)

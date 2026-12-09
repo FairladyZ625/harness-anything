@@ -1,8 +1,6 @@
 import {
   ENTITY_ACTION_EXPLANATION_SCHEMA,
   evaluateTaskActionCapability,
-  getEntityKindContract,
-  validateEntityActionExplanationSet,
   type ActorIdentity,
   type AuthorizationDecision,
   type BaseEntity,
@@ -15,6 +13,13 @@ import {
   type EntityRef,
   type TaskLifecycleSnapshot,
 } from "@harness-anything/kernel";
+import {
+  actionCatalog,
+  actionDescriptor,
+  catalogActionRow,
+  checkedActionExplanation,
+  uniqueNextActions,
+} from "./action-explanation-common.ts";
 
 export interface TaskActionExplanationAuthorizationInput {
   readonly action: EntityActionContract;
@@ -45,89 +50,52 @@ export interface TaskActionExplanationService {
 export function makeTaskActionExplanationService(
   dependencies: TaskActionExplanationServiceDependencies,
 ): TaskActionExplanationService {
-  const catalog = taskActionCatalog();
+  const catalog = actionCatalog("task");
   return Object.freeze({
     catalog: () =>
-      checked({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "catalog",
-        subjects: [
-          {
-            kind: "task",
-            ref: null,
-            revision: null,
-            actions: catalog.actions.map((action) => catalogRow(catalog.ref, action, dependencies.usage)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: null,
-      }),
+      checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "catalog",
+          subjects: [
+            {
+              kind: "task",
+              ref: null,
+              revision: null,
+              actions: catalog.actions.map((action) =>
+                catalogActionRow("task", catalog.ref, action, dependencies.usage),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: null,
+        },
+        "Task",
+      ),
     object: (input: TaskActionExplanationObjectInput) => {
       const target = input.entity.ref as EntityRef;
       if (input.snapshot.task?.taskId !== input.entity.id || input.snapshot.revision !== input.entity.revision)
         throw new Error(
           "Task Action explanation requires one Task snapshot and BaseEntity witness at the same revision.",
         );
-      return checked({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "object",
-        subjects: [
-          {
-            kind: "task",
-            ref: target,
-            revision: input.entity.revision,
-            actions: catalog.actions.map((action) => objectRow(catalog.ref, action, input, target, dependencies)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: input.evaluatedAtCut,
-      });
+      return checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "object",
+          subjects: [
+            {
+              kind: "task",
+              ref: target,
+              revision: input.entity.revision,
+              actions: catalog.actions.map((action) => objectRow(catalog.ref, action, input, target, dependencies)),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: input.evaluatedAtCut,
+        },
+        "Task",
+      );
     },
-  });
-}
-
-function taskActionCatalog(): { readonly ref: string; readonly actions: readonly EntityActionContract[] } {
-  const catalog = getEntityKindContract("task")?.actionCatalog;
-  if (!catalog) throw new Error("The Task Entity Action catalog is unavailable.");
-  return catalog;
-}
-
-function descriptor(
-  catalogRef: string,
-  action: EntityActionContract,
-  usage: (action: EntityActionContract) => string,
-): EntityActionExplanationV1["action"] {
-  return Object.freeze({
-    kind: "task" as const,
-    id: action.id,
-    catalogRef,
-    contractVersion: `${action.version.major}.${action.version.minor}`,
-    explain: action.explain,
-    syntax: Object.freeze({
-      usage: usage(action),
-      inputs: action.input.fields,
-    }),
-  });
-}
-
-function catalogRow(
-  catalogRef: string,
-  action: EntityActionContract,
-  usage: (action: EntityActionContract) => string,
-): EntityActionExplanationV1 {
-  return Object.freeze({
-    action: descriptor(catalogRef, action, usage),
-    target: null,
-    available: null,
-    criteria: Object.freeze(
-      action.criteria.map((criterion) =>
-        Object.freeze({ ...criterion, status: "not-evaluated" as const, nextActions: Object.freeze([]) }),
-      ),
-    ),
-    unmetCriteria: Object.freeze([]),
-    authorizationDecision: null,
-    nextActions: Object.freeze([]),
-    evaluatedAtCut: null,
   });
 }
 
@@ -160,7 +128,7 @@ function objectRow(
         .map(({ ref, failureCode, explain }) => Object.freeze({ ref, failureCode, explain })),
     ),
     authorizationDecision = dependencies.authorize({ action, target, evaluatedAtCut: input.evaluatedAtCut }),
-    nextActions = stableUnique([
+    nextActions = uniqueNextActions([
       ...criteria.flatMap((criterion) => (criterion.status === "met" ? [] : criterion.nextActions)),
       ...(authorizationDecision.outcome === "denied" ? authorizationDecision.nextActions : []),
     ]);
@@ -172,7 +140,7 @@ function objectRow(
   )
     throw new Error("Task Action authorization decision does not match the actor, target, and canonical cut.");
   return Object.freeze({
-    action: descriptor(catalogRef, action, dependencies.usage),
+    action: actionDescriptor("task", catalogRef, action, dependencies.usage),
     target: Object.freeze({ ref: target, revision: input.entity.revision }),
     available: authorizationDecision.outcome === "allowed" && unmetCriteria.length === 0,
     criteria,
@@ -181,14 +149,4 @@ function objectRow(
     nextActions,
     evaluatedAtCut: input.evaluatedAtCut,
   });
-}
-
-function stableUnique(values: readonly string[]): readonly string[] {
-  return Object.freeze([...new Set(values)]);
-}
-
-function checked(value: EntityActionExplanationSetV1): EntityActionExplanationSetV1 {
-  const issues = validateEntityActionExplanationSet(value);
-  if (issues.length > 0) throw new Error(`Invalid Entity Action explanation: ${issues.join("; ")}`);
-  return Object.freeze(value);
 }
