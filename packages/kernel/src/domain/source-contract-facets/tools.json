@@ -187,7 +187,7 @@
         "explain": "Matches a dependency license against the allowed set or an exact reviewed package/license election.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#isAllowedDependencyLicense:7373b5eed290460f6dd1550d6e45c491",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#isAllowedDependencyLicense:25221598ea5111f59b9d64f8f7d55b5b",
             "route": "tools/check-supply-chain.mjs#isAllowedDependencyLicense"
           }
         ],
@@ -199,7 +199,7 @@
         "explain": "Checks Dependabot ecosystem and directory coverage against the declared workspace matrix.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validateDependabot:86887c6b516dc176fe5d174952416daa",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validateDependabot:e76287688970deacf1e89f6b76a3777b",
             "route": "tools/check-supply-chain.mjs#validateDependabot"
           }
         ],
@@ -211,7 +211,7 @@
         "explain": "Requires all lockfile instances of a reviewed package to be dev-only and within the registered version ceiling.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validateDevInstances:93dd6a8d9d82358608c68c301c2fa192",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validateDevInstances:57840f3258d24176a1fc81e618998281",
             "route": "tools/check-supply-chain.mjs#validateDevInstances"
           }
         ],
@@ -223,7 +223,7 @@
         "explain": "Checks supply-chain release documentation and workflow references against the declared scan commands and evidence locations.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validateDocsAndWorkflow:eb4d4eb3b3771cdd28069963ee89fa45",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validateDocsAndWorkflow:1a3eab7aaae555172a96f99537168a97",
             "route": "tools/check-supply-chain.mjs#validateDocsAndWorkflow"
           }
         ],
@@ -235,7 +235,7 @@
         "explain": "Checks lockfile and release metadata and indexes every instance of the reviewed dev packages.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validatePackageLock:50458162328ce377d3e21bfeda79c2a9",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validatePackageLock:6cae898c3aecc32d851ec333c2a91c39",
             "route": "tools/check-supply-chain.mjs#validatePackageLock"
           }
         ],
@@ -247,7 +247,7 @@
         "explain": "Checks workspace package presence, license, version, and release-boundary metadata from the supply-chain policy.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validatePackageMetadata:95b437d1ade7772b96d447d0affb4d38",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validatePackageMetadata:112e06701add1738ae987a693cdd8396",
             "route": "tools/check-supply-chain.mjs#validatePackageMetadata"
           }
         ],
@@ -259,7 +259,7 @@
         "explain": "Rejects a reviewed dev advisory when the registry publishes a stable version above its registered ceiling.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validatePatchAvailability:19d0a4aea9031f85825b64ef5bc3e4c7",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validatePatchAvailability:648fce8f2a8dae532e527bc22f14bd22",
             "route": "tools/check-supply-chain.mjs#validatePatchAvailability"
           }
         ],
@@ -271,7 +271,7 @@
         "explain": "Checks public-ready package fields required by the npm publish dry-run preflight.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validatePublicReadyPackageMetadata:3e174f9105b5a39c4171b4e325a9fde3",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validatePublicReadyPackageMetadata:3f11e9463b59e30397ae974f2034b174",
             "route": "tools/check-supply-chain.mjs#validatePublicReadyPackageMetadata"
           }
         ],
@@ -283,7 +283,7 @@
         "explain": "Parses generated SBOM JSON and checks its format, version, and component inventory shape.",
         "sources": [
           {
-            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validateSbom:d0043c6fb20e4a6c523480699a00392a",
+            "candidateId": "judgment:tools:tools/check-supply-chain.mjs#validateSbom:2e605540fa14bb4d750a60ce68091283",
             "route": "tools/check-supply-chain.mjs#validateSbom"
           }
         ],
