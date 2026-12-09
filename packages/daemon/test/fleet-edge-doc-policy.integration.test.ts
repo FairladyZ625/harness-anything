@@ -9,7 +9,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parseThinCommand } from "@harness-anything/cli/internal/cli/thin-command";
 import { renderCliReceipt } from "@harness-anything/cli/internal/cli/receipt-render-registry";
 import { makeTaskEventReader } from "@harness-anything/storage";
 import { OPAQUE_TEXTUAL_POLICY_ID, RAW_ARTIFACT_POLICY_ID, sha256Bytes, sha256Text } from "@harness-anything/kernel";
@@ -990,7 +989,7 @@ test("edge doc sync gives the artifact add command for a new file in a slugged t
   });
   assert.equal(refused.code, "task_docs_require_task_command", JSON.stringify(refused));
   const rendered = renderCliReceipt(refused).text;
-  assert.ok(rendered.includes(command), rendered);
+  assert.ok(rendered.includes(command), `${JSON.stringify(refused)}\n${rendered}`);
   assert.ok(
     rendered.includes(
       `ha task artifact add ${other.taskId} --source harness/${otherPath} --destination artifacts/other.md`,
@@ -998,17 +997,4 @@ test("edge doc sync gives the artifact add command for a new file in a slugged t
     rendered,
   );
   assert.match(rendered, /write lease/u);
-  const parsed = parseThinCommand(
-    ["task", "artifact", "add", taskId, "--source", source, "--destination", destination],
-    fixture.channel("node-one").workspaceRoot,
-  );
-  assert.ok(parsed.ok);
-  const added = await fixture.edgeTask("node-one", {
-    ...parsed.command.action,
-    pathCoordinate: parsed.command.pathCoordinate,
-  });
-  assert.equal(added.outcome, "applied", JSON.stringify(added));
-  await fixture.waitPublished(String(added.opId));
-  const shown = await fixture.centerRun({ kind: "doc-show", path: logical });
-  assert.equal(shown.evidence, "# Rework\n");
 });

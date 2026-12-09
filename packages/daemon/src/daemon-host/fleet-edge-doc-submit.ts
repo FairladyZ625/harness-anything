@@ -182,6 +182,7 @@ export async function runFleetEdgeDocSubmit(input: FleetEdgeDocSubmitInput): Pro
     view,
     effectiveTaskId: singleTaskId,
     changes: scan.changes,
+    artifactHintPaths: selectedPaths,
     workspaceCoordinate: normalized.workspaceCoordinate === true,
     toWorkspace,
     baseLedgerSha: { repoId: view.repoId, revision: view.revision, headDigest: view.headDigest },
@@ -193,11 +194,20 @@ async function submitScannedChanges(options: {
   readonly view: FleetMirrorView;
   readonly effectiveTaskId: string | null;
   readonly changes: readonly FleetMirrorDirtyFile[];
+  readonly artifactHintPaths?: readonly string[];
   readonly workspaceCoordinate: boolean;
   readonly toWorkspace: (document: string) => string;
   readonly baseLedgerSha?: { readonly repoId: string; readonly revision: number; readonly headDigest: string };
 }): Promise<Record<string, unknown>> {
-  const { input, effectiveTaskId, changes, workspaceCoordinate, toWorkspace, baseLedgerSha } = options,
+  const {
+      input,
+      effectiveTaskId,
+      changes,
+      artifactHintPaths = changes.map((change) => change.path),
+      workspaceCoordinate,
+      toWorkspace,
+      baseLedgerSha,
+    } = options,
     { payload, peer, action, workspaceRoot, waitMs, signal, createError } = input;
   const center = await runFleetEdgeWrite({
     viewRoot: payload.viewRoot,
@@ -248,14 +258,15 @@ async function submitScannedChanges(options: {
     workspaceCoordinate && center.receipt ? localizeDocReceipt(center.receipt, toWorkspace) : center.receipt;
   const next =
     center.code === "task_docs_require_task_command"
-      ? changes.flatMap((change) => {
-          const match = /^(tasks\/[^/]+)\/(artifacts\/.+)$/u.exec(change.path);
-          if (!match || change.baseBlobSha256 !== null) return [];
+      ? [...new Set([...changes.map((change) => change.path), ...artifactHintPaths])].flatMap((logical) => {
+          const match = /^(tasks\/[^/]+)\/(artifacts\/.+)$/u.exec(logical);
+          if (!match) return [];
           const owner = effectiveTaskId ?? readTaskIdFromIndex(options.view, `${match[1]}/INDEX.md`);
           if (!owner) return [];
-          const source = change.worktreeRoot
-            ? path.join(change.worktreeRoot, worktreeAuthoredRelative(resolveHarnessLayout(workspaceRoot)), change.path)
-            : workspacePathOf({ rootDir: workspaceRoot, workspaceCoordinate: true })(change.path);
+          const change = changes.find((candidate) => candidate.path === logical);
+          const source = change?.worktreeRoot
+            ? path.join(change.worktreeRoot, worktreeAuthoredRelative(resolveHarnessLayout(workspaceRoot)), logical)
+            : workspacePathOf({ rootDir: workspaceRoot, workspaceCoordinate: true })(logical);
           return [
             {
               reason: "Run with the write lease for this task",
