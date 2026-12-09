@@ -278,7 +278,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2, 3]
     steps:
       - name: Fail fast when the shared install did not succeed
         if: needs.install.result != 'success'
@@ -357,9 +357,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        partition: [1, 2, 3, 4, 5, 6]
+        partition: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
-      HARNESS_TEST_PARTITION: ${{ matrix.partition }}/6
+      HARNESS_TEST_PARTITION: ${{ matrix.partition }}/8
       HARNESS_TEST_PARTITION_STRATEGY: measured
       HARNESS_TEST_PARTITION_SHARED_FILES: ${{ needs.install.outputs.authorizationGateMeta == 'true' && 'tools/gates/test/ontology-durable-action-authorization.test.mjs' || '' }}
       HARNESS_TEST_EXCLUDED_FILES: ${{ needs.install.outputs.authorizationGateMeta != 'true' && 'tools/gates/test/ontology-durable-action-authorization.test.mjs' || '' }}
@@ -464,7 +464,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - name: Fail fast when the shared install did not succeed
         if: needs.install.result != 'success'
