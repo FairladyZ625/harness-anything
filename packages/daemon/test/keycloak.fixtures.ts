@@ -5,8 +5,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
-import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 export const IdentitySessionPort = createIdentitySession;
@@ -807,7 +807,7 @@ export function signInAt(
         : (config.url ?? keycloakUrl),
     issuer = `${issuerBase}/realms/${realm}`,
     authority = { url: issuerBase, realm, clientId: "harness-gui" };
-  if (loginTarget) oidcCenterSelections(userRoot).write(loginTarget, { issuer, authority });
+  if (loginTarget) daemonOidcCenterSelections(userRoot).write(loginTarget, { issuer, authority });
   identitySessionStore(userRoot, issuer, realm).write(
     JSON.stringify({
       schema: "harness-oidc-session/v3",

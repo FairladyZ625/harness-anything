@@ -40,7 +40,7 @@ import {
   waitForFleetReplicaReady,
   waitForFleetReplicaRevision,
 } from "../src/daemon-host/fleet/replica-sync.ts";
-import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
@@ -223,7 +223,7 @@ async function setupCenterAndEdgeHarness(t: import("node:test").TestContext) {
     ).json()) as { readonly issuer: string },
     issuer = String(issuerDoc.issuer);
   owners.signIn(edgeUser, "edge-node", edgeRoot);
-  oidcCenterSelections(edgeUser).write(edgeRoot, { issuer, authority });
+  daemonOidcCenterSelections(edgeUser).write(edgeRoot, { issuer, authority });
   identitySessionStore(edgeUser, issuer, "harness").write(
     JSON.stringify({
       schema: "harness-oidc-session/v3",

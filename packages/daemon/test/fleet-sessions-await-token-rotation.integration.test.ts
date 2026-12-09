@@ -7,7 +7,7 @@ import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { resolveBoundAccessToken } from "../src/daemon-host/daemon-host-binding.ts";
 import { openFleetEdgeRuntime } from "../src/daemon-host/fleet-edge-runtime.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
-import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { consumeKnownError } from "@harness-anything/kernel";
 import type { OidcLoginAuthority, OidcSessionStorePort } from "@harness-anything/kernel";
 import { initRepo } from "./fleet-runtime-recovery.fixtures.ts";
@@ -99,7 +99,7 @@ test(
       },
     });
     // Seed center discovery cache for edgeWorkspace so OidcSessionService does not hit network discovery.
-    oidcCenterSelections(edgeUserRoot).write(edgeWorkspace, { issuer, authority });
+    daemonOidcCenterSelections(edgeUserRoot).write(edgeWorkspace, { issuer, authority });
 
     // Center verifies human access tokens against an active-token map controlled by this test.
     const activeTokens = new Map<string, { expiresAt: number }>();
@@ -260,7 +260,7 @@ test(
     fixture.track(() => runtime.close());
 
     // Ensure center discovery selection cache is populated so OidcSessionService binds offline.
-    assert.ok(oidcCenterSelections(edgeUserRoot).read(edgeWorkspace));
+    assert.ok(daemonOidcCenterSelections(edgeUserRoot).read(edgeWorkspace));
 
     // 1. Positive control A: 3 parallel sessions.await hit rotated token-v1 at the same instant,
     //    deduplicate to 1 refresh grant (token-v1 -> token-v2), reconnect, and all 3 settle cleanly.

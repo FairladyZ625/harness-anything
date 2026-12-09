@@ -6,7 +6,7 @@ import path from "node:path";
 import type { TestContext } from "node:test";
 import { fleetEdgeConfigPath, writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
-import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { type OidcSessionPorts } from "@harness-anything/kernel";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
@@ -165,7 +165,7 @@ export async function fleetEdgeHostFixture(
       loginAuthority: fixtureLoginAuthority,
     }).status(edgeRoot);
   else if (!options.useConfiguredIdentity)
-    oidcCenterSelections(edgeUser).write(edgeRoot, {
+    daemonOidcCenterSelections(edgeUser).write(edgeRoot, {
       issuer,
       authority: selectedAuthority,
     });

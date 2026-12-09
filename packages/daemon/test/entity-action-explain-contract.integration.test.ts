@@ -198,7 +198,7 @@ test("authority transport outage is unavailable while a malformed authority resp
       ),
       (error: Error & { readonly code?: string }) => {
         assert.equal(error.code, "keycloak_unavailable");
-        assert.match(error.message, /Keycloak identity authority/u);
+        assert.match(error.message, /identity authority/u);
         return true;
       },
     );

@@ -22,7 +22,7 @@ import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generatio
 import { readReplicaHealth, recordReplicaHealth } from "../src/fleet-sync/fleet/replica-health.ts";
 import { waitForFleetReplicaReady } from "../src/daemon-host/fleet/replica-sync.ts";
 import { fleetBaseBackupTrace } from "@harness-anything/storage";
-import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { readFleetOperationalClient, readFleetRepositoryMetadataClient } from "../src/daemon-host/fleet/peer.ts";
 import { resolveRuntimeLocation, runtimeForwardingContext } from "../src/daemon-host/fleet/forwarding-port.ts";
 import { runFleetEdgeTask } from "../src/daemon-host/fleet-edge-task.ts";
@@ -504,7 +504,7 @@ test(
       priorRevision = beforeGeneration.metadata.position.revision,
       localMarker = path.join(e.edgeRoot, "harness", "operator-local.txt");
     writeFileSync(localMarker, "operator-owned state\n");
-    const selection = oidcCenterSelections(e.edgeUser),
+    const selection = daemonOidcCenterSelections(e.edgeUser),
       selectionValue = {
         issuer: "https://old-center.example.test/realms/harness",
         authority: { url: "https://old-center.example.test", realm: "harness", clientId: "harness-gui" },

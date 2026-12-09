@@ -17,7 +17,8 @@ import {
   runFleetRuntimeEventClient,
   runFleetWriteClient,
 } from "../src/daemon-host/fleet/peer.ts";
-import { IdentitySessionPort, identitySessionStore, signInAt } from "./keycloak.fixtures.ts";
+import { identitySessionStore, signInAt } from "./keycloak.fixtures.ts";
+import { createIdentitySession as IdentitySessionPort } from "../src/daemon-host/identity-session.ts";
 import { fleetFixture, git, localAuthFixture } from "./fleet-runtime-recovery.fixtures.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { spawnCli } from "./fixtures/runtime-ingress.ts";
@@ -93,7 +94,7 @@ test(
         undefined,
         loginAuthorityUrl,
         (auth) => IdentitySessionPort(path.join(f.root, "user")).bind(auth),
-        (credential) => authenticateRuntimeExecutionPrincipal(() => f.host.identityCenter(), credential),
+        (credential) => authenticateRuntimeExecutionPrincipal(() => f.host.sessionCenter(), credential),
       ),
       repoId = f.subject.repoId,
       taskId = f.subject.taskId;

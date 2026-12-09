@@ -1,4 +1,4 @@
-import { AUTHORIZATION_EVALUATION_MISSING_CODE, AUTHORIZATION_UNAVAILABLE_CODE } from "./authorization-provider.ts";
+import { AUTHORIZATION_EVALUATION_MISSING_CODE } from "./authorization-provider.ts";
 import {
   explainAuthenticationRequired,
   readTaskActionExplanation as readApplicationTaskActionExplanation,

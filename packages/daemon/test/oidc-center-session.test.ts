@@ -13,7 +13,7 @@ import { forward } from "../src/daemon-host/fleet/forwarding-port.ts";
 import { forwardingIntentForAction } from "../src/daemon-host/fleet/forwarding-intent.ts";
 import type { OidcLoginAuthority } from "@harness-anything/kernel";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
-import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
+import { daemonOidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import {
   fleetEdgeConfigPath,
   resolveFleetEdgeRepoIdForRoot,
@@ -223,7 +223,7 @@ test("Fleet identity validation derives the authorized client from the authentic
 
 test("edge connection changes do not select a different OIDC center", (t) => {
   const active = fixture(t),
-    selection = oidcCenterSelections(active.userRoot),
+    selection = daemonOidcCenterSelections(active.userRoot),
     authority = { url: "https://login.example", realm: "harness", clientId: "harness-gui" },
     edgeConfig = {
       repoId: "edge-repo",
@@ -280,7 +280,7 @@ test("edge connection changes do not select a different OIDC center", (t) => {
 
 test("clearing all center selections tombstones every persisted entry", (t) => {
   const active = fixture(t),
-    selection = oidcCenterSelections(active.userRoot),
+    selection = daemonOidcCenterSelections(active.userRoot),
     authority = { url: "https://login.example", realm: "harness", clientId: "harness-gui" },
     value = { issuer: active.edgeIssuer, authority };
   writeFleetEdgeConfig(active.userRoot, "edge-repo", {
@@ -310,7 +310,7 @@ test("clearing all center selections tombstones every persisted entry", (t) => {
 
 test("local repository selection retains its configured OIDC identity", (t) => {
   const active = fixture(t),
-    selection = oidcCenterSelections(active.userRoot),
+    selection = daemonOidcCenterSelections(active.userRoot),
     configFile = path.join(active.userRoot, "rbac", "config.json"),
     config = { url: "https://local-center.example", realm: "harness", clientId: "harness-gui" };
   writeFileSync(configFile, JSON.stringify(config));
@@ -329,7 +329,7 @@ test("local repository selection retains its configured OIDC identity", (t) => {
 
 test("selection bindings match across canonicalized paths, Windows 8.3 short paths, and case differences", (t) => {
   const active = fixture(t),
-    selection = oidcCenterSelections(active.userRoot),
+    selection = daemonOidcCenterSelections(active.userRoot),
     configFile = path.join(active.userRoot, "rbac", "config.json"),
     config = { url: "https://local-center.example", realm: "harness", clientId: "harness-gui" },
     longRoot = path.join(path.dirname(active.localRoot), "long-repository-target-name"),

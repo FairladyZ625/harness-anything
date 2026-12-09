@@ -1,4 +1,4 @@
-import { AUTHORIZATION_UNAVAILABLE_CODE, AUTHORIZATION_ADMIN_REJECTED_CODE } from "./authorization-provider.ts";
+import { AUTHORIZATION_ADMIN_REJECTED_CODE } from "./authorization-provider.ts";
 import { VcsCommandError } from "@harness-anything/kernel";
 import { cellErrorCode } from "./repo-cell-errors.ts";
 
