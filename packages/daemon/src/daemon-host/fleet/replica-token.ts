@@ -83,6 +83,7 @@ export function createFleetReplicaAccessTokenReader(input: {
               ...(input.config.spkiPinOnly ? { spkiPinOnly: true } : {}),
               nodeId: input.config.nodeId,
               credential: input.config.credential,
+              authorityClientField: AUTHORITY_CLIENT_ID_FIELD,
             })
           : null;
       replicaLoginAuthority = resolveFleetReplicaAuthority(input.config, centerAuthority);
@@ -129,7 +130,8 @@ export function resolveFleetReplicaAuthority(
 ): OidcLoginAuthority | null {
   if (!config.loginUrl) return null;
   const clientIdentifier = `harness-node-${config.nodeId}`;
-  if (!config.loginRealm) return centerAuthority?.[AUTHORITY_CLIENT_ID_FIELD] === clientIdentifier ? centerAuthority : null;
+  if (!config.loginRealm)
+    return centerAuthority?.[AUTHORITY_CLIENT_ID_FIELD] === clientIdentifier ? centerAuthority : null;
   return {
     url: config.loginUrl,
     [AUTHORITY_REALM_FIELD]: config.loginRealm,

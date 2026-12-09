@@ -1,4 +1,3 @@
-import { AUTHORIZATION_UNAVAILABLE_CODE } from "../daemon-host/authorization-provider.ts";
 import path from "node:path";
 import { readPersonalAgendaAwaitsFromAsyncProjection } from "@harness-anything/application/internal/queries/agenda-awaits-read.ts";
 import { readCollaboratorTaskPageFromAsyncProjection } from "@harness-anything/application/internal/queries/collaborator-reads.ts";
@@ -319,7 +318,7 @@ export function createCloudQueryHost(options: CloudQueryHostOptions): CloudQuery
               : code,
           );
         if (code === "57014" || code === "pg_query_worker_timeout") return fault(504, "query_timeout");
-        if (code === AUTHORIZATION_UNAVAILABLE_CODE || code === "daemon_error") return fault(503, AUTHORIZATION_UNAVAILABLE_CODE);
+        if (code === "identity_unavailable" || code === "daemon_error") return fault(503, "identity_unavailable");
         options.onError?.(error);
         return fault(500, "query_failed");
       } finally {
@@ -350,7 +349,7 @@ async function authorizeRepository(
 ): Promise<string> {
   const decision = await authorizer.authorizeRepositoryRead({ token, repoId, signal });
   if (decision.outcome === "unauthenticated") throw new QueryFault(401, "authentication_required");
-  if (decision.outcome === "unavailable") throw new QueryFault(503, AUTHORIZATION_UNAVAILABLE_CODE);
+  if (decision.outcome === "unavailable") throw new QueryFault(503, "identity_unavailable");
   if (decision.outcome !== "allowed") throw new QueryFault(403, "authorization_denied");
   if (!decision.personId || decision.personId.includes("/")) throw new QueryFault(401, "authentication_required");
   return decision.personId;

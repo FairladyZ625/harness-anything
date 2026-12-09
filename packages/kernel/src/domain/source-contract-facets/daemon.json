@@ -1184,18 +1184,6 @@
           }
         ],
         "order": 250
-      },
-      {
-        "id": "oidc-transport-failure",
-        "symbol": "packages/daemon/src/daemon-host/keycloak-transport-failure.ts#isKeycloakTransportFailure",
-        "explain": "OIDC identity-authority network error classifier distinguishing transport reachability errors from policy denials.",
-        "sources": [
-          {
-            "candidateId": "judgment:packages/daemon:packages/daemon/src/daemon-host/keycloak-transport-failure.ts#isKeycloakTransportFailure:bed04fe70756e94408140d5a14a1e5c9",
-            "route": "packages/daemon/src/daemon-host/keycloak-transport-failure.ts#isKeycloakTransportFailure"
-          }
-        ],
-        "order": 241
       }
     ],
     "judgments": []

@@ -200,7 +200,10 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
                           >,
                           (token) =>
                             asyncCapability("authorizationCenter", token ?? null) as Promise<
-                              Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>, "provider">
+                              Omit<
+                                Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>,
+                                "provider"
+                              >
                             >,
                         ),
                     )

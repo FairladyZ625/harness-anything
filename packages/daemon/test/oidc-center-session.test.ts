@@ -13,7 +13,7 @@ import { forward } from "../src/daemon-host/fleet/forwarding-port.ts";
 import { forwardingIntentForAction } from "../src/daemon-host/fleet/forwarding-intent.ts";
 import type { OidcLoginAuthority } from "@harness-anything/kernel";
 import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import {
   fleetEdgeConfigPath,
   resolveFleetEdgeRepoIdForRoot,

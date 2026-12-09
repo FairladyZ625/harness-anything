@@ -1255,6 +1255,13 @@
           "role": "technical-port",
           "port": "node_modules/@types/node/fs.d.ts#fs.unlinkSync",
           "order": 363
+        },
+        {
+          "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/transport-failure.ts#authorizationUnavailableFailure:3df5986d0c4a613f48161652033a696e",
+          "route": "daemon-local-state",
+          "role": "technical-port",
+          "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+          "order": 682
         }
       ],
       "rbac-bootstrap": [

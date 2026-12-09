@@ -11,7 +11,7 @@ import { waitForFleetPublication } from "./fleet-store.fixture.ts";
 import { fleetNodeClaimFixture } from "./fleet-node-claim.fixtures.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";

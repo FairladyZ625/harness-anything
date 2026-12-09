@@ -20,7 +20,7 @@ import {
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { localSystemBinding } from "../src/daemon-host/daemon-host-binding.ts";
 import { openDaemonWriterEpochs } from "../src/daemon-host/daemon-host-writer-epoch.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { auth } from "./daemon-host-recovery.fixture.ts";
 import { eventuallyValue, rpc, writeProviderStub } from "./fixtures/runtime-ingress.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";

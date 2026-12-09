@@ -131,7 +131,7 @@ export const HOST_READ_PROBES = {
         binding: runtime.binding,
         fleetReplicas: [],
         nodeSessions: [],
-        keycloakCenter: runtime.keycloakCenter,
+        authorizationCenter: runtime.authorizationCenter,
         now: now(),
         userRoot: runtime.userRoot,
         daemon: { daemonId: "g38", startedAt: now() },

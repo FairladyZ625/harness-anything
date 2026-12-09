@@ -12,7 +12,7 @@ import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { fleetNodeClaimFixture } from "./fleet-node-claim.fixtures.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import {
   fleetEdgeConfigPath,
   readFleetEdgeConfig,
@@ -22,7 +22,7 @@ import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generatio
 import { readReplicaHealth, recordReplicaHealth } from "../src/fleet-sync/fleet/replica-health.ts";
 import { waitForFleetReplicaReady } from "../src/daemon-host/fleet/replica-sync.ts";
 import { fleetBaseBackupTrace } from "@harness-anything/storage";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { readFleetOperationalClient, readFleetRepositoryMetadataClient } from "../src/daemon-host/fleet/peer.ts";
 import { resolveRuntimeLocation, runtimeForwardingContext } from "../src/daemon-host/fleet/forwarding-port.ts";
 import { runFleetEdgeTask } from "../src/daemon-host/fleet-edge-task.ts";

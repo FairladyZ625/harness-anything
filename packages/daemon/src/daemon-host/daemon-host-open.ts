@@ -1,4 +1,8 @@
-import { AUTHORITY_CENTER_CALLBACK_FIELD, AUTHORITY_REALM_FIELD, AUTHORITY_CLIENT_ID_FIELD } from "./authorization-provider.ts";
+import {
+  AUTHORITY_CENTER_CALLBACK_FIELD,
+  AUTHORITY_REALM_FIELD,
+  AUTHORITY_CLIENT_ID_FIELD,
+} from "./authorization-provider.ts";
 import { configuredDaemonAttachTimeoutMs } from "./attach-timeout.ts";
 import type { DaemonHostOpenInput } from "./daemon-host-types.ts";
 import { readHostFleetRuntimeInstances } from "./fleet/node-session-status.ts";
@@ -163,12 +167,8 @@ import { AccessAdminService } from "./access-admin-service.ts";
 import { managedRbacReceiptJournal, restoreManagedRbacAccessJournal } from "./access-admin-state.ts";
 
 import { accessAdminOperations } from "./protocol/daemon-protocol.contract.ts";
-import {
-  createIdentityManagement,
-  createIdentitySession,
-  managedListenerProblem,
-  readProviderMode,
-} from "./authorization-provider.ts";
+import { createIdentityManagement, managedListenerProblem, readProviderMode } from "./authorization-provider.ts";
+import { createIdentitySession } from "./identity-session.ts";
 
 import { openSkillEvalProduction } from "./skill-eval-production.ts";
 import {
@@ -1302,7 +1302,11 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           return oidc.beginDevice(
             loginTarget,
             request.loginUrl && request.loginRealm && request.loginClientId
-              ? { url: request.loginUrl, [AUTHORITY_REALM_FIELD]: request.loginRealm, [AUTHORITY_CLIENT_ID_FIELD]: request.loginClientId }
+              ? {
+                  url: request.loginUrl,
+                  [AUTHORITY_REALM_FIELD]: request.loginRealm,
+                  [AUTHORITY_CLIENT_ID_FIELD]: request.loginClientId,
+                }
               : undefined,
           );
         if (request.operation === "login-poll") return oidc.pollDevice();

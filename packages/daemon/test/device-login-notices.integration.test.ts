@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { type DeviceLoginRequest } from "@harness-anything/kernel";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
 import { reportFleetDeviceLogin } from "../src/daemon-host/fleet/peer.ts";

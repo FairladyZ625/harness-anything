@@ -12,7 +12,7 @@ import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registr
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { listenFleetTls } from "../src/daemon-host/fleet/center.ts";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import type { JsonObject } from "../src/daemon-host/protocol/json-rpc-types.ts";

@@ -1,4 +1,3 @@
-import { AUTHORIZATION_UNAVAILABLE_CODE, AUTHORIZATION_ADMIN_REJECTED_CODE } from "./authorization-provider.ts";
 import type { DaemonHomeOverviewResult } from "./home/home-overview-types.ts";
 import type { CommandTopology } from "@harness-anything/preset/internal/preset-command-contract";
 import type { DaemonRepoMode, InvalidDaemonRegistryRepo } from "@harness-anything/kernel";
@@ -241,7 +240,7 @@ export interface DaemonHostApiContext extends HostMaps, DaemonHostAdmissionConte
     | "identity_not_configured"
     | "identity_verifying"
     | "identity_authority_sync_pending"
-    | typeof AUTHORIZATION_UNAVAILABLE_CODE;
+    | "identity_unavailable";
   readonly waitForWarming: (repoId: string) => Promise<void>;
   closing: boolean;
   initialAttachments: Promise<void> | null;

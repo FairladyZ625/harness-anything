@@ -60,15 +60,6 @@ export const createAuthorizationProvider = (
 export const identityLoginAttributes = authorizationAdapter.identityLoginAttributes,
   identityLoginMappers = authorizationAdapter.identityLoginMappers;
 
-async function reportFleetDeviceLogin(...args: Parameters<(typeof import("./fleet/peer.ts"))["reportFleetDeviceLogin"]>) {
-  const { reportFleetDeviceLogin: report } = await import("./fleet/peer.ts");
-  return report(...args);
-}
-async function readFleetLoginAuthorityClient(...args: Parameters<(typeof import("./fleet/peer.ts"))["readFleetLoginAuthorityClient"]>) {
-  const { readFleetLoginAuthorityClient: read } = await import("./fleet/peer.ts");
-  return read(...args);
-}
-
 import type { IdentitySessionPort, OidcSessionPorts } from "@harness-anything/kernel";
 import {
   hasAnyFleetEdgeConfig,
@@ -85,7 +76,23 @@ import {
   rootCaFromCertificateChain,
   systemCaCertificates,
 } from "./tls-ca-certificate.ts";
-export function createIdentitySession(userRoot: string, ports: Partial<OidcSessionPorts> = {}): IdentitySessionPort {
+export function daemonOidcCenterSelections(userRoot: string) {
+  return oidcCenterSelections(userRoot, {
+    partitionField: AUTHORITY_REALM_FIELD,
+    clientField: AUTHORITY_CLIENT_ID_FIELD,
+    secretField: AUTHORITY_CLIENT_SECRET_FIELD,
+  });
+}
+export type DaemonIdentitySessionPorts = Partial<OidcSessionPorts> & {
+  readonly reportFleetDeviceLogin?: authorizationAdapter.IdentitySessionService extends never
+    ? never
+    : ConstructorParameters<typeof authorizationAdapter.IdentitySessionService>[1]["reportFleetDeviceLogin"];
+  readonly readFleetLoginAuthorityClient?: authorizationAdapter.IdentitySessionService extends never
+    ? never
+    : ConstructorParameters<typeof authorizationAdapter.IdentitySessionService>[1]["readFleetLoginAuthorityClient"];
+};
+export function createIdentitySession(userRoot: string, ports: DaemonIdentitySessionPorts = {}): IdentitySessionPort {
+  const { reportFleetDeviceLogin, readFleetLoginAuthorityClient, ...oidcPorts } = ports;
   const mode = readProviderMode(userRoot);
   const external = new authorizationAdapter.IdentitySessionService(
     userRoot,
@@ -96,15 +103,23 @@ export function createIdentitySession(userRoot: string, ports: Partial<OidcSessi
         secretField: AUTHORITY_CLIENT_SECRET_FIELD,
       }),
       readFleetEdgeConfig: (target: string) => readFleetEdgeConfigForRoot(userRoot, target),
-      reportFleetDeviceLogin,
-      readFleetLoginAuthorityClient,
+      reportFleetDeviceLogin:
+        reportFleetDeviceLogin ??
+        (async () => {
+          throw new Error("Fleet edge device login transport is not wired.");
+        }),
+      readFleetLoginAuthorityClient:
+        readFleetLoginAuthorityClient ??
+        (async () => {
+          throw new Error("Fleet edge login authority transport is not wired.");
+        }),
       errorMessageWithCause,
       fetchWithTlsCa,
       probeSystemCaTrust,
       rootCaFromCertificateChain,
       systemCaCertificates,
     },
-    ports,
+    oidcPorts,
   );
   return mode === "builtin"
     ? new BuiltinIdentitySession(

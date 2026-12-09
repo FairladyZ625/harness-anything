@@ -150,7 +150,7 @@ for (const [label, before, after] of [
   ["node Keycloak connection", "withSessionEnvironment({ actor:", "unboundSession({ actor:"],
   ["verified client forwarding", "azp: auth.oidcPrincipal.azp", "azp: clientAzp"],
   ["verified scope forwarding", "scopes: auth.oidcPrincipal.scopes", "scopes: clientScopes"],
-  ["center registry connection", "keycloakNodeRegistry(context.keycloakCenter)", "otherRegistry()"],
+  ["center registry connection", "identityNodeRegistry(context.authorizationCenter)", "otherRegistry()"],
   ["node credential validation", "adapter.authenticateNode(nodeId, credential)", "adapter.acceptNode(nodeId)"],
   ["registered owner lookup", "adapter.readNode(token, nodeId)", "adapter.readClientOwner(nodeId)"],
 ]) {
@@ -287,11 +287,11 @@ function validHostComposition() {
 import { binding, binding as deriveBinding } from "./transport-binding.ts";
 import { admit } from "./mode-admission.ts";
 import { run } from "./repository-dispatch.ts";
-import { keycloakNodeRegistry } from "./node-registry.ts";
+import { identityNodeRegistry } from "./node-registry.ts";
 export function openDaemonHost() {
   const cells = new Map<string, RepoCell>();
-  const hostBinding = async (rootDir, auth, executor) => deriveBinding(rootDir, { ...(await oidc.bind(auth, rootDir)), keycloakCenter }, executor);
-  const nodes = keycloakNodeRegistry(context.keycloakCenter);
+  const hostBinding = async (rootDir, auth, executor) => deriveBinding(rootDir, { ...(await oidc.bind(auth, rootDir)), [AUTHORITY_CENTER_CALLBACK_FIELD]: authorizationCenter }, executor);
+  const nodes = identityNodeRegistry(context.authorizationCenter);
   return { cells, binding, admit, run, hostBinding, nodes };
 }
 `;
@@ -303,7 +303,7 @@ export function localDefaultBinding(auth, executor) {
   return withSessionEnvironment({ actor: { principal: { personId: auth.oidcPrincipal.personId }, executor }, source: "local" }, auth);
 }
 function withSessionEnvironment(binding, auth) {
-  return { ...binding, keycloakAuthorization: { session: { accessToken: auth.oidcPrincipal.accessToken, azp: auth.oidcPrincipal.azp, scopes: auth.oidcPrincipal.scopes } } };
+  return { ...binding, identityAuthorization: { session: { accessToken: auth.oidcPrincipal.accessToken, azp: auth.oidcPrincipal.azp, scopes: auth.oidcPrincipal.scopes } } };
 }
 function nodeUserBinding(auth) {
   const node = auth.nodePrincipal, principal = auth.oidcPrincipal;
@@ -318,7 +318,7 @@ export function binding(rootDir, auth, executor) {
 `;
 }
 function validNodeRegistry() {
-  return `export function keycloakNodeRegistry(center) {
+  return `export function identityNodeRegistry(center) {
     const open = async () => ({ adapter, token: (await center()).accessToken });
     return {
       authenticate: async (nodeId, credential) => (await open()).adapter.authenticateNode(nodeId, credential),

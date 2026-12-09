@@ -1576,7 +1576,8 @@ export function createDaemonHostRepositoryApi(
         });
       const readBinding = await bindPersonalRead(binding, repoId, method, payload);
       let result: unknown;
-      if (method === "repo.policy.metadata.read") result = await readPolicyMetadata(await context.authorizationCenter());
+      if (method === "repo.policy.metadata.read")
+        result = await readPolicyMetadata(await context.authorizationCenter());
       else if (method === "repo.tasks.claimable")
         result = await readClaimableTasks({
           repoId,

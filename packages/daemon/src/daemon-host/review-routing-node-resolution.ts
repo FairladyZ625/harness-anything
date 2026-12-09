@@ -10,7 +10,8 @@ export async function resolveReviewRoutingBinding(
   serverBinding: RepoCellBinding,
 ): Promise<RepoCellBinding> {
   const routing = settings.reviewRouting,
-    center = routing?.allowedReviewerNodes.length && context.authorizationCenter ? await context.authorizationCenter() : null;
+    center =
+      routing?.allowedReviewerNodes.length && context.authorizationCenter ? await context.authorizationCenter() : null;
   if (routing?.allowedReviewerNodes.length) serverBinding = { ...serverBinding, reviewRoutingRequired: true };
   if (routing?.allowedReviewerNodes.length && center && context.fleetCenter) {
     const [registered, sessions] = await Promise.all([

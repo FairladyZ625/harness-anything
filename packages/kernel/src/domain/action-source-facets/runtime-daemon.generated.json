@@ -3,7 +3,7 @@
     "sources": {
       "daemon-local-state": [
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-edge-join.ts#EdgeJoinAdminService.create.created:1874b66fb2ac777640afed2740f57f8e",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/access-admin-edge-join.ts#EdgeJoinAdminService.create.created:94681acbbd233927b764112bfc30cd06",
           "route": "daemon-local-state",
           "role": "technical-port",
           "port": "packages/daemon/src/daemon-host/fleet/edge-join.ts#createEdgeJoinStore.create",
@@ -2157,7 +2157,7 @@
           "order": 534
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-workspace-migration.ts#migrateFleetEdgeWorkspace:5278d78974e8d31a93c727de8cdc3a79",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-workspace-migration.ts#migrateFleetEdgeWorkspace:d1d484d35f5a3cebaf199dcea0f28d20",
           "route": "daemon-local-state",
           "role": "technical-port",
           "port": "packages/daemon/src/daemon-host/oidc-center-selection.ts#oidcCenterSelections.write",
@@ -2836,7 +2836,7 @@
           "order": 638
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#readFleetLoginAuthorityClient:161a5a186f63022051f8e6b5ebb4467b",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#readFleetLoginAuthorityClient:4deeaa8504797ff7854df02bf7471794",
           "route": "daemon-local-state",
           "role": "technical-port",
           "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
@@ -3399,19 +3399,6 @@
           "route": "kb-publish",
           "role": "effect",
           "order": 0
-        }
-      ]
-    }
-  },
-  {
-    "sources": {
-      "daemon-local-state": [
-        {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/keycloak-transport-failure.ts#keycloakUnavailableFailure:25f3d333e853cd1f33983c79692c5fda",
-          "route": "daemon-local-state",
-          "role": "technical-port",
-          "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
-          "order": 682
         }
       ]
     }
@@ -4960,7 +4947,7 @@
       ],
       "task-submit": [
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:162cecb9cc5aa00e075bc6aef2aee891",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:2b6f21e12766ffd10f38deff13e15b9a",
           "route": "task-submit",
           "role": "support",
           "order": 10
@@ -4978,22 +4965,22 @@
           "order": 6
         },
         {
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:6e1df6fd8099c46bccd427ea3a0fc0d6",
+          "route": "task-submit",
+          "role": "support",
+          "order": 11
+        },
+        {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:7cbba593ffc359331cd3f1deabcb0574",
           "route": "task-submit",
           "role": "support",
           "order": 9
         },
         {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:90f9e763b64833b8393ba39acb9cf3cf",
+          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:bcca4145e6e759303bfc19a8c3711748",
           "route": "task-submit",
           "role": "support",
           "order": 8
-        },
-        {
-          "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#bindCurrentPersonIdentityWitnesses:c187b04986c00aa822e3826ac9361f52",
-          "route": "task-submit",
-          "role": "support",
-          "order": 11
         },
         {
           "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/repo-cell-command-run.ts#requiredPublishedGitCommit:b2efaf2976ac33398307c3c8b6d8bdb0",

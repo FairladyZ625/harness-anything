@@ -17,7 +17,7 @@ import {
   openSqliteEventStore,
   retireCenter,
 } from "@harness-anything/storage";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import {
   fleetEdgeConfigPath,
@@ -40,7 +40,7 @@ import {
   waitForFleetReplicaReady,
   waitForFleetReplicaRevision,
 } from "../src/daemon-host/fleet/replica-sync.ts";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/version.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";

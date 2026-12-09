@@ -1,4 +1,8 @@
-import { AUTHORITY_CLIENT_ID_FIELD, AUTHORITY_CLIENT_SECRET_FIELD, AUTHORITY_REALM_FIELD } from "../authorization-provider.ts";
+import {
+  AUTHORITY_CLIENT_ID_FIELD,
+  AUTHORITY_CLIENT_SECRET_FIELD,
+  AUTHORITY_REALM_FIELD,
+} from "../authorization-provider.ts";
 import { randomUUID } from "node:crypto";
 import { readFileSync, statfsSync } from "node:fs";
 import http from "node:http";
@@ -50,7 +54,7 @@ import {
   removeFleetEdgeConfig,
   writeFleetEdgeConfig,
 } from "../client/fleet-edge-config.ts";
-import { createIdentitySession } from "../authorization-provider.ts";
+import { createIdentitySession } from "../identity-session.ts";
 import { localSystemBinding, resolveBoundAccessToken } from "../daemon-host-binding.ts";
 import { readFleetCenterConfig } from "../fleet-center-config.ts";
 import { requireAuthorizedHostAction } from "../host-action-authorization.ts";
@@ -258,7 +262,11 @@ async function runForwardSwitchoverCommand(
     targetLoginCaPath = flagValue(argv, "--target-login-ca")
       ? path.resolve(flagValue(argv, "--target-login-ca")!)
       : undefined,
-    priorKnownAuthority = oidcCenterSelections(sourceUserRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).read(sourceRoot)?.authority,
+    priorKnownAuthority = oidcCenterSelections(sourceUserRoot, {
+      partitionField: AUTHORITY_REALM_FIELD,
+      clientField: AUTHORITY_CLIENT_ID_FIELD,
+      secretField: AUTHORITY_CLIENT_SECRET_FIELD,
+    }).read(sourceRoot)?.authority,
     loginSameOriginAsFleet = sameHttpOrigin(targetLoginUrl, targetExternalUrl),
     targetLoginCertificate =
       targetLoginCaPath && localRuntimeStateFileSystem.exists(targetLoginCaPath)
@@ -827,7 +835,11 @@ async function runForwardSwitchoverCommand(
         caPath = defaultEdgeCaPath;
         spkiPinOnly = true;
       }
-      let priorOidcSelection = oidcCenterSelections(sourceUserRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).read(sourceRoot);
+      let priorOidcSelection = oidcCenterSelections(sourceUserRoot, {
+        partitionField: AUTHORITY_REALM_FIELD,
+        clientField: AUTHORITY_CLIENT_ID_FIELD,
+        secretField: AUTHORITY_CLIENT_SECRET_FIELD,
+      }).read(sourceRoot);
       if (!priorOidcSelection) {
         const refreshed = await tryRefreshPriorOidcSelection(sourceUserRoot, sourceRoot);
         if (refreshed.ok) priorOidcSelection = refreshed.selection;
@@ -866,7 +878,9 @@ async function runForwardSwitchoverCommand(
               spkiSha256: normalizedSpki,
               ...(targetServername ? { servername: targetServername } : {}),
               ...(demoteInput.targetLoginUrl ? { loginUrl: demoteInput.targetLoginUrl } : {}),
-              ...(priorOidcSelection?.authority[AUTHORITY_REALM_FIELD] ? { loginRealm: priorOidcSelection.authority[AUTHORITY_REALM_FIELD] } : {}),
+              ...(priorOidcSelection?.authority[AUTHORITY_REALM_FIELD]
+                ? { loginRealm: priorOidcSelection.authority[AUTHORITY_REALM_FIELD] }
+                : {}),
               ...(demotedLoginCertificate ? { loginCertificate: demotedLoginCertificate } : {}),
               ...(demotedLoginServername ? { loginServername: demotedLoginServername } : {}),
             }
@@ -906,7 +920,9 @@ async function runForwardSwitchoverCommand(
         ...(trustAnchors ? { trustAnchors } : {}),
         ...(knownCenters && knownCenters.length > 0 ? { knownCenters } : {}),
         ...(demoteInput.targetLoginUrl ? { loginUrl: demoteInput.targetLoginUrl } : {}),
-        ...(priorOidcSelection?.authority[AUTHORITY_REALM_FIELD] ? { loginRealm: priorOidcSelection.authority[AUTHORITY_REALM_FIELD] } : {}),
+        ...(priorOidcSelection?.authority[AUTHORITY_REALM_FIELD]
+          ? { loginRealm: priorOidcSelection.authority[AUTHORITY_REALM_FIELD] }
+          : {}),
         ...(demotedLoginCertificate ? { loginCertificate: demotedLoginCertificate } : {}),
         ...(demotedLoginServername ? { loginServername: demotedLoginServername } : {}),
         nodeId: resolvedIdentity.nodeId,
@@ -920,7 +936,11 @@ async function runForwardSwitchoverCommand(
         demoteInput.targetLoginUrl &&
         priorOidcSelection.authority.url.replace(/\/$/u, "") === demoteInput.targetLoginUrl.replace(/\/$/u, "")
       ) {
-        oidcCenterSelections(sourceUserRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).carryOver(sourceRoot, priorOidcSelection);
+        oidcCenterSelections(sourceUserRoot, {
+          partitionField: AUTHORITY_REALM_FIELD,
+          clientField: AUTHORITY_CLIENT_ID_FIELD,
+          secretField: AUTHORITY_CLIENT_SECRET_FIELD,
+        }).carryOver(sourceRoot, priorOidcSelection);
       }
       if (helpers?.reloadLocalDaemonRepoMode) {
         await helpers.reloadLocalDaemonRepoMode({
@@ -1224,7 +1244,14 @@ async function tryRefreshPriorOidcSelection(
 > {
   try {
     await createIdentitySession(sourceUserRoot).status(sourceRoot);
-    return { ok: true, selection: oidcCenterSelections(sourceUserRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).read(sourceRoot) };
+    return {
+      ok: true,
+      selection: oidcCenterSelections(sourceUserRoot, {
+        partitionField: AUTHORITY_REALM_FIELD,
+        clientField: AUTHORITY_CLIENT_ID_FIELD,
+        secretField: AUTHORITY_CLIENT_SECRET_FIELD,
+      }).read(sourceRoot),
+    };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, reason };

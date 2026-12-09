@@ -11,7 +11,7 @@ import { policyActionDeclarations } from "@harness-anything/kernel";
 import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import { openPersistentWriterEpoch } from "@harness-anything/storage";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { evaluateIdentityPerson } from "../src/daemon-host/repo-cell-authorization.ts";
 import { createAuthorizationProvider, createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import { localDefaultBinding } from "../src/daemon-host/daemon-host-binding.ts";

@@ -3,11 +3,6 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import path from "node:path";
 import { readRegularFileIfPresent } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
 import { readFleetEdgeConfigForRoot, type FleetEdgeConfig } from "./client/fleet-edge-config.ts";
-import {
-  AUTHORITY_CLIENT_ID_FIELD,
-  AUTHORITY_CLIENT_SECRET_FIELD,
-  AUTHORITY_REALM_FIELD,
-} from "./authorization-provider.ts";
 import type { OidcLoginAuthority } from "@harness-anything/kernel";
 
 export interface OidcCenterSelection {
@@ -54,11 +49,7 @@ function canonicalSelectionTarget(target: string | undefined): string | null {
 /** Discovery identifies a binding once; persisted selection lets a restarted daemon use sessions while its center is offline. */
 export function oidcCenterSelections(
   userRoot: string,
-  fields: { readonly partitionField: string; readonly clientField: string; readonly secretField: string } = {
-    partitionField: AUTHORITY_REALM_FIELD,
-    clientField: AUTHORITY_CLIENT_ID_FIELD,
-    secretField: AUTHORITY_CLIENT_SECRET_FIELD,
-  },
+  fields: { readonly partitionField: string; readonly clientField: string; readonly secretField: string },
 ) {
   const directory = path.join(userRoot, "rbac", "oidc-centers");
   const binding = (rawTarget?: string, identityOverride?: Readonly<Record<string, unknown>>): string => {

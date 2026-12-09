@@ -685,7 +685,10 @@ async function validateFleetOriginAddress(
 }
 
 async function probeLoginAddress(authority: OidcLoginAuthority): Promise<void> {
-  const realmUrl = new URL(`${AUTHORITY_REALMS_PATH}/${encodeURIComponent(authority[AUTHORITY_REALM_FIELD])}`, `${authority.url.replace(/\/$/u, "")}/`),
+  const realmUrl = new URL(
+      `${AUTHORITY_REALMS_PATH}/${encodeURIComponent(authority[AUTHORITY_REALM_FIELD])}`,
+      `${authority.url.replace(/\/$/u, "")}/`,
+    ),
     address = new URL(authority.url).origin;
   try {
     const request = authority.servername

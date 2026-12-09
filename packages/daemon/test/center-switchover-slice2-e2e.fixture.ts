@@ -20,8 +20,8 @@ import {
   openSqliteEventStore,
   writeCenterSwitchoverFence,
 } from "@harness-anything/storage";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
-import { oidcCenterSelections } from "../src/daemon-host/oidc-center-selection.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
+import { daemonOidcCenterSelections as oidcCenterSelections } from "../src/daemon-host/authorization-provider.ts";
 import { daemonBuildStamp } from "../src/daemon-host/build-identity.ts";
 import {
   fleetEdgeConfigPath,

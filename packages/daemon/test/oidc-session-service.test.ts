@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
-import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
+import { createIdentitySession } from "../src/daemon-host/identity-session.ts";
 import { type OidcSessionPorts, type OidcLoginAuthority } from "@harness-anything/kernel";
 import { evaluateIdentityPerson } from "../src/daemon-host/repo-cell-authorization.ts";
 import { fakeKeycloak } from "./keycloak.fixtures.ts";

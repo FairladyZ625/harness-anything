@@ -1,4 +1,3 @@
-import { AUTHORIZATION_UNAVAILABLE_CODE, AUTHORIZATION_ADMIN_REJECTED_CODE } from "./authorization-provider.ts";
 import { existsSync } from "node:fs";
 import { daemonPackageVersion } from "./build-identity.ts";
 import { observeDaemonOperation, markDaemonOperationPhase } from "./daemon-operation.ts";
@@ -34,7 +33,7 @@ export type IdentityProbeCode =
   | "identity_not_configured"
   | "identity_verifying"
   | "identity_authority_sync_pending"
-  | typeof AUTHORIZATION_UNAVAILABLE_CODE;
+  | "identity_unavailable";
 
 export interface IdentityReadinessController {
   readonly start: () => void;
@@ -163,7 +162,7 @@ export function createIdentityReadinessController(input: {
         (error: unknown) => {
           if (!isStale()) {
             if (forceFreshToken) lastAccessToken = undefined;
-            current = pendingSyncTargets.length > 0 ? "identity_authority_sync_pending" : AUTHORIZATION_UNAVAILABLE_CODE;
+            current = pendingSyncTargets.length > 0 ? "identity_authority_sync_pending" : "identity_unavailable";
           }
           input.recordDiagnostics?.(error instanceof Error ? error.message : String(error));
         },
@@ -182,7 +181,7 @@ export function createIdentityReadinessController(input: {
     currentState: () => {
       if (!input.isClosing()) {
         if (
-          current === AUTHORIZATION_UNAVAILABLE_CODE ||
+          current === "identity_unavailable" ||
           current === "identity_authority_sync_pending" ||
           current === "identity_verifying"
         ) {
@@ -238,7 +237,7 @@ export function createIdentityReadinessController(input: {
       current = input.hasConfiguredIdentity()
         ? pendingSyncTargets.length > 0
           ? "identity_authority_sync_pending"
-          : AUTHORIZATION_UNAVAILABLE_CODE
+          : "identity_unavailable"
         : "identity_not_configured";
       throw error;
     },

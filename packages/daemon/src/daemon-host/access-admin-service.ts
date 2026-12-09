@@ -72,7 +72,11 @@ interface Conflict {
 interface Session {
   readonly adapter: AuthorizationProvider;
   readonly token: string;
-  readonly authority: { readonly url: string; readonly [AUTHORITY_REALM_FIELD]: string; readonly [AUTHORITY_CLIENT_ID_FIELD]: string };
+  readonly authority: {
+    readonly url: string;
+    readonly [AUTHORITY_REALM_FIELD]: string;
+    readonly [AUTHORITY_CLIENT_ID_FIELD]: string;
+  };
   readonly realmAdmin: { readonly url: string; readonly [AUTHORITY_REALM_FIELD]: string; readonly accessToken: string };
 }
 

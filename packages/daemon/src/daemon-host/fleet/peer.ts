@@ -1,4 +1,3 @@
-import { AUTHORITY_CLIENT_ID_FIELD } from "../authorization-provider.ts";
 import { CANONICAL_EVENT_WAIT_MAX_MS } from "@harness-anything/kernel/internal/ports/canonical-event-page.ts";
 // dec_9284BD6119D453EEECEED62450: authenticated command transport; replication uses its own stream.
 import { daemonProtocolFleetPolicy } from "@harness-anything/kernel/internal/domain/cli-operational-policy.ts";
@@ -1349,18 +1348,24 @@ export async function reportFleetDeviceLogin(
 }
 
 export async function readFleetLoginAuthorityClient(
-  options: Omit<FleetPeerOptions, "repoId"> & { readonly resetSession?: boolean },
+  options: Omit<FleetPeerOptions, "repoId"> & {
+    readonly resetSession?: boolean;
+    readonly authorityClientField: keyof import("./command-protocol.ts").FleetLoginAuthority;
+  },
 ) {
   const peer = await openPeer(options);
   try {
     if (
       !peer.loginAuthority ||
       new URL(peer.loginAuthority.url).protocol !== "https:" ||
-      peer.loginAuthority[AUTHORITY_CLIENT_ID_FIELD] !== `harness-node-${options.nodeId}`
+      peer.loginAuthority[options.authorityClientField] !== `harness-node-${options.nodeId}`
     )
-      throw Object.assign(new Error("The center has no external HTTPS identity-service login authority for this node."), {
-        code: "oidc_listener_required",
-      });
+      throw Object.assign(
+        new Error("The center has no external HTTPS identity-service login authority for this node."),
+        {
+          code: "oidc_listener_required",
+        },
+      );
     if (options.resetSession) {
       const reply = await peer.request({ schema: "fleet.device.sessions.revoke/v1", messageId: peer.messageId() });
       if (reply.schema !== "fleet.device.sessions.revoked/v1")

@@ -1,4 +1,8 @@
-import { AUTHORITY_CLIENT_ID_FIELD, AUTHORITY_CLIENT_SECRET_FIELD, AUTHORITY_REALM_FIELD } from "./authorization-provider.ts";
+import {
+  AUTHORITY_CLIENT_ID_FIELD,
+  AUTHORITY_CLIENT_SECRET_FIELD,
+  AUTHORITY_REALM_FIELD,
+} from "./authorization-provider.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { lookup } from "node:dns/promises";
@@ -654,6 +658,7 @@ export async function repointFleetEdgeMirrorFenced(
     ...(request.spkiPinOnly ? { spkiPinOnly: true } : {}),
     nodeId: request.nodeId,
     credential: request.credential,
+    authorityClientField: AUTHORITY_CLIENT_ID_FIELD,
     sessionCapabilities: [FLEET_SESSION_CAPABILITY.extendedLoginAuthority],
     signal: deadline,
     timeoutMs,
@@ -757,7 +762,11 @@ export async function repointFleetEdgeMirrorFenced(
     }
     throw error;
   }
-  oidcCenterSelections(input.userRoot, { partitionField: AUTHORITY_REALM_FIELD, clientField: AUTHORITY_CLIENT_ID_FIELD, secretField: AUTHORITY_CLIENT_SECRET_FIELD }).clearAll();
+  oidcCenterSelections(input.userRoot, {
+    partitionField: AUTHORITY_REALM_FIELD,
+    clientField: AUTHORITY_CLIENT_ID_FIELD,
+    secretField: AUTHORITY_CLIENT_SECRET_FIELD,
+  }).clearAll();
   writeFleetEdgeConfig(input.userRoot, request.repoId, steadyConfig);
   removeFleetEdgePendingRepoint(input.userRoot, request.repoId);
   repointStream.commitStagedStream();

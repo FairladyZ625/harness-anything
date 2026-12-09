@@ -98,7 +98,7 @@ test("the zero-baseline gate distinguishes local reads, authorization, types and
   const source = `
     type Frame = { kind: "fleet-runtime"; payload: JsonObject };
     function replica(root) { const config = readFleetEdgeConfig(root); return readEdgeRepository(config); }
-    function binding(auth) { return { keycloakAuthorization: { session: { accessToken: auth.oidcPrincipal.accessToken } } }; }
+    function binding(auth) { return { identityAuthorization: { session: { accessToken: auth.oidcPrincipal.accessToken } } }; }
     function ingress(frame) { return immediate({ schema: "fleet.runtime.event.result/v1", receipt: frame }); }
     function actionResult(action) { if (action.kind === "task-start") return { schema: "fleet.task.result/v1" }; }
     function local(fromFile) { if (fromFile) return workspaceText(root, fromFile); }
@@ -408,7 +408,7 @@ test("the full checker preserves encoding, types, local reads, ingress and wire 
         `
         import { runFleetEdgeRepositoryRead } from './fleet-edge-task.ts';
         function replica(root) { const config = readFleetEdgeConfig(root); return runFleetEdgeRepositoryRead(config); }
-        function binding(auth) { return { keycloakAuthorization: { session: { accessToken: auth.oidcPrincipal.accessToken } } }; }
+        function binding(auth) { return { identityAuthorization: { session: { accessToken: auth.oidcPrincipal.accessToken } } }; }
         function ingress(frame) { return { schema: "fleet.runtime.event.result/v1", receipt: frame }; }
       `,
       ],

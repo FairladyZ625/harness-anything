@@ -460,7 +460,7 @@
         "order": 534
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-workspace-migration.ts#migrateFleetEdgeWorkspace:5278d78974e8d31a93c727de8cdc3a79",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-workspace-migration.ts#migrateFleetEdgeWorkspace:d1d484d35f5a3cebaf199dcea0f28d20",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "packages/daemon/src/daemon-host/oidc-center-selection.ts#oidcCenterSelections.write",
@@ -1139,7 +1139,7 @@
         "order": 638
       },
       {
-        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#readFleetLoginAuthorityClient:161a5a186f63022051f8e6b5ebb4467b",
+        "candidateId": "action:packages/daemon:packages/daemon/src/daemon-host/fleet/peer.ts#readFleetLoginAuthorityClient:4deeaa8504797ff7854df02bf7471794",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
