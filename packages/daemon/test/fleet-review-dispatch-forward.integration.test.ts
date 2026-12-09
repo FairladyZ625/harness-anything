@@ -390,10 +390,6 @@ test(
     );
     assert.equal(reviewerDefault.outcome, "applied", JSON.stringify(reviewerDefault));
     await syncEdgeReplica();
-    writeFileSync(
-      path.join(edge.edgeRoot, "harness", packagePath, "closeout.md"),
-      "## Summary\nSecond edge delivery.\n## Verification\nRework agent was selected.\n## Residual Risk\nNone.\n## Same Mechanism Elsewhere\nReview forwarding.\n",
-    );
     const secondSubmit = await edge.command(
       { kind: "task-submit", taskId, executionId: String(secondExecution) },
       workerCredential,
