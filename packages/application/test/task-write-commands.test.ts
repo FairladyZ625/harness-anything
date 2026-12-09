@@ -165,7 +165,7 @@ function mutationCell(
           })),
         }) as unknown as ReturnType<TaskProjection["readDispatchLifecycle"]>,
     },
-    projectedTaskIds: () => new Set(tasks.keys()),
+    projectedTaskExists: (taskId: string) => tasks.has(taskId),
     readDispatchLiveEntries: () => options.liveDispatches ?? [],
   };
 }

@@ -58,6 +58,38 @@ export function handleInMemoryQueryModels(
       }));
     return { rows, rowCount: rows.length };
   }
+  if (sql.startsWith("SELECT model, owner_id, value FROM ha_projection_values")) {
+    const [t, p, ep, owners, queryReaders] = params as [string, string, number, string[], string[]];
+    const ownerSet = new Set(owners);
+    const rows = [...st.projectionValues.values()]
+      .filter(
+        (r) =>
+          r.tenant_id === t &&
+          r.project_id === p &&
+          r.policy_epoch === ep &&
+          (r.model === "entity:execution" || r.model === "entity:review") &&
+          ownerSet.has(r.owner_id) &&
+          readersOverlap(r.readers, queryReaders),
+      )
+      .map((r) => ({ model: r.model, owner_id: r.owner_id, value: r.value }));
+    return { rows, rowCount: rows.length };
+  }
+  if (sql.startsWith("SELECT owner_id, entity_id, value FROM ha_projection_values")) {
+    const [t, p, ep, model, owners, queryReaders] = params as [string, string, number, string, string[], string[]];
+    const ownerSet = new Set(owners);
+    const rows = [...st.projectionValues.values()]
+      .filter(
+        (r) =>
+          r.tenant_id === t &&
+          r.project_id === p &&
+          r.policy_epoch === ep &&
+          r.model === model &&
+          ownerSet.has(r.owner_id) &&
+          readersOverlap(r.readers, queryReaders),
+      )
+      .map((r) => ({ owner_id: r.owner_id, entity_id: r.entity_id, value: r.value }));
+    return { rows, rowCount: rows.length };
+  }
   if (sql.startsWith("SELECT owner_id, entity_id FROM ha_projection_values")) {
     const [t, p, ep, model, owners] = params as [string, string, number, string, string[]];
     const ownerSet = new Set(owners);

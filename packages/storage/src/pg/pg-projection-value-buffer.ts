@@ -33,7 +33,12 @@ const BUFFERED_EXACT_MODELS = new Set<string>([
   "dispatch-lifecycle-task-lease",
 ]);
 
-const OWNER_INDEXED_MODELS = new Set<string>(["dispatch-lifecycle-execution", "dispatch-lifecycle-task"]);
+const OWNER_INDEXED_MODELS = new Set<string>([
+  "dispatch-lifecycle-execution",
+  "dispatch-lifecycle-task",
+  "entity:execution",
+  "entity:review",
+]);
 
 export function isBufferedProjectionValueModel(model: string): boolean {
   return (
@@ -329,6 +334,56 @@ export class PgProjectionValueBuffer {
     for (const ownerIds of byOwner.values()) for (const id of ownerIds) ids.push(id);
     ids.sort(compareCodePoint);
     return ids;
+  }
+
+  async listOwnerValues<Value>(
+    client: PoolClient,
+    scope: Pick<PgProjectionScope, "tenantId" | "projectId" | "policyEpoch">,
+    model: string,
+    owners: readonly string[],
+    readers: readonly string[] = [],
+  ): Promise<ReadonlyMap<string, readonly Value[]>> {
+    const result = new Map<string, Value[]>();
+    if (owners.length === 0) return result;
+    const perOwner = new Map<string, Map<string, string>>();
+    if (this._hasFlushed) {
+      const rows = await client.query<{ owner_id: string; entity_id: string; value: string }>(
+        `SELECT owner_id, entity_id, value FROM ha_projection_values
+         WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
+           AND model=$4 AND owner_id = ANY($5::text[])
+           AND (cardinality($6::text[])=0 OR readers && $6::text[])`,
+        [scope.tenantId, scope.projectId, scope.policyEpoch, model, [...owners], [...readers]],
+      );
+      for (const row of rows.rows) {
+        let entities = perOwner.get(row.owner_id);
+        if (!entities) {
+          entities = new Map();
+          perOwner.set(row.owner_id, entities);
+        }
+        entities.set(row.entity_id, row.value);
+      }
+    }
+    for (const ownerId of owners) {
+      const buffered = this.ownerEntities.get(modelOwnerKey(model, ownerId));
+      if (!buffered) continue;
+      let entities = perOwner.get(ownerId);
+      if (!entities) {
+        entities = new Map();
+        perOwner.set(ownerId, entities);
+      }
+      for (const entityId of buffered) {
+        const entry = this.entries.get(entryKey(model, ownerId, entityId));
+        if (!entry || entry.kind === "delete" || !readersMatch(entry.readers, readers)) unsetMap(entities, entityId);
+        else entities.set(entityId, entry.serialized);
+      }
+    }
+    for (const [ownerId, entities] of perOwner) {
+      if (entities.size === 0) continue;
+      const values: Value[] = [];
+      for (const serialized of entities.values()) values.push(JSON.parse(serialized) as Value);
+      result.set(ownerId, values);
+    }
+    return result;
   }
 
   async listOpenLeaseIntervals(

@@ -47,7 +47,7 @@ export interface TaskMutationCommandCell extends Pick<CommandOperationPort, "cel
   readonly store: Pick<CanonicalEventStore, "readEvent">;
   readonly projection: Pick<TaskProjection, "read" | "readRuntimeDispatch" | "readDispatchLifecycle"> &
     Partial<Pick<TaskProjection, "readRuntimeSession">>;
-  readonly projectedTaskIds: () => ReadonlySet<string>;
+  readonly projectedTaskExists: (taskId: string) => boolean;
   readonly readDispatchLiveEntries: (taskIds: readonly string[]) => readonly TaskLiveDispatchEntry[];
 }
 
@@ -231,7 +231,7 @@ export function taskMutation(
         value = cell.requiredCellText(patch.value, "patch.value");
       if (field === "title") changed = { ...changed, title: value };
       else if (field === "parentTaskId") {
-        if (!cell.projectedTaskIds().has(value))
+        if (!cell.projectedTaskExists(value))
           throw cell.cellCodedError("parent_not_found", `Create parent task ${value} before amending parentTaskId.`);
         if (parentChainReaches(cell, value, task.taskId))
           throw cell.cellCodedError(
@@ -361,7 +361,7 @@ export function taskMutation(
         "invalid_disposition",
         `Use ha task show ${task.taskId}; only active, non-superseded tasks can be superseded.`,
       );
-    if (byTaskId === task.taskId || !cell.projectedTaskIds().has(byTaskId))
+    if (byTaskId === task.taskId || !cell.projectedTaskExists(byTaskId))
       throw cell.cellCodedError(
         "replacement_not_found",
         `Create replacement task ${byTaskId} before superseding ${task.taskId}.`,

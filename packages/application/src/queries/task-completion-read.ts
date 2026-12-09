@@ -298,6 +298,27 @@ export function requireFactRetirementAssessment(
   return assessment;
 }
 
+type ActiveRelationRow = ReturnType<TaskProjectionQueries["readRelationQuery"]>["rows"][number];
+
+function readAllActiveRelationPages(
+  projection: TaskProjectionQueries,
+  query: Omit<NonNullable<Parameters<TaskProjectionQueries["readRelationQuery"]>[0]>, "cursor">,
+): { readonly ready: true; readonly rows: readonly ActiveRelationRow[] } | { readonly ready: false } {
+  const rows: ActiveRelationRow[] = [],
+    seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const read = projection.readRelationQuery(cursor === undefined ? query : { ...query, cursor });
+    if (read.status !== "ready") return { ready: false };
+    rows.push(...read.rows);
+    const nextCursor = read.page?.nextCursor ?? null;
+    if (nextCursor === null) return { ready: true, rows };
+    if (seenCursors.has(nextCursor)) return { ready: false };
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+}
+
 export function factRetirementAssessment(
   projection: TaskProjectionQueries,
   taskId: string,
@@ -305,23 +326,19 @@ export function factRetirementAssessment(
 ): FactRetirementAssessment | { readonly unavailable: string } {
   const taskRef = `task/${taskId}`,
     taskRelationReads = [
-      projection.readRelationQuery({ source: taskRef, state: "active", limit: 500 }),
-      projection.readRelationQuery({ target: taskRef, state: "active", limit: 500 }),
+      readAllActiveRelationPages(projection, { source: taskRef, state: "active", limit: 500 }),
+      readAllActiveRelationPages(projection, { target: taskRef, state: "active", limit: 500 }),
     ];
-  if (taskRelationReads.some((read) => read.page?.nextCursor))
-    return { unavailable: `Task ${taskId} exceeds the 500-edge Fact retirement budget.` };
-  const relationRead = {
-      ...taskRelationReads[0],
-      rows: [
-        ...new Map(taskRelationReads.flatMap((read) => read.rows).map((edge) => [edge.relationId, edge])).values(),
-      ],
-    },
-    relationReady = taskRelationReads.every((read) => read.status === "ready");
-  if (!relationReady)
+  if (!taskRelationReads.every((read) => read.ready))
     return { unavailable: `Relation projection is not ready for Fact retirement assessment on Task ${taskId}.` };
-  const decisionIds = [
+  const taskRelationRows = [
+      ...new Map(
+        taskRelationReads.flatMap((read) => (read.ready ? read.rows : [])).map((edge) => [edge.relationId, edge]),
+      ).values(),
+    ],
+    decisionIds = [
       ...new Set(
-        relationRead.rows.flatMap((edge) => {
+        taskRelationRows.flatMap((edge) => {
           if (
             edge.state !== "active" ||
             edge.relationType !== "derives" ||
@@ -345,31 +362,32 @@ export function factRetirementAssessment(
         .filter((claim) => claim.loadBearing)
         .map((claim) => `decision/${decision.decisionId}/${claim.id}`),
     ),
-    producedFactRefs = relationRead.rows
+    producedFactRefs = taskRelationRows
       .filter((edge) => edge.relationType === "produces" && edge.sourceRef === taskRef)
       .map((edge) => edge.targetRef),
-    narrowReads = [...claimRefs, ...producedFactRefs].map((source) =>
-      projection.readRelationQuery({ source, state: "active", limit: 500 }),
+    narrowSources = [...new Set([...claimRefs, ...producedFactRefs])],
+    narrowReads = narrowSources.map((source) =>
+      readAllActiveRelationPages(projection, { source, state: "active", limit: 500 }),
     );
-  if (narrowReads.some((read) => read.status !== "ready" || read.page?.nextCursor))
-    return { unavailable: `Task ${taskId} Fact retirement neighborhood is not ready or exceeds budget.` };
-  const upstreamFactRefs = narrowReads
-      .flatMap((read) => read.rows)
-      .filter((edge) => edge.relationType === "evidenced-by")
-      .map((edge) => edge.targetRef),
+  if (!narrowReads.every((read) => read.ready))
+    return { unavailable: `Task ${taskId} Fact retirement neighborhood is not ready.` };
+  const narrowRows = narrowReads.flatMap((read) => (read.ready ? read.rows : [])),
+    upstreamFactRefs = [
+      ...new Set(narrowRows.filter((edge) => edge.relationType === "evidenced-by").map((edge) => edge.targetRef)),
+    ],
     livenessReads = upstreamFactRefs.map((target) =>
-      projection.readRelationQuery({ target, relationType: "supersedes-fact", state: "active", limit: 500 }),
+      readAllActiveRelationPages(projection, { target, relationType: "supersedes-fact", state: "active", limit: 500 }),
     );
-  if (livenessReads.some((read) => read.status !== "ready" || read.page?.nextCursor))
-    return { unavailable: `Task ${taskId} Fact liveness neighborhood is not ready or exceeds budget.` };
+  if (!livenessReads.every((read) => read.ready))
+    return { unavailable: `Task ${taskId} Fact liveness neighborhood is not ready.` };
+  const livenessRows = livenessReads.flatMap((read) => (read.ready ? read.rows : [])),
+    dedupedRelations = [
+      ...new Map([...taskRelationRows, ...narrowRows, ...livenessRows].map((edge) => [edge.relationId, edge])).values(),
+    ];
   return assessFactRetirement({
     taskId,
     decisions: decisionRead.decisions,
-    relations: [
-      ...relationRead.rows,
-      ...narrowReads.flatMap((read) => read.rows),
-      ...livenessReads.flatMap((read) => read.rows),
-    ],
+    relations: dedupedRelations,
     stillHoldsAttestations,
   });
 }

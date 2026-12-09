@@ -144,9 +144,7 @@ export function supersedeWithNewTask(
     preparedCreate = requirePreparedCreate(
       prepareTaskCreateAt(cell, createAction, binding, { workspaceRevision: headRevision + 1 }),
     ),
-    projectedTaskIds = new Set(cell.projectedTaskIds());
-  projectedTaskIds.add(preparedCreate.fields.taskId);
-  const validationCell = taskValidationContext(cell, projectedTaskIds),
+    validationCell = taskValidationContext(cell, new Set([preparedCreate.fields.taskId])),
     preparedSupersede = requirePrepared(
       prepareTaskSurfaceWriteAt(
         validationCell,
@@ -193,11 +191,11 @@ export function supersedeWithNewTask(
 
 function taskValidationContext(
   cell: RepoCellOperationalContext,
-  projectedTaskIds: ReadonlySet<string>,
+  pendingTaskIds: ReadonlySet<string>,
 ): RepoCellOperationalContext {
   const context = Object.create(cell) as RepoCellOperationalContext;
   Object.defineProperties(context, {
-    projectedTaskIds: { value: () => new Set(projectedTaskIds) },
+    projectedTaskExists: { value: (taskId: string) => pendingTaskIds.has(taskId) || cell.projectedTaskExists(taskId) },
     taskMutation: {
       value: (...args: Parameters<RepoCellOperationalContext["taskMutation"]>) => taskMutation(context, ...args),
     },

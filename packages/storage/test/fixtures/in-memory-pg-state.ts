@@ -24,6 +24,7 @@ export interface InMemoryTaskSnapshotRow {
   created_at: string | null;
   completed_at: string | null;
   updated_at: string;
+  latest_submission_commit_sha?: string | null;
 }
 
 export interface InMemoryProjectionValueRow {

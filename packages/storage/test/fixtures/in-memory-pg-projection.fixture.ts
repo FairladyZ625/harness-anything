@@ -111,8 +111,54 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
         rowCount: 1,
       };
     }
-    if (sql.startsWith("SELECT pg_notify(")) {
+    if (sql.startsWith("SELECT pg_notify(") || sql.startsWith("SELECT pg_advisory_xact_lock(")) {
       return { rows: [], rowCount: 1 };
+    }
+    if (sql.startsWith("WITH RECURSIVE reach(node_ref, path_nodes, path_ids, depth) AS")) {
+      const [t, p, ep, relationType, relationId, sourceRef, targetRef, readers] = params as [
+        string,
+        string,
+        number,
+        string,
+        string,
+        string,
+        string,
+        string[],
+      ];
+      const bySource = new Map<string, InMemoryRelationRow[]>();
+      for (const r of st.relations.values()) {
+        if (
+          r.tenant_id !== t ||
+          r.project_id !== p ||
+          r.policy_epoch !== ep ||
+          r.relation_type !== relationType ||
+          r.relation_state !== "active" ||
+          r.value.direction !== "directed" ||
+          r.relation_id === relationId ||
+          !readersOverlap(r.readers, readers)
+        )
+          continue;
+        const list = bySource.get(r.source_ref) ?? [];
+        list.push(r);
+        bySource.set(r.source_ref, list);
+      }
+      const queue: Array<{ node: string; nodes: string[]; ids: string[] }> = [
+        { node: targetRef, nodes: [sourceRef, targetRef], ids: [relationId] },
+      ];
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        for (const edge of bySource.get(current.node) ?? []) {
+          const nextNodes = [...current.nodes, edge.target_ref],
+            nextIds = [...current.ids, edge.relation_id];
+          if (edge.target_ref === sourceRef) {
+            return { rows: [{ path_nodes: nextNodes, path_ids: nextIds }], rowCount: 1 };
+          }
+          if (!current.nodes.includes(edge.target_ref)) {
+            queue.push({ node: edge.target_ref, nodes: nextNodes, ids: nextIds });
+          }
+        }
+      }
+      return { rows: [], rowCount: 0 };
     }
 
     // Writer epochs
@@ -772,6 +818,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
             created_at: row.created_at,
             completed_at: row.completed_at,
             updated_at: row.updated_at,
+            latest_submission_commit_sha: row.latest_submission_commit_sha ?? null,
           },
         ],
         rowCount: 1,
@@ -828,6 +875,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
       ];
       const isBootstrapOrMigration = params.length === 9 || params.length === 10;
       const rawLeaseJson = isBootstrapOrMigration ? null : (params[10] as string | null);
+      const latestSubmissionCommitSha = params.length >= 12 ? (params[11] as string | null) : null;
       const packagePath = params[7] as string | null;
       const occurredAt = params[8] as string;
       const eventType = isBootstrapOrMigration ? "" : (params[9] as string);
@@ -851,13 +899,17 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
           created_at: occurredAt,
           completed_at: eventType === "task_completed" ? occurredAt : null,
           updated_at: params.length === 10 ? (params[9] as string) : occurredAt,
+          latest_submission_commit_sha: latestSubmissionCommitSha,
         });
         markDirty(st, t, p, ep, `task/${taskId}`);
       } else if (existing.workspace_revision < rev) {
         existing.readers = [...readers];
         existing.workspace_revision = rev;
         existing.snapshot = normalizedSnap;
-        if (!isBootstrapOrMigration) existing.raw_lease = normalizedLease;
+        if (!isBootstrapOrMigration) {
+          existing.raw_lease = normalizedLease;
+          existing.latest_submission_commit_sha = latestSubmissionCommitSha;
+        }
         existing.package_path = packagePath ?? existing.package_path;
         existing.completed_at = existing.completed_at ?? (eventType === "task_completed" ? occurredAt : null);
         existing.updated_at = params.length === 10 ? (params[9] as string) : occurredAt;
@@ -868,7 +920,8 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
     if (sql.startsWith("INSERT INTO ha_task_snapshots") && sql.includes("snapshot,raw_lease,package_path")) {
       // Buffered chunk flush: unconditional upsert (buffer already holds final authoritative row)
       const [t, p, ep] = params as [string, string, number];
-      for (let i = 3; i < params.length; i += 10) {
+      const stride = sql.includes("latest_submission_commit_sha") ? 11 : 10;
+      for (let i = 3; i < params.length; i += stride) {
         const readers = params[i] as string[];
         const taskId = params[i + 1] as string;
         const rev = params[i + 2] as number;
@@ -879,6 +932,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
         const createdAt = params[i + 7] as string | null;
         const completedAt = params[i + 8] as string | null;
         const updatedAt = params[i + 9] as string;
+        const latestSubmissionCommitSha = stride === 11 ? (params[i + 10] as string | null) : null;
         st.taskSnapshots.set(`${t}\0${p}\0${ep}\0${taskId}`, {
           tenant_id: t,
           project_id: p,
@@ -894,10 +948,11 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
           created_at: createdAt,
           completed_at: completedAt,
           updated_at: updatedAt,
+          latest_submission_commit_sha: latestSubmissionCommitSha,
         });
         markDirty(st, t, p, ep, `task/${taskId}`);
       }
-      return { rows: [], rowCount: (params.length - 3) / 10 };
+      return { rows: [], rowCount: (params.length - 3) / stride };
     }
     if (sql.startsWith("UPDATE ha_task_snapshots SET snapshot = jsonb_set(snapshot, '{task,pinned}'")) {
       const [pinned, t, p, ep, taskId] = params as [boolean, string, string, number, string];
@@ -927,6 +982,7 @@ export function createInMemoryPgHarness(): InMemoryPgHarness {
         row.workspace_revision = rev;
         row.snapshot = jsonbNormalize(JSON.parse(snapJson)) as Record<string, unknown>;
         row.updated_at = updatedAt;
+        if (params.length >= 9) row.latest_submission_commit_sha = params[8] as string | null;
         markDirty(st, t, p, ep, `task/${taskId}`);
       }
       return { rows: [], rowCount: row ? 1 : 0 };

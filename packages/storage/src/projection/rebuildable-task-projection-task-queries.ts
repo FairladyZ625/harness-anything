@@ -26,6 +26,7 @@ import {
   readTaskRuntimeBatchPage,
   readTaskStatusRows,
   readTaskExists,
+  findSqliteRelationCycleWitness,
   readTaskByIdempotencyKey,
 } from "./task-query-projection.ts";
 import type { TaskProjection } from "@harness-anything/kernel";
@@ -117,6 +118,7 @@ export function taskQueryApi(
   | "readTaskRuntimeBatch"
   | "readRelationQuery"
   | "readRelationCycleAudit"
+  | "readRelationCycleAdmission"
   | "readOperation"
   | "readRelationEdge"
   | "readEntityVersionWitness"
@@ -314,6 +316,16 @@ export function taskQueryApi(
           ...auditRelationCycles(db),
           watermark: cut.watermark,
           sourceRevision: cut.sourceRevision,
+        };
+      }),
+    readRelationCycleAdmission: (candidate) =>
+      withDatabase(projectionPath, readHead, (db) => {
+        const cut = readProjectionCut(db, readHead);
+        return {
+          status: cut.status,
+          watermark: cut.watermark,
+          sourceRevision: cut.sourceRevision,
+          witness: findSqliteRelationCycleWitness(db, candidate),
         };
       }),
     readOperation: (opId) =>

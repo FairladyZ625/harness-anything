@@ -199,8 +199,7 @@ export async function openRepoWriterCell(
     throw error;
   }
   let { store, recovery, projection, entityActionExecutor, runtimeReads, service, replica } = core;
-  let knownTaskIds: Set<string> | null = null,
-    state: RepoCellStatus["state"] = recovery.status === "indeterminate" ? "unavailable" : "attached",
+  let state: RepoCellStatus["state"] = recovery.status === "indeterminate" ? "unavailable" : "attached",
     recoveryUncertain = recovery.status === "indeterminate";
   let lastError: string | null =
     state === "attached"
@@ -266,7 +265,6 @@ export async function openRepoWriterCell(
         ({ store, recovery, projection, entityActionExecutor, runtimeReads, service, replica } = candidate);
         candidate = undefined;
         coreClosedForReplacement = false;
-        knownTaskIds = null;
         if (recovery.status === "indeterminate") {
           adoptedIndeterminate = true;
           throw cellCodedError(
@@ -764,10 +762,6 @@ export async function openRepoWriterCell(
     getRecoveryUncertain: () => recoveryUncertain,
     setRecoveryUncertain: (value) => {
       recoveryUncertain = value;
-    },
-    getKnownTaskIds: () => knownTaskIds,
-    setKnownTaskIds: (value) => {
-      knownTaskIds = value;
     },
   });
   const runtimeContext = Object.assign(extracted, {

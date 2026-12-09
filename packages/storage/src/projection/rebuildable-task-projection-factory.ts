@@ -444,6 +444,7 @@ export function makeTaskProjectionReader(
       readTaskRuntimeBatch: taskQueries.readTaskRuntimeBatch,
       readRelationQuery: taskQueries.readRelationQuery,
       readRelationCycleAudit: taskQueries.readRelationCycleAudit,
+      readRelationCycleAdmission: taskQueries.readRelationCycleAdmission,
       readOperation: taskQueries.readOperation,
       readRelationEdge: taskQueries.readRelationEdge,
       readEntityVersionWitness: taskQueries.readEntityVersionWitness,

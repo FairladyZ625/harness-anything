@@ -33,6 +33,7 @@ export const PG_TASK_QUERY_METHODS = [
   "readRelationEdge",
   "readRelationQuery",
   "readRelationCycleAudit",
+  "readRelationCycleAdmission",
   "readTaskEventExists",
   "readTaskSubmissionOperation",
   "readTaskCompletion",

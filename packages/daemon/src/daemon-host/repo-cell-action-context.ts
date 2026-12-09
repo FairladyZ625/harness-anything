@@ -35,7 +35,7 @@ import { createTaskId, operationId, proofFor, receiptProof, withoutDryRun } from
 import {
   canonicalSettlement as canonicalSettlementImpl,
   progressReceipt as progressReceiptImpl,
-  projectedTaskIds as projectedTaskIdsImpl,
+  projectedTaskExists as projectedTaskExistsImpl,
   receiptForOperation as receiptForOperationImpl,
 } from "./repo-cell-receipts.ts";
 import { legacyReviewLint } from "./repo-cell-review-lint.ts";
@@ -127,8 +127,6 @@ export function createRepoCellActionContext(bindings: {
   readonly getRecovery: () => RepoCellCore["recovery"];
   readonly getRecoveryUncertain: () => boolean;
   readonly setRecoveryUncertain: (value: boolean) => void;
-  readonly getKnownTaskIds: () => Set<string> | null;
-  readonly setKnownTaskIds: (value: Set<string> | null) => void;
 }): RepoCellActionContext {
   const actionContext: { current: object | null } = { current: null };
   const bind =
@@ -198,14 +196,9 @@ export function createRepoCellActionContext(bindings: {
     get recovery() {
       return bindings.getRecovery();
     },
-    get knownTaskIds() {
-      return bindings.getKnownTaskIds();
-    },
-    set knownTaskIds(value: Set<string> | null) {
-      bindings.setKnownTaskIds(value);
-    },
   };
-  const boundProjectedTaskIds: RepoCellActionContext["projectedTaskIds"] = () => projectedTaskIdsImpl(leafContext),
+  const boundProjectedTaskExists: RepoCellActionContext["projectedTaskExists"] = (taskId) =>
+      projectedTaskExistsImpl(leafContext, taskId),
     boundCanonicalSettlement: RepoCellActionContext["canonicalSettlement"] = (receipt, event) =>
       canonicalSettlementImpl(leafContext as unknown as RepoCellActionContext, receipt, event),
     boundProgressReceipt: RepoCellActionContext["progressReceipt"] = (event, publication) =>
@@ -263,13 +256,7 @@ export function createRepoCellActionContext(bindings: {
     get recovery() {
       return bindings.getRecovery();
     },
-    get knownTaskIds() {
-      return bindings.getKnownTaskIds();
-    },
-    set knownTaskIds(value: Set<string> | null) {
-      bindings.setKnownTaskIds(value);
-    },
-    projectedTaskIds: boundProjectedTaskIds,
+    projectedTaskExists: boundProjectedTaskExists,
     canonicalSettlement: boundCanonicalSettlement,
     progressReceipt: boundProgressReceipt,
     lifecycleReceipt: boundLifecycleReceipt,
@@ -353,7 +340,7 @@ export function createRepoCellActionContext(bindings: {
     readDispatchLiveEntries: (taskIds) => readDispatchLiveIndex(bindings.rootDir, taskIds).entries,
     withoutDryRun,
     previewResult: boundPreviewResult,
-    projectedTaskIds: boundProjectedTaskIds,
+    projectedTaskExists: boundProjectedTaskExists,
     wipSnapshotEntries: bind(wipSnapshotEntriesImpl),
     legacyReviewLint,
     cellStringList,
@@ -382,12 +369,6 @@ export function createRepoCellActionContext(bindings: {
       return bindings.getRecovery();
     },
     canonicalSettlement: boundCanonicalSettlement,
-    get knownTaskIds() {
-      return bindings.getKnownTaskIds();
-    },
-    set knownTaskIds(value) {
-      bindings.setKnownTaskIds(value);
-    },
   };
 
   actionContext.current = context;

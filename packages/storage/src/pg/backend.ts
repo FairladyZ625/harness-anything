@@ -14,6 +14,8 @@ export interface PgStorageBackendOptions {
   readonly readAuthoredDocument?: PostgresAppendHooks["readAuthoredDocument"];
   /** Optional external content blob store (defaults to PG inline bytea when omitted). */
   readonly blobStore?: ContentBlobStore;
+  /** Multi-session PostgreSQL writers close relation-cycle write skew in the append transaction. */
+  readonly admitLiveRelationCycles?: boolean;
 }
 
 export { resolvePostgresEventStoreScope } from "@harness-anything/kernel/internal/domain/storage-scope-policy.ts";
@@ -29,7 +31,10 @@ export function createPgStorageBackend(options: PgStorageBackendOptions): PgStor
       scope,
       readAuthoredDocument: options.readAuthoredDocument,
       blobStore: options.blobStore,
-      project: (client, input) => materializePgProjectionEvents(client, scope, input, options.blobStore),
+      project: (client, input) =>
+        materializePgProjectionEvents(client, scope, input, options.blobStore, {
+          admitLiveRelationCycles: options.admitLiveRelationCycles === true,
+        }),
     }),
     projection = createPgTaskProjectionSource({ pool: options.pool, repoId: options.repoId, scope }),
     entities = createPgEntityStore({ pool: options.pool, scope });
