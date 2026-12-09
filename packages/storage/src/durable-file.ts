@@ -426,14 +426,14 @@ export function openDurableFileWriter(file: string, mode = 0o600, durable = true
 }
 
 /** Delete one private object and durably publish the directory entry change. */
-export function removeFileDurably(file: string, withFence?: WriteFence): void {
+export function removeFileDurably(file: string, withFence?: WriteFence, syncParent = true): void {
   const remove = () =>
     /* @gate-identity state-store/document.source.storage.src.durable-file.filesystem-store */ rmSync(file, {
       force: true,
     });
   if (withFence) withFence(remove);
   else remove();
-  syncDirectory(path.dirname(file));
+  if (syncParent) syncDirectory(path.dirname(file));
 }
 
 /** Delete one private directory tree and durably publish the parent directory entry change. */

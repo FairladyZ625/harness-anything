@@ -1,6 +1,6 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import {
+import fs, {
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test, { type TestContext } from "node:test";
@@ -29,6 +30,7 @@ function tree(t: TestContext) {
   mkdirSync(authoredRoot);
   return {
     root,
+    markerPath,
     file: (logical: string) => path.join(authoredRoot, logical),
     apply(
       documents: readonly (readonly [path: string, body: string, mediaType?: string])[],
@@ -157,6 +159,64 @@ test("a directory at a document path survives upsert, canonical deletion, and re
   assert.equal(readFileSync(file("collision/keep"), "utf8"), "local");
   assert.equal(readFileSync(file("owned/keep"), "utf8"), "local");
 });
+
+test("resumed pruning retires task directories whose owned files are already missing", (t) => {
+  const { file, apply } = tree(t);
+  const ownedPath = "tasks/task_finished/artifacts/reports/closeout.md",
+    secondOwnedPath = "tasks/task_local/artifacts/reports/owned.md",
+    localPath = "tasks/task_local/artifacts/reports/notes.md";
+  apply([
+    [ownedPath, "owned"],
+    [secondOwnedPath, "also owned"],
+  ]);
+  writeFileSync(file(localPath), "unmanaged local file");
+  unlinkSync(file(ownedPath));
+  unlinkSync(file(secondOwnedPath));
+
+  const result = apply([]);
+
+  assert.deepEqual(result.dirtyPaths, []);
+  assert.equal(lstatSync(file("tasks/task_finished"), { throwIfNoEntry: false }), undefined);
+  assert.equal(lstatSync(file("tasks/task_local"), { throwIfNoEntry: false })?.isDirectory(), true);
+  assert.equal(readFileSync(file(localPath), "utf8"), "unmanaged local file");
+});
+
+test(
+  "bulk pruning syncs each touched parent directory once before the marker",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const { file, markerPath, apply } = tree(t);
+    const documents = [
+      ["tasks/task_a/artifacts/one.md", "one"],
+      ["tasks/task_a/artifacts/two.md", "two"],
+      ["tasks/task_b/artifacts/three.md", "three"],
+    ] as const;
+    apply(documents);
+    const touchedParents = new Set(documents.map(([logical]) => path.dirname(file(logical)))),
+      previousMarker = readFileSync(markerPath, "utf8"),
+      syncCounts = new Map<string, number>(),
+      openSync = fs.openSync;
+    fs.openSync = function (fileOrFd, flags, ...args) {
+      if (typeof fileOrFd === "string" && flags === "r" && touchedParents.has(fileOrFd)) {
+        assert.equal(readFileSync(markerPath, "utf8"), previousMarker);
+        syncCounts.set(fileOrFd, (syncCounts.get(fileOrFd) ?? 0) + 1);
+      }
+      return Reflect.apply(openSync, this, [fileOrFd, flags, ...args]);
+    } as typeof fs.openSync;
+    syncBuiltinESMExports();
+    try {
+      apply([]);
+    } finally {
+      fs.openSync = openSync;
+      syncBuiltinESMExports();
+    }
+
+    assert.deepEqual(
+      [...syncCounts].sort(([left], [right]) => left.localeCompare(right)),
+      [...touchedParents].sort().map((directory) => [directory, 1]),
+    );
+  },
+);
 
 test(
   "per-pass parent directory cache refuses sibling symlink redirects and invalidates when a link is materialized earlier in the pass",
