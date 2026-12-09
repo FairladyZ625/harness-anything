@@ -44,6 +44,12 @@ import { runtimeKindForInstallation } from "../runtime-engine/runtime-inventory.
 import { isRuntimeKindId } from "../runtime-engine/runtime-inventory.ts";
 import type { TaskDispatchRow } from "./protocol/daemon-protocol.contract.ts";
 import { readRuntimeSessionContextOccupancy } from "./context-occupancy.ts";
+import { readDispatchProgressInfo } from "./dispatch-stream.ts";
+import {
+  readHostProcessTable,
+  summarizeDescendantProcesses,
+  type HostProcessTableResult,
+} from "../runtime-engine/runtime-process-summary.ts";
 import { runtimeSessionSettlement } from "./runtime-settlement.ts";
 import { candidateSample, resolveUniquePrefix } from "./unique-id-prefix.ts";
 import { writeSourceNodeId } from "@harness-anything/kernel/internal/domain/write-source.ts";
@@ -75,6 +81,7 @@ export function makeAgentRuntimeReadModel(input: {
   /** Explicit exact-count requests scan the remaining set; ordinary pages use P+1 lookahead. */
   readonly includeRemainingCount?: boolean;
   readonly now?: () => string;
+  readonly readProcessTable?: () => HostProcessTableResult;
 }) {
   const installationDto = (raw: RuntimeInstallation): AgentRuntimeInstallationDto => {
     const installation = publicRuntimeInstallation(raw);
@@ -97,6 +104,7 @@ export function makeAgentRuntimeReadModel(input: {
       readonly attemptChain?: boolean;
       readonly context?: boolean;
       readonly controlReceipts?: readonly import("./agent-runtime-contract.ts").AgentRuntimeControlReceiptDto[];
+      readonly getProcessTable?: () => HostProcessTableResult;
     },
     dispatch: Extract<AgentRuntimeEventV1, { readonly type: "runtime_dispatch_requested" }> | null,
   ): AgentRuntimeSessionDto => {
@@ -133,6 +141,21 @@ export function makeAgentRuntimeReadModel(input: {
           ? readRuntimeSessionContextOccupancy(input.projection, input.rootDir, session.runtimeSessionId)
           : null,
       attemptChain = detail.attemptChain === true ? input.readAttemptChain?.(session.runtimeSessionId) : undefined,
+      progressSummary =
+        input.rootDir !== undefined && dispatch !== null
+          ? buildSessionProgressSummary({
+              rootDir: input.rootDir,
+              dispatchId: dispatch.payload.dispatchId,
+              fallbackStartedAt: startedEvent?.occurredAt ?? dispatch.occurredAt ?? observedSession.lastObservedAt,
+              settledAt:
+                lifecycle.policy?.attemptSettled || observedSession.outcome !== null
+                  ? (outcome?.occurredAt ?? observedSession.lastObservedAt)
+                  : null,
+              processAlive: lifecycle.policy?.processAlive === true,
+              now: input.now,
+              getProcessTable: detail.getProcessTable ?? (() => (input.readProcessTable ?? readHostProcessTable)()),
+            })
+          : undefined,
       installationError = installation
         ? null
         : {
@@ -190,6 +213,7 @@ export function makeAgentRuntimeReadModel(input: {
       }),
       ...(attemptChain ? { attemptChain } : {}),
       ...(controlReceipts.length > 0 ? { controlReceipts } : {}),
+      ...(progressSummary ? { progressSummary } : {}),
       activity: {
         lastObservedAt: observedSession.lastObservedAt,
         outcome: observedSession.outcome,
@@ -289,6 +313,7 @@ export function makeAgentRuntimeReadModel(input: {
       // the full-history read parsed the whole set on every overview request (F-28FB7113).
       const dispatchEventFor = (session: RuntimeSession) =>
         input.projection.readRuntimeDispatch(session.runtimeSessionId, session.definitionSnapshotRef);
+      const getProcessTable = onceProcessTable(input.readProcessTable ?? readHostProcessTable);
       return {
         ok: true,
         status: cut.status,
@@ -302,7 +327,7 @@ export function makeAgentRuntimeReadModel(input: {
             session,
             installationsById.get(session.installationId),
             definitionFor(dispatch),
-            {},
+            { getProcessTable },
             dispatch,
           );
         }),
@@ -348,6 +373,7 @@ export function makeAgentRuntimeReadModel(input: {
           inputs.dispatchEvents.findLast((event) => event.payload.runtimeSessionId === session.runtimeSessionId) ??
           input.projection.readRuntimeDispatch?.(session.runtimeSessionId, session.definitionSnapshotRef) ??
           null;
+      const getProcessTable = onceProcessTable(input.readProcessTable ?? readHostProcessTable);
       return {
         ok: true,
         status: inputs.cut.status,
@@ -360,7 +386,7 @@ export function makeAgentRuntimeReadModel(input: {
             session,
             installationsById.get(session.installationId),
             definitionFor(dispatch),
-            {},
+            { getProcessTable },
             dispatch,
           );
         }),
@@ -390,6 +416,7 @@ export function makeAgentRuntimeReadModel(input: {
           {
             attemptChain: true,
             context: true,
+            getProcessTable: onceProcessTable(input.readProcessTable ?? readHostProcessTable),
             ...(receiptsRead ? { controlReceipts: receiptsRead.receipts } : {}),
           },
           dispatch,
@@ -508,6 +535,47 @@ export function makeAgentRuntimeReadModel(input: {
     }
     return { ref: session.resultRef, text };
   }
+}
+
+function onceProcessTable(readTable: () => HostProcessTableResult): () => HostProcessTableResult {
+  let cached: HostProcessTableResult | undefined;
+  return () => {
+    if (cached === undefined) cached = readTable();
+    return cached;
+  };
+}
+
+function buildSessionProgressSummary(input: {
+  readonly rootDir: string;
+  readonly dispatchId: string;
+  readonly fallbackStartedAt: string;
+  readonly settledAt: string | null;
+  readonly processAlive: boolean;
+  readonly now?: () => string;
+  readonly getProcessTable: () => HostProcessTableResult;
+}): import("./agent-runtime-contract.ts").AgentRuntimeSessionProgressSummaryDto | undefined {
+  const progressInfo = readDispatchProgressInfo(input.rootDir, input.dispatchId);
+  if (progressInfo === null) return undefined;
+  const parsedNow = input.now ? Date.parse(input.now()) : Date.now(),
+    nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now(),
+    startedMs = Date.parse(progressInfo.startedAt),
+    effectiveStartedMs = Number.isFinite(startedMs) ? startedMs : Date.parse(input.fallbackStartedAt),
+    settledMs = input.settledAt !== null ? Date.parse(input.settledAt) : Number.NaN,
+    endMs = Number.isFinite(settledMs) && settledMs >= effectiveStartedMs ? settledMs : nowMs,
+    elapsedSec = Number.isFinite(effectiveStartedMs) ? Math.max(0, Math.floor((endMs - effectiveStartedMs) / 1000)) : 0,
+    wsMs =
+      progressInfo.lastWorkspaceActivityAt !== null ? Date.parse(progressInfo.lastWorkspaceActivityAt) : Number.NaN,
+    sinceLastWorktreeChangeSec = Number.isFinite(wsMs) ? Math.max(0, Math.floor((nowMs - wsMs) / 1000)) : null,
+    activeChildProcesses =
+      input.processAlive && progressInfo.process !== null
+        ? summarizeDescendantProcesses(progressInfo.process.pid, input.getProcessTable())
+        : { available: true, processes: [] };
+  return {
+    elapsedSec,
+    sinceLastWorktreeChangeSec,
+    recentCommands: progressInfo.recentCommands,
+    activeChildProcesses,
+  };
 }
 
 function historicalRuntimeKindId(

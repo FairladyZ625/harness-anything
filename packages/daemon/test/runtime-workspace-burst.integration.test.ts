@@ -90,7 +90,7 @@ test(
       const rawRepoRoot = path.join(parent, "repo");
       mkdirSync(rawRepoRoot);
       const repoRoot = realpathSync.native(rawRepoRoot);
-      mkdirSync(path.join(repoRoot, "node_modules"));
+      mkdirSync(path.join(repoRoot, "workspace-churn"));
       const rootDir = canonicalRoot(repoRoot);
       initRepo(rootDir);
       const authority = openPersistentWriterEpoch({ stateRoot, holderId: "writer-queue-depth" }),
@@ -243,7 +243,7 @@ syncBuiltinESMExports();
         {
           eval: true,
           workerData: {
-            dir: path.join(repoRoot, "node_modules"),
+            dir: path.join(repoRoot, "workspace-churn"),
             files: fileCount,
             stop: stopChurn.buffer,
             limit: 1_000_000,

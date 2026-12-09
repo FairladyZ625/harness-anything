@@ -32,6 +32,7 @@ import { sweepUntilProvenStopped, type ProviderGroupSweepVerdict } from "./runti
 import { removeRuntimeCallbackRelay } from "./runtime-callback-relay.ts";
 import { openRuntimeWorkspaceMonitor } from "../runtime-engine/runtime-workspace-monitor-thread.ts";
 import { createWorkspaceActivityQueue } from "../runtime-engine/runtime-workspace-activity-queue.ts";
+import { progressTrackerFor } from "../runtime-engine/runtime-progress-signals.ts";
 
 type ActiveRuntimeBase = Omit<
   ActiveRuntime,
@@ -310,8 +311,9 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
       }
     }, active.binding);
   };
-  const progress = (workspaceChanged: boolean, observationAtMs?: number): void | Promise<void> => {
+  const progress = (workspaceChanged: boolean, observationAtMs?: number, substantive = true): void | Promise<void> => {
     if ((handles.disposed && !handles.flushOnExit) || active.exitSettlement || active.stalledAt !== null) return;
+    if (!workspaceChanged && !substantive) return;
     const observedAtMs = observationAtMs ?? Date.now();
     active.lastProgressAtMs = Math.max(active.lastProgressAtMs, observedAtMs);
     active.lastOutputAtMs = Math.max(
@@ -320,6 +322,7 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
     );
     const heartbeat = publishActivityHeartbeat(context, active, observedAtMs);
     if (workspaceChanged) {
+      progressTrackerFor(active).noteWorkspaceActivity();
       active.workspaceActivityCount += 1;
       active.lastRealProgressAtMs = Math.max(active.lastRealProgressAtMs, observedAtMs);
       active.stream.appendWorkspaceActivity?.(new Date(observedAtMs).toISOString());
@@ -330,8 +333,12 @@ function attachRuntimeObservations(context: RuntimeSpawnerContext, active: Activ
     armStallDeadline(context, active, handles);
     return heartbeat;
   };
-  active.recordProviderProgress = () => progress(false);
-  active.recordWorkspaceProgress = (observedAtMs) => progress(true, observedAtMs);
+  active.recordProviderProgress = (observation) => {
+    if (typeof observation === "boolean") return progress(false, undefined, observation);
+    if (observation !== undefined) return progress(false, observation.observedAtMs, observation.substantive);
+    return progress(false, undefined, true);
+  };
+  active.recordWorkspaceProgress = (observedAtMs) => progress(true, observedAtMs, true);
   if (active.stalledAt === null) armStallDeadline(context, active, handles);
   const queueWorkspace = createWorkspaceActivityQueue(
     (work) => observe(work, true),

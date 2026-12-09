@@ -32,8 +32,12 @@ import type { RuntimeResumeHeader } from "../runtime-engine/runtime-resume-contr
 import { readLatestLineInTail } from "./dispatch-stream-tail.ts";
 import { writeFileDurably } from "../../../storage/src/durable-file.ts";
 import { scrubProviderValue } from "../runtime-engine/secret-scrub.ts";
+import {
+  createDispatchProgressTracker,
+  type RecentCommandSummary,
+} from "../runtime-engine/runtime-progress-signals.ts";
 import { dispatchProviderActivity, type DispatchProviderActivity } from "./dispatch-activity.ts";
-import { providerReconnectFromFrame } from "./runtime-provider-fault.ts";
+import { providerFaultFromFrame, providerReconnectFromFrame } from "./runtime-provider-fault.ts";
 
 import {
   dispatchForensicsRequired,
@@ -612,6 +616,7 @@ function readDispatchStreamSummaryAt(target: string, dispatchId: string): Dispat
     lastReconnectProgressStamp: string | null = null,
     lastProgressMarkerAt: string | null = null,
     firstTailRecordAt: string | null = null;
+  const progressTracker = createDispatchProgressTracker(header.kindId);
   const seenOffsets = new Set<number>();
   for (const chunk of chunks) {
     for (const line of completeLines(chunk.text, chunk.offset)) {
@@ -640,8 +645,8 @@ function readDispatchStreamSummaryAt(target: string, dispatchId: string): Dispat
       if (kind === "provider_event") {
         const activity = record && providerActivityRecord(header.kindId, record),
           reconnect = record && providerReconnectRecord(header.kindId, record);
-        // A reconnect attempt is the provider failing to carry the turn, not the turn progressing:
-        // it records the connection error but must not move the real-progress clock.
+        // A reconnect attempt, fault frame, heartbeat, or repeated command is not real progress:
+        // keep it out of `lastProgressAt` so silent/low-entropy loops remain visible.
         if (record && reconnect !== null) {
           if (
             lastProviderReconnect === null ||
@@ -655,12 +660,27 @@ function readDispatchStreamSummaryAt(target: string, dispatchId: string): Dispat
               Date.parse(record.lastProgressAt) > Date.parse(lastReconnectProgressStamp))
           )
             lastReconnectProgressStamp = record.lastProgressAt;
-        } else if (
-          record &&
-          typeof record.occurredAt === "string" &&
-          Date.parse(record.occurredAt) > Date.parse(lastProgressAt)
-        )
-          lastProgressAt = record.occurredAt;
+        } else if (record && typeof record.occurredAt === "string") {
+          const fault =
+            typeof header.kindId === "string" &&
+            record.event !== null &&
+            typeof record.event === "object" &&
+            !Array.isArray(record.event)
+              ? providerFaultFromFrame(header.kindId as never, record.event as Record<string, unknown>)
+              : null;
+          const observation = progressTracker.observeProviderEvent(
+            record.event,
+            record.occurredAt,
+            false,
+            fault !== null,
+          );
+          if (
+            observation.substantive &&
+            Number.isFinite(Date.parse(record.occurredAt)) &&
+            Date.parse(record.occurredAt) > Date.parse(lastProgressAt)
+          )
+            lastProgressAt = record.occurredAt;
+        }
         if (activity !== null) lastProviderActivity = activity;
         continue;
       }
@@ -671,8 +691,10 @@ function readDispatchStreamSummaryAt(target: string, dispatchId: string): Dispat
           kind === "workspace_activity" &&
           typeof record.occurredAt === "string" &&
           Date.parse(record.occurredAt) > Date.parse(lastProgressAt)
-        )
+        ) {
+          progressTracker.noteWorkspaceActivity();
           lastProgressAt = record.occurredAt;
+        }
       }
     }
   }
@@ -1172,17 +1194,159 @@ function summarizeDispatch(
 }
 
 function latestDispatchProgressAt(header: DispatchStreamHeader, records: readonly DispatchStreamRecord[]): string {
-  return records.reduce((latest, record) => {
-    // A reconnect is the provider failing to reach the model endpoint; it is the opposite of
-    // progress. Keeping it out of this clock is what lets a silent connection become visible.
-    if (record.kind === "provider_event" && providerReconnectRecord(header.kindId, record) !== null) return latest;
-    return (record.kind === "provider_event" || record.kind === "workspace_activity") &&
-      typeof record.occurredAt === "string" &&
-      Number.isFinite(Date.parse(record.occurredAt)) &&
-      Date.parse(record.occurredAt) > Date.parse(latest)
-      ? record.occurredAt
-      : latest;
-  }, header.startedAt);
+  const progressTracker = createDispatchProgressTracker(header.kindId);
+  let latest = header.startedAt;
+  for (const record of records) {
+    if (record.kind === "workspace_activity") {
+      progressTracker.noteWorkspaceActivity();
+      if (
+        typeof record.occurredAt === "string" &&
+        Number.isFinite(Date.parse(record.occurredAt)) &&
+        Date.parse(record.occurredAt) > Date.parse(latest)
+      )
+        latest = record.occurredAt;
+      continue;
+    }
+    if (record.kind !== "provider_event") continue;
+    if (providerReconnectRecord(header.kindId, record) !== null) continue;
+    const fault =
+      typeof header.kindId === "string" &&
+      record.event !== null &&
+      typeof record.event === "object" &&
+      !Array.isArray(record.event)
+        ? providerFaultFromFrame(header.kindId as never, record.event as Record<string, unknown>)
+        : null;
+    const occurredAt = typeof record.occurredAt === "string" ? record.occurredAt : "";
+    const observation = progressTracker.observeProviderEvent(record.event, occurredAt, false, fault !== null);
+    if (
+      observation.substantive &&
+      occurredAt &&
+      Number.isFinite(Date.parse(occurredAt)) &&
+      Date.parse(occurredAt) > Date.parse(latest)
+    )
+      latest = occurredAt;
+  }
+  return latest;
+}
+
+export interface DispatchProgressRead {
+  readonly startedAt: string;
+  readonly lastWorkspaceActivityAt: string | null;
+  readonly recentCommands: readonly RecentCommandSummary[];
+  readonly process: DispatchProcessState | null;
+}
+
+const progressTailBytes = 256 * 1024;
+
+/** Bounded O(1) progress-summary read for `ha runtime status` without loading unbounded streams. */
+export function readDispatchProgressInfo(rootDir: string, dispatchId: string): DispatchProgressRead | null {
+  if (!isValidDispatchStreamId(dispatchId)) return null;
+  const target = ownedDispatchStream(rootDir, dispatchId);
+  if (target === null) return null;
+  const descriptor = openDispatchStreamForRead(target);
+  if (descriptor === null) return null;
+  let size: number;
+  try {
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile()) return null;
+    size = stat.size;
+  } finally {
+    /* @gate-identity state-store/execution.dispatch-stream */ closeSync(descriptor);
+  }
+  const header = readDispatchStreamHeaderAt(target, dispatchId);
+  if (!header) return null;
+  const headerEnd = firstLineEndOffset(target, size),
+    tailStart = Math.max(headerEnd, size - progressTailBytes),
+    tailLength = Math.max(0, size - tailStart);
+  const progressTracker = createDispatchProgressTracker(header.kindId);
+  let lastWorkspaceActivityAt: string | null = null,
+    processState: DispatchProcessState | null = null;
+  const readWindow = (offset: number, length: number): string => {
+    if (length <= 0) return "";
+    const fd = requiredDispatchStreamForRead(target);
+    try {
+      const buf = Buffer.alloc(length),
+        read = readSync(fd, buf, 0, length, offset);
+      return buf.subarray(0, read).toString("utf8");
+    } finally {
+      /* @gate-identity state-store/execution.dispatch-stream */ closeSync(fd);
+    }
+  };
+  if (tailStart > headerEnd) {
+    const headText = readWindow(headerEnd, Math.min(tailStart - headerEnd, summaryHeadBytes));
+    for (const line of completeLines(headText, headerEnd)) {
+      const kind = lineKind(line.value);
+      if (kind !== "process_started" && kind !== "process_exit") continue;
+      const record = parseRecord(line.value);
+      if (!record) continue;
+      if (record.kind === "process_started" && Number.isInteger(record.pid) && Number(record.pid) > 0)
+        processState = { pid: Number(record.pid), exitCode: null, signal: null, exited: false };
+      if (record.kind === "process_exit" && processState)
+        processState = {
+          ...processState,
+          exitCode: Number.isInteger(record.exitCode) ? Number(record.exitCode) : null,
+          signal: typeof record.signal === "string" ? record.signal : null,
+          exited: true,
+        };
+    }
+  }
+  const tailText = readWindow(tailStart, tailLength),
+    tailLines = completeLines(tailText, tailStart);
+  for (let index = 0; index < tailLines.length; index += 1) {
+    if (tailStart > headerEnd && index === 0) continue;
+    const line = tailLines[index]!,
+      kind = lineKind(line.value),
+      record = kind === null ? null : parseRecord(line.value);
+    if (!record) continue;
+    if (record.kind === "process_started" && Number.isInteger(record.pid) && Number(record.pid) > 0)
+      processState = { pid: Number(record.pid), exitCode: null, signal: null, exited: false };
+    else if (record.kind === "process_exit" && processState)
+      processState = {
+        ...processState,
+        exitCode: Number.isInteger(record.exitCode) ? Number(record.exitCode) : null,
+        signal: typeof record.signal === "string" ? record.signal : null,
+        exited: true,
+      };
+    else if (record.kind === "workspace_activity" && typeof record.occurredAt === "string") {
+      progressTracker.noteWorkspaceActivity();
+      if (
+        Number.isFinite(Date.parse(record.occurredAt)) &&
+        (lastWorkspaceActivityAt === null || Date.parse(record.occurredAt) > Date.parse(lastWorkspaceActivityAt))
+      )
+        lastWorkspaceActivityAt = record.occurredAt;
+    } else if (record.kind === "provider_event" && providerReconnectRecord(header.kindId, record) === null) {
+      const fault =
+        typeof header.kindId === "string" &&
+        record.event !== null &&
+        typeof record.event === "object" &&
+        !Array.isArray(record.event)
+          ? providerFaultFromFrame(header.kindId as never, record.event as Record<string, unknown>)
+          : null;
+      progressTracker.observeProviderEvent(
+        record.event,
+        typeof record.occurredAt === "string" ? record.occurredAt : "",
+        false,
+        fault !== null,
+      );
+    }
+  }
+  if (lastWorkspaceActivityAt === null && tailStart > headerEnd) {
+    lastWorkspaceActivityAt = readLatestStreamRecord(
+      target,
+      summaryMetricsProbeLimitBytes,
+      ["workspace_activity"],
+      (record) =>
+        typeof record.occurredAt === "string" && Number.isFinite(Date.parse(record.occurredAt))
+          ? record.occurredAt
+          : null,
+    );
+  }
+  return {
+    startedAt: header.startedAt,
+    lastWorkspaceActivityAt,
+    recentCommands: progressTracker.recentCommands(),
+    process: processState,
+  };
 }
 
 function latestProviderReconnect(

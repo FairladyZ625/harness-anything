@@ -101,79 +101,138 @@ function renderSessionPermissionLines(session: Record<string, unknown>): readonl
   return [`permission: ${String(session.effectivePermissionMode)} (source: ${source}, requested: ${requested})`];
 }
 
+function sanitizeStatusCell(value: string): string {
+  return value.replace(/[\t\r\n]+/gu, " ").trim();
+}
+
+function formatRecentCommands(commands: unknown): string {
+  if (!Array.isArray(commands) || commands.length === 0) return "-";
+  return commands
+    .map((entry) => {
+      if (!entry || typeof entry !== "object") return "";
+      const row = entry as Record<string, unknown>;
+      return `${sanitizeStatusCell(String(row.command ?? ""))} (x${String(row.repeatCount ?? 1)})`;
+    })
+    .filter(Boolean)
+    .join("; ");
+}
+
+function formatActiveChildProcesses(info: unknown): string {
+  if (!info || typeof info !== "object") return "-";
+  const record = info as Record<string, unknown>;
+  if (record.available === false) return "unavailable";
+  const processes = Array.isArray(record.processes) ? (record.processes as Record<string, unknown>[]) : [];
+  if (processes.length === 0) return "-";
+  return processes
+    .map(
+      (proc) =>
+        `[${String(proc.category ?? "other")}] pid=${String(proc.pid ?? "-")} ${sanitizeStatusCell(String(proc.command ?? ""))}`,
+    )
+    .join("; ");
+}
+
+function renderSessionProgressLines(session: Record<string, unknown>): readonly string[] {
+  const summary = session.progressSummary as Record<string, unknown> | undefined;
+  if (!summary || typeof summary !== "object") return [];
+  return [
+    `elapsed-sec: ${String(summary.elapsedSec ?? "-")}`,
+    `since-last-worktree-change-sec: ${summary.sinceLastWorktreeChangeSec === null || summary.sinceLastWorktreeChangeSec === undefined ? "-" : String(summary.sinceLastWorktreeChangeSec)}`,
+    `recent-commands: ${formatRecentCommands(summary.recentCommands)}`,
+    `active-child-processes: ${formatActiveChildProcesses(summary.activeChildProcesses)}`,
+  ];
+}
+
+function renderSingleRuntimeSession(session: Record<string, unknown>): string {
+  const activity = session.activity as Record<string, unknown>,
+    providerUnreachable = activity.providerUnreachable as Record<string, unknown> | undefined,
+    cancelledBy = activity.cancelledBy as Record<string, unknown> | undefined,
+    cancelPrincipal = cancelledBy?.principal as Record<string, unknown> | undefined,
+    cancelExecutor = cancelledBy?.executor as Record<string, unknown> | null | undefined,
+    attemptChain = session.attemptChain as Record<string, unknown> | undefined,
+    attempts = Array.isArray(attemptChain?.attempts) ? (attemptChain.attempts as Record<string, unknown>[]) : [];
+  return [
+    `session: ${session.runtimeSessionId}`,
+    `instance: ${session.instanceId}`,
+    `provider-session: ${session.providerSessionId ?? "-"}`,
+    `lifecycle: ${renderLifecyclePhase(session.lifecycle)}`,
+    `outcome: ${activity.outcome ?? "-"}`,
+    `result: ${activity.resultRef ?? "-"}`,
+    ...(providerUnreachable
+      ? [
+          `provider: ${String(providerUnreachable.state)}`,
+          `last-progress: ${String(providerUnreachable.lastProgressAt)}`,
+          `provider-error-at: ${String(providerUnreachable.lastErrorAt)}`,
+          `provider-error: ${String(providerUnreachable.lastError)}`,
+        ]
+      : []),
+    ...(cancelledBy
+      ? [
+          `cancelled-by-principal: ${String(cancelPrincipal?.personId ?? "-")}`,
+          `cancelled-by-executor: ${String(cancelExecutor?.id ?? "-")}`,
+        ]
+      : []),
+    ...renderSessionPermissionLines(session),
+    ...renderSessionProgressLines(session),
+    ...(attempts.length
+      ? [
+          `attempt-group: ${String(attemptChain?.attemptGroupId)}`,
+          "ATTEMPT\tPROVIDER\tMODEL\tCLASSIFICATION\tLIFECYCLE\tREASON",
+          ...attempts.map((attempt) => {
+            const provider = attempt.provider as Record<string, unknown>;
+            return [
+              attempt.attemptIndex,
+              provider.instance,
+              provider.model ?? "-",
+              attempt.classification ?? "-",
+              renderLifecyclePhase(attempt.lifecycle),
+              attempt.reason ?? "-",
+            ]
+              .map(String)
+              .join("\t");
+          }),
+        ]
+      : []),
+  ].join("\n");
+}
+
+function renderRuntimeSessionTableRow(session: Record<string, unknown>, includeProgress: boolean): string {
+  const activity = session.activity as Record<string, unknown>,
+    providerUnreachable = activity.providerUnreachable as Record<string, unknown> | undefined,
+    summary = session.progressSummary as Record<string, unknown> | undefined;
+  const baseCells = [
+    session.runtimeSessionId,
+    session.instanceId,
+    renderLifecyclePhase(session.lifecycle),
+    providerUnreachable?.state ?? "-",
+    activity.outcome ?? "-",
+    activity.resultRef ?? "-",
+  ];
+  if (includeProgress) {
+    baseCells.push(
+      summary ? String(summary.elapsedSec ?? "-") : "-",
+      summary && summary.sinceLastWorktreeChangeSec !== null && summary.sinceLastWorktreeChangeSec !== undefined
+        ? String(summary.sinceLastWorktreeChangeSec)
+        : "-",
+      summary ? formatRecentCommands(summary.recentCommands) : "-",
+      summary ? formatActiveChildProcesses(summary.activeChildProcesses) : "-",
+    );
+  }
+  return baseCells.map(String).join("\t");
+}
+
 export function renderRuntimeStatus(value: JsonObject): string {
   if (value.session && typeof value.session === "object") {
-    const session = value.session as Record<string, unknown>,
-      activity = session.activity as Record<string, unknown>,
-      providerUnreachable = activity.providerUnreachable as Record<string, unknown> | undefined,
-      cancelledBy = activity.cancelledBy as Record<string, unknown> | undefined,
-      cancelPrincipal = cancelledBy?.principal as Record<string, unknown> | undefined,
-      cancelExecutor = cancelledBy?.executor as Record<string, unknown> | null | undefined,
-      attemptChain = session.attemptChain as Record<string, unknown> | undefined,
-      attempts = Array.isArray(attemptChain?.attempts) ? (attemptChain.attempts as Record<string, unknown>[]) : [];
-    return [
-      `session: ${session.runtimeSessionId}`,
-      `instance: ${session.instanceId}`,
-      `provider-session: ${session.providerSessionId ?? "-"}`,
-      `lifecycle: ${renderLifecyclePhase(session.lifecycle)}`,
-      `outcome: ${activity.outcome ?? "-"}`,
-      `result: ${activity.resultRef ?? "-"}`,
-      ...(providerUnreachable
-        ? [
-            `provider: ${String(providerUnreachable.state)}`,
-            `last-progress: ${String(providerUnreachable.lastProgressAt)}`,
-            `provider-error-at: ${String(providerUnreachable.lastErrorAt)}`,
-            `provider-error: ${String(providerUnreachable.lastError)}`,
-          ]
-        : []),
-      ...(cancelledBy
-        ? [
-            `cancelled-by-principal: ${String(cancelPrincipal?.personId ?? "-")}`,
-            `cancelled-by-executor: ${String(cancelExecutor?.id ?? "-")}`,
-          ]
-        : []),
-      ...renderSessionPermissionLines(session),
-      ...(attempts.length
-        ? [
-            `attempt-group: ${String(attemptChain?.attemptGroupId)}`,
-            "ATTEMPT\tPROVIDER\tMODEL\tCLASSIFICATION\tLIFECYCLE\tREASON",
-            ...attempts.map((attempt) => {
-              const provider = attempt.provider as Record<string, unknown>;
-              return [
-                attempt.attemptIndex,
-                provider.instance,
-                provider.model ?? "-",
-                attempt.classification ?? "-",
-                renderLifecyclePhase(attempt.lifecycle),
-                attempt.reason ?? "-",
-              ]
-                .map(String)
-                .join("\t");
-            }),
-          ]
-        : []),
-    ].join("\n");
+    return renderSingleRuntimeSession(value.session as Record<string, unknown>);
   }
   const sessions = Array.isArray(value.sessions) ? (value.sessions as Record<string, unknown>[]) : [];
-  return sessions.length
-    ? [
-        "SESSION\tINSTANCE\tLIFECYCLE\tACTIVITY\tOUTCOME\tRESULT",
-        ...sessions.map((session) => {
-          const activity = session.activity as Record<string, unknown>,
-            providerUnreachable = activity.providerUnreachable as Record<string, unknown> | undefined;
-          return [
-            session.runtimeSessionId,
-            session.instanceId,
-            renderLifecyclePhase(session.lifecycle),
-            providerUnreachable?.state ?? "-",
-            activity.outcome ?? "-",
-            activity.resultRef ?? "-",
-          ]
-            .map(String)
-            .join("\t");
-        }),
-      ].join("\n")
-    : "No runtime sessions.";
+  if (!sessions.length) return "No runtime sessions.";
+  const includeProgress = sessions.some((session) => session.progressSummary !== undefined);
+  return [
+    includeProgress
+      ? "SESSION\tINSTANCE\tLIFECYCLE\tACTIVITY\tOUTCOME\tRESULT\tELAPSED_SEC\tWORKTREE_CHANGE_SEC\tRECENT_COMMANDS\tCHILD_PROCESSES"
+      : "SESSION\tINSTANCE\tLIFECYCLE\tACTIVITY\tOUTCOME\tRESULT",
+    ...sessions.map((session) => renderRuntimeSessionTableRow(session, includeProgress)),
+  ].join("\n");
 }
 
 export function runtimeRejected(command: string, code: string, hint: string): JsonObject {

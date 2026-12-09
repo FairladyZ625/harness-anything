@@ -14,6 +14,7 @@ import type { FleetRuntimeDispatchContext } from "./fleet/command-protocol.ts";
 import { transcriptRefForSessionIdentity } from "./session-identity/index.ts";
 import { observeProviderFault, providerReconnectFromFrame } from "./runtime-provider-fault.ts";
 import { noteProviderProgress, noteProviderReconnect } from "./runtime-provider-connectivity.ts";
+import { progressTrackerFor } from "../runtime-engine/runtime-progress-signals.ts";
 import { escapesWorkerWorktree, strayWriteWarning } from "../runtime-engine/runtime-write-boundary.ts";
 import {
   runtimeEventHasType,
@@ -125,27 +126,6 @@ export async function consumeProviderLine(
       observedAt,
       reconnect === null ? undefined : { lastProgressAt: new Date(active.lastRealProgressAtMs).toISOString() },
     );
-  // `persisted` only says the worker host already wrote the frame; it is still the live stream.
-  // `publishSignals=false` is the historical adoption replay and must not report or re-stamp.
-  // The daemon writes a tiny progress marker next to every live reconnect frame because the host
-  // writer cannot know workspace progress; the marker keeps the true clock in the tail window.
-  if (
-    publishSignals &&
-    active.lossReason == null &&
-    active.stalledAt == null &&
-    !active.cancelRequested &&
-    context.exiting?.has?.(active.runtimeSessionId) !== true
-  ) {
-    if (reconnect === null) await noteProviderProgress(context, active, Date.parse(observedAt));
-    else {
-      active.stream.appendProviderProgress(observedAt, new Date(active.lastRealProgressAtMs).toISOString());
-      await noteProviderReconnect(context, active, reconnect, Date.parse(observedAt));
-    }
-  }
-  // The worker host persists provider frames before the daemon tails them.  Persistence
-  // provenance controls whether we append a duplicate record, not whether the frame is
-  // meaningful progress for the idle watchdog.
-  await active.recordProviderProgress?.();
   let parsed: ProviderFrame;
   try {
     parsed = context.parseProviderFrame(active.kindId, scrubProviderValue(value) as Record<string, unknown>);
@@ -153,6 +133,32 @@ export async function consumeProviderLine(
     consumeKnownError(error);
     context.markProtocolError(active);
     return;
+  }
+  // `persisted` only says the worker host already wrote the frame; it is still the live stream.
+  // `publishSignals=false` is the historical adoption replay and must not report or re-stamp.
+  // Reconnects, provider faults, heartbeats, and repeated low-entropy commands do not move the
+  // progress clock; only substantive provider events advance `lastProgressAtMs`/`lastRealProgressAtMs`.
+  const observedAtMs = Date.parse(observedAt);
+  const observation =
+    reconnect !== null || parsed.providerFault !== undefined
+      ? { substantive: false, commands: [] }
+      : progressTrackerFor(active).observeProviderEvent(value, observedAt, false, false);
+  if (
+    publishSignals &&
+    active.lossReason == null &&
+    active.stalledAt == null &&
+    !active.cancelRequested &&
+    context.exiting?.has?.(active.runtimeSessionId) !== true
+  ) {
+    if (reconnect !== null) {
+      active.stream.appendProviderProgress(observedAt, new Date(active.lastRealProgressAtMs).toISOString());
+      await noteProviderReconnect(context, active, reconnect, observedAtMs);
+    } else if (observation.substantive) {
+      await noteProviderProgress(context, active, observedAtMs);
+    }
+  }
+  if (observation.substantive) {
+    await active.recordProviderProgress?.({ substantive: true });
   }
   // A parser-mapped usage record is the canonical interpretation of this frame. Do not also
   // account its raw wire usage before applying that mapping; ACP result usage is present in both.

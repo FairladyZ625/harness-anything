@@ -14,6 +14,7 @@ function attempt<T>(run: () => T): { ok: true; value: T } | { ok: false; error: 
 export function watchLinuxWorkspace(
   root: string,
   onChange: (event: string, filename: string | Buffer | null) => void,
+  shouldIgnore: (relativePath: string) => boolean = () => false,
 ): { close: () => void; unref: () => void; on: (event: "error", listener: (error: Error) => void) => unknown } {
   const events = new EventEmitter(),
     entries = new Map<string, { watcher: FSWatcher; dev: number; ino: number; directory: boolean }>();
@@ -37,6 +38,10 @@ export function watchLinuxWorkspace(
     target !== root && (error as NodeJS.ErrnoException).code === "ENOENT";
   const refresh = (target: string): void => {
     if (closed) return;
+    if (target !== root && shouldIgnore(path.relative(root, target).replaceAll(path.sep, "/"))) {
+      forget(target);
+      return;
+    }
     const stat = target === root ? statSync(target) : lstatSync(target, { throwIfNoEntry: false });
     if (!stat) {
       forget(target);
