@@ -796,6 +796,57 @@ function git(rootDir: string, ...args: readonly string[]): string {
   }).trim();
 }
 
+test("compileTaskPackage and compileTaskBootstrap HTML-escape malicious titles in explainer.html without mutating metadata", () => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ha-preset-html-escape-")),
+    userRoot = path.join(rootDir, ".harness/presets");
+  try {
+    const maliciousTitle = "</title><script>alert(1)</script> & \"quote\" 'single'";
+    const expectedEscaped =
+      "&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;quote&quot; &#39;single&#39;";
+    const common = {
+      userRoot,
+      repoRoot: rootDir,
+      verticalId: "software/coding",
+      profileId: "baseline",
+      locale: "en-US",
+      presetId: "standard-task",
+      title: maliciousTitle,
+    } as const;
+
+    const compiledPackage = compileTaskPackage({
+      ...common,
+      taskId: "task-html-escape-pkg",
+    });
+    const compiledBootstrap = compileTaskBootstrap({
+      ...common,
+      taskId: "task-html-escape-boot",
+      actor: { principal: { personId: "person-1" }, executor: null },
+      source: "local",
+      workspaceRevision: 1,
+      eventId: "event-html-escape",
+      opId: "op-html-escape",
+      occurredAt: "2026-08-13T00:00:00.000Z",
+    });
+
+    for (const compiled of [compiledPackage, compiledBootstrap]) {
+      const explainer = compiled.documents.find(
+        ({ relativePath }) => relativePath === "artifacts/explainer.html",
+      )!.body;
+      assert.equal(explainer.includes("<script>"), false, "explainer must not contain raw <script> tag");
+      assert.equal(explainer.includes("</title><script>"), false, "explainer must not allow </title> breakout");
+      assert.ok(explainer.includes(`<title>${expectedEscaped} | Task explainer</title>`));
+      assert.ok(explainer.includes(`<header><h1>${expectedEscaped}</h1>`));
+      const contract = JSON.parse(
+        compiled.documents.find(({ relativePath }) => relativePath === "task-contract.json")!.body,
+      ) as { readonly title: string };
+      assert.equal(contract.title, maliciousTitle, "task metadata title must remain unescaped");
+    }
+    assert.equal(compiledBootstrap.event.payload.task.title, maliciousTitle);
+  } finally {
+    removeTempRepository(rootDir);
+  }
+});
+
 function workPlanWithMission(): string {
   return `# Work\n\n## Mission\n\nDeliver an authored and verifiable work goal.\n\n## Usage Questions\n\n- Which users need this?\n\n## Wave Decomposition\n\n- Implement the first wave.\n\n## Exit Criteria\n\n- Verify the authored outcome.\n\n## Context\n\nRelevant repository context.\n\n## Required Reading\n\n- Read the owning source.\n\n## Entry Conditions\n\nReady to begin.\n\n## Dependencies\n\nNone.\n\n## Execution Surface\n\nCLI and preset compiler.\n\n## PR/merge Operations\n\nFollow repository delivery.\n\n## Constraints\n\nPreserve shared validation.\n\n## Checkpoint\n\nReview the implementation.\n\n## Implementation Plan\n\n1. Implement and verify.\n\n## Deliverable Contract\n\nA tested implementation.\n\n## Evidence Protocol\n\nRecord test evidence.\n\n## Verification\n\nRun the owning tests.\n`;
 }

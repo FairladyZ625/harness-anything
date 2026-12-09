@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import type * as ProjectionStatus from "@harness-anything/kernel/internal/domain/task-read-set.ts";
 import {
   tokenUsageOutcomeWords,
@@ -306,19 +306,7 @@ export function tokenUsageBucketIndexOf(
 }
 
 function hmacSha256(keyBytes: Buffer, message: string): Buffer {
-  const blockSize = storageReadPolicy.defaultValue.pageSizes.sessions,
-    normalizedKey = keyBytes.byteLength > blockSize ? Buffer.from(sha256Bytes(keyBytes), "hex") : Buffer.from(keyBytes),
-    paddedKey = Buffer.alloc(blockSize);
-  normalizedKey.copy(paddedKey);
-  const ipad = Buffer.alloc(blockSize),
-    opad = Buffer.alloc(blockSize);
-  for (let index = 0; index < blockSize; index += 1) {
-    const byte = paddedKey[index]!;
-    ipad[index] = byte ^ 0x36;
-    opad[index] = byte ^ 0x5c;
-  }
-  const innerDigest = Buffer.from(sha256Bytes(Buffer.concat([ipad, Buffer.from(message, "utf8")])), "hex");
-  return Buffer.from(sha256Bytes(Buffer.concat([opad, innerDigest])), "hex");
+  return createHmac("sha256", keyBytes).update(message, "utf8").digest();
 }
 
 export function cursorSecretBytesOrNull(cursorSecret: string | Buffer | Uint8Array | undefined): Buffer | null {

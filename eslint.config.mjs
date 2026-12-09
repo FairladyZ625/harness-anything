@@ -325,6 +325,20 @@ export default tseslint.config(
     },
   },
   {
+    files: ["packages/authorization/src/**/*.{ts,tsx,js,mjs}"],
+    ignores: ["packages/authorization/src/keycloak/managed-artifact-download.ts"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "Math",
+          property: "random",
+          message: "Use node:crypto CSPRNG (randomInt/randomBytes) instead of Math.random() in authorization source.",
+        },
+      ],
+    },
+  },
+  {
     files: ["packages/daemon/src/**/*.{ts,tsx,js,mjs}"],
     rules: {
       // schema-closure/derived-contracts 门在无依赖上下文加载 daemon parser 图，不得触到 effect；根 barrel 经 disposition→sqlite-task-projection→session 触到 effect，故此纯模块单独放行。

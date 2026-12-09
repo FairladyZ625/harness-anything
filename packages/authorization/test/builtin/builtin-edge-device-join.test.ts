@@ -103,3 +103,29 @@ test("builtin edge sessions delegate device login, transient poll retries, and b
     `bind:${edgeTarget}`,
   ]);
 });
+
+test("builtin local device login generates 6-digit confirmation codes via CSPRNG without calling Math.random", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-builtin-device-csprng-"));
+  t.after(() => removeTempRepository(root));
+
+  const session = new BuiltinIdentitySession(root);
+  const originalRandom = Math.random;
+  let mathRandomCalls = 0;
+  Math.random = () => {
+    mathRandomCalls += 1;
+    return 0;
+  };
+  try {
+    const codes: string[] = [];
+    for (let index = 0; index < 5; index += 1) {
+      const receipt = await session.beginDevice();
+      const userCode = String(receipt.userCode);
+      assert.match(userCode, /^[1-9]\d{5}$/u);
+      codes.push(userCode);
+    }
+    assert.equal(mathRandomCalls, 0, "device userCode generation must not call Math.random()");
+    assert.ok(new Set(codes).size >= 2, "CSPRNG device codes must not collapse when Math.random is stubbed");
+  } finally {
+    Math.random = originalRandom;
+  }
+});
