@@ -101,7 +101,7 @@ test("reclaimReviewWorktree prunes empty <taskId> and .review directories on nor
   assert.equal(git(fixture.root, "worktree", "list", "--porcelain").includes(".review"), false);
 });
 
-test("reconcileClosedTaskWorktrees reclaims done, cancelled, orphan, and empty .review entries while preserving open tasks", async (t) => {
+test("reconcileClosedTaskWorktrees reclaims closed review entries and preserves open or unknown tasks", async (t) => {
   const fixture = repositoryFixture(t),
     doneId = "task_closed_done",
     cancelledId = "task_closed_cancelled",
@@ -166,18 +166,46 @@ test("reconcileClosedTaskWorktrees reclaims done, cancelled, orphan, and empty .
   assert.deepEqual(rows.map((row) => [row.taskId, row.named, row.result.outcome]).sort(), [
     [cancelledId, false, "removed"],
     [doneId, true, "removed"],
-    [orphanId, false, "removed"],
   ]);
   assert.equal(existsSync(doneReview.cwd), false);
   assert.equal(existsSync(cancelledReview.cwd), false);
-  assert.equal(existsSync(orphanReview.cwd), false);
+  assert.equal(
+    existsSync(orphanReview.cwd),
+    true,
+    "missing task projection does not authorize review checkout removal",
+  );
   assert.equal(existsSync(emptyBucket), false, "empty .review/<taskId> shell directory is pruned");
   assert.equal(existsSync(openReview.cwd), true, "open in_review task's review checkout stays intact");
   const worktrees = git(fixture.root, "worktree", "list", "--porcelain");
   assert.equal(worktrees.includes(doneId), false);
   assert.equal(worktrees.includes(cancelledId), false);
-  assert.equal(worktrees.includes(orphanId), false);
+  assert.equal(worktrees.includes(orphanId), true);
   assert.equal(worktrees.includes(openId), true);
+});
+
+test("reconcileClosedTaskWorktrees preserves review worktrees while task projection is unavailable", async (t) => {
+  const fixture = repositoryFixture(t),
+    taskId = "task_projection_pending_review",
+    review = (await checkoutTaskWorktree(
+      fixture.root,
+      taskId,
+      bindingOf(taskId),
+      noWorktreeSetup(),
+      undefined,
+      undefined,
+      { pinnedCommit: fixture.commitA },
+    ))!;
+
+  const rows = await reconcileClosedTaskWorktrees({
+    rootDir: fixture.root,
+    readTask: () => null,
+    readPresetSnapshot: repositoryDiff,
+    readWorktree: noWorktreeSetup,
+    readDispatchLifecycle: () => ({ status: "ready", rows: [] }),
+  });
+
+  assert.equal(rows.length, 0);
+  assert.equal(existsSync(review.cwd), true, "unknown task must not authorize review worktree reclamation");
 });
 
 test("reconcileClosedTaskWorktrees protects active review dispatches across canonical lifecycle, pending projection, and concurrent turns", async (t) => {
