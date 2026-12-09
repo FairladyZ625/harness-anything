@@ -225,14 +225,26 @@ export function replicaGenerationReaders(root: string) {
   return readers;
 }
 
-/** Runs one synchronous read against the current generation (null before the first install) while it is pinned. */
-export function withReplicaGeneration<T>(root: string, read: (generation: ReplicaGeneration | null) => T): T {
+/** Runs a read against the current generation (null before the first install) while it is pinned. */
+export function withReplicaGeneration<T>(root: string, read: (generation: ReplicaGeneration | null) => T): T;
+export function withReplicaGeneration<T>(
+  root: string,
+  read: (generation: ReplicaGeneration | null) => Promise<T>,
+): Promise<T>;
+export function withReplicaGeneration<T>(
+  root: string,
+  read: (generation: ReplicaGeneration | null) => T | Promise<T>,
+): T | Promise<T> {
   if (borrowedGeneration?.root === path.resolve(root)) return read(borrowedGeneration.generation);
   const pin = replicaGenerationReaders(root).acquire();
   try {
-    return read(pin?.generation ?? null);
-  } finally {
+    const result = read(pin?.generation ?? null);
+    if (result instanceof Promise) return result.finally(() => pin?.release());
     pin?.release();
+    return result;
+  } catch (error) {
+    pin?.release();
+    throw error;
   }
 }
 
@@ -355,6 +367,26 @@ export function publishStagingGeneration(input: {
 }
 
 const DEFAULT_OBJECT_GRACE_MS = 24 * 60 * 60 * 1000;
+const OBJECT_GC_COOLDOWN_MS = 5 * 60 * 1000;
+const objectGcInFlight = new Map<string, Promise<number> | undefined>();
+const objectGcLastStarted = new Map<string, number>();
+
+/** Schedules replica CAS collection after a generation cutover without holding up replication. */
+export function scheduleReplicaContentObjectCollection(root: string): void {
+  if (objectGcInFlight.get(root)) return;
+  const nowMs = Date.now();
+  if (nowMs - (objectGcLastStarted.get(root) ?? 0) < OBJECT_GC_COOLDOWN_MS) return;
+  objectGcLastStarted.set(root, nowMs);
+  const collection = collectReplicaContentObjects(root);
+  objectGcInFlight.set(root, collection);
+  void collection
+    .catch((error: unknown) => {
+      process.emitWarning(error instanceof Error ? error : new Error(String(error)), "replica_content_gc_failed");
+    })
+    .finally(() => {
+      if (objectGcInFlight.get(root) === collection) objectGcInFlight.set(root, undefined);
+    });
+}
 
 function replicaLedgerPaths(root: string): string[] {
   const paths: string[] = [];
@@ -372,7 +404,26 @@ function replicaLedgerPaths(root: string): string[] {
 }
 
 /** Removes old shared objects only when the published view and every retained ledger agree. */
-export async function collectReplicaContentObjects(
+export function collectReplicaContentObjects(
+  root: string,
+  options?: { readonly graceMs?: number; readonly nowMs?: number },
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(
+      new URL(`./replica-object-gc-worker${path.extname(import.meta.filename)}`, import.meta.url),
+      {
+        workerData: { root, options },
+      },
+    );
+    worker.once("message", (message: { readonly removed: number }) => resolve(message.removed));
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code !== 0) reject(new Error(`replica object GC worker exited with code ${code}`));
+    });
+  });
+}
+
+export async function collectReplicaContentObjectsInProcess(
   root: string,
   options?: { readonly graceMs?: number; readonly nowMs?: number },
 ): Promise<number> {
@@ -387,10 +438,10 @@ export async function collectReplicaContentObjects(
   )
     return 0;
   const referenced = new Set<string>();
-  for (const sha256 of listLedgerClaimedContentObjects(current.ledgerPath)) referenced.add(sha256);
+  for (const sha256 of await listLedgerClaimedContentObjects(current.ledgerPath)) referenced.add(sha256);
   for (const ledgerPath of replicaLedgerPaths(root))
     if (ledgerPath !== current.ledgerPath)
-      for (const sha256 of listLedgerClaimedContentObjects(ledgerPath)) referenced.add(sha256);
+      for (const sha256 of await listLedgerClaimedContentObjects(ledgerPath)) referenced.add(sha256);
   const objectRoot = replicaSharedObjectRoot(root);
   if (!existsSync(objectRoot)) return 0;
   const graceMs = options?.graceMs ?? DEFAULT_OBJECT_GRACE_MS;

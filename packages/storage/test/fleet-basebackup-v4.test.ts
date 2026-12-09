@@ -1,6 +1,8 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,6 +22,7 @@ import {
   COLD_BLOB_SIZE_THRESHOLD_BYTES,
   createHotSetTracker,
   hydrateReplicaSeed,
+  listLedgerClaimedContentObjects,
   openSqliteEventStore,
   startBaseBackup,
 } from "../src/index.ts";
@@ -30,6 +33,53 @@ import { removeTempRepository } from "../../../tools/fixtures/remove-temp-reposi
 function sha256(bytes: Uint8Array | string): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
+
+test("ledger claim scan skips 340k liveness events and retains opaque blob claims", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-ledger-claims-"));
+  t.after(() => removeTempRepository(root));
+  const ledgerPath = path.join(root, "ledger.sqlite");
+  const store = openSqliteEventStore({ repoId: "claim-scan", databasePath: ledgerPath, generation: 1 });
+  store.close();
+
+  const ledger = new DatabaseSync(ledgerPath);
+  const insert = ledger.prepare(
+    "INSERT INTO event(revision, op_id, event_json, digest, occurred_at) VALUES (?, ?, ?, ?, ?)",
+  );
+  const heartbeat = JSON.stringify({
+    schema: "agent-runtime-event/v1",
+    type: "runtime_session_liveness_changed",
+    payload: { runtimeSessionId: "fixture", liveness: "live" },
+  });
+  const claimSha = "a".repeat(64);
+  try {
+    ledger.exec("BEGIN");
+    for (let revision = 1; revision <= 340_000; revision++)
+      insert.run(revision, `op_${revision}`, heartbeat, "fixture", "2026-12-09T00:00:00.000Z");
+    insert.run(
+      340_001,
+      "op_blob_claim",
+      JSON.stringify({
+        schema: "unknown-forward-event/v1",
+        type: "future_blob_claim",
+        nested: { blob: { sha256: claimSha } },
+      }),
+      "fixture",
+      "2026-12-09T00:00:00.000Z",
+    );
+    ledger.exec("COMMIT");
+  } catch (error) {
+    ledger.exec("ROLLBACK");
+    throw error;
+  } finally {
+    ledger.close();
+  }
+
+  const delay = monitorEventLoopDelay({ resolution: 10 });
+  delay.enable();
+  assert.deepEqual(await listLedgerClaimedContentObjects(ledgerPath), [claimSha]);
+  delay.disable();
+  assert.ok(delay.max / 1e6 < 50, `claim scan event-loop delay was ${delay.max / 1e6}ms`);
+});
 
 const actor = {
   principal: { personId: "owner" },
