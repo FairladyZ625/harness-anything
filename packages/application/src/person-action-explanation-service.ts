@@ -11,7 +11,13 @@ import {
   type EntityActionExplanationV1,
   type EntityRef,
 } from "@harness-anything/kernel";
-import { actionCatalog, actionDescriptor, catalogActionRow, checkedActionExplanation, uniqueNextActions } from "./action-explanation-common.ts";
+import {
+  actionCatalog,
+  actionDescriptor,
+  catalogActionRow,
+  checkedActionExplanation,
+  uniqueNextActions,
+} from "./action-explanation-common.ts";
 
 export interface PersonActionExplanationServiceDependencies {
   readonly actor: ActorIdentity;
@@ -26,40 +32,50 @@ export function makePersonActionExplanationService(dependencies: PersonActionExp
   const catalog = actionCatalog("person");
   return Object.freeze({
     catalog: (): EntityActionExplanationSetV1 =>
-      checkedActionExplanation({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "catalog",
-        subjects: [
-          {
-            kind: "person",
-            ref: null,
-            revision: null,
-            actions: catalog.actions.map((action) => catalogActionRow("person", catalog.ref, action, personActionUsage)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: null,
-      }, "Person"),
+      checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "catalog",
+          subjects: [
+            {
+              kind: "person",
+              ref: null,
+              revision: null,
+              actions: catalog.actions.map((action) =>
+                catalogActionRow("person", catalog.ref, action, personActionUsage),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: null,
+        },
+        "Person",
+      ),
     object: (input: {
       readonly entity: BaseEntity<"person">;
       readonly evaluatedAtCut: string;
       readonly evaluatedAt: string;
     }): EntityActionExplanationSetV1 => {
       const target = input.entity.ref as EntityRef;
-      return checkedActionExplanation({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "object",
-        subjects: [
-          {
-            kind: "person",
-            ref: target,
-            revision: input.entity.revision,
-            actions: catalog.actions.map((action) => personObjectRow(catalog.ref, action, input, target, dependencies)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: input.evaluatedAtCut,
-      }, "Person");
+      return checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "object",
+          subjects: [
+            {
+              kind: "person",
+              ref: target,
+              revision: input.entity.revision,
+              actions: catalog.actions.map((action) =>
+                personObjectRow(catalog.ref, action, input, target, dependencies),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: input.evaluatedAtCut,
+        },
+        "Person",
+      );
     },
   });
 }

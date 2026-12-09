@@ -13,7 +13,13 @@ import {
   type EntityRef,
   type TaskLifecycleSnapshot,
 } from "@harness-anything/kernel";
-import { actionCatalog, actionDescriptor, catalogActionRow, checkedActionExplanation, uniqueNextActions } from "./action-explanation-common.ts";
+import {
+  actionCatalog,
+  actionDescriptor,
+  catalogActionRow,
+  checkedActionExplanation,
+  uniqueNextActions,
+} from "./action-explanation-common.ts";
 
 export interface TaskActionExplanationAuthorizationInput {
   readonly action: EntityActionContract;
@@ -47,40 +53,48 @@ export function makeTaskActionExplanationService(
   const catalog = actionCatalog("task");
   return Object.freeze({
     catalog: () =>
-      checkedActionExplanation({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "catalog",
-        subjects: [
-          {
-            kind: "task",
-            ref: null,
-            revision: null,
-            actions: catalog.actions.map((action) => catalogActionRow("task", catalog.ref, action, dependencies.usage)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: null,
-      }, "Task"),
+      checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "catalog",
+          subjects: [
+            {
+              kind: "task",
+              ref: null,
+              revision: null,
+              actions: catalog.actions.map((action) =>
+                catalogActionRow("task", catalog.ref, action, dependencies.usage),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: null,
+        },
+        "Task",
+      ),
     object: (input: TaskActionExplanationObjectInput) => {
       const target = input.entity.ref as EntityRef;
       if (input.snapshot.task?.taskId !== input.entity.id || input.snapshot.revision !== input.entity.revision)
         throw new Error(
           "Task Action explanation requires one Task snapshot and BaseEntity witness at the same revision.",
         );
-      return checkedActionExplanation({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "object",
-        subjects: [
-          {
-            kind: "task",
-            ref: target,
-            revision: input.entity.revision,
-            actions: catalog.actions.map((action) => objectRow(catalog.ref, action, input, target, dependencies)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: input.evaluatedAtCut,
-      }, "Task");
+      return checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "object",
+          subjects: [
+            {
+              kind: "task",
+              ref: target,
+              revision: input.entity.revision,
+              actions: catalog.actions.map((action) => objectRow(catalog.ref, action, input, target, dependencies)),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: input.evaluatedAtCut,
+        },
+        "Task",
+      );
     },
   });
 }

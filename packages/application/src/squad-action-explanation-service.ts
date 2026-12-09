@@ -11,7 +11,13 @@ import {
   type EntityRef,
   type SquadDeclarationV1,
 } from "@harness-anything/kernel";
-import { actionCatalog, actionDescriptor, catalogActionRow, checkedActionExplanation, uniqueNextActions } from "./action-explanation-common.ts";
+import {
+  actionCatalog,
+  actionDescriptor,
+  catalogActionRow,
+  checkedActionExplanation,
+  uniqueNextActions,
+} from "./action-explanation-common.ts";
 
 export interface SquadActionExplanationAuthorizationInput {
   readonly action: EntityActionContract;
@@ -42,38 +48,48 @@ export function makeSquadActionExplanationService(
   const catalog = actionCatalog("squad");
   return Object.freeze({
     catalog: () =>
-      checkedActionExplanation({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "catalog",
-        subjects: [
-          {
-            kind: "squad",
-            ref: null,
-            revision: null,
-            actions: catalog.actions.map((action) => catalogActionRow("squad", catalog.ref, action, squadActionUsage)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: null,
-      }, "Squad"),
+      checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "catalog",
+          subjects: [
+            {
+              kind: "squad",
+              ref: null,
+              revision: null,
+              actions: catalog.actions.map((action) =>
+                catalogActionRow("squad", catalog.ref, action, squadActionUsage),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: null,
+        },
+        "Squad",
+      ),
     object: (input: SquadActionExplanationObjectInput) => {
       if (input.declaration.id !== input.entity.id)
         throw new Error("Squad Action explanation declaration and BaseEntity witness identities must match.");
       const target = input.entity.ref as EntityRef;
-      return checkedActionExplanation({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "object",
-        subjects: [
-          {
-            kind: "squad",
-            ref: target,
-            revision: input.entity.revision,
-            actions: catalog.actions.map((action) => squadObjectRow(catalog.ref, action, input, target, dependencies)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: input.evaluatedAtCut,
-      }, "Squad");
+      return checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "object",
+          subjects: [
+            {
+              kind: "squad",
+              ref: target,
+              revision: input.entity.revision,
+              actions: catalog.actions.map((action) =>
+                squadObjectRow(catalog.ref, action, input, target, dependencies),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: input.evaluatedAtCut,
+        },
+        "Squad",
+      );
     },
   });
 }

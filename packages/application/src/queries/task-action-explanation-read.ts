@@ -341,26 +341,27 @@ function catalogExplanation(
     catalog = artifact?.entityKindContract.actionCatalog;
   if (artifact && catalog) {
     const result: EntityActionExplanationSetV1 = {
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "catalog",
-        subjects: [
-          {
-            kind,
-            ref: null,
-            revision: null,
-            actions: catalog.actions.map((action) =>
-              catalogActionRow(
-                kind,
-                catalog.ref,
-                action,
-                () => `ha entity import --kind ${kind} --locator <locator> --mode <reference|snapshot> --expected-version <revision>`,
-              ),
+      schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+      mode: "catalog",
+      subjects: [
+        {
+          kind,
+          ref: null,
+          revision: null,
+          actions: catalog.actions.map((action) =>
+            catalogActionRow(
+              kind,
+              catalog.ref,
+              action,
+              () =>
+                `ha entity import --kind ${kind} --locator <locator> --mode <reference|snapshot> --expected-version <revision>`,
             ),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: null,
-      };
+          ),
+          failure: null,
+        },
+      ],
+      evaluatedAtCut: null,
+    };
     return checkedActionExplanation(result, "Artifact");
   }
   throw invalidCommand(`Entity Action catalog explain does not support ${kind}.`);
