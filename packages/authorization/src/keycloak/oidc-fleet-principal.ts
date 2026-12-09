@@ -350,6 +350,7 @@ export async function verifyFleetHuman<T extends IdentityAuthenticationContext>(
     ? authorizedParty.slice(admission.nodeClientPrefix.length)
     : undefined;
   if (
+    verifiedViaJwks &&
     verifier &&
     (verifier.revocations.isPersonRevokedAt(personClaim, iatMs, input.now) ||
       verifier.revocations.isSubjectRevokedAt(subjectClaim, iatMs, input.now) ||

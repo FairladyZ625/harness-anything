@@ -121,11 +121,18 @@ export function attachWriteReceiptAcceptance<R extends WriteReceiptDraft>(
   const { store } = context;
   // Fresh writes usually settle at the accepted head. The store already has its event digest,
   // so settlement can certify that cut without serializing and hashing the whole event again.
+  const receiptCut = receipt.cut;
   const acceptanceStore: CanonicalEventStore =
-    action.kind !== "receipt-show" && receipt.cut
+    receiptCut
       ? {
           ...store,
           publication(event) {
+            if (action.kind === "receipt-show") {
+              const { repoId, revision, headDigest } = receiptCut;
+              return revision >= event.workspaceRevision && isSha256Digest(headDigest)
+                ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
+                : store.publication(event);
+            }
             const { repoId, revision, headDigest } = store.currentCut();
             return revision === event.workspaceRevision && isSha256Digest(headDigest)
               ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
