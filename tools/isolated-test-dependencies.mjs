@@ -21,20 +21,128 @@ import { pathToFileURL } from "node:url";
 
 export const cacheLimitBytes = 2 * 1024 ** 3;
 const dependencyCacheFormat = "runtime-downloads-v4";
+const RUNTIME_DOWNLOADS_WITHOUT = "without-runtime-downloads";
+const RUNTIME_DOWNLOADS_WITH = "with-runtime-downloads";
+const GUI_BROWSER_RUNTIME_EXACT_TARGETS = new Set([
+  "packages/gui",
+  "tools/gui-e2e",
+  "tools/gui-e2e.mjs",
+  "tools/run-gui-e2e-tests.mjs",
+  "tools/run-gui-tests.mjs",
+  "packages/cli/test/gui-browser-broker.integration.test.ts",
+]);
+
+function normalizeTargetPath(target) {
+  return String(target).trim().replaceAll("\\", "/").replace(/^\.\//u, "");
+}
+
+function targetNeedsBrowserRuntime(target) {
+  const normalized = normalizeTargetPath(target);
+  if (!normalized) return false;
+  return (
+    GUI_BROWSER_RUNTIME_EXACT_TARGETS.has(normalized) ||
+    normalized.startsWith("packages/gui/") ||
+    normalized.startsWith("tools/gui-e2e/")
+  );
+}
+
+function parseBrowserRuntimeFlagValue(rawValue) {
+  const text = String(rawValue).trim();
+  if (text === "") return undefined;
+  if (/^(?:1|true|yes)$/iu.test(text)) return true;
+  if (/^(?:0|false|no)$/iu.test(text)) return false;
+  throw new Error(`invalid browser runtime option value: ${rawValue}`);
+}
+
+export function parseIsolatedDependencyArgs(argv = []) {
+  let explicitWithBrowserRuntime;
+  const targets = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--with-browser-runtime" || arg === "--with-runtime-downloads") {
+      explicitWithBrowserRuntime = true;
+      continue;
+    }
+    if (arg === "--without-browser-runtime") {
+      explicitWithBrowserRuntime = false;
+      continue;
+    }
+    if (arg === "--file" || arg === "--target" || arg === "--targets") {
+      const value = argv[++index];
+      if (value === undefined || value.startsWith("--")) {
+        throw new Error(`${arg} requires a value`);
+      }
+      for (const entry of value.split(",")) {
+        if (entry.trim()) targets.push(entry.trim());
+      }
+      continue;
+    }
+    if (arg.startsWith("--file=") || arg.startsWith("--target=") || arg.startsWith("--targets=")) {
+      const value = arg.slice(arg.indexOf("=") + 1);
+      for (const entry of value.split(",")) {
+        if (entry.trim()) targets.push(entry.trim());
+      }
+      continue;
+    }
+    throw new Error(`unknown isolated-test-dependencies option: ${arg}`);
+  }
+  return { explicitWithBrowserRuntime, targets };
+}
+
+export function browserRuntimeEnabled(options = {}) {
+  if (typeof options?.withBrowserRuntime === "boolean") {
+    return options.withBrowserRuntime;
+  }
+  const parsed = parseIsolatedDependencyArgs(Array.isArray(options?.argv) ? options.argv : []);
+  if (parsed.explicitWithBrowserRuntime !== undefined) {
+    return parsed.explicitWithBrowserRuntime;
+  }
+  const env = options?.env ?? {};
+  const envFlag = parseBrowserRuntimeFlagValue(
+    env.HARNESS_TEST_WITH_BROWSER_RUNTIME ?? env.HARNESS_ISOLATED_TEST_WITH_BROWSER_RUNTIME ?? "",
+  );
+  if (envFlag !== undefined) {
+    return envFlag;
+  }
+  const targets = [...(Array.isArray(options?.targets) ? options.targets : []), ...parsed.targets];
+  for (const envList of [env.HARNESS_TEST_TARGETS, env.HARNESS_ISOLATED_TEST_TARGETS, env.HARNESS_TEST_FILES]) {
+    if (typeof envList !== "string" || !envList.trim()) continue;
+    for (const entry of envList.split(/[\r\n,]+/u)) {
+      if (entry.trim()) targets.push(entry.trim());
+    }
+  }
+  return targets.some(targetNeedsBrowserRuntime);
+}
+
+export function dependencyInstallEnvironment(baseEnv = process.env, withBrowserRuntime = false) {
+  if (withBrowserRuntime) {
+    const next = { ...baseEnv };
+    delete next.ELECTRON_SKIP_BINARY_DOWNLOAD;
+    delete next.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD;
+    return next;
+  }
+  return {
+    ...baseEnv,
+    ELECTRON_SKIP_BINARY_DOWNLOAD: "1",
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
+  };
+}
 
 // This digest selects installation inputs; it is not a read-back integrity check.
-export function dependencyInputs(root, runtime, configuration) {
+export function dependencyInputs(root, runtime, configuration, options = {}) {
+  const withBrowserRuntime = browserRuntimeEnabled(options);
+  const runtimeDownloadMode = withBrowserRuntime ? RUNTIME_DOWNLOADS_WITH : RUNTIME_DOWNLOADS_WITHOUT;
   const lock = readFileSync(path.join(root, "package-lock.json"));
   const workspaces = Object.keys(JSON.parse(lock).packages).filter(
     (name) => name !== "" && !name.split("/").includes("node_modules"),
   );
   const hash = createHash("sha256")
-    .update(JSON.stringify([dependencyCacheFormat, runtime, configuration]))
+    .update(JSON.stringify([dependencyCacheFormat, runtimeDownloadMode, runtime, configuration]))
     .update(lock);
   for (const name of ["", ...workspaces].sort()) {
     hash.update(name).update(readFileSync(path.join(root, name, "package.json")));
   }
-  return { key: hash.digest("hex"), workspaces };
+  return { key: hash.digest("hex"), workspaces, runtimeDownloadMode };
 }
 
 export function treeBytes(root) {
@@ -93,21 +201,24 @@ function rebaseWorkspaceLinks(root, sourceRoot, destinationRoot) {
   }
 }
 
-function npm(root, args) {
+function npm(root, args, env = process.env) {
   execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", args, {
     cwd: root,
     stdio: "inherit",
     shell: process.platform === "win32",
+    env,
   });
 }
 
-function installRuntimeDownloads(root, runtimeRoot) {
+export function installRuntimeDownloads(root, runtimeRoot, options = {}) {
+  if (!options?.withBrowserRuntime) return false;
+  const downloadEnv = dependencyInstallEnvironment(options.env ?? process.env, true);
   const electronInstaller = path.join(root, "node_modules/electron/install.js");
   if (existsSync(electronInstaller)) {
     execFileSync(process.execPath, [electronInstaller], {
       cwd: root,
       stdio: "inherit",
-      env: { ...process.env, ELECTRON_CACHE: path.join(runtimeRoot, "electron") },
+      env: { ...downloadEnv, ELECTRON_CACHE: path.join(runtimeRoot, "electron") },
     });
   }
   const playwrightCli = path.join(root, "node_modules/playwright-core/cli.js");
@@ -115,20 +226,21 @@ function installRuntimeDownloads(root, runtimeRoot) {
     execFileSync(process.execPath, [playwrightCli, "install", "chromium"], {
       cwd: root,
       stdio: "inherit",
-      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: path.join(runtimeRoot, "playwright") },
+      env: { ...downloadEnv, PLAYWRIGHT_BROWSERS_PATH: path.join(runtimeRoot, "playwright") },
     });
   }
+  return true;
 }
 
-function rebuildWorkspaces(root, workspaces, install) {
+function rebuildWorkspaces(root, workspaces, install, env) {
   for (const name of workspaces) {
     const manifest = JSON.parse(readFileSync(path.join(root, name, "package.json")));
     for (const hook of ["preinstall", "install", "postinstall", "prepare"])
-      if (manifest.scripts?.[hook]) install(root, ["run", hook, "--workspace", name, "--ignore-scripts"]);
+      if (manifest.scripts?.[hook]) install(root, ["run", hook, "--workspace", name, "--ignore-scripts"], env);
   }
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json")));
   for (const hook of ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"])
-    if (manifest.scripts?.[hook]) install(root, ["run", hook, "--ignore-scripts"]);
+    if (manifest.scripts?.[hook]) install(root, ["run", hook, "--ignore-scripts"], env);
 }
 
 function publishedGenerationKey(current) {
@@ -142,11 +254,11 @@ function copyGenerationEntry(current, root, name) {
   copyDependencyTree(path.join(current, name), path.join(root, destination), current, root);
 }
 
-function prepareWorkspaceBuild(root, cacheRoot, dependencyKey, workspaces, install, lock, dependencyHit) {
+function prepareWorkspaceBuild(root, cacheRoot, dependencyKey, workspaces, install, lock, dependencyHit, installEnv) {
   // Git lists the snapshot inputs; hash their actual bytes, including unstaged edits.
   // This key replaces compilation, not installation or read-back validation.
   if (!existsSync(path.join(root, ".git"))) {
-    if (dependencyHit) rebuildWorkspaces(root, workspaces, install);
+    if (dependencyHit) rebuildWorkspaces(root, workspaces, install, installEnv);
     return;
   }
   const hash = createHash("sha256").update(dependencyKey);
@@ -171,7 +283,7 @@ function prepareWorkspaceBuild(root, cacheRoot, dependencyKey, workspaces, insta
     return;
   }
   lock.exec("COMMIT");
-  rebuildWorkspaces(root, workspaces, install);
+  rebuildWorkspaces(root, workspaces, install, installEnv);
 
   lock.exec("BEGIN IMMEDIATE");
   try {
@@ -199,12 +311,13 @@ function prepareWorkspaceBuild(root, cacheRoot, dependencyKey, workspaces, insta
   }
 }
 
-export function prepareDependencies(
-  root,
-  cacheRoot = process.env.HARNESS_TEST_DEPENDENCY_CACHE || path.join(homedir(), ".cache", "harness-test-dependencies"),
-  install = npm,
-) {
+export function prepareDependencies(root, cacheRoot, install = npm, options = {}) {
   const started = Date.now();
+  const baseEnv = options?.env ?? process.env;
+  const resolvedCacheRoot =
+    cacheRoot ?? (baseEnv.HARNESS_TEST_DEPENDENCY_CACHE || path.join(homedir(), ".cache", "harness-test-dependencies"));
+  const withBrowserRuntime = browserRuntimeEnabled({ ...options, env: baseEnv });
+  const installEnv = dependencyInstallEnvironment(baseEnv, withBrowserRuntime);
   const runtime = [
     process.platform,
     process.arch,
@@ -212,22 +325,26 @@ export function prepareDependencies(
     execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["--version"], {
       encoding: "utf8",
       shell: process.platform === "win32",
+      env: baseEnv,
     }).trim(),
   ];
   const configuration = execFileSync(process.platform === "win32" ? "npm.cmd" : "npm", ["config", "list", "--json"], {
     cwd: root,
     encoding: "utf8",
     shell: process.platform === "win32",
+    env: baseEnv,
   });
   // npm includes cwd/prefix in its effective config; they are run identity,
   // not dependency inputs. Registry, omit, script policy etc. remain in the key.
   const config = JSON.parse(configuration);
   delete config.prefix;
-  const { key, workspaces } = dependencyInputs(root, runtime, config);
-  mkdirSync(cacheRoot, { recursive: true });
-  const lock = new DatabaseSync(path.join(cacheRoot, "owner.sqlite"), { timeout: 300000 });
-  const current = path.join(cacheRoot, "current");
-  const pending = path.join(cacheRoot, "pending");
+  const { key, workspaces, runtimeDownloadMode } = dependencyInputs(root, runtime, config, {
+    withBrowserRuntime,
+  });
+  mkdirSync(resolvedCacheRoot, { recursive: true });
+  const lock = new DatabaseSync(path.join(resolvedCacheRoot, "owner.sqlite"), { timeout: 300000 });
+  const current = path.join(resolvedCacheRoot, "current");
+  const pending = path.join(resolvedCacheRoot, "pending");
   let hit;
   try {
     // The writer lock covers only the shared generation: restore, seed,
@@ -240,15 +357,17 @@ export function prepareDependencies(
     if (hit) {
       const roots = JSON.parse(readFileSync(path.join(current, "roots.json"), "utf8"));
       for (const name of roots) copyGenerationEntry(current, root, name);
-    } else if (existsSync(path.join(current, "runtime"))) {
+    } else if (withBrowserRuntime && existsSync(path.join(current, "runtime"))) {
       // Seed this run's downloads with the retained runtime so unchanged
       // browsers are not downloaded again.
       copyGenerationEntry(current, root, "runtime");
     }
     lock.exec("COMMIT");
     if (!hit) {
-      install(root, ["ci", "--no-audit", "--no-fund"]);
-      installRuntimeDownloads(root, path.join(root, ".test-runtime"));
+      install(root, ["ci", "--no-audit", "--no-fund"], installEnv);
+      if (withBrowserRuntime) {
+        installRuntimeDownloads(root, path.join(root, ".test-runtime"), { env: installEnv, withBrowserRuntime });
+      }
     }
     lock.exec("BEGIN IMMEDIATE");
     // Process death releases the lock; the next owner discards unpublished staging.
@@ -265,7 +384,7 @@ export function prepareDependencies(
       mkdirSync(path.join(pending, "runtime"), { recursive: true });
       if (existsSync(path.join(root, ".test-runtime")))
         copyDependencyTree(path.join(root, ".test-runtime"), path.join(pending, "runtime"), root, current);
-      else if (existsSync(path.join(current, "runtime")))
+      else if (withBrowserRuntime && existsSync(path.join(current, "runtime")))
         copyDependencyTree(path.join(current, "runtime"), path.join(pending, "runtime"), current, pending);
       const npmRoots = ["", ...workspaces]
         .map((name) => path.join(name, "node_modules"))
@@ -286,14 +405,14 @@ export function prepareDependencies(
       renameSync(pending, current);
     }
     lock.exec("COMMIT");
-    prepareWorkspaceBuild(root, cacheRoot, key, workspaces, install, lock, hit);
+    prepareWorkspaceBuild(root, resolvedCacheRoot, key, workspaces, install, lock, hit, installEnv);
   } finally {
     lock.close();
   }
   console.log(
-    `[test-isolation-dependencies] cache=${hit ? "hit" : "miss"} key=${key} duration_ms=${Date.now() - started}`,
+    `[test-isolation-dependencies] cache=${hit ? "hit" : "miss"} mode=${runtimeDownloadMode} key=${key} duration_ms=${Date.now() - started}`,
   );
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href)
-  prepareDependencies(process.cwd());
+  prepareDependencies(process.cwd(), undefined, npm, { argv: process.argv.slice(2), env: process.env });
