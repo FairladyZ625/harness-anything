@@ -135,7 +135,6 @@
     "typescript-eslint": "8.63.0"
   },
   "dependencies": {
-    "@tanstack/react-virtual": "^3.14.11",
     "effect": "3.22.5"
   },
   "overrides": {

@@ -48,12 +48,9 @@
     "package.json"
   ],
   "dependencies": {
-    "@effect/experimental": "0.60.0",
-    "@effect/platform": "0.96.2",
     "@harness-anything/daemon": "0.1.0",
     "@harness-anything/kernel": "0.1.0",
-    "@harness-anything/preset": "0.1.0",
-    "effect": "3.22.5"
+    "@harness-anything/preset": "0.1.0"
   },
   "optionalDependencies": {
     "@larksuiteoapi/node-sdk": "^1.77.0"
