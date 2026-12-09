@@ -249,13 +249,6 @@
         "order": 83
       },
       {
-        "candidateId": "action:tools:tools/gates/receipt-verify.mjs#signReceipt:567a8699abbecee9cd9c3fa9a200f5f6",
-        "route": "package-assets-build",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/crypto.d.ts#crypto.Hmac.update",
-        "order": 84
-      },
-      {
         "candidateId": "action:tools:tools/gates/render-task-pr-body.mjs#main:6f62f4bdac1e2fd81fd78d5f623e4e85",
         "route": "package-assets-build",
         "role": "technical-port",
