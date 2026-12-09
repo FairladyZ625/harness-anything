@@ -64,6 +64,7 @@ export function traceIndexDdl(
     return [
       ...helpers,
       addCol("ha_task_snapshots", "submission_commit_sha", `text GENERATED ALWAYS AS (${submissionExpr}) STORED`),
+      addCol("ha_task_snapshots", "latest_submission_commit_sha", "text"),
       addCol(
         "ha_task_snapshots",
         "external_commit_sha",
@@ -71,6 +72,8 @@ export function traceIndexDdl(
       ),
       `CREATE INDEX IF NOT EXISTS ha_task_snapshots_submission_commit ON ha_task_snapshots
         (tenant_id,project_id,policy_epoch,submission_commit_sha) WHERE submission_commit_sha IS NOT NULL`,
+      `CREATE INDEX IF NOT EXISTS ha_task_snapshots_latest_submission_commit ON ha_task_snapshots
+        (tenant_id,project_id,policy_epoch,latest_submission_commit_sha) WHERE latest_submission_commit_sha IS NOT NULL`,
       `CREATE INDEX IF NOT EXISTS ha_task_snapshots_external_commit ON ha_task_snapshots
         (tenant_id,project_id,policy_epoch,external_commit_sha) WHERE external_commit_sha IS NOT NULL`,
       addCol(
@@ -89,6 +92,7 @@ export function traceIndexDdl(
   return [
     ...helpers,
     addCol("ha_task_snapshots", "submission_commit_sha", "text"),
+    addCol("ha_task_snapshots", "latest_submission_commit_sha", "text"),
     addCol("ha_task_snapshots", "external_commit_sha", "text"),
     `CREATE OR REPLACE FUNCTION ha_task_trace_columns_sync() RETURNS trigger
       LANGUAGE plpgsql SET search_path FROM CURRENT AS $function$
@@ -105,6 +109,8 @@ export function traceIndexDdl(
     }),
     `CREATE INDEX IF NOT EXISTS ha_task_snapshots_submission_commit ON ha_task_snapshots
       (tenant_id,project_id,policy_epoch,submission_commit_sha) WHERE submission_commit_sha IS NOT NULL`,
+    `CREATE INDEX IF NOT EXISTS ha_task_snapshots_latest_submission_commit ON ha_task_snapshots
+      (tenant_id,project_id,policy_epoch,latest_submission_commit_sha) WHERE latest_submission_commit_sha IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS ha_task_snapshots_external_commit ON ha_task_snapshots
       (tenant_id,project_id,policy_epoch,external_commit_sha) WHERE external_commit_sha IS NOT NULL`,
     addCol("ha_decisions", "applies_modules", "text[]"),

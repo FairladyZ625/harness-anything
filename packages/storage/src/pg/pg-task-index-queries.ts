@@ -134,7 +134,15 @@ export function pgTaskIndexQueries(
     readForTaskContractMigration: source.read,
     readTaskIdsForTaskContractMigration: () =>
       read(async (client) => (await rows(client)).map(({ task_id }) => task_id)),
-    readTaskExists: (id) => read(async (client) => (await rows(client, "task_id=$5", [id])).length > 0),
+    readTaskExists: (id) =>
+      read(async (client) => {
+        const result = await client.query<{ readonly present: number }>(
+          `SELECT 1 AS present FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2
+           AND policy_epoch=$3${readerVisibility} AND task_id=$5 LIMIT 1`,
+          [...parameters, id],
+        );
+        return result.rows.length > 0;
+      }),
     readTaskByIdempotencyKey: (key) =>
       read(async (client) => {
         const row = (await rows(client, "snapshot #>>'{task,metadata,idempotencyKey}'=$5", [key]))[0];
@@ -196,7 +204,7 @@ export function pgTaskIndexQueries(
         if (query.submissionCommitShas !== undefined) {
           values.push(query.submissionCommitShas);
           where.push(
-            `(submission_commit_sha=ANY($${values.length}::text[]) OR external_commit_sha=ANY($${values.length}::text[]))`,
+            `(latest_submission_commit_sha=ANY($${values.length}::text[]) OR submission_commit_sha=ANY($${values.length}::text[]) OR external_commit_sha=ANY($${values.length}::text[]))`,
           );
         }
         if (query.changedAfterRevision !== undefined) {
@@ -275,7 +283,7 @@ export function pgTaskIndexQueries(
         >(
           `SELECT task_id,task_title,task_status,task_pinned,parent_task_id,task_work_kind,task_risk_tier,
              task_urgency,task_class,task_superseded_by,task_package_disposition,package_path,updated_at::text,
-             ${query.submissionCommitShas === undefined ? "" : "submission_commit_sha,external_commit_sha,"}
+             ${query.submissionCommitShas === undefined ? "" : "COALESCE(latest_submission_commit_sha,submission_commit_sha) AS submission_commit_sha,external_commit_sha,"}
              ${presentation} AS presentation_status${attribution} FROM ha_task_snapshots
              WHERE ${where.join(" AND ")} ORDER BY task_id
              ${pageSize === null ? "" : `LIMIT $${values.length}`}`,

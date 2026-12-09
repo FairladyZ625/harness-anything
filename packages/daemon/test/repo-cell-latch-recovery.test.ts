@@ -44,7 +44,7 @@ import {
 import { openWriterSupervisor, type WriterSupervisor } from "../src/daemon-host/writer-supervisor.ts";
 import type { RepoWriterStatusV1 } from "../src/daemon-host/repo-writer-protocol.ts";
 import { openRepoWriterCell } from "../src/daemon-host/repo-cell-open.ts";
-import { projectedTaskIds } from "../src/daemon-host/repo-cell-receipts.ts";
+import { projectedTaskExists } from "../src/daemon-host/repo-cell-receipts.ts";
 import { cellCodedError } from "../src/daemon-host/repo-cell-errors.ts";
 import { recoveryCommandPolicy } from "../src/daemon-host/recovery-state.ts";
 import { enqueueRuntimePublication } from "../src/daemon-host/runtime-publication-queue.ts";
@@ -74,46 +74,50 @@ test("runtime session commits reject denied authorization before touching the st
   assert.equal(appends, 0);
 });
 
-test("task identity lookup serves the projection's rows when it is caught up", () => {
-  const reads = { count: 0 },
+test("task identity lookup uses O(1) point existence check when the projection is caught up", () => {
+  const calls: string[] = [],
     cell = {
-      knownTaskIds: null,
       projection: {
-        list: () => {
-          reads.count += 1;
-          return { watermark: 4, sourceRevision: 4, rows: [{ taskId: "task-projected" }] };
+        readCut: () => ({ watermark: 4, sourceRevision: 4 }),
+        readTaskExists: (taskId: string) => {
+          calls.push(taskId);
+          return taskId === "task-projected";
         },
       },
       cellCodedError,
     };
-  assert.deepEqual([...projectedTaskIds(cell)], ["task-projected"]);
-  assert.deepEqual([...projectedTaskIds(cell)], ["task-projected"]);
-  assert.equal(reads.count, 1);
+  assert.equal(projectedTaskExists(cell, "task-projected"), true);
+  assert.equal(projectedTaskExists(cell, "task-missing"), false);
+  assert.deepEqual(calls, ["task-projected", "task-missing"]);
 });
 
-test("task identity lookup fails closed while the projection lags", () => {
-  const reads = { count: 0 },
-    cell = {
-      knownTaskIds: null,
-      projection: {
-        list: () => {
-          reads.count += 1;
-          return { watermark: 2, sourceRevision: 4, rows: [{ taskId: "task-projected" }] };
-        },
+test("task identity lookup fails closed while the projection lags without querying existence", () => {
+  let cutReads = 0,
+    existsReads = 0;
+  const cell = {
+    projection: {
+      readCut: () => {
+        cutReads += 1;
+        return { watermark: 2, sourceRevision: 4 };
       },
-      cellCodedError,
-    };
-  // A lagging projection must not hand task_exists an under-populated (or empty) identity set.
+      readTaskExists: () => {
+        existsReads += 1;
+        return true;
+      },
+    },
+    cellCodedError,
+  };
+  // A lagging projection must fail closed rather than risking a false negative or stale hit.
   for (const attempt of [1, 2]) {
     assert.throws(
-      () => projectedTaskIds(cell),
+      () => projectedTaskExists(cell, "task-projected"),
       (error: Error & { code?: string }) =>
         error.code === "content_not_ready" && /watermark 2, source revision 4/u.test(error.message),
       `attempt ${String(attempt)}`,
     );
   }
-  assert.equal(cell.knownTaskIds, null);
-  assert.equal(reads.count, 2);
+  assert.equal(cutReads, 2);
+  assert.equal(existsReads, 0);
 });
 
 test("projection recovery names and carries the reachable rebuild command", () => {

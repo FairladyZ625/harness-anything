@@ -15,7 +15,7 @@ import { daemonCliBinDirectory } from "../src/daemon-host/runtime-spawn-context.
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { createUnixSocketTransportServer } from "../src/daemon-host/transport/unix-socket.ts";
 import { cellCodedError } from "../src/daemon-host/repo-cell-errors.ts";
-import { projectedTaskIds } from "../src/daemon-host/repo-cell-receipts.ts";
+import { projectedTaskExists } from "../src/daemon-host/repo-cell-receipts.ts";
 import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import {
@@ -566,19 +566,23 @@ test("daemon ingress preserves executor-scoped task-bound runtime spawn", { time
       }
     });
     await t.test("a lagging task identity projection rejects without scanning canonical batches", () => {
+      let existsReads = 0;
       const cell = {
-        knownTaskIds: null,
         projection: {
-          list: () => ({ watermark: 2, sourceRevision: 3, rows: [{ taskId: "task-projected" }] }),
+          readCut: () => ({ watermark: 2, sourceRevision: 3 }),
+          readTaskExists: () => {
+            existsReads += 1;
+            return true;
+          },
         },
         cellCodedError,
       };
       assert.throws(
-        () => projectedTaskIds(cell),
+        () => projectedTaskExists(cell, "task-projected"),
         (error: Error & { readonly code?: string }) =>
           error.code === "content_not_ready" && /watermark 2, source revision 3/u.test(error.message),
       );
-      assert.equal(cell.knownTaskIds, null);
+      assert.equal(existsReads, 0);
     });
     await t.test("a worker cannot replace its relay with the private daemon endpoint", async () => {
       const scratchUserRoot = path.join(parent, "isolated-user");

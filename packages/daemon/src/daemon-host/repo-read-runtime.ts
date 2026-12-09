@@ -286,8 +286,7 @@ export function makeRepoReadRuntime(
       unsupportedWrite = (): never => {
         throw cellCodedError("repo_unavailable", "A query-only RepoCell reader cannot start writer work.");
       };
-    let actionRuntimes: EntityActionCatalogRuntimes = Object.freeze({}),
-      knownTaskIds: Set<string> | null = null;
+    let actionRuntimes: EntityActionCatalogRuntimes = Object.freeze({});
     const runtimeReads = repositoryRuntimeReads(writableProjection, readStore, input.now, input.rootDir),
       now = input.now ?? (() => new Date().toISOString());
     const runtimeSpawner: RepoCellRuntimeContext["runtimeSpawner"] = {
@@ -342,10 +341,6 @@ export function makeRepoReadRuntime(
         }),
         getRecoveryUncertain: () => writerStatus?.state === "unavailable",
         setRecoveryUncertain: unsupportedWrite,
-        getKnownTaskIds: () => knownTaskIds,
-        setKnownTaskIds: (value) => {
-          knownTaskIds = value;
-        },
       }),
       runtimeContext = Object.assign(actionContext, {
         mode: input.mode ?? "local",

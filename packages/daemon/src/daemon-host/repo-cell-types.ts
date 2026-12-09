@@ -65,7 +65,7 @@ import type { createTaskId, operationId, proofFor, receiptProof, withoutDryRun }
 import type {
   canonicalSettlement as canonicalSettlementImpl,
   progressReceipt as progressReceiptImpl,
-  projectedTaskIds as projectedTaskIdsImpl,
+  projectedTaskExists as projectedTaskExistsImpl,
   receiptForOperation as receiptForOperationImpl,
 } from "./repo-cell-receipts.ts";
 import type { legacyReviewLint } from "./repo-cell-review-lint.ts";
@@ -709,7 +709,7 @@ export interface RepoCellActionContext extends TaskQueryCell {
   readonly readDispatchLiveEntries: (taskIds: readonly string[]) => readonly TaskLiveDispatchEntry[];
   readonly withoutDryRun: typeof withoutDryRun;
   readonly previewResult: Bound<typeof previewResultImpl>;
-  readonly projectedTaskIds: Bound<typeof projectedTaskIdsImpl>;
+  readonly projectedTaskExists: Bound<typeof projectedTaskExistsImpl>;
   readonly wipSnapshotEntries: Bound<typeof wipSnapshotEntriesImpl>;
   readonly legacyReviewLint: typeof legacyReviewLint;
   readonly cellStringList: typeof cellStringList;
@@ -737,7 +737,6 @@ export interface RepoCellActionContext extends TaskQueryCell {
     readonly outcome: string;
     readonly hasRuling: boolean;
   }) => boolean;
-  knownTaskIds: Set<string> | null;
 }
 
 export interface RepoCellRuntimeContext extends RepoCellActionContext {

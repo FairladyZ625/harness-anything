@@ -19,14 +19,13 @@ export function publicPublication(value: Pick<CanonicalEventAppendReceipt, "comm
   return { commitSha: value.commitSha?.sha ?? null, cut: value.cut };
 }
 
-export interface ProjectedTaskIdsContext {
-  knownTaskIds: Set<string> | null;
+export interface ProjectedTaskExistsContext {
   readonly projection: {
-    readonly list: () => {
+    readonly readCut: () => {
       readonly watermark: number;
       readonly sourceRevision: number;
-      readonly rows: readonly { readonly taskId: string }[];
     };
+    readonly readTaskExists: (taskId: string) => boolean;
   };
   readonly cellCodedError: typeof cellCodedError;
 }
@@ -205,20 +204,17 @@ export function canonicalSettlement(
       };
 }
 
-export function projectedTaskIds(cell: ProjectedTaskIdsContext): Set<string> {
-  if (cell.knownTaskIds) return cell.knownTaskIds;
-  const read = cell.projection.list();
+export function projectedTaskExists(cell: ProjectedTaskExistsContext, taskId: string): boolean {
+  const cut = cell.projection.readCut();
   // Writers apply their own projection synchronously while the queue is held, so a lagging cut cannot
-  // catch up by waiting or by scanning the store: task_exists must fail closed instead.
-  if (read.watermark !== read.sourceRevision)
+  // catch up by waiting or by scanning the store: task existence must fail closed instead.
+  if (cut.watermark !== cut.sourceRevision)
     throw cell.cellCodedError(
       "content_not_ready",
-      `Task identity projection is behind the canonical event stream: watermark ${String(read.watermark)}, ` +
-        `source revision ${String(read.sourceRevision)}. Run ha daemon projection rebuild, then retry.`,
+      `Task identity projection is behind the canonical event stream: watermark ${String(cut.watermark)}, ` +
+        `source revision ${String(cut.sourceRevision)}. Run ha daemon projection rebuild, then retry.`,
     );
-  const taskIds = new Set(read.rows.map(({ taskId }: { readonly taskId: string }) => taskId));
-  cell.knownTaskIds = taskIds;
-  return taskIds;
+  return cell.projection.readTaskExists(taskId);
 }
 
 export function progressReceipt(

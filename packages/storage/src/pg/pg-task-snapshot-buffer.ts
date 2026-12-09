@@ -18,6 +18,7 @@ export interface PgBufferedTaskSnapshotRow {
   readonly createdAt: string | null;
   readonly completedAt: string | null;
   readonly updatedAt: string;
+  readonly latestSubmissionCommitSha: string | null;
 }
 
 export interface PgTaskSnapshotWrite {
@@ -27,6 +28,7 @@ export interface PgTaskSnapshotWrite {
   /** `JSON.stringify(snapshot)`, as bound to the `::jsonb` parameter. */
   readonly snapshot: string;
   readonly occurredAt: string;
+  readonly latestSubmissionCommitSha?: string | null;
 }
 
 export interface PgTaskEventWrite {
@@ -46,6 +48,7 @@ const COLUMNS = [
   ["created_at", "timestamptz"],
   ["completed_at", "timestamptz"],
   ["updated_at", "timestamptz"],
+  ["latest_submission_commit_sha", "text"],
 ] as const;
 
 function columnValues(row: PgBufferedTaskSnapshotRow): unknown[] {
@@ -60,6 +63,7 @@ function columnValues(row: PgBufferedTaskSnapshotRow): unknown[] {
     row.createdAt,
     row.completedAt,
     row.updatedAt,
+    row.latestSubmissionCommitSha,
   ];
 }
 
@@ -140,9 +144,10 @@ export class PgTaskSnapshotBuffer {
         readonly created_at: string | null;
         readonly completed_at: string | null;
         readonly updated_at: string;
+        readonly latest_submission_commit_sha: string | null;
       }>(
         `SELECT readers, workspace_revision::text, snapshot::text, raw_lease::text, package_path, generation,
-                created_at::text, completed_at::text, updated_at::text
+                created_at::text, completed_at::text, updated_at::text, latest_submission_commit_sha
          FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND task_id=$4`,
         [this.tenantId, this.projectId, this.policyEpoch, taskId],
       )
@@ -159,6 +164,7 @@ export class PgTaskSnapshotBuffer {
       createdAt: stored.created_at,
       completedAt: stored.completed_at,
       updatedAt: stored.updated_at,
+      latestSubmissionCommitSha: stored.latest_submission_commit_sha,
     };
     this.rows.set(taskId, row);
     return row;
@@ -200,6 +206,7 @@ export class PgTaskSnapshotBuffer {
         createdAt: write.occurredAt,
         completedAt: write.completed ? write.occurredAt : null,
         updatedAt: write.occurredAt,
+        latestSubmissionCommitSha: write.latestSubmissionCommitSha ?? null,
       });
       return;
     }
@@ -215,6 +222,8 @@ export class PgTaskSnapshotBuffer {
       createdAt: old.createdAt ?? write.occurredAt,
       completedAt: old.completedAt ?? (write.completed ? write.occurredAt : null),
       updatedAt: write.occurredAt,
+      latestSubmissionCommitSha:
+        write.latestSubmissionCommitSha === undefined ? old.latestSubmissionCommitSha : write.latestSubmissionCommitSha,
     });
   }
 
@@ -240,6 +249,7 @@ export class PgTaskSnapshotBuffer {
         createdAt: write.createdAt,
         completedAt: null,
         updatedAt: write.occurredAt,
+        latestSubmissionCommitSha: write.latestSubmissionCommitSha ?? null,
       });
       return;
     }
@@ -253,6 +263,8 @@ export class PgTaskSnapshotBuffer {
       // The v1 statement COALESCEs creation time; the v0 statement leaves it untouched.
       createdAt: write.generation === "v1" ? (old.createdAt ?? write.createdAt) : old.createdAt,
       updatedAt: write.occurredAt,
+      latestSubmissionCommitSha:
+        write.latestSubmissionCommitSha === undefined ? old.latestSubmissionCommitSha : write.latestSubmissionCommitSha,
     });
   }
 
@@ -266,6 +278,8 @@ export class PgTaskSnapshotBuffer {
       workspaceRevision: write.workspaceRevision,
       snapshot: write.snapshot,
       updatedAt: write.occurredAt,
+      latestSubmissionCommitSha:
+        write.latestSubmissionCommitSha === undefined ? old.latestSubmissionCommitSha : write.latestSubmissionCommitSha,
     });
   }
 

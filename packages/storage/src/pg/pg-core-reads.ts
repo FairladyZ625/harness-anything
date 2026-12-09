@@ -20,6 +20,7 @@ import { pgTaskAttributionColumns, readCutInTransaction } from "./pg-event-queri
 import { checkedPageLimit } from "./pg-query-page.ts";
 import { readRelationsInTransaction } from "./pg-relation-queries.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
+import { mergeTaskSnapshotExecutionsAndReviews, readPgTaskExecutionsAndReviews } from "./pg-task-snapshot-hydration.ts";
 import { presentationStatusSql, readScopedTaskIds } from "./pg-task-index-queries.ts";
 import { assertPgTaskParentIndexReady } from "./pg-task-parent-index.ts";
 import type { PgProjectionCut, PgTaskProjectionSourceOptions } from "./pg-task-source.ts";
@@ -42,10 +43,6 @@ function presentSnapshot(snapshot: TaskLifecycleSnapshot, status: string): TaskL
   return { ...snapshot, task: { ...snapshot.task, status: status as typeof snapshot.task.status } };
 }
 
-function compareCodePoint(left: string, right: string): number {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
 function toIsoTimestamp(value: string): string {
   const timestamp = new Date(value);
   if (Number.isNaN(timestamp.valueOf())) throw new Error(`invalid PostgreSQL projection timestamp: ${value}`);
@@ -60,38 +57,40 @@ async function hydrateSnapshots(
   decisionRelationsOnly = false,
 ): Promise<readonly TaskLifecycleSnapshot[]> {
   if (!snapshots.length) return [];
+  const taskIds = snapshots.flatMap(({ task }) => (task ? [task.taskId] : [])),
+    readers = [...(scope.readers ?? [])],
+    subtable = await readPgTaskExecutionsAndReviews(client, scope, taskIds, readers);
   const relations: Awaited<ReturnType<typeof readRelationsInTransaction>>[number][] = [];
   if (decisionRelationsOnly) {
     // The relation reader expands this target set into parameterized lateral index seeks. This
     // keeps heap visits bounded by requested targets without issuing one round-trip per task.
     relations.push(
-      ...(await readRelationsInTransaction(client, scope, [...(scope.readers ?? [])], {
-        targets: snapshots.flatMap(({ task }) => (task ? [`task/${task.taskId}`] : [])),
+      ...(await readRelationsInTransaction(client, scope, readers, {
+        targets: taskIds.map((taskId) => `task/${taskId}`),
         sourceRoot: "decision/",
         relationType: "derives",
       })),
     );
   } else
     relations.push(
-      ...(await readRelationsInTransaction(client, scope, [...(scope.readers ?? [])], {
-        targets: snapshots.flatMap(({ task }) => (task ? [`task/${task.taskId}`] : [])),
+      ...(await readRelationsInTransaction(client, scope, readers, {
+        targets: taskIds.map((taskId) => `task/${taskId}`),
       })),
     );
   return snapshots.map((snapshot) => {
-    const effective = effectiveLeaseValue(snapshot.lease, now),
+    const taskId = snapshot.task?.taskId,
+      merged = mergeTaskSnapshotExecutionsAndReviews(
+        snapshot,
+        taskId === undefined ? [] : (subtable.executionsByTask.get(taskId) ?? []),
+        taskId === undefined ? [] : (subtable.reviewsByTask.get(taskId) ?? []),
+      ),
+      effective = effectiveLeaseValue(merged.lease, now),
       lease = effective?.phase === "released" ? null : effective;
     return {
-      ...snapshot,
-      executions: [...snapshot.executions].sort(
-        (a, b) =>
-          a.iteration - b.iteration ||
-          compareCodePoint(a.claimedAt, b.claimedAt) ||
-          compareCodePoint(a.executionId, b.executionId),
-      ),
-      reviews: [...snapshot.reviews].sort((a, b) => compareCodePoint(a.reviewId, b.reviewId)),
+      ...merged,
       lease,
       decisionRelations: relations
-        .filter((relation) => relation.targetRef === `task/${snapshot.task?.taskId}`)
+        .filter((relation) => relation.targetRef === `task/${taskId}`)
         .map(({ relationId, sourceRef, targetRef, relationType, state, strength, freshness }) => ({
           relationId,
           sourceRef,
@@ -214,7 +213,7 @@ export function pgCoreReadQueries(options: PgTaskProjectionSourceOptions): PgCor
         if (query.submissionCommitShas !== undefined) {
           values.push(query.submissionCommitShas);
           where.push(
-            `(submission_commit_sha = ANY($${values.length}::text[]) OR external_commit_sha = ANY($${values.length}::text[]))`,
+            `(latest_submission_commit_sha = ANY($${values.length}::text[]) OR submission_commit_sha = ANY($${values.length}::text[]) OR external_commit_sha = ANY($${values.length}::text[]))`,
           );
         }
         if (query.changedAfterRevision !== undefined) {
