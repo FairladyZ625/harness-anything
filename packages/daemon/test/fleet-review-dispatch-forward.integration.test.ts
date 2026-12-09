@@ -336,9 +336,9 @@ test(
               runtimeSessionId: spawnReceipt.runtimeSessionId,
             }
           : null,
-      secondExecution = candidate?.executionId ?? null;
+      returnedExecutionId = candidate?.executionId ?? null;
     assert.deepEqual(reworkFailures, [], "remote-edge reason, selected worker, and task-id steer must all work");
-    assert.ok(spawned && secondExecution);
+    assert.ok(spawned && returnedExecutionId);
     await waitForDurableCondition(() => launches.some((launch) => launch.dispatchId === spawned.dispatchId));
     const launchCount = launches.length;
     await assert.rejects(
@@ -362,6 +362,10 @@ test(
     const workerCredential = launches.find((launch) => launch.dispatchId === spawned.dispatchId)?.env
       .HARNESS_EXECUTION_CREDENTIAL;
     assert.ok(workerCredential, "the rework worker must receive an execution credential");
+    const workerPrincipal = readRuntimeExecutionPrincipal(edge.edgeRoot, workerCredential),
+      secondExecution = workerPrincipal?.executionId;
+    assert.equal(workerPrincipal?.taskId, taskId);
+    assert.ok(secondExecution, "the dispatched runtime identity names the current rework execution");
     // Select the intended reviewer before submit can automatically claim its review seat.
     const edgeReviewer = await f.host.run(
       "lease-repo",
