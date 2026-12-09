@@ -1034,7 +1034,13 @@ test(
     assert.equal(git(edgeRoot, "status", "--porcelain"), "");
     const matchingHandoff = await claimUnknownHandoff();
     assert.equal(matchingHandoff.code, "runtime_handoff_owner_mismatch", JSON.stringify(matchingHandoff));
-    git(edgeRoot, "remote", "set-url", "--push", "origin", path.join(fixture.root, "wrong-push.git"));
+    const wrongPushSource = path.join(fixture.root, "wrong-push-source"),
+      wrongPush = path.join(fixture.root, "wrong-push.git");
+    mkdirSync(wrongPushSource);
+    initRepo(wrongPushSource);
+    git(fixture.root, "clone", "--bare", "-q", wrongPushSource, wrongPush);
+    git(wrongPush, "symbolic-ref", "HEAD", "refs/heads/main");
+    git(edgeRoot, "remote", "set-url", "--push", "origin", wrongPush);
     await assert.rejects(claimUnknownHandoff(), { code: "edge_push_url_mismatch" });
     git(edgeRoot, "config", "--unset-all", "remote.origin.pushurl");
     await assert.rejects(
