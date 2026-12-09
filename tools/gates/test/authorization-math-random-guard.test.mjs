@@ -18,13 +18,20 @@ test("packages/authorization/src/** rejects Math.random() in builtin and keycloa
     "packages/authorization/src/builtin/probe.ts",
     "packages/authorization/src/keycloak/probe.ts",
   ]) {
-    const messages = await lintAuthorization(
-      "export const code = Math.floor(100000 + Math.random() * 900000);",
-      filePath,
-    );
-    const restricted = messages.filter((message) => message.ruleId === "no-restricted-properties");
-    assert.equal(restricted.length, 1, `${filePath}: ${JSON.stringify(messages)}`);
-    assert.match(restricted[0].message, /node:crypto/u);
+    for (const randomExpression of ["Math.random()", "globalThis.Math.random()"]) {
+      const messages = await lintAuthorization(
+        `export const code = Math.floor(100000 + ${randomExpression} * 900000);`,
+        filePath,
+      );
+      const restricted = messages.filter((message) => message.ruleId === "no-restricted-properties");
+      const globalThisRestricted = messages.filter((message) => message.ruleId === "no-restricted-syntax");
+      assert.equal(
+        restricted.length + globalThisRestricted.length,
+        1,
+        `${filePath} ${randomExpression}: ${JSON.stringify(messages)}`,
+      );
+      assert.match((restricted[0] ?? globalThisRestricted[0]).message, /node:crypto/u);
+    }
   }
 });
 
@@ -46,12 +53,27 @@ test("packages/authorization/src/builtin allows node:crypto CSPRNG and preserves
 });
 
 test("managed-artifact-download retry backoff jitter exemption stays scoped to that file", async () => {
-  const messages = await lintAuthorization(
-    "export const jitter = () => Math.random();",
+  const directMathMessages = await lintAuthorization(
+    "// eslint-disable-next-line no-restricted-properties -- retry jitter only\nexport const jitter = () => Math.random();",
     "packages/authorization/src/keycloak/managed-artifact-download.ts",
   );
-  assert.deepEqual(
-    messages.filter((message) => message.ruleId === "no-restricted-properties"),
-    [],
+  assert.deepEqual(directMathMessages, []);
+
+  const globalThisMessages = await lintAuthorization(
+    "// eslint-disable-next-line no-restricted-properties -- retry jitter only\nexport const jitter = () => globalThis.Math.random();",
+    "packages/authorization/src/keycloak/managed-artifact-download.ts",
   );
+  assert.ok(globalThisMessages.some((message) => message.ruleId === "no-restricted-syntax"));
+
+  for (const randomExpression of ["Math.random()", "globalThis.Math.random()"]) {
+    const messages = await lintAuthorization(
+      `export const jitter = () => ${randomExpression};`,
+      "packages/authorization/src/keycloak/managed-rbac-service.ts",
+    );
+    assert.ok(
+      messages.some(
+        (message) => message.ruleId === "no-restricted-properties" || message.ruleId === "no-restricted-syntax",
+      ),
+    );
+  }
 });

@@ -326,8 +326,17 @@ export default tseslint.config(
   },
   {
     files: ["packages/authorization/src/**/*.{ts,tsx,js,mjs}"],
-    ignores: ["packages/authorization/src/keycloak/managed-artifact-download.ts"],
     rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...packageSyntaxRestrictions,
+        {
+          selector:
+            "CallExpression[callee.object.object.name='globalThis'][callee.object.property.name='Math'][callee.property.name='random']",
+          message:
+            "Use node:crypto CSPRNG (randomInt/randomBytes) instead of globalThis.Math.random() in authorization source.",
+        },
+      ],
       "no-restricted-properties": [
         "error",
         {

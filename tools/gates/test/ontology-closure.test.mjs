@@ -138,7 +138,8 @@ test("daemon host migration and observation slice has zero frozen ontology debt"
   // task_7dbdbb6423729f9254710e0f4e tracks concurrent auto-dispatches in inFlight/tracks sets and per-candidate
   // dispatch controllers (179 -> 186 actions).
   // Connection-log aggregation registers appendRequest and summary map effects (186 -> 188 actions).
-  assert.equal(classified.filter((row) => row.category === "action").length, 188);
+  // Native createHash/createHmac update calls are not business effects (188 -> 185).
+  assert.equal(classified.filter((row) => row.category === "action").length, 185);
   // origin/main@431ef7e053 adds two Resident CEO session policy sources (58 -> 60).
   assert.equal(classified.filter((row) => row.category === "policy").length, 60);
   assertRegistered(classified); // Includes the node-local replica settlement branch.
@@ -202,7 +203,8 @@ test("daemon domain service actions and policies are closed under the shared ont
   // dec_A7A88E2079CA1DE548234A6CC3 PR 3 deletes the 14 legacy JSON-Oracle squad execution engine files, removing 11 registered `squad-*.ts` domain actions.
   // PR #4966 adds one registered daemon action to the ontology closure.
   // PR #5046 adds one registered RepoCellContinuationWrite action (`raiseSubmissionCircuitBreakerAwait`).
-  assert.equal(actions.length, 157);
+  // Native createHash/createHmac update calls are not business effects (157 -> 136).
+  assert.equal(actions.length, 136);
   // CH1 closes migration debt, while later registered policies may grow the live set.
   assert.ok(policies.length >= 126, "all 126 migrated policy sources remain represented");
   assert.deepEqual(
@@ -712,6 +714,18 @@ test("identity ignores comments, blank lines, CRLF and quotes but preserves chan
   const jsx = "dispatch(<Confirm>approve\nrequest</Confirm>);";
   const jsxIds = (body) => scanOntologyText(file.replace(/\.ts$/u, ".tsx"), body).map((row) => row.id);
   assert.deepEqual(jsxIds(jsx), jsxIds(jsx.replaceAll("\n", "\r\n")));
+});
+
+test("native crypto createHash and createHmac update calls are excluded from business effect candidates", () => {
+  const candidates = scanOntologyText(
+    "packages/application/src/queries/token-usage-detail-read.ts",
+    'import { createHash, createHmac } from "node:crypto";\n' +
+      'const digest = createHash("sha256").update("payload").digest();\n' +
+      'const signature = createHmac("sha256", key).update("payload").digest();\n' +
+      'const document = writer.update("entity", value);',
+  );
+  assert.equal(candidates.filter((candidate) => candidate.kind === "effect-call").length, 1);
+  assert.equal(candidates.find((candidate) => candidate.kind === "effect-call")?.name, "update");
 });
 
 // CH1 / review F1: every semantic text token must survive the normalized AST identity.
