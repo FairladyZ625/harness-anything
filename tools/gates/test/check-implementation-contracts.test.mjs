@@ -218,8 +218,8 @@ test("implementation gate rejects passing agent.role directly into agentRoleProm
     const missionPath = path.join(fixture, "packages/daemon/src/daemon-host/runtime-spawn-mission.ts");
     const original = readFileSync(missionPath, "utf8");
     const reverted = original.replace(
-      "agentRolePrompt(dispatchRole, agent.hostAccess, outputShape)",
-      "agentRolePrompt(agent.role, agent.hostAccess, outputShape)",
+      "agentRolePrompt(dispatchRole, agent.hostAccess, outputShape, hostingProvider)",
+      "agentRolePrompt(agent.role, agent.hostAccess, outputShape, hostingProvider)",
     );
     assert.notEqual(reverted, original);
     writeFileSync(missionPath, reverted);
