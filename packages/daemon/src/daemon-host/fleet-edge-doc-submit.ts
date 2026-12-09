@@ -1,5 +1,8 @@
-import { documentPath } from "@harness-anything/kernel";
+import path from "node:path";
+import { documentPath, resolveHarnessLayout } from "@harness-anything/kernel";
 import { withWorkspaceDocumentPaths } from "./doc-sync-command-actions.ts";
+import { formatShellCommand } from "./shell-command-text.ts";
+import { worktreeAuthoredRelative } from "./worktree-setup.ts";
 import { directPaths } from "./doc-sync-details.ts";
 import { workspacePathOf } from "./doc-sync-settlement.ts";
 import {
@@ -120,7 +123,12 @@ export async function runFleetEdgeDocSubmit(input: FleetEdgeDocSubmitInput): Pro
   const taskFolders = new Set(selectedPaths.map((logical) => /^tasks\/([^/]+)\//u.exec(logical)?.[1] ?? null)),
     [onlyFolder] = taskFolders,
     indexPath = taskFolders.size === 1 && onlyFolder !== null ? `tasks/${onlyFolder}/INDEX.md` : null,
-    entryPaths = indexPath === null ? selectedPaths : [...new Set([...selectedPaths, indexPath])],
+    entryPaths = [
+      ...selectedPaths,
+      ...Array.from(taskFolders, (folder) => folder && `tasks/${folder}/INDEX.md`).filter(
+        (value): value is string => value !== null,
+      ),
+    ],
     view = locateFleetMirrorView(payload.viewRoot, payload.repoId, payload.nodeId, { entryPaths });
   if (!view) throw createError("mirror_missing", "Edge replica view is not materialized.");
 
@@ -238,9 +246,36 @@ async function submitScannedChanges(options: {
   }
   const receipt =
     workspaceCoordinate && center.receipt ? localizeDocReceipt(center.receipt, toWorkspace) : center.receipt;
+  const next =
+    center.code === "task_docs_require_task_command"
+      ? changes.flatMap((change) => {
+          const match = /^(tasks\/[^/]+)\/(artifacts\/.+)$/u.exec(change.path);
+          if (!match || change.baseBlobSha256 !== null) return [];
+          const owner = effectiveTaskId ?? readTaskIdFromIndex(options.view, `${match[1]}/INDEX.md`);
+          if (!owner) return [];
+          const source = change.worktreeRoot
+            ? path.join(change.worktreeRoot, worktreeAuthoredRelative(resolveHarnessLayout(workspaceRoot)), change.path)
+            : workspacePathOf({ rootDir: workspaceRoot, workspaceCoordinate: true })(change.path);
+          return [
+            {
+              command: formatShellCommand("ha", [
+                "task",
+                "artifact",
+                "add",
+                owner,
+                "--source",
+                source,
+                "--destination",
+                match[2]!,
+              ]),
+            },
+          ];
+        })
+      : [];
   return {
     ...center,
     ...(receipt ?? {}),
+    ...(next.length ? { next } : {}),
     schema: "command-receipt/v2",
     command: action.kind,
     ok: center.outcome === "applied" || center.outcome === "no_changes",

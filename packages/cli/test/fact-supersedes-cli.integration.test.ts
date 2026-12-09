@@ -320,7 +320,7 @@ test("semantic sources and agent execution cross the daemon before transport-bou
       "--source",
       "artifact.md",
       "--destination",
-      `${sourceTaskCreated.workspacePackagePath}/artifacts/proof.md`,
+      "artifacts/proof.md",
     ]).outcome,
     "applied",
   );

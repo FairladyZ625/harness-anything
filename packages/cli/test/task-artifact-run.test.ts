@@ -109,7 +109,7 @@ test("task artifact add selects exactly one input source", () => {
       "--source",
       "proof.txt",
       "--destination",
-      "harness/tasks/task-proof/artifacts/proof.txt",
+      "artifacts/proof.txt",
     ]).ok,
     true,
   );
@@ -120,10 +120,10 @@ test("task artifact add selects exactly one input source", () => {
       "add",
       "task-proof",
       "--run",
-      "--destination=evidence/proof.json",
+      "--destination=artifacts/evidence/proof.json",
       "--",
       "true",
     ])?.destination,
-    "evidence/proof.json",
+    "artifacts/evidence/proof.json",
   );
 });

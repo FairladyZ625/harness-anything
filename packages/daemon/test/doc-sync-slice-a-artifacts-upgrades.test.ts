@@ -45,6 +45,26 @@ test("artifact add publishes inline content through the canonical artifact write
       ownerBinding,
     );
     assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    for (const destination of [
+      "closeout.md",
+      "artifacts/../closeout.md",
+      "harness/tasks/task-inline-inline/artifacts/x.md",
+    ]) {
+      const rejected = await cell.run(
+        {
+          kind: "task-artifact-add",
+          taskId: "task-inline",
+          pathCoordinate: "task-artifact",
+          content: "test",
+          destination,
+        },
+        ownerBinding,
+      );
+      assert.equal(rejected.code, "invalid_artifact_path", JSON.stringify(rejected));
+      assert.match(String(rejected.rejectionExplanation), /artifacts\/report\.md/u);
+      assert.equal(String(rejected.rejectionExplanation).includes(root), false);
+    }
+
     await waitForFixturePublication(cell, receipt.opId, ownerBinding);
     assert.equal(
       readFileSync(path.join(root, "harness/tasks/task-inline-inline/artifacts/evidence/command.json"), "utf8"),

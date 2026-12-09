@@ -263,7 +263,7 @@ function parseTaskArtifactAdd(
   // its declared fields and can therefore pass repo.task.run validation unchanged.
   return {
     ...parsed,
-    command: { ...parsed.command, pathCoordinate: "workspace" },
+    command: { ...parsed.command, pathCoordinate: "task-artifact" },
   };
 }
 

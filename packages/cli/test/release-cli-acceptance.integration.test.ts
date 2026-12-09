@@ -442,7 +442,7 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
       const added = run(
         root,
         userRoot,
-        ["task", "artifact", "add", taskId, "--source", source, "--destination", `${packagePath}/${destination}`],
+        ["task", "artifact", "add", taskId, "--source", source, "--destination", destination],
         worker,
       );
       assert.equal(added.outcome, "applied", `${destination}: ${JSON.stringify(added)}`);
@@ -502,7 +502,7 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
         "--source",
         "release-evidence-v2.pdf",
         "--destination",
-        `${packagePath}/artifacts/evidence/evidence.pdf`,
+        "artifacts/evidence/evidence.pdf",
       ],
       worker,
     );
@@ -519,7 +519,7 @@ test("release acceptance: JSON, PDF and binary artifacts publish byte-exact, raw
         "--source",
         "release-evidence.pdf",
         "--destination",
-        `${packagePath}/artifacts/evidence/evidence.pdf`,
+        "artifacts/evidence/evidence.pdf",
       ],
       worker,
     );
@@ -635,7 +635,7 @@ test("release acceptance: a relative artifact source names the caller's file, an
     const added = run(
       worktree,
       userRoot,
-      ["task", "artifact", "add", taskId, "--source", smallName, "--destination", `${packagePath}/artifacts/probe.md`],
+      ["task", "artifact", "add", taskId, "--source", smallName, "--destination", "artifacts/probe.md"],
       worker,
     );
     assert.equal(added.outcome, "applied", JSON.stringify(added));
@@ -653,16 +653,7 @@ test("release acceptance: a relative artifact source names the caller's file, an
     const refused = runMaybe(
       worktree,
       userRoot,
-      [
-        "task",
-        "artifact",
-        "add",
-        taskId,
-        "--source",
-        oversizedName,
-        "--destination",
-        `${packagePath}/artifacts/oversized.bin`,
-      ],
+      ["task", "artifact", "add", taskId, "--source", oversizedName, "--destination", "artifacts/oversized.bin"],
       worker,
     );
     assert.notEqual(refused.status, 0, "an oversized source must be refused");

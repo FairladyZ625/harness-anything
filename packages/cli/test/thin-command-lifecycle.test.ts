@@ -585,7 +585,7 @@ test("artifact add resolves a relative source against the selected workspace roo
           "--source",
           source,
           "--destination",
-          "harness/tasks/task-1/artifacts/reports/result.md",
+          "artifacts/reports/result.md",
           ...selection,
         ],
         caller,

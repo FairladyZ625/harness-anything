@@ -437,10 +437,8 @@ export const taskExecutionProtocolCommands = Object.freeze([
         { code: "missing_field" },
         {
           description:
-            "Workspace-relative artifact path; required with --source, while --run defaults to a unique task-local artifacts/evidence path",
-          pathKind: "workspace-file",
-          pathReader: "workspace-text",
-          zeroHit: "not-a-selection",
+            "Task-package-relative path under artifacts/; required with --source, while --run defaults to artifacts/evidence/",
+          pathKind: "non-path",
         },
       ),
     ],
