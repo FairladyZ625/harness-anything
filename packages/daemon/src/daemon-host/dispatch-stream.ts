@@ -1240,6 +1240,7 @@ const progressTailBytes = 256 * 1024;
 
 /** Bounded O(1) progress-summary read for `ha runtime status` without loading unbounded streams. */
 export function readDispatchProgressInfo(rootDir: string, dispatchId: string): DispatchProgressRead | null {
+  if (!isValidDispatchStreamId(dispatchId)) return null;
   const target = ownedDispatchStream(rootDir, dispatchId);
   if (target === null) return null;
   const descriptor = openDispatchStreamForRead(target);

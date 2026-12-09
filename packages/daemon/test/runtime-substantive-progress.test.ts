@@ -502,6 +502,31 @@ test("agent-runtime-read exposes progressSummary in overview and session reads a
       available: false,
       processes: [],
     });
+
+    // Synthetic/non-canonical dispatch IDs (e.g. benchmark fixtures like "dispatch-center-bench")
+    // must degrade to omitted progressSummary rather than throwing "dispatch id is invalid".
+    assert.equal(readDispatchProgressInfo(rootDir, "dispatch-center-bench"), null);
+    const syntheticDispatchEvent = {
+      ...dispatchEvent,
+      payload: { ...dispatchEvent.payload, dispatchId: "dispatch-center-bench" },
+    } as unknown as Extract<AgentRuntimeEventV1, { readonly type: "runtime_dispatch_requested" }>;
+    const syntheticProjection = {
+      ...projection,
+      readRuntimeDispatch: () => syntheticDispatchEvent,
+    } as unknown as TaskProjection;
+    const syntheticReads = makeAgentRuntimeReadModel({
+      store: { readContentBlob: () => null },
+      projection: syntheticProjection,
+      rootDir,
+      now: () => now,
+      readProcessTable: () => ({ available: false, rows: [] }),
+    });
+    const syntheticOverview = syntheticReads.overview({});
+    assert.deepEqual(validateAgentRuntimeOverview(syntheticOverview), []);
+    assert.equal(syntheticOverview.sessions[0]?.progressSummary, undefined);
+    const syntheticDetail = syntheticReads.session({ runtimeSessionId });
+    assert.deepEqual(validateAgentRuntimeSession(syntheticDetail), []);
+    assert.equal(syntheticDetail.session.progressSummary, undefined);
   } finally {
     removeTempRepository(rootDir);
   }
