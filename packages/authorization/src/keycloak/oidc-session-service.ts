@@ -147,6 +147,7 @@ export class OidcSessionService {
   readonly #renewalPollMs: number;
   #closed = false;
   #authorityRuntime: KeycloakAuthorityRuntime | undefined;
+  #authorityRuntimeSecret: string | undefined;
   #configCache: StatCachedValue<RbacConfig> | undefined;
   #clientSecretCache: StatCachedValue<string> | undefined;
 
@@ -1219,9 +1220,11 @@ export class OidcSessionService {
   }
 
   #runtime(): KeycloakAuthorityRuntime {
-    if (!this.#authorityRuntime) {
-      const secretFile = path.join(this.#rbacRoot, "center-client-secret");
-      const signingSecret = existsSync(secretFile) ? this.#centerClientSecret() : undefined;
+    const secretFile = path.join(this.#rbacRoot, "center-client-secret");
+    const signingSecret = existsSync(secretFile) ? this.#centerClientSecret() : undefined;
+    if (!this.#authorityRuntime || this.#authorityRuntimeSecret !== signingSecret) {
+      this.#authorityRuntime?.clear();
+      this.#authorityRuntimeSecret = signingSecret;
       this.#authorityRuntime = new KeycloakAuthorityRuntime({
         ...(signingSecret ? { signingSecret } : {}),
       });

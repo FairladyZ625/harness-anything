@@ -114,7 +114,7 @@ export const dispatchLifecyclePolicies = [
       "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-execution-scope.ts#activeTaskClaimFence:95bd8cd3d8b55a7a828f4937d4fdc4a5",
       "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-execution-scope.ts#requireCurrentExecutionScope.activeClaimFence:f5c9c1a22c09a37ad575d76ad6160060",
       "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-execution-scope.ts#requireCurrentExecutionScope:d89be7463844699d9b702ed1395d6348",
-      "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-spawner.ts#makeRuntimeSpawner.spawnClaimAttempt.launchPreparedProcess.boundLaunch.execution:3e9ae821337713a0c4787315435308bd",
+      "policy:packages/daemon:packages/daemon/src/daemon-host/runtime-spawner.ts#makeRuntimeSpawner.spawnClaimAttempt.launchPreparedProcess.boundLaunch.execution:14a47690e0682873a59be35581b93937",
     ].map((candidateId) => ({ candidateId, route: "readDispatchLifecycle" })),
   },
   {

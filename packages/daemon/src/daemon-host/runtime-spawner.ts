@@ -1,4 +1,5 @@
 import type { GitHistoryPort } from "@harness-anything/application/internal/queries/file-trace-read.ts";
+import { runtimeExecutionActor } from "./runtime-execution-credential.ts";
 import { openCloudRuntime } from "./runtime-cloud-target.ts";
 import { collectRuntimeWorkspaceProgress, type RuntimeWorkspaceProgress } from "./runtime-continuation-context.ts";
 import { prepareRuntimeCausalGitHistory } from "./repo-cell-trace-view.ts";
@@ -128,7 +129,7 @@ import { daemonCliBinDirectory, prepareBoundRuntimeLaunch } from "./runtime-spaw
 import type { RuntimeEventOf, RuntimeEventType, RuntimeSpawnerContext } from "./runtime-spawn-context.ts";
 import { requireCurrentTaskProjection } from "./projection-readiness.ts";
 import {
-  activeTaskClaimFence,
+  dispatchTaskClaimFence,
   scheduledRunIsReadOnlyScoped,
   taskExecutionSurfaces,
 } from "./runtime-execution-scope.ts";
@@ -1563,13 +1564,20 @@ export function makeRuntimeSpawner(input: RuntimeSpawnerInput) {
                 executionId: taskBinding!.executionId,
                 role: resolvedRole.taskExecutionRole,
                 surfaces: taskExecutionSurfaces(taskSnapshot?.task ?? null, resolvedRole.taskExecutionRole),
-                ...((resolvedRole.taskExecutionRole === "implementation" ||
-                  resolvedRole.taskExecutionRole === "coordinator") &&
-                (trustedSchedule?.claimFence ?? activeTaskClaimFence(taskSnapshot?.lease)) !== null
-                  ? {
-                      claimFence: trustedSchedule?.claimFence ?? activeTaskClaimFence(taskSnapshot?.lease),
-                    }
-                  : {}),
+                ...(() => {
+                  const claimFence = dispatchTaskClaimFence({
+                    role: resolvedRole.taskExecutionRole,
+                    lease: taskSnapshot?.lease,
+                    actor: runtimeExecutionActor({
+                      personId: activeBinding.actor.principal.personId,
+                      source: activeBinding.source,
+                      role: resolvedRole.taskExecutionRole,
+                      runtimeSessionId,
+                    } as Parameters<typeof runtimeExecutionActor>[0]),
+                    override: trustedSchedule?.claimFence,
+                  });
+                  return claimFence !== null ? { claimFence } : {};
+                })(),
               },
             }
           : {}),

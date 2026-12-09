@@ -1,5 +1,4 @@
 // harness-test-tier: integration
-import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,7 +13,7 @@ import { createRuntimeCallbackRelay } from "../src/daemon-host/runtime-callback-
 import { authenticateRuntimeExecutionCredential } from "../src/daemon-host/runtime-execution-credential.ts";
 import { dispatchStreamPath } from "../src/daemon-host/dispatch-stream.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
-import { serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
+import { IdentitySessionPort, serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
 import { initIngressRepo, spawnCli } from "./fixtures/runtime-ingress.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
@@ -197,17 +196,7 @@ test(
     assert.equal(nested.outcome, "running", JSON.stringify(nested));
     assert.equal(launches.length, 2, "the same daemon must receive the detached child dispatch");
     const child = await authenticateRuntimeExecutionCredential(
-      {
-        provider: new KeycloakPolicyAdapter({
-          url: realm.url,
-          realm: "harness",
-          resourceServerClientId: "harness-center",
-        }),
-        url: realm.url,
-        realm: "harness",
-        clientId: "harness-center",
-        accessToken: "center-token",
-      },
+      await IdentitySessionPort(userRoot).center(),
       launches[1]!.prepared.env.HARNESS_EXECUTION_CREDENTIAL!,
     );
     assert.equal(child.personId, "spawner");

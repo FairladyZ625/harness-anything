@@ -337,6 +337,17 @@ export function activeTaskClaimFence(
   return `${executionId}:${personId}:${executorId}`;
 }
 
+export function dispatchTaskClaimFence(input: {
+  readonly role: RuntimeExecutionPrincipal["role"];
+  readonly lease: Parameters<typeof activeTaskClaimFence>[0];
+  readonly actor: NonNullable<Parameters<typeof activeTaskClaimFence>[0]>["actor"];
+  readonly override?: string | null;
+}): string | null {
+  if (input.role !== "implementation" && input.role !== "coordinator") return null;
+  if (input.override !== undefined && input.override !== null) return input.override;
+  return activeTaskClaimFence(input.lease ? { ...input.lease, actor: input.actor } : null);
+}
+
 /** Rechecked in the current writer turn; the credential never grants a second execution lease. */
 export function requireCurrentExecutionScope(input: {
   readonly action: RepoTaskAction;
