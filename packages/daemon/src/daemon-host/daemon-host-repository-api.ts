@@ -1269,11 +1269,7 @@ export function createDaemonHostRepositoryApi(
             prepareDaemonGitEnvironment: context.runtimePorts.prepareDaemonGitEnvironment,
           });
         const previousNodePolicy =
-          cell.status().mode === "remote-edge" &&
-          resolvedAction.kind === "settings-update" &&
-          resolvedAction.taskMaterializationPolicy !== undefined
-            ? readPreviousFleetNodeMaterializationPolicy(rootDir!)
-            : undefined;
+          resolvedAction.kind === "settings-update" ? readPreviousFleetNodeMaterializationPolicy(rootDir!) : undefined;
         let receipt = edgeRead
           ? ((await runFleetEdgeRepositoryRead(
               {
