@@ -5,7 +5,13 @@ import { localGitWorktreeSettlement } from "./store/local-version-control-system
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, type Stats } from "node:fs";
 import { sha256Bytes } from "@harness-anything/kernel";
 import type { NodeTaskMaterializationPolicy } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
-import { writeFileDurably, writeSymbolicLinkDurably, removeFileDurably, type WriteFence } from "./durable-file.ts";
+import {
+  writeFileDurably,
+  writeSymbolicLinkDurably,
+  removeFileDurably,
+  syncDirectory,
+  type WriteFence,
+} from "./durable-file.ts";
 import { projectedDocumentMode } from "./document-node-kind.ts";
 import type { MaterializationSettlement } from "@harness-anything/kernel";
 
@@ -261,10 +267,24 @@ export function applyCanonicalTree(input: {
   // A center deletion is represented by the path disappearing from the current cut. Remove only
   // files this mirror previously wrote; a local candidate remains untouched and is surfaced for
   // the caller to reconcile, just like a conflicting update.
+  const removalParents = new Set<string>(),
+    taskDirectories = new Set<string>(),
+    collectTaskDirectories = (logical: string): void => {
+      if (!logical.startsWith("tasks/task_")) return;
+      for (
+        let directory = path.posix.dirname(logical);
+        directory.startsWith("tasks/task_");
+        directory = path.posix.dirname(directory)
+      )
+        taskDirectories.add(directory);
+    };
   for (const [logical, previousSha] of removalTargets) {
     const target = treeTarget(root, logical, parentDirCache),
       targetStat = target === null ? null : lstatSync(target, { throwIfNoEntry: false });
     if (targetStat === undefined) {
+      collectTaskDirectories(logical);
+      const existingParent = target === null ? null : lstatSync(path.dirname(target), { throwIfNoEntry: false });
+      if (target !== null && existingParent?.isDirectory()) removalParents.add(path.dirname(target));
       delete entries[logical];
       delete stats[logical];
       delete symbolicLinkPointers[logical];
@@ -277,13 +297,16 @@ export function applyCanonicalTree(input: {
     }
     settlements.push({ path: logical, action: "delete", copy: null });
     if (!input.preview) {
-      removeFileDurably(target, input.withFence);
+      removeFileDurably(target, input.withFence, false);
+      removalParents.add(path.dirname(target));
       invalidateParentDirCache(parentDirCache, root, logical);
     }
+    collectTaskDirectories(logical);
     delete entries[logical];
     delete stats[logical];
     delete symbolicLinkPointers[logical];
   }
+  if (!input.preview) for (const parent of removalParents) syncDirectory(parent);
   const historicalCandidates = new Map<string, string>();
   if (input.acceptedRetired)
     for (const [logical, expectedSha] of input.acceptedRetired) {
@@ -322,16 +345,7 @@ export function applyCanonicalTree(input: {
           ? input.nodeTaskMaterializationPolicy.requested
           : (marker.nodeTaskMaterializationPolicy ?? input.nodeTaskMaterializationPolicy.previouslyApplied);
     const deletedPaths = settlements.filter(({ action }) => action === "delete").map(({ path }) => path);
-    if (deletedPaths.length > 0 || coldDecisionPass) {
-      const taskDirectories = new Set<string>();
-      for (const deleted of deletedPaths)
-        if (deleted.startsWith("tasks/task_"))
-          for (
-            let directory = path.posix.dirname(deleted);
-            directory.startsWith("tasks/task_");
-            directory = path.posix.dirname(directory)
-          )
-            taskDirectories.add(directory);
+    if (deletedPaths.length > 0 || coldDecisionPass || taskDirectories.size > 0) {
       localGitWorktreeSettlement.retireEmptyDirectories(
         root,
         [
