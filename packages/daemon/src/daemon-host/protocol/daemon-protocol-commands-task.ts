@@ -438,7 +438,7 @@ export const taskExecutionProtocolCommands = Object.freeze([
         {
           description:
             "Task-package-relative path under artifacts/; required with --source, while --run defaults to artifacts/evidence/",
-          pathKind: "non-path",
+          pathKind: "task-artifact",
         },
       ),
     ],

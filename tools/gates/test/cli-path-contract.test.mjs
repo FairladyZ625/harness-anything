@@ -39,6 +39,21 @@ test("the registered command surface satisfies the path contract", () => {
   assert.match(result.stdout, /cli-path-contract: ok/u);
 });
 
+test("artifact destinations declare the task coordinate and reach its writer", () => {
+  const add = daemonProtocolCommands.find((command) => command.id === "task-artifact-add");
+  assert.equal(add.inputs.find((input) => input.name === "--destination").pathKind, "task-artifact");
+  const result = run([
+    {
+      id: "probe-other-write",
+      path: ["probe", "other-write"],
+      commandClass: "repo-write",
+      inputs: [pathInput({ pathKind: "task-artifact" })],
+    },
+  ]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /task-artifact destinations must reach the task artifact writer/u);
+});
+
 test("a new command whose value input declares no coordinate turns the gate red and is named", () => {
   const result = run([
     {

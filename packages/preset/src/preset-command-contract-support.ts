@@ -20,7 +20,7 @@ export interface CommandTopology {
   readonly repoCellExecution?: "query-only" | "writer";
   readonly admission: CommandAdmission;
 }
-export type PathKind = "ledger-document" | "workspace-file" | "cli-local" | "host-path" | "non-path";
+export type PathKind = "task-artifact" | "ledger-document" | "workspace-file" | "cli-local" | "host-path" | "non-path";
 /** Non-codec paths name their daemon, document, host or CLI-local boundary. */
 export type PathReader = "doc-action" | "workspace-text" | "cli-local" | "host" | "none";
 /** The declared zero-hit behaviour of a write command's workspace-file selection. */
