@@ -225,7 +225,6 @@ function executeWrite(
     return { receipt: receiptFor(existing, opId), appended: null };
   }
   const expectedRevision = requestedExpectedRevision(action);
-  let knownTaskIds: Set<string> | null = null;
   const port = {
     input: { repoId },
     store,
@@ -252,17 +251,15 @@ function executeWrite(
         worktreeVisible: false,
       },
     }),
-    projectedTaskIds: () => {
-      if (knownTaskIds) return knownTaskIds;
-      const read = projection.list();
-      if (read.watermark !== read.sourceRevision)
+    projectedTaskExists: (targetTaskId: string) => {
+      const cut = projection.readCut();
+      if (cut.watermark !== cut.sourceRevision)
         throw codedError(
           "content_not_ready",
-          `Task identity projection is behind the canonical event stream: watermark ${String(read.watermark)}, ` +
-            `source revision ${String(read.sourceRevision)}.`,
+          `Task identity projection is behind the canonical event stream: watermark ${String(cut.watermark)}, ` +
+            `source revision ${String(cut.sourceRevision)}.`,
         );
-      knownTaskIds = new Set(read.rows.map(({ taskId }) => taskId));
-      return knownTaskIds;
+      return projection.readTaskExists(targetTaskId);
     },
     // A cloud shard tracks no host-local dispatch index; supersede, which needs it, is not routed here.
     readDispatchLiveEntries: () => [],

@@ -801,8 +801,8 @@ export function readTaskStatusRows(
 /** Indexed existence check used by task creation and parent validation.
  * The task_snapshot primary key keeps this lookup bounded. */
 export function readTaskExists(db: DatabaseSync, taskId: string): boolean {
-  const query = "SELECT task_id FROM task_snapshot WHERE task_id = ? LIMIT 1";
-  return queryRows<{ readonly task_id: string }>(db, query, taskId).length > 0;
+  const query = "SELECT 1 AS present FROM task_snapshot WHERE task_id = ? LIMIT 1";
+  return queryRows<{ readonly present: number }>(db, query, taskId).length > 0;
 }
 
 /** Find a task by its idempotency key without materializing the task index. */

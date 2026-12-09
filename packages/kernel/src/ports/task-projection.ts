@@ -238,6 +238,13 @@ export interface TaskProjection {
   readonly readRelationQuery: (query?: TaskRelationQuery) => TaskRelationProjectionRead;
   /** Read-only typed-cycle stock audit at this projection cut; rebuild and doctor only. */
   readonly readRelationCycleAudit: () => import("./projection-contracts.ts").RelationCycleAuditRead;
+  /** Single-query WITH RECURSIVE cycle admission check at the current projection cut. */
+  readonly readRelationCycleAdmission?: (candidate: import("../domain/relation-cycle.ts").RelationCycleEdge) => {
+    readonly status: ReadSet.ReadSetProjectionCut["status"];
+    readonly watermark: number;
+    readonly sourceRevision: number;
+    readonly witness: import("../domain/relation-cycle.ts").RelationCycleWitness | null;
+  };
   readonly readOperation: (opId: string) => { readonly event: CanonicalEventV1; readonly watermark: number } | null;
   readonly readRelationEdge: (relationId: string) => VersionedRelationProjectionRow | null;
   readonly readEntityVersionWitness: (entityRef: string) => EntityVersionWitness;

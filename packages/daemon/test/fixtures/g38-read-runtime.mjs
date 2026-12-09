@@ -24,10 +24,7 @@ export async function createReadFixtureRuntime({ projection, store, rootDir }, n
     unsupportedWrite = () => {
       throw new Error("G38 read measurement attempted writer work");
     };
-  let settings,
-    executor,
-    actions,
-    knownTaskIds = null;
+  let settings, executor, actions;
   const context = createRepoCellActionContext({
     input,
     rootDir,
@@ -42,10 +39,6 @@ export async function createReadFixtureRuntime({ projection, store, rootDir }, n
     getRecovery: () => ({ status: "ready" }),
     getRecoveryUncertain: () => false,
     setRecoveryUncertain: unsupportedWrite,
-    getKnownTaskIds: () => knownTaskIds,
-    setKnownTaskIds: (value) => {
-      knownTaskIds = value;
-    },
     getSquadCoordinator: () => ({}),
   });
   Object.assign(context, {

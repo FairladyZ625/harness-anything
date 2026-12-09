@@ -700,10 +700,21 @@ function compileRelationRetirementForReplacement(
 }
 
 export function readRelationCycleWitnessAtCut(input: {
-  readonly projection: Pick<TaskProjection, "readRelationQuery">;
+  readonly projection: Pick<TaskProjection, "readRelationQuery" | "readRelationCycleAdmission">;
   readonly headRevision: number;
   readonly candidate: RelationCycleEdge;
 }): RelationCycleWitness | null {
+  const readAdmission = input.projection.readRelationCycleAdmission;
+  if (readAdmission !== undefined) {
+    const cut = readAdmission(input.candidate);
+    if (cut.status !== "ready" || cut.watermark !== input.headRevision || cut.sourceRevision !== input.headRevision)
+      reject(
+        "content_not_ready",
+        `Relation cycle check requires the current canonical cut: status ${cut.status}, ` +
+          `watermark ${cut.watermark}, source revision ${cut.sourceRevision}, write head ${input.headRevision}.`,
+      );
+    return cut.witness;
+  }
   return (
     findRelationCycleWitnesses(
       {

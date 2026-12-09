@@ -48,6 +48,7 @@ import {
 } from "./rebuildable-task-projection-sql.ts";
 import { readWorkspaceSummaryRows } from "./workspace-summary-projection.ts";
 import { readRelationProjectionRow } from "./relation-entity-projection.ts";
+import { findSqliteRelationCycleWitness } from "./relation-cycle-admission.ts";
 import { readEntityVersionWitness } from "./entity-freshness-projection.ts";
 import { readDispatchLifecycleRows } from "./dispatch-lifecycle-projection.ts";
 import { readInboxRows } from "./inbox-projection.ts";
@@ -117,6 +118,7 @@ export function taskQueryApi(
   | "readTaskRuntimeBatch"
   | "readRelationQuery"
   | "readRelationCycleAudit"
+  | "readRelationCycleAdmission"
   | "readOperation"
   | "readRelationEdge"
   | "readEntityVersionWitness"
@@ -314,6 +316,16 @@ export function taskQueryApi(
           ...auditRelationCycles(db),
           watermark: cut.watermark,
           sourceRevision: cut.sourceRevision,
+        };
+      }),
+    readRelationCycleAdmission: (candidate) =>
+      withDatabase(projectionPath, readHead, (db) => {
+        const cut = readProjectionCut(db, readHead);
+        return {
+          status: cut.status,
+          watermark: cut.watermark,
+          sourceRevision: cut.sourceRevision,
+          witness: findSqliteRelationCycleWitness(db, candidate),
         };
       }),
     readOperation: (opId) =>

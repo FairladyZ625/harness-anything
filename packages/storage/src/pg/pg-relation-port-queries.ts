@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { readPgRelationCycleAudit } from "./pg-relation-cycle-audit.ts";
+import { findPgRelationCycleWitness } from "./pg-relation-cycle-admission.ts";
 import { withPostgresTransaction } from "../postgres/transaction.ts";
 import {
   readRelationsInTransaction,
@@ -22,6 +23,7 @@ export type PgRelationPortQueries = AsyncQueries<
   | "readRelationEdge"
   | "readRelationQuery"
   | "readRelationCycleAudit"
+  | "readRelationCycleAdmission"
 >;
 export function pgRelationPortQueries(options: PgTaskProjectionSourceOptions): PgRelationPortQueries {
   const { scope } = options,
@@ -94,6 +96,11 @@ export function pgRelationPortQueries(options: PgTaskProjectionSourceOptions): P
       read(async (client) => ({
         ...(await readCutInTransaction(client, scope, readers, options.repoId)),
         ...(await readPgRelationCycleAudit(client, scope)),
+      })),
+    readRelationCycleAdmission: (candidate) =>
+      read(async (client) => ({
+        ...(await readCutInTransaction(client, scope, readers, options.repoId)),
+        witness: await findPgRelationCycleWitness(client, scope, candidate, readers),
       })),
   };
 }

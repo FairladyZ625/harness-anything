@@ -403,7 +403,6 @@ function compileTaskDecisionRelation(
 export function applyPreparedTaskCreate(cell: RepoCellOperationalContext, prepared: PreparedTaskCreate): void {
   cell.projection.apply(prepared.compiled.event, prepared.compiled.plan);
   if (prepared.relation) cell.projection.apply(prepared.relation.event, prepared.relation.plan);
-  cell.knownTaskIds?.add(prepared.fields.taskId);
 }
 
 export function preparedTaskCreateReceipt(

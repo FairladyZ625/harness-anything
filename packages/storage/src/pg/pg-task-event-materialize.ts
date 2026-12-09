@@ -6,6 +6,7 @@ import { relationFreshnessAnchorForType } from "@harness-anything/kernel/interna
 import { initializePgDecisionReadStatus } from "./pg-decision-read-status.ts";
 import { projectPgDecisionReads, rebuildPgDecisionSearchAll } from "./pg-decision-search.ts";
 import { readEntityVersionWitnesses } from "./pg-relation-queries.ts";
+import { admitPgRelationCycleFree } from "./pg-relation-cycle-admission.ts";
 import {
   pgOwnDirtyRelationRefsCte,
   refreshPgDirtyRelationFreshness,
@@ -23,6 +24,12 @@ import {
   attachPgProjectionValueBuffer,
   detachPgProjectionValueBuffer,
 } from "./pg-projection-value-buffer.ts";
+import {
+  latestSubmissionCommitShaFromExecutions,
+  mergeTaskSnapshotExecutionsAndReviews,
+  readPgTaskExecutionsAndReviews,
+  stripTaskSnapshotArrays,
+} from "./pg-task-snapshot-hydration.ts";
 import {
   PG_TASK_SNAPSHOT_BUFFER_MAX_ENTRIES,
   PgTaskSnapshotBuffer,
@@ -555,8 +562,22 @@ async function reduceAndStoreTaskSnapshot(
             [scope.tenantId, scope.projectId, scope.policyEpoch, event.taskId],
           )
         ).rows.map((row) => ({ snapshot: row.snapshot, rawLease: row.raw_lease }))[0];
-  const previous = (existing?.snapshot as TaskLifecycleSnapshot | undefined) ?? emptyTaskLifecycleSnapshot(0),
-    snapshot = reduceTaskEvent(previous, event);
+  const basePrevious = (existing?.snapshot as TaskLifecycleSnapshot | undefined) ?? emptyTaskLifecycleSnapshot(0),
+    subtable =
+      existing !== undefined
+        ? await readPgTaskExecutionsAndReviews(client, scope, [event.taskId], [])
+        : { executionsByTask: new Map(), reviewsByTask: new Map() },
+    previous =
+      existing !== undefined
+        ? mergeTaskSnapshotExecutionsAndReviews(
+            basePrevious,
+            subtable.executionsByTask.get(event.taskId) ?? [],
+            subtable.reviewsByTask.get(event.taskId) ?? [],
+          )
+        : basePrevious,
+    snapshot = reduceTaskEvent(previous, event),
+    persistedSnapshot = stripTaskSnapshotArrays(snapshot),
+    latestSubmissionCommitSha = latestSubmissionCommitShaFromExecutions(snapshot.executions);
   // The domain snapshot clears released leases; the raw query projection retains their CAS version.
   const rawLease = decideRawTaskLease((existing?.rawLease as TaskLifecycleSnapshot["lease"]) ?? null, event),
     packagePath =
@@ -567,11 +588,12 @@ async function reduceAndStoreTaskSnapshot(
       taskId: event.taskId,
       readers: scope.readers ?? [],
       workspaceRevision: snapshot.revision,
-      snapshot: JSON.stringify(snapshot),
+      snapshot: JSON.stringify(persistedSnapshot),
       rawLease: rawLease === null ? null : JSON.stringify(rawLease),
       packagePath,
       completed: event.type === "task_completed",
       occurredAt: event.occurredAt,
+      latestSubmissionCommitSha,
     });
     return snapshot;
   }
@@ -601,6 +623,7 @@ async function reduceAndStoreTaskSnapshot(
             "COALESCE((SELECT completed_at FROM ha_task_snapshots WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND task_id=$5), CASE WHEN $10::text = 'task_completed' THEN $9::timestamptz END)",
         },
         { name: "updated_at", valueSql: "$9::timestamptz" },
+        { name: "latest_submission_commit_sha", valueSql: "$12::text" },
       ],
       conflictColumns: ["tenant_id", "project_id", "policy_epoch", "task_id"],
       updates: [
@@ -614,6 +637,7 @@ async function reduceAndStoreTaskSnapshot(
         { column: "created_at", valueSql: "COALESCE(ha_task_snapshots.created_at, excluded.created_at)" },
         { column: "completed_at", valueSql: "COALESCE(ha_task_snapshots.completed_at, excluded.completed_at)" },
         { column: "updated_at", valueSql: "excluded.updated_at" },
+        { column: "latest_submission_commit_sha", valueSql: "excluded.latest_submission_commit_sha" },
       ],
       whereSql: "ha_task_snapshots.workspace_revision < excluded.workspace_revision",
     }),
@@ -624,11 +648,12 @@ async function reduceAndStoreTaskSnapshot(
       [...(scope.readers ?? [])],
       event.taskId,
       snapshot.revision,
-      JSON.stringify(snapshot),
+      JSON.stringify(persistedSnapshot),
       packagePath,
       event.occurredAt,
       event.type,
       rawLease === null ? null : JSON.stringify(rawLease),
+      latestSubmissionCommitSha,
     ],
   );
   return snapshot;
@@ -795,6 +820,19 @@ async function storeRelation(
   );
   const current = (previous.rows[0]?.value ?? null) as unknown as RelationEntity | null;
   const relation = reduceRelationEntity(current, event);
+  // Live relation writes enforce sharded-lock WITH RECURSIVE cycle admission in the same transaction
+  // to close concurrent READ COMMITTED write-skew. Historical cold rebuilds replay already-accepted
+  // ledger history (which may contain legacy imported cycles audited separately).
+  if (tracker === undefined && event.schema === "relation-event/v1") {
+    await admitPgRelationCycleFree(client, scope, {
+      relationId,
+      sourceRef: relation.source,
+      targetRef: relation.target,
+      relationType: relation.type,
+      direction: relation.direction,
+      state: relation.state,
+    });
+  }
   const workspaceRevision = event.workspaceRevision;
   const sourcePath = `event:${event.opId}`;
   const value = {
@@ -1019,17 +1057,18 @@ async function storePresetSnapshotUpgrade(
   if (!replayShapeMatches(currentShape, currentTaskForWrite(upgradedTask)))
     throw new Error(`preset snapshot upgrade changed immutable task fields for ${event.taskId}`);
   const nextSnapshot: TaskLifecycleSnapshot = {
-    ...current,
-    revision: event.workspaceRevision,
-    task: currentTaskForWrite(upgradedTask),
-  };
+      ...current,
+      revision: event.workspaceRevision,
+      task: currentTaskForWrite(upgradedTask),
+    },
+    persistedSnapshot = stripTaskSnapshotArrays(nextSnapshot);
   tables.add("ha_task_snapshots");
   if (buffer) {
     await buffer.applySnapshotUpdate(client, {
       taskId: event.taskId,
       readers: scope.readers ?? [],
       workspaceRevision: event.workspaceRevision,
-      snapshot: JSON.stringify(nextSnapshot),
+      snapshot: JSON.stringify(persistedSnapshot),
       occurredAt: event.occurredAt,
     });
     return nextSnapshot;
@@ -1048,7 +1087,7 @@ async function storePresetSnapshotUpgrade(
     [
       [...(scope.readers ?? [])],
       event.workspaceRevision,
-      JSON.stringify(nextSnapshot),
+      JSON.stringify(persistedSnapshot),
       event.occurredAt,
       scope.tenantId,
       scope.projectId,
@@ -1251,14 +1290,28 @@ async function storeMigrationImport(
   }
   if (entity.kind === "execution") {
     const value = entity.execution;
-    const current = (await readTaskSnapshot(client, scope, value.taskId)) ?? emptyTaskLifecycleSnapshot(0);
+    const base = await readTaskSnapshot(client, scope, value.taskId);
+    const subtable =
+      base !== null
+        ? await readPgTaskExecutionsAndReviews(client, scope, [value.taskId], [])
+        : { executionsByTask: new Map(), reviewsByTask: new Map() };
+    const current =
+      base !== null
+        ? mergeTaskSnapshotExecutionsAndReviews(
+            base,
+            subtable.executionsByTask.get(value.taskId) ?? [],
+            subtable.reviewsByTask.get(value.taskId) ?? [],
+          )
+        : emptyTaskLifecycleSnapshot(0);
     if (!current.task || current.executions.some(({ executionId }) => executionId === value.executionId))
       throw new Error(`migration execution owner or identity mismatch for ${value.executionId}`);
     const snapshot: TaskLifecycleSnapshot = {
-      ...current,
-      revision: event.workspaceRevision,
-      executions: [...current.executions, value],
-    };
+        ...current,
+        revision: event.workspaceRevision,
+        executions: [...current.executions, value],
+      },
+      persistedSnapshot = stripTaskSnapshotArrays(snapshot),
+      latestSubmissionCommitSha = latestSubmissionCommitShaFromExecutions(snapshot.executions);
     tables.add("ha_task_snapshots");
     const buffer = getActivePgTaskSnapshotBuffer(client, scope);
     if (buffer) {
@@ -1266,8 +1319,9 @@ async function storeMigrationImport(
         taskId: value.taskId,
         readers: scope.readers ?? [],
         workspaceRevision: event.workspaceRevision,
-        snapshot: JSON.stringify(snapshot),
+        snapshot: JSON.stringify(persistedSnapshot),
         occurredAt: event.occurredAt,
+        latestSubmissionCommitSha,
       });
       return { taskId: value.taskId, snapshot };
     }
@@ -1276,7 +1330,8 @@ async function storeMigrationImport(
           SET readers = $1::text[],
               workspace_revision = $2::bigint,
               snapshot = $3::jsonb,
-              updated_at = $4::timestamptz
+              updated_at = $4::timestamptz,
+              latest_submission_commit_sha = $9::text
         WHERE tenant_id = $5
           AND project_id = $6
           AND policy_epoch = $7
@@ -1285,12 +1340,13 @@ async function storeMigrationImport(
       [
         [...(scope.readers ?? [])],
         event.workspaceRevision,
-        JSON.stringify(snapshot),
+        JSON.stringify(persistedSnapshot),
         event.occurredAt,
         scope.tenantId,
         scope.projectId,
         scope.policyEpoch,
         value.taskId,
+        latestSubmissionCommitSha,
       ],
     );
     return { taskId: value.taskId, snapshot };
