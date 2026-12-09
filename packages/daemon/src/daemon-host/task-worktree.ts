@@ -1179,7 +1179,7 @@ async function reconcileClosedReviewWorktrees(
   for (const emptyDir of scan.emptyTaskDirectories) pruneEmptyReviewDirectory(emptyDir);
   const candidates = scan.entries.filter((entry) => {
     const task = input.readTask(entry.taskId);
-    return !task || taskClosed(task);
+    return task !== null && task !== undefined && taskClosed(task);
   });
   if (candidates.length === 0) {
     pruneEmptyReviewAncestors(input.rootDir);
