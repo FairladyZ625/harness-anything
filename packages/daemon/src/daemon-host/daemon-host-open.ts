@@ -1442,6 +1442,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
   };
   const autoRepointCoordinator = createFleetEdgeAutoRepointCoordinator({
     userRoot: input.userRoot,
+    daemonId: input.daemonId,
     closeSignal: closeController.signal,
     isClosing: () => closing,
     withReplicaSyncFence,
@@ -1759,6 +1760,7 @@ export async function openDaemonHost(input: DaemonHostOpenInput): Promise<Daemon
           });
         },
         onCenterMoved: autoRepointCoordinator.onCenterMovedFor(repo.repoId, config.nodeId, rootDir, viewRoot, latchKey),
+        isLocalSuccessor: (centerMoved) => autoRepointCoordinator.isLocalSuccessor(repo.repoId, centerMoved),
         onCenterUnreachable: autoRepointCoordinator.onCenterUnreachableFor(
           repo.repoId,
           config.nodeId,

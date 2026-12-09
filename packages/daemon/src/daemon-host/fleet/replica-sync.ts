@@ -35,6 +35,11 @@ export interface ReplicaSyncOptions extends Omit<FleetReplicaStreamOptions, "onA
   readonly onConfirmedFailure?: (error: unknown) => void;
   readonly onFailure?: (error: unknown) => void;
   readonly onCenterMoved?: (details: CenterMovedDetails) => void;
+  /**
+   * True when CENTER_MOVED names this node's own center listener. Nothing exists to repoint to: the
+   * stream keeps retrying the ceding center at base cadence until activation or rollback settles it.
+   */
+  readonly isLocalSuccessor?: (details: CenterMovedDetails) => boolean;
   readonly onCenterUnreachable?: (error: unknown, consecutiveFailures: number) => void | Promise<unknown>;
   readonly onReplicaHealthChange?: () => void;
   readonly confirmTimeoutMs?: number;
@@ -468,8 +473,9 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
         options.onFailure?.(attempt.error);
         return;
       }
-      const centerMoved = attempt.failed ? centerMovedFromSyncError(attempt.error) : null;
-      if (attempt.failed && centerMoved !== null && options.onCenterMoved) {
+      const centerMoved = attempt.failed ? centerMovedFromSyncError(attempt.error) : null,
+        awaitingLocalActivation = centerMoved !== null && options.isLocalSuccessor?.(centerMoved) === true;
+      if (attempt.failed && centerMoved !== null && options.onCenterMoved && !awaitingLocalActivation) {
         stream.down = attempt.error;
         stream.handedOff = true;
         settleReady(key, false);
@@ -481,7 +487,7 @@ export async function runFleetReplicaSync(options: ReplicaSyncOptions): Promise<
       }
       const retryDelay = replicaRetryDelay(
         error,
-        isDeterministicReplicaFailure(error) ? deterministicFailures++ : failures++,
+        isDeterministicReplicaFailure(error) ? deterministicFailures++ : awaitingLocalActivation ? 0 : failures++,
       );
       if (attempt.failed) {
         if (retryDelay === null && attempt.error instanceof Error)

@@ -26,10 +26,12 @@ import {
   type FleetEdgeRepointStreamHooks,
   type FleetEdgeSyncConfigFence,
 } from "./fleet-center-admission.ts";
+import { readFleetCenterConfig } from "./fleet-center-config.ts";
 import { FLEET_SESSION_CAPABILITY } from "./fleet/command-protocol.ts";
 import { FleetRemoteError, readFleetRepositoryMetadataClient } from "./fleet/peer.ts";
 import { failFleetReplicaSync, handoffFleetReplicaSync } from "./fleet/replica-sync.ts";
 import { requestFleetReplicaToken } from "./fleet/replica-token.ts";
+import { spkiSha256FromCertificatePem } from "./fleet/switchover-x509-trust.ts";
 import type { DaemonLifecycleRecorder } from "./lifecycle-log.ts";
 import { tlsPeerIdentityOptions } from "./tls-ca-certificate.ts";
 
@@ -64,6 +66,23 @@ export function isDeterministicAutoRepointRefusal(error: unknown): boolean {
       ? error.code
       : null;
   return code !== null && DETERMINISTIC_AUTO_REPOINT_REFUSAL_CODES.has(code);
+}
+
+/**
+ * A switchover names its target by the target's center listener key. When that key is this node's own
+ * listener for the repo, this node is the successor awaiting activation (or rollback) and has no center
+ * to repoint to; it must not take the replica fence the activation itself needs.
+ */
+export function centerMovedNamesLocalCenter(
+  userRoot: string,
+  daemonId: string,
+  repoId: string,
+  centerMoved: Pick<CenterMovedDetails, "spkiSha256">,
+): boolean {
+  const center = readFleetCenterConfig(userRoot, daemonId);
+  if (!center || center.repoId !== repoId || !existsSync(center.certPath)) return false;
+  const localSpki = normalizeSpkiSha256(spkiSha256FromCertificatePem(readFileSync(center.certPath)));
+  return localSpki !== null && localSpki === normalizeSpkiSha256(centerMoved.spkiSha256);
 }
 
 export interface AutoRepointOnCenterMovedInput {
@@ -453,6 +472,8 @@ export async function discoverAndRepointFromKnownCentersInsideFence(input: {
   readonly userRoot: string;
   readonly workspaceRoot: string;
   readonly repoId: string;
+  /** Identifies this node's own center listener, which is never a discovery target. */
+  readonly daemonId?: string;
   readonly repointStream?: FleetEdgeRepointStreamHooks;
   readonly readAccessToken?: () => Promise<string | undefined>;
   readonly timeoutMs?: number;
@@ -491,6 +512,7 @@ export async function discoverAndRepointFromKnownCentersInsideFence(input: {
       candidateHost = parsed.hostname.replace(/^\[|\]$/gu, ""),
       candidatePort = parsed.port ? Number(parsed.port) : 443;
     if (candidateHost === currentHostNormalized && candidatePort === config.port) continue;
+    if (input.daemonId && centerMovedNamesLocalCenter(input.userRoot, input.daemonId, input.repoId, candidate)) continue;
     const normalizedCandidateSpki = normalizeSpkiSha256(candidate.spkiSha256);
     if (!normalizedCandidateSpki) {
       lastCandidateReason = "candidate_invalid_spki";
@@ -729,6 +751,7 @@ export function requestFleetCenterRecovery(
  */
 export function createFleetEdgeAutoRepointCoordinator(input: {
   readonly userRoot: string;
+  readonly daemonId: string;
   readonly closeSignal: AbortSignal;
   readonly isClosing: () => boolean;
   readonly withReplicaSyncFence: <T>(
@@ -769,6 +792,9 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
     failFleetReplicaSync(target, error instanceof Error ? error : new Error(String(error)));
   };
 
+  const isLocalSuccessor = (repoId: string, centerMoved: CenterMovedDetails): boolean =>
+    centerMovedNamesLocalCenter(input.userRoot, input.daemonId, repoId, centerMoved);
+
   const triggerFromReplicaStream = (params: {
     readonly repoId: string;
     readonly nodeId: string;
@@ -778,6 +804,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
     readonly centerMoved: CenterMovedDetails;
     readonly readAccessToken?: () => Promise<string | undefined>;
   }): Promise<boolean> => {
+    if (isLocalSuccessor(params.repoId, params.centerMoved)) return Promise.resolve(false);
     const viewDir = path.join(params.viewRoot, "repos", params.repoId, "views", params.nodeId),
       handoffTarget = {
         viewRoot: params.viewRoot,
@@ -939,6 +966,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
               userRoot: input.userRoot,
               workspaceRoot: params.workspaceRoot,
               repoId: params.repoId,
+              daemonId: input.daemonId,
               repointStream: input.repointStreamHooks(params.repoId),
               ...(params.readAccessToken ? { readAccessToken: params.readAccessToken } : {}),
               signal: input.closeSignal,
@@ -1011,6 +1039,7 @@ export function createFleetEdgeAutoRepointCoordinator(input: {
   return {
     triggerFromReplicaStream,
     triggerCandidateDiscovery,
+    isLocalSuccessor,
     onCenterMovedFor:
       (
         repoId: string,

@@ -1931,6 +1931,7 @@ test("external CENTER_MOVED recovery hands off an active replica stream before f
     });
     const coordinator = createFleetEdgeAutoRepointCoordinator({
       userRoot,
+      daemonId: "default",
       closeSignal: closeController.signal,
       isClosing: () => false,
       withReplicaSyncFence: async (_repoId, operation, options) => {
