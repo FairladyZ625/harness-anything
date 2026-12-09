@@ -9,7 +9,9 @@ const MAX_RECEIPT_OVERLAP_CANDIDATE_TASKS = 12;
 const openWriteStates = replayTaskStatuses.filter(
   (state) => state === "active" || state === "submitted" || state === "in_review",
 );
-const recentPlanPaths: { readonly digest: string; readonly paths: readonly string[] }[] = [];
+/** Parsed plan paths per projection instance; one repository's reads never see another's entries. */
+const MAX_CACHED_PLAN_DIGESTS = MAX_OVERLAP_CANDIDATE_TASKS * 4;
+const planPathCaches = new WeakMap<object, Map<string, readonly string[]>>();
 
 type RelatedTaskProjection = Pick<
   TaskProjectionQueries,
@@ -338,48 +340,78 @@ function readSurfacePlans(
     requested.map(({ path }) => projection.readDocument(path));
   reads.push(...batch);
   const plans = new Map<string, readonly string[]>();
+  let cache = planPathCaches.get(projection);
+  if (cache === undefined) {
+    cache = new Map();
+    planPathCaches.set(projection, cache);
+  }
   for (const [index, { taskId }] of requested.entries()) {
     const document = batch[index]!.document;
     if (document === null) continue;
     const digest = document.blobSha256;
-    const cacheIndex = recentPlanPaths.findIndex((entry) => entry.digest === digest);
-    const entry =
-      cacheIndex < 0
-        ? { digest, paths: extractDeclaredWritePaths(document.body) }
-        : recentPlanPaths.splice(cacheIndex, 1)[0]!;
-    recentPlanPaths.unshift(entry);
-    // Keep four candidate pages of parsed paths. The batch still observes each canonical digest.
-    if (recentPlanPaths.length > MAX_OVERLAP_CANDIDATE_TASKS * 4) recentPlanPaths.pop();
-    plans.set(taskId, entry.paths);
+    const paths = cache.get(digest) ?? extractDeclaredWritePaths(document.body);
+    // Map insertion order is the recency order: re-inserting moves the digest to the newest end.
+    cache.delete(digest);
+    cache.set(digest, paths);
+    if (cache.size > MAX_CACHED_PLAN_DIGESTS) cache.delete(cache.keys().next().value!);
+    plans.set(taskId, paths);
   }
   return plans;
 }
 
 const confidenceRank = { low: 1, medium: 2, high: 3 } as const;
 
+/** Every `/`-terminated prefix of a path, including the path itself when it names a directory. */
+function directoryPrefixes(path: string): string[] {
+  const prefixes: string[] = [];
+  for (let index = path.indexOf("/"); index >= 0; index = path.indexOf("/", index + 1))
+    prefixes.push(path.slice(0, index + 1));
+  return prefixes;
+}
+
+/**
+ * Directory entries (`a/b/`) cover every path below them; equal file paths match exactly. The right
+ * side is indexed once by its directory prefixes, so each left path costs one probe per path segment
+ * instead of one comparison per right path. Result order matches the left-major, right-minor scan.
+ */
 function matchSurfacePaths(
   left: readonly string[],
   right: readonly string[],
 ): Pick<CrossTaskSurfaceOverlap, "paths" | "confidence"> | null {
+  if (left.length === 0 || right.length === 0) return null;
+  const belowPrefix = new Map<string, number[]>(),
+    directories = new Map<string, number[]>(),
+    exact = new Map<string, number[]>(),
+    push = (index: Map<string, number[]>, key: string, value: number) => {
+      const values = index.get(key);
+      if (values === undefined) index.set(key, [value]);
+      else values.push(value);
+    };
+  for (const [index, other] of right.entries()) {
+    for (const prefix of directoryPrefixes(other)) push(belowPrefix, prefix, index);
+    if (other.endsWith("/")) push(directories, other, index);
+    else push(exact, other, index);
+  }
   const paths = new Set<string>();
   let confidence: CrossTaskSurfaceOverlap["confidence"] | undefined;
   for (const own of left) {
-    for (const other of right) {
-      const match = pathMatch(own, other);
-      if (match === undefined) continue;
+    const matches = new Map<number, { readonly path: string; readonly confidence: CrossTaskSurfaceOverlap["confidence"] }>();
+    if (own.endsWith("/"))
+      for (const index of belowPrefix.get(own) ?? []) matches.set(index, { path: right[index]!, confidence: "medium" });
+    for (const prefix of directoryPrefixes(own))
+      for (const index of directories.get(prefix) ?? [])
+        if (!matches.has(index)) matches.set(index, { path: own, confidence: "medium" });
+    if (!own.endsWith("/"))
+      for (const index of exact.get(own) ?? [])
+        matches.set(index, { path: own, confidence: isHotspotManifestPath(own) ? "low" : "high" });
+    for (const index of [...matches.keys()].sort((a, b) => a - b)) {
+      const match = matches.get(index)!;
       paths.add(match.path);
       if (confidence === undefined || confidenceRank[match.confidence] > confidenceRank[confidence])
         confidence = match.confidence;
     }
   }
   return confidence === undefined ? null : { paths: [...paths], confidence };
-}
-
-function pathMatch(own: string, other: string) {
-  if (own.endsWith("/") && other.startsWith(own)) return { path: other, confidence: "medium" } as const;
-  if (other.endsWith("/") && own.startsWith(other)) return { path: own, confidence: "medium" } as const;
-  if (own === other) return { path: own, confidence: isHotspotManifestPath(own) ? "low" : "high" } as const;
-  return undefined;
 }
 
 export function readReceiptOverlapCandidates(projection: RelatedTaskProjection, plannedAfter: string) {
