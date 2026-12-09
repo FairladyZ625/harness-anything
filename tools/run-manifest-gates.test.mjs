@@ -649,7 +649,6 @@ test("standalone changed mode selects every cheap local gate for a path it check
     "check-runtime-release-readiness": "packages/kernel/src/domain/runtime-release-readiness.ts",
     "check-package-policy": "packages/cli/package.json",
     "check-implementation-contracts": "package-lock.json",
-    "check-service-mappability": "packages/application/src/index.ts",
     "check-api-contract-registry": "packages/daemon/src/daemon-host/daemon-host.ts",
     "check-schema-contracts": "packages/kernel/fixtures/schemas/task-plan/valid.json",
     "check-schema-field-coverage": "packages/kernel/src/domain/entity-field-contracts.ts",

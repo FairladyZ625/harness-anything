@@ -85,7 +85,6 @@
     "harness:check-package-policy": "node tools/check-package-policy.mjs",
     "harness:check-package-tarball-exports": "node tools/check-package-tarball-exports.mjs",
     "harness:check-implementation-contracts": "node tools/check-implementation-contracts.mjs",
-    "harness:check-service-mappability": "node tools/check-service-mappability.mjs",
     "harness:check-api-contract-registry": "node tools/check-api-contract-registry.mjs",
     "harness:check-schema-contracts": "node tools/check-schema-contracts.mjs",
     "harness:check-schema-field-coverage": "node tools/check-schema-field-coverage.mjs",

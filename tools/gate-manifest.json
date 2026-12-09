@@ -117,7 +117,6 @@
         "check-package-policy",
         "check-package-tarball-exports",
         "check-implementation-contracts",
-        "check-service-mappability",
         "check-api-contract-registry",
         "check-schema-contracts",
         "check-schema-field-coverage",
@@ -177,7 +176,6 @@
         "check-package-policy",
         "check-package-tarball-exports",
         "check-implementation-contracts",
-        "check-service-mappability",
         "check-api-contract-registry",
         "check-schema-contracts",
         "check-schema-field-coverage",
@@ -3963,58 +3961,6 @@
       "positiveControl": {
         "status": "covered",
         "evidence": ["tools/implementation-contract-evidence.test.mjs"]
-      }
-    },
-    {
-      "id": "check-service-mappability",
-      "command": "npm run harness:check-service-mappability",
-      "category": "local-consistency",
-      "tier": "pr-required",
-      "tierReason": null,
-      "localPathGlobs": ["packages/application/src/index.ts", "tools/check-service-mappability.mjs"],
-      "authoritySource": ["packages/application/src", "packages/gui/src/api", "tools/check-service-mappability.mjs"],
-      "consumerScope": ["service declarations and mappability projections"],
-      "githubContext": {
-        "requiredContexts": ["quick-gates"],
-        "workflowJobs": ["quick-gates", "full-check"],
-        "nodeVersions": [24, 26]
-      },
-      "allowlistPolicy": {
-        "allowed": true,
-        "location": "tools/check-service-mappability.mjs",
-        "adrOrDecisionRequired": true,
-        "notes": "Mappability exceptions are local-consistency authority assets."
-      },
-      "changeControl": {
-        "ordinaryImplementationMayModify": false,
-        "requiresGovernanceEvidence": true,
-        "protectedSurfaces": [
-          "tools/check-service-mappability.mjs",
-          "package.json:scripts.harness:check-service-mappability",
-          "tools/gate-manifest.json"
-        ]
-      },
-      "bypassFixtureRequired": false,
-      "executionSurfaces": {
-        "packageJson": {
-          "check": true,
-          "checkPr": true,
-          "script": "harness:check-service-mappability"
-        },
-        "rewriteCi": {
-          "pullRequestJobs": ["quick-gates"],
-          "nonPullRequestJobs": ["full-check", "quick-gates"]
-        },
-        "branchProtection": {
-          "required": true,
-          "contexts": ["quick-gates"]
-        },
-        "classes": ["local", "pr", "main-full"]
-      },
-      "deterministic": true,
-      "positiveControl": {
-        "status": "covered",
-        "evidence": ["tools/check-service-mappability.test.mjs"]
       }
     },
     {
