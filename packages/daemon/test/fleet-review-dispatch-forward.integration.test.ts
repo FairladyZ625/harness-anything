@@ -337,32 +337,6 @@ test(
             }
           : null,
       secondExecution = candidate?.executionId ?? null;
-    let taskSteer: Record<string, unknown> | null;
-    try {
-      taskSteer = await edge.command({
-        kind: "runtime-steer",
-        taskId,
-        mode: "queue",
-        prompt: "Queue a follow-up on the rework task inbox.",
-      });
-    } catch (error) {
-      taskSteer = null;
-      const detail = error instanceof Error ? error.message : String(error);
-      reworkFailures.push(`task-id queue steer was rejected: ${detail}`);
-      t.diagnostic(`修前复现 runtime steer task id：${detail}`);
-    }
-    if (taskSteer) {
-      if (taskSteer.outcome === "queued") {
-        assert.equal(taskSteer.taskId, taskId);
-        assert.equal(taskSteer.mode, "queue");
-        assert.equal(taskSteer.status, "accepted_durable");
-        t.diagnostic(`task-id queue steer accepted with outcome=${String(taskSteer.outcome)}`);
-      } else {
-        const detail = String(taskSteer.rejectionExplanation ?? JSON.stringify(taskSteer));
-        reworkFailures.push(`task-id queue steer was rejected: ${detail}`);
-        t.diagnostic(`修前复现 runtime steer task id：${detail}`);
-      }
-    }
     assert.deepEqual(reworkFailures, [], "remote-edge reason, selected worker, and task-id steer must all work");
     assert.ok(spawned && secondExecution);
     await waitForDurableCondition(() => launches.some((launch) => launch.dispatchId === spawned.dispatchId));
@@ -422,6 +396,33 @@ test(
     );
     assert.equal(secondSubmit.outcome, "applied", JSON.stringify(secondSubmit));
     await syncEdgeReplica();
+    let taskSteer: Record<string, unknown> | null;
+    try {
+      taskSteer = await edge.command({
+        kind: "runtime-steer",
+        taskId,
+        mode: "queue",
+        prompt: "Queue a follow-up on the rework task inbox.",
+      });
+    } catch (error) {
+      taskSteer = null;
+      const detail = error instanceof Error ? error.message : String(error);
+      reworkFailures.push(`task-id queue steer was rejected: ${detail}`);
+      t.diagnostic(`修前复现 runtime steer task id：${detail}`);
+    }
+    if (taskSteer) {
+      if (taskSteer.outcome === "queued") {
+        assert.equal(taskSteer.taskId, taskId);
+        assert.equal(taskSteer.mode, "queue");
+        assert.equal(taskSteer.status, "accepted_durable");
+        t.diagnostic(`task-id queue steer accepted with outcome=${String(taskSteer.outcome)}`);
+      } else {
+        const detail = String(taskSteer.rejectionExplanation ?? JSON.stringify(taskSteer));
+        reworkFailures.push(`task-id queue steer was rejected: ${detail}`);
+        t.diagnostic(`修前复现 runtime steer task id：${detail}`);
+      }
+    }
+    assert.deepEqual(reworkFailures, [], "remote-edge reason, selected worker, and task-id steer must all work");
     const operatorSession = await edge.host.spawnRuntime(
         "lease-repo",
         {
