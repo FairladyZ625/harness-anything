@@ -28,6 +28,141 @@ export const managedIdentityPolicy = {
         "policy:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#defaultOidcRequestTimeoutMs:cbe9cdcc6ad6046990304bee83898923",
       route: "oidc-session-authority-request-timeout",
     },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/cloud-query-authorizer.ts#createKeycloakCloudQueryAuthorizer.resolveIdentity.expiresAt:55c98aae258dcbc9e015a0daab8bafd5",
+      route: "createkeycloakcloudqueryauthorizer-resolveidentity-expiresat",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/cloud-query-authorizer.ts#createKeycloakCloudQueryAuthorizer.resolveIdentity.iatMs:8a275f8209de7aa8f2bbc0ea45e23302",
+      route: "createkeycloakcloudqueryauthorizer-resolveidentity-iatms",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/cloud-query-authorizer.ts#createKeycloakCloudQueryAuthorizer.resolveIdentity:c58889df65613e3f7e4f6c124ea2f452",
+      route: "createkeycloakcloudqueryauthorizer-resolveidentity",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#ExecutionCapabilityAuthority.issue.claims._hasClaimFence:f5f40fd08f4ae4db00d23d20bba918d1",
+      route: "executioncapabilityauthority-issue-claims-_hasclaimfence",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#ExecutionCapabilityAuthority.issue.claims._hasPolicyEpoch:f23d9a6f0ab972b6e1be7c33586e517a",
+      route: "executioncapabilityauthority-issue-claims-_haspolicyepoch",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#ExecutionCapabilityAuthority.issue.claims:798861bbd7282293d4c258a435778b68",
+      route: "executioncapabilityauthority-issue-claims",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#ExecutionCapabilityAuthority.verify.tokenPolicyEpoch:e7d9e3e45072ef4b99c02772317fc85e",
+      route: "executioncapabilityauthority-verify-tokenpolicyepoch",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#ExecutionCapabilityAuthority.verify.claimFence:315d35b8a094457c17a48f3b9635fbff",
+      route: "executioncapabilityauthority-verify-claimfence",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#ExecutionCapabilityAuthority.verify.claims.claimFence:315d35b8a094457c17a48f3b9635fbff",
+      route: "executioncapabilityauthority-verify-claims-claimfence",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#ExecutionCapabilityAuthority.verify.claims:57c34c72d0abbdfdf975762761ffd790",
+      route: "executioncapabilityauthority-verify-claims",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#ExecutionCapabilityAuthority.readPrincipal:4ee9c9ed3b44642b74494216ccf01368",
+      route: "executioncapabilityauthority-readprincipal",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#reconstructPrincipal:6a4e90b6b54d0ad356b77adcfbbae30f",
+      route: "reconstructprincipal",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#reconstructPrincipal:56a10f70b4a3210ab9011af623e49f74",
+      route: "reconstructprincipal",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken.claimPerson:3850313c3e22d8ddedd250d07fe39253",
+      route: "keycloakpolicyadapter-validateuseraccesstoken-claimperson",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken.claimPerson:03c1f3068935922ab60919871ffd51b7",
+      route: "keycloakpolicyadapter-validateuseraccesstoken-claimperson",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken.expMs:55c98aae258dcbc9e015a0daab8bafd5",
+      route: "keycloakpolicyadapter-validateuseraccesstoken-expms",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken.iatMs:8a275f8209de7aa8f2bbc0ea45e23302",
+      route: "keycloakpolicyadapter-validateuseraccesstoken-iatms",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken:73b919577d31e1a4a69544cd8e9b2d96",
+      route: "keycloakpolicyadapter-validateuseraccesstoken",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica.iatMs:8a275f8209de7aa8f2bbc0ea45e23302",
+      route: "verifyfleetreplica-iatms",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica:a553d3f031c9d225e1d72d993ab964f9",
+      route: "verifyfleetreplica",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica:3b6699eabdc29a89c26c0898e3b00b73:2",
+      route: "verifyfleetreplica",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica:728baf209d0fdcef106f02b8c303d3b2:2",
+      route: "verifyfleetreplica",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica.expiresAt:9fd1608d86fb77a3076f5360af0fd07c:2",
+      route: "verifyfleetreplica-expiresat",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica:2b2b147005cbed9293ad6a178a0c857b",
+      route: "verifyfleetreplica",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica:5f39bfe29abb32fd1da1912d59bf7d88:2",
+      route: "verifyfleetreplica",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetHuman.iatMs:8a275f8209de7aa8f2bbc0ea45e23302",
+      route: "verifyfleethuman-iatms",
+    },
+    {
+      candidateId:
+        "policy:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetHuman:0f9cd1f16a9fe04fd818aaee67b3d200",
+      route: "verifyfleethuman",
+    },
   ],
 } as const satisfies OntologyPolicyDeclaration;
 

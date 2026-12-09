@@ -17,7 +17,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { consumeKnownError } from "@harness-anything/kernel";
+import { consumeKnownError, type RuntimeExecutionPrincipal } from "@harness-anything/kernel";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import type { RepoCellAttachProgress, RepoCellBinding, RepoCellStatus } from "./repo-cell-types.ts";
 import {
@@ -815,10 +815,27 @@ export async function openWriterSupervisor(
         return session;
       }
       case "authorizationCenter": {
+        const op =
+          call.payload !== null && typeof call.payload === "object" && "operation" in call.payload
+            ? (call.payload as
+                | { readonly operation: "issue"; readonly principal: RuntimeExecutionPrincipal }
+                | { readonly operation: "authenticate"; readonly credential: string }
+                | {
+                    readonly operation: "read";
+                    readonly dispatchId: string;
+                    readonly options?: { readonly hostSettlement?: boolean };
+                  })
+            : null;
         const { provider: _provider, ...credential } = await input.authorizationCenter!(
-          call.payload === null ? undefined : (call.payload as string),
+          typeof call.payload === "string" ? call.payload : undefined,
         );
-        return credential;
+        if (!op) return credential;
+        if (op.operation === "issue") return _provider.issueExecutionCredential(credential.accessToken, op.principal);
+        if (op.operation === "authenticate")
+          return _provider.authenticateExecutionCredential(credential.accessToken, op.credential);
+        if (op.operation === "read")
+          return _provider.readExecutionPrincipal(credential.accessToken, op.dispatchId, op.options);
+        throw new Error("Unsupported execution credential operation.");
       }
       case "cloudRuntimeRequest": {
         const [hostId, method, params] = call.payload as Parameters<

@@ -26,6 +26,42 @@
         "order": 2
       },
       {
+        "id": "execution-capability-fence-match",
+        "symbol": "packages/authorization/src/keycloak/execution-capability-token.ts#assertCapabilityFenceMatches",
+        "explain": "ExecutionCapabilityFence: Asserts signed capability token claimFence, writerEpoch, and policyEpoch match active runtime fences.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#assertCapabilityFenceMatches:41e55119a03e9a9c2c9e2771c4b1d09f",
+            "route": "packages/authorization/src/keycloak/execution-capability-token.ts#assertCapabilityFenceMatches"
+          }
+        ],
+        "order": 11
+      },
+      {
+        "id": "execution-capability-principal-shape",
+        "symbol": "packages/authorization/src/keycloak/execution-capability-token.ts#isValidExecutionPrincipal",
+        "explain": "ExecutionCapabilityPrincipal: Validates structural integrity of decoded signed execution capability principal payloads.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#isValidExecutionPrincipal:4c64c4dbd5b1855fdaa824b2779583c2",
+            "route": "packages/authorization/src/keycloak/execution-capability-token.ts#isValidExecutionPrincipal"
+          }
+        ],
+        "order": 10
+      },
+      {
+        "id": "local-jwks-compact-jws",
+        "symbol": "packages/authorization/src/keycloak/local-jwks-verifier.ts#isCompactJws",
+        "explain": "CompactJwsFormat: Checks whether a bearer token has three non-empty compact JWS segments before local JWKS verification.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#isCompactJws:9c3da33a281d89086df6995fbe7918c0",
+            "route": "packages/authorization/src/keycloak/local-jwks-verifier.ts#isCompactJws"
+          }
+        ],
+        "order": 12
+      },
+      {
         "id": "managed-runtime-process-identity",
         "symbol": "packages/authorization/src/keycloak/managed-keycloak-orphan.ts#matchesManagedKeycloakProcess",
         "explain": "Host process inspection boundary: verify the configured executable, managed runtime home and process arguments before signaling a listener. This is operating-system identity evidence, not a domain authorization verdict.",
@@ -43,7 +79,7 @@
         "explain": "AuthorizationDecisionPort: Remote identity/token verification and provider cache adapter, preserving provider status/errors.",
         "sources": [
           {
-            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken:c00a156e5c7a4f3d61755088c57c0ce5",
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken:5293c36a6ff4f8729c41e42697b14d63",
             "route": "packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken"
           }
         ],
@@ -84,6 +120,42 @@
           }
         ],
         "order": 3
+      },
+      {
+        "id": "revocation-epoch-node",
+        "symbol": "packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isNodeRevokedAt",
+        "explain": "RevocationEpochTracker: Checks whether a node token issued-at timestamp predates an in-memory node revocation watermark.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isNodeRevokedAt:f19c1cdc42de05ed8799c61dad76700c",
+            "route": "packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isNodeRevokedAt"
+          }
+        ],
+        "order": 13
+      },
+      {
+        "id": "revocation-epoch-person",
+        "symbol": "packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isPersonRevokedAt",
+        "explain": "RevocationEpochTracker: Checks whether a person token issued-at timestamp predates an in-memory person revocation watermark.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isPersonRevokedAt:e8cc039d491d48368c740100ffd895f9",
+            "route": "packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isPersonRevokedAt"
+          }
+        ],
+        "order": 14
+      },
+      {
+        "id": "revocation-epoch-subject",
+        "symbol": "packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isSubjectRevokedAt",
+        "explain": "RevocationEpochTracker: Checks whether a subject token issued-at timestamp predates an in-memory subject revocation watermark.",
+        "sources": [
+          {
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isSubjectRevokedAt:550e2ad45bd9d76a8500f44be346c460",
+            "route": "packages/authorization/src/keycloak/local-jwks-verifier.ts#RevocationEpochTracker.isSubjectRevokedAt"
+          }
+        ],
+        "order": 15
       },
       {
         "id": "tls-listener-certificate-validation",

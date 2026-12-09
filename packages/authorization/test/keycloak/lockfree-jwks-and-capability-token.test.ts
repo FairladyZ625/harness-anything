@@ -340,7 +340,7 @@ test("Evidence 3: edge offline replicaOnly read grace vs online write fail-close
     authority: OidcLoginAuthority = { url, realm, clientId: "harness-node-edge-offline" };
   writeFileSync(path.join(root, "rbac", "config.json"), JSON.stringify({ mode: "external", url, realm }));
 
-  let now = 100_000;
+  const now = 100_000;
   let networkMode: "network_down" | "http_503" | "revoked_400" = "network_down";
   let stored: string | undefined = JSON.stringify({
     schema: "harness-oidc-session/v3",

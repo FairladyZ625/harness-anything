@@ -136,13 +136,11 @@ export class BuiltinStateCache {
 
   read(userRoot: string): BuiltinState {
     const file = stateFile(userRoot);
-    let stat;
-    try {
-      stat = statSync(file, { bigint: true });
-    } catch {
+    if (!existsSync(file)) {
       this.#cached = undefined;
       return defaultState();
     }
+    const stat = statSync(file, { bigint: true });
     if (
       this.#cached &&
       this.#cached.mtimeNs === stat.mtimeNs &&
@@ -173,19 +171,14 @@ export class BuiltinStateCache {
       sessions: pruneExpiredSessions(state.sessions, nowMs),
     };
     writeState(userRoot, pruned, nowMs);
-    const file = stateFile(userRoot);
-    try {
-      const stat = statSync(file, { bigint: true });
-      this.#cached = {
-        mtimeNs: stat.mtimeNs,
-        ctimeNs: stat.ctimeNs,
-        size: stat.size,
-        ino: stat.ino,
-        state: pruned,
-      };
-    } catch {
-      this.#cached = undefined;
-    }
+    const stat = statSync(stateFile(userRoot), { bigint: true });
+    this.#cached = {
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      size: stat.size,
+      ino: stat.ino,
+      state: pruned,
+    };
     return pruned;
   }
 
