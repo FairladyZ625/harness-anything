@@ -79,7 +79,10 @@ import { auth, rosterRepo } from "./daemon-host-recovery.fixture.ts";
 import { fleetHostWriterOptions, fleetNodeOwners } from "./fleet-store.fixture.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
-import { runCenterSwitchoverRediscoveryNegativeTest } from "./center-switchover-rediscovery.fixture.ts";
+import {
+  runCenterSwitchoverAutoRepointPreemptionTest,
+  runCenterSwitchoverRediscoveryNegativeTest,
+} from "./center-switchover-rediscovery.fixture.ts";
 
 test("retired center fences daemon writer epochs and serializes clean CENTER_MOVED fleet error frames", () => {
   const userRoot = mkdtempSync(path.join(tmpdir(), "ha-daemon-center-moved-"));
@@ -1985,3 +1988,9 @@ test("external CENTER_MOVED recovery hands off an active replica stream before f
     removeTempRepository(userRoot);
   }
 });
+
+test(
+  "explicit switchover activation preempts in-flight background auto-repoint without repoint_in_progress",
+  { timeout: 60_000 },
+  (t) => runCenterSwitchoverAutoRepointPreemptionTest(t),
+);

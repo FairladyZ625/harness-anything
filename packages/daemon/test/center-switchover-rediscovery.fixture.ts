@@ -5,10 +5,12 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createNetServer } from "node:net";
+import { createServer as createTlsServer } from "node:tls";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { TestContext } from "node:test";
-import { writeDaemonRegistryRepo } from "@harness-anything/kernel/daemon-registry";
+import { writeDaemonRegistryRepo, readDaemonRegistry } from "@harness-anything/kernel/daemon-registry";
+import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
 import {
   closeSqliteEventStoresUnder,
   fleetBaseBackupTrace,
@@ -23,9 +25,16 @@ import {
   writeFleetEdgeConfig,
 } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
-import { discoverAndRepointFromKnownCentersInsideFence } from "../src/daemon-host/fleet-edge-auto-repoint.ts";
+import {
+  discoverAndRepointFromKnownCentersInsideFence,
+  requestFleetCenterRecovery,
+} from "../src/daemon-host/fleet-edge-auto-repoint.ts";
 import { listenFleetTls, type FleetTlsCenter } from "../src/daemon-host/fleet/center.ts";
-import { prepareCenterSwitchoverCandidate } from "../src/daemon-host/fleet/center-switchover-transport.ts";
+import {
+  activateRemoteSwitchoverClient,
+  prepareCenterSwitchoverCandidate,
+  signSwitchoverCededProof,
+} from "../src/daemon-host/fleet/center-switchover-transport.ts";
 import {
   runFleetReplicaSync,
   waitForFleetReplicaReady,
@@ -735,4 +744,274 @@ export async function runCenterSwitchoverRediscoveryNegativeTest(t: TestContext)
   assert.equal(readFileSync(cfgPath, "utf8"), rawDivergentBefore);
   writeFileSync(currentJsonPath, origCurrent);
   assert.equal(existsSync(cfgPath), true);
+}
+
+/**
+ * Regression gate: explicit switchover activation (`fleet.switchover.activate/v1`) MUST preempt
+ * an in-flight background `autoRepointCoordinator` holding `withReplicaSyncFence(repoId)` instead
+ * of failing with `repoint_in_progress`, while manual syncs still observe `repoint_in_progress`.
+ */
+export async function runCenterSwitchoverAutoRepointPreemptionTest(t: TestContext): Promise<void> {
+  const h = await setupCenterAndEdgeHarness(t);
+  let hostA: Awaited<ReturnType<typeof openDaemonHost>> | null = null,
+    centerA: FleetTlsCenter | null = null,
+    edgeHost: Awaited<ReturnType<typeof openDaemonHost>> | null = null;
+  const openStalledSockets = new Set<import("node:net").Socket>();
+  let resolveProbeEntered!: () => void;
+  const probeEntered = new Promise<void>((resolve) => {
+    resolveProbeEntered = resolve;
+  });
+  const stalledProbeServer = createTlsServer({ key: h.certB.key, cert: h.certB.cert }, (socket) => {
+    openStalledSockets.add(socket);
+    socket.on("close", () => openStalledSockets.delete(socket));
+    // Wait for `fleet.session.hello/v1` from `repointFleetEdgeMirrorFenced` so we know
+    // `autoRepointCoordinator` is actively stalled inside `withReplicaSyncFence(repoId)`.
+    socket.once("data", () => resolveProbeEntered());
+  });
+
+  t.after(async () => {
+    for (const socket of openStalledSockets) socket.destroy();
+    await new Promise<void>((resolve) => stalledProbeServer.close(() => resolve()));
+    const steps: (() => unknown)[] = [
+      () => edgeHost?.close(),
+      () => centerA?.close(),
+      () => hostA?.close(),
+      () => h.owners.close(),
+      () => closeSqliteEventStoresUnder(h.root),
+      () => removeTempRepository(h.root),
+    ];
+    let firstError: unknown;
+    for (const step of steps) {
+      try {
+        await step();
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError !== undefined) throw firstError;
+  });
+
+  await new Promise<void>((resolve) => stalledProbeServer.listen(0, "127.0.0.1", () => resolve()));
+  const stalledAddr = stalledProbeServer.address();
+  assert.ok(stalledAddr && typeof stalledAddr !== "string");
+
+  hostA = await openDaemonHost({
+    daemonId: "center-a-preempt",
+    userRoot: h.centerUser,
+    oidc: createIdentitySession(h.centerUser, { fetch: h.owners.keycloak.fetch }),
+  });
+  await hostA.attachmentsSettled();
+  const epochA = fleetHostWriterOptions(h.centerUser, [repoId]).writerEpochLease(repoId).epoch;
+  assert.equal(
+    (await hostA.run(repoId, { kind: "task-create", taskId: "task-preempt-1", title: "Preempt seed" }, auth)).outcome,
+    "applied",
+  );
+  const storeA = openSqliteEventStore({ rootInput: h.centerRepo, repoId, readOnly: true });
+  const frozenCut = (() => {
+    try {
+      const pos = storeA.replicationPosition(),
+        rev = storeA.revision();
+      return {
+        repoId,
+        finalRevision: rev,
+        tipHash: canonicalLedgerCut(repoId, storeA.eventIdentityAtRevision(rev)).headDigest,
+        history: pos.history,
+        sequence: pos.sequence,
+      };
+    } finally {
+      storeA.close();
+    }
+  })();
+
+  centerA = await listenFleetTls({
+    host: hostA,
+    stateRoot: path.join(h.centerUser, "fleet"),
+    ...fleetHostWriterOptions(h.centerUser, [repoId]),
+    key: h.certA.key,
+    cert: h.certA.cert,
+    port: 0,
+    bind: "127.0.0.1",
+    replicaDiskQuotaBytes: 64 * 1024 * 1024,
+    authenticate: (id, credential) => credential === `secret-${id}`,
+    nodeOwner: h.owners.nodeOwner,
+    verifyHuman: h.owners.verifyHuman,
+    authenticateExecutionPrincipal: h.owners.authenticateExecutionPrincipal,
+    verifyReplica: (replicaAuth) =>
+      createIdentitySession(h.centerUser, { fetch: h.owners.keycloak.fetch }).bindReplica!(replicaAuth),
+    loginAuthority: () => h.authority,
+  });
+
+  const build = daemonBuildStamp();
+  const edgeLifecycle: Array<{ readonly event?: string; readonly code?: string }> = [];
+  edgeHost = await openDaemonHost({
+    daemonId: "edge-preempt",
+    userRoot: h.edgeUser,
+    recordLifecycle: (entry) => edgeLifecycle.push(entry as { readonly event?: string; readonly code?: string }),
+    oidc: createIdentitySession(h.edgeUser, {
+      fetch: h.owners.keycloak.fetch,
+      loginAuthority: () => Promise.resolve(h.authority),
+    }),
+  });
+  await edgeHost.attachmentsSettled();
+
+  const edgeRpc = createJsonRpcProtocolServer({
+    host: edgeHost,
+    build,
+    authContext: { ...auth },
+    sessionPrincipal: (method, params) => edgeHost!.sessionPrincipal(auth, method, params),
+    emit: async () => undefined,
+  });
+  const helloReply = await edgeRpc.handle({
+    jsonrpc: "2.0",
+    id: 0,
+    method: "protocol.hello",
+    params: { protocolVersion: currentDaemonProtocolVersion, buildCommit: build.commit },
+  });
+  assert.ok(helloReply && !Array.isArray(helloReply) && "result" in helloReply);
+
+  const syncPayload = {
+    host: "127.0.0.1",
+    port: centerA.port,
+    caPath: h.caCopyPath,
+    servername: "localhost",
+    spkiSha256: h.certA.spkiSha256,
+    nodeId: "edge-node",
+    credential: "secret-edge-node",
+    repoId,
+    viewRoot: h.viewRoot,
+    quotaBytes: 64 * 1024 * 1024,
+    workspaceRoot: h.edgeRoot,
+    timeoutMs: 30_000,
+  };
+  const syncReply = await edgeRpc.handle({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "daemon.fleet.edge.sync",
+    params: { payload: syncPayload },
+  });
+  assert.ok(syncReply && !Array.isArray(syncReply) && "result" in syncReply);
+  assert.equal((syncReply.result as Record<string, unknown>).ok, true);
+  await waitForFleetReplicaReady({ viewRoot: h.viewRoot, repoId, nodeId: "edge-node" }, AbortSignal.timeout(20_000));
+  await waitForFleetReplicaRevision(
+    { viewRoot: h.viewRoot, repoId, nodeId: "edge-node" },
+    frozenCut.finalRevision,
+    AbortSignal.timeout(20_000),
+  );
+
+  // Start Edge's standby Fleet TLS listener and trust certB for background auto-repoint.
+  const startEdgeCenter = await edgeHost.fleet.startCenter(
+    {
+      port: 0,
+      bind: "127.0.0.1",
+      keyPath: path.join(h.root, "tls-b", "tls.key"),
+      certPath: path.join(h.root, "tls-b", "tls.crt"),
+      repoId,
+      quotaBytes: 64 * 1024 * 1024,
+    },
+    auth,
+  );
+  assert.equal(startEdgeCenter.ok, true, JSON.stringify(startEdgeCenter));
+  const edgeCenterPort = Number(startEdgeCenter.port);
+  assert.ok(edgeCenterPort > 0);
+
+  const edgeCfg = readFleetEdgeConfig(h.edgeUser, repoId)!;
+  writeFleetEdgeConfig(h.edgeUser, repoId, {
+    ...edgeCfg,
+    trustAnchors: {
+      spkiSha256: [...new Set([...(edgeCfg.trustAnchors?.spkiSha256 ?? []), h.certB.spkiSha256])],
+    },
+  });
+
+  // Trigger background auto-repoint and block deterministically inside withReplicaSyncFence at stalledProbeServer.
+  const bgRepointPromise = requestFleetCenterRecovery(h.edgeUser, {
+    kind: "center-moved",
+    repoId,
+    centerMoved: {
+      newExternalUrl: `https://127.0.0.1:${String(stalledAddr.port)}`,
+      newLoginUrl: h.loginProxy.url,
+      newEpoch: epochA + 1,
+      spkiSha256: `sha256:${h.certB.spkiSha256}`,
+    },
+  });
+  await probeEntered;
+
+  // Negative control: while background auto-repoint holds the fence, manual sync still fails with repoint_in_progress.
+  const concurrentSync = await edgeRpc.handle({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "daemon.fleet.edge.sync",
+    params: { payload: syncPayload },
+  });
+  assert.ok(
+    concurrentSync && !Array.isArray(concurrentSync) && "result" in concurrentSync,
+    JSON.stringify(concurrentSync),
+  );
+  const syncResult = concurrentSync.result as {
+    readonly ok?: boolean;
+    readonly outcome?: string;
+    readonly code?: string;
+  };
+  assert.equal(syncResult.ok, false, JSON.stringify(concurrentSync));
+  assert.equal(syncResult.outcome, "op_rejected", JSON.stringify(concurrentSync));
+  assert.equal(syncResult.code, "repoint_in_progress", JSON.stringify(concurrentSync));
+
+  // Positive control: explicit switchover activation MUST preempt background auto-repoint and succeed!
+  h.owners.keycloak.node("center-a", "person-one", "secret-center-a");
+  h.owners.keycloak.interactiveSession("person-one", "center-a", h.owners.url, "device-token-center-a");
+  const cededProof = signSwitchoverCededProof({
+    repoId,
+    switchoverId: "sw_preempt_auto_repoint",
+    sourceNodeId: "center-a",
+    targetNodeId: "edge-node",
+    oldEpoch: epochA,
+    cededEpoch: epochA + 1,
+    finalRevision: frozenCut.finalRevision,
+    tipHash: frozenCut.tipHash,
+    fencedAt: new Date().toISOString(),
+    sourceKeyPem: h.certA.key.toString("utf8"),
+    sourceCertificatePem: h.certA.cert.toString("utf8"),
+  });
+  const lifecycleCountBeforeActivate = edgeLifecycle.length;
+  const activated = await activateRemoteSwitchoverClient(
+    {
+      hostname: "127.0.0.1",
+      port: edgeCenterPort,
+      ca: h.certB.cert,
+      servername: "localhost",
+      spkiSha256: h.certB.spkiSha256,
+      nodeId: "center-a",
+      credential: "secret-center-a",
+      readAccessToken: h.owners.readAccessToken("center-a"),
+      timeoutMs: 30_000,
+    },
+    {
+      repoId,
+      switchoverId: "sw_preempt_auto_repoint",
+      expectedTargetNodeId: "edge-node",
+      expectedOldEpoch: epochA,
+      newEpoch: epochA + 1,
+      frozenCut,
+      sourceReplicationLogWindow: [],
+      retentionWindowCommits: 1024,
+      cededProof,
+      callerNodeId: "center-a",
+      targetExternalUrl: `https://127.0.0.1:${String(edgeCenterPort)}`,
+      targetLoginUrl: h.owners.url,
+    },
+  );
+  assert.equal(activated.activation.newEpoch, epochA + 1);
+  assert.equal(await bgRepointPromise, false);
+  assert.equal(readDaemonRegistry({ userRoot: h.edgeUser }).repos.find((r) => r.repoId === repoId)?.mode, "local");
+  assert.equal(readFleetEdgeConfig(h.edgeUser, repoId), null);
+  assert.equal(
+    edgeLifecycle.slice(lifecycleCountBeforeActivate).some((entry) => entry.event === "replica_sync_failed"),
+    false,
+    JSON.stringify(edgeLifecycle.slice(lifecycleCountBeforeActivate)),
+  );
+  const afterPreemptRun = await edgeHost.run(
+    repoId,
+    { kind: "task-create", taskId: "task-after-preempt", title: "Writable" },
+    auth,
+  );
+  assert.equal(afterPreemptRun.outcome, "applied", JSON.stringify(afterPreemptRun));
 }
