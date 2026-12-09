@@ -6,6 +6,7 @@ import { assertDaemonRpcRouting, daemonRpcRoutingDeclarations } from "../src/dae
 import { getExecutableEntityAction } from "@harness-anything/kernel";
 import { isFleetTaskAction, parseFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
 import {
+  commandDescriptorForAction,
   daemonProtocolCommands,
   repoCellExecutionForAction,
 } from "../src/daemon-host/protocol/daemon-protocol-commands.ts";
@@ -453,6 +454,17 @@ test("Settings locale-only updates use local admission while repository fields k
       locale: "zh-CN",
       defaultPreset: "strict-task",
     }).admission,
+    descriptor.admission,
+  );
+});
+
+test("executor attribution keeps a node-local Settings request on its originating edge", () => {
+  const descriptor = commandDescriptorForAction("settings-update"),
+    executor = { kind: "agent", id: "test-agent" },
+    local = { kind: "settings-update", taskMaterializationPolicy: "in_flight", executor };
+  assert.equal(entityActionCommandTopology(descriptor, local).admission["remote-edge"], "direct");
+  assert.deepEqual(
+    entityActionCommandTopology(descriptor, { ...local, defaultPreset: "docs-task" }).admission,
     descriptor.admission,
   );
 });

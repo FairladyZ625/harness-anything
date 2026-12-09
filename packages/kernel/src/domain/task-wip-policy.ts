@@ -277,8 +277,10 @@ export const nodeTaskMaterializationPolicy = {
     "policy:packages/storage:packages/storage/src/store/sqlite-task-event-materialize.ts#closureFiles:89aa5d86146431326c9455e6a628d353",
     "policy:packages/storage:packages/storage/src/store/sqlite-git-outbox-publisher.ts#attachSqliteGitFollower.skipByNodePolicyReceipt:d5aab3bdfacd5f9ec794ed0598fd43ed",
     "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-host-repository-api.ts#createDaemonHostRepositoryApi.run:5bb3c44b8278704b9bdbb0b6090c4259",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/daemon-host-repository-api.ts#createDaemonHostRepositoryApi.run:82f1c05249558eeca28de6ae97bf3322",
     "policy:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-materialization.ts#reconcileFleetNodeMaterialization.result.request.reconcileNodePolicy:c5013c8bee363a83b667529a7565ec7e",
     "policy:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-mirror.ts#materializeFleetMirrorView:c14ca311a5add40e1dcb3097f2178730",
+    "policy:packages/daemon:packages/daemon/src/daemon-host/fleet-edge-mirror.ts#materializeFleetMirrorView.policyDelta:9cc13c3363937b4248c91f3e2415c219",
     "policy:packages/daemon:packages/daemon/src/fleet-sync/cloud-domain-routes.ts#createCloudDomainRoutes.nodeTaskMaterializationPolicy:cddf6b639e6e476dc9a3afb2d5b76802",
   ].map((candidateId) => ({ candidateId, route: "nodeTaskMaterializationPolicy" })),
 } as const satisfies OntologyPolicyDeclaration;

@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { resolveHarnessLayout, sha256Text, type TaskProjectionQueries } from "@harness-anything/kernel";
+import { localSettings, resolveHarnessLayout, sha256Text, type TaskProjectionQueries } from "@harness-anything/kernel";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
 import type { ReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { materializeFleetMirrorView, type FleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
@@ -77,12 +77,19 @@ function makeSyntheticMirrorFixture(taskCount: number, filesPerTask: number) {
   const layout = resolveHarnessLayout(workspaceRoot);
   mkdirSync(layout.authoredRoot, { recursive: true });
   mkdirSync(layout.localRoot, { recursive: true });
-  writeFileSync(layout.settingsLocalPath, JSON.stringify({ nodeTaskMaterializationPolicy: "in_flight" }));
+  writeFileSync(
+    layout.settingsLocalPath,
+    JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "in_flight" })),
+  );
 
   const tasks = new Map<string, SyntheticTask>();
   const docsByPrefix = new Map<string, SyntheticDoc[]>();
   const docsByPath = new Map<string, SyntheticDoc>();
   const markerEntries: Record<string, string> = {};
+  let projectionDocumentRowsRead = 0,
+    projectionSingleDocumentReads = 0;
+  const documentsByRevision = new Map<number, SyntheticDoc[]>();
+  let pendingDocumentChanges: SyntheticDoc[] = [];
 
   for (let i = 0; i < taskCount; i++) {
     const taskId = `task_${String(i).padStart(6, "0")}`;
@@ -115,7 +122,7 @@ function makeSyntheticMirrorFixture(taskCount: number, filesPerTask: number) {
 
   let revision = 100;
   const projection = {
-    readDocuments: (prefix: string, opts?: { excludeTaskPackages?: boolean }) => {
+    readDocuments: (prefix: string, opts?: { excludeTaskPackages?: boolean; afterRevision?: number }) => {
       if (opts?.excludeTaskPackages) {
         return {
           status: "ready",
@@ -125,11 +132,19 @@ function makeSyntheticMirrorFixture(taskCount: number, filesPerTask: number) {
           page: { nextPath: null },
         };
       }
+      const documents =
+        opts?.afterRevision === undefined
+          ? (docsByPrefix.get(prefix) ?? [])
+          : [...documentsByRevision.entries()]
+              .filter(([sourceRevision]) => sourceRevision > opts.afterRevision!)
+              .flatMap(([, changed]) => changed)
+              .filter((document) => document.path.startsWith(prefix));
+      projectionDocumentRowsRead += documents.length;
       return {
         status: "ready",
         watermark: revision,
         sourceRevision: revision,
-        documents: docsByPrefix.get(prefix) ?? [],
+        documents,
         page: { nextPath: null },
       };
     },
@@ -144,11 +159,15 @@ function makeSyntheticMirrorFixture(taskCount: number, filesPerTask: number) {
       return { rows: [...tasks.values()] };
     },
     readTaskRelationsBySources: () => ({ rows: [] }),
+    readTaskRelationsByTargets: () => ({ rows: [] }),
     taskIdForDocumentPath: (logical: string) => {
       const folder = logical.split("/")[1];
       return folder && tasks.has(folder) ? folder : null;
     },
-    readDocument: (logical: string) => ({ document: docsByPath.get(logical) ?? null }),
+    readDocument: (logical: string) => {
+      projectionSingleDocumentReads += 1;
+      return { document: docsByPath.get(logical) ?? null };
+    },
   } as unknown as TaskProjectionQueries;
 
   const makeView = (rev: number): FleetMirrorView => ({
@@ -178,6 +197,7 @@ function makeSyntheticMirrorFixture(taskCount: number, filesPerTask: number) {
     const { sha, size } = writeObjectBlob(replicaRoot, 1, newBody);
     const updated: SyntheticDoc = { path: logical, blobSha256: sha, size, mediaType: "text/markdown", policyId: null };
     docsByPath.set(logical, updated);
+    pendingDocumentChanges.push(updated);
     const list = docsByPrefix.get(`${pkgPath}/`) ?? [];
     const idx = list.findIndex((d) => d.path === logical);
     if (idx >= 0) list[idx] = updated;
@@ -197,7 +217,12 @@ function makeSyntheticMirrorFixture(taskCount: number, filesPerTask: number) {
     if (existing) existing.status = status;
   };
 
-  const advanceRevision = () => ++revision;
+  const advanceRevision = () => {
+    revision += 1;
+    documentsByRevision.set(revision, pendingDocumentChanges);
+    pendingDocumentChanges = [];
+    return revision;
+  };
 
   return {
     tmpRoot,
@@ -211,6 +236,11 @@ function makeSyntheticMirrorFixture(taskCount: number, filesPerTask: number) {
     addTask,
     setTaskStatus,
     advanceRevision,
+    resetProjectionReadCounts: () => {
+      projectionDocumentRowsRead = 0;
+      projectionSingleDocumentReads = 0;
+    },
+    projectionReadCounts: () => ({ projectionDocumentRowsRead, projectionSingleDocumentReads }),
   };
 }
 
@@ -282,7 +312,7 @@ test("anti-regression gate: incremental mirror cut never scans unrelated tasks o
   }
 });
 
-test("anti-regression gate: 10,000-file synthetic mirror incremental confirmation stays O(delta) with 0 unrelated disk reads or hashes", () => {
+test("anti-regression gate: 10,000-file synthetic mirror policy reconciliation avoids unrelated document reads and hashes", () => {
   const f = makeSyntheticMirrorFixture(2000, 5); // 10,000 files
   const measureHashes = <T>(fn: () => T): { result: T; hashCalls: number } => {
     let hashCalls = 0;
@@ -329,6 +359,107 @@ test("anti-regression gate: 10,000-file synthetic mirror incremental confirmatio
       "10k-file single update must read only the 1 changed file",
     );
     assert.equal(single.hashCalls, 1, "10k-file single update must hash only the 1 changed file");
+
+    // 3. A node policy reconciliation must resolve only the changed task package, not all 10,000 documents.
+    for (let docIndex = 0; docIndex < 5; docIndex += 1)
+      f.updateDoc("task_000002", docIndex, `# task_000002 doc ${docIndex} changed\nSynthetic body 2-${docIndex}\n`);
+    f.setTaskStatus("task_000002", "done");
+    const rev2 = f.advanceRevision();
+    writeFileSync(
+      f.layout.settingsLocalPath,
+      JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "include_done" })),
+    );
+    f.resetProjectionReadCounts();
+    const revoked = measureHashes(() =>
+      captureAuthoredReads(f.layout.authoredRoot, () =>
+        materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
+          request: { reconcileNodePolicy: true },
+          previousPolicy: "in_flight",
+        }),
+      ),
+    );
+    assert.deepEqual(revoked.result.result.dirtyPaths, []);
+    assert.deepEqual(f.projectionReadCounts(), { projectionDocumentRowsRead: 10, projectionSingleDocumentReads: 0 });
+    assert.equal(
+      revoked.result.result.settlements.length,
+      5,
+      "the changed-document delta and newly eligible package together touch only those five rows twice",
+    );
+
+    writeFileSync(
+      f.layout.settingsLocalPath,
+      JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "in_flight" })),
+    );
+    f.resetProjectionReadCounts();
+    const removed = measureHashes(() =>
+      captureAuthoredReads(f.layout.authoredRoot, () =>
+        materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
+          request: { reconcileNodePolicy: true },
+          previousPolicy: "include_done",
+        }),
+      ),
+    );
+    assert.deepEqual(removed.result.result.dirtyPaths, []);
+    assert.equal(removed.result.result.settlements.length, 5);
+    assert.deepEqual(f.projectionReadCounts(), { projectionDocumentRowsRead: 0, projectionSingleDocumentReads: 0 });
+    assert.equal(
+      removed.result.readPaths.length,
+      5,
+      "policy reconciliation must inspect exactly the five revoked files",
+    );
+    assert.equal(removed.hashCalls, 5, "policy reconciliation must hash only the five revoked files");
+    assert.equal(existsSync(path.join(f.layout.authoredRoot, "tasks/task_000002/doc_0.md")), false);
+
+    // 4. Returning to include_done restores just the five newly eligible documents from replica blobs.
+    writeFileSync(
+      f.layout.settingsLocalPath,
+      JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "include_done" })),
+    );
+    f.resetProjectionReadCounts();
+    const restored = measureHashes(() =>
+      captureAuthoredReads(f.layout.authoredRoot, () =>
+        materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
+          request: { reconcileNodePolicy: true },
+          previousPolicy: "in_flight",
+        }),
+      ),
+    );
+    assert.deepEqual(restored.result.result.dirtyPaths, []);
+    assert.deepEqual(f.projectionReadCounts(), { projectionDocumentRowsRead: 5, projectionSingleDocumentReads: 0 });
+    assert.deepEqual(restored.result.result.settlements.map(({ path: logical }) => logical).sort(), [
+      "tasks/task_000002/doc_0.md",
+      "tasks/task_000002/doc_1.md",
+      "tasks/task_000002/doc_2.md",
+      "tasks/task_000002/doc_3.md",
+      "tasks/task_000002/doc_4.md",
+    ]);
+    assert.deepEqual(restored.result.readPaths, []);
+    assert.equal(restored.hashCalls, 0, "restoring five terminal files must not hash any existing files");
+    assert.ok(existsSync(path.join(f.layout.authoredRoot, "tasks/task_000002/doc_0.md")));
+    assert.equal(
+      readFileSync(path.join(f.layout.authoredRoot, "tasks/task_000002/doc_0.md"), "utf8"),
+      "# task_000002 doc 0 changed\nSynthetic body 2-0\n",
+    );
+
+    const changedActivePath = f.updateDoc("task_000001", 0, "# changed active task document\n"),
+      changedRevision = f.advanceRevision();
+    f.resetProjectionReadCounts();
+    const syncedActive = measureHashes(() =>
+      captureAuthoredReads(f.layout.authoredRoot, () =>
+        materializeFleetMirrorView(f.workspaceRoot, f.makeView(changedRevision), f.projection, f.generation, {
+          request: { reconcileNodePolicy: true },
+          previousPolicy: "include_done",
+        }),
+      ),
+    );
+    assert.deepEqual(syncedActive.result.result.dirtyPaths, []);
+    assert.deepEqual(f.projectionReadCounts(), { projectionDocumentRowsRead: 1, projectionSingleDocumentReads: 0 });
+    assert.deepEqual(syncedActive.result.readPaths, [changedActivePath]);
+    assert.equal(syncedActive.hashCalls, 1);
+    assert.equal(
+      readFileSync(path.join(f.layout.authoredRoot, changedActivePath), "utf8"),
+      "# changed active task document\n",
+    );
   } finally {
     removeTempRepository(f.tmpRoot);
   }
@@ -412,7 +543,7 @@ test("anti-regression gate: in_flight and none edge doc materialize --all honors
     assert.equal(existsSync(path.join(f.layout.authoredRoot, donePaths[1]!)), false);
 
     // 5. Under policy="none", `doc materialize --all` must not inflate historical done tasks either.
-    writeFileSync(f.layout.settingsLocalPath, JSON.stringify({ nodeTaskMaterializationPolicy: "none" }));
+    writeFileSync(f.layout.settingsLocalPath, JSON.stringify(localSettings({ nodeTaskMaterializationPolicy: "none" })));
     const noneAll = materializeFleetMirrorView(f.workspaceRoot, f.makeView(rev2), f.projection, f.generation, {
       request: {},
     });
