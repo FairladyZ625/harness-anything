@@ -2,7 +2,11 @@ import { ledgerRepoMode } from "./fleet-center-config.ts";
 import { readActiveDispatchLifecycle } from "./runtime-dispatch-admission.ts";
 import { forward } from "./fleet/forwarding-port.ts";
 import { forwardingIntentForAction } from "./fleet/forwarding-intent.ts";
-import { materializeFleetEdgeDocuments, reconcileFleetNodeMaterialization } from "./fleet-edge-materialization.ts";
+import {
+  materializeFleetEdgeDocuments,
+  readPreviousFleetNodeMaterializationPolicy,
+  reconcileFleetNodeMaterialization,
+} from "./fleet-edge-materialization.ts";
 import { runFleetEdgeTaskPush } from "./fleet-edge-task-push.ts";
 import { runFleetEdgeRepositoryRead } from "./fleet-edge-task.ts";
 import { runEdgeAgentScopeAction } from "./edge-agent-scope-adapter.ts";
@@ -10,8 +14,7 @@ import { runEdgeLocalKbAction } from "./kb-action.ts";
 import { runHostKbPublishAction } from "./kb-publish-action.ts";
 import { edgeReplicaDoctor } from "./edge-replica-doctor.ts";
 import { openGuiCatalog } from "./gui-catalog.ts";
-import { compareFleetBackupAction } from "./settings-action-runtime.ts";
-import { readLocalState } from "./repo-cell-settings-state.ts";
+import { compareFleetBackupActionWithLocalSettings } from "./settings-action-runtime.ts";
 import type { RepositoryReadFrame } from "./protocol/repository-read-frame.ts";
 /** @daemon-transport-authority Daemon ingress filtering and repository dispatch. */
 import { repositoryReadDescriptor } from "./repository-read-contract.ts";
@@ -1102,12 +1105,12 @@ export function createDaemonHostRepositoryApi(
             const localRepo = readDaemonRegistry({ userRoot: relocationUserRoot }).repos.find(
                 (entry) => entry.repoId === repoId,
               ),
-              localSettings = localRepo?.canonicalRoot ? readLocalState(localRepo.canonicalRoot).value : undefined;
-            if (localSettings === undefined)
+              localRoot = localRepo?.canonicalRoot;
+            if (!localRoot)
               return context.rejectHostAction(action, "repo_namespace_unknown", `Unknown repo namespace: ${repoId}.`);
-            const comparison = compareFleetBackupAction(
+            const comparison = compareFleetBackupActionWithLocalSettings(
               action as unknown as Readonly<Record<string, unknown>> & { readonly kind: string },
-              localSettings,
+              localRoot,
             );
             if (comparison.changedFields.length > 0)
               return context.rejectHostAction(
@@ -1248,7 +1251,7 @@ export function createDaemonHostRepositoryApi(
         if (mode === "remote-edge" && resolvedAction.kind === "doc-materialize")
           return await materializeFleetEdgeDocuments({
             userRoot: context.input.userRoot,
-            rootDir,
+            rootDir: rootDir!,
             repoId,
             binding: serverBinding,
             action: resolvedAction,
@@ -1265,6 +1268,8 @@ export function createDaemonHostRepositoryApi(
             runtimeInstances: () => context.instances.list(),
             prepareDaemonGitEnvironment: context.runtimePorts.prepareDaemonGitEnvironment,
           });
+        const previousNodePolicy =
+          resolvedAction.kind === "settings-update" ? readPreviousFleetNodeMaterializationPolicy(rootDir!) : undefined;
         let receipt = edgeRead
           ? ((await runFleetEdgeRepositoryRead(
               {
@@ -1288,11 +1293,12 @@ export function createDaemonHostRepositoryApi(
         )
           receipt = reconcileFleetNodeMaterialization({
             userRoot: context.input.userRoot,
-            rootDir: cell.status().rootDir,
+            rootDir,
             repoId,
             binding: serverBinding,
             action: resolvedAction,
             receipt,
+            previousPolicy: previousNodePolicy!,
           });
         if (
           (command.commandClass !== "repo-read" &&

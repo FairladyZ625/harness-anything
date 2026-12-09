@@ -13,6 +13,7 @@ import type { RuntimeInstanceSummary, RuntimeInstallationWitness } from "../src/
 import { dispatchStreamPath, readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { taskDispatchRowsSettled } from "../src/daemon-host/dispatch-read.ts";
 import type { TaskDispatchRow } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import {
   openBootstrappedRepoCell as openRepoCell,
@@ -104,7 +105,7 @@ test("provider fallback switches attempts, exhausts without blocking the task, a
     models = new Map<string, string | undefined>();
   const eventually = <T>(read: () => T | null | Promise<T | null>, _timeoutMs?: number): Promise<T> =>
     waitForArrival(read, watchDirectoryArrival(parent));
-  let pid = 9000;
+  let launchSequence = 0;
   let availableInstances = instances;
   let retryOnceLaunches = 0;
   const rejectedLaunches = new Set<string>();
@@ -149,9 +150,9 @@ test("provider fallback switches attempts, exhausts without blocking the task, a
         // limited and every later launch succeeds, so one retry round recovers the dispatch.
         if (instanceId === "provider-retry-once") {
           retryOnceLaunches += 1;
-          return fakeProcess(++pid, retryOnceLaunches === 1 ? "429-rate" : "success");
+          return fakeProcess(syntheticStoppedPid(launchSequence++), retryOnceLaunches === 1 ? "429-rate" : "success");
         }
-        return fakeProcess(++pid, behavior);
+        return fakeProcess(syntheticStoppedPid(launchSequence++), behavior);
       },
     });
   let cell = await open();
@@ -896,7 +897,7 @@ async function verifyFallbackAdoption(coordinated: boolean, rejectLifecycleProbe
     published: AgentRuntimeEventV1[] = [];
   const eventually = <T>(read: () => T | null | Promise<T | null>, _timeoutMs?: number): Promise<T> =>
     waitForArrival(read, watchDirectoryArrival(root));
-  let pid = 10_000,
+  let adoptLaunchSequence = 1000,
     revision = 0,
     nextLaunches = 0,
     taskContextReads = 0,
@@ -1048,7 +1049,7 @@ async function verifyFallbackAdoption(coordinated: boolean, rejectLifecycleProbe
         launch: (prepared) => {
           const isNext = prepared.definition.instanceId === "provider-adopt-next";
           if (isNext) nextLaunches += 1;
-          return fakeProcess(++pid, isNext ? "success" : "429");
+          return fakeProcess(syntheticStoppedPid(adoptLaunchSequence++), isNext ? "success" : "429");
         },
         schedule,
       });

@@ -22,7 +22,7 @@ import { currentDaemonProtocolVersion } from "../src/daemon-host/protocol/daemon
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { publishSubmittedCut } from "../src/daemon-host/submitted-cut-publication.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { fleetFixture, git, initRepo, localAuthFixture } from "./fleet-runtime-recovery.fixtures.ts";
 import { waitForFleetPublication } from "./fleet-store.fixture.ts";
 import { catchUpReplica, startResidentReplicaSync } from "./replica-catch-up.fixture.ts";
@@ -842,8 +842,9 @@ test(
       ports: scheduleRuntimePorts(),
       launch: (_prepared, persistence) => {
         let emitOutput: ((chunk: string) => void) | undefined;
+        const pid = syntheticStoppedPid();
         return {
-          pid: 90410,
+          pid,
           onOutput: (listener) => {
             emitOutput = listener;
           },
@@ -855,7 +856,7 @@ test(
                   `${JSON.stringify({ type: "item.completed", item: { id: "msg", type: "agent_message", text: largeSummary } })}\n` +
                   `${JSON.stringify({ type: "turn.completed" })}\n`,
               );
-              recordStoppedFixtureContainment(persistence, 90410);
+              recordStoppedFixtureContainment(persistence, pid);
               exit(0);
             };
             processStarted.resolve();

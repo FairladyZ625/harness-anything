@@ -8,6 +8,7 @@ import { openRuntimeInstanceStore } from "../src/daemon-host/agent-runtime-insta
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
 import { signInPolicyTestUser } from "./keycloak-policy.fixtures.ts";
 import { rpc } from "./fixtures/runtime-ingress.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -100,7 +101,7 @@ test("project A admits codex-api while project B refuses it without changing eit
     runtimeLaunch: () => {
       launches += 1;
       return {
-        pid: 9911,
+        pid: syntheticStoppedPid(launches),
         onOutput: () => undefined,
         onErrorOutput: () => undefined,
         onExit: () => undefined,

@@ -339,7 +339,7 @@
     "sources": {
       "package-assets-build": [
         {
-          "candidateId": "action:tools:tools/check-supply-chain.mjs#sbomOutput:b1ce588e6149dfb994e07782807a1129",
+          "candidateId": "action:tools:tools/check-supply-chain.mjs#runSupplyChainCheck.sbomOutput:1de366155a31f0eb8b588bb9c2b0e1c4",
           "route": "package-assets-build",
           "role": "technical-port",
           "port": "tools/check-supply-chain.mjs#run",
@@ -923,13 +923,6 @@
           "order": 83
         },
         {
-          "candidateId": "action:tools:tools/gates/receipt-verify.mjs#signReceipt:567a8699abbecee9cd9c3fa9a200f5f6",
-          "route": "package-assets-build",
-          "role": "technical-port",
-          "port": "node_modules/@types/node/crypto.d.ts#crypto.Hmac.update",
-          "order": 84
-        },
-        {
           "candidateId": "action:tools:tools/gates/render-task-pr-body.mjs#main:6f62f4bdac1e2fd81fd78d5f623e4e85",
           "route": "package-assets-build",
           "role": "technical-port",
@@ -1062,16 +1055,16 @@
     "sources": {
       "package-assets-build": [
         {
-          "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs.hash:7153796eb0c14b5d0c4d535a5635af07",
-          "route": "package-assets-build",
-          "role": "support",
-          "order": 100
-        },
-        {
-          "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs.hash:d79c21770c24d195b414cb3918dd4072",
+          "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs.hash:2d3e2b89c1e0eae513a9743e4f37369d",
           "route": "package-assets-build",
           "role": "support",
           "order": 101
+        },
+        {
+          "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs.hash:a8829b97a4933a174531f23e09117e46",
+          "route": "package-assets-build",
+          "role": "support",
+          "order": 100
         },
         {
           "candidateId": "action:tools:tools/isolated-test-dependencies.mjs#dependencyInputs:3a380721baf89bfbd28e54adebb20f35",

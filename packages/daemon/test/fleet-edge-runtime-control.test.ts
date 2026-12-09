@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { canonicalEventWritePlan, makeTaskEventStore, makeTaskProjection } from "@harness-anything/storage";
 import {
   reduceRuntimeSession,
@@ -1554,7 +1555,7 @@ test("F17: legacy stream hydration preserves existing steer version before curso
   // while local steer STILL succeeds and increments version 3 -> 4!
   const active = createActiveRuntime({
     process: {
-      pid: 99999,
+      pid: syntheticStoppedPid(),
       onOutput: () => undefined,
       onErrorOutput: () => undefined,
       onExit: () => undefined,

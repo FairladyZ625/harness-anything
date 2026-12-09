@@ -299,13 +299,24 @@ export async function fleetEdgeRepositoryGitFailure(
       "edge_origin_mismatch",
       `Cannot start ${operation}: the edge origin's ${center.defaultBranch} default branch history does not contain the center head ${center.defaultBranchCommit}. Point origin at a repository with that history, then retry; Harness will not change remotes automatically.`,
     );
-  const pushTargets = await gitText(input.rootDir, ["remote", "get-url", "--push", "--all", "origin"]);
+  const [pushTargets, fetchTargets] = await Promise.all([
+    gitText(input.rootDir, ["remote", "get-url", "--push", "--all", "origin"]),
+    gitText(input.rootDir, ["remote", "get-url", "--all", "origin"]),
+  ]);
+  const configuredOrigins = new Set(
+    (fetchTargets ?? "")
+      .split(/\r?\n/u)
+      .filter(Boolean)
+      .map((value) => value.trim()),
+  );
   for (const target of (pushTargets ?? "").split(/\r?\n/u).filter(Boolean)) {
     if (!isSupportedFleetGitRemote(target))
       return new FleetEdgeGitPreflightError(
         "edge_push_url_mismatch",
         `Cannot start ${operation}: an edge origin push destination uses an unsupported Git transport. Configure an HTTPS, SSH, Git, or local repository address, then retry.`,
       );
+    if (normalizeFleetGitRemote(target, input.rootDir) === local.originUrl && configuredOrigins.has(target.trim()))
+      continue;
     const fetchedTarget = await runProcessExitAsync(
       "git",
       ["fetch", "--quiet", "--no-tags", target, `+refs/heads/${center.defaultBranch}`],
@@ -315,22 +326,32 @@ export async function fleetEdgeRepositoryGitFailure(
       undefined,
       { timeoutMs: gitFetchTimeoutMs },
     ).catch(() => null);
-    const targetHead =
-      fetchedTarget?.exitCode === 0
-        ? await gitText(input.rootDir, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"], true)
-        : null;
-    const targetContainsCenter = targetHead
-      ? await runProcessExitAsync(
-          "git",
-          ["merge-base", "--is-ancestor", center.defaultBranchCommit, targetHead],
-          input.rootDir,
-          nonInteractiveGitEnv,
-          undefined,
-          undefined,
-          { timeoutMs: gitTimeoutMs },
-        ).catch(() => null)
-      : null;
-    if (!targetContainsCenter || targetContainsCenter.exitCode !== 0)
+    if (!fetchedTarget || fetchedTarget.exitCode !== 0)
+      return new FleetEdgeGitPreflightError(
+        "edge_default_branch_unverifiable",
+        `Cannot start ${operation}: the edge could not fetch ${center.defaultBranch} from its push destination. Check the network and retry.`,
+      );
+    const targetHead = await gitText(input.rootDir, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"], true);
+    if (!targetHead)
+      return new FleetEdgeGitPreflightError(
+        "edge_default_branch_unverifiable",
+        `Cannot start ${operation}: the edge could not read ${center.defaultBranch} from its push destination. Retry after the remote is available.`,
+      );
+    const targetContainsCenter = await runProcessExitAsync(
+      "git",
+      ["merge-base", "--is-ancestor", center.defaultBranchCommit, targetHead],
+      input.rootDir,
+      nonInteractiveGitEnv,
+      undefined,
+      undefined,
+      { timeoutMs: gitTimeoutMs },
+    ).catch(() => null);
+    if (!targetContainsCenter)
+      return new FleetEdgeGitPreflightError(
+        "edge_default_branch_unverifiable",
+        `Cannot start ${operation}: the edge could not compare the push destination with the center history. Retry after Git is available.`,
+      );
+    if (targetContainsCenter.exitCode !== 0)
       return new FleetEdgeGitPreflightError(
         "edge_push_url_mismatch",
         `Cannot start ${operation}: an edge origin push destination does not contain the center ${center.defaultBranch} history. Point the push destination at the same repository history, then retry; Harness will not change remotes automatically.`,

@@ -814,7 +814,6 @@
   "tools/check-release-workflow-needs.test.mjs": 78,
   "tools/check-schema-field-coverage.test.mjs": 669,
   "tools/check-self-repo-path-literals.test.mjs": 16682,
-  "tools/check-service-mappability.test.mjs": 270,
   "tools/check-sync-subprocess.test.mjs": 22920,
   "tools/check-template-command-surface.test.mjs": 93,
   "tools/check-test-temp-cleanup.test.mjs": 1808,

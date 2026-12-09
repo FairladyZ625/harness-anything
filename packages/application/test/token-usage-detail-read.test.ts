@@ -1,6 +1,8 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import test from "node:test";
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import {
   dispatchLifecycleView,
   reduceDispatchLifecycle,
@@ -17,6 +19,7 @@ import {
   isValidTokenUsageDetailCursor,
   readTokenUsageDetailPage,
   unwrapFleetTokenUsageDetailCursor,
+  wrapFleetTokenUsageDetailCursor,
   type TokenUsageDetailProjection,
   type TokenUsagePricingContext,
 } from "@harness-anything/application/queries";
@@ -557,4 +560,132 @@ test("F13 + F11: pre-watermark runtime_session_cancelled + post-watermark exit f
     "unknown",
     "F13: pre-watermark runtime_session_cancelled + post-watermark exit must fold to settling/unknown (never running)",
   );
+});
+
+test("RFC 2104 HMAC-SHA256 cursor signatures match short and >64B keys and stay invariant when pageSizes.sessions changes", () => {
+  const vectors = [
+    {
+      name: "short-20B",
+      key: Buffer.alloc(20, 0x0b),
+      repoId: "repo-canonical",
+      innerCursor: "v3.inner",
+      expectedHex: "0ec4f31127db27a4f3921724956871dc96bb035ce21ac9ecede49ef200ac2976",
+    },
+    {
+      name: "exact-64B-utf8",
+      key: Buffer.alloc(64, 0x55),
+      repoId: "repo-\u4e2d\u6587",
+      innerCursor: "v3.inner-\ud83d\udd11",
+      expectedHex: "914bdc0ce3c623ef8f0afdc9024c1e350820002dfb6095902932498d34158f87",
+    },
+    {
+      name: "long-131B-utf8",
+      key: Buffer.alloc(131, 0xaa),
+      repoId: "repo-canonical",
+      innerCursor: "v3.inner-\u6e38\u6807",
+      expectedHex: "807712c1a82eec86e3ebd2c77a1a946667b4fafeb97fa9c5be7ffb4a90639f27",
+    },
+  ] as const;
+
+  const baselineWrapped = new Map<string, string>();
+  for (const vector of vectors) {
+    const wrapped = wrapFleetTokenUsageDetailCursor(vector.key, vector.repoId, vector.innerCursor);
+    const sigPart = wrapped.split(".")[1]!;
+    const actualHex = Buffer.from(sigPart, "base64url").toString("hex");
+    assert.equal(actualHex, vector.expectedHex, `${vector.name} must match RFC 2104 test vector`);
+    assert.equal(
+      actualHex,
+      createHmac("sha256", vector.key).update(`f3\0${vector.repoId}\0${vector.innerCursor}`, "utf8").digest("hex"),
+      `${vector.name} must match node:crypto createHmac`,
+    );
+    assert.equal(unwrapFleetTokenUsageDetailCursor(vector.key, vector.repoId, wrapped), vector.innerCursor);
+    baselineWrapped.set(vector.name, wrapped);
+  }
+
+  const nowIso = "2026-11-21T12:00:00.000Z",
+    testSecret = "cursor-hmac-blocksize-regression-secret",
+    d1 = makeDispatchEvent(1, "dispatch_00000000000000000000cc01", "sess-c1", "2026-11-21T11:00:00.000Z"),
+    d2 = makeDispatchEvent(2, "dispatch_00000000000000000000cc02", "sess-c2", "2026-11-21T11:05:00.000Z"),
+    rows: ReturnType<TaskProjection["readRuntimeDispatchPage"]>["rows"] = [
+      { event: d2, metrics: null, endedAt: null, outcome: null },
+      { event: d1, metrics: null, endedAt: null, outcome: null },
+    ],
+    projection: TokenUsageDetailProjection = {
+      readRuntimeDispatchPage: (query) => {
+        const startIndex = query.cursor ? 1 : 0,
+          slice = rows.slice(startIndex, startIndex + query.limit);
+        return {
+          rows: slice,
+          done: startIndex + slice.length >= rows.length,
+          nextCursor:
+            startIndex + slice.length < rows.length
+              ? {
+                  startedAt: slice.at(-1)!.event.payload.startedAt!,
+                  dispatchId: slice.at(-1)!.event.payload.dispatchId,
+                }
+              : null,
+        };
+      },
+      readDispatchLifecycle: () => ({ status: "ready", watermark: 2, sourceRevision: 2, rows: [], nextCursor: null }),
+      readRuntimeSessionEventsByType: () => [],
+    },
+    pricing = makePricing("2026-11-20", "1111111111111111", 1.0),
+    pageAt64 = readTokenUsageDetailPage({
+      repoId: "repo-canonical",
+      now: nowIso,
+      range: "today",
+      member: { kind: "agent", agentId: "agent-app" },
+      limit: 1,
+      cursorSecret: testSecret,
+      pricing,
+      entityLabel: () => null,
+      projection,
+      cut: { status: "ready", watermark: 2, sourceRevision: 2 },
+    }),
+    cursorAt64 = pageAt64.page!.nextCursor!;
+
+  const mutablePageSizes = storageReadPolicy.defaultValue.pageSizes as { sessions: number };
+  const originalSessionsPageSize = mutablePageSizes.sessions;
+  try {
+    for (const mutatedSize of [100, 16]) {
+      mutablePageSizes.sessions = mutatedSize;
+      for (const vector of vectors) {
+        const wrappedMutated = wrapFleetTokenUsageDetailCursor(vector.key, vector.repoId, vector.innerCursor);
+        assert.equal(
+          wrappedMutated,
+          baselineWrapped.get(vector.name),
+          `${vector.name} signature must not depend on pageSizes.sessions=${mutatedSize}`,
+        );
+        assert.equal(
+          unwrapFleetTokenUsageDetailCursor(vector.key, vector.repoId, baselineWrapped.get(vector.name)!),
+          vector.innerCursor,
+        );
+      }
+      const pageMutated = readTokenUsageDetailPage({
+        repoId: "repo-canonical",
+        now: nowIso,
+        range: "today",
+        member: { kind: "agent", agentId: "agent-app" },
+        limit: 1,
+        cursorSecret: testSecret,
+        pricing,
+        entityLabel: () => null,
+        projection,
+        cut: { status: "ready", watermark: 2, sourceRevision: 2 },
+      });
+      assert.equal(pageMutated.page!.nextCursor, cursorAt64);
+      assert.equal(
+        isValidTokenUsageDetailCursor(cursorAt64, {
+          repoId: "repo-canonical",
+          nowMs: Date.parse(nowIso),
+          cursorSecret: testSecret,
+          pricingVersion: "2026-11-20",
+          pricingFingerprint: "1111111111111111",
+        }),
+        true,
+      );
+    }
+  } finally {
+    mutablePageSizes.sessions = originalSessionsPageSize;
+  }
 });

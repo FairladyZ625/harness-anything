@@ -217,6 +217,121 @@ export function readNodeMaterializationDocuments(
   return [...documents.values()].sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/** Resolve only the task documents whose ownership changes with a node policy update. */
+export function readNodeMaterializationPolicyDelta(
+  q: TaskProjectionQueries,
+  policy: Exclude<NodeTaskMaterializationPolicy, "none">,
+  previouslyMaterializedPaths: readonly string[],
+  previouslyAppliedPolicy: NodeTaskMaterializationPolicy,
+  afterRevision: number,
+): {
+  readonly selectedPaths: readonly string[];
+  readonly documents: readonly ReturnType<typeof q.readDocuments>["documents"][number][];
+} {
+  type Descriptor = ReturnType<typeof q.readDocuments>["documents"][number];
+  const previousByTask = new Map<string, string[]>(),
+    taskIdByPackage = new Map<string, string>();
+  for (const logical of previouslyMaterializedPaths) {
+    if (!logical.startsWith("tasks/task_") || logical.split("/").length < 3) continue;
+    const packagePath = logical.split("/").slice(0, 2).join("/");
+    let taskId = taskIdByPackage.get(packagePath);
+    if (!taskId) {
+      const owner = q.taskIdForDocumentPath(logical);
+      if (!owner)
+        throw new TaskEventStoreError(
+          "publication_indeterminate",
+          `Task materialization metadata is unavailable for ${packagePath}; rebuild the projection`,
+        );
+      taskId = owner;
+      taskIdByPackage.set(packagePath, taskId);
+    }
+    const paths = previousByTask.get(taskId) ?? [];
+    paths.push(logical);
+    previousByTask.set(taskId, paths);
+  }
+
+  const indexedTasks = replayTaskStatuses.flatMap(
+      (status) => q.readTaskIndex({ status, activePackagesOnly: true }).rows,
+    ),
+    eligibleTasks = indexedTasks.filter((task) => taskIncludedByNodeMaterializationPolicy(policy, task)),
+    fullTaskIds = new Set(eligibleTasks.map(({ taskId }) => taskId)),
+    newlyFullTaskIds = new Set(
+      eligibleTasks
+        .filter((task) => !taskIncludedByNodeMaterializationPolicy(previouslyAppliedPolicy, task))
+        .map(({ taskId }) => taskId),
+    ),
+    inFlightSources = eligibleTasks
+      .filter((task) => taskIncludedByNodeMaterializationPolicy("in_flight", task))
+      .map(({ taskId }) => `task/${taskId}`),
+    dependencies = chunkValues(inFlightSources).flatMap((sourceRefs) =>
+      q.readTaskRelationsBySources(sourceRefs, "depends-on").rows.filter(({ state }) => state === "active"),
+    ),
+    targets = [...new Set(dependencies.flatMap(({ targetRef }) => /^task\/([^/]+)$/u.exec(targetRef)?.[1] ?? []))],
+    heldTasks = chunkValues(targets)
+      .flatMap((taskIds) => q.readTaskIndex({ taskIds }).rows)
+      .filter((task) => task.packagePath && !fullTaskIds.has(task.taskId)),
+    heldDocuments = new Map<string, Map<string, Descriptor>>();
+
+  const changedDocuments = readNodeMaterializationDocuments(q, policy, [], afterRevision, previouslyMaterializedPaths);
+
+  for (const task of heldTasks) {
+    const documents = new Map<string, Descriptor>();
+    for (const name of ["INDEX.md", "task_plan.md", "task-contract.json"]) {
+      const logical = `${task.packagePath}/${name}`;
+      const document = q.readDocument(logical).document;
+      if (document) documents.set(logical, document);
+    }
+    heldDocuments.set(task.taskId, documents);
+  }
+
+  const selected = new Set<string>(),
+    documents = new Map<string, Descriptor>();
+  for (const document of changedDocuments) {
+    selected.add(document.path);
+    if (!document.retired) documents.set(document.path, document);
+  }
+  for (const [taskId, paths] of previousByTask) {
+    if (fullTaskIds.has(taskId)) {
+      if (newlyFullTaskIds.has(taskId)) for (const logical of paths) selected.add(logical);
+      continue;
+    }
+    const held = heldDocuments.get(taskId);
+    for (const logical of paths) {
+      selected.add(logical);
+      const document = held?.get(logical);
+      if (document) documents.set(logical, document);
+    }
+  }
+  for (const [taskId, held] of heldDocuments) {
+    if (fullTaskIds.has(taskId)) continue;
+    for (const [logical, document] of held) {
+      selected.add(logical);
+      documents.set(logical, document);
+    }
+  }
+
+  for (const task of eligibleTasks) {
+    if ((previousByTask.has(task.taskId) && !newlyFullTaskIds.has(task.taskId)) || !task.packagePath) continue;
+    let afterPath: string | undefined;
+    for (;;) {
+      const page = q.readDocuments(`${task.packagePath}/`, {
+        limit: storageReadPolicy.defaultValue.pageSizes.standard,
+        ...(afterPath === undefined ? {} : { afterPath }),
+      });
+      if (page.status !== "ready" || page.watermark !== page.sourceRevision)
+        throw new TaskEventStoreError("publication_indeterminate", "Materialization projection is catching up");
+      for (const document of page.documents) {
+        selected.add(document.path);
+        documents.set(document.path, document);
+      }
+      if (page.page!.nextPath === null) break;
+      afterPath = page.page!.nextPath;
+    }
+  }
+
+  return { selectedPaths: [...selected].sort(), documents: [...documents.values()] };
+}
+
 /** Partial Task caches cannot authorize pruning files a follower already owns. */
 export function requireTaskMaterializationMetadata(q: TaskProjectionQueries, paths: readonly string[]): void {
   // A damaged/partial cache cannot authorize deleting an already materialized Task package.

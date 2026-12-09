@@ -51,7 +51,7 @@ test(
         `let seen = "";\n` +
         `const emit = (value) => process.stdout.write(JSON.stringify(value) + "\\n");\n` +
         `emit({ type: "thread.started", thread_id: "provider-stall-progress" });\n` +
-        `setInterval(() => { const next = fs.existsSync(control) ? fs.readFileSync(control, "utf8") : ""; if (next !== seen) { seen = next; emit({ type: "thread.started", thread_id: "provider-stall-progress" }); } }, 5);\n`,
+        `setInterval(() => { const next = fs.existsSync(control) ? fs.readFileSync(control, "utf8") : ""; if (next !== seen) { seen = next; emit({ type: "item.completed", item: { id: "msg-" + next, type: "agent_message", text: "progress-" + next } }); } }, 5);\n`,
     );
     chmodSync(executablePath, 0o755);
     const stream = openDispatchStream(rootDir, {

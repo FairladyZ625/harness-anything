@@ -24,7 +24,7 @@ import {
 import { openWalReceiverGeneration, runWalReceiver } from "./walreceiver.ts";
 import {
   installReplicaGeneration,
-  collectReplicaContentObjects,
+  scheduleReplicaContentObjectCollection,
   readReplicaGeneration,
   replicaGenerationReaders,
   revokeReplicaView,
@@ -383,7 +383,6 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     // leaves superseded generations behind.
     await generations.discardStaging();
     await generations.collect();
-    await collectReplicaContentObjects(viewRoot);
     const current = readReplicaGeneration(viewRoot);
     opened = current ? openWalReceiverGeneration(current) : null;
     const target = {
@@ -406,6 +405,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
           ...(installOptions?.stagedObjectsDir ? { stagedObjectsDir: installOptions.stagedObjectsDir } : {}),
           ...(installOptions?.preunpackedDir ? { preunpackedDir: installOptions.preunpackedDir } : {}),
         });
+        scheduleReplicaContentObjectCollection(viewRoot);
         pendingChangedPaths = null;
         const prior = opened;
         opened = openWalReceiverGeneration(installed);
@@ -551,7 +551,6 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     await failureReport;
     socket.destroy();
     await generations.collect();
-    await collectReplicaContentObjects(viewRoot);
   }
 }
 export async function runFleetWriteClient(options: FleetWriteClientOptions): Promise<FleetWriteClientResult> {

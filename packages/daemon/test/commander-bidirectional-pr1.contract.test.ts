@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { type AgentDefinitionSnapshot } from "@harness-anything/kernel";
 import type { RuntimeInstallationWitness, RuntimeInstanceSummary } from "../src/daemon-host/agent-runtime-instances.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import {
   authenticateRuntimeExecutionCredential,
@@ -825,7 +826,7 @@ test(
 
       const activeReviewer = createActiveRuntime({
         process: {
-          pid: 980_001,
+          pid: syntheticStoppedPid(),
           onOutput: () => undefined,
           onErrorOutput: () => undefined,
           onExit: () => undefined,

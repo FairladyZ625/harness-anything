@@ -244,7 +244,7 @@ test("changed static plans pass the exact path set only to the durable authoriza
 });
 
 // task_60653ee4139523060fac49b667 adds check-windows-portability to the whole static set.
-test("whole static selection keeps all 55 gates and forwards the merge-base plus worktree paths only to auth", () => {
+test("whole static selection keeps all 54 gates and forwards the merge-base plus worktree paths only to auth", () => {
   const { rootDir, base } = makeRepo({
     "tracked.ts": "export const original = true;\n",
     "delete-me.ts": "export const remove = true;\n",
@@ -274,7 +274,7 @@ test("whole static selection keeps all 55 gates and forwards the merge-base plus
     "untracked.ts",
   ];
 
-  assert.equal(plan.length, 55);
+  assert.equal(plan.length, 54);
   assert.ok(plan.some((entry) => entry.id === "migration-boundary"));
   const manifestCommand = FULL_MANIFEST.gates.find((gate) => gate.id === authorization.id).command;
   assert.equal(authorization.command, `${manifestCommand} --changed-files-stdin`);
@@ -299,7 +299,7 @@ test("whole static selection falls back to full auth when the base is missing or
   ).command;
 
   const missingBase = selectLocalGateChecks(FULL_MANIFEST, { changedPaths: null, repoRoot: rootDir });
-  assert.equal(missingBase.length, 55);
+  assert.equal(missingBase.length, 54);
   assert.equal(
     missingBase.find((entry) => entry.id === "ontology-durable-action-authorization").command,
     authorizationCommand,
@@ -318,7 +318,7 @@ test("whole static selection falls back to full auth when the base is missing or
   );
 
   const fullAuth = selectLocalGateChecks(FULL_MANIFEST, { changedPaths: null, repoRoot: rootDir, fullAuth: true });
-  assert.equal(fullAuth.length, 55);
+  assert.equal(fullAuth.length, 54);
   assert.equal(
     fullAuth.find((entry) => entry.id === "ontology-durable-action-authorization").command,
     authorizationCommand,
@@ -332,7 +332,7 @@ test("whole static selection falls back to full auth when the base is missing or
     encoding: "utf8",
   });
   assert.equal(listed.status, 0, listed.stderr);
-  assert.match(listed.stdout, /whole static set\): 55 gate\(s\)/u);
+  assert.match(listed.stdout, /whole static set\): 54 gate\(s\)/u);
   assert.match(listed.stdout, /Authorization proof scope: full proof/u);
   assert.ok(
     !listed.stdout

@@ -1007,6 +1007,7 @@ export async function openRepoWriterCell(
               if (state !== "closed") scheduleArchivedDispatchStreamCompaction(rootDir, schedule);
             },
           });
+          schedule(() => reconcileAbandonedTaskWorktrees(taskWorktreeInput(operationalContext)));
         },
         (error: unknown) => {
           console.error("[runtime-recovery]", error);
@@ -1037,8 +1038,6 @@ export async function openRepoWriterCell(
     }, authorized);
   };
   scheduleBackgroundImmediate(() => runtimeSpawner.reconcileTaskThreads().then(() => undefined));
-  // The close-run reconciliation, once more at attach: failed reclaims get another chance.
-  schedule(() => reconcileAbandonedTaskWorktrees(taskWorktreeInput(operationalContext)));
 
   const apiContext = {
     canHibernate: () => {

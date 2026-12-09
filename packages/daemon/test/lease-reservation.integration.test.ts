@@ -13,7 +13,7 @@ import { type AgentDefinitionSnapshot } from "@harness-anything/kernel";
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instances.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -62,30 +62,33 @@ test("task-bound spawn exit keeps its released execution visible after a v12 cac
       daemonId,
       userRoot,
       runtimeDiscover: () => [installation],
-      runtimeLaunch: (_request, persistence) => ({
-        pid: 9538,
-        onOutput: (listener) => {
-          queueMicrotask(() =>
-            listener(
-              [
-                { type: "thread.started", thread_id: "provider-lease-reservation" },
-                { type: "item.completed", item: { id: "done", type: "agent_message", text: "done" } },
-                { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
-              ]
-                .map((event) => JSON.stringify(event))
-                .join("\n") + "\n",
-            ),
-          );
-        },
-        onErrorOutput: () => undefined,
-        onExit: (listener) => {
-          queueMicrotask(() => {
-            recordStoppedFixtureContainment(persistence, 9538);
-            listener(0);
-          });
-        },
-        terminate: () => undefined,
-      }),
+      runtimeLaunch: (_request, persistence) => {
+        const pid = syntheticStoppedPid();
+        return {
+          pid,
+          onOutput: (listener) => {
+            queueMicrotask(() =>
+              listener(
+                [
+                  { type: "thread.started", thread_id: "provider-lease-reservation" },
+                  { type: "item.completed", item: { id: "done", type: "agent_message", text: "done" } },
+                  { type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } },
+                ]
+                  .map((event) => JSON.stringify(event))
+                  .join("\n") + "\n",
+              ),
+            );
+          },
+          onErrorOutput: () => undefined,
+          onExit: (listener) => {
+            queueMicrotask(() => {
+              recordStoppedFixtureContainment(persistence, pid);
+              listener(0);
+            });
+          },
+          terminate: () => undefined,
+        };
+      },
     });
     await host.attachmentsSettled();
     return host;

@@ -78,7 +78,10 @@ function checkPackageSurface(root, violations) {
   if (!Array.isArray(cliPackage.files) || !cliPackage.files.includes("dist")) {
     violations.push("packages/cli/package.json: files must include dist for package artifact smoke");
   }
-  if (cliPackage.dependencies?.effect !== rootPackage.dependencies?.effect) {
+  if (
+    cliPackage.dependencies?.effect !== undefined &&
+    cliPackage.dependencies.effect !== rootPackage.dependencies?.effect
+  ) {
     violations.push("packages/cli/package.json: effect dependency must match the root package dependency");
   }
   if (cliPackage.private === true) {

@@ -12,6 +12,7 @@ import {
   serializeSchema,
   validateDaemonGuiCommandReceipt,
 } from "../src/daemon-host/protocol/daemon-protocol-validate-results.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { steerRuntime } from "../src/daemon-host/runtime-spawn-control.ts";
 import { createActiveRuntime } from "../src/daemon-host/runtime-spawn-active.ts";
@@ -488,7 +489,7 @@ test("F-7C2A9E41: edge control consumer preserves optional mode and accepts each
   });
   const active = createActiveRuntime({
     process: {
-      pid: 99998,
+      pid: syntheticStoppedPid(),
       onOutput: () => undefined,
       onErrorOutput: () => undefined,
       onExit: () => undefined,

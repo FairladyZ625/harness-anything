@@ -480,13 +480,17 @@ export interface FleetEdgeRepointRequest {
 /** Verify a relocated center against the durable edge cut before changing any edge state. */
 export async function repointFleetEdgeMirror(
   input: FleetEdgeRepointRequest,
-  withReplicaSyncFence: <T>(repoId: string, operation: () => Promise<T>) => Promise<T>,
+  withReplicaSyncFence: <T>(
+    repoId: string,
+    operation: () => Promise<T>,
+    options?: { readonly preemptBackground?: boolean },
+  ) => Promise<T>,
   repointStream?: FleetEdgeRepointStreamHooks,
   readAccessToken?: () => Promise<string | undefined>,
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const run = () => repointFleetEdgeMirrorFenced(input, readAccessToken, repointStream, signal);
-  return withReplicaSyncFence(input.payload.repoId, run);
+  return withReplicaSyncFence(input.payload.repoId, run, { preemptBackground: true });
 }
 
 export async function repointFleetEdgeMirrorFenced(

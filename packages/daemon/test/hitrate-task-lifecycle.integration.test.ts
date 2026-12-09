@@ -107,7 +107,8 @@ test("task start, closeout submit, review, and completion reuse daemon-known lif
     git(workerRoot, "add", "README.md");
     git(workerRoot, "commit", "-qm", "test: lifecycle code delivery");
     const commitSha = git(workerRoot, "rev-parse", "HEAD"),
-      writeCloseout = (claim: string) => {
+      writeCloseout = async (claim: string) => {
+        await cell.settlePendingMaterialization("closeout git commit");
         const body =
           `# Closeout\n\n## Summary\n\n${claim} Commit ${commitSha}.\n\n` +
           "## Verification\n\nVerified by integration test.\n\n## Residual Risk\n\nNone.\n\n" +
@@ -118,7 +119,7 @@ test("task start, closeout submit, review, and completion reuse daemon-known lif
           writeFileSync(file, body);
         }
       };
-    writeCloseout("Lifecycle behavior is implemented.");
+    await writeCloseout("Lifecycle behavior is implemented.");
     const synced = await cell.run({ kind: "doc-submit", paths: [closeoutPath] }, holder);
     assert.equal(synced.outcome, "applied", JSON.stringify(synced));
     const events = () => makeTaskEventReader({ repoId, rootDir }).read().events,
@@ -210,7 +211,7 @@ test("task start, closeout submit, review, and completion reuse daemon-known lif
     assert.equal(crossActorAmend.outcome, "op_rejected", JSON.stringify(crossActorAmend));
     assert.equal(crossActorAmend.code, "lease_required");
 
-    writeCloseout("Corrected lifecycle cut.");
+    await writeCloseout("Corrected lifecycle cut.");
     const amendmentResults = await Promise.all(
       [0, 1].map(() => cell.run({ kind: "task-submit", taskId, executionId, amend: true }, holder)),
     );
@@ -234,7 +235,7 @@ test("task start, closeout submit, review, and completion reuse daemon-known lif
       `submission:${submissionDigest(initialSubmission.payload.execution.submission)}`,
     );
 
-    writeCloseout("Owner-corrected lifecycle cut.");
+    await writeCloseout("Owner-corrected lifecycle cut.");
     const ownerAmend = (await cell.run(
       { kind: "task-submit", taskId, executionId, amend: true, asOwner: true },
       owner,
@@ -314,7 +315,7 @@ test("task start, closeout submit, review, and completion reuse daemon-known lif
     assert.equal(completed.outcome, "applied", JSON.stringify(completed));
 
     await waitForFixturePublication(cell, completed.opId, holder);
-    writeCloseout("Too late.");
+    await writeCloseout("Too late.");
     const beforeTerminalAmend = events().length;
     const amendCompleted = (await cell.run(
       {

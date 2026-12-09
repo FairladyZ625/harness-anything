@@ -1,4 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
+import path from "node:path";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel";
 import { RAW_ARTIFACT_POLICY_ID as RAW_ARTIFACT_KIND } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
 import {
@@ -362,15 +364,35 @@ export function createHotSetTracker(options: HotSetTrackerOptions = {}): HotSetT
 }
 
 /** Lists all distinct content object SHA-256 digests claimed by events in a SQLite replica ledger. */
-export function listLedgerClaimedContentObjects(ledgerPath: string): readonly string[] {
+export function listLedgerClaimedContentObjects(ledgerPath: string): Promise<readonly string[]> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(
+      new URL(`./fleet-content-claims-worker${path.extname(import.meta.filename)}`, import.meta.url),
+      {
+        workerData: ledgerPath,
+      },
+    );
+    worker.once("message", (sha256s: readonly string[]) => resolve(sha256s));
+    worker.once("error", reject);
+    worker.once("exit", (code) => {
+      if (code !== 0) reject(new Error(`content claim worker exited with code ${code}`));
+    });
+  });
+}
+
+export function listLedgerClaimedContentObjectsInWorker(ledgerPath: string): readonly string[] {
   const ledger = new DatabaseSync(ledgerPath, { readOnly: true });
   const seen = new Set<string>();
   try {
-    for (const row of ledger.prepare("SELECT event_json FROM event ORDER BY revision").iterate()) {
+    // Serialized claims carry a sha256 field, so ordinary events can be discarded before JSON parsing.
+    for (const row of ledger
+      .prepare("SELECT event_json FROM event WHERE event_json LIKE '%sha256%' ORDER BY revision")
+      .iterate()) {
       const event = JSON.parse(String(row.event_json)) as PersistedCanonicalEventV1;
       for (const ref of contentClaims(event)) {
         seen.add(ref.sha256);
       }
+      for (const match of String(row.event_json).matchAll(/"sha256"\s*:\s*"([0-9a-f]{64})"/gu)) seen.add(match[1]!);
     }
   } finally {
     ledger.close();

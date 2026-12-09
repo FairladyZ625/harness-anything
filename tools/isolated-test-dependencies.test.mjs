@@ -17,7 +17,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { cacheLimitBytes, dependencyInputs, prepareDependencies, treeBytes } from "./isolated-test-dependencies.mjs";
+import {
+  browserRuntimeEnabled,
+  cacheLimitBytes,
+  dependencyInputs,
+  installRuntimeDownloads,
+  prepareDependencies,
+  treeBytes,
+} from "./isolated-test-dependencies.mjs";
 
 function fixture(run) {
   const root = mkdtempSync(path.join(tmpdir(), "ha-dependency-cache-"));
@@ -672,3 +679,168 @@ test("isolation ESM module graph verifies exports and catches runServer / re-exp
     assert.equal(liveResult.ok, true, liveResult.errors.join("\n"));
   }
 });
+
+function installRuntimeProbes(root) {
+  mkdirSync(path.join(root, "node_modules/electron"), { recursive: true });
+  mkdirSync(path.join(root, "node_modules/playwright-core"), { recursive: true });
+  writeFileSync(
+    path.join(root, "node_modules/electron/install.js"),
+    [
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      "fs.writeFileSync(path.join(process.cwd(), 'electron-downloaded.json'), JSON.stringify({",
+      "  electronCache: process.env.ELECTRON_CACHE ?? null,",
+      "  electronSkip: process.env.ELECTRON_SKIP_BINARY_DOWNLOAD ?? null,",
+      "}));",
+    ].join("\n"),
+  );
+  writeFileSync(
+    path.join(root, "node_modules/playwright-core/cli.js"),
+    [
+      'const fs = require("node:fs");',
+      'const path = require("node:path");',
+      "fs.writeFileSync(path.join(process.cwd(), 'playwright-downloaded.json'), JSON.stringify({",
+      "  args: process.argv.slice(2),",
+      "  browsersPath: process.env.PLAYWRIGHT_BROWSERS_PATH ?? null,",
+      "  playwrightSkip: process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD ?? null,",
+      "}));",
+    ].join("\n"),
+  );
+}
+
+test("dependencyInputs separates cache keys between without-runtime-downloads and with-runtime-downloads", () =>
+  fixture(({ workspace }) => {
+    const root = workspace("cache-key-split");
+    const runtime = ["linux", "x64", "24", "11"];
+    const config = { omit: [] };
+    const defaultInputs = dependencyInputs(root, runtime, config);
+    const withoutDownloads = dependencyInputs(root, runtime, config, { withBrowserRuntime: false });
+    const withDownloads = dependencyInputs(root, runtime, config, { withBrowserRuntime: true });
+    assert.equal(defaultInputs.runtimeDownloadMode, "without-runtime-downloads");
+    assert.equal(withoutDownloads.runtimeDownloadMode, "without-runtime-downloads");
+    assert.equal(withDownloads.runtimeDownloadMode, "with-runtime-downloads");
+    assert.equal(defaultInputs.key, withoutDownloads.key);
+    assert.notEqual(withoutDownloads.key, withDownloads.key);
+  }));
+
+test("prepareDependencies skips Electron and Chromium downloads and injects skip env vars by default", () =>
+  fixture(({ cache, workspace }) => {
+    const root = workspace("default-skip");
+    const warmRoot = workspace("default-skip-warm");
+    writeFileSync(path.join(root, "packages/local/source"), "source");
+    writeFileSync(path.join(warmRoot, "packages/local/source"), "warm-source");
+    const recordedEnvs = [];
+    const record = (workspaceRoot, args, env) => {
+      recordedEnvs.push({ args, env });
+      if (args[0] === "ci") {
+        installRuntimeProbes(workspaceRoot);
+        mkdirSync(path.join(workspaceRoot, "packages/local/node_modules"), { recursive: true });
+      }
+      writeFileSync(
+        path.join(workspaceRoot, "packages/local/output"),
+        readFileSync(path.join(workspaceRoot, "packages/local/source")),
+      );
+    };
+
+    prepareDependencies(root, cache, record, {
+      env: { PATH: process.env.PATH },
+    });
+    prepareDependencies(warmRoot, cache, record, {
+      env: { PATH: process.env.PATH },
+    });
+
+    assert.equal(recordedEnvs.length, 2);
+    assert.equal(recordedEnvs[0].args[0], "ci");
+    assert.equal(recordedEnvs[1].args[0], "run");
+    for (const entry of recordedEnvs) {
+      assert.equal(entry.env?.ELECTRON_SKIP_BINARY_DOWNLOAD, "1");
+      assert.equal(entry.env?.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, "1");
+    }
+    assert.equal(existsSync(path.join(root, "electron-downloaded.json")), false);
+    assert.equal(existsSync(path.join(root, "playwright-downloaded.json")), false);
+    assert.equal(existsSync(path.join(warmRoot, "electron-downloaded.json")), false);
+    assert.equal(existsSync(path.join(warmRoot, "playwright-downloaded.json")), false);
+    assert.equal(installRuntimeDownloads(root, path.join(root, ".test-runtime")), false);
+    assert.equal(existsSync(path.join(root, "electron-downloaded.json")), false);
+    assert.equal(existsSync(path.join(root, "playwright-downloaded.json")), false);
+  }));
+
+test("prepareDependencies downloads browser runtime only when GUI/E2E or explicit option requests it and isolates caches", () =>
+  fixture(({ cache, workspace }) => {
+    assert.equal(browserRuntimeEnabled({}), false);
+    assert.equal(browserRuntimeEnabled({ targets: ["packages/daemon/test/example.test.ts"] }), false);
+    assert.equal(browserRuntimeEnabled({ targets: ["packages/gui/e2e/builtin-first-run.e2e.mjs"] }), true);
+    assert.equal(browserRuntimeEnabled({ targets: ["tools/gui-e2e/run-smoke.mjs"] }), true);
+    assert.equal(browserRuntimeEnabled({ argv: ["--with-browser-runtime"] }), true);
+    assert.equal(browserRuntimeEnabled({ argv: ["--file", "packages/gui/test/window-background.test.ts"] }), true);
+    assert.equal(browserRuntimeEnabled({ env: { HARNESS_TEST_WITH_BROWSER_RUNTIME: "1" } }), true);
+    assert.equal(browserRuntimeEnabled({ env: { HARNESS_TEST_TARGETS: "packages/kernel/test/a.test.ts" } }), false);
+    assert.equal(
+      browserRuntimeEnabled({ env: { HARNESS_TEST_TARGETS: "packages/kernel/test/a.test.ts,tools/gui-e2e.mjs" } }),
+      true,
+    );
+
+    const noBrowserFirst = workspace("no-browser-first");
+    const withBrowser = workspace("with-browser");
+    const noBrowserAfter = workspace("no-browser-after");
+    for (const dir of [noBrowserFirst, withBrowser, noBrowserAfter]) {
+      writeFileSync(path.join(dir, "packages/local/source"), "source");
+    }
+
+    const runMockInstall = (envLog) => (workspaceRoot, args, env) => {
+      envLog.push({ args, env });
+      if (args[0] === "ci") {
+        installRuntimeProbes(workspaceRoot);
+        mkdirSync(path.join(workspaceRoot, "packages/local/node_modules"), { recursive: true });
+      }
+      writeFileSync(
+        path.join(workspaceRoot, "packages/local/output"),
+        readFileSync(path.join(workspaceRoot, "packages/local/source")),
+      );
+    };
+
+    const firstEnvs = [];
+    prepareDependencies(noBrowserFirst, cache, runMockInstall(firstEnvs), {
+      env: { PATH: process.env.PATH },
+    });
+    const withoutKey = readFileSync(path.join(cache, "current/key"), "utf8");
+    assert.equal(existsSync(path.join(noBrowserFirst, "electron-downloaded.json")), false);
+
+    // Explicit GUI/E2E browser runtime must miss the without-runtime-downloads cache and clear skip env vars.
+    const guiEnvs = [];
+    prepareDependencies(withBrowser, cache, runMockInstall(guiEnvs), {
+      withBrowserRuntime: true,
+      env: {
+        PATH: process.env.PATH,
+        ELECTRON_SKIP_BINARY_DOWNLOAD: "1",
+        PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1",
+      },
+    });
+    const withKey = readFileSync(path.join(cache, "current/key"), "utf8");
+    assert.notEqual(withKey, withoutKey);
+    assert.equal(guiEnvs[0].args[0], "ci");
+    assert.equal(guiEnvs[0].env?.ELECTRON_SKIP_BINARY_DOWNLOAD, undefined);
+    assert.equal(guiEnvs[0].env?.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD, undefined);
+    const electronMarker = JSON.parse(readFileSync(path.join(withBrowser, "electron-downloaded.json"), "utf8"));
+    assert.equal(electronMarker.electronCache, path.join(withBrowser, ".test-runtime", "electron"));
+    assert.equal(electronMarker.electronSkip, null);
+    const playwrightMarker = JSON.parse(readFileSync(path.join(withBrowser, "playwright-downloaded.json"), "utf8"));
+    assert.deepEqual(playwrightMarker.args, ["install", "chromium"]);
+    assert.equal(playwrightMarker.browsersPath, path.join(withBrowser, ".test-runtime", "playwright"));
+    assert.equal(playwrightMarker.playwrightSkip, null);
+
+    // Seed fake cached browser artifact into current/runtime, then run a non-GUI preparation against the same cache.
+    mkdirSync(path.join(cache, "current/runtime/playwright/chromium-9999"), { recursive: true });
+    writeFileSync(path.join(cache, "current/runtime/playwright/chromium-9999/browser"), "192mib-stub");
+
+    const thirdEnvs = [];
+    prepareDependencies(noBrowserAfter, cache, runMockInstall(thirdEnvs), {
+      env: { PATH: process.env.PATH },
+    });
+    assert.equal(readFileSync(path.join(cache, "current/key"), "utf8"), withoutKey);
+    assert.equal(thirdEnvs[0].args[0], "ci");
+    assert.equal(existsSync(path.join(noBrowserAfter, "electron-downloaded.json")), false);
+    assert.equal(existsSync(path.join(noBrowserAfter, "playwright-downloaded.json")), false);
+    assert.equal(existsSync(path.join(noBrowserAfter, ".test-runtime/playwright/chromium-9999/browser")), false);
+    assert.equal(existsSync(path.join(cache, "current/runtime/playwright/chromium-9999/browser")), false);
+  }));

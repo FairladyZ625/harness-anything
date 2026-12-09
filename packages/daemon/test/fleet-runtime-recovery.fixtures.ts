@@ -110,18 +110,21 @@ export async function fleetFixture(
       ...(runtimeLaunch ? { runtimeLaunch, runtimeGithubToken: async () => null } : {}),
       ...(centerRuntimes.length ? { runtimeDiscover: () => [...centerRuntimes] } : {}),
     });
-  t.after(async () => {
-    try {
-      await owned.reclaim();
-    } finally {
+  let closePromise: Promise<void> | null = null;
+  const close = (): Promise<void> =>
+    (closePromise ??= (async () => {
       try {
-        await host.close();
+        await owned.reclaim();
       } finally {
-        await owners.close();
-        removeTempRepository(root);
+        try {
+          await host.close();
+        } finally {
+          await owners.close();
+          removeTempRepository(root);
+        }
       }
-    }
-  });
+    })());
+  t.after(close);
   signInAt(userRoot, "person-owner");
   await host.attachmentsSettled();
   const subject: FleetTestSubject = {
@@ -262,11 +265,7 @@ export async function fleetFixture(
           authenticateExecutionPrincipal: authenticateExecutionPrincipal ?? owners.authenticateExecutionPrincipal,
         }),
       ),
-    close: async () => {
-      await owned.reclaim();
-      await host.close();
-      removeTempRepository(root);
-    },
+    close,
   };
 }
 export function initRepo(rootDir: string): void {

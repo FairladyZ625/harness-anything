@@ -1,9 +1,7 @@
 import {
   ENTITY_ACTION_EXPLANATION_SCHEMA,
   evaluatePersonActionCapability,
-  getEntityKindContract,
   personActionUsage,
-  validateEntityActionExplanationSet,
   type ActorIdentity,
   type AuthorizationDecision,
   type BaseEntity,
@@ -13,6 +11,13 @@ import {
   type EntityActionExplanationV1,
   type EntityRef,
 } from "@harness-anything/kernel";
+import {
+  actionCatalog,
+  actionDescriptor,
+  catalogActionRow,
+  checkedActionExplanation,
+  uniqueNextActions,
+} from "./action-explanation-common.ts";
 
 export interface PersonActionExplanationServiceDependencies {
   readonly actor: ActorIdentity;
@@ -24,78 +29,54 @@ export interface PersonActionExplanationServiceDependencies {
 }
 
 export function makePersonActionExplanationService(dependencies: PersonActionExplanationServiceDependencies) {
-  const catalog = personCatalog();
+  const catalog = actionCatalog("person");
   return Object.freeze({
     catalog: (): EntityActionExplanationSetV1 =>
-      personChecked({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "catalog",
-        subjects: [
-          {
-            kind: "person",
-            ref: null,
-            revision: null,
-            actions: catalog.actions.map((action) => catalogRow(catalog.ref, action)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: null,
-      }),
+      checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "catalog",
+          subjects: [
+            {
+              kind: "person",
+              ref: null,
+              revision: null,
+              actions: catalog.actions.map((action) =>
+                catalogActionRow("person", catalog.ref, action, personActionUsage),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: null,
+        },
+        "Person",
+      ),
     object: (input: {
       readonly entity: BaseEntity<"person">;
       readonly evaluatedAtCut: string;
       readonly evaluatedAt: string;
     }): EntityActionExplanationSetV1 => {
       const target = input.entity.ref as EntityRef;
-      return personChecked({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "object",
-        subjects: [
-          {
-            kind: "person",
-            ref: target,
-            revision: input.entity.revision,
-            actions: catalog.actions.map((action) => personObjectRow(catalog.ref, action, input, target, dependencies)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: input.evaluatedAtCut,
-      });
+      return checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "object",
+          subjects: [
+            {
+              kind: "person",
+              ref: target,
+              revision: input.entity.revision,
+              actions: catalog.actions.map((action) =>
+                personObjectRow(catalog.ref, action, input, target, dependencies),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: input.evaluatedAtCut,
+        },
+        "Person",
+      );
     },
-  });
-}
-
-function personCatalog(): { readonly ref: string; readonly actions: readonly EntityActionContract[] } {
-  const catalog = getEntityKindContract("person")?.actionCatalog;
-  if (!catalog) throw new Error("The Person Entity Action catalog is unavailable.");
-  return catalog;
-}
-
-function descriptor(catalogRef: string, action: EntityActionContract): EntityActionExplanationV1["action"] {
-  return Object.freeze({
-    kind: "person",
-    id: action.id,
-    catalogRef,
-    contractVersion: `${action.version.major}.${action.version.minor}`,
-    explain: action.explain,
-    syntax: Object.freeze({ usage: personActionUsage(action), inputs: action.input.fields }),
-  });
-}
-
-function catalogRow(catalogRef: string, action: EntityActionContract): EntityActionExplanationV1 {
-  return Object.freeze({
-    action: descriptor(catalogRef, action),
-    target: null,
-    available: null,
-    criteria: Object.freeze(
-      action.criteria.map((criterion) =>
-        Object.freeze({ ...criterion, status: "not-evaluated" as const, nextActions: Object.freeze([]) }),
-      ),
-    ),
-    unmetCriteria: Object.freeze([]),
-    authorizationDecision: null,
-    nextActions: Object.freeze([]),
-    evaluatedAtCut: null,
   });
 }
 
@@ -131,7 +112,7 @@ function personObjectRow(
         .map(({ ref, failureCode, explain }) => Object.freeze({ ref, failureCode, explain })),
     ),
     authorizationDecision = dependencies.authorize({ action, target, evaluatedAtCut: input.evaluatedAtCut }),
-    nextActions = stableUnique([
+    nextActions = uniqueNextActions([
       ...criteria.flatMap((criterion) => (criterion.status === "met" ? [] : criterion.nextActions)),
       ...(authorizationDecision.outcome === "denied" ? authorizationDecision.nextActions : []),
     ]);
@@ -143,7 +124,7 @@ function personObjectRow(
   )
     throw new Error("Person Action authorization decision does not match the actor, target, and canonical cut.");
   return Object.freeze({
-    action: descriptor(catalogRef, action),
+    action: actionDescriptor("person", catalogRef, action, personActionUsage),
     target: Object.freeze({ ref: target, revision: input.entity.revision }),
     available: authorizationDecision.outcome === "allowed" && unmetCriteria.length === 0,
     criteria,
@@ -152,14 +133,4 @@ function personObjectRow(
     nextActions,
     evaluatedAtCut: input.evaluatedAtCut,
   });
-}
-
-function stableUnique(values: readonly string[]): readonly string[] {
-  return Object.freeze([...new Set(values)]);
-}
-
-function personChecked(value: EntityActionExplanationSetV1): EntityActionExplanationSetV1 {
-  const issues = validateEntityActionExplanationSet(value);
-  if (issues.length > 0) throw new Error(`Invalid Person Action explanation: ${issues.join("; ")}`);
-  return Object.freeze(value);
 }

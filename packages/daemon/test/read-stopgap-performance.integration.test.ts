@@ -12,6 +12,7 @@ import { requestDaemonJsonRpcAt } from "../src/daemon-host/client/local-json-rpc
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { createUnixSocketTransportServer } from "../src/daemon-host/transport/unix-socket.ts";
+import { syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { initIngressRepo } from "./fixtures/runtime-ingress.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
@@ -74,7 +75,7 @@ test(
           return [installation];
         },
         runtimeLaunch: () => ({
-          pid: 4242,
+          pid: syntheticStoppedPid(),
           onOutput: () => undefined,
           onErrorOutput: () => undefined,
           onExit: () => undefined,

@@ -1,5 +1,5 @@
 // harness-test-tier: integration
-import { waitForArrival, watchDirectoryArrival } from "../../../tools/fixtures/event-arrival.ts";
+import { waitForArrival, watchDirectoryArrival, watchFileArrival } from "../../../tools/fixtures/event-arrival.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -265,7 +265,7 @@ test(
         existsSync(path.join(f.root, `${runtimeId}.json`))
           ? (JSON.parse(readFileSync(path.join(f.root, `${runtimeId}.json`), "utf8")) as NodeJS.ProcessEnv)
           : null,
-      watchDirectoryArrival(f.root),
+      watchFileArrival(path.join(f.root, `${runtimeId}.json`)),
     );
     assert.ok(env.HARNESS_EXECUTION_CREDENTIAL);
     assert.equal(
@@ -404,12 +404,9 @@ test(
     assert.equal(revoked.code, "authorization_denied", JSON.stringify(revoked));
     assert.equal((await cli(["task", "show", taskId])).code, "replica_unavailable");
     f.owners.keycloak.permit("person-owner", repoId, ["repository-read"]);
-    await waitForArrival(
-      async () => readReplicaGeneration(path.join(viewRoot, "repos", repoId, "views", config.nodeId)),
-      watchDirectoryArrival(f.root),
-    );
-    await catchUpReplica({ ...peer, diskQuotaBytes: config.quotaBytes });
-    applyFleetMirrorCut(viewRoot, repoId, edgeRoot, "pull");
+    const permitted = await resync();
+    assert.equal(permitted.ok, true, JSON.stringify(permitted));
+    assert.notEqual(readReplicaGeneration(path.join(viewRoot, "repos", repoId, "views", config.nodeId)), null);
     assert.equal((await cli(["task", "show", taskId])).outcome, "applied");
     const client = f.owners.keycloak.nodeClients.get(secret.split(":")[0]!)!;
     client.enabled = false;
@@ -614,7 +611,7 @@ test(
         existsSync(path.join(f.root, `${reviewRuntime}.json`))
           ? (JSON.parse(readFileSync(path.join(f.root, `${reviewRuntime}.json`), "utf8")) as NodeJS.ProcessEnv)
           : null,
-      watchDirectoryArrival(f.root),
+      watchFileArrival(path.join(f.root, `${reviewRuntime}.json`)),
     );
     assert.ok(reviewEnv.HARNESS_EXECUTION_CREDENTIAL);
     assert.notEqual(reviewEnv.HARNESS_EXECUTION_CREDENTIAL, secret);
@@ -851,20 +848,23 @@ test(
       JSON.stringify({ ...ownerSession, accessToken: "owner-return-node-slow", loginTarget: reviewRoot }),
     );
     writeFileSync(path.join(f.root, `${reviewRuntime}.finish`), "finish");
-    const staleSettled = await waitForArrival(async () => {
-      const result = await f.host.read(
-        repoId,
-        "repo.agentRuntime.sessions.read",
-        { runtimeSessionId: reviewRuntime },
-        centerAuth(),
-      );
-      return result.session.activity.outcome ? result.session : null;
-    }, watchDirectoryArrival(f.root));
+    const staleSettled = await waitForArrival(
+      async () => {
+        const result = await f.host.read(
+          repoId,
+          "repo.agentRuntime.sessions.read",
+          { runtimeSessionId: reviewRuntime },
+          centerAuth(),
+        );
+        return result.session.activity.outcome ? result.session : null;
+      },
+      watchDirectoryArrival(path.join(f.repo, ".harness")),
+    );
     assert.equal(staleSettled.activity.outcome, "failed", JSON.stringify(f.runtimeArchiveReceipts));
     assert.equal(staleSettled.liveness, "exited");
     const staleStream = await waitForArrival(
       () => readDispatchStream(reviewRoot, reviewDispatch),
-      watchDirectoryArrival(f.root),
+      watchDirectoryArrival(path.join(reviewRoot, ".harness/runtime")),
     );
     assert.equal(staleStream?.terminalOutcome?.payload.reasonCode, "runtime_archive_failed");
     assert.match(staleStream?.terminalOutcome?.body ?? "", /execution_credential_rejected/u);
@@ -876,20 +876,23 @@ test(
     assert.equal(cancelled.outcome, "applied", JSON.stringify(cancelled));
     // Cancellation acknowledgement can race the provider exit callback. Observe the
     // canonical exit as well as cancellation before inspecting completed settlement.
-    const cancelSettled = await waitForArrival(async () => {
-      const result = await f.host.read(
-        repoId,
-        "repo.agentRuntime.sessions.read",
-        { runtimeSessionId: cancelRuntime },
-        centerAuth(),
-      );
-      return result.session.liveness === "exited" && result.session.activity.resultRef ? result.session : null;
-    }, watchDirectoryArrival(f.root));
+    const cancelSettled = await waitForArrival(
+      async () => {
+        const result = await f.host.read(
+          repoId,
+          "repo.agentRuntime.sessions.read",
+          { runtimeSessionId: cancelRuntime },
+          centerAuth(),
+        );
+        return result.session.liveness === "exited" && result.session.activity.resultRef ? result.session : null;
+      },
+      watchDirectoryArrival(path.join(f.repo, ".harness")),
+    );
     assert.equal(cancelSettled.liveness, "exited");
     assert.equal(cancelSettled.activity.outcome, "cancelled");
     const cancelledStream = await waitForArrival(
       () => readDispatchStream(reviewRoot, cancelDispatch),
-      watchDirectoryArrival(f.root),
+      watchDirectoryArrival(path.join(reviewRoot, ".harness/runtime")),
     );
     assert.equal(cancelledStream.terminalOutcome?.payload.outcome, "cancelled", JSON.stringify(cancelledStream));
     reviewLive.delete(cancelRuntime);
@@ -921,7 +924,7 @@ test(
         existsSync(path.join(f.root, `${reviewRuntime}.json`))
           ? (JSON.parse(readFileSync(path.join(f.root, `${reviewRuntime}.json`), "utf8")) as NodeJS.ProcessEnv)
           : null,
-      watchDirectoryArrival(f.root),
+      watchFileArrival(path.join(f.root, `${reviewRuntime}.json`)),
     );
     assert.ok(reviewEnv.HARNESS_EXECUTION_CREDENTIAL);
     assert.notEqual(reviewEnv.HARNESS_EXECUTION_CREDENTIAL, oldSecret);
@@ -958,30 +961,36 @@ test(
     const consent = await reviewCli(["task", "complete", taskId, "--consent"]);
     assert.equal(consent.code, "execution_credential_rejected", JSON.stringify(consent));
     writeFileSync(path.join(f.root, `${reviewRuntime}.finish`), "finish");
-    const reviewSettled = await waitForArrival(async () => {
-      const result = await f.host.read(
-        repoId,
-        "repo.agentRuntime.sessions.read",
-        { runtimeSessionId: reviewRuntime },
-        centerAuth(),
-      );
-      return result.session.activity.outcome ? result.session : null;
-    }, watchDirectoryArrival(f.root));
+    const reviewSettled = await waitForArrival(
+      async () => {
+        const result = await f.host.read(
+          repoId,
+          "repo.agentRuntime.sessions.read",
+          { runtimeSessionId: reviewRuntime },
+          centerAuth(),
+        );
+        return result.session.activity.outcome ? result.session : null;
+      },
+      watchDirectoryArrival(path.join(f.repo, ".harness")),
+    );
     // The edge settles without a local projection, so its reviewer settlement cannot witness the
     // registered review; the receipt stays honestly stopped instead of restating success from the
     // exit/result pair. The registered review itself is asserted through `show()` below.
     assert.equal(reviewSettled.activity.outcome, "stopped", JSON.stringify(f.runtimeArchiveReceipts));
     reviewLive.delete(reviewRuntime);
     writeFileSync(path.join(f.root, `${runtimeId}.finish`), "finish");
-    const settled = await waitForArrival(async () => {
-      const result = await f.host.read(
-        repoId,
-        "repo.agentRuntime.sessions.read",
-        { runtimeSessionId: runtimeId },
-        centerAuth(),
-      );
-      return result.session.activity.outcome ? result.session : null;
-    }, watchDirectoryArrival(f.root));
+    const settled = await waitForArrival(
+      async () => {
+        const result = await f.host.read(
+          repoId,
+          "repo.agentRuntime.sessions.read",
+          { runtimeSessionId: runtimeId },
+          centerAuth(),
+        );
+        return result.session.activity.outcome ? result.session : null;
+      },
+      watchDirectoryArrival(path.join(f.repo, ".harness")),
+    );
     assert.equal(settled.liveness, "exited");
     // Same edge honesty: no local delivery witness, so the session reports its settled stopped.
     assert.equal(settled.activity.outcome, "stopped", JSON.stringify(f.runtimeArchiveReceipts));

@@ -491,7 +491,7 @@ test("fleet-basebackup/v4 streams zstd direct unpack with zero archive.part, def
   const installedGen = readReplicaGeneration(edgeViewRoot);
   assert.ok(installedGen);
   assert.equal(installedGen.metadata.schema, "fleet-basebackup/v4");
-  const inv = inspectReplicaMissingObjects(installedGen);
+  const inv = await inspectReplicaMissingObjects(installedGen);
   assert.equal(inv.totalObjects, 3);
   assert.equal(inv.alreadyPresent, 1);
   assert.deepEqual([...inv.missingSha256s].sort(), [seeded.coldSha1, seeded.coldSha2].sort());
@@ -658,7 +658,11 @@ test("protocol negotiation: v4 edge <-> v3 center falls back to v3, v3 edge <-> 
     assert.equal(installedSchema, "fleet-basebackup/v3");
     const gen = readReplicaGeneration(edgeViewRoot);
     assert.ok(gen);
-    assert.equal(inspectReplicaMissingObjects(gen).missingSha256s.length, 0, "v3 fallback syncs all objects eagerly");
+    assert.equal(
+      (await inspectReplicaMissingObjects(gen)).missingSha256s.length,
+      0,
+      "v3 fallback syncs all objects eagerly",
+    );
   }
 
   // Case 2: v3 edge (no fleet-basebackup/v4 capability) talking to a v4 center -> receives v3 + 500-entry batches without tier!
@@ -935,7 +939,7 @@ test(
     const gen1 = readReplicaGeneration(viewDir1);
     assert.ok(gen1);
     assert.equal(gen1.metadata.schema, "fleet-basebackup/v4");
-    assert.equal(inspectReplicaMissingObjects(gen1).missingSha256s.length, 2);
+    assert.equal((await inspectReplicaMissingObjects(gen1)).missingSha256s.length, 2);
 
     // 2. Edge 2 joins AFTER Edge 1 ACKed & disconnected -> MUST reuse cached immutable segment (0 new backup builds!).
     const viewRoot2 = path.join(root, "edge2-views");
@@ -992,7 +996,7 @@ test(
       },
     );
     assert.equal(
-      inspectReplicaMissingObjects(gen1).missingSha256s.includes(seeded.coldSha1),
+      (await inspectReplicaMissingObjects(gen1)).missingSha256s.includes(seeded.coldSha1),
       true,
       "tampered blob must never be renamed into objects/sha256",
     );
@@ -1012,12 +1016,12 @@ test(
     const fetchedCold1 = await readEdgeViewBlobLazy({ view: edgeView, sha256: seeded.coldSha1, peer: peerOpts });
     assert.deepEqual(Buffer.from(fetchedCold1), seeded.coldBody1);
     assert.equal(
-      inspectReplicaMissingObjects(gen1).missingSha256s.includes(seeded.coldSha1),
+      (await inspectReplicaMissingObjects(gen1)).missingSha256s.includes(seeded.coldSha1),
       false,
       "lazy fetch atomically persists coldSha1 in local CAS",
     );
     // coldSha2 is still unfetched!
-    assert.deepEqual(inspectReplicaMissingObjects(gen1).missingSha256s, [seeded.coldSha2]);
+    assert.deepEqual((await inspectReplicaMissingObjects(gen1)).missingSha256s, [seeded.coldSha2]);
 
     // 6. Explicit prefetch --all materializes remaining cold blobs (coldSha2).
     const prefetched = await prefetchReplicaBlobs({ viewDir: viewDir1, peer: peerOpts });

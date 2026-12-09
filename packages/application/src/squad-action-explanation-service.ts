@@ -1,8 +1,6 @@
 import {
   ENTITY_ACTION_EXPLANATION_SCHEMA,
-  getEntityKindContract,
   squadActionUsage,
-  validateEntityActionExplanationSet,
   type ActorIdentity,
   type AuthorizationDecision,
   type BaseEntity,
@@ -13,6 +11,13 @@ import {
   type EntityRef,
   type SquadDeclarationV1,
 } from "@harness-anything/kernel";
+import {
+  actionCatalog,
+  actionDescriptor,
+  catalogActionRow,
+  checkedActionExplanation,
+  uniqueNextActions,
+} from "./action-explanation-common.ts";
 
 export interface SquadActionExplanationAuthorizationInput {
   readonly action: EntityActionContract;
@@ -40,76 +45,52 @@ export interface SquadActionExplanationService {
 export function makeSquadActionExplanationService(
   dependencies: SquadActionExplanationServiceDependencies,
 ): SquadActionExplanationService {
-  const catalog = squadActionCatalog();
+  const catalog = actionCatalog("squad");
   return Object.freeze({
     catalog: () =>
-      squadChecked({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "catalog",
-        subjects: [
-          {
-            kind: "squad",
-            ref: null,
-            revision: null,
-            actions: catalog.actions.map((action) => catalogRow(catalog.ref, action)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: null,
-      }),
+      checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "catalog",
+          subjects: [
+            {
+              kind: "squad",
+              ref: null,
+              revision: null,
+              actions: catalog.actions.map((action) =>
+                catalogActionRow("squad", catalog.ref, action, squadActionUsage),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: null,
+        },
+        "Squad",
+      ),
     object: (input: SquadActionExplanationObjectInput) => {
       if (input.declaration.id !== input.entity.id)
         throw new Error("Squad Action explanation declaration and BaseEntity witness identities must match.");
       const target = input.entity.ref as EntityRef;
-      return squadChecked({
-        schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
-        mode: "object",
-        subjects: [
-          {
-            kind: "squad",
-            ref: target,
-            revision: input.entity.revision,
-            actions: catalog.actions.map((action) => squadObjectRow(catalog.ref, action, input, target, dependencies)),
-            failure: null,
-          },
-        ],
-        evaluatedAtCut: input.evaluatedAtCut,
-      });
+      return checkedActionExplanation(
+        {
+          schema: ENTITY_ACTION_EXPLANATION_SCHEMA.id,
+          mode: "object",
+          subjects: [
+            {
+              kind: "squad",
+              ref: target,
+              revision: input.entity.revision,
+              actions: catalog.actions.map((action) =>
+                squadObjectRow(catalog.ref, action, input, target, dependencies),
+              ),
+              failure: null,
+            },
+          ],
+          evaluatedAtCut: input.evaluatedAtCut,
+        },
+        "Squad",
+      );
     },
-  });
-}
-
-function squadActionCatalog(): { readonly ref: string; readonly actions: readonly EntityActionContract[] } {
-  const catalog = getEntityKindContract("squad")?.actionCatalog;
-  if (!catalog) throw new Error("The Squad Entity Action catalog is unavailable.");
-  return catalog;
-}
-
-function descriptor(catalogRef: string, action: EntityActionContract): EntityActionExplanationV1["action"] {
-  return Object.freeze({
-    kind: "squad",
-    id: action.id,
-    catalogRef,
-    contractVersion: `${action.version.major}.${action.version.minor}`,
-    explain: action.explain,
-    syntax: Object.freeze({ usage: squadActionUsage(action), inputs: action.input.fields }),
-  });
-}
-
-function catalogRow(catalogRef: string, action: EntityActionContract): EntityActionExplanationV1 {
-  return Object.freeze({
-    action: descriptor(catalogRef, action),
-    target: null,
-    available: null,
-    criteria: Object.freeze(
-      action.criteria.map((criterion) =>
-        Object.freeze({ ...criterion, status: "not-evaluated" as const, nextActions: Object.freeze([]) }),
-      ),
-    ),
-    unmetCriteria: Object.freeze([]),
-    authorizationDecision: null,
-    nextActions: Object.freeze([]),
-    evaluatedAtCut: null,
   });
 }
 
@@ -134,11 +115,9 @@ function squadObjectRow(
         .map(({ ref, failureCode, explain }) => Object.freeze({ ref, failureCode, explain })),
     ),
     authorizationDecision = dependencies.authorize({ action, target, evaluatedAtCut: input.evaluatedAtCut }),
-    nextActions = Object.freeze([
-      ...new Set([
-        ...criteria.flatMap(({ status, nextActions: next }) => (status === "met" ? [] : next)),
-        ...(authorizationDecision.outcome === "denied" ? authorizationDecision.nextActions : []),
-      ]),
+    nextActions = uniqueNextActions([
+      ...criteria.flatMap(({ status, nextActions: next }) => (status === "met" ? [] : next)),
+      ...(authorizationDecision.outcome === "denied" ? authorizationDecision.nextActions : []),
     ]);
   if (
     authorizationDecision.subject !== target ||
@@ -148,7 +127,7 @@ function squadObjectRow(
   )
     throw new Error("Squad Action authorization decision does not match the actor, target, and canonical cut.");
   return Object.freeze({
-    action: descriptor(catalogRef, action),
+    action: actionDescriptor("squad", catalogRef, action, squadActionUsage),
     target: Object.freeze({ ref: target, revision: input.entity.revision }),
     available: authorizationDecision.outcome === "allowed" && unmetCriteria.length === 0,
     criteria,
@@ -197,10 +176,4 @@ function evaluateCriterion(
       nextActions: ["Supply a historical squad run handle to evaluate this predicate."],
     };
   throw new Error(`Squad Action ${action.id} criterion ${criterionRef} has no capability classification.`);
-}
-
-function squadChecked(value: EntityActionExplanationSetV1): EntityActionExplanationSetV1 {
-  const issues = validateEntityActionExplanationSet(value);
-  if (issues.length) throw new Error(`Invalid Squad Action explanation: ${issues.join("; ")}`);
-  return Object.freeze(value);
 }

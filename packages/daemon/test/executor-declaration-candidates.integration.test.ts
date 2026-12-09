@@ -21,6 +21,7 @@ import {
   writeSettingsFixture,
 } from "./review-independence.fixtures.ts";
 import { realizeTaskPlanFixture } from "../../../tools/fixtures/task-plan.mjs";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 type SpawnedProcess = {
@@ -66,13 +67,15 @@ function openRuntimeStubCell(rootDir: string, repoId: string, processes: Spawned
         prompt: request.prompt,
       };
     },
-    runtimeLaunch: (prepared) => {
+    runtimeLaunch: (prepared, persistence) => {
       const providerSessionId = prepared.args[0]!,
         threadStarted = Promise.withResolvers<void>(),
-        spawned: SpawnedProcess = { exit: null, threadStarted: threadStarted.promise };
+        spawned: SpawnedProcess = { exit: null, threadStarted: threadStarted.promise },
+        pid = syntheticStoppedPid(processes.length);
       processes.push(spawned);
+      recordStoppedFixtureContainment(persistence, pid);
       return {
-        pid: 1_001 + processes.length,
+        pid,
         onOutput: (listener) => {
           queueMicrotask(() => {
             listener(`${JSON.stringify({ type: "thread.started", thread_id: providerSessionId })}\n`);

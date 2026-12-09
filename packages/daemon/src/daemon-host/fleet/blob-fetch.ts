@@ -392,9 +392,9 @@ export interface ReplicaObjectInventory {
 }
 
 /** Lists all content objects claimed by a replica generation's ledger and identifies unfetched cold blobs. */
-export function inspectReplicaMissingObjects(generation: ReplicaGeneration): ReplicaObjectInventory {
+export async function inspectReplicaMissingObjects(generation: ReplicaGeneration): Promise<ReplicaObjectInventory> {
   const objectRoot = replicaObjectRoot(generation);
-  const claimedSha256s = listLedgerClaimedContentObjects(generation.ledgerPath);
+  const claimedSha256s = await listLedgerClaimedContentObjects(generation.ledgerPath);
   const missingSha256s: string[] = [];
   let alreadyPresent = 0;
   for (const sha256 of claimedSha256s) {
@@ -424,7 +424,7 @@ export async function prefetchReplicaBlobs(input: {
   readonly peer: FleetPeerOptions;
   readonly chunkBytes?: number;
 }): Promise<PrefetchReplicaBlobsResult> {
-  const inventory = withReplicaGeneration(input.viewDir, (generation) => {
+  const inventory = await withReplicaGeneration(input.viewDir, async (generation) => {
     if (!generation) {
       throw new EdgeBlobError("replica_unavailable", "Replica generation is unavailable.");
     }
@@ -458,7 +458,7 @@ export async function prefetchReplicaBlobs(input: {
   } finally {
     session.close();
   }
-  const after = withReplicaGeneration(input.viewDir, (generation) =>
+  const after = await withReplicaGeneration(input.viewDir, (generation) =>
     generation ? inspectReplicaMissingObjects(generation) : null,
   );
   return {

@@ -281,7 +281,11 @@ export type ActiveRuntime = {
   providerUnreachable: RuntimeProviderUnreachable | null;
   workspaceActivityCount: number;
   stalledAt: string | null;
-  recordProviderProgress: (() => void | Promise<void>) | null;
+  recordProviderProgress:
+    | ((
+        observation?: boolean | { readonly substantive: boolean; readonly observedAtMs?: number },
+      ) => void | Promise<void>)
+    | null;
   recordWorkspaceProgress: ((observedAtMs?: number) => void | Promise<void>) | null;
   /** Whether the underlying worker host emits correlated remote steer outcome records (F17). */
   readonly steerReceiptCapable?: boolean;

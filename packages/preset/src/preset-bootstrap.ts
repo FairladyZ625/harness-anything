@@ -92,7 +92,16 @@ export interface CompiledTaskBootstrap extends CompiledTaskPackage {
   readonly blobs: readonly TaskBootstrapBlob[];
 }
 
-const LIVING_EXPLAINER_TEMPLATE = (title: string) => `<!DOCTYPE html>
+function escapeHtml(value: string): string {
+  return value.replace(
+    /[&<>"']/gu,
+    (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!,
+  );
+}
+
+const LIVING_EXPLAINER_TEMPLATE = (title: string) => {
+  const escapedTitle = escapeHtml(title);
+  return `<!DOCTYPE html>
 <!--
 活解释页写法指南（注释即指引；正文固定只有 #now 与 #timeline 两个 id，其余章节按任务需要自加，数量与标题不限）。
 给谁看：业主。业主在任务进行中打开 GUI 看这页来了解进展——业主不读你的 session，task_plan 只是开工时的静态计划，这页是业主了解进展的唯一窗口。
@@ -105,17 +114,18 @@ const LIVING_EXPLAINER_TEMPLATE = (title: string) => `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title} | Task explainer</title>
+<title>${escapedTitle} | Task explainer</title>
 <style>
 :root{color-scheme:light}*{box-sizing:border-box}body{margin:0;padding:24px clamp(16px,2vw,32px) 80px;background:#faf7f0;color:#3d3833;font:16px/1.55 system-ui,sans-serif}main{max-width:none;margin:0 auto}h1{font:700 clamp(2.35rem,5vw,5.2rem)/1.02 Georgia,serif;letter-spacing:0;margin:.2rem 0 .55rem;max-width:18ch}.hero-subtitle{font-size:1.25rem;max-width:70ch;margin:.2rem 0;color:#514940}.measure-note,.source-note{color:#7a7266;font-size:.82rem;letter-spacing:.02em}.measure-note{margin:.2rem 0 1.2rem}.chapter-head{display:flex;align-items:baseline;gap:1rem;margin-bottom:.8rem}.chapter-index{font:700 1rem/1 system-ui,sans-serif;letter-spacing:.14em;color:#b0713c}.chapter-head h2{font-size:1.45rem;margin:0}.chapter-note{color:#7a7266;margin:0 0 0 auto;font-size:.92rem}section,header{border-top:1px solid #d8d0c4;padding:2.1rem 0}section>p{max-width:80ch}.muted{color:#7a7266}.badges{display:flex;gap:.5rem;flex-wrap:wrap}.badge{border:1px solid #4a7c59;border-radius:999px;padding:.25rem .7rem;background:#e4eee5;color:#365d42;font-size:.88rem}.badge.warn{border-color:#b0713c;background:#f3e3d5;color:#8a542c}.metric-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:1.2rem 0}.metric{background:#fff;border:1px solid #d8d0c4;padding:1rem 1.1rem}.metric strong{display:block;font:700 2.2rem/1 Georgia,serif;color:#4a6b8a}.metric span{display:block;margin-top:.3rem;color:#7a7266;font-size:.9rem}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;background:#f7f3ea}th,td{text-align:left;vertical-align:top;border-bottom:1px solid #d8d0c4;padding:.7rem}th{color:#4a6b8a}svg{display:block;width:100%;height:auto;min-height:150px;background:#f7f3ea;border:1px solid #d8d0c4;margin-top:1rem}.placeholder,.node-existing{fill:#e4eee5;stroke:#4a7c59;stroke-width:2}.node-new{fill:#f3e3d5;stroke:#b0713c;stroke-width:2}.node-removed{fill:#f1dddd;stroke:#a05252;stroke-width:2}.node-external{fill:#e4ebf1;stroke:#4a6b8a;stroke-width:2}.group{fill:none;stroke:#b8ad9d;stroke-width:2;stroke-dasharray:8 5}.connector{fill:none;stroke:#4a6b8a;stroke-width:3}.placeholder-text,.svg-label{fill:#3d3833;font:20px system-ui,sans-serif}.svg-small{fill:#7a7266;font:15px system-ui,sans-serif}.legend{display:flex;gap:1rem;flex-wrap:wrap;margin:.7rem 0 0;color:#7a7266;font-size:.85rem}.legend span{display:inline-flex;align-items:center;gap:.35rem}.legend i{display:inline-block;width:.8rem;height:.8rem;border:1px solid #777}.legend .existing{background:#e4eee5;border-color:#4a7c59}.legend .new{background:#f3e3d5;border-color:#b0713c}.legend .removed{background:#f1dddd;border-color:#a05252}.legend .external{background:#e4ebf1;border-color:#4a6b8a}.source-note{margin:.55rem 0 0}.columns{display:grid;grid-template-columns:minmax(0,2fr) minmax(320px,1fr);gap:24px}@media(max-width:900px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.chapter-note{margin-left:0}}@media(max-width:720px){body{padding-left:16px;padding-right:16px}h1{font-size:clamp(2.2rem,11vw,3.2rem)}.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.metric{padding:.75rem}.metric strong{font-size:1.8rem}th,td{min-width:180px}.columns{display:block}.chapter-head{display:block}.chapter-index{display:block;margin-bottom:.35rem}}
 </style>
 </head>
 <body><main>
-<header><h1>${title}</h1><p class="hero-subtitle"><strong>当前状态：</strong></p><p class="measure-note">更新时间：</p></header>
+<header><h1>${escapedTitle}</h1><p class="hero-subtitle"><strong>当前状态：</strong></p><p class="measure-note">更新时间：</p></header>
 <section id="now"><div class="chapter-head"><h2>现在在发生什么</h2></div></section>
 <section id="timeline"><div class="chapter-head"><h2>过程记录</h2></div></section>
 </main></body></html>
 `;
+};
 export interface CompilePresetSnapshotUpgradeInput extends PresetResolverOptions {
   readonly toPresetId?: string;
   readonly documentExists?: (relativePath: string) => boolean;
@@ -233,6 +243,7 @@ export function compileTaskPackage(input: CompileTaskPackageInput): CompiledTask
         `Preset script ${script.relativePath} collides with a scaffold document path.`,
       );
   const tierGoverned = input.riskTierFlowVersion === 1,
+    explainerBody = LIVING_EXPLAINER_TEMPLATE(input.title),
     explainer =
       (tierGoverned
         ? metadata.riskTier === presetExecutionPolicy.defaultValue.explainer.minimalRisk
@@ -243,8 +254,8 @@ export function compileTaskPackage(input: CompileTaskPackageInput): CompiledTask
             slot: "task.explainer",
             relativePath: "artifacts/explainer.html",
             path: `${packagePath}/artifacts/explainer.html`,
-            body: LIVING_EXPLAINER_TEMPLATE(input.title),
-            contentSha256: sha256Text(LIVING_EXPLAINER_TEMPLATE(input.title)),
+            body: explainerBody,
+            contentSha256: sha256Text(explainerBody),
             mediaType: "text/html" as const,
             owner: "doc-sync" as const,
             requiredAnchors: [],

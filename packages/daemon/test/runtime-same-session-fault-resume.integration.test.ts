@@ -14,7 +14,7 @@ import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
 import { readDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { createJsonRpcProtocolServer } from "../src/daemon-host/protocol/json-rpc-server.ts";
 import { createUnixSocketTransportServer } from "../src/daemon-host/transport/unix-socket.ts";
-import { recordStoppedFixtureContainment } from "./fixtures/runtime-process.ts";
+import { recordStoppedFixtureContainment, syntheticStoppedPid } from "./fixtures/runtime-process.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { registerBootstrappedDaemonRepo as registerDaemonRepo } from "./repo-settings.fixture.ts";
 import { definition, initIngressRepo, installation, rpc } from "./fixtures/runtime-ingress.ts";
@@ -107,7 +107,7 @@ test(
           prompt: request.prompt,
           launchedAt: Date.now(),
         });
-        const pid = 4400 + launches.length;
+        const pid = syntheticStoppedPid(launches.length);
         const outputListeners: ((chunk: string) => void)[] = [],
           exitListeners: ((code: number | null, signal: NodeJS.Signals | null) => void)[] = [];
         let exited = false;

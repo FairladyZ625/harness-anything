@@ -7,42 +7,42 @@ import {
   type SupplyChainReleaseReadinessPolicy,
 } from "../src/index.ts";
 
-const reviewTime = Date.parse("2026-11-19T00:00:00.000Z");
-const registration = {
-  packageName: "picomatch",
-  ghsaId: "GHSA-fc5q-39xc-vjpf",
+const reviewTime = Date.parse("2026-12-10T00:00:00.000Z");
+const syntheticRegistration = {
+  packageName: "example-dev-tool",
+  ghsaId: "GHSA-1111-2222-3333",
   maxUnpatchedVersion: "4.0.7",
-  reviewedAt: "2026-11-18T01:04:11.526Z",
-  expiresAt: "2026-12-17T00:00:00.000Z",
-  rationale: "Reviewed under dec_BCA5A4DEE5D184BE8F3B14E800.",
+  reviewedAt: "2026-12-09T06:45:00.000Z",
+  expiresAt: "2027-01-08T00:00:00.000Z",
+  rationale: "Synthetic test fixture under dec_BCA5A4DEE5D184BE8F3B14E800.",
 };
 
-test("supply-chain policy registers the exact reviewed advisory and audit routes", () => {
+test("supply-chain policy starts with no reviewed unpatched dev advisories and the exact audit routes", () => {
   const policy = harnessSupplyChainReleaseReadiness;
   assert.deepEqual(policy.auditCommands.map(({ name, command }) => [name, command]).sort(), [
     ["npm-audit-all", "npm audit --audit-level=high --json"],
     ["npm-audit-production", "npm audit --omit=dev --audit-level=high --json"],
   ]);
-  assert.deepEqual(policy.reviewedUnpatchedDevAdvisories, [registration]);
+  assert.deepEqual(policy.reviewedUnpatchedDevAdvisories, []);
 });
 
 test("supply-chain policy rejects malformed, overlong and expired registrations", () => {
   for (const [override, now] of [
     [{ packageName: " " }, reviewTime],
-    [{ packageName: "picomatch; echo extra" }, reviewTime],
-    [{ ghsaId: "GHSA-fc5q-39xc-vjp" }, reviewTime],
+    [{ packageName: "example-dev-tool; echo extra" }, reviewTime],
+    [{ ghsaId: "GHSA-1111-2222-333" }, reviewTime],
     [{ maxUnpatchedVersion: "4.0.07" }, reviewTime],
     [{ maxUnpatchedVersion: "4.0.7-rc.01" }, reviewTime],
-    [{ reviewedAt: "2026-11-18" }, reviewTime],
+    [{ reviewedAt: "2026-12-09" }, reviewTime],
     [{ reviewedAt: "2026-11-31T00:00:00.000Z" }, reviewTime],
-    [{ expiresAt: "2026-11-18T01:04:11.526Z" }, reviewTime],
-    [{ expiresAt: "2026-12-18T01:04:11.527Z" }, reviewTime],
+    [{ expiresAt: "2026-12-09T06:45:00.000Z" }, reviewTime],
+    [{ expiresAt: "2027-01-08T06:45:00.001Z" }, reviewTime],
     [{ rationale: " " }, reviewTime],
-    [{}, Date.parse(registration.expiresAt) + 1],
+    [{}, Date.parse(syntheticRegistration.expiresAt) + 1],
   ] as const) {
     const policy = {
       ...harnessSupplyChainReleaseReadiness,
-      reviewedUnpatchedDevAdvisories: [{ ...registration, ...override }],
+      reviewedUnpatchedDevAdvisories: [{ ...syntheticRegistration, ...override }],
     };
     assert.deepEqual(
       validateSupplyChainReleaseReadiness(policy, now).errors.map(({ code }) => code),
@@ -53,10 +53,10 @@ test("supply-chain policy rejects malformed, overlong and expired registrations"
 });
 
 test("supply-chain policy accepts a 30 day registration at its exact expiry", () => {
-  const expiresAt = "2026-12-18T01:04:11.526Z";
+  const expiresAt = "2027-01-08T06:45:00.000Z";
   const policy = {
     ...harnessSupplyChainReleaseReadiness,
-    reviewedUnpatchedDevAdvisories: [{ ...registration, expiresAt }],
+    reviewedUnpatchedDevAdvisories: [{ ...syntheticRegistration, expiresAt }],
   };
   assert.equal(validateSupplyChainReleaseReadiness(policy, Date.parse(expiresAt)).ok, true);
 });

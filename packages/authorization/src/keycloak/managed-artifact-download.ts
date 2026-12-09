@@ -58,6 +58,8 @@ function computeBackoffDelayMs(
 export async function fetchManagedArtifactResource(input: ManagedArtifactFetchInput): Promise<Response> {
   const policy = identityArtifactDownloadPolicy.defaultValue;
   const sleep = input.sleep ?? defaultSleep;
+  // Retry jitter is non-security-sensitive and can be overridden by deterministic tests.
+  // eslint-disable-next-line no-restricted-properties -- retry jitter only, not an authentication credential
   const random = input.random ?? Math.random;
 
   for (let attempt = 0; attempt <= policy.maxRetries; attempt += 1) {
