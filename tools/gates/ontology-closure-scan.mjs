@@ -397,7 +397,7 @@ function cryptoHashUpdateCall(node) {
   const expression = node.expression;
   if (!ts.isPropertyAccessExpression(expression) || !ts.isCallExpression(expression.expression)) return false;
   const factory = expression.expression.expression;
-  return ts.isIdentifier(factory) && ["createHash", "createHmac"].includes(factory.text);
+  return ts.isIdentifier(factory) && factory.text === "createHmac";
 }
 
 function isFunction(node) {
