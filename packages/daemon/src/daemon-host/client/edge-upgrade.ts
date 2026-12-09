@@ -53,6 +53,7 @@ import {
   type EdgeUpgradeInstallerResult,
   type EdgeUpgradeOptions,
   type EdgeUpgradeReceipt,
+  type EdgeUpgradeRepoSafetySnapshot,
   type EdgeUpgradeRepoSyncResult,
   type EdgeUpgradeStage,
   type EdgeUpgradeStatusReport,
@@ -76,11 +77,19 @@ export {
   type EdgeUpgradeOutcome,
   type EdgeUpgradeProgress,
   type EdgeUpgradeReceipt,
+  type EdgeUpgradeRepoSafetySnapshot,
   type EdgeUpgradeRepoSyncResult,
+  type EdgeUpgradeSafetyGateResult,
   type EdgeUpgradeStage,
   type EdgeUpgradeState,
   type EdgeUpgradeStatusReport,
 } from "./edge-upgrade-support.ts";
+import {
+  DEFAULT_DRAIN_TIMEOUT_MS,
+  prepareEdgeUpgradeSafetyGate,
+  restoreDamagedLedgersFromSnapshots,
+  verifyPostUpgradeSafetyGate,
+} from "./edge-upgrade-safety.ts";
 
 interface ResolvedEdgeRepo {
   readonly repoId: string;
@@ -169,6 +178,7 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
     requestRpc = options.requestDaemonRpc ?? defaultRequestDaemonRpc,
     readDiskBuildId = options.readDiskBuildId ?? defaultReadDiskBuildId,
     handoffTimeoutMs = options.handoffTimeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS,
+    drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS,
     pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
     syncTimeoutMs = options.syncTimeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS,
     supervisedRespawnGraceMs = options.supervisedRespawnGraceMs ?? SUPERVISED_RESPAWN_GRACE_MS,
@@ -232,6 +242,7 @@ export async function runEdgeUpgrade(options: EdgeUpgradeOptions = {}): Promise<
       requestRpc,
       readDiskBuildId,
       handoffTimeoutMs,
+      drainTimeoutMs,
       pollIntervalMs,
       syncTimeoutMs,
       supervisedRespawnGraceMs,
@@ -253,6 +264,7 @@ async function runEdgeUpgradeLocked(input: {
   readonly requestRpc: NonNullable<EdgeUpgradeOptions["requestDaemonRpc"]>;
   readonly readDiskBuildId: NonNullable<EdgeUpgradeOptions["readDiskBuildId"]>;
   readonly handoffTimeoutMs: number;
+  readonly drainTimeoutMs: number;
   readonly pollIntervalMs: number;
   readonly syncTimeoutMs: number;
   readonly supervisedRespawnGraceMs: number;
@@ -274,6 +286,7 @@ async function runEdgeUpgradeLocked(input: {
     requestRpc,
     readDiskBuildId,
     handoffTimeoutMs,
+    drainTimeoutMs,
     pollIntervalMs,
     syncTimeoutMs,
     supervisedRespawnGraceMs,
@@ -504,6 +517,47 @@ async function runEdgeUpgradeLocked(input: {
     };
   }
 
+  const safetyRepos = await resolveSafetyGateRepos({
+    userRoot,
+    edgeRepos: resolved.repos,
+    repoId: options.repoId,
+    rootDir: options.rootDir,
+  });
+  const safetyGateRun = await captureAsync(() =>
+    prepareEdgeUpgradeSafetyGate({
+      repos: safetyRepos,
+      socketPath: resolved.socketPath,
+      fromCommit: previousCommit,
+      targetCommit: effectiveTarget,
+      drainTimeoutMs,
+      pollIntervalMs,
+      requestRpc,
+      availableDiskBytes: options.availableDiskBytes,
+      minimumDiskReserveBytes: options.minimumDiskReserveBytes,
+      attemptCowClone: options.attemptCowClone,
+      onStageBeforePublish: options.onStageBeforePublish,
+    }),
+  );
+  if (!safetyGateRun.ok) {
+    const coded = asUpgradeError(safetyGateRun.error, "edge_upgrade_safety_gate_failed");
+    recordAutoFailure(coded.code, coded.message, "failed", false);
+    progress(
+      "failed",
+      `Pre-upgrade safety gate failed (${coded.code}): ${coded.message}`,
+      previousCommit,
+      effectiveTarget,
+    );
+    return failureReceipt({
+      code: coded.code,
+      hint: coded.message,
+      installRoot,
+      repoId: primaryRepoId,
+      fromCommit: previousCommit,
+      targetCommit: effectiveTarget,
+    });
+  }
+  const safetyGate = safetyGateRun.value;
+
   const ensureDaemon = options.ensureDaemonRunning ?? ((launchInput) => defaultEnsureDaemonRunning(launchInput, env)),
     invokingRoot = resolved.repos[0]?.canonicalRoot ?? installRoot;
   const recordHandoff = (targetCommit: string, handoffPid?: number) =>
@@ -585,6 +639,10 @@ async function runEdgeUpgradeLocked(input: {
       syncTimeoutMs,
       requestRpc,
     });
+    verifyPostUpgradeSafetyGate(safetyGate.snapshots);
+    if (options.verifyPostUpgrade) {
+      await options.verifyPostUpgrade({ safetyGate, installedCommit });
+    }
 
     writeEdgeUpgradeState(userRoot, {
       schema: EDGE_UPGRADE_STATE_SCHEMA,
@@ -633,6 +691,7 @@ async function runEdgeUpgradeLocked(input: {
       syncedRepos,
       ...(resolved.repos.length === 0 ? { syncSkippedReason: "no_remote_edge_repo" } : {}),
       rolledBack: options.rollback === true,
+      safetyGate,
       guiRestartRequired: true,
     };
   });
@@ -668,6 +727,7 @@ async function runEdgeUpgradeLocked(input: {
     daemonId,
     invokingRoot,
     repos: resolved.repos,
+    safetySnapshots: safetyGate.snapshots,
     env,
     handoffTimeoutMs,
     pollIntervalMs,
@@ -716,6 +776,8 @@ async function runEdgeUpgradeLocked(input: {
     syncedRepos: rollback.syncedRepos,
     rolledBack: rollback.ok,
     ...(rollback.ok ? { rollbackSyncOk: rollback.syncOk } : { rollbackError: rollback.error }),
+    safetyGate,
+    ...(rollback.restoredSnapshotRepos.length > 0 ? { restoredSnapshotRepos: rollback.restoredSnapshotRepos } : {}),
     guiRestartRequired: false,
     error: { code: original.code, hint: original.message },
     nextAction: rollback.ok
@@ -922,6 +984,7 @@ async function attemptAutomaticRollback(input: {
   readonly daemonId: string;
   readonly invokingRoot: string;
   readonly repos: readonly ResolvedEdgeRepo[];
+  readonly safetySnapshots: readonly EdgeUpgradeRepoSafetySnapshot[];
   readonly env: NodeJS.ProcessEnv;
   readonly handoffTimeoutMs: number;
   readonly pollIntervalMs: number;
@@ -940,9 +1003,12 @@ async function attemptAutomaticRollback(input: {
   readonly daemonRestarted: boolean;
   readonly syncedRepos: readonly EdgeUpgradeRepoSyncResult[];
   readonly syncOk: boolean;
+  readonly restoredSnapshotRepos: readonly string[];
   readonly error?: string;
 }> {
+  let restoredSnapshotRepos: readonly string[] = [];
   const rollbackRun = await captureAsync(async () => {
+    restoredSnapshotRepos = await restoreDamagedLedgersFromSnapshots(input.safetySnapshots);
     const restoredCommit = await checkoutAndInstall({
       installRoot: input.installRoot,
       targetRef: input.previousCommit,
@@ -994,6 +1060,7 @@ async function attemptAutomaticRollback(input: {
       daemonRestarted: handoff.restarted,
       syncedRepos,
       syncOk,
+      restoredSnapshotRepos,
     };
   });
   if (rollbackRun.ok) return rollbackRun.value;
@@ -1004,6 +1071,7 @@ async function attemptAutomaticRollback(input: {
     daemonRestarted: false,
     syncedRepos: [],
     syncOk: false,
+    restoredSnapshotRepos,
     error: rollbackRun.error instanceof Error ? rollbackRun.error.message : String(rollbackRun.error),
   };
 }
@@ -1063,6 +1131,32 @@ async function discoverCenterBuildCommit(input: {
       if (parsed) return { commit: parsed, source: "daemon_status_warning" };
     }
   return { commit: null, source: null };
+}
+
+async function resolveSafetyGateRepos(input: {
+  readonly userRoot: string;
+  readonly edgeRepos: readonly ResolvedEdgeRepo[];
+  readonly repoId?: string;
+  readonly rootDir?: string;
+}): Promise<readonly ResolvedEdgeRepo[]> {
+  const byRoot = new Map<string, ResolvedEdgeRepo>();
+  for (const repo of input.edgeRepos) byRoot.set(path.resolve(repo.canonicalRoot), repo);
+  const registeredResult = await captureAsync(() => readRegisteredRepos(input.userRoot));
+  const registered = registeredResult.ok ? registeredResult.value : [];
+  for (const repo of registered) {
+    if (repo.state !== "enabled" || (repo.mode !== "local" && repo.mode !== "remote-edge")) continue;
+    if (input.repoId && repo.repoId !== input.repoId) continue;
+    const key = path.resolve(repo.canonicalRoot);
+    if (!byRoot.has(key)) byRoot.set(key, { repoId: repo.repoId, canonicalRoot: repo.canonicalRoot });
+  }
+  if (input.rootDir) {
+    const resolvedRoot = path.resolve(input.rootDir);
+    if (!byRoot.has(resolvedRoot)) {
+      const matching = registered.find((repo) => path.resolve(repo.canonicalRoot) === resolvedRoot);
+      if (matching) byRoot.set(resolvedRoot, { repoId: matching.repoId, canonicalRoot: matching.canonicalRoot });
+    }
+  }
+  return [...byRoot.values()];
 }
 
 async function resolveEdgeContext(input: {

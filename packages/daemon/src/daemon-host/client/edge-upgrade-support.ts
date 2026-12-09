@@ -80,6 +80,27 @@ export interface EdgeUpgradeRepoSyncResult {
   readonly mirrorOutcome: string | null;
 }
 
+export interface EdgeUpgradeRepoSafetySnapshot {
+  readonly repoId: string;
+  readonly rootDir: string;
+  readonly ledgerPresent: boolean;
+  readonly snapshotDir: string | null;
+  readonly cloneMethod: "refs-cow" | "ficlone" | "stream-copy" | null;
+  readonly revision: number | null;
+  readonly headDigest: string | null;
+  readonly eventCount: number | null;
+  readonly checkpoint: {
+    readonly busy: number;
+    readonly log: number;
+    readonly checkpointed: number;
+  } | null;
+}
+
+export interface EdgeUpgradeSafetyGateResult {
+  readonly drainedWriteQueue: boolean;
+  readonly snapshots: readonly EdgeUpgradeRepoSafetySnapshot[];
+}
+
 export interface EdgeUpgradeReceipt {
   readonly schema: typeof EDGE_UPGRADE_RECEIPT_SCHEMA;
   readonly ok: boolean;
@@ -99,6 +120,8 @@ export interface EdgeUpgradeReceipt {
   readonly rolledBack: boolean;
   readonly rollbackSyncOk?: boolean;
   readonly rollbackError?: string;
+  readonly safetyGate?: EdgeUpgradeSafetyGateResult;
+  readonly restoredSnapshotRepos?: readonly string[];
   readonly guiRestartRequired: boolean;
   readonly error?: { readonly code: string; readonly hint: string };
   readonly nextAction?: string;
@@ -145,9 +168,18 @@ export interface EdgeUpgradeOptions {
   readonly socketPath?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly handoffTimeoutMs?: number;
+  readonly drainTimeoutMs?: number;
   readonly pollIntervalMs?: number;
   readonly syncTimeoutMs?: number;
   readonly supervisedRespawnGraceMs?: number;
+  readonly availableDiskBytes?: (dirPath: string) => number;
+  readonly minimumDiskReserveBytes?: number;
+  readonly attemptCowClone?: (sourcePath: string, destinationPath: string) => Promise<"refs-cow" | "ficlone" | null>;
+  readonly onStageBeforePublish?: (stagingDir: string) => void;
+  readonly verifyPostUpgrade?: (input: {
+    readonly safetyGate: EdgeUpgradeSafetyGateResult;
+    readonly installedCommit: string;
+  }) => void | Promise<void>;
   readonly onProgress?: (progress: EdgeUpgradeProgress) => void;
   readonly runInstaller?: (invocation: EdgeUpgradeInstallerInvocation) => Promise<EdgeUpgradeInstallerResult>;
   readonly requestDaemonRpc?: (

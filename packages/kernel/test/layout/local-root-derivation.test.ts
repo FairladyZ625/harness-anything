@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { resolveHarnessLayout } from "../../src/layout/index.ts";
 import { defaultLifecycleTaskProjectionPath } from "../../../storage/src/projection/rebuildable-task-projection.ts";
+import { taskProjectionSchemaVersion } from "../../../storage/src/projection/projection-schema.ts";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 
 function repoWithLocalRoot(localRoot: string): string {
@@ -31,7 +32,10 @@ test("a renamed local root moves every derived local path off the default direct
     assert.equal(layout.generatedRoot, path.join(localRoot, "generated"));
     assert.equal(layout.claimsRoot, path.join(localRoot, "adopt-claims"));
     assert.equal(layout.settingsLocalPath, path.join(localRoot, "settings.local.json"));
-    assert.equal(defaultLifecycleTaskProjectionPath(rootDir), layout.taskProjectionPath);
+    assert.equal(
+      defaultLifecycleTaskProjectionPath(rootDir),
+      path.join(localRoot, "cache", `task.v${taskProjectionSchemaVersion}.sqlite`),
+    );
   } finally {
     removeTempRepository(rootDir);
   }
@@ -60,7 +64,10 @@ test("a repository without a layout declaration keeps the default local root and
     const layout = resolveHarnessLayout(rootDir);
     assert.equal(layout.localRoot, path.join(rootDir, ".harness"));
     assert.equal(layout.taskProjectionPath, path.join(rootDir, ".harness", "cache", "task.sqlite"));
-    assert.equal(defaultLifecycleTaskProjectionPath(rootDir), layout.taskProjectionPath);
+    assert.equal(
+      defaultLifecycleTaskProjectionPath(rootDir),
+      path.join(rootDir, ".harness", "cache", `task.v${taskProjectionSchemaVersion}.sqlite`),
+    );
   } finally {
     removeTempRepository(rootDir);
   }

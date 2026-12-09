@@ -12,6 +12,7 @@ import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_REPLICA_LOG_WINDOW_COMMITS, makeTaskProjectionReader } from "@harness-anything/storage";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 
 import { createNodeRetirement } from "../src/daemon-host/fleet/node-retirement.ts";
 import { AccessAdminService } from "../src/daemon-host/access-admin-service.ts";
@@ -378,11 +379,7 @@ test("three process-level edges hold one consistent mirror of every center read"
       "canonical streaming leaves the replica's snapshot outbox untouched",
     );
     compareDatabase(fixture.ledgerPath, String(installed.ledgerPath), "ledger");
-    compareDatabase(
-      path.join(fixture.repo, ".harness/cache/task.sqlite"),
-      String(installed.projectionPath),
-      "projection",
-    );
+    compareDatabase(defaultLifecycleTaskProjectionPath(fixture.repo), String(installed.projectionPath), "projection");
   }
 });
 
@@ -404,7 +401,7 @@ test("full mirror comparison covers rejected and no-event commits", { timeout: 1
   );
   compareDatabase(fixture.ledgerPath, String(installed.ledgerPath), "rejected ledger");
   compareDatabase(
-    path.join(fixture.repo, ".harness/cache/task.sqlite"),
+    defaultLifecycleTaskProjectionPath(fixture.repo),
     String(installed.projectionPath),
     "rejected projection",
   );
@@ -417,7 +414,7 @@ test("full mirror comparison covers rejected and no-event commits", { timeout: 1
   assert.equal(noEvent.outcome, "no_changes", JSON.stringify(noEvent));
   compareDatabase(fixture.ledgerPath, String(installed.ledgerPath), "no-event ledger");
   compareDatabase(
-    path.join(fixture.repo, ".harness/cache/task.sqlite"),
+    defaultLifecycleTaskProjectionPath(fixture.repo),
     String(installed.projectionPath),
     "no-event projection",
   );
@@ -461,7 +458,7 @@ test("full mirror comparison covers retention-window base-backup resync", { time
   );
   compareDatabase(fixture.ledgerPath, String(reinstalled.ledgerPath), "resync ledger");
   compareDatabase(
-    path.join(fixture.repo, ".harness/cache/task.sqlite"),
+    defaultLifecycleTaskProjectionPath(fixture.repo),
     String(reinstalled.projectionPath),
     "resync projection",
   );

@@ -12,6 +12,7 @@ import { parseDaemonReadResult } from "../src/daemon-host/protocol/daemon-result
 import type { SchedulesListResult } from "../src/daemon-host/protocol/schedules-contract.ts";
 import type { RepoCell } from "../src/daemon-host/repo-cell.ts";
 import { openBootstrappedRepoCell as openRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const actor = withPolicyGroup(
@@ -154,7 +155,7 @@ function open(root: string, ownerId: string): Promise<RepoCell> {
 }
 
 function removeProjectedMode(root: string, scheduleId: string): void {
-  const database = new DatabaseSync(path.join(root, ".harness/cache/task.sqlite")),
+  const database = new DatabaseSync(defaultLifecycleTaskProjectionPath(root)),
     row = database
       .prepare("SELECT value_json FROM entity_projection WHERE entity_kind = 'schedule' AND entity_id = ?")
       .get(scheduleId) as { readonly value_json: string },

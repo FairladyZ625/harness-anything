@@ -11,6 +11,7 @@ import { getEntityKindContract } from "@harness-anything/kernel";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
 import { openBootstrappedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
 import { evidence, initRepo } from "./task-surface.fixtures.ts";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 const owner = withPolicyGroup(
@@ -346,7 +347,7 @@ function workspace(name: string): string {
 }
 
 function corruptSquadProjection(rootDir: string, squadId: string): void {
-  const database = new DatabaseSync(path.join(rootDir, ".harness/cache/task.sqlite")),
+  const database = new DatabaseSync(defaultLifecycleTaskProjectionPath(rootDir)),
     { leader: _leader, ...invalid } = { ...squad, id: squadId, name: "Broken Squad" };
   try {
     database

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 import { resolveHarnessLayout } from "@harness-anything/kernel/internal/layout/index.ts";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
@@ -8,10 +9,18 @@ import {
   installRuntimeMemberIndexDdl,
 } from "./runtime-member-index.ts";
 import { DatabaseSync } from "node:sqlite";
-import { sqliteDatabasePath } from "../store/sqlite-ledger-layout.ts";
+import {
+  legacyProjectionPathFor,
+  listProjectionCacheCandidates,
+  parseVersionedProjectionFilename,
+  sqliteDatabasePath,
+  sqliteProjectionFilename,
+} from "../store/sqlite-ledger-layout.ts";
+import { syncFile } from "../durable-file.ts";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import {
   localEventFileSystem,
+  localLedgerBackupFileSystem,
   localRuntimeStateFileSystem,
 } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
 import { beginBulkRebuild, endBulkRebuild, flushBulkRebuildDerivedTables } from "./bulk-rebuild-state.ts";
@@ -142,6 +151,9 @@ const projectionDatabaseOwners = new WeakMap<EventStreamPort["readHead"], Map<st
 const projectionClosers = new Map<string, Set<() => void>>();
 const projectionBusyTimeoutMs = storageReadPolicy.defaultValue.deadlines.projectionBusy;
 const RETRYABLE_WINDOWS_REMOVE_CODES = new Set(["EPERM", "EBUSY"]);
+const FICLONE_FALLBACK_CODES = new Set(["ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS", "EINVAL", "EPERM", "EACCES"]);
+const MINIMUM_IN_PLACE_UPGRADE_SCHEMA_VERSION = 38;
+const DEFAULT_RETAINED_PROJECTION_GENERATIONS = 2;
 const windowsRemoveSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
 const runtimeBindingBatchSize = 256;
 const runtimeBindingMaintenanceKey = "runtime-session-task-binding-v1";
@@ -274,14 +286,20 @@ export function resolveLedgerEventReader(projectionPath: string, rootDir?: strin
 
 /** Release the cached query connection when its reader owner leaves the repository. */
 export function closeQueryOnlyReader(projectionPath: string): void {
-  const key = projectionRegistryKey(canonicalProjectionPath(projectionPath)),
-    connection = queryOnlyConnections.get(key);
-  closeReadOnlyLedgerForProjection(key);
-  if (!connection) return;
-  queryOnlyConnections.delete(key);
-  // A nested reader borrows the outer transaction. Retire the cache entry now, but let
-  // that transaction's finally release its connection after every borrower has returned.
-  if (queryOnlySession?.db !== connection.db) closeQueryOnlyConnection(connection);
+  const canonicalPath = canonicalProjectionPath(projectionPath);
+  const targets = [canonicalPath];
+  const legacyPath = legacyProjectionPathFor(canonicalPath);
+  if (legacyPath && legacyPath !== canonicalPath) targets.push(canonicalProjectionPath(legacyPath));
+  for (const target of targets) {
+    const key = projectionRegistryKey(target),
+      connection = queryOnlyConnections.get(key);
+    closeReadOnlyLedgerForProjection(key);
+    if (!connection) continue;
+    queryOnlyConnections.delete(key);
+    // A nested reader borrows the outer transaction. Retire the cache entry now, but let
+    // that transaction's finally release its connection after every borrower has returned.
+    if (queryOnlySession?.db !== connection.db) closeQueryOnlyConnection(connection);
+  }
 }
 
 /** Test fixtures can close all projection databases before removing a temporary repository. */
@@ -339,12 +357,169 @@ export function withDatabase<A>(
   return projectionDatabaseOwner(projectionPath, readHead).use(use, onValidationProgress, readBlob);
 }
 
+function probeProjectionSchemaVersionReadOnly(candidatePath: string): number | null {
+  const size = localRuntimeStateFileSystem.fileSize(candidatePath);
+  if (size === null || size === 0) return null;
+  let db: DatabaseSync | null = null;
+  try {
+    db =
+      /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */ new DatabaseSync(
+        sqliteDatabasePath(candidatePath),
+        { readOnly: true },
+      );
+    /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */
+    db.exec(`PRAGMA busy_timeout = ${projectionBusyTimeoutMs}; PRAGMA query_only = ON`);
+    return projectionSchemaVersion(db);
+  } catch (error) {
+    consumeKnownError(error);
+    return null;
+  } finally {
+    if (db !== null) closeProjectionConnection(db);
+  }
+}
+
+function checkpointProjectionSeedWal(seedPath: string): void {
+  const walSize = localRuntimeStateFileSystem.fileSize(`${seedPath}-wal`);
+  if (walSize === null || walSize === 0) return;
+  let db: DatabaseSync | null = null;
+  try {
+    db =
+      /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */ new DatabaseSync(
+        sqliteDatabasePath(seedPath),
+      );
+    /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */
+    db.exec(`PRAGMA busy_timeout = ${projectionBusyTimeoutMs}; PRAGMA wal_checkpoint(TRUNCATE)`);
+  } finally {
+    if (db !== null) closeProjectionConnection(db);
+  }
+}
+
+function cloneFileCowOrCopy(sourcePath: string, destinationPath: string): void {
+  try {
+    localLedgerBackupFileSystem.copy(sourcePath, destinationPath, {
+      mode: localLedgerBackupFileSystem.cloneMode,
+      errorOnExist: true,
+    });
+    return;
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? String((error as { readonly code?: unknown }).code)
+        : "";
+    if (!FICLONE_FALLBACK_CODES.has(code)) throw error;
+    consumeKnownError(error);
+  }
+  localLedgerBackupFileSystem.copy(sourcePath, destinationPath, { errorOnExist: true });
+}
+
+/**
+ * When opening a versioned projection (`cache/task.v<N>.sqlite`) that does not exist yet,
+ * smoothly clone a compatible legacy `cache/task.sqlite` or previous `cache/task.v<N-1>.sqlite`
+ * (closing all handles on the source and flushing any WAL first so Windows never hits EBUSY/EPERM).
+ * The source cache is left intact so rolling back to the previous binary remains instant and lossless.
+ */
+export function seedVersionedProjectionIfNeeded(projectionPath: string): {
+  readonly seeded: boolean;
+  readonly sourcePath: string | null;
+} {
+  const targetVersion = parseVersionedProjectionFilename(path.basename(projectionPath));
+  if (targetVersion !== taskProjectionSchemaVersion) return { seeded: false, sourcePath: null };
+  if (localRuntimeStateFileSystem.exists(projectionPath)) return { seeded: false, sourcePath: null };
+  const cacheDir = path.dirname(projectionPath),
+    legacyPath = legacyProjectionPathFor(projectionPath),
+    previousPath = targetVersion > 1 ? path.join(cacheDir, sqliteProjectionFilename(targetVersion - 1)) : null;
+  const legacyVersion = legacyPath ? probeProjectionSchemaVersionReadOnly(legacyPath) : null;
+  let seedPath: string | null = null;
+  if (legacyPath && legacyVersion === taskProjectionSchemaVersion) {
+    seedPath = legacyPath;
+  } else if (previousPath) {
+    const previousVersion = probeProjectionSchemaVersionReadOnly(previousPath);
+    if (
+      previousVersion !== null &&
+      previousVersion >= MINIMUM_IN_PLACE_UPGRADE_SCHEMA_VERSION &&
+      previousVersion <= taskProjectionSchemaVersion
+    )
+      seedPath = previousPath;
+  }
+  if (
+    seedPath === null &&
+    legacyPath &&
+    legacyVersion !== null &&
+    legacyVersion >= MINIMUM_IN_PLACE_UPGRADE_SCHEMA_VERSION &&
+    legacyVersion < taskProjectionSchemaVersion
+  )
+    seedPath = legacyPath;
+  if (seedPath === null) return { seeded: false, sourcePath: null };
+  closeProjectionHandlesAt(canonicalProjectionPath(seedPath));
+  checkpointProjectionSeedWal(seedPath);
+  localRuntimeStateFileSystem.mkdirp(cacheDir);
+  const tempPath = `${projectionPath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    cloneFileCowOrCopy(seedPath, tempPath);
+    syncFile(tempPath);
+    if (!localRuntimeStateFileSystem.exists(projectionPath)) {
+      localRuntimeStateFileSystem.rename(tempPath, projectionPath);
+      localRuntimeStateFileSystem.syncDirectory(cacheDir);
+      return { seeded: true, sourcePath: seedPath };
+    }
+    localRuntimeStateFileSystem.remove(tempPath);
+    return { seeded: false, sourcePath: null };
+  } catch (error) {
+    localRuntimeStateFileSystem.remove(tempPath);
+    throw error;
+  }
+}
+
+/**
+ * Retain at least `N` and `N-1` (plus any newer `> N` sibling left by a rolled-back upgrade and
+ * legacy `task.sqlite`); safely prune only obsolete versioned caches `<= N - retainedGenerations`
+ * that have no open handles.
+ */
+export function pruneObsoleteVersionedProjections(
+  projectionPath: string,
+  retainedGenerations: number = DEFAULT_RETAINED_PROJECTION_GENERATIONS,
+): readonly string[] {
+  const targetVersion = parseVersionedProjectionFilename(path.basename(projectionPath));
+  if (targetVersion === null) return [];
+  const effectiveRetention = Math.max(DEFAULT_RETAINED_PROJECTION_GENERATIONS, retainedGenerations),
+    maxPrunableVersion = targetVersion - effectiveRetention;
+  if (maxPrunableVersion < 1) return [];
+  const removed: string[] = [];
+  for (const candidate of listProjectionCacheCandidates(path.dirname(projectionPath))) {
+    if (candidate.kind !== "versioned" || candidate.filenameVersion === null) continue;
+    if (candidate.filenameVersion > maxPrunableVersion) continue;
+    const registryKey = projectionRegistryKey(canonicalProjectionPath(candidate.path));
+    if (projectionClosers.has(registryKey)) continue;
+    try {
+      for (const suffix of ["", "-wal", "-shm"]) localRuntimeStateFileSystem.remove(`${candidate.path}${suffix}`);
+      removed.push(candidate.path);
+    } catch (error) {
+      if (RETRYABLE_WINDOWS_REMOVE_CODES.has(windowsRemoveErrorCode(error))) {
+        consumeKnownError(error);
+        continue;
+      }
+      throw error;
+    }
+  }
+  return removed;
+}
+
+function resolveQueryOnlyProjectionPath(filePath: string): string {
+  if (localRuntimeStateFileSystem.exists(filePath)) return filePath;
+  if (parseVersionedProjectionFilename(path.basename(filePath)) === taskProjectionSchemaVersion) {
+    const legacyPath = legacyProjectionPathFor(filePath);
+    if (legacyPath && probeProjectionSchemaVersionReadOnly(legacyPath) === taskProjectionSchemaVersion)
+      return legacyPath;
+  }
+  return filePath;
+}
+
 export function withQueryOnlyDatabaseSession<A>(
   projectionPath: string,
   readHead: EventStreamPort["readHead"],
   use: (db: DatabaseSync) => A,
 ): A {
-  const filePath = canonicalProjectionPath(projectionPath),
+  const filePath = resolveQueryOnlyProjectionPath(canonicalProjectionPath(projectionPath)),
     resolvedProjectionPath = projectionRegistryKey(filePath);
   if (queryOnlySession !== null) {
     if (queryOnlySession.registryKey === resolvedProjectionPath) {
@@ -365,7 +540,7 @@ export function withQueryOnlyDatabaseSession<A>(
     unregister: () => undefined,
   };
   queryOnlyConnections.set(resolvedProjectionPath, connection);
-  if (connection.db !== null && connection.fingerprint !== projectionFileFingerprint(projectionPath))
+  if (connection.db !== null && connection.fingerprint !== projectionFileFingerprint(filePath))
     closeQueryOnlyConnection(connection);
   if (connection.db === null) {
     connection.db =
@@ -375,7 +550,7 @@ export function withQueryOnlyDatabaseSession<A>(
           readOnly: true,
         },
       );
-    connection.fingerprint = projectionFileFingerprint(projectionPath);
+    connection.fingerprint = projectionFileFingerprint(filePath);
     queryOnlyProjectionOpens += 1;
     const registeredClosers = projectionClosers.get(resolvedProjectionPath) ?? new Set<() => void>();
     const close = () => closeQueryOnlyConnection(connection);
@@ -521,6 +696,7 @@ function projectionDatabaseOwner(
   const open = () => {
     register();
     localRuntimeStateFileSystem.mkdirp(path.dirname(projectionPath));
+    seedVersionedProjectionIfNeeded(projectionPath);
     db = openDatabase(projectionPath);
     configureDatabase(db);
     fingerprint = projectionFileFingerprint(projectionPath);
@@ -550,6 +726,7 @@ function projectionDatabaseOwner(
           readBlob ?? resolveContentBlobReader(projectionPath),
         );
       schemaChecked = true;
+      pruneObsoleteVersionedProjections(projectionPath);
     } catch (error) {
       close();
       throw error;

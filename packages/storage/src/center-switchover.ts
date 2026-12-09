@@ -19,7 +19,7 @@ import {
   type SwitchoverReplicaCut,
 } from "@harness-anything/kernel/internal/domain/center-switchover.ts";
 import { readGenerationThreeActivationAtPath } from "./store/generation-three-selection.ts";
-import { sqliteDatabasePath } from "./store/sqlite-ledger-layout.ts";
+import { listProjectionCacheSidecarPaths, sqliteDatabasePath } from "./store/sqlite-ledger-layout.ts";
 import { advancePersistentWriterEpochFloor, openPersistentWriterEpoch } from "./writer-epoch.ts";
 import {
   clearCenterMigrating,
@@ -416,8 +416,7 @@ export async function promoteReplicaForSwitchover(
       ledger.close();
     }
 
-    for (const suffix of ["", "-wal", "-shm"]) {
-      const cachedProjection = path.join(cacheRoot, `task.sqlite${suffix}`);
+    for (const cachedProjection of listProjectionCacheSidecarPaths(cacheRoot)) {
       if (localLedgerBackupFileSystem.exists(cachedProjection)) removeFileDurably(cachedProjection);
     }
 

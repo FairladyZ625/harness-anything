@@ -1,4 +1,5 @@
 // harness-test-tier: integration
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -286,7 +287,7 @@ test("executor declaration and completion context refusals name projection rebui
       "admin",
     ),
     declarer = binding("declared-executor"),
-    cache = path.join(rootDir, ".harness/cache/task.sqlite");
+    cache = defaultLifecycleTaskProjectionPath(rootDir);
   let cell: Awaited<ReturnType<typeof openRepoCell>> | undefined;
   try {
     cell = await openRepoCell({ repoId, rootDir: canonicalRoot(rootDir), ownerId: "projection-exits-one" });

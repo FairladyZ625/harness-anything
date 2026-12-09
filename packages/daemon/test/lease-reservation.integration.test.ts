@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { signInPolicyTestUser } from "./keycloak-policy.fixtures.ts";
 import { makeTaskEventReader } from "@harness-anything/storage";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { type AgentDefinitionSnapshot } from "@harness-anything/kernel";
 import type { RuntimeInstallationWitness } from "../src/daemon-host/agent-runtime-instances.ts";
 import { openDaemonHost } from "../src/daemon-host/daemon-host.ts";
@@ -152,7 +153,7 @@ test("task-bound spawn exit keeps its released execution visible after a v12 cac
     await host.close();
   }
 
-  const cache = path.join(root, ".harness/cache/task.sqlite"),
+  const cache = defaultLifecycleTaskProjectionPath(root),
     stale = new DatabaseSync(cache);
   stale.exec("UPDATE projection_meta SET schema_version = 12 WHERE singleton = 1");
   stale.prepare("DELETE FROM entity_projection WHERE entity_kind = 'execution' AND task_id = ?").run(taskId);

@@ -12,6 +12,7 @@ import { localUserDaemonEndpoint } from "@harness-anything/daemon/internal/clien
 import { readDaemonPid } from "@harness-anything/daemon/internal/runtime";
 import { deriveRelationId } from "@harness-anything/kernel";
 import { makeTaskEventReader } from "@harness-anything/storage";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
 
 // Windows teardown: rmSync below cannot remove a ledger file while one of this process's readers
@@ -592,7 +593,7 @@ test("real CLI reaches one resident multi-workspace daemon and accepts in SQLite
         git(root, "ls-tree", "-r", "--name-only", "HEAD", "harness/events").trim(),
         "harness/events/segments/manifest.json",
       );
-      assert.equal(existsSync(path.join(root, ".harness/cache/task.sqlite")), true);
+      assert.equal(existsSync(defaultLifecycleTaskProjectionPath(root)), true);
       assert.equal(existsSync(path.join(root, ".harness/write-journal")), false);
     }
     assert.equal(

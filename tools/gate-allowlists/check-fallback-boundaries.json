@@ -51,6 +51,36 @@
       "errors": "unreachable or non-promoted standby candidate probe errors",
       "reason": "When the primary center is unreachable, probing multiple locally trusted candidates skips candidates that are offline or still standbys, while CENTER_MOVED, trust-anchor refusals, and replication_resume_unavailable propagate loudly and never overwrite fleet-edge.json."
     },
+    "packages/storage/src/projection/rebuildable-task-projection-database.ts#probeProjectionSchemaVersionReadOnly": {
+      "task": "task_b933c124d6d9d141325519cc05",
+      "decision": "dec_3F31A2184E7777459444545963",
+      "errors": "unreadable or corrupt candidate legacy/previous-version projection sqlite during smooth versioned seeding",
+      "reason": "Seeding a new cache/task.v<N>.sqlite from a legacy cache/task.sqlite or v<N-1> cache is a strictly optional optimization; if a candidate cannot be probed read-only, returning null skips seeding and lets the normal L1 cold-rebuild path construct a fresh verified v<N> cache without touching L1."
+    },
+    "packages/storage/src/projection/rebuildable-task-projection-database.ts#cloneFileCowOrCopy": {
+      "task": "task_b933c124d6d9d141325519cc05",
+      "decision": "dec_3F31A2184E7777459444545963",
+      "errors": "COPYFILE_FICLONE_FORCE unsupported filesystem errors (ENOTSUP, EOPNOTSUPP, EXDEV, ENOSYS, EINVAL, EPERM, EACCES)",
+      "reason": "Versioned projection seeding probes zero-copy ficlone first and falls back to plain copyFileSync only on named unsupported-filesystem errno codes; any other I/O error propagates immediately."
+    },
+    "packages/storage/src/projection/rebuildable-task-projection-database.ts#pruneObsoleteVersionedProjections": {
+      "task": "task_b933c124d6d9d141325519cc05",
+      "decision": "dec_3F31A2184E7777459444545963",
+      "errors": "Windows/POSIX EBUSY, EPERM, or EACCES on obsolete <=N-2 projection cache files held by another process",
+      "reason": "Best-effort cleanup of obsolete <=N-2 derived projection caches must never fail startup or disturb concurrent readers on Windows when an old handle is still open; only named lock errors are skipped and the file is reclaimed on a later open."
+    },
+    "packages/storage/src/store/generation-three-selection.ts#assertFutureVersionedSiblingDoesNotExceedLedger": {
+      "task": "task_b933c124d6d9d141325519cc05",
+      "decision": "dec_3F31A2184E7777459444545963",
+      "errors": "incompatible SQLite schema or metadata layout in a coexisting future cache/task.v(N+1).sqlite sibling after binary rollback",
+      "reason": "Rollback preflight inspects coexisting task.v(N+1).sqlite siblings to keep enforcing coverageRevision <= ledgerRevision (ProjectionEventStreamIncompleteError always propagates loudly), while ignoring newer-binary SQLite/schema incompatibilities so rolling back to vN never locks out mounting task.vN.sqlite."
+    },
+    "packages/storage/src/store/generation-three-upgrade-snapshot.ts#tryZeroSpaceCowClone": {
+      "task": "task_b933c124d6d9d141325519cc05",
+      "decision": "dec_3F31A2184E7777459444545963",
+      "errors": "ReFS block-clone or COPYFILE_FICLONE_FORCE unsupported filesystem errors during pre-upgrade ledger snapshot",
+      "reason": "Pre-upgrade read-only ledger snapshots attempt zero-space CoW cloning first (ReFS / APFS / Btrfs / XFS) and return null only when the filesystem rejects CoW, delegating to the disk-space-checked streaming SHA-256 copy path which still fails closed on insufficient space or checksum mismatch."
+    },
     "packages/daemon/src/daemon-host/task-witness-runner.ts#runCompletionSources": {
       "task": "task_78620217fb13cc168530d09bb6",
       "decision": "dec_4190D5EA63D9DD208CE946F133",
@@ -520,7 +550,12 @@
       "packages/daemon/src/daemon-host/daemon-host-open.ts#agentRuntimeEligible",
       "packages/daemon/src/daemon-host/daemon-host-open.ts#refreshKnownCentersFromCenter",
       "packages/daemon/src/daemon-host/fleet-edge-auto-repoint.ts#discoverAndRepointFromKnownCentersInsideFence",
-      "packages/daemon/src/daemon-host/schedule-scheduler.ts#agentRuntimeEligible"
+      "packages/daemon/src/daemon-host/schedule-scheduler.ts#agentRuntimeEligible",
+      "packages/storage/src/projection/rebuildable-task-projection-database.ts#cloneFileCowOrCopy",
+      "packages/storage/src/projection/rebuildable-task-projection-database.ts#probeProjectionSchemaVersionReadOnly",
+      "packages/storage/src/projection/rebuildable-task-projection-database.ts#pruneObsoleteVersionedProjections",
+      "packages/storage/src/store/generation-three-selection.ts#assertFutureVersionedSiblingDoesNotExceedLedger",
+      "packages/storage/src/store/generation-three-upgrade-snapshot.ts#tryZeroSpaceCowClone"
     ],
     "fullHistoryScans": [
       {

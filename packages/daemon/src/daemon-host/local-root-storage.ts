@@ -8,6 +8,8 @@ import {
   type TaskProjectionQueries,
 } from "@harness-anything/kernel";
 import { removeFileDurably } from "../../../storage/src/durable-file.ts";
+import { sqliteProjectionFilename } from "@harness-anything/storage";
+import { taskProjectionSchemaVersion } from "@harness-anything/storage/projection";
 import { readDispatchEvidenceState, removeDispatchEvidenceState } from "./dispatch-evidence-state.ts";
 import { archiveDispatchStreams, removeDispatchLiveIndexEntries } from "./dispatch-stream.ts";
 import {
@@ -442,8 +444,13 @@ function pruneStaleDerivedFiles(ownedLocalRoot: string): number {
       removedStaleCacheFiles += 1;
     }
   };
+  const activeProjectionFile = sqliteProjectionFilename(taskProjectionSchemaVersion);
   removeWithSidecars("completion-conversion-verification.sqlite");
-  if (readOwnedRegularFileStat(ownedCacheDir, "task.sqlite")) removeWithSidecars("projections.sqlite");
+  if (
+    readOwnedRegularFileStat(ownedCacheDir, activeProjectionFile) ||
+    readOwnedRegularFileStat(ownedCacheDir, "task.sqlite")
+  )
+    removeWithSidecars("projections.sqlite");
   return removedStaleCacheFiles;
 }
 
@@ -498,6 +505,7 @@ function buildStorageHighlights(ownedLocalRoot: string): readonly LocalRootStora
       note: "Cross-node handoff checkpoints and rollouts; rollout.jsonl is reclaimed only once revoked, consumed, or task is done.",
     },
   ];
+  const activeProjectionFile = sqliteProjectionFilename(taskProjectionSchemaVersion);
   const fileHighlights: {
     readonly path: string;
     readonly dirSegments: readonly string[];
@@ -505,6 +513,13 @@ function buildStorageHighlights(ownedLocalRoot: string): readonly LocalRootStora
     readonly classification: LocalRootStorageHighlight["classification"];
     readonly note: string;
   }[] = [
+    {
+      path: `cache/${activeProjectionFile}`,
+      dirSegments: ["cache"],
+      fileName: activeProjectionFile,
+      classification: "derived",
+      note: "Active versioned SQLite projection cache; rebuildable via ha daemon projection rebuild.",
+    },
     {
       path: "cache/task.sqlite",
       dirSegments: ["cache"],

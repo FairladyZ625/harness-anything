@@ -31,6 +31,7 @@ import { openDispatchStream } from "../src/daemon-host/dispatch-stream.ts";
 import { backupRepo, drillRepoBackup } from "../src/daemon-host/repo-all-purge.ts";
 import { localUserDaemonEndpoint, perUserSocketRoot } from "../src/daemon-host/client/local-daemon-target.ts";
 import { runtimeCallbackRelaySpec } from "../src/daemon-host/runtime-callback-relay.ts";
+import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 import {
   makeTaskEventReader,
   makeTaskEventStore,
@@ -765,7 +766,7 @@ test("generation-three restore drill cold-rebuilds the task projection to the ac
       watermark: manifest.accepted.revision,
     });
     assert.match(drill.projection?.stateDigest ?? "", /^sha256:[0-9a-f]{64}$/u);
-    assert.equal(existsSync(path.join(drill.shadowRoot, ".harness/cache/task.sqlite")), true);
+    assert.equal(existsSync(defaultLifecycleTaskProjectionPath(drill.shadowRoot)), true);
   } finally {
     await host.close();
     removeTempRepository(parent);
@@ -1093,7 +1094,7 @@ test("daemon admission rejects a mismatched kernel projection schema and recover
     userRoot = path.join(parent, "user");
   rosterRepo(rootDir, "schema-admission");
   registerDaemonRepo({ canonicalRoot: rootDir, repoId: "schema-admission", userRoot, createConvenienceLinks: false });
-  const cache = path.join(rootDir, ".harness/cache/task.sqlite");
+  const cache = defaultLifecycleTaskProjectionPath(rootDir);
   const projection = makeTaskProjection({
     rootDir,
     eventStore: {
@@ -1171,7 +1172,7 @@ test("daemon attach heals a same-revision cache that pins another ledger's diges
     userRoot = path.join(parent, "user");
   rosterRepo(rootDir, "identity-rebuild");
   registerDaemonRepo({ canonicalRoot: rootDir, repoId: "identity-rebuild", userRoot, createConvenienceLinks: false });
-  const cache = path.join(rootDir, ".harness/cache/task.sqlite"),
+  const cache = defaultLifecycleTaskProjectionPath(rootDir),
     cacheStore = makeTaskEventStore({ repoId: "identity-rebuild", rootDir, mutable: false }),
     scan = makeTaskProjection({ rootDir, eventStore: cacheStore });
   try {

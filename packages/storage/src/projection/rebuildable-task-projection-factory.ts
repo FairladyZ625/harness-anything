@@ -3,7 +3,6 @@ import { projectionCatchUpLimit } from "./catch-up-limit.ts";
 import { initializeTerminalMaterialization } from "./rebuildable-task-projection-write-model.ts";
 import { transaction } from "./rebuildable-task-projection-sql.ts";
 import { requireExternalTaskProjectionFactory, requireSqlTaskQueryReader } from "../sql-backend-adapters.ts";
-import { resolveHarnessLayout } from "@harness-anything/kernel/internal/layout/index.ts";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import {
   assertDocSyncWritePlan,
@@ -76,10 +75,12 @@ import {
   ProjectionIdentityMismatchError,
   ProjectionSchemaMismatchError,
   resolveLedgerEventReader,
+  seedVersionedProjectionIfNeeded,
   withDatabase,
   withQueryOnlyDatabaseSession,
 } from "./rebuildable-task-projection-database.ts";
 import { taskProjectionSchemaVersion } from "./projection-schema.ts";
+import { sqliteProjectionPath } from "../store/sqlite-ledger-layout.ts";
 import { reduceBatch } from "./rebuildable-task-projection-event-application.ts";
 import { requiresEventShapeReplay } from "./event-shape-replay.ts";
 import {
@@ -152,10 +153,11 @@ function requireSqliteBackend<Options extends StorageBackendOptions>(
 }
 
 // Public projection construction and local source-head handling.
-// The cache location is never a literal: it is whatever layout.localRoot says, so a repository that
-// renamed its local root keeps the default `.harness` directory free of projection state.
+// The cache location is never a literal: it is derived from layout.localRoot and keyed by schema
+// version (`cache/task.v<N>.sqlite`) so rolling back to an older binary never collides with a newer
+// schema's cache file.
 export function defaultLifecycleTaskProjectionPath(rootDir: string): string {
-  return resolveHarnessLayout(rootDir).taskProjectionPath;
+  return sqliteProjectionPath(rootDir, taskProjectionSchemaVersion);
 }
 export function makeTaskProjection(options: PostgresTaskProjectionFactoryOptions): TaskProjectionPort;
 export function makeTaskProjection(options: PGliteTaskProjectionFactoryOptions): TaskProjectionPort;
@@ -186,6 +188,7 @@ export function makeTaskProjection(
             resolveLedgerEventReader(projectionPath, options.rootDir),
           ),
         };
+  seedVersionedProjectionIfNeeded(projectionPath);
   if (localRuntimeStateFileSystem.exists(projectionPath)) {
     try {
       withDatabase(

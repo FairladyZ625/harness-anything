@@ -36,8 +36,14 @@ import {
   assertSqliteMigrationWritable,
   readSqliteMigrationControl,
 } from "../migration/sqlite-control.ts";
-import { sqliteDatabasePath, sqliteLedgerPath, SQLITE_LEDGER_GENERATION } from "./sqlite-ledger-layout.ts";
+import {
+  sqliteDatabasePath,
+  sqliteLedgerPath,
+  sqliteProjectionPath,
+  SQLITE_LEDGER_GENERATION,
+} from "./sqlite-ledger-layout.ts";
 export { sqliteLedgerPath, SQLITE_LEDGER_GENERATION } from "./sqlite-ledger-layout.ts";
+import { taskProjectionSchemaVersion } from "../projection/projection-schema.ts";
 import { readGenerationThreeActivation } from "./generation-three-selection.ts";
 import { publishGenerationThreeActivation } from "./generation-three-activation.ts";
 import { canonicalLedgerCut } from "@harness-anything/kernel/internal/ports/canonical-event-store.ts";
@@ -78,7 +84,12 @@ import {
   contentObjectSize,
 } from "./content-objects.ts";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
-import { configureLedgerConnection, registerLedgerClose } from "./sqlite-ledger-connections.ts";
+import {
+  closeSqliteEventStoresUnder,
+  configureLedgerConnection,
+  registerLedgerClose,
+} from "./sqlite-ledger-connections.ts";
+import { syncFile } from "../durable-file.ts";
 import {
   REPLICATION_LOG_SQL,
   readReplicationPosition,
@@ -253,7 +264,9 @@ function openSqliteEventStoreInternal(
     canonicalDatabase =
       layout !== null && path.resolve(databasePath) === path.resolve(sqliteLedgerPath(options.rootInput!, 3)),
     canonicalProjectionPath =
-      canonicalDatabase && !options.readOnly ? path.join(layout!.localRoot, "cache", "task.sqlite") : undefined;
+      canonicalDatabase && !options.readOnly
+        ? sqliteProjectionPath(layout!.rootDir, taskProjectionSchemaVersion)
+        : undefined;
   if (options.conversionSourceGeneration !== undefined && ((generation !== 2 && generation !== 3) || options.readOnly))
     throw new TaskEventStoreError("invalid_store", "conversion requires a writable generation 2 or 3 destination");
   if (generation === 3 && options.conversionSourceGeneration === undefined) {
@@ -1354,4 +1367,43 @@ function readRevision(db: DatabaseSync): number {
       .prepare("SELECT revision FROM ledger_meta WHERE singleton=1")
       .get()!.revision,
   );
+}
+
+export interface SqliteWalCheckpointResult {
+  readonly busy: number;
+  readonly log: number;
+  readonly checkpointed: number;
+}
+
+/**
+ * Close all in-process handles on `databasePath`, run `PRAGMA wal_checkpoint(TRUNCATE)` with
+ * `synchronous=FULL`, close the connection in `finally`, and fsync the main file when no frames
+ * remain blocked. Ensures Windows releases every SQLite handle before snapshot cloning.
+ */
+export function checkpointSqliteLedgerAtPath(databasePath: string): SqliteWalCheckpointResult {
+  closeSqliteEventStoresUnder(path.dirname(databasePath));
+  const db =
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ new DatabaseSync(
+      sqliteDatabasePath(databasePath),
+    );
+  let result: SqliteWalCheckpointResult;
+  try {
+    configureLedgerConnection(
+      (sql) =>
+        /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.exec(sql),
+      false,
+    );
+    const row = /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db
+      .prepare("PRAGMA wal_checkpoint(TRUNCATE)")
+      .get() as { readonly busy?: number; readonly log?: number; readonly checkpointed?: number } | undefined;
+    result = {
+      busy: Number(row?.busy ?? 0),
+      log: Number(row?.log ?? 0),
+      checkpointed: Number(row?.checkpointed ?? 0),
+    };
+  } finally {
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.close();
+  }
+  if (result.busy === 0) syncFile(databasePath);
+  return result;
 }

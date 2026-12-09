@@ -9,7 +9,7 @@ import {
   localRuntimeStateFileSystem,
 } from "@harness-anything/kernel/internal/local/local-layout-file-system.ts";
 import { readGenerationThreeActivationAtPath } from "./store/generation-three-selection.ts";
-import { sqliteDatabasePath } from "./store/sqlite-ledger-layout.ts";
+import { listProjectionCacheSidecarPaths, sqliteDatabasePath } from "./store/sqlite-ledger-layout.ts";
 import { openPersistentWriterEpoch } from "./writer-epoch.ts";
 import type { RbacBackupStatus } from "@harness-anything/kernel/internal/domain/status-vocabulary.ts";
 import { validatePromotableReplica } from "@harness-anything/kernel/internal/domain/replica-promotion.ts";
@@ -231,8 +231,7 @@ export async function promoteFromEdge(input: PromoteFromEdgeInput): Promise<Prom
     } finally {
       ledger.close();
     }
-    for (const suffix of ["", "-wal", "-shm"]) {
-      const cachedProjection = path.join(cacheRoot, `task.sqlite${suffix}`);
+    for (const cachedProjection of listProjectionCacheSidecarPaths(cacheRoot)) {
       if (localLedgerBackupFileSystem.exists(cachedProjection)) removeFileDurably(cachedProjection);
     }
     try {
