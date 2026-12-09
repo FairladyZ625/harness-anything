@@ -84,7 +84,7 @@
         "order": 30
       },
       {
-        "candidateId": "action:packages/cli:packages/cli/src/cli-task-artifact-run.ts#runTaskArtifactCommand.receipt:19ab0cdff3fa7edb69bd374c975eb0ea",
+        "candidateId": "action:packages/cli:packages/cli/src/cli-task-artifact-run.ts#runTaskArtifactCommand.receipt:2940c245c384e8b362623c605a7ce020",
         "route": "cli:ha",
         "role": "effect",
         "order": 1

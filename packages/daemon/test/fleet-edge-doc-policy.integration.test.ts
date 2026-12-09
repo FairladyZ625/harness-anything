@@ -968,20 +968,28 @@ test("edge doc sync gives the artifact add command for a new file in a slugged t
     destination = "artifacts/notes/rework request.md",
     logical = `${packagePath}/${destination}`,
     source = `harness/${logical}`;
+  fixture.writeWorktree("node-one", logical, "# Rework\n");
+  const command = `ha task artifact add ${taskId} --source '${source}' --destination '${destination}'`;
+  const single = await fixture.edgeTask("node-one", {
+    kind: "doc-submit",
+    paths: [source],
+    pathCoordinate: "workspace",
+  });
+  assert.equal(single.code, "task_docs_require_task_command", JSON.stringify(single));
+  const singleHint = renderCliReceipt(single).text;
+  assert.ok(singleHint.includes(command), singleHint);
   // A multi-package doc submit cannot name one execution. Artifact add can name the held task.
   const started = await fixture.edgeTask("node-one", { kind: "task-start", taskId, executionId: "exec-rework" });
   assert.equal(started.outcome, "applied", JSON.stringify(started));
   const otherPath = `${other.packagePath}/artifacts/other.md`;
   fixture.writeWorktree("node-one", otherPath, "# Other\n");
-  fixture.writeWorktree("node-one", logical, "# Rework\n");
   const refused = await fixture.edgeTask("node-one", {
     kind: "doc-submit",
     paths: [source, `harness/${otherPath}`],
     pathCoordinate: "workspace",
   });
   assert.equal(refused.code, "task_docs_require_task_command", JSON.stringify(refused));
-  const rendered = renderCliReceipt(refused).text,
-    command = `ha task artifact add ${taskId} --source '${source}' --destination '${destination}'`;
+  const rendered = renderCliReceipt(refused).text;
   assert.ok(rendered.includes(command), rendered);
   assert.ok(
     rendered.includes(
