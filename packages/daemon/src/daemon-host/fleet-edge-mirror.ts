@@ -6,6 +6,7 @@ import {
   revokeCanonicalTree,
   makeTaskProjectionReader,
   openSqliteEventStore,
+  readNodeMaterializationPolicyDelta,
   readNodeMaterializationDocuments,
   requireTaskMaterializationMetadata,
   type DegradedSymbolicLinkDiagnostic,
@@ -21,7 +22,10 @@ import {
   type TaskLifecycleSnapshot,
   type MaterializationRequest,
 } from "@harness-anything/kernel";
-import { nodeMaterializationPolicyForMode } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
+import {
+  nodeMaterializationPolicyForMode,
+  type NodeTaskMaterializationPolicy,
+} from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
 import { readLocalState } from "./repo-cell-settings-state.ts";
 import {
   replicaObjectRoots,
@@ -557,36 +561,85 @@ export function materializeFleetMirrorView(
   view: FleetMirrorView,
   projection: TaskProjectionQueries,
   generation: ReplicaGeneration,
-  options: { readonly request?: MaterializationRequest; readonly changedPaths?: readonly string[] } = {},
+  options: {
+    readonly request?: MaterializationRequest;
+    readonly changedPaths?: readonly string[];
+    readonly previousPolicy?: NodeTaskMaterializationPolicy;
+  } = {},
 ): ReturnType<typeof applyCanonicalTree> {
   const layout = resolveHarnessLayout(workspaceRoot),
     policy = readLocalState(workspaceRoot, nodeMaterializationPolicyForMode("remote-edge"), layout.settingsLocalPath)
       .value.nodeTaskMaterializationPolicy,
-    request = options.request;
+    request = options.request,
+    reconcileNodePolicy = Boolean(request?.reconcileNodePolicy);
   // A headless node does not traverse document or task history on ordinary pulls.
   if (policy === "none" && request === undefined)
     return { fromRevision: null, toRevision: view.revision, dirtyPaths: [], settlements: [] };
-  const preserveExistingOnly = request?.reconcileNodePolicy === true && policy === "none",
+  const markerPath = path.join(layout.localRoot, "fleet-materialized.json"),
+    marker =
+      reconcileNodePolicy && existsSync(markerPath)
+        ? (JSON.parse(readFileSync(markerPath, "utf8")) as {
+            readonly generation?: number;
+            readonly revision?: number | null;
+            readonly entries?: Record<string, string>;
+            readonly nodeTaskMaterializationPolicy?: NodeTaskMaterializationPolicy;
+          })
+        : null,
+    previousPaths = marker?.entries ? Object.keys(marker.entries) : [],
+    previouslyAppliedPolicy = marker?.nodeTaskMaterializationPolicy ?? options.previousPolicy,
+    policyDelta =
+      reconcileNodePolicy &&
+      policy !== "none" &&
+      previouslyAppliedPolicy !== undefined &&
+      marker?.revision !== null &&
+      marker?.revision !== undefined &&
+      marker?.entries !== undefined &&
+      (marker.generation === undefined || marker.generation === view.ledgerGeneration)
+        ? readNodeMaterializationPolicyDelta(
+            projection,
+            policy,
+            previousPaths,
+            previouslyAppliedPolicy,
+            marker.revision,
+          )
+        : null,
+    preserveExistingOnly = reconcileNodePolicy && policy === "none",
     effective = request?.paths ? "none" : preserveExistingOnly ? "in_flight" : policy,
-    documents = readNodeMaterializationDocuments(projection, effective, request?.paths),
+    documents = policyDelta?.documents ?? readNodeMaterializationDocuments(projection, effective, request?.paths),
     entries = new Map<string, FleetMirrorBlob>(
       documents.map((doc) => [
         doc.path,
         { sha256: doc.blobSha256, size: doc.size, mediaType: doc.mediaType, policyId: doc.policyId },
       ]),
     ),
-    changed = options.changedPaths ? [...options.changedPaths] : undefined;
-  return applyCanonicalTree({
+    changed = options.changedPaths
+      ? [...options.changedPaths]
+      : reconcileNodePolicy && policyDelta === null
+        ? []
+        : undefined;
+  const result = applyCanonicalTree({
     layout,
-    markerPath: path.join(layout.localRoot, "fleet-materialized.json"),
+    markerPath,
     revision: view.revision,
     generation: view.ledgerGeneration,
     entries,
+    ...(reconcileNodePolicy && previouslyAppliedPolicy !== undefined
+      ? {
+          nodeTaskMaterializationPolicy: {
+            requested: policy,
+            previouslyApplied: previouslyAppliedPolicy,
+          },
+        }
+      : {}),
     preview: request?.preview,
-    selectedPaths: request?.preview ? undefined : request?.paths,
+    selectedPaths: request?.preview ? undefined : (policyDelta?.selectedPaths ?? request?.paths),
     changedPaths: changed,
     requirePreviousPaths: (previous, previousEntries) => {
-      const prunedCandidates = previous.filter((logical) => !entries.has(logical));
+      const prunedCandidates = policyDelta
+        ? policyDelta.selectedPaths.filter(
+            (logical) => !entries.has(logical) && Object.hasOwn(previousEntries, logical),
+          )
+        : previous.filter((logical) => !entries.has(logical));
       if (prunedCandidates.length > 0) requireTaskMaterializationMetadata(projection, prunedCandidates);
       if (preserveExistingOnly) {
         const held = new Set(previous);
@@ -616,6 +669,7 @@ export function materializeFleetMirrorView(
       return existsSync(file) ? readFileSync(file) : null;
     },
   });
+  return result;
 }
 
 export function revokeFleetMirrorTree(workspaceRoot: string): void {

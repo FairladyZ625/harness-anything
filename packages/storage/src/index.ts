@@ -7,6 +7,7 @@ export {
   resolveStorageBackend,
   unsupportedStorageBackendError,
   readNodeMaterializationDocuments,
+  readNodeMaterializationPolicyDelta,
   requireTaskMaterializationMetadata,
 } from "./storage-backend.ts";
 export type {

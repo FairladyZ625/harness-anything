@@ -23,6 +23,7 @@ import { SETTINGS_DECLARATION_RUNTIME, SettingsDeclarationError, type LocalSetti
 import { SETTINGS_FIELD_DECLARATIONS } from "@harness-anything/kernel/internal/domain/settings.ts";
 import {
   mergeRepositoryLocalSettings,
+  readLocalState,
   settingsLastChanged,
   settingsPrincipalRefusal,
   settingsSingletonRevision,
@@ -71,6 +72,13 @@ export function compareFleetBackupAction(
     repositoryAction: Record<string, unknown> & { readonly kind: string } = { ...action };
   for (const field of backupFields) delete repositoryAction[field];
   return { changedFields, repositoryAction };
+}
+
+export function compareFleetBackupActionWithLocalSettings(
+  action: Readonly<Record<string, unknown>> & { readonly kind: string },
+  rootDir: string,
+) {
+  return compareFleetBackupAction(action, readLocalState(rootDir).value);
 }
 
 export type SettingsActionCell = Pick<

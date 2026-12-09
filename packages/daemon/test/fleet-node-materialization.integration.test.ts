@@ -9,12 +9,15 @@ import {
   compileRelationCreatedEvent,
   relationEventWritePlan,
   resolveHarnessLayout,
+  sha256Text,
   taskLifecycleWritePlan,
 } from "@harness-anything/kernel";
 import {
   enterCenterMigrating,
+  makeTaskProjectionReader,
   makeTaskEventStore,
   makeTaskProjection,
+  readNodeMaterializationPolicyDelta,
   writeCenterSwitchoverFence,
   writeWriterEpochRetirementSeal,
 } from "@harness-anything/storage";
@@ -22,7 +25,10 @@ import { taskCreated, relation } from "../../storage/test/store/relation-graph-p
 import { fleetNodeClaimFixture } from "./fleet-node-claim.fixtures.ts";
 import { fleetEdgeHostFixture } from "./fleet-edge-host.fixture.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
+import { pgRuntimeFixture } from "../../storage/test/postgres/pg-runtime.fixture.ts";
 import { applyFleetMirrorCut } from "../src/daemon-host/fleet-edge-mirror.ts";
+import { withReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
+import { openFencedRepoCell as openRepoCell } from "./repo-settings.fixture.ts";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
 
 const actor = { principal: { personId: "person-one" }, executor: null } as const;
@@ -47,7 +53,8 @@ async function fixture(t: TestContext) {
           plan = taskLifecycleWritePlan(event);
         store.append({ event, plan, blobs: [] });
         projection.apply(event, plan);
-        const logical = `${projection.read(taskId).packagePath!}/task_plan.md`;
+        const packagePath = projection.read(taskId).packagePath!,
+          logical = `${packagePath}/task_plan.md`;
         plans.set(taskId, logical);
         const docs = compileEntityDocumentRematerialization({
           actor,
@@ -64,6 +71,16 @@ async function fixture(t: TestContext) {
               mediaType: "text/markdown",
               policyId: "markdown-body-replaceable/v1",
             },
+            ...(taskId === "task_held_mirror"
+              ? [
+                  {
+                    path: `${packagePath}/task-notes.md`,
+                    body: "Held package body\n",
+                    mediaType: "text/markdown",
+                    policyId: "markdown-body-replaceable/v1",
+                  },
+                ]
+              : []),
           ],
         });
         store.append(docs);
@@ -91,10 +108,10 @@ async function fixture(t: TestContext) {
       await store.drain();
     }
   });
-  const edge = async (nodeId: "node-one" | "node-two") => {
+  const edge = async (nodeId: "node-one" | "node-two", options: Parameters<typeof fleetEdgeHostFixture>[2] = {}) => {
     const viewRoot = path.join(f.root, nodeId);
     await catchUpReplica({ ...f.peer(nodeId), viewRoot, diskQuotaBytes: 64 * 1024 * 1024 });
-    const e = await fleetEdgeHostFixture(t, f, { viewRoot, nodeId, name: nodeId });
+    const e = await fleetEdgeHostFixture(t, f, { ...options, viewRoot, nodeId, name: nodeId });
     const file = (taskId: string) => path.join(resolveHarnessLayout(e.edgeRoot).authoredRoot, plans.get(taskId)!);
     return { ...e, file };
   };
@@ -108,11 +125,10 @@ test(
     const { f, edge } = await fixture(t),
       one = await edge("node-one"),
       two = await edge("node-two");
-    for (const e of [one, two])
-      assert.equal(
-        (await e.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" })).outcome,
-        "applied",
-      );
+    for (const e of [one, two]) {
+      const receipt = await e.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+      assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    }
     const done = one.file("task_done_mirror"),
       backupSettingsFile = resolveHarnessLayout(one.edgeRoot).settingsLocalPath;
     const retention = await one.command({ kind: "settings-update", fleetBackupRetentionCount: 5 });
@@ -166,31 +182,99 @@ test(
     applyFleetMirrorCut(nextView, "lease-repo", one.edgeRoot, "pull");
     assert.deepEqual(JSON.parse(readFileSync(backupSettingsFile, "utf8")).fleetBackup, expectedBackup);
     assert.equal(existsSync(done), false, "a later full replica pull must not restore skipped done files");
+    const markerPath = path.join(resolveHarnessLayout(one.edgeRoot).localRoot, "fleet-materialized.json");
+    const legacyMarker = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
+    delete legacyMarker.nodeTaskMaterializationPolicy;
+    writeFileSync(markerPath, JSON.stringify(legacyMarker));
     assert.equal(
       (await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" })).outcome,
       "applied",
     );
     assert.ok(existsSync(done));
+    assert.ok(
+      existsSync(path.join(path.dirname(one.file("task_held_mirror")), "task-notes.md")),
+      "a legacy marker must use the previously stored in_flight policy to hydrate a held package",
+    );
     const unowned = path.join(path.dirname(done), "personal-notes.txt");
     writeFileSync(unowned, "Keep this local file\n");
-    assert.equal(
-      (await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" })).outcome,
-      "applied",
-    );
-    assert.equal(existsSync(done), false);
-    assert.equal(readFileSync(unowned, "utf8"), "Keep this local file\n");
-    assert.equal(
-      (await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" })).outcome,
-      "applied",
-    );
-    unlinkSync(unowned);
+    const includeDoneMarker = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
+    delete includeDoneMarker.nodeTaskMaterializationPolicy;
+    writeFileSync(markerPath, JSON.stringify(includeDoneMarker));
     const original = readFileSync(done, "utf8");
     writeFileSync(done, original + "\nLocal edit\n");
+    const conflict = await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" });
+    assert.equal(conflict.outcome, "pending", JSON.stringify(conflict));
+    assert.equal(readFileSync(done, "utf8"), original + "\nLocal edit\n");
+    writeFileSync(done, original);
+    const retry = await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" });
+    assert.equal(retry.outcome, "no_changes", JSON.stringify(retry));
+    assert.equal(existsSync(done), false, "retry must finish withdrawing the legacy marker's terminal package");
+    assert.equal(readFileSync(unowned, "utf8"), "Keep this local file\n");
+    const authoredRoot = resolveHarnessLayout(one.edgeRoot).authoredRoot,
+      heldDirectory = path.dirname(one.file("task_held_mirror")),
+      staleHeldPath = path.join(heldDirectory, "stale-held.md"),
+      staleHeldLogical = path.relative(authoredRoot, staleHeldPath).split(path.sep).join("/"),
+      marker = JSON.parse(readFileSync(markerPath, "utf8")) as {
+        entries: Record<string, string>;
+        generation: number;
+        revision: number;
+        [key: string]: unknown;
+      };
+    assert.equal(
+      JSON.parse(readFileSync(resolveHarnessLayout(one.edgeRoot).settingsLocalPath, "utf8"))
+        .nodeTaskMaterializationPolicy,
+      "in_flight",
+    );
+    writeFileSync(staleHeldPath, "Obsolete held document\n");
+    marker.entries[staleHeldLogical] = sha256Text("Obsolete held document\n");
+    writeFileSync(markerPath, JSON.stringify(marker));
+    const selectedPaths = withReplicaGeneration(
+      path.join(one.viewRoot, "repos", "lease-repo", "views", "node-one"),
+      (generation) => {
+        assert.ok(generation);
+        assert.equal(marker.generation, generation.metadata.ledgerGeneration);
+        const reader = makeTaskProjectionReader({
+          rootDir: generation.rootDir,
+          projectionPath: generation.projectionPath,
+        });
+        try {
+          return reader.withSession(
+            (projection) =>
+              readNodeMaterializationPolicyDelta(
+                projection,
+                "include_done",
+                Object.keys(marker.entries),
+                "in_flight",
+                marker.revision,
+              ).selectedPaths,
+          );
+        } finally {
+          reader.close();
+        }
+      },
+    );
+    assert.ok(selectedPaths.includes(staleHeldLogical), "policy delta selects stale owned paths for a full package");
+    const restored = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+    assert.equal(restored.outcome, "applied", JSON.stringify(restored));
+    const restoredMarker = JSON.parse(readFileSync(markerPath, "utf8")) as { entries: Record<string, string> };
+    assert.equal(Object.hasOwn(restoredMarker.entries, staleHeldLogical), false, "reconcile updates marker ownership");
+    assert.ok(
+      existsSync(path.join(path.dirname(one.file("task_held_mirror")), "task-notes.md")),
+      "restoring include_done must hydrate a previously held partial task package",
+    );
+    assert.equal(
+      existsSync(staleHeldPath),
+      false,
+      `restoring a full package must remove stale owned path ${staleHeldLogical}`,
+    );
+    unlinkSync(unowned);
+    const fullOriginal = readFileSync(done, "utf8");
+    writeFileSync(done, fullOriginal + "\nLocal edit\n");
     const pending = await one.command({ kind: "settings-update", taskMaterializationPolicy: "none" });
     assert.equal(pending.outcome, "pending");
     assert.match(JSON.stringify(pending.warnings), /task_done_mirror/u);
-    assert.equal(readFileSync(done, "utf8"), original + "\nLocal edit\n");
-    writeFileSync(done, original);
+    assert.equal(readFileSync(done, "utf8"), fullOriginal + "\nLocal edit\n");
+    writeFileSync(done, fullOriginal);
     assert.equal(
       (await one.command({ kind: "settings-update", taskMaterializationPolicy: "none" })).outcome,
       "no_changes",
@@ -228,6 +312,98 @@ test("edge WIP update accepts unchanged Fleet backup values", { timeout: 180_000
   assert.equal(readFileSync(backupSettingsFile, "utf8"), beforeBackup);
   assert.equal(JSON.parse(String(fullSettingsUpdate.evidence)).settings.tasks.wipLimit, 60);
 });
+
+test(
+  "retrying a partial include_done restore materializes the formerly conflicting file",
+  { timeout: 180_000 },
+  async (t) => {
+    const { edge } = await fixture(t),
+      one = await edge("node-one"),
+      heldNotes = path.join(path.dirname(one.file("task_held_mirror")), "task-notes.md");
+    assert.equal(
+      (await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" })).outcome,
+      "applied",
+    );
+    assert.equal(
+      (await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" })).outcome,
+      "applied",
+    );
+    assert.equal(existsSync(heldNotes), false, "in_flight leaves the held terminal task's full body absent");
+    writeFileSync(heldNotes, "local candidate\n");
+
+    const conflicted = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+    assert.equal(conflicted.outcome, "pending", JSON.stringify(conflicted));
+    assert.ok(existsSync(heldNotes), "a conflicting local candidate remains untouched");
+    unlinkSync(heldNotes);
+
+    const retried = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+    assert.equal(retried.outcome, "no_changes", JSON.stringify(retried));
+    assert.equal(readFileSync(heldNotes, "utf8"), "Held package body\n");
+  },
+);
+
+test(
+  "remote-edge policy changes reconcile the replica when authored-tree materialization is disabled",
+  { timeout: 180_000 },
+  async (t) => {
+    const { edge } = await fixture(t),
+      pg = await pgRuntimeFixture();
+    t.after(async () => {
+      await pg.pool.end();
+      await pg.close();
+    });
+    const edgeStorage = {
+        backend: "postgres" as const,
+        connectionString: pg.connectionString,
+        authorityConnectionString: pg.managementConnectionString,
+        materialize: false,
+        scope: { tenantId: "edge-test", projectId: "edge-test", readers: [], policyEpoch: 1 },
+      },
+      postgresCell = (input: Parameters<typeof openRepoCell>[0]) =>
+        openRepoCell({
+          ...input,
+          storage: edgeStorage,
+        }),
+      one = await edge("node-one", { openCell: postgresCell }),
+      two = await edge("node-two"),
+      done = one.file("task_done_mirror");
+
+    const authoredTreePublisher = makeTaskEventStore({
+      rootDir: one.edgeRoot,
+      repoId: "lease-repo",
+      mode: "remote-edge",
+      storage: edgeStorage,
+    });
+    try {
+      assert.throws(
+        () => authoredTreePublisher.materialize({ reconcileNodePolicy: true }),
+        (error: unknown) => {
+          assert.equal((error as { readonly code?: string }).code, "materialization_failed");
+          assert.match((error as Error).message, /Authored tree materialization is disabled/u);
+          return true;
+        },
+      );
+    } finally {
+      await authoredTreePublisher.drain();
+    }
+
+    for (const e of [one, two]) {
+      const receipt = await e.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+      assert.equal(receipt.outcome, "applied", JSON.stringify(receipt));
+    }
+    assert.ok(existsSync(done));
+
+    const inFlight = await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" });
+    assert.equal(inFlight.outcome, "applied", JSON.stringify(inFlight));
+    assert.equal(existsSync(done), false, "the edge replica removes terminal task documents");
+    assert.ok(existsSync(one.file("task_active_mirror")), "the edge replica keeps in-flight task documents");
+    assert.ok(existsSync(two.file("task_done_mirror")), "another edge keeps its own materialization policy");
+
+    const includeDone = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+    assert.equal(includeDone.outcome, "applied", JSON.stringify(includeDone));
+    assert.ok(existsSync(done), "switching back re-materializes terminal task documents");
+  },
+);
 
 test(
   "a demoted remote-edge materializes via its replica with a retired writer epoch and stale migration marker",
