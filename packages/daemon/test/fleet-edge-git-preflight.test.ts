@@ -1,7 +1,7 @@
 // harness-test-tier: fast
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -69,7 +69,28 @@ test("edge Git preflight verifies center history instead of requiring matching r
       { code: "edge_push_url_mismatch" },
     );
     git(edge, "remote", "set-url", "--push", "origin", origin);
+    const fetchHeadPath = path.join(edge, ".git", "FETCH_HEAD");
+    writeFileSync(fetchHeadPath, "preserve existing FETCH_HEAD\n");
     await assertFleetEdgeRepositoryGit({ rootDir: edge, center: centerGit, operation: "runtime dispatch" });
+    assert.equal(readFileSync(fetchHeadPath, "utf8"), "preserve existing FETCH_HEAD\n");
+    git(edge, "remote", "set-url", "--push", "origin", origin);
+
+    const sameNormalizedIdentityDifferentRepository = path.join(root, "origin.git.git");
+    git(root, "clone", "--bare", "-q", wrongSource, sameNormalizedIdentityDifferentRepository);
+    git(sameNormalizedIdentityDifferentRepository, "symbolic-ref", "HEAD", "refs/heads/main");
+    git(edge, "remote", "set-url", "--push", "origin", sameNormalizedIdentityDifferentRepository);
+    await assert.rejects(
+      assertFleetEdgeRepositoryGit({ rootDir: edge, center: centerGit, operation: "runtime dispatch" }),
+      { code: "edge_push_url_mismatch" },
+    );
+    git(edge, "remote", "set-url", "--push", "origin", origin);
+
+    git(edge, "remote", "set-url", "--push", "origin", path.join(root, "unreachable-push.git"));
+    await assert.rejects(
+      assertFleetEdgeRepositoryGit({ rootDir: edge, center: centerGit, operation: "runtime dispatch" }),
+      { code: "edge_default_branch_unverifiable" },
+    );
+    git(edge, "remote", "set-url", "--push", "origin", origin);
 
     git(edge, "remote", "set-url", "--push", "origin", "ext::sh -c id");
     await assert.rejects(
