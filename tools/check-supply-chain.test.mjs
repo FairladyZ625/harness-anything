@@ -6,18 +6,33 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 const scriptPath = path.resolve(import.meta.dirname, "check-supply-chain.mjs");
+const policyModulePath = path.resolve(
+  import.meta.dirname,
+  "../packages/kernel/src/domain/supply-chain-release-readiness.ts",
+);
 const reviewedAt = Date.parse("2026-12-10T00:00:00.000Z");
 const expiresAt = Date.parse("2027-01-08T00:00:00.000Z");
-const picomatchPath = "node_modules/picomatch";
+const reviewedPackage = "example-dev-tool";
+const reviewedPackagePath = `node_modules/${reviewedPackage}`;
+const reviewedAdvisory = {
+  packageName: reviewedPackage,
+  ghsaId: "GHSA-1111-2222-3333",
+  maxUnpatchedVersion: "4.0.7",
+  reviewedAt: "2026-12-10T00:00:00.000Z",
+  expiresAt: "2027-01-08T00:00:00.000Z",
+  rationale: "Synthetic test fixture under dec_BCA5A4DEE5D184BE8F3B14E800.",
+};
+const reviewedAdvisories = [reviewedAdvisory];
 const reviewedRoot = {
-  name: "picomatch",
+  name: reviewedPackage,
   severity: "high",
-  url: "https://github.com/advisories/GHSA-fc5q-39xc-vjpf",
+  url: `https://github.com/advisories/${reviewedAdvisory.ghsaId}`,
 };
 const unreviewedRoot = { ...reviewedRoot, url: "https://github.com/advisories/GHSA-xxxx-yyyy-zzzz" };
-const picomatchFinding = { severity: "high", via: [reviewedRoot] };
+const reviewedFinding = { severity: "high", via: [reviewedRoot] };
 const outage = {
   status: 1,
   stdout: JSON.stringify({ statusCode: 503, message: "503 Service Unavailable" }),
@@ -246,14 +261,38 @@ test("supply-chain check passes and annotates when the advisory endpoint is unre
 test("supply-chain check still fails when the audit runs and finds a vulnerability", async () => {
   await withFixtureRepo((root) => {
     writeValidSupplyChainFixture(root, {
-      allAudit: auditReport({ picomatch: { severity: "high", via: [unreviewedRoot] } }),
+      allAudit: auditReport({ [reviewedPackage]: { severity: "high", via: [unreviewedRoot] } }),
     });
 
     const result = runCheck(root);
 
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /unreviewed high advisory GHSA-xxxx-yyyy-zzzz for picomatch/u);
+    assert.match(result.stderr, /unreviewed high advisory GHSA-xxxx-yyyy-zzzz for example-dev-tool/u);
     assert.doesNotMatch(result.stdout, /::warning title=Supply chain audit did not run::/u);
+  });
+});
+
+test("supply-chain check fails closed on retired picomatch advisory under production policy", async () => {
+  await withFixtureRepo((root) => {
+    writeValidSupplyChainFixture(root, {
+      allAudit: auditReport({
+        picomatch: {
+          severity: "high",
+          via: [
+            {
+              name: "picomatch",
+              severity: "high",
+              url: "https://github.com/advisories/GHSA-fc5q-39xc-vjpf",
+            },
+          ],
+        },
+      }),
+    });
+
+    const result = runCheck(root);
+
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /unreviewed high advisory GHSA-fc5q-39xc-vjpf for picomatch/u);
   });
 });
 
@@ -272,17 +311,17 @@ test("supply-chain check warns for a reviewed root through a mixed transitive ch
   await withFixtureRepo((root) => {
     writeValidSupplyChainFixture(root, {
       allAudit: auditReport({
-        picomatch: picomatchFinding,
-        tinyglobby: { severity: "high", via: ["picomatch"] },
+        [reviewedPackage]: reviewedFinding,
+        tinyglobby: { severity: "high", via: [reviewedPackage] },
         vite: { severity: "high", via: ["tinyglobby", { name: "vite", severity: "moderate" }] },
       }),
       versions: versionOutput(["4.0.7", "4.0.8-beta.1", "4.0.7+build"]),
     });
-    const result = runCheck(root, expiresAt);
+    const result = runCheck(root, expiresAt, { reviewedAdvisories });
     assert.equal(result.status, 0, result.stderr);
     assert.match(
       result.stdout,
-      /::warning title=Reviewed unpatched dev advisory active::.*GHSA-fc5q-39xc-vjpf.*picomatch.*4\.0\.7.*2027-01-08T00:00:00\.000Z/u,
+      /::warning title=Reviewed unpatched dev advisory active::.*GHSA-1111-2222-3333.*example-dev-tool.*4\.0\.7.*2027-01-08T00:00:00\.000Z/u,
     );
   });
 });
@@ -290,10 +329,10 @@ test("supply-chain check warns for a reviewed root through a mixed transitive ch
 test("supply-chain check blocks a registered dev finding in the production audit", async () => {
   await withFixtureRepo((root) => {
     writeValidSupplyChainFixture(root, {
-      allAudit: auditReport({ picomatch: picomatchFinding }),
-      productionAudit: auditReport({ picomatch: picomatchFinding }, { high: 0, critical: 0 }),
+      allAudit: auditReport({ [reviewedPackage]: reviewedFinding }),
+      productionAudit: auditReport({ [reviewedPackage]: reviewedFinding }, { high: 0, critical: 0 }),
     });
-    const result = runCheck(root);
+    const result = runCheck(root, reviewedAt, { reviewedAdvisories });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /npm audit --omit=dev --audit-level=high --json failed:.*production/u);
     assert.doesNotMatch(result.stdout, /Reviewed unpatched dev advisory active/u);
@@ -310,18 +349,22 @@ test("supply-chain check blocks a production audit with only a critical metadata
 });
 
 for (const [name, options, diagnostic] of [
-  ["a missing lock instance", { lockMutator: (lock) => delete lock.packages[picomatchPath] }, /no lockfile instances/u],
+  [
+    "a missing lock instance",
+    { lockMutator: (lock) => delete lock.packages[reviewedPackagePath] },
+    /no lockfile instances/u,
+  ],
   [
     "a lock instance without dev true",
-    { lockMutator: (lock) => delete lock.packages[picomatchPath].dev },
+    { lockMutator: (lock) => delete lock.packages[reviewedPackagePath].dev },
     /dev === true/u,
   ],
   [
     "a nested devOptional lock instance",
     {
       lockMutator: (lock) => {
-        lock.packages["packages/gui/node_modules/vite/node_modules/picomatch"] = {
-          ...lock.packages[picomatchPath],
+        lock.packages[`packages/gui/node_modules/vite/node_modules/${reviewedPackage}`] = {
+          ...lock.packages[reviewedPackagePath],
           devOptional: true,
         };
       },
@@ -332,7 +375,7 @@ for (const [name, options, diagnostic] of [
     "a lock version beyond the registration",
     {
       lockMutator: (lock) => {
-        lock.packages[picomatchPath].version = "4.0.8";
+        lock.packages[reviewedPackagePath].version = "4.0.8";
       },
     },
     /lockfile version 4\.0\.8 exceeds 4\.0\.7/u,
@@ -351,7 +394,11 @@ for (const [name, options, diagnostic] of [
     "a production npm alias of the reviewed package",
     {
       lockMutator: (lock) => {
-        lock.packages["node_modules/old-match"] = { ...lock.packages[picomatchPath], name: "picomatch", dev: false };
+        lock.packages["node_modules/old-match"] = {
+          ...lock.packages[reviewedPackagePath],
+          name: reviewedPackage,
+          dev: false,
+        };
       },
     },
     /old-match.*dev === true/u,
@@ -365,27 +412,27 @@ for (const [name, options, diagnostic] of [
   [
     "a damaged registry response accompanied by 503",
     { versions: { ...outage, stdout: '["4.0.7",' } },
-    /npm view picomatch versions --json failed/u,
+    /npm view example-dev-tool versions --json failed/u,
   ],
   [
     "a missing registry package",
     { versions: { status: 1, stderr: "npm error E404 Not Found\n503 Service Unavailable" } },
-    /npm view picomatch versions --json failed/u,
+    /npm view example-dev-tool versions --json failed/u,
   ],
   [
     "a registry permission error",
     { versions: { status: 1, stderr: "npm error E401 Unauthorized" } },
-    /npm view picomatch versions --json failed/u,
+    /npm view example-dev-tool versions --json failed/u,
   ],
 ]) {
   test(`supply-chain check blocks ${name} even when production audit is unavailable`, async () => {
     await withFixtureRepo((root) => {
       writeValidSupplyChainFixture(root, {
-        allAudit: auditReport({ picomatch: picomatchFinding }),
+        allAudit: auditReport({ [reviewedPackage]: reviewedFinding }),
         productionAudit: outage,
         ...options,
       });
-      const result = runCheck(root);
+      const result = runCheck(root, reviewedAt, { reviewedAdvisories });
       assert.equal(result.status, 1, result.stdout);
       assert.match(result.stderr, diagnostic);
       assert.doesNotMatch(result.stdout, /Reviewed unpatched dev advisory active/u);
@@ -397,7 +444,7 @@ for (const [name, report, diagnostic] of [
   [
     "an independent critical root",
     auditReport({
-      picomatch: picomatchFinding,
+      [reviewedPackage]: reviewedFinding,
       other: { severity: "critical", via: [{ ...unreviewedRoot, name: "other", severity: "critical" }] },
     }),
     /unreviewed critical advisory .* for other/u,
@@ -405,29 +452,32 @@ for (const [name, report, diagnostic] of [
   [
     "an unreviewed root on the same chain",
     auditReport({
-      picomatch: { severity: "high", via: [reviewedRoot, unreviewedRoot] },
-      vite: { severity: "high", via: ["picomatch"] },
+      [reviewedPackage]: { severity: "high", via: [reviewedRoot, unreviewedRoot] },
+      vite: { severity: "high", via: [reviewedPackage] },
     }),
-    /unreviewed high advisory GHSA-xxxx-yyyy-zzzz for picomatch/u,
+    /unreviewed high advisory GHSA-xxxx-yyyy-zzzz for example-dev-tool/u,
   ],
   [
     "a registered GHSA with a different package name",
     auditReport({
-      picomatch: { severity: "high", via: [{ ...reviewedRoot, name: "other" }] },
+      [reviewedPackage]: { severity: "high", via: [{ ...reviewedRoot, name: "other" }] },
     }),
     /other/u,
   ],
   [
     "a GHSA appearing outside the advisory URL path",
     auditReport({
-      picomatch: { severity: "high", via: [{ ...reviewedRoot, url: "https://example.test/?id=GHSA-fc5q-39xc-vjpf" }] },
+      [reviewedPackage]: {
+        severity: "high",
+        via: [{ ...reviewedRoot, url: `https://example.test/?id=${reviewedAdvisory.ghsaId}` }],
+      },
     }),
     /advisory URL/u,
   ],
   [
     "an unexplained high finding alongside a reviewed root",
     auditReport({
-      picomatch: picomatchFinding,
+      [reviewedPackage]: reviewedFinding,
       vite: { severity: "high", via: ["tinyglobby"] },
       tinyglobby: { severity: "high", via: ["vite"] },
     }),
@@ -436,15 +486,15 @@ for (const [name, report, diagnostic] of [
   [
     "a critical finding with only a high root",
     auditReport({
-      picomatch: picomatchFinding,
-      vite: { severity: "critical", via: ["picomatch"] },
+      [reviewedPackage]: reviewedFinding,
+      vite: { severity: "critical", via: [reviewedPackage] },
     }),
     /no matching critical root/u,
   ],
   [
     "a missing transitive reference mixed with the reviewed root",
     auditReport({
-      picomatch: { severity: "high", via: [reviewedRoot, "unknown"] },
+      [reviewedPackage]: { severity: "high", via: [reviewedRoot, "unknown"] },
     }),
     /invalid audit root or transitive reference/u,
   ],
@@ -453,7 +503,7 @@ for (const [name, report, diagnostic] of [
   test(`supply-chain check blocks ${name}`, async () => {
     await withFixtureRepo((root) => {
       writeValidSupplyChainFixture(root, { allAudit: report });
-      const result = runCheck(root);
+      const result = runCheck(root, reviewedAt, { reviewedAdvisories });
       assert.equal(result.status, 1, result.stdout);
       assert.match(result.stderr, diagnostic);
       assert.doesNotMatch(result.stdout, /Reviewed unpatched dev advisory active/u);
@@ -497,29 +547,44 @@ for (const [name, result] of [
 test("supply-chain check warns when the registry lookup is temporarily unavailable", async () => {
   await withFixtureRepo((root) => {
     writeValidSupplyChainFixture(root, {
-      allAudit: auditReport({ picomatch: picomatchFinding }),
+      allAudit: auditReport({ [reviewedPackage]: reviewedFinding }),
       versions: { status: 1, stdout: '{"error":{"code":"EAI_AGAIN","summary":"temporary DNS failure"}}' },
     });
-    const result = runCheck(root);
+    const result = runCheck(root, reviewedAt, { reviewedAdvisories });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /::warning .*npm view picomatch versions --json.*EAI_AGAIN/u);
+    assert.match(result.stdout, /::warning .*npm view example-dev-tool versions --json.*EAI_AGAIN/u);
     assert.match(result.stdout, /::warning title=Reviewed unpatched dev advisory active::.*patch lookup unavailable/u);
   });
 });
 
 test("supply-chain check rejects an expired registration using the process clock", async () => {
   await withFixtureRepo((root) => {
-    writeValidSupplyChainFixture(root, { allAudit: auditReport({ picomatch: picomatchFinding }) });
-    const result = runCheck(root, expiresAt + 1);
+    writeValidSupplyChainFixture(root, { allAudit: auditReport({ [reviewedPackage]: reviewedFinding }) });
+    const result = runCheck(root, expiresAt + 1, { reviewedAdvisories });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /invalid_audit_contract:.*expired/u);
     assert.doesNotMatch(result.stdout, /Reviewed unpatched dev advisory active/u);
   });
 });
 
-function runCheck(root, now = reviewedAt) {
+function runCheck(root, now = reviewedAt, options = {}) {
   const clock = `data:text/javascript,${encodeURIComponent(`Date.now = () => ${now}`)}`;
-  return spawnSync(process.execPath, ["--import", clock, scriptPath], {
+  const args =
+    options.reviewedAdvisories === undefined
+      ? ["--import", clock, scriptPath]
+      : [
+          "--import",
+          clock,
+          "--input-type=module",
+          "-e",
+          [
+            `import { harnessSupplyChainReleaseReadiness } from ${JSON.stringify(pathToFileURL(policyModulePath).href)};`,
+            `import { runSupplyChainCheck } from ${JSON.stringify(pathToFileURL(scriptPath).href)};`,
+            `const result = runSupplyChainCheck({ policy: { ...harnessSupplyChainReleaseReadiness, reviewedUnpatchedDevAdvisories: ${JSON.stringify(options.reviewedAdvisories)} } });`,
+            `process.exitCode = result.ok ? 0 : 1;`,
+          ].join("\n"),
+        ];
+  return spawnSync(process.execPath, args, {
     cwd: root,
     encoding: "utf8",
     env: {
@@ -613,9 +678,9 @@ function writeValidSupplyChainFixture(root, options = {}) {
         integrity: "sha512-test",
         license: "MIT",
       },
-      [picomatchPath]: {
+      [reviewedPackagePath]: {
         version: "4.0.7",
-        resolved: "https://registry.npmjs.org/picomatch/-/picomatch-4.0.7.tgz",
+        resolved: `https://registry.npmjs.org/${reviewedPackage}/-/${reviewedPackage}-4.0.7.tgz`,
         integrity: "sha512-test",
         license: "MIT",
         dev: true,
@@ -712,7 +777,7 @@ function writeMockNpm(root, options) {
   const responses = {
     "audit --audit-level=high --json": options.allAudit ?? auditReport({}),
     "audit --omit=dev --audit-level=high --json": options.productionAudit ?? auditReport({}),
-    "view picomatch versions --json": options.versions ?? versionOutput(["4.0.7"]),
+    [`view ${reviewedPackage} versions --json`]: options.versions ?? versionOutput(["4.0.7"]),
     "sbom --sbom-format=cyclonedx --sbom-type=application": { status: 0, stdout: JSON.stringify(sbomValue) },
   };
   writeFile(

@@ -166,16 +166,7 @@ export const supplyChainReleasePolicy = {
         requiredInDefaultCheck: true,
       },
     ],
-    reviewedUnpatchedDevAdvisories: [
-      {
-        packageName: "picomatch",
-        ghsaId: "GHSA-fc5q-39xc-vjpf",
-        maxUnpatchedVersion: "4.0.7",
-        reviewedAt: "2026-12-09T06:45:00.000Z",
-        expiresAt: "2027-01-08T00:00:00.000Z",
-        rationale: "Reviewed under dec_BCA5A4DEE5D184BE8F3B14E800.",
-      },
-    ],
+    reviewedUnpatchedDevAdvisories: [],
     sbom: {
       format: "CycloneDX",
       specVersion: "1.5",
