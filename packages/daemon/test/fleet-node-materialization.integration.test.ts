@@ -182,24 +182,38 @@ test(
     applyFleetMirrorCut(nextView, "lease-repo", one.edgeRoot, "pull");
     assert.deepEqual(JSON.parse(readFileSync(backupSettingsFile, "utf8")).fleetBackup, expectedBackup);
     assert.equal(existsSync(done), false, "a later full replica pull must not restore skipped done files");
+    const markerPath = path.join(resolveHarnessLayout(one.edgeRoot).localRoot, "fleet-materialized.json");
+    const legacyMarker = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
+    delete legacyMarker.nodeTaskMaterializationPolicy;
+    writeFileSync(markerPath, JSON.stringify(legacyMarker));
     assert.equal(
       (await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" })).outcome,
       "applied",
     );
     assert.ok(existsSync(done));
+    assert.ok(
+      existsSync(path.join(path.dirname(one.file("task_held_mirror")), "task-notes.md")),
+      "a legacy marker must use the previously stored in_flight policy to hydrate a held package",
+    );
     const unowned = path.join(path.dirname(done), "personal-notes.txt");
     writeFileSync(unowned, "Keep this local file\n");
-    assert.equal(
-      (await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" })).outcome,
-      "applied",
-    );
-    assert.equal(existsSync(done), false);
+    const includeDoneMarker = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, unknown>;
+    delete includeDoneMarker.nodeTaskMaterializationPolicy;
+    writeFileSync(markerPath, JSON.stringify(includeDoneMarker));
+    const original = readFileSync(done, "utf8");
+    writeFileSync(done, original + "\nLocal edit\n");
+    const conflict = await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" });
+    assert.equal(conflict.outcome, "pending", JSON.stringify(conflict));
+    assert.equal(readFileSync(done, "utf8"), original + "\nLocal edit\n");
+    writeFileSync(done, original);
+    const retry = await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" });
+    assert.equal(retry.outcome, "no_changes", JSON.stringify(retry));
+    assert.equal(existsSync(done), false, "retry must finish withdrawing the legacy marker's terminal package");
     assert.equal(readFileSync(unowned, "utf8"), "Keep this local file\n");
     const authoredRoot = resolveHarnessLayout(one.edgeRoot).authoredRoot,
       heldDirectory = path.dirname(one.file("task_held_mirror")),
       staleHeldPath = path.join(heldDirectory, "stale-held.md"),
       staleHeldLogical = path.relative(authoredRoot, staleHeldPath).split(path.sep).join("/"),
-      markerPath = path.join(resolveHarnessLayout(one.edgeRoot).localRoot, "fleet-materialized.json"),
       marker = JSON.parse(readFileSync(markerPath, "utf8")) as {
         entries: Record<string, string>;
         generation: number;
@@ -254,13 +268,13 @@ test(
       `restoring a full package must remove stale owned path ${staleHeldLogical}`,
     );
     unlinkSync(unowned);
-    const original = readFileSync(done, "utf8");
-    writeFileSync(done, original + "\nLocal edit\n");
+    const fullOriginal = readFileSync(done, "utf8");
+    writeFileSync(done, fullOriginal + "\nLocal edit\n");
     const pending = await one.command({ kind: "settings-update", taskMaterializationPolicy: "none" });
     assert.equal(pending.outcome, "pending");
     assert.match(JSON.stringify(pending.warnings), /task_done_mirror/u);
-    assert.equal(readFileSync(done, "utf8"), original + "\nLocal edit\n");
-    writeFileSync(done, original);
+    assert.equal(readFileSync(done, "utf8"), fullOriginal + "\nLocal edit\n");
+    writeFileSync(done, fullOriginal);
     assert.equal(
       (await one.command({ kind: "settings-update", taskMaterializationPolicy: "none" })).outcome,
       "no_changes",

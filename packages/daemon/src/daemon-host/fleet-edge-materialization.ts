@@ -15,7 +15,12 @@ import { settleHostLocalReceipt } from "@harness-anything/application/internal/c
 import { cellCodedError } from "./repo-cell-errors.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 import { nodeMaterializationPolicyForMode } from "@harness-anything/kernel/internal/domain/task-wip-policy.ts";
+import type { NodeTaskMaterializationPolicy } from "@harness-anything/kernel";
 import { readLocalState } from "./repo-cell-settings-state.ts";
+
+export function readPreviousFleetNodeMaterializationPolicy(rootDir: string): NodeTaskMaterializationPolicy {
+  return readLocalState(rootDir, nodeMaterializationPolicyForMode("remote-edge")).value.nodeTaskMaterializationPolicy;
+}
 
 function edgeReplica(userRoot: string | undefined, repoId: string, binding: RepoCellBinding) {
   const config = readFleetEdgeConfig(userRoot ?? daemonUserRoot(), repoId);
@@ -33,10 +38,9 @@ export function reconcileFleetNodeMaterialization(input: {
   readonly binding: RepoCellBinding;
   readonly action: RepoTaskAction;
   readonly receipt: WriteReceipt;
+  readonly previousPolicy: NodeTaskMaterializationPolicy;
 }): WriteReceipt {
   const { rootDir } = input;
-  const previousPolicy = readLocalState(rootDir, nodeMaterializationPolicyForMode("remote-edge")).value
-    .nodeTaskMaterializationPolicy;
   const replica = edgeReplica(input.userRoot, input.repoId, input.binding);
   // A preference may precede the first join/backup; every later pull reads the same local setting.
   if (!replica || !locateFleetMirrorView(replica.viewRoot, input.repoId, replica.nodeId, { includeEntries: false }))
@@ -44,7 +48,7 @@ export function reconcileFleetNodeMaterialization(input: {
   return withEdgeReadModel(replica, (projection, _frame, view, generation) => {
     const result = materializeFleetMirrorView(rootDir, view, projection, generation, {
       request: { reconcileNodePolicy: true },
-      previousPolicy: previousPolicy ?? nodeMaterializationPolicyForMode("remote-edge"),
+      previousPolicy: input.previousPolicy,
     });
     return result.dirtyPaths.length === 0
       ? input.receipt
