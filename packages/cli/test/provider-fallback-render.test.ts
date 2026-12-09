@@ -250,6 +250,43 @@ test("a dispatch-review receipt names the reviewed task on every row", () => {
   assert.doesNotMatch(text, /undefined/u);
 });
 
+test("runtime status renders progressSummary in both single-session and overview modes", () => {
+  const session = {
+    runtimeSessionId: "runtime-progress",
+    instanceId: "instance-codex",
+    providerSessionId: "thread-p",
+    liveness: "live",
+    lifecycle: { groupPhase: "running" },
+    activity: { outcome: null, resultRef: null },
+    progressSummary: {
+      elapsedSec: 185,
+      sinceLastWorktreeChangeSec: 120,
+      recentCommands: [
+        { command: "Get-ChildItem .harness-test-logs", repeatCount: 3, lastObservedAt: "2026-12-09T00:03:00.000Z" },
+      ],
+      activeChildProcesses: {
+        available: true,
+        processes: [{ pid: 9001, command: "npx vitest run", category: "test" }],
+      },
+    },
+  };
+  const singleText = renderRuntimeStatus({ session });
+  assert.match(singleText, /elapsed-sec: 185/u);
+  assert.match(singleText, /since-last-worktree-change-sec: 120/u);
+  assert.match(singleText, /recent-commands: Get-ChildItem \.harness-test-logs \(x3\)/u);
+  assert.match(singleText, /active-child-processes: \[test\] pid=9001 npx vitest run/u);
+
+  const overviewText = renderRuntimeStatus({ sessions: [session] });
+  assert.match(
+    overviewText,
+    /SESSION\tINSTANCE\tLIFECYCLE\tACTIVITY\tOUTCOME\tRESULT\tELAPSED_SEC\tWORKTREE_CHANGE_SEC\tRECENT_COMMANDS\tCHILD_PROCESSES/u,
+  );
+  assert.match(
+    overviewText,
+    /runtime-progress\tinstance-codex\trunning\t-\t-\t-\t185\t120\tGet-ChildItem \.harness-test-logs \(x3\)\t\[test\] pid=9001 npx vitest run/u,
+  );
+});
+
 test("a dispatch receipt renders which runtime instance was chosen and why", () => {
   const rendered = renderCliReceipt({
     schema: "command-receipt/v2",

@@ -197,6 +197,27 @@ export interface AgentRuntimeControlReceiptDto {
   readonly message?: string;
   readonly occurredAt: string;
 }
+export type AgentRuntimeChildProcessCategory = "test" | "download" | "build" | "other";
+export interface AgentRuntimeRecentCommandDto {
+  readonly command: string;
+  readonly repeatCount: number;
+  readonly lastObservedAt: string;
+}
+export interface AgentRuntimeChildProcessDto {
+  readonly pid: number;
+  readonly command: string;
+  readonly category: AgentRuntimeChildProcessCategory;
+}
+export interface AgentRuntimeActiveChildProcessesDto {
+  readonly available: boolean;
+  readonly processes: readonly AgentRuntimeChildProcessDto[];
+}
+export interface AgentRuntimeSessionProgressSummaryDto {
+  readonly elapsedSec: number;
+  readonly sinceLastWorktreeChangeSec: number | null;
+  readonly recentCommands: readonly AgentRuntimeRecentCommandDto[];
+  readonly activeChildProcesses: AgentRuntimeActiveChildProcessesDto;
+}
 export interface AgentRuntimeSessionDto {
   /** Absent only on previous-version peers; remove optionality 2026-12-07. */
   readonly lifecycle?: DispatchLifecycleSummary;
@@ -233,6 +254,7 @@ export interface AgentRuntimeSessionDto {
   readonly associations: readonly AgentRuntimeAssociationDto[];
   readonly attemptChain?: AgentRuntimeAttemptChainDto;
   readonly controlReceipts?: readonly AgentRuntimeControlReceiptDto[];
+  readonly progressSummary?: AgentRuntimeSessionProgressSummaryDto;
   readonly activity: {
     readonly lastObservedAt: string;
     readonly outcome: DispatchAttemptOutcome | null;
@@ -672,6 +694,7 @@ function validSession(value: unknown): value is AgentRuntimeSessionDto {
         "requestedPermissionMode",
         "permissionModeSource",
         "controlReceipts",
+        "progressSummary",
       ],
     ) &&
     typeof value.runtimeSessionId === "string" &&
@@ -704,6 +727,7 @@ function validSession(value: unknown): value is AgentRuntimeSessionDto {
     (value.attemptChain === undefined || validAgentRuntimeAttemptChain(value.attemptChain)) &&
     (value.controlReceipts === undefined ||
       (Array.isArray(value.controlReceipts) && value.controlReceipts.every(validControlReceipt))) &&
+    (value.progressSummary === undefined || validSessionProgressSummary(value.progressSummary)) &&
     isAgentRuntimeContractRecord(value.activity) &&
     hasAgentRuntimeContractFields(
       value.activity,
@@ -800,6 +824,58 @@ function validSessionContext(value: unknown): value is AgentRuntimeSessionContex
     Number(value.usedTokens) >= 0 &&
     Number.isSafeInteger(value.windowTokens) &&
     Number(value.windowTokens) > 0
+  );
+}
+
+function validSessionProgressSummary(value: unknown): value is AgentRuntimeSessionProgressSummaryDto {
+  return (
+    isAgentRuntimeContractRecord(value) &&
+    hasExactAgentRuntimeContractFields(value, [
+      "elapsedSec",
+      "sinceLastWorktreeChangeSec",
+      "recentCommands",
+      "activeChildProcesses",
+    ]) &&
+    Number.isSafeInteger(value.elapsedSec) &&
+    Number(value.elapsedSec) >= 0 &&
+    (value.sinceLastWorktreeChangeSec === null ||
+      (Number.isSafeInteger(value.sinceLastWorktreeChangeSec) && Number(value.sinceLastWorktreeChangeSec) >= 0)) &&
+    Array.isArray(value.recentCommands) &&
+    value.recentCommands.every(validRecentCommand) &&
+    validActiveChildProcesses(value.activeChildProcesses)
+  );
+}
+
+function validRecentCommand(value: unknown): value is AgentRuntimeRecentCommandDto {
+  return (
+    isAgentRuntimeContractRecord(value) &&
+    hasExactAgentRuntimeContractFields(value, ["command", "repeatCount", "lastObservedAt"]) &&
+    typeof value.command === "string" &&
+    value.command.length > 0 &&
+    Number.isSafeInteger(value.repeatCount) &&
+    Number(value.repeatCount) >= 1 &&
+    typeof value.lastObservedAt === "string"
+  );
+}
+
+function validActiveChildProcesses(value: unknown): value is AgentRuntimeActiveChildProcessesDto {
+  return (
+    isAgentRuntimeContractRecord(value) &&
+    hasExactAgentRuntimeContractFields(value, ["available", "processes"]) &&
+    typeof value.available === "boolean" &&
+    Array.isArray(value.processes) &&
+    value.processes.every(validChildProcess)
+  );
+}
+
+function validChildProcess(value: unknown): value is AgentRuntimeChildProcessDto {
+  return (
+    isAgentRuntimeContractRecord(value) &&
+    hasExactAgentRuntimeContractFields(value, ["pid", "command", "category"]) &&
+    Number.isSafeInteger(value.pid) &&
+    Number(value.pid) > 0 &&
+    typeof value.command === "string" &&
+    ["test", "download", "build", "other"].includes(String(value.category))
   );
 }
 

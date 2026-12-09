@@ -101,6 +101,47 @@ function renderSessionPermissionLines(session: Record<string, unknown>): readonl
   return [`permission: ${String(session.effectivePermissionMode)} (source: ${source}, requested: ${requested})`];
 }
 
+function sanitizeStatusCell(value: string): string {
+  return value.replace(/[\t\r\n]+/gu, " ").trim();
+}
+
+function formatRecentCommands(commands: unknown): string {
+  if (!Array.isArray(commands) || commands.length === 0) return "-";
+  return commands
+    .map((entry) => {
+      if (!entry || typeof entry !== "object") return "";
+      const row = entry as Record<string, unknown>;
+      return `${sanitizeStatusCell(String(row.command ?? ""))} (x${String(row.repeatCount ?? 1)})`;
+    })
+    .filter(Boolean)
+    .join("; ");
+}
+
+function formatActiveChildProcesses(info: unknown): string {
+  if (!info || typeof info !== "object") return "-";
+  const record = info as Record<string, unknown>;
+  if (record.available === false) return "unavailable";
+  const processes = Array.isArray(record.processes) ? (record.processes as Record<string, unknown>[]) : [];
+  if (processes.length === 0) return "-";
+  return processes
+    .map(
+      (proc) =>
+        `[${String(proc.category ?? "other")}] pid=${String(proc.pid ?? "-")} ${sanitizeStatusCell(String(proc.command ?? ""))}`,
+    )
+    .join("; ");
+}
+
+function renderSessionProgressLines(session: Record<string, unknown>): readonly string[] {
+  const summary = session.progressSummary as Record<string, unknown> | undefined;
+  if (!summary || typeof summary !== "object") return [];
+  return [
+    `elapsed-sec: ${String(summary.elapsedSec ?? "-")}`,
+    `since-last-worktree-change-sec: ${summary.sinceLastWorktreeChangeSec === null || summary.sinceLastWorktreeChangeSec === undefined ? "-" : String(summary.sinceLastWorktreeChangeSec)}`,
+    `recent-commands: ${formatRecentCommands(summary.recentCommands)}`,
+    `active-child-processes: ${formatActiveChildProcesses(summary.activeChildProcesses)}`,
+  ];
+}
+
 export function renderRuntimeStatus(value: JsonObject): string {
   if (value.session && typeof value.session === "object") {
     const session = value.session as Record<string, unknown>,
@@ -133,6 +174,7 @@ export function renderRuntimeStatus(value: JsonObject): string {
           ]
         : []),
       ...renderSessionPermissionLines(session),
+      ...renderSessionProgressLines(session),
       ...(attempts.length
         ? [
             `attempt-group: ${String(attemptChain?.attemptGroupId)}`,
@@ -155,25 +197,37 @@ export function renderRuntimeStatus(value: JsonObject): string {
     ].join("\n");
   }
   const sessions = Array.isArray(value.sessions) ? (value.sessions as Record<string, unknown>[]) : [];
-  return sessions.length
-    ? [
-        "SESSION\tINSTANCE\tLIFECYCLE\tACTIVITY\tOUTCOME\tRESULT",
-        ...sessions.map((session) => {
-          const activity = session.activity as Record<string, unknown>,
-            providerUnreachable = activity.providerUnreachable as Record<string, unknown> | undefined;
-          return [
-            session.runtimeSessionId,
-            session.instanceId,
-            renderLifecyclePhase(session.lifecycle),
-            providerUnreachable?.state ?? "-",
-            activity.outcome ?? "-",
-            activity.resultRef ?? "-",
-          ]
-            .map(String)
-            .join("\t");
-        }),
-      ].join("\n")
-    : "No runtime sessions.";
+  if (!sessions.length) return "No runtime sessions.";
+  const includeProgress = sessions.some((session) => session.progressSummary !== undefined);
+  return [
+    includeProgress
+      ? "SESSION\tINSTANCE\tLIFECYCLE\tACTIVITY\tOUTCOME\tRESULT\tELAPSED_SEC\tWORKTREE_CHANGE_SEC\tRECENT_COMMANDS\tCHILD_PROCESSES"
+      : "SESSION\tINSTANCE\tLIFECYCLE\tACTIVITY\tOUTCOME\tRESULT",
+    ...sessions.map((session) => {
+      const activity = session.activity as Record<string, unknown>,
+        providerUnreachable = activity.providerUnreachable as Record<string, unknown> | undefined,
+        summary = session.progressSummary as Record<string, unknown> | undefined;
+      const baseCells = [
+        session.runtimeSessionId,
+        session.instanceId,
+        renderLifecyclePhase(session.lifecycle),
+        providerUnreachable?.state ?? "-",
+        activity.outcome ?? "-",
+        activity.resultRef ?? "-",
+      ];
+      if (includeProgress) {
+        baseCells.push(
+          summary ? String(summary.elapsedSec ?? "-") : "-",
+          summary && summary.sinceLastWorktreeChangeSec !== null && summary.sinceLastWorktreeChangeSec !== undefined
+            ? String(summary.sinceLastWorktreeChangeSec)
+            : "-",
+          summary ? formatRecentCommands(summary.recentCommands) : "-",
+          summary ? formatActiveChildProcesses(summary.activeChildProcesses) : "-",
+        );
+      }
+      return baseCells.map(String).join("\t");
+    }),
+  ].join("\n");
 }
 
 export function runtimeRejected(command: string, code: string, hint: string): JsonObject {

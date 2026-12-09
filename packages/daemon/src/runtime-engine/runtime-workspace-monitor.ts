@@ -10,6 +10,21 @@ export type WorkspaceMonitorObservation =
   | { readonly kind: "workspace_removed" }
   | { readonly kind: "workspace_observation_failed"; readonly code: string | null; readonly message: string };
 
+const IGNORED_WORKSPACE_DIRS = new Set([".harness-test-logs", ".test-runtime", ".git", "node_modules", ".harness"]);
+
+/** Noise directories (test logs, downloaded runtimes, VCS metadata, dependencies) never reflect coding progress. */
+export function isIgnoredWorkspacePath(relativePath: string, ignoredRoot = ""): boolean {
+  const normalized = relativePath.replaceAll(path.sep, "/");
+  return (
+    normalized !== "" &&
+    (normalized === ignoredRoot ||
+      (ignoredRoot !== "" && normalized.startsWith(`${ignoredRoot}/`)) ||
+      normalized
+        .split("/")
+        .some((segment) => IGNORED_WORKSPACE_DIRS.has(process.platform === "win32" ? segment.toLowerCase() : segment)))
+  );
+}
+
 /** Only coalesced workspace observations cross from the watcher to the repository writer. */
 export function observeRuntimeWorkspace(
   rootDir: string,
@@ -66,7 +81,7 @@ export function observeRuntimeWorkspace(
   const onChange = (eventType: string, filename: string | Buffer | null): void => {
     if (closed) return;
     const normalized = (typeof filename === "string" ? filename : String(filename ?? "")).replaceAll(path.sep, "/");
-    if (normalized === ignoredRoot || (ignoredRoot !== "" && normalized.startsWith(`${ignoredRoot}/`))) return;
+    if (isIgnoredWorkspacePath(normalized, ignoredRoot)) return;
     pendingRename ||= eventType === "rename";
     if (normalized) {
       pendingActivity = Date.now();
@@ -85,7 +100,9 @@ export function observeRuntimeWorkspace(
   }
   try {
     watcher =
-      process.platform === "linux" ? watchLinuxWorkspace(cwd, onChange) : watch(cwd, { recursive: true }, onChange);
+      process.platform === "linux"
+        ? watchLinuxWorkspace(cwd, onChange, (relative) => isIgnoredWorkspacePath(relative, ignoredRoot))
+        : watch(cwd, { recursive: true }, onChange);
     watcher.on("error", fail);
     watcher.unref?.();
   } catch (error) {

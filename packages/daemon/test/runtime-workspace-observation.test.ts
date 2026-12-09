@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import workerThreads, { type WorkerOptions } from "node:worker_threads";
 import {
+  isIgnoredWorkspacePath,
   observeRuntimeWorkspace,
   type WorkspaceMonitorObservation,
 } from "../src/runtime-engine/runtime-workspace-monitor.ts";
@@ -391,4 +392,45 @@ test("attachActiveRuntime skips workspace monitor creation when the spawner is a
   assert.equal(processes.size, 0);
   assert.equal(released, 1);
   assert.equal(authReleased, 1);
+});
+
+test("watcher filters .harness-test-logs, .test-runtime, .git, and node_modules noise paths", (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-workspace-noise-filter-"));
+  let changed: ((event: string, filename: string | null) => void) | undefined;
+  const watcher = Object.assign(new EventEmitter(), { close: () => undefined, unref: () => undefined });
+  t.mock.method(fs, "watch", (target: unknown, _options: unknown, listener: typeof changed) => {
+    if (String(target) === root) changed = listener;
+    return watcher;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    removeTempRepository(root);
+  });
+  const records: WorkspaceMonitorObservation[] = [],
+    monitor = observeRuntimeWorkspace(root, root, (record) => records.push(record));
+  const noisePaths = [
+    ".harness-test-logs",
+    ".harness-test-logs/run-1/stdout.log",
+    "packages/daemon/.harness-test-logs/run-2/stderr.log",
+    ".test-runtime/playwright/chromium/chrome",
+    "packages/gui/.test-runtime/electron/dist.zip",
+    ".git/index.lock",
+    "node_modules/pkg/index.js",
+    "packages/cli/node_modules/dep/index.js",
+  ];
+  for (const noisePath of noisePaths) {
+    assert.equal(isIgnoredWorkspacePath(noisePath, ".harness"), true, `expected ignored: ${noisePath}`);
+    changed!("change", noisePath);
+  }
+  assert.deepEqual(records, []);
+
+  // Similar prefix names and real source paths must still trigger workspace activity.
+  assert.equal(isIgnoredWorkspacePath(".harness-test-logs-worker.txt", ".harness"), false);
+  assert.equal(isIgnoredWorkspacePath("packages/daemon/src/index.ts", ".harness"), false);
+  changed!("change", ".harness-test-logs-worker.txt");
+  assert.equal(records.length, 1);
+  assert.equal(records[0]!.kind, "workspace_activity");
+  monitor.close();
 });
