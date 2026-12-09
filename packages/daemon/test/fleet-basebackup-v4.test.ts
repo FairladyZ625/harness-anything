@@ -273,6 +273,43 @@ async function seedRepoWithHotAndColdBlobs(root: string, repoId: string) {
     });
     store.appendCommand({
       fence,
+      intent: { opId: "op_2b", intentDigest: `sha256:${sha256("op_2b")}`, summary: "retire historical cold artifacts" },
+      events: [
+        {
+          schema: "doc-event/v1",
+          eventId: "ev_2b",
+          opId: "op_2b",
+          type: "documents_written",
+          occurredAt: "2026-11-28T00:00:01.500Z",
+          actor,
+          source: "local",
+          workspaceRevision: 3,
+          payload: {
+            executionId: null,
+            retirementReason: "historical archive",
+            baseLedgerSha: { repoId, revision: 2, headDigest: `sha256:${"0".repeat(64)}` },
+            changes: [
+              {
+                path: "tasks/task_cold_hist-hist/artifacts/cold-1.md",
+                baseBlobSha256: coldSha1,
+                policyId: DOC_POLICY_ID,
+                candidate: null,
+                regionProofs: [],
+              },
+              {
+                path: "tasks/task_cold_hist-hist/artifacts/cold-2.md",
+                baseBlobSha256: coldSha2,
+                policyId: DOC_POLICY_ID,
+                candidate: null,
+                regionProofs: [],
+              },
+            ],
+          },
+        } as never,
+      ],
+    });
+    store.appendCommand({
+      fence,
       intent: { opId: "op_3", intentDigest: `sha256:${sha256("op_3")}`, summary: "complete historical task" },
       events: [
         {
@@ -284,7 +321,7 @@ async function seedRepoWithHotAndColdBlobs(root: string, repoId: string) {
           occurredAt: "2026-11-28T00:00:02.000Z",
           actor,
           source: "local",
-          workspaceRevision: 3,
+          workspaceRevision: 4,
           payload: {
             task: taskRecord("done"),
             mutation: { command: "archive", reason: "historical archive", fields: ["status"] },
@@ -808,7 +845,7 @@ test(
             repos: [{ repoId, rootDir: seeded.repoRoot, state: "attached", mode: "local" }],
           }) as never,
         replica: () => ({
-          ledgerCut: () => ({ repoId, revision: 3, headDigest: `sha256:${"0".repeat(64)}` }),
+          ledgerCut: () => ({ repoId, revision: 4, headDigest: `sha256:${"0".repeat(64)}` }),
           backup: async (request, signal): Promise<BaseBackupArchive> => {
             backupBuildCount += 1;
             const started = await startBaseBackup(

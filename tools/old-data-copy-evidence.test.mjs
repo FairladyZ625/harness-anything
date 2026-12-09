@@ -1292,6 +1292,48 @@ async function createSeededHotColdSource(parent, repoId = "canonical") {
       ],
       blobs: [],
     });
+    const retirementRev = sqlite.revision() + 1;
+    const previousHead = sqlite.headIdentity();
+    assert.ok(previousHead, "archived task fixture has a ledger head before artifact retirement");
+    sqlite.appendCommand({
+      fence,
+      intent: {
+        opId: "op_v4_retire_artifact",
+        intentDigest: `sha256:${sha256Hex("op_v4_retire_artifact")}`,
+        summary: "retire deferred artifact",
+      },
+      events: [
+        {
+          schema: "doc-event/v1",
+          eventId: "ev_v4_retire_artifact",
+          opId: "op_v4_retire_artifact",
+          workspaceRevision: retirementRev,
+          type: "documents_written",
+          actor,
+          source: "local",
+          occurredAt: "2026-11-28T00:00:04.000Z",
+          payload: {
+            executionId: null,
+            baseLedgerSha: {
+              repoId,
+              revision: previousHead.revision,
+              headDigest: previousHead.eventDigest,
+            },
+            changes: [
+              {
+                path: coldPath,
+                baseBlobSha256: coldArtifactSha,
+                candidate: null,
+                policyId: RAW_ARTIFACT_POLICY_ID,
+                regionProofs: [],
+              },
+            ],
+            retirementReason: "fixture leaves no live document_head reference",
+          },
+        },
+      ],
+      blobs: [],
+    });
   } finally {
     sqlite.close();
   }
@@ -1303,7 +1345,7 @@ async function createSeededHotColdSource(parent, repoId = "canonical") {
     projection.close();
     await reader.drain();
   }
-  return { source, headRevision: 4, hotPlanSha, coldArtifactSha };
+  return { source, headRevision: 5, hotPlanSha, coldArtifactSha };
 }
 
 test("fleet-basebackup/v4 pointer validation fails closed on unknown schema, corrupt pointer, mismatch, or missing v3 activation", async () => {

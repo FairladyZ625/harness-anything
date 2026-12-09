@@ -110,6 +110,7 @@ export type {
 } from "./fleet-basebackup.ts";
 export {
   COLD_BLOB_SIZE_THRESHOLD_BYTES,
+  FLEET_BASEBACKUP_V4_HOTSET_VERSION,
   createHotSetTracker,
   listLedgerClaimedContentObjects,
   type HotSetTracker,
