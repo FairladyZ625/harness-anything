@@ -258,6 +258,7 @@ async function submitScannedChanges(options: {
             : workspacePathOf({ rootDir: workspaceRoot, workspaceCoordinate: true })(change.path);
           return [
             {
+              reason: "Run with the write lease for this task",
               command: formatShellCommand("ha", [
                 "task",
                 "artifact",
