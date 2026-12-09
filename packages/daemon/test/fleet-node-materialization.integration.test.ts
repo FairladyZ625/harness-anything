@@ -300,6 +300,35 @@ test("edge WIP update accepts unchanged Fleet backup values", { timeout: 180_000
 });
 
 test(
+  "retrying a partial include_done restore materializes the formerly conflicting file",
+  { timeout: 180_000 },
+  async (t) => {
+    const { edge } = await fixture(t),
+      one = await edge("node-one"),
+      heldNotes = path.join(path.dirname(one.file("task_held_mirror")), "task-notes.md");
+    assert.equal(
+      (await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" })).outcome,
+      "applied",
+    );
+    assert.equal(
+      (await one.command({ kind: "settings-update", taskMaterializationPolicy: "in_flight" })).outcome,
+      "applied",
+    );
+    assert.equal(existsSync(heldNotes), false, "in_flight leaves the held terminal task's full body absent");
+    writeFileSync(heldNotes, "local candidate\n");
+
+    const conflicted = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+    assert.equal(conflicted.outcome, "pending", JSON.stringify(conflicted));
+    assert.ok(existsSync(heldNotes), "a conflicting local candidate remains untouched");
+    unlinkSync(heldNotes);
+
+    const retried = await one.command({ kind: "settings-update", taskMaterializationPolicy: "include_done" });
+    assert.equal(retried.outcome, "no_changes", JSON.stringify(retried));
+    assert.equal(readFileSync(heldNotes, "utf8"), "Held package body\n");
+  },
+);
+
+test(
   "remote-edge policy changes reconcile the replica when authored-tree materialization is disabled",
   { timeout: 180_000 },
   async (t) => {

@@ -582,18 +582,26 @@ export function materializeFleetMirrorView(
             readonly generation?: number;
             readonly revision?: number | null;
             readonly entries?: Record<string, string>;
+            readonly nodeTaskMaterializationPolicy?: NodeTaskMaterializationPolicy;
           })
         : null,
     previousPaths = marker?.entries ? Object.keys(marker.entries) : [],
+    previouslyAppliedPolicy = marker?.nodeTaskMaterializationPolicy ?? options.previousPolicy,
     policyDelta =
       reconcileNodePolicy &&
       policy !== "none" &&
-      options.previousPolicy !== undefined &&
+      previouslyAppliedPolicy !== undefined &&
       marker?.revision !== null &&
       marker?.revision !== undefined &&
       marker?.entries !== undefined &&
       (marker.generation === undefined || marker.generation === view.ledgerGeneration)
-        ? readNodeMaterializationPolicyDelta(projection, policy, previousPaths, options.previousPolicy, marker.revision)
+        ? readNodeMaterializationPolicyDelta(
+            projection,
+            policy,
+            previousPaths,
+            previouslyAppliedPolicy,
+            marker.revision,
+          )
         : null,
     preserveExistingOnly = reconcileNodePolicy && policy === "none",
     effective = request?.paths ? "none" : preserveExistingOnly ? "in_flight" : policy,
@@ -615,6 +623,14 @@ export function materializeFleetMirrorView(
     revision: view.revision,
     generation: view.ledgerGeneration,
     entries,
+    ...(reconcileNodePolicy && previouslyAppliedPolicy !== undefined
+      ? {
+          nodeTaskMaterializationPolicy: {
+            requested: policy,
+            previouslyApplied: previouslyAppliedPolicy,
+          },
+        }
+      : {}),
     preview: request?.preview,
     selectedPaths: request?.preview ? undefined : (policyDelta?.selectedPaths ?? request?.paths),
     changedPaths: changed,
