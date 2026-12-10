@@ -305,13 +305,15 @@ for (const { gitFollower, materialize } of [
         const revokedFile = path.join(restarted.workspaceRoot, "harness/notes/pg.md");
         writeFileSync(revokedFile, "local edit of revoked content\n");
         fixture.owners.keycloak.revoke("person-owner", replicationRepoId, ["repository-read"]);
+        const reportedDenial = () =>
+          failures.some((error) => (error as { code?: string }).code === "authorization_denied");
         await waitForState(
-          () => replicaQuarantinePresent(restarted.viewDir) && !existsSync(revokedFile),
-          "live permission narrowing locks the generation and withdraws authored files",
+          () => replicaQuarantinePresent(restarted.viewDir) && !existsSync(revokedFile) && reportedDenial(),
+          "live permission narrowing locks the generation, withdraws authored files and reports the denial",
           60_000,
         );
         assert.throws(() => readReplicaGeneration(restarted.viewDir), { code: "authorization_denied" });
-        assert.ok(failures.some((error) => (error as { code?: string }).code === "authorization_denied"));
+        assert.ok(reportedDenial());
         console.log("PG_EDGE restart=converged disconnect=chased permissionNarrowing=filesWithdrawn");
       } finally {
         await Promise.all(streams.map((stream) => stream.stop()));
