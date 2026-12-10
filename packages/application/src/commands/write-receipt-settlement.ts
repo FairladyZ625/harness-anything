@@ -123,21 +123,26 @@ export function attachWriteReceiptAcceptance<R extends WriteReceiptDraft>(
   // so settlement can certify that cut without serializing and hashing the whole event again.
   const receiptCut = receipt.cut;
   const acceptanceStore: CanonicalEventStore = receiptCut
-    ? {
-        ...store,
-        publication(event) {
-          if (action.kind === "receipt-show") {
-            const { repoId, revision, headDigest } = receiptCut;
-            return revision >= event.workspaceRevision && isSha256Digest(headDigest)
-              ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
-              : store.publication(event);
+    ? new Proxy(store, {
+        get(target, property, receiver) {
+          if (property === "publication") {
+            return (event: Parameters<CanonicalEventStore["publication"]>[0]) => {
+              if (action.kind === "receipt-show") {
+                const { repoId, revision, headDigest } = receiptCut;
+                return revision >= event.workspaceRevision && isSha256Digest(headDigest)
+                  ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
+                  : target.publication(event);
+              }
+              const { repoId, revision, headDigest } = target.currentCut();
+              return revision === event.workspaceRevision && isSha256Digest(headDigest)
+                ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
+                : target.publication(event);
+            };
           }
-          const { repoId, revision, headDigest } = store.currentCut();
-          return revision === event.workspaceRevision && isSha256Digest(headDigest)
-            ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
-            : store.publication(event);
+          const value: unknown = Reflect.get(target, property, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
         },
-      }
+      })
     : store;
   return relationWorktreeSettlement(
     action,
