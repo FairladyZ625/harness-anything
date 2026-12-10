@@ -166,7 +166,7 @@ function relationWorktreeSettlement<R extends WriteReceiptDraft & ReceiptAccepta
 ): R {
   const relationAction =
     isRelationWrite(action) ||
-    (action.kind === "receipt-show" && store.readEvent(receipt.opId)?.schema === "relation-event/v1");
+    (action.kind === "receipt-show" && store.readEvent?.(receipt.opId)?.schema === "relation-event/v1");
   if (!relationAction) return receipt;
   if (receipt.outcome !== "applied" || !("worktree" in receipt) || receipt.worktree.state === "verified")
     return receipt;

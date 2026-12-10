@@ -18,15 +18,22 @@ type AcceptedCommandOutcome = NonNullable<ReturnType<CanonicalEventStore["readCo
 };
 
 /** Resolve only a committed command with its complete acceptance interval. */
-export function readAcceptedCommandOutcome(store: CanonicalEventStore, opId: string): AcceptedCommandOutcome | null {
+export function readAcceptedCommandOutcome(
+  store: CanonicalEventStore,
+  opId: string,
+  fallbackRevision?: number,
+): AcceptedCommandOutcome | null {
   const outcome = readCommandOutcome(store, opId);
   if (outcome?.status === "accepted_durable" && outcome.firstRevision !== null && outcome.lastRevision !== null)
     return outcome as AcceptedCommandOutcome;
-  if (outcome?.status === "rejected" || typeof store.readEvent !== "function") return null;
+  if (outcome?.status === "rejected") return null;
 
   // Query-only adapters may expose accepted events without the command-outcome index.
-  const event = store.readEvent(opId);
-  return event
+  const revision = fallbackRevision ?? outcome?.lastRevision ?? outcome?.firstRevision;
+  const event =
+    (typeof store.readEvent === "function" ? store.readEvent(opId) : null) ??
+    (revision === undefined || revision === null ? null : (store.readEventAtRevision?.(revision) ?? null));
+  return event?.opId === opId
     ? {
         opId: event.opId,
         status: "accepted_durable",
@@ -48,7 +55,7 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
   store: CanonicalEventStore,
   projection: TaskProjection,
 ): R & ReceiptAcceptanceFields {
-  const outcome = readAcceptedCommandOutcome(store, receipt.opId);
+  const outcome = readAcceptedCommandOutcome(store, receipt.opId, receipt.revision ?? receipt.proof?.committedRevision);
   const follower = store.followerStatus?.();
   const pending = { state: "pending", cut: null } as const;
   const empty = {
@@ -87,8 +94,8 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
     } as R & ReceiptAcceptanceFields;
   }
   const lastOpId = outcome.memberOpIds.at(-1)!;
-  const event = store.readEvent(lastOpId);
-  if (!event) throw new Error("committed command outcome has no final event");
+  const event = store.readEvent?.(lastOpId) ?? store.readEventAtRevision?.(outcome.lastRevision) ?? null;
+  if (!event || event.opId !== lastOpId) throw new Error("committed command outcome has no final event");
   const { repoId, revision, headDigest } = store.publication(event).cut,
     metadata = store.ledgerMetadata(),
     generation = metadata.generation,
