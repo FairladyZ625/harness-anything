@@ -13,8 +13,8 @@ import type { EdgeJoinAdmission, FleetCenterOptions } from "./fleet/center-types
 import type { IdentityCenterAuthority } from "./transport/auth-context.ts";
 import {
   readReplicaGeneration,
+  quarantineReplicaView,
   replicaObjectRoots,
-  revokeReplicaView,
   updateReplicaGenerationPosition,
   type ReplicaGeneration,
 } from "../fleet-sync/fleet/replica-generation.ts";
@@ -301,10 +301,9 @@ export async function syncFleetEdgeMirror(
     fenceToken = configFence?.begin(request.repoId) ?? 0,
     initialConfigSnapshot = JSON.stringify(readFleetEdgeConfig(effectiveUserRoot, request.repoId)),
     advise = (code: string, message: string): never => {
-      // A sync the center denies withholds the rows already delivered: the view stops answering, and
-      // the resident stream installs a fresh one once the center admits the replica again.
+      // Denied admission locks local reads while retaining the generation for recovery.
       if (code === "authorization_denied") {
-        revokeReplicaView(path.join(request.viewRoot, "repos", request.repoId, "views", request.nodeId));
+        quarantineReplicaView(path.join(request.viewRoot, "repos", request.repoId, "views", request.nodeId));
         revokeFleetMirrorTree(request.workspaceRoot);
         failFleetReplicaSync(request, Object.assign(new Error(message), { code }));
       }
