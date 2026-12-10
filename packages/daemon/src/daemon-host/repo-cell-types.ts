@@ -221,6 +221,7 @@ export interface RepoCellBinding {
       readonly azp?: string;
       readonly scopes?: readonly string[];
       readonly url: string;
+      readonly issuer?: string;
       readonly [AUTHORITY_REALM_FIELD]: string;
       readonly [AUTHORITY_CLIENT_ID_FIELD]: string;
       readonly certificate?: string;

@@ -396,7 +396,12 @@ export async function verifyFleetHuman<T extends IdentityAuthenticationContext>(
     ...input.auth,
     oidcPrincipal: {
       provider: new KeycloakPolicyAdapter(
-        { url: input.url, realm: input.realm, resourceServerClientId: input.clientId },
+        {
+          url: input.url,
+          issuer: expectedIssuer,
+          realm: input.realm,
+          resourceServerClientId: input.clientId,
+        },
         input.fetch,
         undefined,
         input.runtime,
@@ -412,6 +417,7 @@ export async function verifyFleetHuman<T extends IdentityAuthenticationContext>(
       accessToken: token,
       authority: {
         url: input.url,
+        issuer: expectedIssuer,
         realm: input.realm,
         clientId: input.clientId,
         ...(input.certificate ? { certificate: input.certificate } : {}),

@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { decodeJwt, exportJWK, SignJWT } from "jose";
 import { createKeycloakCloudQueryAuthorizer } from "../../src/keycloak/cloud-query-authorizer.ts";
+import { KeycloakAuthorityRuntime } from "../../src/keycloak/authority-runtime.ts";
 import { KeycloakPolicyAdapter } from "../../src/keycloak/keycloak-policy-adapter.ts";
 import { authoritySessionFor, centerCredentialFor } from "../../src/keycloak/issuer-authority.ts";
 import { OidcSessionService } from "../../src/keycloak/oidc-session-service.ts";
@@ -673,4 +674,77 @@ test("managed Keycloak listener issuer validates user tokens over loopback JWKS 
   );
   assert.equal(await workerProvider.validateUserAccessToken(listenerJwt, "person_zeyu"), true);
   assert.equal(await workerProvider.validateUserAccessToken(forgedIssuerJwt, "person_zeyu"), false);
+});
+
+test("verifyFleetHuman propagates managed listener issuer into oidcPrincipal.provider and authority", async () => {
+  const loopbackUrl = "http://127.0.0.1:62413";
+  const listenerOrigin = "https://10.144.144.1:8444";
+  const realm = "harness";
+  const listenerIssuer = `${listenerOrigin}/realms/${realm}`;
+  const loopbackIssuer = `${loopbackUrl}/realms/${realm}`;
+  const signing = await makeSigningRealm(listenerIssuer, "kid-fleet-listener");
+  const nowMs = Date.now();
+  const fleetJwt = await signing.signToken({
+    iss: listenerIssuer,
+    aud: ["harness-center"],
+    azp: "harness-node-edge-1",
+    sub: "user-zeyu",
+    harness_person_id: "person_zeyu",
+  });
+  const forgedJwt = await signing.signToken({
+    iss: "https://evil.example/realms/harness",
+    aud: ["harness-center"],
+    azp: "harness-node-edge-1",
+    sub: "user-zeyu",
+    harness_person_id: "person_zeyu",
+  });
+
+  const fetchMock: typeof globalThis.fetch = async (input) => {
+    const target = String(input);
+    if (target === `${loopbackIssuer}/protocol/openid-connect/certs`) return Response.json({ keys: [signing.jwk] });
+    if (target === `${loopbackUrl}/admin/realms/${realm}/users/user-zeyu`) {
+      return Response.json({
+        enabled: true,
+        attributes: { harness_person_id: ["person_zeyu"] },
+      });
+    }
+    throw new Error(`Unexpected fetch: ${target}`);
+  };
+
+  const runtime = new KeycloakAuthorityRuntime();
+  const bound = await verifyFleetHuman({
+    auth: {
+      transportKind: "fleet-tls",
+      humanAccessToken: fleetJwt,
+      nodePrincipal: { nodeId: "edge-1", personId: "person_zeyu" },
+    },
+    url: loopbackUrl,
+    issuerUrl: listenerOrigin,
+    realm,
+    clientId: "harness-center",
+    adminAccessToken: "admin-token",
+    fetch: fetchMock,
+    now: nowMs,
+    jwksVerifier: runtime.jwks,
+    runtime,
+  });
+
+  assert.ok(bound.oidcPrincipal);
+  assert.equal(bound.oidcPrincipal.authority.issuer, listenerIssuer);
+  assert.equal(await bound.oidcPrincipal.provider.validateUserAccessToken(fleetJwt, "person_zeyu"), true);
+  assert.equal(await bound.oidcPrincipal.provider.validateUserAccessToken(forgedJwt, "person_zeyu"), false);
+
+  const workerSession = authoritySessionFor({
+    authority: bound.oidcPrincipal.authority,
+    personId: bound.oidcPrincipal.personId,
+    accessToken: bound.oidcPrincipal.accessToken,
+  });
+  const revivedConfig = centerCredentialFor(workerSession);
+  assert.equal(revivedConfig.issuer, listenerIssuer);
+  const workerProvider = new KeycloakPolicyAdapter(
+    { ...revivedConfig, resourceServerClientId: "harness-center" },
+    fetchMock,
+  );
+  assert.equal(await workerProvider.validateUserAccessToken(fleetJwt, "person_zeyu"), true);
+  assert.equal(await workerProvider.validateUserAccessToken(forgedJwt, "person_zeyu"), false);
 });
