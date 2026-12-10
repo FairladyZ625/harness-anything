@@ -40,7 +40,7 @@ async function independent<T>(operation: Promise<T>): Promise<T> {
 function writeAccountAuth(root: string, instanceId: string) {
   const directory = path.join(root, "runtime-instances", instanceId, "home", ".local", "share", "opencode");
   mkdirSync(directory, { recursive: true });
-  writeFileSync(path.join(directory, "auth.json"), JSON.stringify({ fixture: { type: "api", key: "test-key" } }));
+  writeFileSync(path.join(directory, "opencode.db"), "fixture-sqlite-credential");
 }
 
 async function fixture(t: TestContext) {
@@ -66,7 +66,12 @@ async function fixture(t: TestContext) {
   const executablePath = writeProviderExecutable(
     path.join(root, "provider"),
     `
-const readline = require("node:readline"), net = require("node:net");
+const fs = require("node:fs"), path = require("node:path"), readline = require("node:readline"), net = require("node:net");
+if (process.argv[2] === "--standalone" && process.argv[3] === "auth" && process.argv[4] === "list") {
+  const db = path.join(process.env.HOME || "", ".local", "share", "opencode", "opencode.db");
+  console.log(fs.existsSync(db) ? "Fixture  API key  stored" : "No authenticated integrations");
+  process.exit(0);
+}
 readline.createInterface({input:process.stdin}).on("line", line => {
   const m=JSON.parse(line), reply=result=>console.log(JSON.stringify({jsonrpc:"2.0",id:m.id,result}));
   if(m.method === "initialize") return reply({authMethods:[]});

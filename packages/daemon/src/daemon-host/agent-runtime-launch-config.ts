@@ -542,7 +542,7 @@ export async function providerSubscriptionReadiness(
           timeoutMs: declaration.auth.subscriptionProbeTimeoutMs,
           captureOutput: true,
         });
-        return new RegExp(probe.readyPattern, "u").test(output)
+        return new RegExp(probe.readyPattern, "mu").test(output)
           ? available("metadata")
           : unavailable("runtime_subscription_required", hint);
       }
