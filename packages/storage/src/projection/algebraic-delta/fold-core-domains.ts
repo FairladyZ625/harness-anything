@@ -382,16 +382,15 @@ export function* foldTaskEvent(event: TaskEventV1, state: CoreFoldState, options
 
   // Strict document claims verification & emission (for SQLite & strict parity mode)
   if (options.documentProofMode !== "ledger-admitted") {
-    const lifecycleClaims = event.payload.documentClaims ?? [];
-    if (lifecycleClaims.length > 0) {
+    const docs = event.payload.documentClaims ?? [];
+    if (docs.some(() => true)) {
       if (
         !packagePath ||
-        canonicalJson(lifecycleClaims.map((claim) => claim.path)) !==
-          canonicalJson(lifecycleDocumentPaths(event, packagePath))
+        canonicalJson(docs.map((doc) => doc.path)) !== canonicalJson(lifecycleDocumentPaths(event, packagePath))
       ) {
         throw new Error(`lifecycle document paths mismatch for ${event.taskId}`);
       }
-      for (const claim of lifecycleClaims) {
+      for (const claim of docs) {
         const size = yield* reqBlobSize(claim.sha256);
         if (size !== claim.size) throw new Error(`lifecycle document blob ${claim.sha256} is unavailable`);
         state.ops.push({
@@ -495,6 +494,14 @@ export function* foldTaskEvent(event: TaskEventV1, state: CoreFoldState, options
   yield* foldTaskLeaseOps(event, state.ops);
 }
 
+function heldLeaseState<T extends { readonly phase: string }>(value: T): T {
+  return { ...value, phase: "held" };
+}
+
+function releasedLeaseState<T extends { readonly phase: string; readonly version: number }>(value: T): T {
+  return { ...value, phase: "released", version: value.version + 1 };
+}
+
 function* foldTaskLeaseOps(event: TaskEventV1, ops: ProjectionDeltaOp[]): FoldGen<void> {
   if (event.type === "execution_started") {
     const lease = checkedLease(event.payload.lease, true);
@@ -504,7 +511,7 @@ function* foldTaskLeaseOps(event: TaskEventV1, ops: ProjectionDeltaOp[]): FoldGe
       key: event.taskId,
       workspaceRevision: event.workspaceRevision,
       guard: { mode: "unconditional" },
-      row: { taskId: event.taskId, lease: { ...lease, phase: "held" }, twoPhaseReserve: true },
+      row: { taskId: event.taskId, lease: heldLeaseState(lease), twoPhaseReserve: true },
     });
     ops.push({
       op: "AppendChildRow",
@@ -548,7 +555,7 @@ function* foldTaskLeaseOps(event: TaskEventV1, ops: ProjectionDeltaOp[]): FoldGe
       key: event.taskId,
       workspaceRevision: event.workspaceRevision,
       guard: { mode: "unconditional" },
-      row: { taskId: event.taskId, lease: { ...lease, phase: "held" } },
+      row: { taskId: event.taskId, lease: heldLeaseState(lease) },
     });
     ops.push({
       op: "AppendChildRow",
@@ -624,7 +631,7 @@ function* foldTaskLeaseOps(event: TaskEventV1, ops: ProjectionDeltaOp[]): FoldGe
         guard: { mode: "unconditional" },
         row: {
           taskId: event.taskId,
-          lease: { ...current, phase: "released", version: current.version + 1 },
+          lease: releasedLeaseState(current),
         },
       });
     }

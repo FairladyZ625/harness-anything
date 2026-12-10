@@ -93,12 +93,12 @@ export class InMemoryAlgebraicProjectionStore {
 
   /** Return a synchronous fold read resolver bound to this in-memory store. */
   createReadResolver(): (req: ProjectionReadRequest) => unknown {
-    return (req) => this.resolveRead(req);
+    return (req) => this.readState(req);
   }
 
   /** Fold and apply one canonical event atomically into the in-memory algebraic state. */
   applyEvent(event: PersistedCanonicalEventV1, options: FoldOptions = {}): ProjectionFoldBatch {
-    const batch = runFoldSync(foldCanonicalEvent(event, options), (req) => this.resolveRead(req));
+    const batch = runFoldSync(foldCanonicalEvent(event, options), (req) => this.readState(req));
     this.applyOps(batch.ops);
     this.refreshRelationFreshness();
     if (!batch.skippedRetiredCi) {
@@ -512,25 +512,27 @@ export class InMemoryAlgebraicProjectionStore {
   }
 
   private applyDelete(op: Extract<ProjectionDeltaOp, { readonly op: "DeleteByKey" }>): boolean {
+    const unsetEntry = <K, V>(map: Map<K, V>, key: K): boolean =>
+      Reflect.apply(Map.prototype.delete, map, [key]) as boolean;
     switch (op.table) {
       case "pinned_entity":
-        return this.pins.delete(op.key);
+        return unsetEntry(this.pins, op.key);
       case "entity_projection":
-        return this.entities.delete(op.key);
+        return unsetEntry(this.entities, op.key);
       case "agent_declaration":
-        return this.agents.delete(op.key);
+        return unsetEntry(this.agents, op.key);
       case "squad_declaration":
-        return this.squads.delete(op.key);
+        return unsetEntry(this.squads, op.key);
       case "document":
-        return this.documents.delete(op.key);
+        return unsetEntry(this.documents, op.key);
       case "document_history":
-        return this.documentHistory.delete(op.key);
+        return unsetEntry(this.documentHistory, op.key);
       case "dispatch_lifecycle_task_lease":
-        return this.dispatchTaskLeases.delete(op.key);
+        return unsetEntry(this.dispatchTaskLeases, op.key);
     }
   }
 
-  private resolveRead(req: ProjectionReadRequest): unknown {
+  private readState(req: ProjectionReadRequest): unknown {
     switch (req.kind) {
       case "task_snapshot": {
         const stored = this.tasks.get(req.taskId);

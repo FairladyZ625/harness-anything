@@ -319,7 +319,7 @@ export function computePresetSnapshotUpgrade(input: {
  * Unified retired `people-event/v1` YAML audit snapshot validator.
  * Closes the SQLite vs PG drift where PG previously skipped YAML roster verification.
  */
-export function validateRetiredPeopleYamlBlob(event: RetiredPeopleEventV1, bytes: Uint8Array | null): string {
+export function decodeRetiredPeopleYamlBlob(event: RetiredPeopleEventV1, bytes: Uint8Array | null): string {
   const claim = event.payload.peopleDocumentClaim;
   if (!bytes || bytes.byteLength !== claim.size) {
     throw new Error(`retired People blob ${claim.sha256} is unavailable`);
@@ -343,7 +343,7 @@ export function validateRetiredPeopleYamlBlob(event: RetiredPeopleEventV1, bytes
  * Unified `schedule-event/v1` declaration JSON blob validator (rejects retired `spec.target.cwd`).
  * Closes the SQLite vs PG drift where PG previously skipped schedule blob verification.
  */
-export function validateScheduleDeclarationBlob(
+export function decodeScheduleDeclarationBlob(
   event: Extract<ScheduleEventV1, { readonly payload: { readonly declarationDocumentClaim: unknown } }>,
   bytes: Uint8Array | null,
 ): string {

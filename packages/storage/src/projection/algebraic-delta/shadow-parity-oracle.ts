@@ -1212,12 +1212,11 @@ export function diffCanonicalProjections(
   return diffs;
 }
 
-/** Fail-closed parity assertion requiring 100.0000% byte-identical projection digests and rows. */
-export function assertZeroProjectionDiff(
+function compareProjectionOrThrow(
   left: CanonicalProjectionSnapshot,
   right: CanonicalProjectionSnapshot,
   label: string,
-  tables: readonly CanonicalProjectionTableName[] = CANONICAL_PROJECTION_TABLES,
+  tables: readonly CanonicalProjectionTableName[],
 ): ProjectionParityDigest {
   const diffs = diffCanonicalProjections(left, right, tables);
   if (diffs.length > 0) {
@@ -1248,6 +1247,16 @@ export function assertZeroProjectionDiff(
     );
   }
   return leftDigest;
+}
+
+/** Fail-closed parity assertion requiring 100.0000% byte-identical projection digests and rows. */
+export function assertZeroProjectionDiff(
+  left: CanonicalProjectionSnapshot,
+  right: CanonicalProjectionSnapshot,
+  label: string,
+  tables: readonly CanonicalProjectionTableName[] = CANONICAL_PROJECTION_TABLES,
+): ProjectionParityDigest {
+  return compareProjectionOrThrow(left, right, label, tables);
 }
 
 /**

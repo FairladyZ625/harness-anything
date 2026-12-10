@@ -753,9 +753,6 @@ test("Golden Replay Shadow Parity Oracle: 100.0000% zero-diff digest parity acro
       [...rows].map((r) => (typeof r.snapshot === "string" ? JSON.parse(r.snapshot) : r.snapshot));
     const incSnapDigest = projectionStateDigest(toSnapshots(pgInc.state.taskSnapshots.values()));
     const rebSnapDigest = projectionStateDigest(toSnapshots(pgReb.state.taskSnapshots.values()));
-    const sqliteSnapDigest = projectionStateDigest(
-      Object.values(sqliteSnapshot.taskSnapshots).map((r) => (r as { readonly snapshot: never }).snapshot),
-    );
     assert.equal(incSnapDigest, rebSnapDigest, "PG incremental vs rebuild projectionStateDigest must match");
     assert.equal(rebMeta?.state_digest, rebSnapDigest, "PG rebuild meta state_digest must match projectionStateDigest");
     assert.equal(

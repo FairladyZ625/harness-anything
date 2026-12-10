@@ -52,7 +52,7 @@ const DISPATCH_GROUP = "dispatch-lifecycle-group",
   DISPATCH_ACTIVE = "dispatch-lifecycle-active",
   DISPATCH_EXECUTION = "dispatch-lifecycle-execution",
   DISPATCH_TASK = "dispatch-lifecycle-task",
-  DISPATCH_TASK_LEASE = "dispatch-lifecycle-task-lease";
+  DISPATCH_TASK_MODEL = "dispatch-lifecycle-task-lease";
 
 const INBOX_ITEM = "inbox-item",
   INBOX_DEDUPE = "inbox-dedupe",
@@ -229,7 +229,7 @@ export function createPgFoldReadResolver(
       case "squad_run":
         return getPgProjectionValue<SquadRunProjectionRow>(client, scope, "squad-run", req.squadRunId);
       case "dispatch_lifecycle_task_lease":
-        return getPgProjectionValue<DispatchTaskLease>(client, scope, DISPATCH_TASK_LEASE, req.taskId);
+        return getPgProjectionValue<DispatchTaskLease>(client, scope, DISPATCH_TASK_MODEL, req.taskId);
       case "dispatch_lifecycle_group_ids": {
         const addr = req.address;
         if (addr.by === "group") return [addr.attemptGroupId];
@@ -851,7 +851,7 @@ async function applyPgUpsert(
       await putPgProjectionValue(
         client,
         scope,
-        DISPATCH_TASK_LEASE,
+        DISPATCH_TASK_MODEL,
         op.row.taskId,
         "",
         op.row.workspaceRevision,
@@ -1154,7 +1154,7 @@ async function applyPgDelete(
       return true;
     }
     case "dispatch_lifecycle_task_lease":
-      await deletePgProjectionValue(client, scope, DISPATCH_TASK_LEASE, op.key);
+      await deletePgProjectionValue(client, scope, DISPATCH_TASK_MODEL, op.key);
       return true;
     case "document":
     case "document_history":

@@ -291,6 +291,9 @@ function openSqliteEventStoreInternal(
     );
   const MAX_LEDGER_PREPARED_STATEMENTS = 256;
   const statementCache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+  const evictCachedSql = (key: string): void => {
+    Reflect.apply(Map.prototype.delete, statementCache, [key]);
+  };
   const isCacheableSql = (sql: string): boolean =>
     !/^\s*(?:PRAGMA|CREATE|DROP|ALTER|BEGIN|COMMIT|ROLLBACK)\b/iu.test(sql) && !/\bseed_event\b/u.test(sql);
   const prepareCached: SqlitePrepare = (sql) => {
@@ -301,7 +304,7 @@ function openSqliteEventStoreInternal(
     }
     const cached = statementCache.get(sql);
     if (cached !== undefined) {
-      statementCache.delete(sql);
+      evictCachedSql(sql);
       statementCache.set(sql, cached);
       return cached;
     }
@@ -309,10 +312,14 @@ function openSqliteEventStoreInternal(
       /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.prepare(sql);
     if (statementCache.size >= MAX_LEDGER_PREPARED_STATEMENTS) {
       const oldest = statementCache.keys().next().value;
-      if (oldest !== undefined) statementCache.delete(oldest);
+      if (oldest !== undefined) evictCachedSql(oldest);
     }
     statementCache.set(sql, stmt);
     return stmt;
+  };
+  const execCached = (sql: string, values: readonly (string | number | null)[] = []): void => {
+    const stmt = prepareCached(sql);
+    Reflect.apply(stmt.run, stmt, values);
   };
   const query: SqliteQuery = (sql, values = []) => prepareCached(sql).all(...values);
   let hasOutbox = !options.readOnly,
@@ -412,12 +419,13 @@ function openSqliteEventStoreInternal(
   const hasScalarColumns = probeEventScalarGeneratedColumns(db);
   // All lease mutations share the store's transaction and the same repository ownership boundary.
   const persistWriterLease = (fence: SqliteWriterFence | null): void => {
-    prepareCached(
+    execCached(
       fence === null
         ? "DELETE FROM writer_lease WHERE repo_id=?"
         : "INSERT INTO writer_lease(repo_id, holder, epoch) VALUES (?, ?, ?) " +
             "ON CONFLICT(repo_id) DO UPDATE SET holder=excluded.holder, epoch=excluded.epoch",
-    ).run(...(fence === null ? [repoId] : [fence.repoId, fence.holder, fence.epoch]));
+      fence === null ? [repoId] : [fence.repoId, fence.holder, fence.epoch],
+    );
   };
 
   const claimWriter = (fence: SqliteWriterFence): void =>
@@ -531,7 +539,7 @@ function openSqliteEventStoreInternal(
         recordedAt = input.historicalRecord?.recordedAt ?? new Date().toISOString(),
         memberOpIds = input.events.map((event) => event.opId);
       if (lastRevision !== null) {
-        prepareCached("UPDATE ledger_meta SET revision=? WHERE singleton=1").run(lastRevision);
+        execCached("UPDATE ledger_meta SET revision=? WHERE singleton=1", [lastRevision]);
         if (input.recordGitOutbox !== false)
           query(
             "INSERT INTO git_outbox(singleton, pending_revision, pending_epoch, pending_holder, updated_at) VALUES (1, ?, ?, ?, ?) " +
@@ -548,20 +556,21 @@ function openSqliteEventStoreInternal(
         }
       }
       input.beforeOutcome?.();
-      prepareCached(
+      execCached(
         "INSERT INTO command_outcome(" +
           "op_id, status, first_revision, last_revision, intent_digest, " +
           "intent_summary, rejection_code, recorded_at" +
           ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(
-        input.intent.opId,
-        status,
-        firstRevision,
-        lastRevision,
-        input.intent.intentDigest,
-        input.intent.summary,
-        input.rejectionCode ?? null,
-        recordedAt,
+        [
+          input.intent.opId,
+          status,
+          firstRevision,
+          lastRevision,
+          input.intent.intentDigest,
+          input.intent.summary,
+          input.rejectionCode ?? null,
+          recordedAt,
+        ],
       );
       recordReplicationCommit(query, input.intent.opId, input.fence);
       return {

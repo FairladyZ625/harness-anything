@@ -738,11 +738,10 @@ function applySqliteUpsert(
         | { readonly rowid: number }
         | undefined;
       if (row) {
-        prepareQuery(db, "DELETE FROM kb_fts WHERE rowid = ?").run(row.rowid);
-        prepareQuery(
+        runSql(db, "DELETE FROM kb_fts WHERE rowid = ?", row.rowid);
+        runSql(
           db,
           "INSERT INTO kb_fts(rowid, doc_id, title, aliases, summary, body) VALUES (?, ?, ?, ?, ?, ?)",
-        ).run(
           row.rowid,
           rec.docId,
           prepareKbSearchText(rec.manifest.title),

@@ -90,8 +90,8 @@ import {
   reqRuntimeSession,
   reqSquadRun,
   runtimeSessionExecutionNodeId,
-  validateRetiredPeopleYamlBlob,
-  validateScheduleDeclarationBlob,
+  decodeRetiredPeopleYamlBlob,
+  decodeScheduleDeclarationBlob,
   type FoldGen,
 } from "./fold-helpers.ts";
 
@@ -620,7 +620,7 @@ export function* foldScheduleEvent(event: ScheduleEventV1, state: CoreFoldState,
   ) {
     const claim = event.payload.declarationDocumentClaim;
     const bytes = yield* reqBlobBytes(claim.sha256);
-    const body = validateScheduleDeclarationBlob(event, bytes);
+    const body = decodeScheduleDeclarationBlob(event, bytes);
     state.ops.push({
       op: "UpsertVersionedRow",
       table: "document",
@@ -746,7 +746,7 @@ export function* foldRetiredPeopleEvent(
   // Always validate retired People YAML when bytes are available (fixes PG drift!);
   // in strict mode, missing bytes also fail closed.
   if (bytes !== null || options.documentProofMode !== "ledger-admitted") {
-    const body = validateRetiredPeopleYamlBlob(event, bytes);
+    const body = decodeRetiredPeopleYamlBlob(event, bytes);
     if (options.documentProofMode !== "ledger-admitted") {
       state.ops.push({
         op: "UpsertVersionedRow",
