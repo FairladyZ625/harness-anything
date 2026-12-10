@@ -9,7 +9,7 @@ import { makeTaskEventReader, openFleetStorage } from "@harness-anything/storage
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
 import { fleetReplicationFixture, replicationRepoId, waitForState } from "./fleet-replication.fixture.ts";
 import { runFleetReplicaSync } from "../src/daemon-host/fleet/replica-sync.ts";
-import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
+import { readReplicaGeneration, replicaQuarantinePresent } from "../src/fleet-sync/fleet/replica-generation.ts";
 import {
   applyFleetMirrorCut,
   locateFleetMirrorView,
@@ -305,12 +305,15 @@ for (const { gitFollower, materialize } of [
         const revokedFile = path.join(restarted.workspaceRoot, "harness/notes/pg.md");
         writeFileSync(revokedFile, "local edit of revoked content\n");
         fixture.owners.keycloak.revoke("person-owner", replicationRepoId, ["repository-read"]);
+        const reportedDenial = () =>
+          failures.some((error) => (error as { code?: string }).code === "authorization_denied");
         await waitForState(
-          () => readReplicaGeneration(restarted.viewDir) === null && !existsSync(revokedFile),
-          "live permission narrowing removes generation and authored files",
+          () => replicaQuarantinePresent(restarted.viewDir) && !existsSync(revokedFile) && reportedDenial(),
+          "live permission narrowing locks the generation, withdraws authored files and reports the denial",
           60_000,
         );
-        assert.ok(failures.some((error) => (error as { code?: string }).code === "authorization_denied"));
+        assert.throws(() => readReplicaGeneration(restarted.viewDir), { code: "authorization_denied" });
+        assert.ok(reportedDenial());
         console.log("PG_EDGE restart=converged disconnect=chased permissionNarrowing=filesWithdrawn");
       } finally {
         await Promise.all(streams.map((stream) => stream.stop()));

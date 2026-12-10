@@ -5,7 +5,7 @@ import type { CenterMovedDetails } from "@harness-anything/storage";
 import { runDaemonRetry } from "../daemon-retry.ts";
 import { deterministicReplicaConfirmFailure } from "../runtime-recovery-watch.ts";
 import { runFleetReplicaStream, type FleetReplicaStreamOptions } from "./peer.ts";
-import { readReplicaGeneration } from "../../fleet-sync/fleet/replica-generation.ts";
+import { readReplicaGeneration, replicaQuarantinePresent } from "../../fleet-sync/fleet/replica-generation.ts";
 import { recordReplicaHealth, replicaFailure } from "../../fleet-sync/fleet/replica-health.ts";
 import {
   isDeterministicReplicaFailure,
@@ -201,7 +201,8 @@ export function waitForFleetReplicaSequence(
     stream = streams.get(key);
   if (!stream) return Promise.reject(new FleetReplicaStreamDownError("replica stream is not running"));
   if (!options.requireStreamConfirmation) {
-    const current = readReplicaGeneration(`${options.viewRoot}/repos/${options.repoId}/views/${options.nodeId}`);
+    const viewDir = `${options.viewRoot}/repos/${options.repoId}/views/${options.nodeId}`;
+    const current = replicaQuarantinePresent(viewDir) ? null : readReplicaGeneration(viewDir);
     if (current && current.metadata.position.sequence >= sequence) return Promise.resolve();
   }
   nudgeSleepingStreamForSequence(stream, sequence);
@@ -237,7 +238,8 @@ export function waitForFleetReplicaRevision(
   revision: number,
   signal?: AbortSignal,
 ): Promise<void> {
-  const current = readReplicaGeneration(`${options.viewRoot}/repos/${options.repoId}/views/${options.nodeId}`);
+  const viewDir = `${options.viewRoot}/repos/${options.repoId}/views/${options.nodeId}`;
+  const current = replicaQuarantinePresent(viewDir) ? null : readReplicaGeneration(viewDir);
   if (signal?.aborted) return Promise.reject(signal.reason);
   const key = syncKey(options),
     stream = streams.get(key);
@@ -276,7 +278,7 @@ export function waitForFleetReplicaReady(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const viewDir = `${options.viewRoot}/repos/${options.repoId}/views/${options.nodeId}`;
-  if (readReplicaGeneration(viewDir)) return Promise.resolve(true);
+  if (!replicaQuarantinePresent(viewDir) && readReplicaGeneration(viewDir)) return Promise.resolve(true);
   if (signal?.aborted) return Promise.reject(signal.reason);
   const key = syncKey(options),
     stream = streams.get(key);

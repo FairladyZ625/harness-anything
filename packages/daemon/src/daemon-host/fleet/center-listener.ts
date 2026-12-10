@@ -1823,7 +1823,13 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
     removeNode: (nodeId) => {
       nodeAdmission.remove(nodeId);
       versionWarnings.delete(nodeId);
-      for (const socket of sessions.get(nodeId) ?? []) socket.destroy();
+      const notified = new Set<TLSSocket>();
+      for (const [key, owner] of replicationOwners) {
+        if (key.split("\0", 1)[0] !== nodeId) continue;
+        owner.sendRetirementNotice();
+        notified.add(owner.socket);
+      }
+      for (const socket of sessions.get(nodeId) ?? []) if (!notified.has(socket)) socket.destroy();
       sessions.delete(nodeId);
       options.onNodeDisconnected?.(nodeId);
       replicationSlots.removeNode(nodeId);

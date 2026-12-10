@@ -109,6 +109,8 @@ export interface ReplicationTarget {
   readonly changedPaths?: (paths: readonly string[]) => void;
   readonly reset?: () => Promise<void>;
   readonly revoke?: () => Promise<void>;
+  readonly quarantine?: () => void;
+  readonly restore?: () => void;
 }
 
 const SNAPSHOT_TRANSFER_FLUSH_BYTES = 4 * 1024 * 1024;
@@ -440,7 +442,33 @@ export async function runWalReceiver(input: {
   readonly refreshAccessToken?: () => Promise<string | undefined>;
 }): Promise<void> {
   let frameSize: number | null = null;
-  const { peer, target, signal } = input;
+  let handshakeAccepted = false;
+  const { target, signal } = input;
+  const snapshotsRoot = path.join(input.directory, "snapshots");
+  const peer: ReplicationPeer = {
+    send: (frame) => input.peer.send(frame),
+    receive: async (receiveSignal) => {
+      const frame = await input.peer.receive(receiveSignal);
+      if ((frame.type === "replica.reject" || frame.type === "replica.failure") && frame.code === "node_retired") {
+        await target.revoke?.();
+        throw new ReplicationError(frame.message, frame.code);
+      }
+      if (
+        (frame.type === "replica.resync" && frame.reason === "authorization_denied") ||
+        ((frame.type === "replica.reject" || frame.type === "replica.failure") && frame.code === "authorization_denied")
+      ) {
+        if (!input.resumeOnly || handshakeAccepted) {
+          target.quarantine?.();
+        }
+        await clearStagedSnapshots(snapshotsRoot);
+        throw new ReplicationError(
+          "authorization_denied: The node owner may not read this repository.",
+          "authorization_denied",
+        );
+      }
+      return frame;
+    },
+  };
   const healthViewDir = path.basename(input.directory) === "staging" ? path.dirname(input.directory) : null;
   let lastProgressFlushAtMs = 0;
   let lastProgressFlushBytes = 0;
@@ -474,7 +502,6 @@ export async function runWalReceiver(input: {
     return failure;
   };
   try {
-    const snapshotsRoot = path.join(input.directory, "snapshots");
     const initialPosition = target.position();
     if (input.resumeOnly && initialPosition === null)
       throw new ReplicationError("Repoint requires an existing replica position.", "replication_resume_unavailable");
@@ -499,25 +526,9 @@ export async function runWalReceiver(input: {
       ],
       ...(stagedResume ? { resumeSnapshot: { snapshotId: stagedResume.snapshotId, offset: stagedResume.offset } } : {}),
     });
-    const rejectUnauthorizedRead = async (): Promise<never> => {
-      await clearStagedSnapshots(snapshotsRoot);
-      await target.reset?.();
-      await target.revoke?.();
-      throw new ReplicationError(
-        "authorization_denied: The node owner may not read this repository.",
-        "authorization_denied",
-      );
-    };
     const handshake = await peer.receive(signal);
     if (handshake.type === "replica.reject")
       throw new ReplicationError(handshake.message, handshake.code, handshake.centerMoved);
-    if (handshake.type === "replica.resync" && handshake.reason === "authorization_denied") {
-      if (!input.resumeOnly) await rejectUnauthorizedRead();
-      throw new ReplicationError(
-        "authorization_denied: The replacement center denied repository-read for this node.",
-        "authorization_denied",
-      );
-    }
     if (handshake.type !== "replica.accept")
       throw new ReplicationError("replication handshake acceptance required", "replica_protocol_error");
     if (handshake.taskEventShapeVersion > TASK_EVENT_SHAPE_COMPAT_VERSION)
@@ -525,6 +536,8 @@ export async function runWalReceiver(input: {
         new Error(`Center requires task event shape ${handshake.taskEventShapeVersion}; upgrade this edge.`),
         { code: "edge_upgrade_required" },
       );
+    handshakeAccepted = true;
+    target.restore?.();
     const supportsTokenRefresh = handshake.capabilities?.includes(REPLICA_TOKEN_REFRESH_CAPABILITY) ?? false;
     const reportFailure = async (error: unknown): Promise<void> => {
       const failure = contextualize(error) as Error & { code?: unknown };
@@ -694,9 +707,6 @@ export async function runWalReceiver(input: {
         throw new ReplicationError("Repoint requires incremental replication.", "replication_resume_unavailable");
       if (frame.type === "replica.commit" || frame.type === "replica.backup") frameSize = frame.size;
       if (frame.type === "replica.resync") {
-        // A denied replica is withdrawn and the stream fails: the owner and doctor see the denial, and
-        // the reconnect loop re-admits the replica once the grant returns.
-        if (frame.reason === "authorization_denied") await rejectUnauthorizedRead();
         await clearStagedSnapshots(snapshotsRoot);
         await target.reset?.();
         continue;

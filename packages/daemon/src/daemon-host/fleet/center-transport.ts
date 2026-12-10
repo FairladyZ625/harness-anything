@@ -136,6 +136,7 @@ export interface ReplicationOwnerEntry {
   readonly socket: TLSSocket;
   readonly daemonInstanceId?: string;
   readonly evict: (reason: string) => void;
+  readonly sendRetirementNotice: () => void;
   readonly probeLiveness: (timeoutMs: number) => Promise<boolean>;
 }
 
@@ -568,6 +569,18 @@ export async function serve(
         const err = new FleetFault("replica_connection_evicted", reason, true);
         disconnected.abort(err);
         socket.destroy(err);
+      },
+      sendRetirementNotice: () => {
+        if (socket.destroyed || replicationSuperseded) return;
+        replicationSuperseded = true;
+        const error = new FleetFault("node_retired", "Node admission was revoked.");
+        const terminal = serializeReplicationFrame({
+          type: "replica.failure",
+          code: error.code,
+          message: error.message,
+        });
+        socket.end(terminal);
+        disconnected.abort(error);
       },
       probeLiveness: (timeoutMs) => {
         if (activeReplicationProbe) return activeReplicationProbe;

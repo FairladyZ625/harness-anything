@@ -25,6 +25,12 @@ import {
   installReplicaGeneration,
   scheduleReplicaContentObjectCollection,
   readReplicaGeneration,
+  clearReplicaQuarantine,
+  collectExpiredQuarantinedReplica,
+  quarantineReplicaView,
+  removeStagingDirectory,
+  replicaQuarantinePresent,
+  replicaSharedObjectRoot,
   replicaGenerationReaders,
   revokeReplicaView,
   updateReplicaGenerationPosition,
@@ -230,6 +236,11 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
   const viewRoot = path.join(options.viewRoot, "repos", options.repoId, "views", options.nodeId),
     generations = replicaGenerationReaders(viewRoot),
     signal = options.signal ?? new AbortController().signal;
+  await collectExpiredQuarantinedReplica(viewRoot);
+  const quarantine = () => {
+    quarantineReplicaView(viewRoot);
+    options.onRevoked?.();
+  };
   const socket = await peerSocket(options),
     decoder = new ReplicationDecoder(),
     queue: ReplicationFrame[] = [],
@@ -374,6 +385,10 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         );
       });
     } catch (helloError) {
+      if (helloError instanceof FleetRemoteError && helloError.code === "authorization_denied") {
+        quarantine();
+        throw helloError;
+      }
       if (tokenOutcome.failed && !(helloError instanceof FleetRemoteError && helloError.code === "CENTER_MOVED"))
         throw tokenOutcome.error;
       throw helloError;
@@ -382,7 +397,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     // leaves superseded generations behind.
     await generations.discardStaging();
     await generations.collect();
-    const current = readReplicaGeneration(viewRoot);
+    const current = generations.retainedGeneration();
     opened = current ? openWalReceiverGeneration(current) : null;
     const target = {
       generationsDir: path.join(viewRoot, "generations"),
@@ -439,10 +454,23 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         await prior?.close();
         await generations.discardStaging({ preserveResumable: false });
       },
+      quarantine,
+      restore: () => {
+        if (replicaQuarantinePresent(viewRoot)) {
+          clearReplicaQuarantine(viewRoot);
+          pendingChangedPaths = null;
+        }
+      },
       revoke: async () => {
         revokeReplicaView(viewRoot);
+        clearReplicaQuarantine(viewRoot);
         options.onRevoked?.();
+        const prior = opened;
+        opened = null;
+        await prior?.close();
+        await generations.discardStaging({ preserveResumable: false });
         await generations.collect();
+        if (!generations.hasPins()) await removeStagingDirectory(replicaSharedObjectRoot(viewRoot));
       },
     };
     const replicationPeer: ReplicationPeer = {

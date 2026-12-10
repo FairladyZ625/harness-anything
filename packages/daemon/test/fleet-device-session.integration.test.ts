@@ -2,14 +2,12 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
-import { openPeer, readFleetLoginAuthorityClient } from "../src/daemon-host/fleet/peer.ts";
+import { openPeer, readFleetLoginAuthorityClient, runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
 import { AUTHORITY_CLIENT_ID_FIELD } from "../src/daemon-host/authorization-provider.ts";
 import { readEdgeRepository, withEdgeReadModel } from "../src/daemon-host/fleet-edge-task-read.ts";
 import { fleetFixture, replicaQuota } from "./fleet-tls-session.fixture.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
-
-const isReadDenied = (viewDir: string): boolean => readReplicaGeneration(viewDir) === null;
 
 // dec_F01770FD0DCF72683B7C4C7A47: the same TLS connection rechecks a user's device session.
 test("Fleet reader frames require an active owner session on every request", { timeout: 60_000 }, async (t) => {
@@ -59,32 +57,33 @@ test("device session failures preserve the admitted replica while repository rev
     viewDir = path.join(viewRoot, "repos", repoId, "views", nodeId);
   const deviceToken = await fixture.owners.readAccessToken(nodeId)();
   let token: string | undefined = deviceToken;
-  const pull = () =>
-    catchUpReplica({
-      port: center.port,
-      ca: fixture.cert,
-      servername: "localhost",
-      nodeId,
-      credential: "machine-secret",
-      repoId,
-      viewRoot,
-      diskQuotaBytes: replicaQuota,
-      readAccessToken: async () => token,
-    });
+  const stream = {
+    port: center.port,
+    ca: fixture.cert,
+    servername: "localhost",
+    nodeId,
+    credential: "machine-secret",
+    repoId,
+    viewRoot,
+    diskQuotaBytes: replicaQuota,
+    readAccessToken: async () => token,
+  };
+  const pull = () => catchUpReplica(stream);
   const local = (principalId = "person-owner") =>
     withEdgeReadModel({ viewRoot, repoId, nodeId, principalId }, (projection) => {
       assert.ok(projection.read(taskId).snapshot.task);
       return { outcome: "applied" };
     });
   await pull();
-  assert.equal(isReadDenied(viewDir), false);
+  const original = readReplicaGeneration(viewDir);
+  assert.ok(original);
   token = undefined;
   await assert.rejects(pull(), { code: "authentication_required" });
-  assert.equal(isReadDenied(viewDir), false);
+  assert.equal(readReplicaGeneration(viewDir)?.id, original.id);
   token = deviceToken;
   fixture.owners.keycloak.endInteractiveSession(deviceToken);
   await assert.rejects(pull(), { code: "human_confirmation_required" });
-  assert.equal(isReadDenied(viewDir), false);
+  assert.equal(readReplicaGeneration(viewDir)?.id, original.id);
   assert.throws(() => local("person-other"), { code: "authorization_denied" });
   fixture.owners.keycloak.interactiveSession("person-owner", nodeId, fixture.owners.url, deviceToken);
   // Restored device approval can read its admitted cut without a network round trip.
@@ -99,12 +98,13 @@ test("device session failures preserve the admitted replica while repository rev
     );
   assert.equal((await offlineRead()).outcome, "applied");
   fixture.owners.keycloak.revoke("person-owner", repoId, ["repository-read"]);
-  await assert.rejects(pull(), { code: "authorization_denied" });
-  assert.equal(isReadDenied(viewDir), true);
-  await assert.rejects(offlineRead(), { code: "replica_unavailable" });
+  await assert.rejects(runFleetReplicaStream(stream), { code: "authorization_denied" });
+  assert.throws(() => readReplicaGeneration(viewDir), { code: "authorization_denied" });
+  await assert.rejects(offlineRead(), { code: "authorization_denied" });
   fixture.owners.keycloak.permit("person-owner", repoId, ["repository-read"]);
-  await assert.rejects(offlineRead(), { code: "replica_unavailable" });
+  await assert.rejects(offlineRead(), { code: "authorization_denied" });
   await pull();
+  assert.equal(readReplicaGeneration(viewDir)?.id, original.id);
   assert.equal((await offlineRead()).outcome, "applied");
 });
 

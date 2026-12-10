@@ -6,12 +6,14 @@ import path from "node:path";
 import { consumeKnownError } from "@harness-anything/kernel";
 import {
   listLedgerClaimedContentObjects,
+  removeFileDurably,
   sha256File,
   syncDirectory,
   writeFileDurably,
 } from "@harness-anything/storage";
 import type { BaseBackupMetadata } from "@harness-anything/storage";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "@harness-anything/storage";
+import { ReplicationError } from "./protocol.ts";
 
 export interface ReplicaGeneration {
   readonly id: string;
@@ -21,6 +23,15 @@ export interface ReplicaGeneration {
   readonly contentObjectRoot?: string;
   readonly metadata: BaseBackupMetadata;
 }
+
+export interface ReplicaQuarantine {
+  readonly schema: "fleet-replica-quarantine/v1";
+  readonly quarantinedAt: string;
+  readonly reason: "authorization_denied";
+}
+
+const REPLICA_QUARANTINE_FILE = ".quarantine.json";
+const DEFAULT_QUARANTINE_GRACE_MS = 24 * 60 * 60 * 1000;
 
 export function replicaSharedObjectRoot(root: string): string {
   return path.join(root, "objects", "sha256");
@@ -105,11 +116,64 @@ const isGenerationPointer = (value: unknown): value is { id: string; metadata: B
     (value as { metadata?: { schema?: unknown } | null }).metadata?.schema === "fleet-basebackup/v4");
 
 /** A pointer of any other shape (the retired cut/pull replica's current.json) names no generation. */
-export function readReplicaGeneration(root: string): ReplicaGeneration | null {
+function readRetainedGeneration(root: string): ReplicaGeneration | null {
   const pointer = path.join(root, "current.json");
   if (!existsSync(pointer)) return null;
   const current: unknown = JSON.parse(readFileSync(pointer, "utf8"));
   return isGenerationPointer(current) ? replicaGenerationAt(root, current.id, current.metadata) : null;
+}
+
+export function readReplicaGeneration(root: string): ReplicaGeneration | null {
+  requireReplicaRead(root);
+  return readRetainedGeneration(root);
+}
+
+export function replicaQuarantinePresent(root: string): boolean {
+  return existsSync(path.join(root, REPLICA_QUARANTINE_FILE));
+}
+
+export function readReplicaQuarantine(root: string): ReplicaQuarantine | null {
+  if (!replicaQuarantinePresent(root)) return null;
+  return JSON.parse(readFileSync(path.join(root, REPLICA_QUARANTINE_FILE), "utf8")) as ReplicaQuarantine;
+}
+
+export function quarantineReplicaView(root: string, now = new Date()): void {
+  const marker = path.join(root, REPLICA_QUARANTINE_FILE);
+  if (existsSync(marker)) return;
+  /* @gate-identity state-store/task.replica-generation */ mkdirSync(root, { recursive: true });
+  writeFileDurably(
+    marker,
+    JSON.stringify({
+      schema: "fleet-replica-quarantine/v1",
+      quarantinedAt: now.toISOString(),
+      reason: "authorization_denied",
+    }),
+  );
+}
+
+export function clearReplicaQuarantine(root: string): void {
+  if (replicaQuarantinePresent(root)) removeFileDurably(path.join(root, REPLICA_QUARANTINE_FILE));
+}
+
+export async function collectExpiredQuarantinedReplica(
+  root: string,
+  options: { readonly graceMs?: number; readonly nowMs?: number } = {},
+): Promise<boolean> {
+  const quarantine = readReplicaQuarantine(root);
+  if (!quarantine) return false;
+  const graceMs = options.graceMs ?? DEFAULT_QUARANTINE_GRACE_MS;
+  if (!((options.nowMs ?? Date.now()) - Date.parse(quarantine.quarantinedAt) >= graceMs)) return false;
+  const readers = replicaGenerationReaders(root);
+  // A suspended read may still hold an SQLite handle or need the shared object tree.
+  // The next reconnect can retry after the last pin is released.
+  if (readers.hasPins()) return false;
+  revokeReplicaView(root);
+  await readers.collect();
+  await removeStagingDirectory(path.join(root, "generations"));
+  await removeStagingDirectory(path.join(root, ".deleting"));
+  await removeStagingDirectory(path.join(root, "staging"));
+  await removeStagingDirectory(replicaSharedObjectRoot(root));
+  return true;
 }
 
 // What the retired cut/pull replica kept in a view directory and in its repository directory.
@@ -129,7 +193,7 @@ const RETIRED_REPOSITORY_ENTRIES = [
   ".mirror-round.lock",
 ];
 
-/** A denied view stops answering at once; its generation files go with the next collect. */
+/** Withdraw the durable generation pointer before collecting its files. */
 export function revokeReplicaView(root: string): void {
   const pointer = path.join(root, "current.json");
   if (!existsSync(pointer)) return;
@@ -225,6 +289,11 @@ export function replicaGenerationReaders(root: string) {
   return readers;
 }
 
+export function requireReplicaRead(root: string): void {
+  if (replicaQuarantinePresent(root))
+    throw new ReplicationError("The local replica is quarantined.", "authorization_denied");
+}
+
 /** Runs a read against the current generation (null before the first install) while it is pinned. */
 export function withReplicaGeneration<T>(root: string, read: (generation: ReplicaGeneration | null) => T): T;
 export function withReplicaGeneration<T>(
@@ -235,11 +304,19 @@ export function withReplicaGeneration<T>(
   root: string,
   read: (generation: ReplicaGeneration | null) => T | Promise<T>,
 ): T | Promise<T> {
-  if (borrowedGeneration?.root === path.resolve(root)) return read(borrowedGeneration.generation);
+  requireReplicaRead(root);
+  if (borrowedGeneration?.root === path.resolve(root)) {
+    const result = read(borrowedGeneration.generation);
+    if (result instanceof Promise) return result.then((value) => (requireReplicaRead(root), value));
+    requireReplicaRead(root);
+    return result;
+  }
   const pin = replicaGenerationReaders(root).acquire();
   try {
     const result = read(pin?.generation ?? null);
-    if (result instanceof Promise) return result.finally(() => pin?.release());
+    if (result instanceof Promise)
+      return result.then((value) => (requireReplicaRead(root), value)).finally(() => pin?.release());
+    requireReplicaRead(root);
     pin?.release();
     return result;
   } catch (error) {
@@ -440,7 +517,7 @@ export async function collectReplicaContentObjectsInProcess(
   root: string,
   options?: { readonly graceMs?: number; readonly nowMs?: number },
 ): Promise<number> {
-  const current = readReplicaGeneration(root);
+  const current = readRetainedGeneration(root);
   if (current === null) return 0;
   const generations = path.join(root, "generations");
   const receiverStaging = path.join(root, "staging");
@@ -478,17 +555,17 @@ export async function collectReplicaContentObjectsInProcess(
 function createGenerationReaders(root: string) {
   const pins = new Map<string, number>();
   let pendingDeletion: Promise<void> = Promise.resolve();
-  const collect = (): void => {
-    const current = readReplicaGeneration(root),
+  const collect = (): Promise<void> => {
+    const current = readRetainedGeneration(root),
       directory = path.join(root, "generations");
-    if (!existsSync(directory)) return;
+    if (!existsSync(directory)) return pendingDeletion;
     // Staging belongs to an install in flight; only unpinned generations other than the published one
     // go (all of them once a revocation withdrew the pointer).
     const superseded = readdirSync(directory, { withFileTypes: true }).filter(
       (entry) =>
         entry.isDirectory() && entry.name !== current?.id && !entry.name.endsWith(".staging") && !pins.get(entry.name),
     );
-    if (superseded.length === 0) return;
+    if (superseded.length === 0) return pendingDeletion;
     // Move superseded generations out of the live namespace synchronously (O(1) rename), then
     // recursively unlink them asynchronously so cutover and pin release never block the event loop.
     const trashRoot = path.join(root, ".deleting");
@@ -505,6 +582,7 @@ function createGenerationReaders(root: string) {
     pendingDeletion = pendingDeletion.then(() =>
       Promise.all(pending.map((directoryPath) => removeStagingDirectory(directoryPath))).then(() => undefined),
     );
+    return pendingDeletion;
   };
   /**
    * Removes corrupt/unrecognized staging and retired cut/pull artifacts, while preserving valid
@@ -533,7 +611,7 @@ function createGenerationReaders(root: string) {
     await removeStagingDirectory(path.join(root, ".deleting"));
     // An edge upgraded in place still holds the retired layout under the same view path.
     const pointer = path.join(root, "current.json");
-    if (existsSync(pointer) && readReplicaGeneration(root) === null)
+    if (existsSync(pointer) && readRetainedGeneration(root) === null)
       await /* @gate-identity state-store/task.replica-generation */ rm(pointer, { force: true });
     for (const name of RETIRED_VIEW_ENTRIES)
       await /* @gate-identity state-store/task.replica-generation */ rm(path.join(root, name), {
@@ -548,6 +626,8 @@ function createGenerationReaders(root: string) {
       });
   };
   return {
+    hasPins: () => pins.size > 0,
+    retainedGeneration: () => readRetainedGeneration(root),
     acquire(): { readonly generation: ReplicaGeneration; readonly release: () => void } | null {
       const current = readReplicaGeneration(root);
       if (current === null) return null;
@@ -564,7 +644,7 @@ function createGenerationReaders(root: string) {
             return;
           }
           pins.delete(current.id);
-          if (readReplicaGeneration(root)?.id !== current.id) collect();
+          if (readRetainedGeneration(root)?.id !== current.id) void collect();
         },
       };
     },

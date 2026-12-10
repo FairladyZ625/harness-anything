@@ -9,6 +9,7 @@ import { localAuthFixture } from "./fleet-tls-session.fixture.ts";
 import { managedRbacSessionStore } from "@harness-anything/authorization/keycloak/managed-rbac-service";
 import { writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { locateFleetMirrorView } from "../src/daemon-host/fleet-edge-mirror.ts";
+import { runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
 import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { catchUpReplica } from "./replica-catch-up.fixture.ts";
 
@@ -209,7 +210,7 @@ test("same repository pulls keep per-node authorization metadata independent", {
   assert.notDeepEqual(one.readerProfile, two.readerProfile);
   f.owners.keycloak.revoke("person-one", "lease-repo", ["repository-read"]);
   await assert.rejects(
-    catchUpReplica({
+    runFleetReplicaStream({
       ...f.peer("node-one"),
       viewRoot: first,
       diskQuotaBytes: quota,
@@ -225,7 +226,7 @@ test("same repository pulls keep per-node authorization metadata independent", {
       personId: "person-two",
       nodeId: "node-two",
     });
-  assert.equal((await edgeOne.command({ kind: "task-list" })).code, "replica_unavailable");
+  assert.equal((await edgeOne.command({ kind: "task-list" })).code, "authorization_denied");
   const allowedTwo = await edgeTwo.command({ kind: "task-list" });
   assert.equal(allowedTwo.ok, true, JSON.stringify(allowedTwo));
 });
