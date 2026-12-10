@@ -195,16 +195,39 @@ test("sqlite-event-store supports read-only un-upgraded legacy ledgers and non-d
       roStore.close();
     }
 
-    // 2. Subsequent writable open expands virtual columns non-destructively while keeping event_json bytes identical.
+    // 2. Subsequent writable open on a pre-populated legacy ledger MUST NOT block building
+    // redundant event_scalar_* indexes over existing multi-GB rows, and keeps event_json intact.
     const rwStore = openSqliteEventStore({ databasePath: dbPath, repoId, generation: 3 });
     try {
       assert.equal(rwStore.eventById(ev1.eventId)?.eventId, ev1.eventId);
+      const queried = rwStore.queryEvents({
+        type: ev1.type,
+        actor: ev1.actor.principal.personId,
+        limit: 5,
+      });
+      assert.equal(queried.length, 1);
+      assert.equal(queried[0]!.eventId, ev1.eventId);
       const rows = rwStore.eventRows();
       assert.equal(rows.length, 1);
       assert.equal(rows[0]!.eventJson, ev1Json);
       assert.equal(rows[0]!.digest, ev1Digest);
     } finally {
       rwStore.close();
+    }
+
+    const verifyDb = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const indexNames = new Set(
+        (
+          verifyDb.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='event'").all() as readonly {
+            readonly name?: unknown;
+          }[]
+        ).map((row) => String(row.name ?? "")),
+      );
+      assert.equal(indexNames.has("event_scalar_event_id"), false);
+      assert.equal(indexNames.has("event_event_id"), true);
+    } finally {
+      verifyDb.close();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

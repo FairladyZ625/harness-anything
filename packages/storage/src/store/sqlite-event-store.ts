@@ -1079,21 +1079,25 @@ function createSchema(db: DatabaseSync, query: SqliteQuery, repoId: string, gene
 const EVENT_SCALAR_GENERATED_COLUMNS = [
   {
     name: "event_id",
+    indexName: "event_scalar_event_id",
     ddl: "ALTER TABLE event ADD COLUMN event_id TEXT GENERATED ALWAYS AS (json_extract(event_json, '$.eventId')) VIRTUAL",
     index: "CREATE INDEX IF NOT EXISTS event_scalar_event_id ON event(event_id)",
   },
   {
     name: "event_type",
+    indexName: "event_scalar_type",
     ddl: "ALTER TABLE event ADD COLUMN event_type TEXT GENERATED ALWAYS AS (json_extract(event_json, '$.type')) VIRTUAL",
     index: "CREATE INDEX IF NOT EXISTS event_scalar_type ON event(event_type, revision DESC)",
   },
   {
     name: "actor_person_id",
+    indexName: "event_scalar_actor_person",
     ddl: "ALTER TABLE event ADD COLUMN actor_person_id TEXT GENERATED ALWAYS AS (json_extract(event_json, '$.actor.principal.personId')) VIRTUAL",
     index: "CREATE INDEX IF NOT EXISTS event_scalar_actor_person ON event(actor_person_id, revision DESC)",
   },
   {
     name: "actor_executor_id",
+    indexName: "event_scalar_actor_executor",
     ddl: "ALTER TABLE event ADD COLUMN actor_executor_id TEXT GENERATED ALWAYS AS (json_extract(event_json, '$.actor.executor.id')) VIRTUAL",
     index: "CREATE INDEX IF NOT EXISTS event_scalar_actor_executor ON event(actor_executor_id, revision DESC)",
   },
@@ -1105,10 +1109,27 @@ function probeEventScalarGeneratedColumns(db: DatabaseSync): boolean {
       db.prepare("PRAGMA table_xinfo(event)").all() as readonly { readonly name?: unknown }[]
     ).map((row) => String(row.name ?? "")),
   );
-  return EVENT_SCALAR_GENERATED_COLUMNS.every((col) => columns.has(col.name));
+  if (!EVENT_SCALAR_GENERATED_COLUMNS.every((col) => columns.has(col.name))) return false;
+  const indexes = new Set(
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ (
+      db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='event'").all() as readonly {
+        readonly name?: unknown;
+      }[]
+    ).map((row) => String(row.name ?? "")),
+  );
+  return EVENT_SCALAR_GENERATED_COLUMNS.every((col) => indexes.has(col.indexName));
 }
 
 function ensureEventScalarGeneratedColumns(db: DatabaseSync): void {
+  if (probeEventScalarGeneratedColumns(db)) return;
+  // Never run multi-gigabyte synchronous CREATE INDEX scans during attach on an already-populated
+  // legacy ledger that already carries the legacy json_extract expression indexes; install the
+  // Expand-Only VIRTUAL scalar columns and indexes immediately on fresh/empty ledgers.
+  const hasExistingRows =
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db
+      .prepare("SELECT 1 FROM event LIMIT 1")
+      .get() !== undefined;
+  if (hasExistingRows) return;
   const columns = new Set(
     /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ (
       db.prepare("PRAGMA table_xinfo(event)").all() as readonly { readonly name?: unknown }[]
