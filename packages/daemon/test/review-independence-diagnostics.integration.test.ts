@@ -1031,6 +1031,7 @@ test("review binding permits independent runtimes but still rejects the executio
     if (submittedDispatch?.type === "runtime_dispatch_requested" && submittedDispatch.payload.role === "reviewer") {
       await cell.cancelRuntime({ runtimeSessionId: submittedDispatch.payload.runtimeSessionId }, operator);
       await cell.awaitRuntimeOutcome(submittedDispatch.payload.runtimeSessionId);
+      await cell.settlePendingMaterialization("settled auto-dispatched reviewer archive");
     }
     const submittedCut = makeTaskEventReader({ repoId: "review-runtime-bound", rootDir })
       .read()
@@ -1118,6 +1119,7 @@ test("review binding permits independent runtimes but still rejects the executio
       "cancelled",
     );
     await cell.awaitRuntimeOutcome(reviewer.runtimeSessionId);
+    await cell.settlePendingMaterialization("settled reviewer dispatch archive");
     const consented = await cell.run(
       { kind: "task-review-consent", taskId, executionId, reviewId: "review-dispatched-reviewer" },
       operator,

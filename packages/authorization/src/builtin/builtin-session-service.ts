@@ -26,7 +26,6 @@ import {
   ensureBuiltinConfig,
   findSession,
   opaqueToken,
-  readState,
   sessionFile,
   type BuiltinUser,
 } from "./state.ts";
@@ -578,7 +577,7 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
         kind: "invalid",
         error: coded("rbac_session_invalid", "The built-in session file has an unsupported format."),
       };
-    return value.accessToken && findSession(readState(this.#root), value.accessToken)
+    return value.accessToken && findSession(this.#adapter.readCachedState(), value.accessToken)
       ? { kind: "present", session: value }
       : { kind: "absent" };
   }
@@ -610,7 +609,7 @@ export class BuiltinIdentitySession implements IdentitySessionPort {
   #mintSession(user: BuiltinUser): StoredSession {
     const now = Date.now(),
       accessToken = opaqueToken("builtin-session"),
-      sessionExpiresAt = now + readState(this.#root).sessionLifetimeSeconds * 1_000,
+      sessionExpiresAt = now + this.#adapter.readCachedState().sessionLifetimeSeconds * 1_000,
       session: StoredSession = {
         schema: "harness-oidc-session/v3",
         issuer: builtinAuthorityUrl(this.#root),

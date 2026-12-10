@@ -440,6 +440,7 @@ test(
     runtime.close();
     assert.equal(existsSync(dispatchStreamPath(workspaceRoot, dispatchId)), true);
     fixture.owners.keycloak.nodeClients.delete(`harness-execution-${dispatchId}`);
+    writeFileSync(path.join(fixture.root, "user", "rbac", "center-client-secret"), "migrated-center-secret");
 
     const restarted = open(() => assert.fail("Owner ruling over a dead session must not launch a provider."));
     await restarted.reconcile();

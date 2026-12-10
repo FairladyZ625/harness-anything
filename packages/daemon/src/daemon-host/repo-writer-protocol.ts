@@ -196,6 +196,9 @@ export interface SerializedWriterErrorV1 {
   readonly message: string;
   readonly stack: string | null;
   readonly code: string | null;
+  readonly status?: number | null;
+  readonly executionRejectionReason?: string | null;
+  readonly executionRejectionRole?: string | null;
   readonly data: JsonObject | null;
   readonly diagnostic: ReceiptDiagnostic | null;
 }
@@ -324,6 +327,13 @@ export function serializeWriterError(error: unknown): SerializedWriterErrorV1 {
     message: error instanceof Error ? error.message : String(error),
     stack: error instanceof Error ? (error.stack ?? null) : null,
     code: typeof record?.code === "string" ? record.code : null,
+    ...(typeof record?.status === "number" ? { status: record.status } : {}),
+    ...(typeof record?.executionRejectionReason === "string"
+      ? { executionRejectionReason: record.executionRejectionReason }
+      : {}),
+    ...(typeof record?.executionRejectionRole === "string"
+      ? { executionRejectionRole: record.executionRejectionRole }
+      : {}),
     data: isWriterJsonRecord(record?.data) ? (record.data as JsonObject) : null,
     diagnostic: diagnosticForError(error) ?? null,
   };
@@ -334,6 +344,13 @@ export function deserializeWriterError(error: SerializedWriterErrorV1): Error {
     name: error.name,
     ...(error.stack ? { stack: error.stack } : {}),
     ...(error.code ? { code: error.code } : {}),
+    ...(typeof error.status === "number" ? { status: error.status } : {}),
+    ...(typeof error.executionRejectionReason === "string"
+      ? { executionRejectionReason: error.executionRejectionReason }
+      : {}),
+    ...(typeof error.executionRejectionRole === "string"
+      ? { executionRejectionRole: error.executionRejectionRole }
+      : {}),
     ...(error.data ? { data: error.data } : {}),
     ...(error.diagnostic ? { diagnostic: error.diagnostic } : {}),
   });

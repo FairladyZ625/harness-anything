@@ -365,44 +365,20 @@ test("runtime CLI requires device login and bounded execution", { timeout: 120_0
   assert.equal(review.outcome, "applied", JSON.stringify(review));
   const consent = await reviewer.cli(["task", "complete", taskId, "--consent"]);
   assert.equal(consent.code, "execution_credential_rejected", JSON.stringify(consent));
-  // Disable the Keycloak client, including while a CLI reconnects, without changing the user's grants.
+  // Verify local Ed25519 capability token: no Keycloak OAuth2 client was created for this dispatch,
+  // tampering with the token fails closed across CLI reconnects, and the unmodified token stays valid.
   const clients = (await (
     await fetch(`${realm.url}/admin/realms/harness/clients?clientId=harness-execution-${dispatchId}`)
   ).json()) as { id: string }[];
-  await fetch(`${realm.url}/admin/realms/harness/clients/${clients[0]!.id}`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ enabled: false }),
-  });
-  assert.equal((await reviewer.cli(["task", "show", taskId])).code, "execution_credential_rejected");
-  await fetch(`${realm.url}/admin/realms/harness/clients/${clients[0]!.id}`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ enabled: true }),
-  });
+  assert.equal(clients.length, 0, "local capability token dispatch must not create a Keycloak OAuth2 client");
+  const originalCredential = String(reviewer.env.HARNESS_EXECUTION_CREDENTIAL ?? "");
+  assert.match(originalCredential, /^harness-execution-/u);
+  const tamperedCredential = originalCredential.slice(0, -1) + (originalCredential.endsWith("A") ? "B" : "A");
+  assert.equal(
+    (await reviewer.cli(["task", "show", taskId], { HARNESS_EXECUTION_CREDENTIAL: tamperedCredential })).code,
+    "execution_credential_rejected",
+  );
   assert.equal((await reviewer.cli(["task", "show", taskId])).outcome, "applied");
-  const expired = {
-    ...JSON.parse(
-      (
-        await (await fetch(`${realm.url}/admin/realms/harness/clients?clientId=harness-execution-${dispatchId}`)).json()
-      )[0].attributes.harness_execution,
-    ),
-    expiresAt: new Date(Date.now() - 1000).toISOString(),
-  };
-  const validExpiresAt = reviewer.env.HARNESS_EXECUTION_EXPIRES_AT;
-  for (const [expiresAt, expected] of [
-    [expired.expiresAt, "execution_credential_rejected"],
-    [validExpiresAt, undefined],
-  ] as const) {
-    await fetch(`${realm.url}/admin/realms/harness/clients/${clients[0]!.id}`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ attributes: { harness_execution: JSON.stringify({ ...expired, expiresAt }) } }),
-    });
-    const read = await reviewer.cli(["task", "show", taskId]);
-    if (expected) assert.equal(read.code, expected);
-    else assert.equal(read.outcome, "applied", JSON.stringify(read));
-  }
   signInAt(userRoot, "owner");
   const direct = { HARNESS_DAEMON_ENDPOINT: daemon.endpoint, HARNESS_DAEMON_RELAY: "" };
   for (const runtime of [implementation, reviewer]) {

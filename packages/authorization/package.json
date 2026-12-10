@@ -70,7 +70,8 @@
     "postpack": "node ../../tools/package-exports-lifecycle.mjs restore"
   },
   "dependencies": {
-    "@harness-anything/kernel": "0.1.0"
+    "@harness-anything/kernel": "0.1.0",
+    "jose": "^6.3.1"
   },
   "peerDependencies": {
     "react": "^19.0.0"

@@ -2,7 +2,7 @@ import { keycloakTlsFailure } from "./keycloak-tls-error.ts";
 /** @slice-activation Identity provider plugin keeps the provider-neutral daemon composition root on the Keycloak implementation boundary. */
 import type { ManagedRbacListener } from "@harness-anything/kernel";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { consumeKnownError, effectivePolicyGroupScopes } from "@harness-anything/kernel";
 import type {
@@ -38,6 +38,7 @@ import {
 } from "@harness-anything/kernel/internal/domain/managed-identity-policy.ts";
 import { openDeviceConfirmationGateway, type DeviceConfirmationGateway } from "./oidc-device-confirmation-gateway.ts";
 import { authorityForIssuer, issuerForAuthority } from "./issuer-authority.ts";
+import { KeycloakAuthorityRuntime } from "./authority-runtime.ts";
 
 export type { DeviceLoginRequest, OidcLoginAuthority, OidcSessionPorts } from "@harness-anything/kernel";
 
@@ -90,6 +91,14 @@ type KeycloakStoredAuthority = NonNullable<StoredSession["authority"]> & {
   readonly clientSecret?: string;
 };
 
+interface StatCachedValue<T> {
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly size: bigint;
+  readonly ino: bigint;
+  readonly value: T;
+}
+
 interface CenterToken {
   readonly accessToken: string;
   readonly expiresAt: number;
@@ -137,6 +146,10 @@ export class OidcSessionService {
   #renewalTimer: ReturnType<typeof setInterval> | undefined;
   readonly #renewalPollMs: number;
   #closed = false;
+  #authorityRuntime: KeycloakAuthorityRuntime | undefined;
+  #authorityRuntimeSecret: string | undefined;
+  #configCache: StatCachedValue<RbacConfig> | undefined;
+  #clientSecretCache: StatCachedValue<string> | undefined;
 
   constructor(
     userRoot: string,
@@ -165,6 +178,9 @@ export class OidcSessionService {
     this.#sessionStores.clear();
     await Promise.all(this.#backgroundRenewals);
     this.#sessionStores.clear();
+    this.#authorityRuntime?.clear();
+    this.#configCache = undefined;
+    this.#clientSecretCache = undefined;
     if (this.#backgroundRenewalFailure) throw this.#backgroundRenewalFailure.error;
   }
 
@@ -328,11 +344,15 @@ export class OidcSessionService {
   }
 
   revokeDeviceSessions(nodeId: string): Promise<void> {
+    this.#runtime().revokeNode(nodeId, this.#ports.now());
     return this.serialize(async () => {
       const center = await this.center(),
         authority = authorityForIssuer(center.url);
-      await new KeycloakPolicyAdapter({ ...authority, resourceServerClientId: "harness-center" }, (input, init) =>
-        this.#fetchAuthority(authority, input, init),
+      await new KeycloakPolicyAdapter(
+        { ...authority, resourceServerClientId: "harness-center" },
+        (input, init) => this.#fetchAuthority(authority, input, init),
+        undefined,
+        this.#runtime(),
       ).revokeNodeConsent(center.accessToken, nodeId);
     });
   }
@@ -652,32 +672,34 @@ export class OidcSessionService {
           code: "authentication_required",
         });
       const config = this.#config();
-      const adminAccessToken = await this.#centerToken();
-      // Keep device-login verification and ownership settlement in the existing session queue:
-      // the next login must observe any consent revoked by the previous one.
+      const runtime = this.#runtime();
+      const bound = await verifyFleetHuman({
+        auth,
+        url: config.url,
+        issuerUrl: config.listener ? managedRbacListenerUrl(config.listener) : config.url,
+        realm: config.realm,
+        clientId: "harness-center",
+        expectedAzps: auth.fleetExpectedAzps,
+        certificate: config.certificate,
+        servername: config.servername,
+        getClientSecret: () => this.#centerClientSecret(),
+        getAdminAccessToken: () => this.#centerToken(),
+        fetch: (input, init) => this.#fetchAuthority(config, input, init),
+        now: this.#ports.now(),
+        jwksVerifier: runtime.jwks,
+        runtime,
+      });
+      const principal = bound.oidcPrincipal!;
+      // A BFF's personal token supplies request authority, never device ownership.
+      if (
+        principal.azp !==
+          `${identityFleetPrincipalPolicy.defaultValue.nodeClientPrefix}${auth.nodePrincipal?.nodeId}` ||
+        principal.personId === auth.nodePrincipal?.personId
+      )
+        return bound;
+      // Only rare device-ownership transfer mutates Keycloak state and enters the serialized queue.
       return this.serialize(async () => {
-        const bound = await verifyFleetHuman({
-          auth,
-          url: config.url,
-          issuerUrl: config.listener ? managedRbacListenerUrl(config.listener) : config.url,
-          realm: config.realm,
-          clientId: "harness-center",
-          expectedAzps: auth.fleetExpectedAzps,
-          certificate: config.certificate,
-          servername: config.servername,
-          clientSecret: readFileSync(path.join(this.#rbacRoot, "center-client-secret"), "utf8").trim(),
-          adminAccessToken,
-          fetch: (input, init) => this.#fetchAuthority(config, input, init),
-          now: this.#ports.now(),
-        });
-        const principal = bound.oidcPrincipal!;
-        // A BFF's personal token supplies request authority, never device ownership.
-        if (
-          principal.azp !==
-            `${identityFleetPrincipalPolicy.defaultValue.nodeClientPrefix}${auth.nodePrincipal?.nodeId}` ||
-          principal.personId === auth.nodePrincipal?.personId
-        )
-          return bound;
+        const adminAccessToken = await this.#centerToken();
         const node = await principal.provider.readNode(adminAccessToken, auth.nodePrincipal!.nodeId);
         if (!node || node.state !== "active" || node.revocation !== "complete")
           throw coded("node_owner_unregistered", "The device is not active.");
@@ -740,8 +762,11 @@ export class OidcSessionService {
         return current.accessToken;
       },
       oidcPrincipal: {
-        provider: new KeycloakPolicyAdapter({ ...authority, resourceServerClientId: "harness-center" }, (input, init) =>
-          this.#fetchAuthority(authority, input, init),
+        provider: new KeycloakPolicyAdapter(
+          { ...authority, resourceServerClientId: "harness-center" },
+          (input, init) => this.#fetchAuthority(authority, input, init),
+          undefined,
+          this.#runtime(),
         ),
         personId: session.personId,
         subject: session.subject,
@@ -761,10 +786,12 @@ export class OidcSessionService {
   ): Promise<(T & IdentityAuthenticationContext) | null> {
     if (auth.transportKind !== "fleet-tls" || !auth.nodePrincipal || !auth.humanAccessToken) return null;
     const config = this.#config(),
-      adminAccessToken = await this.#centerToken(),
+      runtime = this.#runtime(),
       provider = new KeycloakPolicyAdapter(
         { url: config.url, realm: config.realm, resourceServerClientId: "harness-center" },
         (input, init) => this.#fetchAuthority(config, input, init),
+        (rejected) => this.#centerToken(rejected),
+        runtime,
       );
     return verifyFleetReplica({
       auth,
@@ -772,11 +799,12 @@ export class OidcSessionService {
       issuerUrl: config.listener ? managedRbacListenerUrl(config.listener) : config.url,
       realm: config.realm,
       clientId: "harness-center",
-      clientSecret: readFileSync(path.join(this.#rbacRoot, "center-client-secret"), "utf8").trim(),
-      adminAccessToken,
+      getClientSecret: () => this.#centerClientSecret(),
+      getAdminAccessToken: () => this.#centerToken(),
       fetch: (input, init) => this.#fetchAuthority(config, input, init),
       now: this.#ports.now(),
-      readNode: (nodeId) => provider.readNode(adminAccessToken, nodeId),
+      jwksVerifier: runtime.jwks,
+      readNode: async (nodeId) => provider.readNode(await this.#centerToken(), nodeId),
     });
   }
 
@@ -801,8 +829,11 @@ export class OidcSessionService {
   async requireAccessManagement(loginTarget?: string, withinWriter = false): Promise<StoredSession> {
     const session = await this.requireSession(loginTarget, withinWriter),
       authority = await this.#authorityForSession(session),
-      provider = new KeycloakPolicyAdapter({ ...authority, resourceServerClientId: "harness-center" }, (input, init) =>
-        this.#fetchAuthority(authority, input, init),
+      provider = new KeycloakPolicyAdapter(
+        { ...authority, resourceServerClientId: "harness-center" },
+        (input, init) => this.#fetchAuthority(authority, input, init),
+        undefined,
+        this.#runtime(),
       ),
       decision = await provider.authorize({
         userAccessToken: session.accessToken,
@@ -878,6 +909,9 @@ export class OidcSessionService {
       configAfter = existsSync(configFile) ? readFileSync(configFile, "utf8") : undefined;
     if (configAfter !== configBefore || this.#pendingAuthoritySyncTargets.has(targetKey)) {
       this.#centerTokenCache = undefined;
+      this.#configCache = undefined;
+      this.#clientSecretCache = undefined;
+      this.#authorityRuntime?.clear();
       if (this.configured()) {
         try {
           await this.#centerIdentity(loginTarget, true);
@@ -939,6 +973,7 @@ export class OidcSessionService {
         },
         (input, init) => this.#fetchAuthority(config, input, init),
         (rejected) => this.#centerToken(rejected),
+        this.#runtime(),
       ),
     };
   }
@@ -1034,6 +1069,7 @@ export class OidcSessionService {
   }
 
   async #deleteInvitedUser(personId: string): Promise<void> {
+    this.#runtime().revokePerson(personId, this.#ports.now());
     const { provider } = await this.center(),
       token = await this.#centerToken(),
       userId = await provider.findUserId(token, personId);
@@ -1069,7 +1105,7 @@ export class OidcSessionService {
         body: new URLSearchParams({
           grant_type: "client_credentials",
           client_id: "harness-center",
-          client_secret: readFileSync(secretFile, "utf8").trim(),
+          client_secret: this.#centerClientSecret(),
         }),
       },
     ).catch((cause: unknown) => {
@@ -1183,10 +1219,62 @@ export class OidcSessionService {
     });
   }
 
+  #runtime(): KeycloakAuthorityRuntime {
+    const secretFile = path.join(this.#rbacRoot, "center-client-secret");
+    const signingSecret = existsSync(secretFile) ? this.#centerClientSecret() : undefined;
+    if (!this.#authorityRuntime || this.#authorityRuntimeSecret !== signingSecret) {
+      this.#authorityRuntime?.clear();
+      this.#authorityRuntimeSecret = signingSecret;
+      this.#authorityRuntime = new KeycloakAuthorityRuntime({
+        ...(signingSecret ? { signingSecret } : {}),
+      });
+    }
+    return this.#authorityRuntime;
+  }
+
+  #centerClientSecret(): string {
+    const file = path.join(this.#rbacRoot, "center-client-secret");
+    const stat = statSync(file, { bigint: true });
+    if (
+      this.#clientSecretCache &&
+      this.#clientSecretCache.mtimeNs === stat.mtimeNs &&
+      this.#clientSecretCache.ctimeNs === stat.ctimeNs &&
+      this.#clientSecretCache.size === stat.size &&
+      this.#clientSecretCache.ino === stat.ino
+    )
+      return this.#clientSecretCache.value;
+    const value = readFileSync(file, "utf8").trim();
+    this.#clientSecretCache = {
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      size: stat.size,
+      ino: stat.ino,
+      value,
+    };
+    return value;
+  }
+
   #config(): RbacConfig {
     const file = path.join(this.#rbacRoot, "config.json");
     if (!existsSync(file)) throw coded("rbac_not_configured", "Run ha bootstrap before signing in.");
-    return JSON.parse(readFileSync(file, "utf8")) as RbacConfig;
+    const stat = statSync(file, { bigint: true });
+    if (
+      this.#configCache &&
+      this.#configCache.mtimeNs === stat.mtimeNs &&
+      this.#configCache.ctimeNs === stat.ctimeNs &&
+      this.#configCache.size === stat.size &&
+      this.#configCache.ino === stat.ino
+    )
+      return this.#configCache.value;
+    const value = JSON.parse(readFileSync(file, "utf8")) as RbacConfig;
+    this.#configCache = {
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      size: stat.size,
+      ino: stat.ino,
+      value,
+    };
+    return value;
   }
 
   async #loginAuthority(target?: string): Promise<OidcLoginAuthority> {

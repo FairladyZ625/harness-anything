@@ -297,40 +297,44 @@ test("steady-state settlement sweep prunes old expired execution clients in boun
     liveIso = new Date(nowMs + 60_000).toISOString();
   realm.node("edge-preserved", "person-worker");
 
-  // Seed more old expired clients than maxDeletes (25) to prove steady-state pruning is bounded.
+  const seedLegacyClient = async (entry: ReturnType<typeof principal>) => {
+    const response = await realm.fetch(`${center.url}/admin/realms/harness/clients`, {
+      method: "POST",
+      headers: { authorization: "Bearer center-token", "content-type": "application/json" },
+      body: JSON.stringify({
+        clientId: `harness-execution-${entry.dispatchId}`,
+        secret: "legacy-secret",
+        enabled: true,
+        serviceAccountsEnabled: true,
+        fullScopeAllowed: false,
+        attributes: { harness_execution: JSON.stringify(entry) },
+      }),
+    });
+    assert.equal(response.ok, true);
+  };
+
+  // Seed more old expired legacy clients than maxDeletes (25) to prove steady-state pruning is bounded.
   const oldCount = steadyStateExecutionClientSweepOptions.maxDeletes + 5;
   for (let index = 0; index < oldCount; index += 1) {
-    await issueRuntimeExecutionCredential(
-      center,
-      {
-        ...principal(),
-        dispatchId: `dispatch-old-${String(index).padStart(2, "0")}`,
-        runtimeSessionId: `runtime-old-${String(index).padStart(2, "0")}`,
-        expiresAt: pastGraceIso,
-      },
-      realm.fetch,
-    );
+    await seedLegacyClient({
+      ...principal(),
+      dispatchId: `dispatch-old-${String(index).padStart(2, "0")}`,
+      runtimeSessionId: `runtime-old-${String(index).padStart(2, "0")}`,
+      expiresAt: pastGraceIso,
+    });
   }
-  await issueRuntimeExecutionCredential(
-    center,
-    {
-      ...principal(),
-      dispatchId: "dispatch-recent-grace",
-      runtimeSessionId: "runtime-recent-grace",
-      expiresAt: withinGraceIso,
-    },
-    realm.fetch,
-  );
-  await issueRuntimeExecutionCredential(
-    center,
-    {
-      ...principal(),
-      dispatchId: "dispatch-live",
-      runtimeSessionId: "runtime-live",
-      expiresAt: liveIso,
-    },
-    realm.fetch,
-  );
+  await seedLegacyClient({
+    ...principal(),
+    dispatchId: "dispatch-recent-grace",
+    runtimeSessionId: "runtime-recent-grace",
+    expiresAt: withinGraceIso,
+  });
+  await seedLegacyClient({
+    ...principal(),
+    dispatchId: "dispatch-live",
+    runtimeSessionId: "runtime-live",
+    expiresAt: liveIso,
+  });
 
   let centerCalls = 0;
   const centerAuthority = async () => {

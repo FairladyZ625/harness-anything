@@ -15,7 +15,11 @@ import {
   taskListQueryFromPayload,
 } from "@harness-anything/application/internal/queries/repo-query-payload.ts";
 import { runRuntimeHandoff } from "./runtime-handoff.ts";
-import { requireCurrentExecutionScope, taskExecutionSurfaces } from "./runtime-execution-scope.ts";
+import {
+  activeTaskClaimFence,
+  requireCurrentExecutionScope,
+  taskExecutionSurfaces,
+} from "./runtime-execution-scope.ts";
 import {
   issueRuntimeExecutionCredential,
   runtimeExecutionLifetimeMs,
@@ -1109,6 +1113,15 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
                   : dispatch.payload.role === "read-only"
                     ? "read-only"
                     : "session";
+        const activeLeaseFence =
+          dispatch?.payload.taskId && (executionRole === "implementation" || executionRole === "coordinator")
+            ? activeTaskClaimFence(context.projection.currentLease(dispatch.payload.taskId))
+            : null;
+        const activeWriterEpoch =
+          authorizedBinding.writerEpoch ??
+          authorizedBinding.writerEpochFence?.epoch ??
+          context.activeWriterEpochFenceDescriptor?.epoch ??
+          null;
         const execution: RuntimeExecutionPrincipal | null =
           receipt.outcome === "applied" &&
           dispatch &&
@@ -1129,6 +1142,8 @@ export function createRepoCellApi(apiContext: RepoCellApiContext): Omit<RepoCell
                   executionRole,
                 ),
                 source: dispatch.source,
+                ...(activeLeaseFence !== null ? { claimFence: activeLeaseFence } : {}),
+                ...(activeWriterEpoch !== null ? { writerEpoch: activeWriterEpoch } : {}),
                 ...(dispatch.payload.reviewTarget?.kind === "decision"
                   ? { reviewDecisionId: dispatch.payload.reviewTarget.decisionId }
                   : dispatch.payload.reviewTarget?.kind === "task"

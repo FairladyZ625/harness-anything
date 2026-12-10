@@ -1213,7 +1213,7 @@ const schemas: Readonly<Record<string, FrameCheck>> = {
     {
       ...common,
       repoId: id,
-      executionCredential: text,
+      executionCredential: accessToken,
       executionId: nullable(id),
       includeGitMetadata: boolean,
       actionKind: (value) => typeof value === "string" && actionDeclarations.some((action) => action.kind === value),
@@ -1319,7 +1319,7 @@ const schemas: Readonly<Record<string, FrameCheck>> = {
     {
       ...common,
       opId: id,
-      executionCredential: text,
+      executionCredential: accessToken,
       taskId: id,
       repoId: id,
       executionId: nullable(id),
@@ -1350,7 +1350,7 @@ const schemas: Readonly<Record<string, FrameCheck>> = {
       deliveryBundle: descriptor,
       docChanges: nullable(array(docChange, 128)),
       mirrorBaseCut: nullable(mirrorBaseCutShape),
-      executionCredential: text,
+      executionCredential: accessToken,
     },
     ["schema", "messageId", "writerEpoch", "opId", "repoId", "taskId", "action", "docChanges", "mirrorBaseCut"],
   ),

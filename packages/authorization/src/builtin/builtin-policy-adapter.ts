@@ -22,14 +22,13 @@ import {
 } from "@harness-anything/kernel";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
+  BuiltinStateCache,
   builtinSessionLifetimeBounds,
   findSession,
   hashSecret,
   hashToken,
-  readState,
   type BuiltinState,
   type BuiltinUser,
-  writeState,
   verifySecret,
 } from "./state.ts";
 import { identityPluginRequired } from "./collaboration.ts";
@@ -62,6 +61,7 @@ export class BuiltinPolicyAdapter
     ...baseEntityPolicyActions,
   ]);
   readonly #readArtifactActionScopes: () => Promise<readonly string[]>;
+  readonly #stateCache = new BuiltinStateCache();
   #centerToken: string | undefined;
   constructor(config: BuiltinPolicyAdapterConfig) {
     this.#root = config.userRoot;
@@ -94,18 +94,27 @@ export class BuiltinPolicyAdapter
     return credential;
   }
   async authenticateExecutionCredential(token: string, credential: string): Promise<RuntimeExecutionPrincipal> {
-    this.#assertCenter(token);
-    const session = readState(this.#root).sessions.find((entry) => entry.tokenHash === hashToken(credential));
+    const state = this.#readState();
+    this.#assertCenterInState(state, token);
+    const session = state.sessions.find((entry) => entry.tokenHash === hashToken(credential));
     if (!session?.executionPrincipal) throw executionCredentialRejected("authentication");
-    return this.readExecutionPrincipal(token, session.executionPrincipal.dispatchId);
+    return this.#resolveExecutionPrincipal(state, session.executionPrincipal.dispatchId);
   }
   async readExecutionPrincipal(
     token: string,
     dispatchId: string,
     options?: { readonly hostSettlement?: boolean },
   ): Promise<RuntimeExecutionPrincipal> {
-    this.#assertCenter(token);
-    const session = readState(this.#root).sessions.find((entry) => entry.executionPrincipal?.dispatchId === dispatchId);
+    const state = this.#readState();
+    this.#assertCenterInState(state, token);
+    return this.#resolveExecutionPrincipal(state, dispatchId, options);
+  }
+  #resolveExecutionPrincipal(
+    state: BuiltinState,
+    dispatchId: string,
+    options?: { readonly hostSettlement?: boolean },
+  ): RuntimeExecutionPrincipal {
+    const session = state.sessions.find((entry) => entry.executionPrincipal?.dispatchId === dispatchId);
     if (!session?.executionPrincipal) throw executionCredentialRejected("revoked", { dispatchId });
     if (!options?.hostSettlement && session.expiresAt <= Date.now())
       throw executionCredentialRejected("expired", {
@@ -116,8 +125,9 @@ export class BuiltinPolicyAdapter
     return session.executionPrincipal;
   }
   readSessionLifetime(token: string): Promise<number> {
-    this.#assertCenter(token);
-    return Promise.resolve(readState(this.#root).sessionLifetimeSeconds);
+    const state = this.#readState();
+    this.#assertCenterInState(state, token);
+    return Promise.resolve(state.sessionLifetimeSeconds);
   }
   writeSessionLifetime(token: string, seconds: number): Promise<void> {
     return this.#write(token, (state) => ({ ...state, sessionLifetimeSeconds: boundedLifetime(seconds) }));
@@ -144,11 +154,12 @@ export class BuiltinPolicyAdapter
     return Promise.resolve();
   }
   async readPolicyGroups(token: string): Promise<readonly BuiltinPolicyGroup[]> {
-    this.#assertCenter(token);
+    const state = this.#readState();
+    this.#assertCenterInState(state, token);
     const scopes = await this.#readArtifactActionScopes();
     return [
       ...deriveBasePolicyGroups(undefined, scopes).map((group) => ({ ...group, displayName: group.id })),
-      ...(readState(this.#root).policyGroups ?? []),
+      ...(state.policyGroups ?? []),
     ];
   }
   async writePolicyGroup(
@@ -171,8 +182,9 @@ export class BuiltinPolicyAdapter
     }));
   }
   async readGrants(token: string): Promise<readonly AuthorizationGrant[]> {
-    this.#assertCenter(token);
-    return this.#grants(readState(this.#root)).map(({ scopes: _scopes, ...grant }) => grant);
+    const state = this.#readState();
+    this.#assertCenterInState(state, token);
+    return this.#grants(state).map(({ scopes: _scopes, ...grant }) => grant);
   }
   async writeGrant(token: string, grant: AuthorizationGrant, scopes: readonly string[]): Promise<void> {
     this.#assertCenter(token);
@@ -187,9 +199,9 @@ export class BuiltinPolicyAdapter
     }));
   }
   async claimRepositoryOwner(token: string, repoId: string, personId: string): Promise<void> {
-    this.#assertCenter(token);
-    const state = readState(this.#root),
-      user = state.owner?.personId === personId ? state.owner : undefined;
+    const state = this.#readState();
+    this.#assertCenterInState(state, token);
+    const user = state.owner?.personId === personId ? state.owner : undefined;
     if (!user)
       throw Object.assign(new Error(`No built-in account carries Harness person ${personId}.`), {
         code: "access_person_unknown",
@@ -229,16 +241,17 @@ export class BuiltinPolicyAdapter
     return owner ? [{ userId: owner.userId, personId: owner.personId, username: owner.username }] : [];
   }
   async findUserId(token: string, personId: string): Promise<string | undefined> {
-    this.#assertCenter(token);
-    const owner = readState(this.#root).owner;
+    const state = this.#readState();
+    this.#assertCenterInState(state, token);
+    const owner = state.owner;
     return owner?.personId === personId ? owner.userId : undefined;
   }
   async writePasswordCredential(token: string, personId: string, password: string): Promise<void> {
-    this.#assertCenter(token);
+    const state = this.#readState();
+    this.#assertCenterInState(state, token);
     if (password.length === 0)
       throw Object.assign(new Error("A password cannot be empty."), { code: "password_invalid" });
-    const state = readState(this.#root),
-      owner = state.owner;
+    const owner = state.owner;
     if (!owner || owner.personId !== personId)
       throw Object.assign(new Error(`No built-in account carries Harness person ${personId}.`), {
         code: "access_person_unknown",
@@ -360,8 +373,9 @@ export class BuiltinPolicyAdapter
     readonly resource: AuthorizationResource;
     readonly resourceAncestors?: readonly AuthorizationResource[];
   }): Promise<BuiltinPermissionDecision> {
-    const session = findSession(readState(this.#root), input.userAccessToken);
-    return this.#decision(session?.personId, input.action, input.resource, input.resourceAncestors);
+    const state = this.#readState(),
+      session = findSession(state, input.userAccessToken);
+    return this.#decision(state, session?.personId, input.action, input.resource, input.resourceAncestors);
   }
   async authorizeBatch(input: {
     readonly userAccessToken: string;
@@ -372,7 +386,7 @@ export class BuiltinPolicyAdapter
     }[];
     readonly shortCircuit?: boolean;
   }): Promise<readonly BuiltinPermissionDecision[]> {
-    const state = readState(this.#root),
+    const state = this.#readState(),
       session = findSession(state, input.userAccessToken);
     return this.#decisionBatch(state, session?.personId, input.action, input.targets, Boolean(input.shortCircuit));
   }
@@ -383,8 +397,9 @@ export class BuiltinPolicyAdapter
     readonly resource: AuthorizationResource;
     readonly resourceAncestors?: readonly AuthorizationResource[];
   }): Promise<BuiltinPermissionDecision> {
-    this.#assertCenter(input.adminAccessToken);
-    return this.#decision(input.personId, input.action, input.resource, input.resourceAncestors);
+    const state = this.#readState();
+    this.#assertCenterInState(state, input.adminAccessToken);
+    return this.#decision(state, input.personId, input.action, input.resource, input.resourceAncestors);
   }
   async authorizePersonBatch(input: {
     readonly adminAccessToken: string;
@@ -396,17 +411,12 @@ export class BuiltinPolicyAdapter
     }[];
     readonly shortCircuit?: boolean;
   }): Promise<readonly BuiltinPermissionDecision[]> {
-    this.#assertCenter(input.adminAccessToken);
-    return this.#decisionBatch(
-      readState(this.#root),
-      input.personId,
-      input.action,
-      input.targets,
-      Boolean(input.shortCircuit),
-    );
+    const state = this.#readState();
+    this.#assertCenterInState(state, input.adminAccessToken);
+    return this.#decisionBatch(state, input.personId, input.action, input.targets, Boolean(input.shortCircuit));
   }
   async validateUserAccessToken(token: string, personId: string): Promise<boolean> {
-    return findSession(readState(this.#root), token)?.personId === personId;
+    return findSession(this.#readState(), token)?.personId === personId;
   }
   /** Session service uses this to mint the one center credential without exposing state internals. */
   issueCenterToken(): string {
@@ -435,7 +445,7 @@ export class BuiltinPolicyAdapter
     }));
   }
   userByUsername(username: string): BuiltinUser | undefined {
-    const owner = readState(this.#root).owner;
+    const owner = this.#readState().owner;
     return owner?.username === username ? owner : undefined;
   }
   verifyPassword(user: BuiltinUser, password: string): boolean {
@@ -444,7 +454,7 @@ export class BuiltinPolicyAdapter
   addUser(
     input: Omit<BuiltinUser, "userId" | "passwordSalt" | "passwordHash"> & { readonly password: string },
   ): BuiltinUser {
-    const state = readState(this.#root);
+    const state = this.#readState();
     if (state.owner)
       throw Object.assign(new Error("The built-in owner account has already been created."), {
         code: "bootstrap_admin_closed",
@@ -459,13 +469,17 @@ export class BuiltinPolicyAdapter
         passwordSalt: hashed.salt,
         passwordHash: hashed.hash,
       };
-    writeState(this.#root, { ...state, owner: user });
+    this.#stateCache.write(this.#root, { ...state, owner: user });
     return user;
   }
   owner(): BuiltinUser | undefined {
-    return readState(this.#root).owner;
+    return this.#readState().owner;
+  }
+  readCachedState(): BuiltinState {
+    return this.#readState();
   }
   async #decision(
+    state: BuiltinState,
     personId: string | undefined,
     action: string,
     resourceValue: AuthorizationResource,
@@ -477,8 +491,7 @@ export class BuiltinPolicyAdapter
     const artifactScopes = await this.#readArtifactActionScopes();
     if (!this.#knownScopes.has(action) && !artifactScopes.includes(action)) return denied("unknown_scope");
     if (!personId) return denied(this.deniedReasonCode);
-    const state = readState(this.#root),
-      user = state.owner?.personId === personId ? state.owner : undefined;
+    const user = state.owner?.personId === personId ? state.owner : undefined;
     if (!user) return denied(this.deniedReasonCode);
     // These provider actions address a shared center or another machine. Ordinary
     // repository and policy administration still use the grants below.
@@ -568,19 +581,26 @@ export class BuiltinPolicyAdapter
       scopes,
     }));
   }
-  #isCenter(token: string): boolean {
-    return readState(this.#root).centerTokenHashes.includes(hashToken(token));
+  #readState(): BuiltinState {
+    return this.#stateCache.read(this.#root);
   }
-  #assertCenter(token: string): void {
-    if (!this.#isCenter(token))
+  #isCenter(token: string): boolean {
+    return this.#readState().centerTokenHashes.includes(hashToken(token));
+  }
+  #assertCenterInState(state: BuiltinState, token: string): void {
+    if (!state.centerTokenHashes.includes(hashToken(token)))
       throw Object.assign(new Error("Built-in center credential is invalid."), { code: "rbac_admin_unavailable" });
   }
+  #assertCenter(token: string): void {
+    this.#assertCenterInState(this.#readState(), token);
+  }
   async #write(token: string, update: (state: BuiltinState) => BuiltinState): Promise<void> {
-    this.#assertCenter(token);
-    await this.#writeUnchecked(update);
+    const current = this.#readState();
+    this.#assertCenterInState(current, token);
+    this.#stateCache.write(this.#root, update(current));
   }
   #writeUnchecked(update: (state: BuiltinState) => BuiltinState): void {
-    writeState(this.#root, update(readState(this.#root)));
+    this.#stateCache.write(this.#root, update(this.#readState()));
   }
 }
 function boundedLifetime(seconds: number): number {

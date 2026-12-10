@@ -18,11 +18,35 @@ type AcceptedCommandOutcome = NonNullable<ReturnType<CanonicalEventStore["readCo
 };
 
 /** Resolve only a committed command with its complete acceptance interval. */
-export function readAcceptedCommandOutcome(store: CanonicalEventStore, opId: string): AcceptedCommandOutcome | null {
-  const outcome = store.readCommandOutcome(opId);
-  return outcome?.status === "accepted_durable" && outcome.firstRevision !== null && outcome.lastRevision !== null
-    ? (outcome as AcceptedCommandOutcome)
+export function readAcceptedCommandOutcome(
+  store: CanonicalEventStore,
+  opId: string,
+  fallbackRevision?: number,
+): AcceptedCommandOutcome | null {
+  const outcome = readCommandOutcome(store, opId);
+  if (outcome?.status === "accepted_durable" && outcome.firstRevision !== null && outcome.lastRevision !== null)
+    return outcome as AcceptedCommandOutcome;
+  if (outcome?.status === "rejected") return null;
+
+  // Query-only adapters may expose accepted events without the command-outcome index.
+  const revision = fallbackRevision ?? outcome?.lastRevision ?? outcome?.firstRevision;
+  const event =
+    (typeof store.readEvent === "function" ? store.readEvent(opId) : null) ??
+    (revision === undefined || revision === null ? null : (store.readEventAtRevision?.(revision) ?? null));
+  return event?.opId === opId
+    ? {
+        opId: event.opId,
+        status: "accepted_durable",
+        firstRevision: event.workspaceRevision,
+        lastRevision: event.workspaceRevision,
+        recordedAt: event.occurredAt,
+        memberOpIds: [event.opId],
+      }
     : null;
+}
+
+function readCommandOutcome(store: CanonicalEventStore, opId: string) {
+  return typeof store.readCommandOutcome === "function" ? store.readCommandOutcome(opId) : null;
 }
 
 /** Query the accepting database after execution; draft outcomes never certify durability. */
@@ -31,7 +55,7 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
   store: CanonicalEventStore,
   projection: TaskProjection,
 ): R & ReceiptAcceptanceFields {
-  const outcome = readAcceptedCommandOutcome(store, receipt.opId);
+  const outcome = readAcceptedCommandOutcome(store, receipt.opId, receipt.revision ?? receipt.proof?.committedRevision);
   const follower = store.followerStatus?.();
   const pending = { state: "pending", cut: null } as const;
   const empty = {
@@ -51,7 +75,7 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
   if (!outcome) {
     // A draft that wrote nothing (no_changes) has no command to verify: it settles as a determinate
     // no-write rather than unknown or rejected, and keeps the ledger revision it observed as the caller's anchor.
-    const rejected = store.readCommandOutcome(receipt.opId)?.status === "rejected",
+    const rejected = readCommandOutcome(store, receipt.opId)?.status === "rejected",
       // A writer whose effect never reaches the ledger (a runtime steer that only appends to the
       // dispatch stream) declares that on its own receipt. That effect is already done, so judging
       // it against an absent command outcome would turn a successful write into an unknown one.
@@ -70,8 +94,8 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
     } as R & ReceiptAcceptanceFields;
   }
   const lastOpId = outcome.memberOpIds.at(-1)!;
-  const event = store.readEvent(lastOpId);
-  if (!event) throw new Error("committed command outcome has no final event");
+  const event = store.readEvent?.(lastOpId) ?? store.readEventAtRevision?.(outcome.lastRevision) ?? null;
+  if (!event || event.opId !== lastOpId) throw new Error("committed command outcome has no final event");
   const { repoId, revision, headDigest } = store.publication(event).cut,
     metadata = store.ledgerMetadata(),
     generation = metadata.generation,
