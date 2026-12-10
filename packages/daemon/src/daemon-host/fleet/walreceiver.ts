@@ -448,6 +448,10 @@ export async function runWalReceiver(input: {
     send: (frame) => input.peer.send(frame),
     receive: async (receiveSignal) => {
       const frame = await input.peer.receive(receiveSignal);
+      if ((frame.type === "replica.reject" || frame.type === "replica.failure") && frame.code === "node_retired") {
+        await target.revoke?.();
+        throw new ReplicationError(frame.message, frame.code);
+      }
       if (
         (frame.type === "replica.resync" && frame.reason === "authorization_denied") ||
         ((frame.type === "replica.reject" || frame.type === "replica.failure") && frame.code === "authorization_denied")

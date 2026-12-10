@@ -28,7 +28,9 @@ import {
   clearReplicaQuarantine,
   collectExpiredQuarantinedReplica,
   quarantineReplicaView,
+  removeStagingDirectory,
   replicaQuarantinePresent,
+  replicaSharedObjectRoot,
   replicaGenerationReaders,
   revokeReplicaView,
   updateReplicaGenerationPosition,
@@ -462,7 +464,12 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
       revoke: async () => {
         revokeReplicaView(viewRoot);
         options.onRevoked?.();
+        const prior = opened;
+        opened = null;
+        await prior?.close();
+        await generations.discardStaging({ preserveResumable: false });
         await generations.collect();
+        if (!generations.hasPins()) await removeStagingDirectory(replicaSharedObjectRoot(viewRoot));
       },
     };
     const replicationPeer: ReplicationPeer = {

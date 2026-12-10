@@ -15,10 +15,13 @@ import { DEFAULT_REPLICA_LOG_WINDOW_COMMITS, makeTaskProjectionReader } from "@h
 import { defaultLifecycleTaskProjectionPath } from "@harness-anything/storage/projection";
 
 import { createNodeRetirement } from "../src/daemon-host/fleet/node-retirement.ts";
+import { runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
+import { readReplicaGeneration, replicaSharedObjectRoot } from "../src/fleet-sync/fleet/replica-generation.ts";
 import { AccessAdminService } from "../src/daemon-host/access-admin-service.ts";
 import { createIdentitySession } from "../src/daemon-host/authorization-provider.ts";
 import {
   fleetReplicationFixture,
+  replicationRepoId,
   replicationNodes,
   seedCenterData,
   waitForState,
@@ -464,54 +467,85 @@ test("full mirror comparison covers retention-window base-backup resync", { time
   );
 });
 
-test("revoking a node's registration cuts its replication session", { timeout: 120_000 }, async (t) => {
-  const fixture = await fleetReplicationFixture(t);
-  await seedCenterData(fixture, seededTask);
-  const center = await fixture.openCenter();
-  const edge = fixture.startEdge("edge-three");
-  await edge.waitForEvent("installed");
-  const replicationStatus = () => center.status().replicas.find((replica) => replica.nodeId === "edge-three");
-  assert.equal(replicationStatus()?.connected, true, "the installed edge owns a live replication session");
-  fixture.owners.keycloak.accessAdmin("person-local");
-  const admin = new AccessAdminService(createIdentitySession(fixture.userRoot), fixture.userRoot, {
-      nodeRetirement: createNodeRetirement({
-        stateRoot: fixture.stateRoot,
-        center: () => center,
-        repositories: () => fixture.host.status().repos,
+test(
+  "revoking a node's registration cuts its replication session and erases the local replica",
+  { timeout: 120_000 },
+  async (t) => {
+    const fixture = await fleetReplicationFixture(t);
+    await seedCenterData(fixture, seededTask);
+    const center = await fixture.openCenter();
+    const viewRoot = path.join(fixture.root, "retired-edge-view");
+    const viewDir = path.join(viewRoot, "repos", replicationRepoId, "views", "edge-three");
+    const controller = new AbortController();
+    const applied = Promise.withResolvers<void>();
+    const stream = runFleetReplicaStream({
+      nodeId: "edge-three",
+      credential: "secret-edge-three",
+      repoId: replicationRepoId,
+      viewRoot,
+      port: center.port,
+      ca: fixture.cert,
+      diskQuotaBytes: 64 * 1024 * 1024,
+      readAccessToken: () => fixture.machineAccessToken("edge-three"),
+      signal: controller.signal,
+      onApplied: () => applied.resolve(),
+    });
+    const retired = assert.rejects(stream, { code: "node_retired" });
+    retired.catch(() => undefined);
+    t.after(async () => {
+      controller.abort();
+      await stream.catch(() => undefined);
+    });
+    await Promise.race([applied.promise, stream]);
+    const original = readReplicaGeneration(viewDir);
+    assert.ok(original);
+    const replicationStatus = () => center.status().replicas.find((replica) => replica.nodeId === "edge-three");
+    assert.equal(replicationStatus()?.connected, true, "the installed edge owns a live replication session");
+    fixture.owners.keycloak.accessAdmin("person-local");
+    const admin = new AccessAdminService(createIdentitySession(fixture.userRoot), fixture.userRoot, {
+        nodeRetirement: createNodeRetirement({
+          stateRoot: fixture.stateRoot,
+          center: () => center,
+          repositories: () => fixture.host.status().repos,
+        }),
       }),
-    }),
-    listed = (await admin.run({ operation: "node-list", operationId: randomUUID() })) as {
-      nodes: { nodeId: string; version: string }[];
-    },
-    target = listed.nodes.find((node) => node.nodeId === "edge-three");
-  assert.ok(target, `edge-three is registered: ${JSON.stringify(listed)}`);
-  const removed = await admin.run({
-    operation: "node-unregister",
-    confirm: true,
-    force: true,
-    operationId: randomUUID(),
-    nodeId: "edge-three",
-    expectedVersion: target.version,
-  });
-  assert.equal((removed as { ok?: boolean }).ok, true, JSON.stringify(removed));
-  // Observe the center's socket-close state, not whether the child process reported a terminal error.
-  await waitForState(
-    () => replicationStatus() === undefined,
-    () =>
-      `edge-three replication session is still connected after unregister; status=${JSON.stringify(replicationStatus())}`,
-  );
-  const rejected = await rawPeer(fixture.track, center.port, fixture.cert, "edge-three", "secret-edge-three").then(
-    (peer) => peer.request({ schema: "fleet.repo.metadata.get/v1", messageId: "after-cut", repoId: "replica-repo" }),
-    (error) => `connect-failed:${String(error)}`,
-  );
-  t.diagnostic(`post-revoke session state: ${typeof rejected === "string" ? rejected : rejected.schema}`);
-  assert.ok(
-    typeof rejected === "string"
-      ? rejected.includes("authentication_failed")
-      : rejected.schema === "fleet.error/v1" && rejected.code === "authentication_failed",
-    `a new request from the unregistered node is rejected: ${JSON.stringify(rejected)}`,
-  );
-});
+      listed = (await admin.run({ operation: "node-list", operationId: randomUUID() })) as {
+        nodes: { nodeId: string; version: string }[];
+      },
+      target = listed.nodes.find((node) => node.nodeId === "edge-three");
+    assert.ok(target, `edge-three is registered: ${JSON.stringify(listed)}`);
+    const removed = await admin.run({
+      operation: "node-unregister",
+      confirm: true,
+      force: true,
+      operationId: randomUUID(),
+      nodeId: "edge-three",
+      expectedVersion: target.version,
+    });
+    assert.equal((removed as { ok?: boolean }).ok, true, JSON.stringify(removed));
+    await retired;
+    assert.equal(readReplicaGeneration(viewDir), null);
+    assert.equal(existsSync(original.rootDir), false);
+    assert.equal(existsSync(replicaSharedObjectRoot(viewDir)), false);
+    // Observe the center's socket-close state, not whether the child process reported a terminal error.
+    await waitForState(
+      () => replicationStatus() === undefined,
+      () =>
+        `edge-three replication session is still connected after unregister; status=${JSON.stringify(replicationStatus())}`,
+    );
+    const rejected = await rawPeer(fixture.track, center.port, fixture.cert, "edge-three", "secret-edge-three").then(
+      (peer) => peer.request({ schema: "fleet.repo.metadata.get/v1", messageId: "after-cut", repoId: "replica-repo" }),
+      (error) => `connect-failed:${String(error)}`,
+    );
+    t.diagnostic(`post-revoke session state: ${typeof rejected === "string" ? rejected : rejected.schema}`);
+    assert.ok(
+      typeof rejected === "string"
+        ? rejected.includes("authentication_failed")
+        : rejected.schema === "fleet.error/v1" && rejected.code === "authentication_failed",
+      `a new request from the unregistered node is rejected: ${JSON.stringify(rejected)}`,
+    );
+  },
+);
 
 test(
   "edge-local edits stay working-copy candidates and the center answers reads while it is down for edges",

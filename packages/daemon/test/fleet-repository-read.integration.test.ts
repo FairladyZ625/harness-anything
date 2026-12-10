@@ -402,7 +402,9 @@ test(
       },
     });
     assert.equal((denied as { code?: string }).code, "authorization_denied", String(denied));
-    assert.equal(readReplicaGeneration(path.join(config.viewRoot, "repos", "other-repo", "views", "node-two")), null);
+    const refusedView = path.join(config.viewRoot, "repos", "other-repo", "views", "node-two");
+    assert.throws(() => readReplicaGeneration(refusedView), { code: "authorization_denied" });
+    assert.equal(existsSync(path.join(refusedView, "current.json")), false);
 
     assert.equal(
       local.withSession((projection) => projection.list().rows.length),
