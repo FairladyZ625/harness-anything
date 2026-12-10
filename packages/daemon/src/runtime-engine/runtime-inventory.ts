@@ -1000,12 +1000,16 @@ export const runtimeKinds = withRuntimeSteering([
     displayName: "OpenCode",
     defaultProviderId: "opencode",
     executable: {
-      // ACP mode needs opencode >= 1.18 (`opencode acp`); older brew builds
-      // answer nothing on stdio.
+      // OpenCode v2 uses standalone auth commands and SQLite-backed credentials.
       command: "opencode",
+      minimumVersion: "2.0.0",
       configDirectory: ".local/share/opencode",
       configHomeEnvironment: null,
-      authFile: "auth.json",
+      authFile: "opencode.db",
+      bundledEntries: {
+        darwin: ["~/.opencode/bin/opencode", "~/.bun/bin/opencode"],
+        linux: ["~/.opencode/bin/opencode", "~/.bun/bin/opencode"],
+      },
       // Models arrive on session/new configOptions; the CLI exposes no
       // model-listing subcommand.
       modelProbe: null,
@@ -1021,15 +1025,17 @@ export const runtimeKinds = withRuntimeSteering([
       accountModelProbe: { kind: "acp" },
       shape: "subscription-only",
       modes: ["subscription"],
+      commands: {
+        login: ["--standalone", "auth", "login"],
+        logout: ["--standalone", "auth", "logout"],
+      },
       subscriptionProbe: {
-        kind: "json-credential-map",
-        contentEnvironment: "OPENCODE_AUTH_CONTENT",
-        directoryEnvironment: "XDG_DATA_HOME",
-        directoryName: "opencode",
+        kind: "command-output",
+        args: ["--standalone", "auth", "list"],
+        readyPattern: "\\b(?:stored|environment)\\s*$",
       },
       subscriptionProbeTimeoutMs: daemonRuntimePolicy.defaultValue.runtime.subscriptionProbeTimeoutMs.standard,
-      // 1.18.30's authenticate accepts this method without checking credentials.
-      // Auth.json supplies metadata; an ACP auth_required refusal overrides it.
+      // ACP auth_required refusals override the standalone CLI metadata probe.
       acpAuthMethod: "opencode-login",
       endpoints: { baseUrl: "none" },
     },

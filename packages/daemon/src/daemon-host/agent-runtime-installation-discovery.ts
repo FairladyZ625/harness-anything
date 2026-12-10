@@ -42,7 +42,11 @@ export async function discoverRuntimeInstallations(
         ...directories.flatMap((directory) =>
           suffixes.map((suffix) => path.resolve(directory, `${executable.command}${suffix}`)),
         ),
-        ...(declaration.bundledEntries?.[platform] ?? []),
+        ...(declaration.bundledEntries?.[platform] ?? []).flatMap((entry) => {
+          if (!entry.startsWith("~/")) return [entry];
+          const home = platform === "win32" ? (env.USERPROFILE ?? env.HOME) : env.HOME;
+          return home ? [path.join(home, entry.slice(2))] : [];
+        }),
       ];
     for (const executableEntryPath of entries) {
       const key = `${kindId}\0${executableEntryPath}`;
