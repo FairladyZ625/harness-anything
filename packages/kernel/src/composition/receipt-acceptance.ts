@@ -20,9 +20,26 @@ type AcceptedCommandOutcome = NonNullable<ReturnType<CanonicalEventStore["readCo
 /** Resolve only a committed command with its complete acceptance interval. */
 export function readAcceptedCommandOutcome(store: CanonicalEventStore, opId: string): AcceptedCommandOutcome | null {
   const outcome = readCommandOutcome(store, opId);
-  return outcome?.status === "accepted_durable" && outcome.firstRevision !== null && outcome.lastRevision !== null
-    ? (outcome as AcceptedCommandOutcome)
+  if (outcome?.status === "accepted_durable" && outcome.firstRevision !== null && outcome.lastRevision !== null)
+    return outcome as AcceptedCommandOutcome;
+  if (outcome?.status === "rejected" || typeof store.readEvent !== "function") return null;
+
+  // Query-only adapters may expose accepted events without the command-outcome index.
+  const event = store.readEvent(opId);
+  return event
+    ? {
+        opId: event.opId,
+        status: "accepted_durable",
+        firstRevision: event.workspaceRevision,
+        lastRevision: event.workspaceRevision,
+        recordedAt: event.occurredAt,
+        memberOpIds: [event.opId],
+      }
     : null;
+}
+
+function readCommandOutcome(store: CanonicalEventStore, opId: string) {
+  return typeof store.readCommandOutcome === "function" ? store.readCommandOutcome(opId) : null;
 }
 
 /** Query the accepting database after execution; draft outcomes never certify durability. */
@@ -146,10 +163,6 @@ export function attachReceiptAcceptance<R extends WriteReceiptDraft>(
     },
     commitSha: artifactOnlySubmission ? null : gitCommitSha,
   } as R & ReceiptAcceptanceFields;
-}
-
-function readCommandOutcome(store: CanonicalEventStore, opId: string) {
-  return typeof store.readCommandOutcome === "function" ? store.readCommandOutcome(opId) : null;
 }
 
 export async function waitForReceiptAcceptance<R extends WriteReceiptDraft>(

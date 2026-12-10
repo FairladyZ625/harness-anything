@@ -474,16 +474,26 @@ test("a draft that wrote nothing settles as settled_no_write instead of unknown,
   );
 });
 
-test("a query-only store without command outcomes leaves applied receipts unknown", () => {
-  const receipt = attachReceiptAcceptance(
-    { outcome: "applied", opId: "outcome-reader-unavailable" },
-    {} as never,
-    { readCut: () => ({ watermark: 0 }) } as never,
-  );
+test("a query-only store resolves applied receipts from events in its accepted stream", () => {
+  const event = { opId: "accepted-without-outcome-index", workspaceRevision: 2, occurredAt: "2026-09-06T00:00:00Z" },
+    receipt = attachReceiptAcceptance(
+      { outcome: "applied", opId: event.opId },
+      {
+        readCommandOutcome: () => null,
+        readEvent: () => event,
+        publication: () => ({ cut }),
+        ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2, storage: "sqlite" }),
+        followerStatus: () => ({ worktree: { status: "pending", cut: null, commitSha: null } }),
+      } as never,
+      { readCut: () => ({ watermark: 2 }) } as never,
+    );
 
-  assert.equal(receipt.status, "unknown");
-  assert.equal(receipt.outcome, "indeterminate");
-  assert.equal(receipt.code, "acceptance_unknown");
+  assert.equal(receipt.status, "accepted_durable");
+  assert.equal(receipt.outcome, "applied");
+  assert.equal(receipt.code, undefined);
+  assert.equal(receipt.acceptance?.revisionFrom, 2);
+  assert.equal(receipt.acceptance?.revisionTo, 2);
+  assert.deepEqual(receipt.acceptance?.memberOpIds, [event.opId]);
 });
 
 test("a writer that already settled its own no-write keeps that verdict instead of becoming unknown", () => {

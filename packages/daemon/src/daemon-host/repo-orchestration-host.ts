@@ -289,7 +289,8 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
                         { ...centerCredentialFor(data), resourceServerClientId: "harness-center" },
                         undefined,
                         async (token) =>
-                          ((await asyncCapability("authorizationCenter", token)) as { accessToken: string }).accessToken,
+                          ((await asyncCapability("authorizationCenter", token)) as { accessToken: string })
+                            .accessToken,
                       ),
                       (payload) => asyncCapability("authorizationCenter", payload),
                     ),
