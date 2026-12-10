@@ -747,7 +747,8 @@ export class OidcSessionService {
         );
       return cleanAuth;
     }
-    const authority = await this.#authorityForSession(session);
+    const authority = await this.#authorityForSession(session),
+      listenerIssuer = this.#configuredListenerIssuer(authority);
     return {
       ...cleanAuth,
       localSessionAccessToken: async () => {
@@ -763,7 +764,11 @@ export class OidcSessionService {
       },
       oidcPrincipal: {
         provider: new KeycloakPolicyAdapter(
-          { ...authority, resourceServerClientId: "harness-center" },
+          {
+            ...authority,
+            ...(listenerIssuer ? { issuer: listenerIssuer } : {}),
+            resourceServerClientId: "harness-center",
+          },
           (input, init) => this.#fetchAuthority(authority, input, init),
           undefined,
           this.#runtime(),
@@ -774,6 +779,7 @@ export class OidcSessionService {
         accessToken: session.accessToken,
         authority: {
           url: issuerForAuthority(authority),
+          ...(listenerIssuer ? { issuer: listenerIssuer } : {}),
           ...(authority.certificate ? { certificate: authority.certificate } : {}),
           ...(authority.servername ? { servername: authority.servername } : {}),
         },
@@ -955,20 +961,24 @@ export class OidcSessionService {
 
   async center(rejectedAccessToken?: string): Promise<{
     readonly url: string;
+    readonly issuer?: string;
     readonly accessToken: string;
     readonly certificate?: string;
     readonly servername?: string;
     readonly provider: import("@harness-anything/kernel").AuthorizationProvider;
   }> {
-    const config = this.#config();
+    const config = this.#config(),
+      listenerIssuer = this.#configuredListenerIssuer(config);
     return {
       url: `${config.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(config.realm)}`,
+      ...(listenerIssuer ? { issuer: listenerIssuer } : {}),
       ...(config.certificate ? { certificate: config.certificate } : {}),
       ...(config.servername ? { servername: config.servername } : {}),
       accessToken: await this.#centerToken(rejectedAccessToken),
       provider: new KeycloakPolicyAdapter(
         {
           ...authorityForIssuer(`${config.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(config.realm)}`),
+          ...(listenerIssuer ? { issuer: listenerIssuer } : {}),
           resourceServerClientId: "harness-center",
         },
         (input, init) => this.#fetchAuthority(config, input, init),
@@ -1252,6 +1262,19 @@ export class OidcSessionService {
       value,
     };
     return value;
+  }
+
+  #configuredListenerIssuer(authority: Pick<OidcLoginAuthority, "url" | "realm">): string | undefined {
+    const file = path.join(this.#rbacRoot, "config.json");
+    if (!existsSync(file)) return undefined;
+    const config = this.#config();
+    if (
+      !config.listener ||
+      config.url.replace(/\/$/u, "") !== authority.url.replace(/\/$/u, "") ||
+      config.realm !== authority.realm
+    )
+      return undefined;
+    return `${managedRbacListenerUrl(config.listener).replace(/\/$/u, "")}/realms/${encodeURIComponent(config.realm)}`;
   }
 
   #config(): RbacConfig {

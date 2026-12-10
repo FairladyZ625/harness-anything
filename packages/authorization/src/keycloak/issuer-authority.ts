@@ -9,6 +9,7 @@ export function authoritySessionFor<
   T extends {
     readonly authority: {
       readonly url: string;
+      readonly issuer?: string;
       readonly realm?: string;
       readonly clientId?: string;
       readonly certificate?: string;
@@ -23,6 +24,7 @@ export function authoritySessionFor<
     url: authority.url,
     realm: authority.realm,
     clientId: authority.clientId,
+    ...(input.authority.issuer ? { issuer: input.authority.issuer } : {}),
     ...(input.authority.certificate ? { certificate: input.authority.certificate } : {}),
     ...(input.authority.servername ? { servername: input.authority.servername } : {}),
   };

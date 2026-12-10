@@ -166,7 +166,7 @@ export interface LocalJwksVerifierOptions {
 export interface VerifyJwtInput {
   readonly token: string;
   readonly url: string;
-  readonly issuer: string;
+  readonly issuer: string | readonly string[];
   readonly realm: string;
   readonly audience: string;
   readonly fetch: typeof globalThis.fetch;
@@ -214,9 +214,10 @@ export class LocalJwksVerifier {
     if (!cached) {
       cached = await this.#loadJwks(jwksKey, certsUrl, input.fetch, input.now);
     }
+    const expectedIssuer: string | string[] = typeof input.issuer === "string" ? input.issuer : [...input.issuer];
     try {
       const verified = await jwtVerify(input.token, cached.jwkSet, {
-        issuer: input.issuer,
+        issuer: expectedIssuer,
         audience: input.audience,
         algorithms: [...ALLOWED_JWT_ALGORITHMS],
         currentDate: new Date(input.now),
@@ -230,7 +231,7 @@ export class LocalJwksVerifier {
           this.#jwksCache.delete(jwksKey);
           const refreshed = await this.#loadJwks(jwksKey, certsUrl, input.fetch, input.now);
           const verified = await jwtVerify(input.token, refreshed.jwkSet, {
-            issuer: input.issuer,
+            issuer: expectedIssuer,
             audience: input.audience,
             algorithms: [...ALLOWED_JWT_ALGORITHMS],
             currentDate: new Date(input.now),

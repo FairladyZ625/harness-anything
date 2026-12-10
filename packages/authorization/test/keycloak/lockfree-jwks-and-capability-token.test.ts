@@ -8,6 +8,7 @@ import test from "node:test";
 import { decodeJwt, exportJWK, SignJWT } from "jose";
 import { createKeycloakCloudQueryAuthorizer } from "../../src/keycloak/cloud-query-authorizer.ts";
 import { KeycloakPolicyAdapter } from "../../src/keycloak/keycloak-policy-adapter.ts";
+import { authoritySessionFor, centerCredentialFor } from "../../src/keycloak/issuer-authority.ts";
 import { OidcSessionService } from "../../src/keycloak/oidc-session-service.ts";
 import { BoundedTtlCache } from "../../src/keycloak/bounded-cache.ts";
 import { ExecutionCapabilityAuthority } from "../../src/keycloak/execution-capability-token.ts";
@@ -552,4 +553,124 @@ test("restarted capability authority re-hydrates verified tokens for readPrincip
       return true;
     },
   );
+});
+
+test("managed Keycloak listener issuer validates user tokens over loopback JWKS and survives worker serialization", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-listener-issuer-"));
+  t.after(() => removeTempRepository(root));
+  mkdirSync(path.join(root, "rbac"), { recursive: true });
+  const loopbackUrl = "http://127.0.0.1:62413",
+    realm = "harness",
+    loopbackIssuer = `${loopbackUrl}/realms/${realm}`,
+    listenerIssuer = `https://10.211.55.2:18544/realms/${realm}`;
+  writeFileSync(
+    path.join(root, "rbac", "config.json"),
+    JSON.stringify({
+      schema: "harness-managed-rbac/v1",
+      mode: "managed",
+      url: loopbackUrl,
+      realm,
+      clientId: "harness-center",
+      listener: {
+        address: "10.211.55.2",
+        hostname: "10.211.55.2",
+        port: 18544,
+        certificateFile: path.join(root, "rbac", "listener.pem"),
+        certificateKeyFile: path.join(root, "rbac", "listener.key"),
+      },
+    }),
+  );
+
+  const signing = await makeSigningRealm(listenerIssuer, "kid-listener");
+  const nowSec = Math.floor(Date.now() / 1_000);
+  const listenerJwt = await signing.signToken({
+    iss: listenerIssuer,
+    aud: ["harness-center", "account"],
+    sub: "user-zeyu",
+    harness_person_id: "person_zeyu",
+  });
+  const loopbackJwt = await signing.signToken({
+    iss: loopbackIssuer,
+    aud: ["harness-center"],
+    sub: "user-zeyu",
+    harness_person_id: "person_zeyu",
+  });
+  const forgedIssuerJwt = await signing.signToken({
+    iss: "https://evil.example/realms/harness",
+    aud: ["harness-center"],
+    sub: "user-zeyu",
+    harness_person_id: "person_zeyu",
+  });
+
+  const fetchMock: typeof globalThis.fetch = async (input) => {
+    const target = String(input);
+    if (target === `${loopbackIssuer}/protocol/openid-connect/certs`) return Response.json({ keys: [signing.jwk] });
+    throw new Error(`Unexpected fetch: ${target}`);
+  };
+
+  // Without listener issuer configured, listener-issued tokens fail closed on issuer mismatch.
+  const withoutListenerIssuer = new KeycloakPolicyAdapter(
+    { url: loopbackUrl, realm, resourceServerClientId: "harness-center" },
+    fetchMock,
+  );
+  assert.equal(await withoutListenerIssuer.validateUserAccessToken(listenerJwt, "person_zeyu"), false);
+
+  // With listener issuer configured, both listener-issued and loopback-issued tokens verify while forged issuers stay rejected.
+  const withListenerIssuer = new KeycloakPolicyAdapter(
+    { url: loopbackUrl, realm, resourceServerClientId: "harness-center", issuer: listenerIssuer },
+    fetchMock,
+  );
+  assert.equal(await withListenerIssuer.validateUserAccessToken(listenerJwt, "person_zeyu"), true);
+  assert.equal(await withListenerIssuer.validateUserAccessToken(loopbackJwt, "person_zeyu"), true);
+  assert.equal(await withListenerIssuer.validateUserAccessToken(forgedIssuerJwt, "person_zeyu"), false);
+
+  // End-to-end OidcSessionService.bind() propagates the configured listener issuer into both
+  // oidcPrincipal.provider and serializable authority -> authoritySessionFor -> centerCredentialFor.
+  const storedSession = {
+    schema: "harness-oidc-session/v1" as const,
+    issuer: listenerIssuer,
+    accessToken: listenerJwt,
+    refreshToken: "refresh-token",
+    subject: "user-zeyu",
+    personId: "person_zeyu",
+    expiresAt: (nowSec + 300) * 1_000,
+    accessTokenLifespanMs: 300_000,
+    sessionExpiresAt: (nowSec + 3600) * 1_000,
+    roles: ["owner"],
+    loginTarget: "",
+    authority: { url: loopbackIssuer, clientId: "harness-gui" },
+  };
+  const sessionStore: OidcSessionStorePort = {
+    read: () => JSON.stringify(storedSession),
+    write: () => {},
+    clear: () => {},
+  };
+  const service = new OidcSessionService(
+    root,
+    makeHost(root, { url: loopbackUrl, realm, clientId: "harness-gui" }, loopbackIssuer),
+    {
+      fetch: fetchMock,
+      sessionStore: () => sessionStore,
+    },
+  );
+  t.after(() => service.close());
+
+  const bound = await service.bind({ transportKind: "unix-socket" }, root);
+  assert.ok(bound.oidcPrincipal);
+  assert.equal(bound.oidcPrincipal.authority.issuer, listenerIssuer);
+  assert.equal(await bound.oidcPrincipal.provider.validateUserAccessToken(listenerJwt, "person_zeyu"), true);
+
+  const workerSession = authoritySessionFor({
+    authority: bound.oidcPrincipal.authority,
+    personId: bound.oidcPrincipal.personId,
+    accessToken: bound.oidcPrincipal.accessToken,
+  });
+  const revivedConfig = centerCredentialFor(workerSession);
+  assert.equal(revivedConfig.issuer, listenerIssuer);
+  const workerProvider = new KeycloakPolicyAdapter(
+    { ...revivedConfig, resourceServerClientId: "harness-center" },
+    fetchMock,
+  );
+  assert.equal(await workerProvider.validateUserAccessToken(listenerJwt, "person_zeyu"), true);
+  assert.equal(await workerProvider.validateUserAccessToken(forgedIssuerJwt, "person_zeyu"), false);
 });
