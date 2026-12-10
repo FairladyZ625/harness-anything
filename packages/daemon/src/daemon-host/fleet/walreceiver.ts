@@ -442,6 +442,7 @@ export async function runWalReceiver(input: {
   readonly refreshAccessToken?: () => Promise<string | undefined>;
 }): Promise<void> {
   let frameSize: number | null = null;
+  let handshakeAccepted = false;
   const { target, signal } = input;
   const snapshotsRoot = path.join(input.directory, "snapshots");
   const peer: ReplicationPeer = {
@@ -456,7 +457,9 @@ export async function runWalReceiver(input: {
         (frame.type === "replica.resync" && frame.reason === "authorization_denied") ||
         ((frame.type === "replica.reject" || frame.type === "replica.failure") && frame.code === "authorization_denied")
       ) {
-        target.quarantine?.();
+        if (!input.resumeOnly || handshakeAccepted) {
+          target.quarantine?.();
+        }
         await clearStagedSnapshots(snapshotsRoot);
         throw new ReplicationError(
           "authorization_denied: The node owner may not read this repository.",
@@ -533,6 +536,7 @@ export async function runWalReceiver(input: {
         new Error(`Center requires task event shape ${handshake.taskEventShapeVersion}; upgrade this edge.`),
         { code: "edge_upgrade_required" },
       );
+    handshakeAccepted = true;
     target.restore?.();
     const supportsTokenRefresh = handshake.capabilities?.includes(REPLICA_TOKEN_REFRESH_CAPABILITY) ?? false;
     const reportFailure = async (error: unknown): Promise<void> => {

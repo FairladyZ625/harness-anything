@@ -348,7 +348,7 @@ test("resume-only admission rejection preserves the existing replica", async (t)
   assert.equal(startSent, true);
   assert.equal(resetCount, 0);
   assert.equal(revokeCount, 0);
-  assert.equal(quarantineCount, 1);
+  assert.equal(quarantineCount, 0);
   assert.equal(restoreCount, 0);
 });
 

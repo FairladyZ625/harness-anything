@@ -517,7 +517,7 @@ export async function collectReplicaContentObjectsInProcess(
   root: string,
   options?: { readonly graceMs?: number; readonly nowMs?: number },
 ): Promise<number> {
-  const current = readReplicaGeneration(root);
+  const current = readRetainedGeneration(root);
   if (current === null) return 0;
   const generations = path.join(root, "generations");
   const receiverStaging = path.join(root, "staging");
