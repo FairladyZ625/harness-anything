@@ -82,7 +82,7 @@ import {
 import { taskProjectionSchemaVersion } from "./projection-schema.ts";
 import { sqliteProjectionPath } from "../store/sqlite-ledger-layout.ts";
 import { reduceBatch } from "./rebuildable-task-projection-event-application.ts";
-import { requiresEventShapeReplay } from "./event-shape-replay.ts";
+import { requiresEventShapeReplay } from "./algebraic-delta/delta-ops.ts";
 import {
   catchUpProjectionRound,
   listProjection,

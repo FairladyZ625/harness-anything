@@ -6,7 +6,7 @@ import { getActivePgProjectionValueBuffer } from "./pg-projection-value-buffer.t
 import {
   latestSubmissionCommitShaFromExecutions,
   stripTaskSnapshotArrays,
-} from "../projection/task-snapshot-normalization.ts";
+} from "../projection/algebraic-delta/delta-ops.ts";
 
 export { latestSubmissionCommitShaFromExecutions, stripTaskSnapshotArrays };
 

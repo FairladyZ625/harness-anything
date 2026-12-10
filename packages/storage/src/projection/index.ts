@@ -30,7 +30,7 @@ export {
   createSqliteFoldReadResolver,
   executeSqliteDeltaOps,
   type SqliteDeltaDriverContext,
-} from "./algebraic-delta/sqlite-delta-driver.ts";
+} from "./rebuildable-task-projection-event-application.ts";
 export {
   CANONICAL_PROJECTION_TABLES,
   assertZeroProjectionDiff,

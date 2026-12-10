@@ -45,7 +45,7 @@ import { lifecycleDocumentPaths } from "@harness-anything/kernel/internal/domain
 import { slugifyTaskTitle } from "@harness-anything/kernel/internal/layout/index.ts";
 import { canonicalJson } from "../iso-timestamp-sql.ts";
 import { interpretEmbeddedReplayProjections } from "../entity-declaration-replay.ts";
-import { latestSubmissionCommitShaFromExecutions, stripTaskSnapshotArrays } from "../task-snapshot-normalization.ts";
+import { latestSubmissionCommitShaFromExecutions, stripTaskSnapshotArrays } from "./delta-ops.ts";
 import { decisionDocumentPattern, type ProjectedDocumentMetadata } from "../rebuildable-task-projection-sql.ts";
 import { derivedRelationRecordsForReplay } from "../relation-entity-projection.ts";
 import { relationFreshnessColumns } from "../relation-freshness-columns.ts";
@@ -70,7 +70,7 @@ import {
   reqTaskPackagePath,
   reqTaskSnapshot,
   type FoldGen,
-} from "./fold-helpers.ts";
+} from "./delta-ops.ts";
 
 export interface CoreFoldState {
   readonly ops: ProjectionDeltaOp[];

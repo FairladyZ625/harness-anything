@@ -6,7 +6,7 @@ import {
   decisionDocumentProse,
 } from "@harness-anything/kernel/internal/domain/decision-event.ts";
 import { DatabaseSync } from "node:sqlite";
-import { stripTaskSnapshotArrays } from "./task-snapshot-normalization.ts";
+import { stripTaskSnapshotArrays } from "./algebraic-delta/delta-ops.ts";
 import { emptyTaskLifecycleSnapshot } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
 import { currentTaskForWrite } from "@harness-anything/kernel/internal/domain/task.ts";
 import {
