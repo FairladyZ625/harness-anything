@@ -25,6 +25,22 @@ const DEFAULT_NODE_STATUS_MAX = 1_024;
 const DEFAULT_REVOCATION_WATERMARK_MAX = 4_096;
 const DEFAULT_REVOCATION_WATERMARK_TTL_MS = 24 * 60 * 60_000;
 
+function isValidIssuer(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0) return false;
+  try {
+    const issuer = new URL(value);
+    return (
+      (issuer.protocol === "https:" || issuer.protocol === "http:") &&
+      !issuer.username &&
+      !issuer.password &&
+      !issuer.search &&
+      !issuer.hash
+    );
+  } catch {
+    return false;
+  }
+}
+
 export interface CachedUserStatus {
   readonly enabled: boolean;
   readonly isServiceAccount: boolean;
@@ -39,6 +55,7 @@ export interface CachedNodeStatus {
 
 interface CachedJwks {
   readonly jwkSet: ReturnType<typeof createLocalJWKSet>;
+  readonly issuer: string | string[];
   readonly fetchedAt: number;
 }
 
@@ -209,14 +226,16 @@ export class LocalJwksVerifier {
    */
   async verifyJwt(input: VerifyJwtInput): Promise<JWTPayload> {
     const jwksKey = `${input.url.replace(/\/$/u, "")}\0${input.realm}`;
-    const certsUrl = `${input.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(input.realm)}/protocol/openid-connect/certs`;
+    const realmUrl = `${input.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(input.realm)}`;
+    const certsUrl = `${realmUrl}/protocol/openid-connect/certs`;
+    const discoveryUrl = `${realmUrl}/.well-known/openid-configuration`;
     let cached = this.#jwksCache.get(jwksKey, input.now);
     if (!cached) {
-      cached = await this.#loadJwks(jwksKey, certsUrl, input.fetch, input.now);
+      cached = await this.#loadJwks(jwksKey, discoveryUrl, certsUrl, input.issuer, input.fetch, input.now);
     }
     try {
       const verified = await jwtVerify(input.token, cached.jwkSet, {
-        issuer: input.issuer,
+        issuer: cached.issuer,
         audience: input.audience,
         algorithms: [...ALLOWED_JWT_ALGORITHMS],
         currentDate: new Date(input.now),
@@ -228,9 +247,9 @@ export class LocalJwksVerifier {
         if (input.now - lastForced >= this.#kidMissCooldownMs) {
           this.#lastForcedRefresh.set(jwksKey, input.now);
           this.#jwksCache.delete(jwksKey);
-          const refreshed = await this.#loadJwks(jwksKey, certsUrl, input.fetch, input.now);
+          const refreshed = await this.#loadJwks(jwksKey, discoveryUrl, certsUrl, input.issuer, input.fetch, input.now);
           const verified = await jwtVerify(input.token, refreshed.jwkSet, {
-            issuer: input.issuer,
+            issuer: refreshed.issuer,
             audience: input.audience,
             algorithms: [...ALLOWED_JWT_ALGORITHMS],
             currentDate: new Date(input.now),
@@ -285,10 +304,42 @@ export class LocalJwksVerifier {
     this.#lastForcedRefresh.clear();
   }
 
-  #loadJwks(jwksKey: string, certsUrl: string, fetchPort: typeof globalThis.fetch, now: number): Promise<CachedJwks> {
+  #loadJwks(
+    jwksKey: string,
+    discoveryUrl: string,
+    certsUrl: string,
+    fallbackIssuer: string,
+    fetchPort: typeof globalThis.fetch,
+    now: number,
+  ): Promise<CachedJwks> {
     const existing = this.#inFlightJwks.get(jwksKey);
     if (existing) return existing;
     const promise = (async () => {
+      let issuer: string | string[] = fallbackIssuer;
+      try {
+        const discovery = await fetchPort(discoveryUrl, { method: "GET", redirect: "error" });
+        if (discovery.ok) {
+          const metadata = (await discovery.json()) as unknown;
+          const discoveredIssuer =
+            typeof metadata === "object" && metadata !== null
+              ? (metadata as { readonly issuer?: unknown }).issuer
+              : undefined;
+          if (!isValidIssuer(discoveredIssuer)) {
+            throw Object.assign(new Error("Keycloak discovery returned an invalid issuer."), {
+              code: "keycloak_discovery_invalid",
+            });
+          }
+          issuer = discoveredIssuer === fallbackIssuer ? discoveredIssuer : [discoveredIssuer, fallbackIssuer];
+        }
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "keycloak_discovery_invalid") throw error;
+        throw (
+          keycloakTlsFailure(error) ??
+          Object.assign(new Error("Keycloak discovery endpoint could not be reached.", { cause: error }), {
+            code: "daemon_error",
+          })
+        );
+      }
       let response: Response;
       try {
         response = await fetchPort(certsUrl, { method: "GET", redirect: "error" });
@@ -314,6 +365,7 @@ export class LocalJwksVerifier {
       }
       const cached: CachedJwks = {
         jwkSet: createLocalJWKSet(jwks as JSONWebKeySet),
+        issuer,
         fetchedAt: now,
       };
       this.#jwksCache.set(jwksKey, cached, { now });

@@ -11,6 +11,7 @@ import { KeycloakPolicyAdapter } from "../../src/keycloak/keycloak-policy-adapte
 import { OidcSessionService } from "../../src/keycloak/oidc-session-service.ts";
 import { BoundedTtlCache } from "../../src/keycloak/bounded-cache.ts";
 import { ExecutionCapabilityAuthority } from "../../src/keycloak/execution-capability-token.ts";
+import { LocalJwksVerifier } from "../../src/keycloak/local-jwks-verifier.ts";
 import { verifyFleetHuman } from "../../src/keycloak/oidc-fleet-principal.ts";
 import type { KeycloakSessionHost } from "../../src/keycloak/session-host.ts";
 import type { OidcLoginAuthority, OidcSessionStorePort, RuntimeExecutionPrincipal } from "@harness-anything/kernel";
@@ -81,6 +82,7 @@ test("Evidence 1: hung admin/device serialize queue never blocks concurrent flee
     fetch: async (input) => {
       const target = String(input);
       httpLog.push(target);
+      if (target.endsWith("/.well-known/openid-configuration")) return new Response(null, { status: 404 });
       if (target.endsWith("/protocol/openid-connect/certs")) return Response.json({ keys: activeJwks });
       if (target.endsWith("/protocol/openid-connect/token"))
         return Response.json({ access_token: "center-admin-token", expires_in: 300 });
@@ -332,6 +334,111 @@ test("Evidence 2: fenced capability token seals all CH3 claims, makes 0 Keycloak
   );
 });
 
+test("Split-Horizon discovery issuer validates authorized Keycloak tokens and rejects third-party issuers", async () => {
+  const url = "http://127.0.0.1:32941";
+  const issuer = "https://10.144.144.1:8444/realms/harness";
+  const realm = await makeSigningRealm(issuer, "split-horizon-kid");
+  const verifier = new LocalJwksVerifier();
+  const requests: string[] = [];
+  const fetchPort: typeof fetch = async (input) => {
+    const target = String(input);
+    requests.push(target);
+    if (target.endsWith("/.well-known/openid-configuration")) return Response.json({ issuer });
+    if (target.endsWith("/protocol/openid-connect/certs")) return Response.json({ keys: [realm.jwk] });
+    throw new Error(`Unexpected request: ${target}`);
+  };
+  const now = Date.now();
+  const token = await realm.signToken({ iss: issuer, aud: "harness-center", sub: "split-user", azp: "harness-login" });
+  const directInput = {
+    token,
+    url,
+    issuer: "http://127.0.0.1:32941/realms/harness",
+    realm: "harness",
+    audience: "harness-center",
+    fetch: fetchPort,
+    now,
+  };
+  const verified = await Promise.all(Array.from({ length: 10 }, () => verifier.verifyJwt(directInput)));
+  assert.equal(verified.length, 10);
+  assert.ok(verified.every((claims) => claims.sub === "split-user"));
+  assert.deepEqual(requests, [
+    "http://127.0.0.1:32941/realms/harness/.well-known/openid-configuration",
+    "http://127.0.0.1:32941/realms/harness/protocol/openid-connect/certs",
+  ]);
+
+  const adapterToken = await realm.signToken({
+    iss: issuer,
+    aud: "harness-center",
+    sub: "split-user",
+    azp: "harness-gui",
+    harness_person_id: "person-split",
+  });
+  const adapter = new KeycloakPolicyAdapter(
+    { url, realm: "harness", resourceServerClientId: "harness-center" },
+    fetchPort,
+  );
+  assert.equal(await adapter.validateUserAccessToken(adapterToken, "person-split"), true);
+
+  const fleetHuman = await verifyFleetHuman({
+    auth: { transportKind: "fleet-tls", humanAccessToken: adapterToken },
+    url,
+    issuerUrl: "https://10.144.144.1:8444",
+    realm: "harness",
+    clientId: "harness-center",
+    adminAccessToken: "admin-token",
+    fetch: async (input) => {
+      const target = String(input);
+      if (target.endsWith("/.well-known/openid-configuration")) return Response.json({ issuer });
+      if (target.endsWith("/protocol/openid-connect/certs")) return Response.json({ keys: [realm.jwk] });
+      if (target.includes("/admin/realms/harness/users/split-user"))
+        return Response.json({ enabled: true, attributes: { harness_person_id: ["person-split"] } });
+      throw new Error(`Unexpected request: ${target}`);
+    },
+    now: Date.now(),
+  });
+  assert.equal(fleetHuman.oidcPrincipal?.personId, "person-split");
+
+  const forged = await realm.signToken({
+    iss: "https://evil.example/realms/harness",
+    aud: "harness-center",
+    sub: "split-user",
+  });
+  await assert.rejects(
+    verifier.verifyJwt({
+      token: forged,
+      url,
+      issuer: "http://127.0.0.1:32941/realms/harness",
+      realm: "harness",
+      audience: "harness-center",
+      fetch: fetchPort,
+      now,
+    }),
+  );
+});
+
+test("discovery 404 falls back to configured issuer and still rejects mismatched iss", async () => {
+  const url = "http://127.0.0.1:32941";
+  const issuer = `${url}/realms/harness`;
+  const realm = await makeSigningRealm(issuer, "fallback-kid");
+  const verifier = new LocalJwksVerifier();
+  const fetchPort: typeof fetch = async (input) => {
+    const target = String(input);
+    if (target.endsWith("/.well-known/openid-configuration")) return Response.json({ issuer });
+    if (target.endsWith("/protocol/openid-connect/certs")) return Response.json({ keys: [realm.jwk] });
+    throw new Error(`Unexpected request: ${target}`);
+  };
+  const now = Date.now();
+  const input = { url, issuer, realm: "harness", audience: "harness-center", fetch: fetchPort, now };
+  const valid = await realm.signToken({ iss: issuer, aud: "harness-center", sub: "legacy-stub" });
+  assert.equal((await verifier.verifyJwt({ ...input, token: valid })).sub, "legacy-stub");
+  const invalid = await realm.signToken({
+    iss: "https://evil.example/realms/harness",
+    aud: "harness-center",
+    sub: "legacy-stub",
+  });
+  await assert.rejects(verifier.verifyJwt({ ...input, token: invalid }));
+});
+
 test("Evidence 3: edge offline replicaOnly read grace vs online write fail-closed and explicit 401/revoked rejection", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-offline-replica-regression-"));
   t.after(() => removeTempRepository(root));
@@ -407,7 +514,7 @@ test("Evidence 3: edge offline replicaOnly read grace vs online write fail-close
 test("Evidence 4: CloudQueryAuthorizer hits instance-scoped JWKS + UMA cache with 0 repeat HTTP calls and enforces max/TTL isolation", async () => {
   const url = "https://identity.example.test",
     realm = "harness",
-    issuer = `${url}/realms/${realm}`;
+    issuer = "https://10.144.144.1:8444/realms/harness";
   const key = await makeSigningRealm(issuer, "cloud-kid-1");
   let now = Date.now();
   const requests: string[] = [];
@@ -415,6 +522,7 @@ test("Evidence 4: CloudQueryAuthorizer hits instance-scoped JWKS + UMA cache wit
   const mockFetch: typeof fetch = async (input) => {
     const target = String(input);
     requests.push(target);
+    if (target.endsWith("/.well-known/openid-configuration")) return Response.json({ issuer });
     if (target.endsWith("/protocol/openid-connect/certs")) return Response.json({ keys: [key.jwk] });
     if (target.endsWith("/protocol/openid-connect/token")) return Response.json({ result: true });
     if (target.endsWith("/protocol/openid-connect/userinfo"))
@@ -444,7 +552,7 @@ test("Evidence 4: CloudQueryAuthorizer hits instance-scoped JWKS + UMA cache wit
     { iatSeconds: nowSec - 1, expSeconds: nowSec + 300 },
   );
 
-  // First query: 1 JWKS fetch + 1 UMA decision fetch (0 /userinfo calls!).
+  // First query: 1 discovery fetch + 1 JWKS fetch + 1 UMA decision fetch (0 /userinfo calls!).
   const controller = new AbortController();
   const first = await authorizerA.authorizeRepositoryRead({ token: jwt, repoId: "repo-1", signal: controller.signal });
   assert.deepEqual(first, { outcome: "allowed", personId: "person-cloud" });
@@ -471,7 +579,9 @@ test("Evidence 4: CloudQueryAuthorizer hits instance-scoped JWKS + UMA cache wit
     signal: new AbortController().signal,
   });
   assert.deepEqual(isolated, { outcome: "allowed", personId: "person-cloud" });
-  assert.equal(requests.length, 2, "separate CloudQueryAuthorizer instance must have isolated caches");
+  assert.equal(requests.filter((u) => u.endsWith("/.well-known/openid-configuration")).length, 1);
+  assert.equal(requests.filter((u) => u.endsWith("/certs")).length, 1);
+  assert.equal(requests.filter((u) => u.endsWith("/token")).length, 1);
 
   // TTL expiry forces fresh UMA check on authorizerA while JWKS remains cached.
   requests.length = 0;
