@@ -167,7 +167,7 @@ export async function collectExpiredQuarantinedReplica(
   // A suspended read may still hold an SQLite handle or need the shared object tree.
   // The next reconnect can retry after the last pin is released.
   if (readers.hasPins()) return false;
-  removeFileDurably(path.join(root, "current.json"));
+  revokeReplicaView(root);
   await readers.collect();
   await removeStagingDirectory(path.join(root, "generations"));
   await removeStagingDirectory(path.join(root, ".deleting"));
@@ -193,11 +193,12 @@ const RETIRED_REPOSITORY_ENTRIES = [
   ".mirror-round.lock",
 ];
 
-/** Explicit revocation drops the pointer and any quarantine marker without a grace period. */
+/** Withdraw the durable generation pointer before collecting its files. */
 export function revokeReplicaView(root: string): void {
   const pointer = path.join(root, "current.json");
-  if (existsSync(pointer)) removeFileDurably(pointer);
-  clearReplicaQuarantine(root);
+  if (!existsSync(pointer)) return;
+  /* @gate-identity state-store/task.replica-generation */ rmSync(pointer);
+  syncDirectory(root);
 }
 
 export function updateReplicaGenerationPosition(root: string, position: BaseBackupMetadata["position"]): void {

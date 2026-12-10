@@ -463,6 +463,7 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
       },
       revoke: async () => {
         revokeReplicaView(viewRoot);
+        clearReplicaQuarantine(viewRoot);
         options.onRevoked?.();
         const prior = opened;
         opened = null;

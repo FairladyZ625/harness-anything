@@ -45,6 +45,7 @@ test("quarantine locks reads durably, retains the generation through TTL, and le
   writeFileSync(path.join(revokedRoot, "current.json"), JSON.stringify({ id: "revoked-generation", metadata }));
   quarantineReplicaView(revokedRoot);
   revokeReplicaView(revokedRoot);
+  clearReplicaQuarantine(revokedRoot);
   await replicaGenerationReaders(revokedRoot).collect();
   assert.equal(existsSync(path.join(revokedRoot, "current.json")), false);
   assert.equal(existsSync(revokedGeneration), false);
