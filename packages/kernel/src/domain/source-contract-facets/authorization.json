@@ -79,7 +79,7 @@
         "explain": "AuthorizationDecisionPort: Remote identity/token verification and provider cache adapter, preserving provider status/errors.",
         "sources": [
           {
-            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken:5293c36a6ff4f8729c41e42697b14d63",
+            "candidateId": "judgment:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken:2fa63a182469c9bf17ae3590c75c5c3d",
             "route": "packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken"
           }
         ],

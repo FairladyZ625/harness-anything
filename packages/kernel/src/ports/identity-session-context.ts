@@ -13,7 +13,7 @@ export interface IdentityAuthenticationContext {
     readonly accessToken: string;
     readonly authority: {
       readonly url: string;
-      /** External realm issuer when Keycloak serves tokens under a configured TLS listener distinct from loopback `url`. */
+      /** External realm issuer when the identity provider serves tokens under a configured TLS listener distinct from loopback `url`. */
       readonly issuer?: string;
       /** Public CA root selected by the invitation; retained across worker boundaries for authority TLS requests. */
       readonly certificate?: string;

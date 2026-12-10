@@ -1223,6 +1223,13 @@ export class KeycloakPolicyAdapter
     }
   }
 
+  #expectedTokenIssuer(): string | readonly string[] {
+    const loopbackIssuer = this.#realmUrl("");
+    return this.#config.issuer && this.#config.issuer !== loopbackIssuer
+      ? [loopbackIssuer, this.#config.issuer]
+      : loopbackIssuer;
+  }
+
   /** Confirms the acting session token independently of the center's Admin REST principal. */
   async validateUserAccessToken(token: string, personId: string): Promise<boolean> {
     const now = Date.now(),
@@ -1239,15 +1246,10 @@ export class KeycloakPolicyAdapter
     }
     if (isCompactJws(token)) {
       try {
-        const loopbackIssuer = this.#realmUrl(""),
-          expectedIssuer =
-            this.#config.issuer && this.#config.issuer !== loopbackIssuer
-              ? [loopbackIssuer, this.#config.issuer]
-              : loopbackIssuer;
         const claims = await this.#runtime.jwks.verifyJwt({
           token,
           url: this.#config.url,
-          issuer: expectedIssuer,
+          issuer: this.#expectedTokenIssuer(),
           realm: this.#config.realm,
           audience: this.#config.resourceServerClientId,
           fetch: this.#fetch,
