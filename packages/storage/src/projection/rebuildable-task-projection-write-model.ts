@@ -6,6 +6,7 @@ import {
   decisionDocumentProse,
 } from "@harness-anything/kernel/internal/domain/decision-event.ts";
 import { DatabaseSync } from "node:sqlite";
+import { stripTaskSnapshotArrays } from "../pg/pg-task-snapshot-hydration.ts";
 import { emptyTaskLifecycleSnapshot } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
 import { currentTaskForWrite } from "@harness-anything/kernel/internal/domain/task.ts";
 import {
@@ -747,7 +748,7 @@ export function projectMigration(
       UPSERT_TASK_SNAPSHOT_SQL,
       value.taskId,
       event.workspaceRevision,
-      canonicalJson({ ...next, executions: [], reviews: [] }),
+      canonicalJson(stripTaskSnapshotArrays(next)),
       next.task?.status ?? null,
       event.occurredAt,
     );
