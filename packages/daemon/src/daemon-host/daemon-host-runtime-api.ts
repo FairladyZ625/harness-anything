@@ -45,10 +45,7 @@ import {
   type ResidentCeoProposalStatus,
 } from "@harness-anything/kernel/internal/domain/resident-ceo.ts";
 import { catalogRereadReceipt } from "./gui-catalog.ts";
-import {
-  ledgerWriteCommandTopology,
-  repoReadCommandTopology,
-} from "@harness-anything/preset/internal/preset-command-contract";
+import { repoReadCommandTopology } from "@harness-anything/preset/internal/preset-command-contract";
 import type { DaemonHost } from "./daemon-host-types.ts";
 import {
   identityNodeRegistry,
@@ -1398,13 +1395,13 @@ export function createDaemonHostRuntimeApi(context: DaemonHostApiContext): {
       };
     },
     runtimeInstanceAuth: async (repoId, method, payload, auth) => {
-      context.requireHostMode(repoId, ledgerWriteCommandTopology, auth);
-      await context.attemptHostRecovery(repoId);
-      const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId),
-        serverBinding = await context.binding(cell.status().rootDir, auth),
-        operation = method.slice("repo.runtimeInstance.auth.".length);
+      const operation = method.slice("repo.runtimeInstance.auth.".length);
       if (!["login", "logout"].includes(operation))
         throw context.hostCodedError("unsupported_command", `Unsupported runtime auth method: ${method}.`);
+      context.requireHostMode(repoId, daemonRpcCommandTopology(method), auth);
+      await context.attemptHostRecovery(repoId);
+      const cell = context.requiredCell(context.cells, context.warming, context.unavailable, repoId),
+        serverBinding = await context.binding(cell.status().rootDir, auth);
       const instanceId = context.requiredText(payload.instanceId, "instanceId"),
         actionKind = operation === "logout" ? "runtime-instance-logout" : "runtime-instance-login",
         authorizationDecision = await requireAuthorizedHostAction({
