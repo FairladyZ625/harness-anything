@@ -46,6 +46,8 @@ export interface KeycloakPolicyAdapterConfig {
   readonly url: string;
   readonly realm: string;
   readonly resourceServerClientId: string;
+  /** External realm issuer when managed Keycloak mints tokens under a TLS listener distinct from loopback `url`. */
+  readonly issuer?: string;
   /** Audit hook for the one-time legacy realm-role migration. */
   readonly onLegacyRoleMigration?: (receipt: KeycloakLegacyRoleMigrationReceipt) => void | Promise<void>;
 }
@@ -1237,10 +1239,15 @@ export class KeycloakPolicyAdapter
     }
     if (isCompactJws(token)) {
       try {
+        const loopbackIssuer = this.#realmUrl(""),
+          expectedIssuer =
+            this.#config.issuer && this.#config.issuer !== loopbackIssuer
+              ? [loopbackIssuer, this.#config.issuer]
+              : loopbackIssuer;
         const claims = await this.#runtime.jwks.verifyJwt({
           token,
           url: this.#config.url,
-          issuer: this.#realmUrl(""),
+          issuer: expectedIssuer,
           realm: this.#config.realm,
           audience: this.#config.resourceServerClientId,
           fetch: this.#fetch,
