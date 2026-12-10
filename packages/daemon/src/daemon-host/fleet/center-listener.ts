@@ -1826,7 +1826,7 @@ export async function listenFleetTls(options: FleetCenterOptions): Promise<Fleet
       const notified = new Set<TLSSocket>();
       for (const [key, owner] of replicationOwners) {
         if (key.split("\0", 1)[0] !== nodeId) continue;
-        owner.retire();
+        owner.sendRetirementNotice();
         notified.add(owner.socket);
       }
       for (const socket of sessions.get(nodeId) ?? []) if (!notified.has(socket)) socket.destroy();

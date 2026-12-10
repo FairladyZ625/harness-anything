@@ -136,7 +136,7 @@ export interface ReplicationOwnerEntry {
   readonly socket: TLSSocket;
   readonly daemonInstanceId?: string;
   readonly evict: (reason: string) => void;
-  readonly retire: () => void;
+  readonly sendRetirementNotice: () => void;
   readonly probeLiveness: (timeoutMs: number) => Promise<boolean>;
 }
 
@@ -570,7 +570,7 @@ export async function serve(
         disconnected.abort(err);
         socket.destroy(err);
       },
-      retire: () => {
+      sendRetirementNotice: () => {
         if (socket.destroyed || replicationSuperseded) return;
         replicationSuperseded = true;
         const error = new FleetFault("node_retired", "Node admission was revoked.");
