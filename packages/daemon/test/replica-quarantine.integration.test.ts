@@ -7,6 +7,7 @@ import test from "node:test";
 import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
 import type { ReplicationPosition } from "@harness-anything/storage";
 import { runWalReceiver } from "../src/daemon-host/fleet/walreceiver.ts";
+import { runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
 import { fleetEdgeConfigPath, writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { openRepoCellProxy } from "../src/daemon-host/repo-cell-proxy.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
@@ -17,6 +18,7 @@ import {
   quarantineReplicaView,
   readReplicaGeneration,
   readReplicaQuarantine,
+  replicaGenerationReaders,
   revokeReplicaView,
   withReplicaGeneration,
 } from "../src/fleet-sync/fleet/replica-generation.ts";
@@ -38,11 +40,14 @@ test("quarantine locks reads durably, retains the generation through TTL, and le
   writeFileSync(path.join(root, "current.json"), JSON.stringify({ id: generationId, metadata }));
 
   const revokedRoot = path.join(root, "explicit-revoke-control");
-  mkdirSync(path.join(revokedRoot, "generations"), { recursive: true });
+  const revokedGeneration = path.join(revokedRoot, "generations", "revoked-generation");
+  mkdirSync(revokedGeneration, { recursive: true });
   writeFileSync(path.join(revokedRoot, "current.json"), JSON.stringify({ id: "revoked-generation", metadata }));
   quarantineReplicaView(revokedRoot);
   revokeReplicaView(revokedRoot);
+  await replicaGenerationReaders(revokedRoot).collect();
   assert.equal(existsSync(path.join(revokedRoot, "current.json")), false);
+  assert.equal(existsSync(revokedGeneration), false);
   assert.equal(readReplicaQuarantine(revokedRoot), null, "explicit revocation removes quarantine immediately");
 
   let finishPendingRead!: () => void;
@@ -55,6 +60,11 @@ test("quarantine locks reads durably, retains the generation through TTL, and le
   quarantineReplicaView(root, new Date("2026-01-01T00:00:00.000Z"));
   const simulatedRestartRead = async () => withReplicaGeneration(root, () => "cached repository data");
   await assert.rejects(simulatedRestartRead(), { code: "authorization_denied" });
+  assert.equal(
+    await collectExpiredQuarantinedReplica(root, { graceMs: 0, nowMs: Date.parse("2026-01-01T00:00:00.000Z") }),
+    false,
+    "expiry must wait for a reader that still holds the generation open",
+  );
   finishPendingRead();
   await assert.rejects(pendingRead, { code: "authorization_denied" });
   assert.deepEqual(readReplicaQuarantine(root), {
@@ -66,7 +76,7 @@ test("quarantine locks reads durably, retains the generation through TTL, and le
     code: "authorization_denied",
   });
   assert.throws(() => readReplicaGeneration(root), { code: "authorization_denied" });
-  assert.equal(readReplicaGeneration(root, { allowQuarantined: true })?.rootDir, generationDir);
+  assert.equal(replicaGenerationReaders(root).retainedGeneration()?.rootDir, generationDir);
   assert.equal(existsSync(generationDir), true, "the complete generation remains on disk during quarantine");
 
   assert.equal(
@@ -83,8 +93,67 @@ test("quarantine locks reads durably, retains the generation through TTL, and le
     }),
     true,
   );
-  assert.equal(readReplicaGeneration(root, { allowQuarantined: true }), null);
+  assert.equal(replicaGenerationReaders(root).retainedGeneration(), null);
+  assert.throws(() => readReplicaGeneration(root), { code: "authorization_denied" });
   assert.equal(existsSync(generationDir), false, "expired quarantine physically removes the generation");
+});
+
+test("a reconnect attempt collects expired data even if it cannot reach the center", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-expired-replica-"));
+  t.after(() => removeTempRepository(root));
+  const view = path.join(root, "repos", repoId, "views", "node-one");
+  const objects = path.join(view, "objects", "sha256");
+  mkdirSync(objects, { recursive: true });
+  quarantineReplicaView(view, new Date(0));
+  await assert.rejects(
+    runFleetReplicaStream({
+      repoId,
+      nodeId: "node-one",
+      credential: "fixture-credential",
+      port: 1,
+      ca: "",
+      viewRoot: root,
+      diskQuotaBytes: 1024,
+      signal: AbortSignal.abort(new Error("offline")),
+    }),
+    /offline/u,
+  );
+  assert.equal(existsSync(objects), false);
+  assert.throws(() => readReplicaGeneration(view), { code: "authorization_denied" });
+});
+
+test("an admitted resume-only stream quarantines a subsequent authorization resync", async (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "ha-resume-only-quarantine-"));
+  t.after(() => removeTempRepository(directory));
+  let accepted = false;
+  await assert.rejects(
+    runWalReceiver({
+      peer: {
+        send: async () => {},
+        receive: async () => {
+          if (accepted) return { type: "replica.resync", reason: "authorization_denied" };
+          accepted = true;
+          return { type: "replica.accept", taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION };
+        },
+      },
+      resumeOnly: true,
+      repoId,
+      target: {
+        position: () => ({ history: "a".repeat(64), sequence: 19, revision: 12 }),
+        install: async () => assert.fail("denial must not install a backup"),
+        apply: () => assert.fail("denial must not apply a commit"),
+        installObject: async () => assert.fail("denial must not install an object"),
+        project: async () => assert.fail("denial must not project a commit"),
+        quarantine: () => quarantineReplicaView(directory),
+      },
+      directory,
+      quotaBytes: 1_024,
+      maxBufferedBytes: 1_024,
+      signal: new AbortController().signal,
+    }),
+    { code: "authorization_denied" },
+  );
+  assert.throws(() => readReplicaGeneration(directory), { code: "authorization_denied" });
 });
 
 test("an accepted recovery handshake clears quarantine and advertises the same WAL position without basebackup", async (t) => {
@@ -193,6 +262,15 @@ test("repo-cell proxy rejects direct edge replica reads while the durable quaran
   );
   try {
     await assert.rejects(cell.read("repo.tasks.list", {}), { code: "authorization_denied" });
+    await assert.rejects(
+      cell.observeTail({ kind: "repo-log", direction: "latest" }, { userRoot, daemonId: "fixture" }),
+      {
+        code: "authorization_denied",
+      },
+    );
+    const binding = { actor: { principal: { personId: "person-1" }, executor: null }, source: "local" as const };
+    const write = await cell.run({ kind: "task-amend", taskId: "task-1", patches: [] }, binding);
+    assert.equal(write.code, "authorization_denied");
   } finally {
     await cell.close();
   }

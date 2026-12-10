@@ -446,10 +446,10 @@ test(
     // The edge answers task list from rows already delivered to it; a revocation reaches those rows at
     // the node's next sync, which the center refuses and the edge records by withholding them.
     await assert.rejects(edgeSync(), { code: "authorization_denied" });
-    await refusedRead(/replica_unavailable/);
-    await refusedAgentRead(/replica_unavailable/);
-    await refusedCatalogRead(/replica_unavailable/);
-    await refusedCatalogReread(/replica_unavailable/);
+    await refusedRead(/authorization_denied/);
+    await refusedAgentRead(/authorization_denied/);
+    await refusedCatalogRead(/authorization_denied/);
+    await refusedCatalogReread(/authorization_denied/);
     const { schema: _schema, ...edgePayload } = config;
     const revokedCli = await rpc.handle({
       jsonrpc: "2.0",
@@ -460,7 +460,7 @@ test(
     assert.ok(revokedCli && !Array.isArray(revokedCli) && "result" in revokedCli, JSON.stringify(revokedCli));
     assert.equal((revokedCli.result as { ok?: boolean }).ok, false);
     // The CLI reads the same withheld view as the GUI.
-    assert.equal((revokedCli.result as { code?: string }).code, "replica_unavailable");
+    assert.equal((revokedCli.result as { code?: string }).code, "authorization_denied");
     // task-show no longer crosses the fleet channel at all; the edge's own answer is the one
     // the revoked-cli assertion above already proves withheld.
     await assert.rejects(
@@ -471,10 +471,10 @@ test(
     f.owners.keycloak.nodeClients.delete("harness-node-node-one");
     await assert.rejects(edgeSync(), { code: "node_owner_unregistered" });
     await f.center.close();
-    await refusedRead(/replica_unavailable/);
-    await refusedAgentRead(/replica_unavailable/);
-    await refusedCatalogRead(/replica_unavailable/);
-    await refusedCatalogReread(/replica_unavailable/);
+    await refusedRead(/authorization_denied/);
+    await refusedAgentRead(/authorization_denied/);
+    await refusedCatalogRead(/authorization_denied/);
+    await refusedCatalogReread(/authorization_denied/);
   },
 );
 

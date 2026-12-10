@@ -403,7 +403,7 @@ test(
     f.owners.keycloak.revoke("person-owner", repoId, ["repository-read"]);
     const revoked = await resync();
     assert.equal(revoked.code, "authorization_denied", JSON.stringify(revoked));
-    assert.equal((await cli(["task", "show", taskId])).code, "replica_unavailable");
+    assert.equal((await cli(["task", "show", taskId])).code, "authorization_denied");
     f.owners.keycloak.permit("person-owner", repoId, ["repository-read"]);
     const permitted = await resync();
     assert.equal(permitted.ok, true, JSON.stringify(permitted));

@@ -25,7 +25,11 @@ import {
   waitForFleetReplicaSequence,
 } from "../src/daemon-host/fleet/replica-sync.ts";
 import { runFleetReplicaStream } from "../src/daemon-host/fleet/peer.ts";
-import { readReplicaGeneration, replicaGenerationReaders } from "../src/fleet-sync/fleet/replica-generation.ts";
+import {
+  readReplicaGeneration,
+  replicaGenerationReaders,
+  replicaQuarantinePresent,
+} from "../src/fleet-sync/fleet/replica-generation.ts";
 import { readReplicaHealth } from "../src/fleet-sync/fleet/replica-health.ts";
 import {
   fleetReplicationFixture,
@@ -889,7 +893,7 @@ test(
 );
 
 test(
-  "a node owner who loses repository-read has the replica withdrawn and the failure reported; a re-grant restores it",
+  "repository-read denial locks the replica and a re-grant resumes its WAL without base backup",
   { timeout: 120_000 },
   async (t) => {
     const fixture = await fleetReplicationFixture(t);
@@ -902,7 +906,15 @@ test(
     const stream = startStream(t, fixture, viewRoot, link.port, 64 * 1024 * 1024, "edge-one", () =>
       fixture.machineAccessToken("edge-one"),
     );
+    t.after(() => removeTempRepository(viewRoot));
     await waitForState(() => mirrorSequence() === centerSequence(fixture), "initial convergence", 60_000);
+    const original = readReplicaGeneration(viewDir)!;
+    let basebackupCount = 0;
+    const onBackup = () => {
+      basebackupCount += 1;
+    };
+    fleetBaseBackupTrace.start.subscribe(onBackup);
+    t.after(() => fleetBaseBackupTrace.start.unsubscribe(onBackup));
     fixture.owners.keycloak.revoke("person-owner", replicationRepoId, ["repository-read"]);
     // An explicit edge sync the center denies withholds the delivered rows at once, before the stream
     // learns of the denial.
@@ -920,25 +932,36 @@ test(
             repoId: replicationRepoId,
             viewRoot,
             quotaBytes: 64 * 1024 * 1024,
-            workspaceRoot: mkdtempSync(path.join(tmpdir(), "ha-denied-workspace-")),
+            workspaceRoot: path.join(viewRoot, "workspace"),
           },
         },
         async () => "device-token-edge-one",
       ),
       { code: "authorization_denied" },
     );
-    assert.equal(readReplicaGeneration(viewDir), null, "the denied sync withholds the replica");
+    assert.throws(() => readReplicaGeneration(viewDir), { code: "authorization_denied" });
     link.cut();
     await waitForState(
       () => stream.failures.some((error) => (error as { code?: unknown }).code === "authorization_denied"),
       "the denial to be reported",
       60_000,
     );
-    assert.equal(readReplicaGeneration(viewDir), null, "the denied stream keeps the replica withdrawn");
-    assert.deepEqual(readdirSync(path.join(viewDir, "generations")), [], "and its files are collected");
+    assert.throws(() => readReplicaGeneration(viewDir), { code: "authorization_denied" });
+    assert.deepEqual(readdirSync(path.join(viewDir, "generations")), [original.id]);
     assert.equal(readReplicaHealth(viewDir).syncFailure?.code, "authorization_denied");
+    await pressure(fixture);
+    assert.ok(centerSequence(fixture) > original.metadata.position.sequence);
     fixture.owners.keycloak.permit("person-owner", replicationRepoId, ["repository-read"]);
-    await waitForState(() => mirrorSequence() === centerSequence(fixture), "re-admission after the grant", 60_000);
+    await waitForState(
+      () => !replicaQuarantinePresent(viewDir) && mirrorSequence() === centerSequence(fixture),
+      "incremental re-admission after the grant",
+      60_000,
+    );
+    const recovered = readReplicaGeneration(viewDir)!;
+    assert.equal(recovered.id, original.id);
+    assert.equal(recovered.metadata.position.history, original.metadata.position.history);
+    assert.ok(recovered.metadata.position.revision > original.metadata.position.revision);
+    assert.equal(basebackupCount, 0);
   },
 );
 

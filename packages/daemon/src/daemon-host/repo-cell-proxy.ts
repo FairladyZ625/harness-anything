@@ -17,7 +17,11 @@ import { makeCanonicalEventWait } from "./canonical-event-wait.ts";
 import { makeAgentRuntimeStreamHub } from "./agent-runtime-stream.ts";
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
-import { readReplicaGeneration, readReplicaQuarantine } from "../fleet-sync/fleet/replica-generation.ts";
+import {
+  readReplicaGeneration,
+  replicaQuarantinePresent,
+  requireReplicaRead,
+} from "../fleet-sync/fleet/replica-generation.ts";
 import { readReplicaHealth, subscribeReplicaHealthChange } from "../fleet-sync/fleet/replica-health.ts";
 import { commandDescriptorForAction, repoCellExecutionForAction } from "./protocol/daemon-protocol-commands.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
@@ -108,6 +112,9 @@ export async function openRepoCellProxy(
     const viewRoot = path.isAbsolute(config.viewRoot) ? config.viewRoot : path.resolve(input.rootDir, config.viewRoot);
     return path.join(viewRoot, "repos", input.repoId, "views", config.nodeId);
   };
+  const requireEdgeAccess = (viewDir = edgeReplicaViewDir()): void => {
+    if (viewDir !== null) requireReplicaRead(viewDir);
+  };
   let runtimeSignalVersion = 0;
   let replicaOnly = false;
   let lastPublishedReplicaStatus: ReturnType<RepoCell["status"]> | null = null;
@@ -164,12 +171,6 @@ export async function openRepoCellProxy(
         lastError,
         causeClass: causeClassOf(error),
       }),
-      resolveReplicaViewDir = (config: NonNullable<ReturnType<typeof edgeConfig>>): string => {
-        const viewRoot = path.isAbsolute(config.viewRoot)
-          ? config.viewRoot
-          : path.resolve(input.rootDir, config.viewRoot);
-        return path.join(viewRoot, "repos", input.repoId, "views", config.nodeId);
-      },
       publishReplicaSnapshot = (next: ReturnType<RepoCell["status"]>): ReturnType<RepoCell["status"]> => {
         const prev = lastPublishedReplicaStatus;
         lastPublishedReplicaStatus = next;
@@ -187,10 +188,17 @@ export async function openRepoCellProxy(
         return next;
       },
       replicaStatus = () => {
-        const config = edgeConfig();
-        if (!config) return publishReplicaSnapshot(baseStatus());
-        const viewDir = resolveReplicaViewDir(config),
-          generation = readReplicaGeneration(viewDir, { allowQuarantined: true }),
+        const viewDir = edgeReplicaViewDir();
+        if (viewDir === null) return publishReplicaSnapshot(baseStatus());
+        if (replicaQuarantinePresent(viewDir)) {
+          const denial = cellCodedError("authorization_denied", "The local replica is quarantined.");
+          return publishReplicaSnapshot({
+            ...baseStatus(),
+            lastError: denial.message,
+            causeClass: causeClassOf(denial),
+          });
+        }
+        const generation = readReplicaGeneration(viewDir),
           health = readReplicaHealth(viewDir),
           failure = health.modelFailure ?? health.syncFailure;
         // A center-token/network failure affects synchronization, not the readability of a
@@ -241,12 +249,8 @@ export async function openRepoCellProxy(
       }
       return supervisor.status();
     };
-    const config = edgeConfig();
-    if (config) {
-      const viewRoot = path.isAbsolute(config.viewRoot)
-        ? config.viewRoot
-        : path.resolve(input.rootDir, config.viewRoot);
-      const viewDir = path.join(viewRoot, "repos", input.repoId, "views", config.nodeId);
+    const viewDir = edgeReplicaViewDir();
+    if (viewDir !== null) {
       unsubscribeReplicaHealth = subscribeReplicaHealthChange(viewDir, () => {
         if (!closed) supervisor.status();
       });
@@ -263,10 +267,9 @@ export async function openRepoCellProxy(
     if (closed) return Promise.reject(cellCodedError("repo_unavailable", "RepoCell is closed."));
     if (readerTransition) await readerTransition;
     if (closed) throw cellCodedError("repo_unavailable", "RepoCell is closed.");
+    const viewDir = edgeReplicaViewDir();
+    requireEdgeAccess(viewDir);
     const status = supervisor.status();
-    const viewDir = input.mode === "remote-edge" ? edgeReplicaViewDir() : null;
-    if (viewDir !== null && readReplicaQuarantine(viewDir) !== null)
-      throw cellCodedError("authorization_denied", "The local replica is quarantined.");
     const observeEvents = method === "observeTail" && (args[0] as { kind?: unknown } | null)?.kind === "events";
     const independent =
       (method === "run" && (args[0] as { kind: string }).kind === "receipt-show") ||
@@ -287,7 +290,9 @@ export async function openRepoCellProxy(
       !(status.state === "unavailable" && status.projectionReadable === true)
     )
       return Promise.reject(cellCodedError("repo_unavailable", status.lastError ?? "RepoWriterCell is not ready."));
-    return reads.request(method, args, binding, signal);
+    const result = await reads.request<T>(method, args, binding, signal);
+    requireEdgeAccess(viewDir);
+    return result;
   };
   const readSession = (runtimeSessionId: string) =>
     query<import("@harness-anything/kernel").RuntimeSession | null>("readSession", [runtimeSessionId]);
@@ -315,6 +320,10 @@ export async function openRepoCellProxy(
   const latched = () => supervisor.status().lastError ?? "RepoCell is unavailable.";
   relayRuntimeSignal = runtime.publish;
   let closed = false;
+  const requestWriter: typeof supervisor.request = async <T>(...args: Parameters<typeof supervisor.request>) => {
+    requireEdgeAccess();
+    return supervisor.request<T>(...args);
+  };
   const run: RepoCell["run"] = async (action, binding, signal) => {
     if (closed)
       return {
@@ -349,8 +358,13 @@ export async function openRepoCellProxy(
         opId: "closed",
         code: "repo_unavailable",
       } as never;
+    try {
+      requireEdgeAccess();
+    } catch (error) {
+      return failed(operationId(action, binding, input.repoId, 0), error) as Awaited<ReturnType<RepoCell["run"]>>;
+    }
     if (action.kind === "projection-rebuild") return rebuildProjection(action, binding, signal);
-    return supervisor.request(
+    return requestWriter(
       "run",
       { action },
       binding,
@@ -372,7 +386,7 @@ export async function openRepoCellProxy(
         // delete even though the writer projection owner has been closed.
         try {
           await currentReads.close();
-          return (await supervisor.request(
+          return (await requestWriter(
             "run",
             { action },
             binding,
@@ -393,6 +407,7 @@ export async function openRepoCellProxy(
     });
   };
   const admitTerminalWrite = (binding: RepoCellBinding): void => {
+    requireEdgeAccess();
     const admission = admitRepoMode(input.mode ?? "local", nodeLocalWriteCommandTopology, binding.source);
     if (!admission.ok) throw cellCodedError(admission.code, admission.nextAction);
     if (closed || supervisor.status().state !== "attached")
@@ -426,7 +441,7 @@ export async function openRepoCellProxy(
   };
   return {
     scheduleOccurrenceSettlementOwner: (dispatchId) => query("scheduleOccurrenceSettlementOwner", [dispatchId]),
-    hasBuiltinExecutor: (claimFence) => supervisor.request("hasBuiltinExecutor", { claimFence }),
+    hasBuiltinExecutor: (claimFence) => requestWriter("hasBuiltinExecutor", { claimFence }),
     get bootstrapReceipt() {
       return supervisor.bootstrapReceipt() as RepoCell["bootstrapReceipt"];
     },
@@ -434,17 +449,13 @@ export async function openRepoCellProxy(
     writeResidentCeoProfilesJson: async (serialized, binding) => {
       if (binding.actor.executor !== null)
         throw cellCodedError("authorization_denied", "Resident CEO profiles require a person principal.");
-      await supervisor.request(
-        "run",
-        { action: { kind: "settings-update", residentCeoProfilesJson: serialized } },
-        binding,
-      );
+      await requestWriter("run", { action: { kind: "settings-update", residentCeoProfilesJson: serialized } }, binding);
     },
     recordReviewDispatchFailure: async (taskId, failure, binding) => {
       if (closed) throw cellCodedError("repo_unavailable", "RepoCell is closed.");
       await Promise.resolve();
       if (closed) throw cellCodedError("repo_unavailable", "RepoCell is closed.");
-      return supervisor.request(
+      return requestWriter(
         "run",
         {
           action: {
@@ -456,9 +467,9 @@ export async function openRepoCellProxy(
         binding,
       );
     },
-    presetRun: (action, binding) => supervisor.request("presetRun", { action }, binding),
+    presetRun: (action, binding) => requestWriter("presetRun", { action }, binding),
     spawnRuntime: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
-      supervisor.request(
+      requestWriter(
         "spawnRuntime",
         payload,
         binding,
@@ -468,7 +479,7 @@ export async function openRepoCellProxy(
           : undefined,
       ),
     spawnCenterReview: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
-      supervisor.request(
+      requestWriter(
         "spawnCenterReview",
         payload,
         binding,
@@ -478,7 +489,7 @@ export async function openRepoCellProxy(
           : undefined,
       ),
     handoffRuntime: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
-      supervisor.request(
+      requestWriter(
         "handoffRuntime",
         payload,
         binding,
@@ -488,15 +499,15 @@ export async function openRepoCellProxy(
           : undefined,
       ),
     cancelRuntime: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
-      supervisor.request("cancelRuntime", payload, binding, signal),
+      requestWriter("cancelRuntime", payload, binding, signal),
     steerRuntime: (payload, binding, _queueObservation, _onExecutionStart, signal) =>
-      supervisor.request("steerRuntime", payload, binding, signal),
+      requestWriter("steerRuntime", payload, binding, signal),
     runtimeIngress: (action, binding, _queueObservation, _onExecutionStart, signal) =>
-      supervisor.request("runtimeIngress", { action }, binding, signal),
+      requestWriter("runtimeIngress", { action }, binding, signal),
     catalog: {
-      snapshot: () => supervisor.request("catalog", { method: "snapshot", args: [] }),
-      preset: (payload) => supervisor.request("catalog", { method: "preset", args: [payload] }),
-      reread: (payload) => supervisor.request("catalog", { method: "reread", args: [payload] }),
+      snapshot: () => requestWriter("catalog", { method: "snapshot", args: [] }),
+      preset: (payload) => requestWriter("catalog", { method: "preset", args: [payload] }),
+      reread: (payload) => requestWriter("catalog", { method: "reread", args: [payload] }),
     },
     terminal,
     read: async (method, payload = {}, binding, signal) => {
@@ -545,18 +556,22 @@ export async function openRepoCellProxy(
     workspaceScope: (payload) => query("read", ["repo.workspace.scope.read", payload]),
     // File tails already use async I/O with a fixed byte/page budget. Only the ledger
     // event tail needs a query worker; a cold worker adds no isolation to bounded file I/O.
-    observeTail: (payload, daemon, binding, signal) => {
+    observeTail: async (payload, daemon, binding, signal) => {
       if (closed) return Promise.reject(cellCodedError("repo_unavailable", "RepoCell is closed."));
-      return (payload as { kind?: unknown })?.kind === "events"
-        ? query("observeTail", [payload, daemon], binding, signal)
-        : readObserveTail({
-            repoId: input.repoId,
-            rootDir: input.rootDir,
-            mode: input.mode ?? "local",
-            projection: {} as TaskProjection,
-            ...daemon,
-            payload,
-          });
+      if ((payload as { kind?: unknown })?.kind === "events")
+        return query("observeTail", [payload, daemon], binding, signal);
+      const viewDir = edgeReplicaViewDir();
+      requireEdgeAccess(viewDir);
+      const result = await readObserveTail({
+        repoId: input.repoId,
+        rootDir: input.rootDir,
+        mode: input.mode ?? "local",
+        projection: {} as TaskProjection,
+        ...daemon,
+        payload,
+      });
+      requireEdgeAccess(viewDir);
+      return result;
     },
     replica,
     verifyReadiness: async () => {
@@ -620,19 +635,19 @@ export async function openRepoCellProxy(
       return { projectionWatermark: status.projectionWatermark, ledgerRevision: status.ledgerRevision };
     },
     inFlightWork: () => query("inFlightWork", [supervisor.status().queueDepth ?? 0]),
-    settlePendingMaterialization: (context) => supervisor.request("settlePendingMaterialization", context),
+    settlePendingMaterialization: (context) => requestWriter("settlePendingMaterialization", context),
     backup: (request) =>
-      supervisor.request(
+      requestWriter(
         "backup",
         request,
         undefined,
         undefined,
         options.requestTimeoutMs === undefined ? { requestTimeoutMs: null, slotTimeoutMs: null } : undefined,
       ),
-    pruneReplicationLog: (beforeSequence) => supervisor.request("pruneReplicationLog", beforeSequence),
+    pruneReplicationLog: (beforeSequence) => requestWriter("pruneReplicationLog", beforeSequence),
     fleetBackup: async (request, signal) => {
       if (fleetBackupRequiresWriter(input.storage))
-        return supervisor.request(
+        return requestWriter(
           "fleetBackup",
           request,
           undefined,

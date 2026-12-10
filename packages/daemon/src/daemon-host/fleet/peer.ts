@@ -28,6 +28,7 @@ import {
   clearReplicaQuarantine,
   collectExpiredQuarantinedReplica,
   quarantineReplicaView,
+  replicaQuarantinePresent,
   replicaGenerationReaders,
   revokeReplicaView,
   updateReplicaGenerationPosition,
@@ -233,6 +234,11 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
   const viewRoot = path.join(options.viewRoot, "repos", options.repoId, "views", options.nodeId),
     generations = replicaGenerationReaders(viewRoot),
     signal = options.signal ?? new AbortController().signal;
+  await collectExpiredQuarantinedReplica(viewRoot);
+  const quarantine = () => {
+    quarantineReplicaView(viewRoot);
+    options.onRevoked?.();
+  };
   const socket = await peerSocket(options),
     decoder = new ReplicationDecoder(),
     queue: ReplicationFrame[] = [],
@@ -377,6 +383,10 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         );
       });
     } catch (helloError) {
+      if (helloError instanceof FleetRemoteError && helloError.code === "authorization_denied") {
+        quarantine();
+        throw helloError;
+      }
       if (tokenOutcome.failed && !(helloError instanceof FleetRemoteError && helloError.code === "CENTER_MOVED"))
         throw tokenOutcome.error;
       throw helloError;
@@ -384,9 +394,8 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     // A crash mid-install leaves staging behind, and one between an install and its collection
     // leaves superseded generations behind.
     await generations.discardStaging();
-    await collectExpiredQuarantinedReplica(viewRoot);
     await generations.collect();
-    const current = readReplicaGeneration(viewRoot, { allowQuarantined: true });
+    const current = generations.retainedGeneration();
     opened = current ? openWalReceiverGeneration(current) : null;
     const target = {
       generationsDir: path.join(viewRoot, "generations"),
@@ -443,8 +452,13 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         await prior?.close();
         await generations.discardStaging({ preserveResumable: false });
       },
-      quarantine: () => quarantineReplicaView(viewRoot),
-      restore: () => clearReplicaQuarantine(viewRoot),
+      quarantine,
+      restore: () => {
+        if (replicaQuarantinePresent(viewRoot)) {
+          clearReplicaQuarantine(viewRoot);
+          pendingChangedPaths = null;
+        }
+      },
       revoke: async () => {
         revokeReplicaView(viewRoot);
         options.onRevoked?.();
