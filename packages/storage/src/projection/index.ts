@@ -11,3 +11,37 @@ export { readMarkdownSource, taskEntryToRow } from "./sqlite-task-source.ts";
 export type { TaskSourceEntry } from "./sqlite-task-source.ts";
 export { projectDecisionReadiness } from "./decision-readiness-projection.ts";
 export { projectionCatchUpLimit } from "./catch-up-limit.ts";
+export {
+  revisionGuardSatisfied,
+  runFoldAsync,
+  runFoldSync,
+  type AsyncFoldReadResolver,
+  type FoldOptions,
+  type ProjectionDeltaOp,
+  type ProjectionFoldBatch,
+  type ProjectionReadRequest,
+  type RelationFreshnessColumns,
+  type RevisionGuard,
+  type SyncFoldReadResolver,
+} from "./algebraic-delta/delta-ops.ts";
+export { foldCanonicalEvent } from "./algebraic-delta/fold-event.ts";
+export { InMemoryAlgebraicProjectionStore } from "./algebraic-delta/in-memory-delta-store.ts";
+export {
+  createSqliteFoldReadResolver,
+  executeSqliteDeltaOps,
+  type SqliteDeltaDriverContext,
+} from "./algebraic-delta/sqlite-delta-driver.ts";
+export {
+  CANONICAL_PROJECTION_TABLES,
+  assertZeroProjectionDiff,
+  canonicalProjectionStateDigest,
+  diffCanonicalProjections,
+  extractInMemoryCanonicalProjection,
+  extractPgCanonicalProjection,
+  extractSqliteCanonicalProjection,
+  replayInMemoryShadowOracle,
+  type CanonicalProjectionSnapshot,
+  type CanonicalProjectionTableName,
+  type ProjectionParityDigest,
+  type ProjectionRowDiff,
+} from "./algebraic-delta/shadow-parity-oracle.ts";

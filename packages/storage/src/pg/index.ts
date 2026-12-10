@@ -68,3 +68,4 @@ export type {
   PgCycleDomainKey,
   PgRelationEdgeAdmissionInput,
 } from "./pg-relation-cycle-admission.ts";
+export { createPgFoldReadResolver, executePgDeltaOps, type PgDeltaDriverContext } from "./pg-delta-driver.ts";

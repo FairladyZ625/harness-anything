@@ -1580,3 +1580,13 @@ export function openInMemoryLocalKbFtsDatabase(): DatabaseSync {
     ":memory:",
   );
 }
+
+/** Open an ephemeral in-memory SQLite projection DB initialized with the full production schema. */
+export function openInMemoryProjectionDatabase(): DatabaseSync {
+  const db =
+    /* @gate-identity state-store/task.source.storage.src.projection.rebuildable-task-projection-database.sqlite-database */ new DatabaseSync(
+      ":memory:",
+    );
+  createTables(db);
+  return db;
+}

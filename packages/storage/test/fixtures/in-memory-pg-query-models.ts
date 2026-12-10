@@ -578,5 +578,13 @@ export function handleInMemoryQueryModels(
     return { rows: [], rowCount: 1 };
   }
 
+  if (
+    sql.startsWith("INSERT INTO ha_kb_documents") ||
+    sql.startsWith("DELETE FROM ha_kb_search_terms") ||
+    sql.startsWith("INSERT INTO ha_kb_search_terms")
+  ) {
+    return { rows: [], rowCount: 1 };
+  }
+
   return null;
 }

@@ -1,67 +1,22 @@
-import { storageReplayPolicy } from "@harness-anything/kernel/internal/domain/storage-replay-policy.ts";
 import { materializePgEntityDeclaration } from "./pg-entity-declarations.ts";
 import { artifactRetirementEntry, artifactTimelineEntry, flushPgArtifactDocuments } from "./pg-artifact-timeline.ts";
-import { assertPgReadIndexReady } from "./pg-read-index-migration.ts";
-import { interpretReplayDeclaration } from "../projection/entity-declaration-replay.ts";
 import type { PoolClient } from "pg";
 import type { ContentBlobStore } from "../postgres/content-blob-store.ts";
 import { readPgContentBlobDual } from "../postgres/pg-blob-read.ts";
-import type {
-  EntityProjectionRow,
-  LeaseInterval,
-  PinnedEntityProjectionRow,
-  RuntimeInstallation,
-  RuntimeSession,
-  SquadRunProjectionRow,
-} from "@harness-anything/kernel";
 import type { PersistedCanonicalEventV1 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
-import {
-  isAgentRuntimeEvent,
-  reduceRuntimeInstallation,
-  reduceRuntimeSession,
-  runtimeSessionId,
-  runtimeSessionEntityV1,
-} from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
-import {
-  isEntityEvent,
-  isEntityDeclarationEvent,
-  contractForDeclarationEvent,
-} from "@harness-anything/kernel/internal/domain/entity-event.ts";
-import { isEntityPinEvent } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
-import { isPresetSnapshotUpgradeEvent } from "@harness-anything/kernel/internal/domain/preset-snapshot-upgrade-event.ts";
-import { isScheduleEvent } from "@harness-anything/kernel/internal/domain/schedule-event.ts";
+import { isEntityEvent } from "@harness-anything/kernel/internal/domain/entity-event.ts";
 import {
   isTaskEvent,
   isDocEvent,
   isFactEvent,
   isDecisionEvent,
-  isMigrationImportEvent,
 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
-
-import {
-  reduceArtifactEntityState,
-  type ArtifactEntityState,
-} from "@harness-anything/kernel/internal/domain/artifact-entity-state.ts";
-import {
-  entityKindContracts,
-  requireEntityKindContract,
-} from "@harness-anything/kernel/internal/domain/entity-kind-registry.ts";
-import {
-  deriveEntityProjection,
-  interpretEntityValue,
-  interpretEmbeddedEntityProjections,
-  type InterpretedEntityProjection,
-} from "@harness-anything/kernel/internal/domain/entity-kind-projection.ts";
 import {
   archivedFactDocumentPreimage,
   canonicalDocumentClaims,
   canonicalDocumentRetirements,
 } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
-
-import { normalizeHistoricalPresetSnapshot } from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
-import { reduceSquadRunProjection } from "../projection/rebuildable-task-projection-squad-runs.ts";
 import { putPgProjectionValue, deletePgProjectionValue, getPgProjectionValue } from "./pg-projection-values.ts";
-import { getActivePgProjectionValueBuffer } from "./pg-projection-value-buffer.ts";
 import { getActivePgDocumentPointerBuffer, pgDocumentOps } from "./pg-document-pointer-buffer.ts";
 import { getActivePgTaskSnapshotBuffer } from "./pg-task-snapshot-buffer.ts";
 import { refreshPgDecisionSearch } from "./pg-decision-search.ts";
@@ -179,211 +134,19 @@ export class PgRebuildMaterializationTracker {
   }
 }
 
-/** Extend the A3 transaction with the remaining port read models; reducers stay in their shared owners. */
+/** Extend the A3 transaction with PG entity-declaration heads and document/terminal settlement.
+ * Entity/pin/runtime/squad/preset/lease-interval folding is unified in `foldCanonicalEvent` + `executePgDeltaOps`. */
 export async function materializePgQueryModels(
   client: PoolClient,
   scope: PgProjectionScope,
   input: PgProjectionEventInput,
-  snapshot: TaskLifecycleSnapshot | null,
+  _snapshot: TaskLifecycleSnapshot | null,
 ): Promise<void> {
   const event = input.event,
     revision = event.workspaceRevision,
-    sourcePath = `event:${event.opId}`,
-    tracker = input.rebuildMaterialization,
-    valueBuffer = getActivePgProjectionValueBuffer(client, scope);
-  const put = (model: string, id: string, value: unknown, owner = "") =>
-    putPgProjectionValue(client, scope, model, id, owner, revision, value);
-  const get = <Value>(model: string, id: string, owner = "") =>
-    getPgProjectionValue<Value>(client, scope, model, id, owner);
-  const drop = (model: string, id: string, owner = "") => deletePgProjectionValue(client, scope, model, id, owner);
-  const entityRow = async (
-    projection: InterpretedEntityProjection | null,
-    currentVersion: EntityProjectionRow["currentVersion"] = revision,
-  ) => {
-    if (!projection) return;
-    await put(
-      `entity:${projection.kind}`,
-      projection.id,
-      {
-        kind: projection.kind,
-        id: projection.id,
-        ownerId: projection.ownerId,
-        workspaceRevision: revision,
-        freshness: "current",
-        currentVersion,
-        value: projection.value,
-      } satisfies EntityProjectionRow,
-      projection.ownerId ?? "",
-    );
-  };
-  const isDeletedSchedule = isScheduleEvent(event) && "declarationDocumentRetirement" in event.payload;
-  if (isDeletedSchedule) {
-    await drop("entity:schedule", event.entity.id);
-  } else {
-    for (const contract of entityKindContracts)
-      for (const projection of interpretEmbeddedEntityProjections(contract, event)) await entityRow(projection);
-  }
-  if (isMigrationImportEvent(event) && event.payload.entity.kind === "execution") {
-    const value = event.payload.entity.execution,
-      contract = requireEntityKindContract("execution");
-    await entityRow(
-      deriveEntityProjection(
-        contract,
-        { kind: contract.kind, id: value.executionId, value: { ...value } },
-        revision,
-        sourcePath,
-      ),
-    );
-  }
-
+    tracker = input.rebuildMaterialization;
   if (isEntityEvent(event)) {
     await materializePgEntityDeclaration(client, scope, event, input.projectionMetaWatermark);
-    const { entityKind, entityId } = event.payload,
-      model = `entity:${entityKind}`;
-    await put(
-      `artifact:${entityKind}`,
-      entityId,
-      reduceArtifactEntityState(await get<ArtifactEntityState>(`artifact:${entityKind}`, entityId), event),
-    );
-    if (event.type === "entity_deleted") await drop(model, entityId);
-    else if (event.type === "agent_retired") {
-      const current = await get<EntityProjectionRow>(model, entityId);
-      if (current)
-        await put(model, entityId, {
-          ...current,
-          workspaceRevision: revision,
-          value: {
-            ...current.value,
-            lifecycleState: "retired",
-            retirement: {
-              retiredAt: event.payload.retiredAt,
-              reason: event.payload.reason,
-              ...(event.payload.successor === undefined ? {} : { successor: event.payload.successor }),
-            },
-          },
-        });
-    } else if (isEntityDeclarationEvent(event)) {
-      const contract = contractForDeclarationEvent(event);
-      let raw: unknown;
-      if (event.type === "entity_reference_declared") raw = event.payload.descriptor;
-      else {
-        const bytes = await input.readContentBlob?.(event.payload.declarationDocumentClaim.sha256);
-        if (!bytes)
-          throw new Error(`entity declaration blob ${event.payload.declarationDocumentClaim.sha256} is unavailable`);
-        raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      }
-      const entity =
-        event.type === "entity_reference_declared"
-          ? interpretEntityValue(contract, raw)
-          : interpretReplayDeclaration(contract, raw, entityId);
-      if (entity === null) {
-        await put(model, entityId, {
-          kind: entityKind,
-          id: entityId,
-          ownerId: null,
-          workspaceRevision: revision,
-          freshness: "unknown",
-          currentVersion: null,
-          value: raw,
-        });
-      }
-      const projection = entity === null ? null : deriveEntityProjection(contract, entity, revision, sourcePath);
-      await entityRow(
-        projection,
-        event.type === "entity_reference_declared"
-          ? `reference:${event.payload.declaredContentVersion ?? "unobserved"}`
-          : event.type === "entity_content_observed" || event.type === "entity_updated"
-            ? event.payload.observedContentVersion
-            : revision,
-      );
-    } else {
-      const current = await get<EntityProjectionRow>(model, entityId);
-      if (current)
-        await put(model, entityId, {
-          ...current,
-          workspaceRevision: revision,
-          freshness: "orphaned",
-          currentVersion: null,
-        });
-    }
-  }
-  const pin = (entityRef: string) =>
-    put("pin", entityRef, {
-      entityRef,
-      pinnedAt: event.occurredAt,
-      pinnedBy: event.actor.principal.personId,
-    } satisfies PinnedEntityProjectionRow);
-  if (isEntityPinEvent(event)) {
-    if (event.actor.principal.personId) {
-      if (event.type === "entity_pinned") await pin(event.payload.entityRef);
-      else await drop("pin", event.payload.entityRef);
-    }
-  } else if (
-    isDecisionEvent(event) &&
-    (event.type === "decision_accepted" ||
-      event.type === "decision_rejected" ||
-      event.type === "decision_superseded" ||
-      event.type === "decision_retired")
-  ) {
-    await drop("pin", `decision/${event.decisionId}`);
-  } else if (isDeletedSchedule) {
-    await drop("pin", `schedule/${event.entity.id}`);
-  } else if (isMigrationImportEvent(event)) {
-    if (snapshot?.task?.pinned) {
-      const entityRef = `task/${snapshot.task.taskId}`;
-      if (!(await get<PinnedEntityProjectionRow>("pin", entityRef))) await pin(entityRef);
-    }
-  } else if (snapshot?.task && !isPresetSnapshotUpgradeEvent(event)) {
-    if (snapshot.task.pinned) await pin(`task/${snapshot.task.taskId}`);
-    else await drop("pin", `task/${snapshot.task.taskId}`);
-  }
-
-  if (isAgentRuntimeEvent(event)) {
-    if (event.type === "runtime_dispatch_requested") {
-      const payload = event.payload as typeof event.payload & { readonly idempotencyKey?: string },
-        key = payload.dispatchKey ?? payload.idempotencyKey;
-      // Keep each revision and its readers: lookup selects the first visible dispatch,
-      // including when several historical events carry the same normalized key. The pre-rename
-      // `idempotencyKey` spelling lands in the same column.
-      if (key !== undefined) await put("runtime-dispatch-key", key, revision, String(revision));
-    }
-    const installation = reduceRuntimeInstallation(
-      event.type === "runtime_installation_observed"
-        ? await get<RuntimeInstallation>("runtime-installation", event.payload.installationId)
-        : null,
-      event,
-    );
-    if (installation) await put("runtime-installation", installation.installationId, installation);
-    const id = runtimeSessionId(event);
-    if (id) {
-      const session = reduceRuntimeSession(
-        await get<RuntimeSession>("runtime-session", id),
-        event,
-        storageReplayPolicy.defaultValue.runtime,
-      );
-      if (session) {
-        await put("runtime-session", id, session);
-        const contract = entityKindContracts.find(({ kind }) => kind === "runtime-session")!;
-        await entityRow(
-          deriveEntityProjection(
-            contract,
-            interpretEntityValue(contract, runtimeSessionEntityV1(session)),
-            revision,
-            sourcePath,
-          ),
-        );
-      }
-    }
-    const runId =
-      event.type === "runtime_squad_run_observed"
-        ? event.payload.squadRunId
-        : event.type === "runtime_dispatch_requested"
-          ? event.payload.squadRun?.squadRunId
-          : undefined;
-    if (runId) {
-      const run = reduceSquadRunProjection(await get<SquadRunProjectionRow>("squad-run", runId), event);
-      if (run) await put("squad-run", runId, run);
-    }
   }
 
   const docs = pgDocumentOps(client, scope, revision, input.readContentBlob);
@@ -459,91 +222,6 @@ export async function materializePgQueryModels(
     }
   }
   await settlePgTerminalMaterialization(client, scope, event, tracker, input.blobStore);
-  if ("presetSnapshotClaim" in event.payload) {
-    const claim = event.payload.presetSnapshotClaim as { readonly digest: string; readonly sha256: string },
-      bytes = await input.readContentBlob?.(claim.sha256);
-    if (!bytes) throw new Error(`preset snapshot blob ${claim.sha256} is unavailable`);
-    await put(
-      "preset",
-      claim.digest,
-      normalizeHistoricalPresetSnapshot(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes))),
-    );
-  }
-  if (isTaskEvent(event)) {
-    const openIntervals = async (executionId: string): Promise<readonly LeaseInterval[]> => {
-      if (valueBuffer) return valueBuffer.listOpenLeaseIntervals(client, scope, event.taskId, executionId);
-      await assertPgReadIndexReady(client, scope, "lease-interval");
-      const rows = await client.query<{ value: string }>(
-        `SELECT value FROM ha_projection_values WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3
-          AND model='lease-interval' AND owner_id=$4 AND execution_id=$5 AND interval_open
-          AND (cardinality($6::text[])=0 OR readers && $6::text[]) ORDER BY order_revision`,
-        [scope.tenantId, scope.projectId, scope.policyEpoch, event.taskId, executionId, [...(scope.readers ?? [])]],
-      );
-      return rows.rows.map(({ value }) => JSON.parse(value) as LeaseInterval);
-    };
-    if (event.type === "execution_started") {
-      const lease = event.payload.lease;
-      await put(
-        "lease-interval",
-        String(revision),
-        {
-          taskId: event.taskId,
-          executionId: lease.executionId,
-          acquiredRevision: revision,
-          releasedRevision: null,
-          holder: { taskId: lease.taskId, executionId: lease.executionId, actor: lease.actor, source: lease.source },
-          previousHolder: event.payload.previousHolder,
-          leaseExpiresAt: event.payload.leaseExpiresAt,
-          reason: event.payload.reason,
-        } satisfies LeaseInterval,
-        event.taskId,
-      );
-    } else if (event.type === "execution_stewardship_transferred") {
-      const lease = event.payload.lease;
-      for (const interval of await openIntervals(lease.executionId))
-        await put(
-          "lease-interval",
-          String(interval.acquiredRevision),
-          { ...interval, releasedRevision: revision },
-          event.taskId,
-        );
-      await put(
-        "lease-interval",
-        String(revision),
-        {
-          taskId: event.taskId,
-          executionId: lease.executionId,
-          acquiredRevision: revision,
-          releasedRevision: null,
-          holder: { taskId: lease.taskId, executionId: lease.executionId, actor: lease.actor, source: lease.source },
-          previousHolder: event.payload.previousHolder,
-          leaseExpiresAt: event.payload.leaseExpiresAt,
-          reason: event.payload.mode === "offline_takeover" ? "ttl_expired_takeover" : "same_principal_reconnect",
-        } satisfies LeaseInterval,
-        event.taskId,
-      );
-    } else if (event.type === "lease_renewed") {
-      for (const interval of await openIntervals(event.payload.lease.executionId))
-        await put(
-          "lease-interval",
-          String(interval.acquiredRevision),
-          { ...interval, leaseExpiresAt: event.payload.lease.expiresAt },
-          event.taskId,
-        );
-    } else if (
-      (event.type === "execution_submitted" && event.payload.supersedesSubmissionId === undefined) ||
-      event.type === "lease_released" ||
-      event.type === "task_completion_generation_retired"
-    ) {
-      for (const interval of await openIntervals(event.payload.execution.executionId))
-        await put(
-          "lease-interval",
-          String(interval.acquiredRevision),
-          { ...interval, releasedRevision: revision },
-          event.taskId,
-        );
-    }
-  }
 }
 
 function materializationOwnerForPath(path: string): string | null {

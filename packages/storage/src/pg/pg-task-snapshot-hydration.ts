@@ -30,9 +30,13 @@ export function sortReviews(reviews: readonly ReviewEntry[]): ReviewEntry[] {
  * Authoritative execution/review rows live in `ha_projection_values` (`entity:execution` / `entity:review`).
  */
 export function stripTaskSnapshotArrays(snapshot: TaskLifecycleSnapshot): TaskLifecycleSnapshot {
-  if (snapshot.executions.length === 0 && snapshot.reviews.length === 0) return snapshot;
+  const hasDecisionRelations = Object.hasOwn(snapshot, "decisionRelations");
+  if (snapshot.executions.length === 0 && snapshot.reviews.length === 0 && !hasDecisionRelations) return snapshot;
+  const { decisionRelations: _decisionRelations, ...rest } = snapshot as TaskLifecycleSnapshot & {
+    readonly decisionRelations?: unknown;
+  };
   return {
-    ...snapshot,
+    ...rest,
     executions: [],
     reviews: [],
   };
