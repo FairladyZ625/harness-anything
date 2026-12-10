@@ -45,6 +45,39 @@ class Reader extends EventEmitter {
 
 const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+test("one reader handles repeated switches among ten PostgreSQL repositories", async () => {
+  const workers: Reader[] = [];
+  const factory = () => {
+    const worker = new Reader();
+    workers.push(worker);
+    queueMicrotask(() => worker.ready());
+    return worker as unknown as Worker;
+  };
+  const clients = Array.from({ length: 10 }, (_, index) =>
+    openRepoReadClient(
+      {
+        repoId: `repo-${index}` as never,
+        rootDir: "/unused" as never,
+        ownerId: "test",
+        storage: {
+          backend: "postgres",
+          connectionString: "postgres://fixture",
+          scope: { tenantId: "tenant", projectId: `repo-${index}` },
+        },
+      },
+      factory,
+    ),
+  );
+  try {
+    for (const client of [...clients, ...clients]) await client.request("probe", []);
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0]!.stopped, false);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    workers.forEach((worker) => worker.emit("exit", 0));
+  }
+});
+
 test("a free ready reader serves queued work while another reader is still starting", async () => {
   const workers: Reader[] = [],
     client = openRepoReadClient({ repoId: "readiness" as never, rootDir: "/unused" as never, ownerId: "test" }, () => {

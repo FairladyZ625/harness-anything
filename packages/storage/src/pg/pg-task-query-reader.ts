@@ -66,6 +66,8 @@ export interface PgTaskQueryReaderOptions {
   readonly path?: string;
   readonly startupTimeoutMs?: number;
   readonly queryTimeoutMs?: number;
+  /** PostgreSQL server and connection deadlines for standalone read-only hosts. */
+  readonly statementTimeoutMs?: number;
   readonly preCommitTimeoutMs?: number;
   readonly rollbackGraceMs?: number;
   /** SQL RPC state for standalone cancellation. Daemon requests bind their separate state with withStorageWriteRequest. */
@@ -75,10 +77,15 @@ export interface PgTaskQueryReaderOptions {
 
 export interface PgTaskQueryReader {
   readonly path: string;
-  readonly withSession: <A>(read: (queries: PgTaskQueryMethods) => A) => A;
+  readonly withSession: <A>(
+    read: (queries: PgTaskQueryMethods) => A,
+    options?: { readonly omitDocumentBody?: boolean },
+  ) => A;
   readonly isClosed: () => boolean;
   readonly close: () => void;
   readonly executeCanonical: (request: PostgresTaskEventStoreRequest) => PostgresTaskEventStoreResult;
+  readonly readContentBlobRange: (sha256: string, offset: number, maxBytes: number) => Uint8Array | null;
+  readonly readContentBlobSize: (sha256: string) => number | null;
   readonly changeLease: (
     operation: "reserve" | "activate" | "renew" | "release",
     expected: LeaseV1,
@@ -167,6 +174,7 @@ export function createPgTaskQueryReader(
           authorityConnectionString: postgres.authorityConnectionString,
           blobStore: postgres.blobStore,
           requireRuntimeRole: postgres.requireRuntimeRole,
+          statementTimeoutMs: postgres.statementTimeoutMs,
           authoredRoot: options.authoredRoot,
           scope: options.scope,
           repoId: options.repoId,
@@ -334,6 +342,10 @@ export function createPgTaskQueryReader(
       }
       return request("canonical", undefined, [value]);
     },
+    readContentBlobRange: (sha256, offset, maxBytes) =>
+      request("canonical", undefined, [{ operation: "content-range", sha256, offset, maxBytes }]) as Uint8Array | null,
+    readContentBlobSize: (sha256) =>
+      request("canonical", undefined, [{ operation: "content-size", sha256 }]) as number | null,
     changeLease: (...args) => {
       if (activeSession) throw new Error("lease writes cannot run inside a projection read session");
       return request("lease", undefined, args);
@@ -372,16 +384,28 @@ export function createPgTaskQueryReader(
     },
     writerEpoch: (value) => request("epoch", undefined, [value]),
     replication: (operation, payload) => request("replication", operation, [payload]),
-    withSession: (read) => {
+    withSession: (read, sessionOptions) => {
       if (closed) throw new Error("PostgreSQL task query reader is closed", { cause: lifecycleError });
       if (activeSession) throw new Error("PostgreSQL task query sessions cannot be nested");
       request("begin");
       activeSession = true;
+      let succeeded = false;
       try {
-        return read(queries);
+        const projection = sessionOptions?.omitDocumentBody
+          ? new Proxy(queries, {
+              get(target, property, receiver) {
+                if (property === "readDocument" || property === "readDocumentHistory")
+                  return (path: string) => request("query", property, [path, true]);
+                return Reflect.get(target, property, receiver);
+              },
+            })
+          : queries;
+        const result = read(projection);
+        succeeded = true;
+        return result;
       } finally {
         activeSession = false;
-        if (!closed) request("end");
+        if (!closed) request("end", succeeded ? undefined : "rollback");
       }
     },
     isClosed: () => closed,

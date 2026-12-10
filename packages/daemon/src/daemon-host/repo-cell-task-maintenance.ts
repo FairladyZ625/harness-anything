@@ -11,12 +11,7 @@ import {
   type WriteReceiptDraft as WriteReceipt,
 } from "@harness-anything/kernel";
 import { compileRepoPresetSnapshotUpgrade } from "@harness-anything/preset";
-import {
-  backfillRestatedContractDocuments,
-  compileRestatedTaskContract,
-  restateTaskContractBody,
-  type RestatedTaskContract,
-} from "./migration-import-task-restatement.ts";
+import type { RestatedTaskContract } from "./migration-import-task-restatement.ts";
 import type { RepoCellBinding, RepoTaskAction } from "./repo-cell-types.ts";
 import { collectQueryEvents } from "@harness-anything/application/internal/queries/repo-cell-event-query.ts";
 import type { RepoCellOperationalContext } from "./repo-cell-types.ts";
@@ -208,12 +203,14 @@ function requirePreparedCreate(value: WriteReceipt | PreparedTaskCreate): Prepar
   return value;
 }
 
-export function migrateTaskContracts(
+export async function migrateTaskContracts(
   cell: RepoCellOperationalContext,
   action: RepoTaskAction,
   binding: RepoCellBinding,
-): WriteReceipt {
+): Promise<WriteReceipt> {
   if (action.toPresetId !== undefined) return migrateTaskPreset(cell, action, binding);
+  const restatement = await import("./migration-import-task-restatement.ts");
+  const { compileRestatedTaskContract, restateTaskContractBody } = restatement;
   const projectedTaskIds = cell.projection.readTaskIdsForTaskContractMigration(),
     migratedTaskIds = new Set(
       collectQueryEvents(cell.store, [{ eventType: "entity_migrated" }])
@@ -322,7 +319,7 @@ export function migrateTaskContracts(
         return { taskId, status: "current" };
       }
       return (task.contractVersion ?? 0) >= 1
-        ? withBackfilledContractDocuments(migrationCell, taskId, { taskId, status: "current" }, repairs)
+        ? backfillContractDocuments(migrationCell, taskId, { taskId, status: "current" }, repairs, restatement)
         : !task.metadata || !task.presetSnapshotDigest || !current.packagePath
           ? {
               taskId,
@@ -450,11 +447,24 @@ function taskContractMigrationRead(cell: RepoCellOperationalContext, taskId: str
  * longer matches the compile (preset drift) is the preset-upgrade route's concern and keeps the
  * current verdict.
  */
-export function withBackfilledContractDocuments(
+export async function withBackfilledContractDocuments(
   cell: RepoCellOperationalContext,
   taskId: string,
   row: ContractMigrationRow,
   repairs: Map<string, ContractRepair>,
+): Promise<ContractMigrationRow> {
+  return backfillContractDocuments(cell, taskId, row, repairs, await import("./migration-import-task-restatement.ts"));
+}
+
+function backfillContractDocuments(
+  cell: RepoCellOperationalContext,
+  taskId: string,
+  row: ContractMigrationRow,
+  repairs: Map<string, ContractRepair>,
+  {
+    backfillRestatedContractDocuments,
+    compileRestatedTaskContract,
+  }: typeof import("./migration-import-task-restatement.ts"),
 ): ContractMigrationRow {
   if (row.status !== "current") return row;
   const current = cell.projection.read(taskId),

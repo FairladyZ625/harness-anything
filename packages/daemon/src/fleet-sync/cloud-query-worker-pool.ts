@@ -21,6 +21,7 @@ export interface CloudQueryWorkerPoolOptions {
   readonly maxWorkers: number;
   readonly maxReadersPerWorker: number;
   readonly idleTimeoutMs: number;
+  readonly createWorker?: (url: URL, options: import("node:worker_threads").WorkerOptions) => Worker;
   readonly makeFault: (status: number, code: string) => Error;
   readonly onError?: (error: unknown) => void;
 }
@@ -57,8 +58,8 @@ class WorkerPoolError extends Error {
 
 /**
  * Bounded async worker pool for reader-backed cloud query routes.
- * Main thread HTTP event loop never calls Atomics.wait; aborted/timed-out workers
- * are terminated immediately so hung SQL calls never poison the pool or leak threads.
+ * The HTTP host can return on abort while this pool keeps the slot reserved until
+ * the worker's query and transaction cleanup finish.
  */
 export function createCloudQueryWorkerPool(options: CloudQueryWorkerPoolOptions): CloudQueryWorkerPool {
   const slots = new Set<WorkerSlot>();
@@ -123,7 +124,8 @@ export function createCloudQueryWorkerPool(options: CloudQueryWorkerPoolOptions)
   };
 
   const spawnSlot = (): WorkerSlot => {
-    const worker = new Worker(new URL(`./cloud-query-worker${extname(import.meta.filename)}`, import.meta.url), {
+    const createWorker = options.createWorker ?? ((url, workerOptions) => new Worker(url, workerOptions));
+    const worker = createWorker(new URL(`./cloud-query-worker${extname(import.meta.filename)}`, import.meta.url), {
       workerData: { maxReaders: options.maxReadersPerWorker },
       execArgv: process.execArgv.filter(
         (argument) => argument === "--experimental-strip-types" || argument === "--enable-source-maps",
@@ -246,6 +248,8 @@ export function createCloudQueryWorkerPool(options: CloudQueryWorkerPoolOptions)
       throw options.makeFault(503, "query_store_unavailable");
     }
     const id = ++nextRequestId;
+    const cancelled = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+    slot.worker.ref();
     let settled = false;
     let detach = () => {};
     return await new Promise<unknown>((resolve, reject) => {
@@ -254,6 +258,7 @@ export function createCloudQueryWorkerPool(options: CloudQueryWorkerPoolOptions)
         slot.worker.off("error", onError);
         slot.worker.off("exit", onExit);
         signal.removeEventListener("abort", onAbort);
+        slot.worker.unref();
       };
       detach = cleanup;
       const onMessage = (message: CloudQueryWorkerResponse) => {
@@ -261,7 +266,8 @@ export function createCloudQueryWorkerPool(options: CloudQueryWorkerPoolOptions)
         settled = true;
         cleanup();
         releaseSlot(slot);
-        if (message.ok) resolve(message.value);
+        if (signal.aborted) reject(signal.reason);
+        else if (message.ok) resolve(message.value);
         else reject(restoreWorkerError(message.error));
       };
       const onError = (error: Error) => {
@@ -284,13 +290,7 @@ export function createCloudQueryWorkerPool(options: CloudQueryWorkerPoolOptions)
         );
       };
       const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        void terminateSlot(slot).finally(() => {
-          pumpWaiters();
-          reject(signal.reason);
-        });
+        Atomics.store(cancelled, 0, 1);
       };
 
       slot.worker.on("message", onMessage);
@@ -305,10 +305,12 @@ export function createCloudQueryWorkerPool(options: CloudQueryWorkerPoolOptions)
         repoId: dispatch.repoId,
         scope: dispatch.scope,
         connectionString: dispatch.connectionString,
+        blobStore: dispatch.blobStore,
         search: dispatch.search,
         personId: dispatch.personId,
         statelessRoot: dispatch.statelessRoot,
         timeoutMs: dispatch.timeoutMs,
+        cancelled,
       };
       slot.worker.postMessage(request);
     }).catch((error: unknown) => {

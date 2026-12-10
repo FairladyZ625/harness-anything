@@ -12,7 +12,7 @@ import type { PostgresTaskEventStoreRequest } from "../postgres/pg-task-event-st
 import type { CanonicalEventV1, LeaseV1 } from "@harness-anything/kernel";
 import { changePgLease } from "./pg-lease-cas.ts";
 import { initializePgTerminalMaterialization } from "./pg-query-model-materialize.ts";
-import { rebuildPgProjection } from "./pg-task-event-materialize.ts";
+import { rebuildPgProjectionStream, type PgProjectionRebuildStreamBatch } from "./pg-task-event-materialize.ts";
 import { backfillPgArtifactDocuments } from "./pg-artifact-timeline.ts";
 import { backfillPgDispatchLifecycle } from "./pg-dispatch-lifecycle.ts";
 import { backfillPgInbox } from "./pg-inbox.ts";
@@ -32,6 +32,10 @@ import { readPgContentBlobDual } from "../postgres/pg-blob-read.ts";
 import { createContentBlobStore } from "../postgres/s3-content-blob-store.ts";
 import path from "node:path";
 import { readAuthoredNode } from "../authored-node-read.ts";
+
+class DocumentMetadataPending extends Error {
+  readonly code = "projection_pending";
+}
 
 export interface PgQuerySessionInput {
   readonly requestPort: MessagePort;
@@ -74,10 +78,15 @@ interface PgQueryWorkerRequest {
 type StandalonePgWorkerInput = Omit<PgQuerySessionInput, "requestPort"> & {
   readonly connectionString: string;
   readonly authorityConnectionString?: string;
+  readonly statementTimeoutMs?: number;
 };
 const data = workerData as StandalonePgWorkerInput | undefined;
 if (!isMainThread && parentPort && typeof data?.connectionString === "string") {
-  const pool = createPostgresPool(data.connectionString, { max: 4 }),
+  const pool = createPostgresPool(data.connectionString, {
+      max: 4,
+      statement_timeout: data.statementTimeoutMs,
+      connectionTimeoutMillis: data.statementTimeoutMs,
+    }),
     authority = data.authorityConnectionString ? createPostgresPool(data.authorityConnectionString, { max: 1 }) : null,
     // Only this multi-connection external PostgreSQL writer can race relation appends across sessions.
     session = startWorker({ ...data, requestPort: parentPort }, pool, authority, { admitLiveRelationCycles: true });
@@ -373,19 +382,31 @@ function startWorker(
                 keys,
               )
             ).rows[0];
-            const events = (
-              await client.query<{ event_json: string; readers: string[] }>(
-                "SELECT event_json,readers FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 ORDER BY revision",
-                keys,
-              )
-            ).rows;
-            const readers = new Map(
-              events.map((row) => [(JSON.parse(row.event_json) as CanonicalEventV1).opId, row.readers]),
-            );
-            await rebuildPgProjection(client, input.scope, {
-              events: events.map((row) => JSON.parse(row.event_json) as CanonicalEventV1),
+            const pageSize = 5000;
+            async function* batches(): AsyncGenerator<PgProjectionRebuildStreamBatch> {
+              let after = "0";
+              for (;;) {
+                const { rows } = await client.query<{ revision: string; event_json: string; readers: string[] }>(
+                  `SELECT revision,event_json,readers FROM ha_events
+                    WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND revision>$4
+                    ORDER BY revision ASC LIMIT $5`,
+                  [...keys, after, pageSize],
+                );
+                if (rows.length === 0) return;
+                after = rows.at(-1)!.revision;
+                const readers = new Map<string, readonly string[]>();
+                const events = rows.map((row) => {
+                  const event = JSON.parse(row.event_json) as CanonicalEventV1;
+                  readers.set(event.opId, row.readers);
+                  return event;
+                });
+                yield { events, readEventReaders: (event) => readers.get(event.opId) ?? [] };
+                if (rows.length < pageSize) return;
+              }
+            }
+            await rebuildPgProjectionStream(client, input.scope, {
+              batches: batches(),
               sourceRevision: Number(head?.revision ?? 0),
-              readEventReaders: (event) => readers.get(event.opId) ?? [],
               readContentBlob: (sha256) => readPgContentBlobDual(client, input.scope, sha256, blobStore),
               blobStore,
             });
@@ -491,9 +512,11 @@ function startWorker(
         return;
       }
       if (request.op === "canonical") {
-        if (sessionClient) throw new Error("canonical operations cannot run inside a projection read session");
-        const value = request.args![0] as PostgresTaskEventStoreRequest,
-          operation = () => backend.eventStore.execute(value);
+        const value = request.args![0] as PostgresTaskEventStoreRequest;
+        const contentRead = value.operation === "content-range" || value.operation === "content-size";
+        if (sessionClient && !contentRead)
+          throw new Error("canonical operations cannot run inside a projection read session");
+        const operation = () => backend.eventStore.execute(value);
         respond(request.id, input.state, await (options.canonical ? options.canonical(value, operation) : operation()));
         return;
       }
@@ -531,6 +554,38 @@ function startWorker(
       if (request.op === "query") {
         queryNow = request.now;
         if (!sessionClient || !source) throw new Error("PostgreSQL query requested outside a reader session");
+        if (
+          request.args?.[1] === true &&
+          (request.method === "readDocument" || request.method === "readDocumentHistory")
+        ) {
+          const cut = await readCutInTransaction(
+            sessionClient,
+            input.scope,
+            [...(input.scope.readers ?? [])],
+            input.repoId,
+          );
+          const rows = await sessionClient.query<{ document_metadata: string | null }>(
+            `SELECT document_metadata FROM ha_projection_values
+              WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4 AND owner_id='' AND entity_id=$5
+              AND (cardinality($6::text[])=0 OR readers && $6::text[])`,
+            [
+              input.scope.tenantId,
+              input.scope.projectId,
+              input.scope.policyEpoch,
+              request.method === "readDocument" ? "document" : "document-history",
+              request.args[0],
+              input.scope.readers ?? [],
+            ],
+          );
+          const row = rows.rows[0];
+          if (row?.document_metadata === null)
+            throw new DocumentMetadataPending("Document metadata backfill is pending; retry after migration.");
+          respond(request.id, input.state, {
+            ...cut,
+            document: row ? { ...JSON.parse(row.document_metadata!), body: "" } : null,
+          });
+          return;
+        }
         const method = request.method ? Reflect.get(source, request.method) : undefined;
         if (
           !PG_TASK_QUERY_METHODS.includes(request.method as (typeof PG_TASK_QUERY_METHODS)[number]) ||
@@ -546,7 +601,7 @@ function startWorker(
         return;
       }
       if (request.op === "end") {
-        await finishSession("COMMIT");
+        await finishSession(request.method === "rollback" ? "ROLLBACK" : "COMMIT");
         respond(request.id, input.state, null);
         return;
       }

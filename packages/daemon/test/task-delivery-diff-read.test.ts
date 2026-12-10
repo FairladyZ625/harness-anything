@@ -5,7 +5,12 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parseGitDiffPatch, readTaskDeliveryDiff } from "../src/daemon-host/task-delivery-diff-read.ts";
+import {
+  parseGitDiffPatch,
+  readTaskDeliveryDiff,
+  readTaskDeliveryDiffBasis,
+} from "../src/daemon-host/task-delivery-diff-read.ts";
+import { completeTaskDeliveryDiff } from "../src/daemon-host/task-delivery-diff-async.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 
 function git(root: string, ...args: string[]): string {
@@ -63,7 +68,7 @@ test("marks a patch as truncated at the explicit line budget", () => {
   assert.equal(result.files[0]?.lines.length, 1);
 });
 
-test("reads the frozen delivery baseline through the daemon Git boundary", (t) => {
+test("reads the frozen delivery baseline through the daemon Git boundary", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-delivery-diff-read-"));
   t.after(() => removeTempRepository(root));
   git(root, "init", "-q", "-b", "main");
@@ -95,7 +100,8 @@ test("reads the frozen delivery baseline through the daemon Git boundary", (t) =
     }),
   } as never;
 
-  assert.deepEqual(readTaskDeliveryDiff(root, projection, "task-delivery"), {
+  const result = readTaskDeliveryDiff(root, projection, "task-delivery");
+  assert.deepEqual(result, {
     ok: true,
     status: "ready",
     taskId: "task-delivery",
@@ -114,4 +120,7 @@ test("reads the frozen delivery baseline through the daemon Git boundary", (t) =
     watermark: 3,
     sourceRevision: 3,
   });
+  const basis = readTaskDeliveryDiffBasis(root, projection, "task-delivery");
+  assert.deepEqual(basis.files, []);
+  assert.deepEqual(await completeTaskDeliveryDiff(root, basis), result);
 });

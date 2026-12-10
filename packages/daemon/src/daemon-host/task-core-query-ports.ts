@@ -15,7 +15,17 @@ import {
 import { isLinkedWorktree, readWorktreeSetupSucceeded } from "./worktree-setup.ts";
 import { readDispatchRuling } from "../runtime-engine/runtime-ruling.ts";
 import { runProcessText } from "./process-port.ts";
+import { storageReadPolicy } from "@harness-anything/kernel/internal/domain/storage-read-policy.ts";
 
+const diffArgs = (baseline: string, commit: string) => [
+  "diff",
+  "--no-ext-diff",
+  "--no-color",
+  "--unified=3",
+  baseline,
+  commit,
+  "--",
+];
 /** Live host probes. Cloud callers omit the port object instead of using this binding. */
 export const daemonTaskCoreQueryPorts: TaskCoreQueryPorts = {
   linkedWorktree: isLinkedWorktree,
@@ -33,10 +43,10 @@ export const daemonTaskCoreQueryPorts: TaskCoreQueryPorts = {
   gitDiff: (rootDir, baselineRef, commitSha) =>
     runProcessText(
       "git",
-      ["diff", "--no-ext-diff", "--no-color", "--unified=3", baselineRef, commitSha, "--"],
+      diffArgs(baselineRef, commitSha),
       rootDir,
       undefined,
-      10_000,
+      storageReadPolicy.defaultValue.deadlines.query,
     ),
   readIncidentActionReceipt,
   readReckoningAgenda,

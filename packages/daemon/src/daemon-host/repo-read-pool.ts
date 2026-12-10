@@ -14,6 +14,8 @@ import { daemonUserRoot } from "./client/local-daemon-target.ts";
 import { replicaGenerationReaders } from "../fleet-sync/fleet/replica-generation.ts";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
+import { completeTaskDeliveryDiff } from "./task-delivery-diff-async.ts";
+import type { DaemonGuiReadResultMap } from "./protocol/daemon-protocol-results.ts";
 import {
   REPO_WRITER_PROTOCOL_VERSION,
   deserializeWriterError,
@@ -76,9 +78,9 @@ const queue: Job[] = [];
 
 /** The writer request/receipt envelope carries whole read operations, never callbacks or per-row RPCs. */
 export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: RepoReadWorkerFactory) {
-  const owner: Owner = { slots: new Set() },
+  const owner: Owner = { slots: new Set() };
+  const readerId = randomUUID(),
     outstanding = new Set<Promise<void>>(),
-    readerId = randomUUID(),
     config: RepoReadPayload["config"] = {
       repoId: input.repoId,
       rootDir: input.rootDir,
@@ -187,7 +189,17 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
           if (signal) listener = addAbortListener(signal, abort);
           pump();
         }
-      }).finally(() => replicaPin?.release());
+      })
+        .finally(() => replicaPin?.release())
+        .then((basis) =>
+          method === "read" && args[0] === "repo.tasks.deliveryDiff.read"
+            ? (completeTaskDeliveryDiff(
+                input.rootDir,
+                basis as DaemonGuiReadResultMap["repo.tasks.deliveryDiff.read"],
+                signal,
+              ) as Promise<T>)
+            : basis,
+        );
     },
     close: () => {
       if (closing) return closing;
@@ -224,6 +236,8 @@ function pump(): void {
   for (const slot of slots) {
     if (!slot.ready || slot.job || slot.stopping || queue.length === 0) continue;
     const job = queue[0]!;
+    // Network PG carries scope in the request config. Only embedded PGlite
+    // transfers a repository-specific capability into the worker.
     if (
       slot.owner !== job.owner &&
       (slot.createWorker !== (job.createWorker ?? Worker) ||

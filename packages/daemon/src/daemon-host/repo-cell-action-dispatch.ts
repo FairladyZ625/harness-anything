@@ -41,7 +41,6 @@ import {
   runDocAction,
   stripRecycledActionDocChanges,
 } from "./doc-sync-actions.ts";
-import { runMigrationImport } from "./migration-import.ts";
 import { assertExecutionExecutorDeclarationEligible } from "./repo-cell-execution-selection.ts";
 import { runLedgerReconcileAction } from "./repo-cell-migration-actions.ts";
 import { type RepoCellBinding, type RepoTaskAction, type Snapshot } from "./repo-cell-types.ts";
@@ -153,15 +152,17 @@ export function executeRepoAction(
       now: cell.now,
     });
   if (action.kind === "migrate-import")
-    return runMigrationImport({
-      action,
-      binding,
-      rootDir: cell.rootDir,
-      store: cell.store,
-      projection: cell.projection,
-      now: cell.now,
-      ...(cell.input.shouldStop ? { shouldStop: cell.input.shouldStop } : {}),
-    });
+    return import("./migration-import.ts").then(({ runMigrationImport }) =>
+      runMigrationImport({
+        action,
+        binding,
+        rootDir: cell.rootDir,
+        store: cell.store,
+        projection: cell.projection,
+        now: cell.now,
+        ...(cell.input.shouldStop ? { shouldStop: cell.input.shouldStop } : {}),
+      }),
+    );
   if (action.kind === "assignment-migrate") return runAssignmentMigrationAction(cell, action, binding);
   if (action.kind === "projection-rebuild") {
     // A rebuild re-derives the projection from the events that already exist; it never creates one.

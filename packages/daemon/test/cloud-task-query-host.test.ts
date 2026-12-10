@@ -1,9 +1,72 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import net from "node:net";
 import test from "node:test";
+import type { Worker } from "node:worker_threads";
 import { createCloudQueryHost } from "../src/fleet-sync/cloud-query-host.ts";
+import { createCloudQueryWorkerPool } from "../src/fleet-sync/cloud-query-worker-pool.ts";
+import type { CloudQueryWorkerRequest } from "../src/fleet-sync/cloud-query-worker.ts";
 import type { PgTaskQueryReader } from "../../storage/src/pg/pg-task-query-reader.ts";
+
+test("twenty in-flight aborts keep the cloud worker and wait for each receipt", async () => {
+  let starts = 0,
+    terminations = 0;
+  const worker = new EventEmitter();
+  let sent = Promise.withResolvers<Extract<CloudQueryWorkerRequest, { op: "query" }>>();
+  Object.assign(worker, {
+    ref() {},
+    unref() {},
+    postMessage(request: CloudQueryWorkerRequest) {
+      if (request.op === "close") worker.emit("exit", 0);
+      else sent.resolve(request);
+    },
+    async terminate() {
+      terminations++;
+      worker.emit("exit", 0);
+      return 0;
+    },
+  });
+  const pool = createCloudQueryWorkerPool({
+    maxWorkers: 1,
+    maxReadersPerWorker: 2,
+    idleTimeoutMs: 60_000,
+    makeFault: (_status, code) => new Error(code),
+    createWorker: () => {
+      starts++;
+      return worker as unknown as Worker;
+    },
+  });
+  try {
+    const dispatch = {
+      routeName: "task-list",
+      repoId: "repo",
+      scope: { tenantId: "tenant", projectId: "project", policyEpoch: 0 },
+      connectionString: "postgres://fixture",
+      search: "",
+      personId: "owner",
+      statelessRoot: "/unused",
+      timeoutMs: 500,
+    };
+    for (let index = 0; index < 20; index++) {
+      const controller = new AbortController();
+      const pending = pool.query({ ...dispatch, repoId: `repo-${index % 10}` }, controller.signal);
+      const cancelled = assert.rejects(pending, { name: "AbortError" });
+      const request = await sent.promise;
+      controller.abort();
+      assert.equal(Atomics.load(request.cancelled, 0), 1);
+      assert.equal(starts, 1);
+      assert.equal(terminations, 0);
+      sent = Promise.withResolvers();
+      worker.emit("message", { id: request.id, ok: true, value: null });
+      await cancelled;
+    }
+  } finally {
+    await pool.close();
+  }
+  assert.equal(starts, 1);
+  assert.equal(terminations, 0);
+});
 
 test("task claimable fails closed when task-start authority is absent", async () => {
   const host = createCloudQueryHost({
