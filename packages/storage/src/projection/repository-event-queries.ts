@@ -276,6 +276,16 @@ const SCHEDULE_HEALTH_EVENTS_SQL = `WITH ranked AS (
       'schedule_dispatch_failed','schedule_run_settled','schedule_occurrences_missed')
 )
 SELECT workspace_revision FROM ranked WHERE schedule_order <= ? ORDER BY workspace_revision`;
+const SCHEDULE_HEALTH_EVENTS_BY_ID_SQL = `WITH ranked AS (
+  SELECT workspace_revision,
+         ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY workspace_revision DESC) AS schedule_order
+  FROM event_index
+  WHERE event_schema='schedule-event/v1'
+    AND entity_id = ?
+    AND event_type IN ('schedule_occurrence_claimed','schedule_occurrence_dispatched',
+      'schedule_dispatch_failed','schedule_run_settled','schedule_occurrences_missed')
+)
+SELECT workspace_revision FROM ranked WHERE schedule_order <= ? ORDER BY workspace_revision`;
 
 type RevisionRow = Readonly<{ readonly workspace_revision: number; readonly dispatch_id?: string | null }>;
 
@@ -892,11 +902,19 @@ export function repositoryEventQueries(
         const rows = queryRows<RevisionRow>(
           db,
           limitPerSchedule !== undefined
-            ? SCHEDULE_HEALTH_EVENTS_SQL
+            ? scheduleId === undefined
+              ? SCHEDULE_HEALTH_EVENTS_SQL
+              : SCHEDULE_HEALTH_EVENTS_BY_ID_SQL
             : scheduleId === undefined
               ? SCHEDULE_EVENTS_SQL
               : SCHEDULE_EVENTS_BY_ID_SQL,
-          ...(limitPerSchedule !== undefined ? [limitPerSchedule] : scheduleId === undefined ? [] : [scheduleId]),
+          ...(limitPerSchedule !== undefined
+            ? scheduleId === undefined
+              ? [limitPerSchedule]
+              : [scheduleId, limitPerSchedule]
+            : scheduleId === undefined
+              ? []
+              : [scheduleId]),
         );
         return {
           status: cut.status,

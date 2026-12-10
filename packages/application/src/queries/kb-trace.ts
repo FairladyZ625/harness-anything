@@ -531,6 +531,26 @@ export function traceKbGraph(ports: KbTracePorts, input: KbTraceQueryInput): KbT
     traced.touchHistory.map((t) => t.taskId).filter((id): id is string => typeof id === "string" && id.length > 0),
   );
 
+  const expandedTargetRefs = new Set<string>();
+  const pathSegments = normalized.path.split("/");
+  for (let i = 1; i < pathSegments.length; i += 1) {
+    expandedTargetRefs.add(pathSegments.slice(0, i).join("/"));
+  }
+  for (const decisionId of decisionIds) {
+    expandedTargetRefs.add(decisionId);
+    expandedTargetRefs.add(`decision/${decisionId}`);
+  }
+  for (const taskId of taskIds) {
+    expandedTargetRefs.add(taskId);
+    expandedTargetRefs.add(`task/${taskId}`);
+  }
+  if (expandedTargetRefs.size > 0) {
+    const indirect = loadRelatedBundles(ports, scope, [], [...expandedTargetRefs], input.aclPrincipals);
+    for (const bundle of indirect.bundles) {
+      bundleById.set(bundle.docId, bundle);
+    }
+  }
+
   for (const decision of traced.decisions) {
     const decisionNodeId = `decision/${decision.decisionId}`;
     nodes.set(decisionNodeId, {

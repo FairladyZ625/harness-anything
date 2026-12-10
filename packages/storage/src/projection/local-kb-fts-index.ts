@@ -180,7 +180,7 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
           const targetDocId = relation.target.startsWith("kb/") ? relation.target.slice(3) : relation.target;
           runSql(
             db,
-            "INSERT INTO local_kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
+            "INSERT OR IGNORE INTO local_kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
             bundle.docId,
             KB_DOC_ID_PATTERN.test(targetDocId) ? targetDocId : null,
             relation.target,
@@ -192,7 +192,7 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
           const targetDocId = bundle.manifest.supersededBy;
           runSql(
             db,
-            "INSERT INTO local_kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
+            "INSERT OR IGNORE INTO local_kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
             bundle.docId,
             KB_DOC_ID_PATTERN.test(targetDocId) ? targetDocId : null,
             targetDocId,

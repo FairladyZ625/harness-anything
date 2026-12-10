@@ -96,6 +96,7 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
                     FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND policy_epoch=$4
                       AND (cardinality($5::text[])=0 OR readers && $5::text[])
                       AND revision <= $6 AND event_schema='schedule-event/v1'
+                      ${scheduleId === undefined ? "" : "AND event_entity_id = $8"}
                       AND event_type IN ('schedule_occurrence_claimed','schedule_occurrence_dispatched',
                         'schedule_dispatch_failed','schedule_run_settled','schedule_occurrences_missed')
                   ) ranked WHERE schedule_order <= $7 ORDER BY revision`,
@@ -107,6 +108,7 @@ export function pgEventQueries(options: PgTaskProjectionSourceOptions) {
                       readers,
                       cut.watermark,
                       limitPerSchedule,
+                      ...(scheduleId === undefined ? [] : [scheduleId]),
                     ],
                   )
                 ).rows.map(({ event_json }) => eventIndexEvent(JSON.parse(event_json) as CanonicalEventV1));

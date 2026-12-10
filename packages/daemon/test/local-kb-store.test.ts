@@ -58,7 +58,10 @@ test("local-private KB store manages bundles with CAS, assets, and external moun
         domain: "personal",
         tags: [],
         status: "active",
-        relations: [{ type: "references", target: "doc_local_notes" }],
+        relations: [
+          { type: "references", target: "doc_local_notes", label: "first" },
+          { type: "references", target: "doc_local_notes", label: "duplicate" },
+        ],
       },
       viewMarkdown: "# Related\n",
       now,

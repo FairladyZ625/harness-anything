@@ -191,7 +191,8 @@ async function upsertPgKbSearchIndex(
       `INSERT INTO ha_kb_links
         (tenant_id,project_id,policy_epoch,readers,source_doc_id,target_doc_id,target_ref,relation_type,label)
        SELECT $1,$2,$3,$4,$5,(v->>'targetDocId'),v->>'targetRef',v->>'relationType',v->>'label'
-       FROM jsonb_array_elements($6::jsonb) v`,
+       FROM jsonb_array_elements($6::jsonb) v
+       ON CONFLICT DO NOTHING`,
       [scope.tenantId, scope.projectId, scope.policyEpoch, readers, record.docId, JSON.stringify(links)],
     );
   }

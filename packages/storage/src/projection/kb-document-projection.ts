@@ -138,7 +138,7 @@ function replaceKbLinks(db: DatabaseSync, record: KbDocumentRecord): void {
   for (const link of links) {
     runSql(
       db,
-      "INSERT INTO kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
+      "INSERT OR IGNORE INTO kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
       record.docId,
       link.targetDocId,
       link.targetRef,

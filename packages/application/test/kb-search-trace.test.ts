@@ -398,3 +398,117 @@ test("traceKbGraph reads only indexed local KB links", () => {
   assert.ok(result.nodes.some(({ id }) => id === `kb/${child.bundle.docId}`));
   assert.equal(listBundlesCalls, 0);
 });
+
+test("traceKbGraph file-path trace discovers KB docs linked via governing decision, touching task, and ancestor directory", () => {
+  const docDir = makeBundle({
+      docId: "doc_auth_dir",
+      scope: "shared",
+      title: "Auth Module Guide",
+      relations: [{ type: "references", target: "src/auth" }],
+      viewMarkdown: "# Auth Module\n",
+    }),
+    docDec = makeBundle({
+      docId: "doc_auth_dec",
+      scope: "shared",
+      title: "Auth Policy Rationale",
+      relations: [{ type: "related_decision", target: "decision/dec_AUTH_POLICY" }],
+      viewMarkdown: "# Auth Policy\n",
+    }),
+    docTask = makeBundle({
+      docId: "doc_auth_task",
+      scope: "shared",
+      title: "Login Implementation Notes",
+      relations: [{ type: "related_work", target: "task/task_22222222222222222222222222" }],
+      viewMarkdown: "# Login Task\n",
+    }),
+    docUnrelated = makeBundle({
+      docId: "doc_unrelated",
+      scope: "shared",
+      title: "Billing Guide",
+      relations: [{ type: "references", target: "src/billing/invoice.ts" }],
+      viewMarkdown: "# Billing\n",
+    });
+
+  const allShared = [docDir, docDec, docTask, docUnrelated].map((item, idx) => ({
+    ...item.bundle,
+    scope: "shared" as const,
+    workspaceRevision: idx + 1,
+    createdAt: item.bundle.updatedAt,
+  }));
+
+  const projection: NonNullable<KbTracePorts["projection"]> = {
+    readCut: () => ({ status: "ready", watermark: 4, sourceRevision: 4 }),
+    readKbDocuments: (query) => {
+      if (query.by === "relation-targets") {
+        const targetDocIds = query.targetDocIds ?? [];
+        const targetRefs = query.targetRefs ?? [];
+        const records = allShared.filter(
+          (record) =>
+            record.manifest.relations.some(
+              (relation) =>
+                targetDocIds.includes(relation.target.startsWith("kb/") ? relation.target.slice(3) : relation.target) ||
+                targetRefs.includes(relation.target),
+            ) || (record.manifest.supersededBy ? targetDocIds.includes(record.manifest.supersededBy) : false),
+        );
+        return { status: "ready", watermark: 4, sourceRevision: 4, records, nextCursor: null };
+      }
+      if (query.by === "id") {
+        const hit = allShared.find((r) => r.docId === query.docId);
+        return { status: "ready", watermark: 4, sourceRevision: 4, records: hit ? [hit] : [], nextCursor: null };
+      }
+      throw new Error(`Unexpected full scan query: ${query.by}`);
+    },
+    readTaskIndex: () => ({
+      status: "ready",
+      watermark: 4,
+      sourceRevision: 4,
+      rows: [
+        {
+          taskId: "task_22222222222222222222222222",
+          title: "Implement Auth Login",
+          status: "done",
+          packagePath: "tasks/task_22222222222222222222222222",
+          submissionCommitShas: ["a".repeat(40)],
+        } as never,
+      ],
+    }),
+    readTaskRelationsByTargets: () => ({ status: "ready", watermark: 4, sourceRevision: 4, rows: [] }),
+    readDecisions: () => ({ status: "ready", watermark: 4, sourceRevision: 4, decisions: [] }),
+    listDecisions: () => ({
+      status: "ready",
+      watermark: 4,
+      sourceRevision: 4,
+      decisions: [
+        {
+          decisionId: "dec_AUTH_POLICY",
+          title: "Auth Token Policy",
+          state: "in_effect",
+          question: "How should login issue tokens?",
+          appliesTo: { modules: ["src/auth"], productLines: [] },
+          chosen: [{ id: "CH1", text: "Short-lived JWT" }],
+          rejected: [],
+        } as never,
+      ],
+    }),
+    searchFacts: () => ({ status: "ready", watermark: 4, sourceRevision: 4, facts: [] }),
+    readFact: () => ({ status: "ready", watermark: 4, sourceRevision: 4, fact: null }),
+  };
+
+  const gitHistory = {
+    readPathHistory: () => ({
+      availability: "available" as const,
+      stdout: `\x1e${"a".repeat(40)}\x1f\x1ffeat(auth): login flow task_22222222222222222222222222\nsrc/auth/login.ts\n`,
+    }),
+  };
+
+  const traced = traceKbGraph({ projection, gitHistory }, { target: "src/auth/login.ts", scope: "shared", depth: 2 });
+  assert.equal(traced.targetKind, "file_path");
+  const nodeIds = new Set(traced.nodes.map((node) => node.id));
+  assert.ok(nodeIds.has("file:src/auth/login.ts"));
+  assert.ok(nodeIds.has("kb/doc_auth_dir"), "must discover KB doc linked to ancestor directory");
+  assert.ok(nodeIds.has("kb/doc_auth_dec"), "must discover KB doc linked to governing decision");
+  assert.ok(nodeIds.has("kb/doc_auth_task"), "must discover KB doc linked to touching task");
+  assert.ok(nodeIds.has("decision/dec_AUTH_POLICY"));
+  assert.ok(nodeIds.has("task/task_22222222222222222222222222"));
+  assert.ok(!nodeIds.has("kb/doc_unrelated"));
+});
