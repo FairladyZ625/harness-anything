@@ -136,7 +136,7 @@ export const taskLeasePolicyJudgments = [
     output: "LeaseV1 or null",
     failureCodes: [],
     explain: "Preserve the existing decideRawTaskLease verdict at one canonical definition.",
-    consumers: ["packages/storage/src/pg/pg-task-event-materialize.ts"],
+    consumers: ["packages/storage/src/projection/algebraic-delta/fold-core-domains.ts"],
     sources: [
       {
         candidateId:

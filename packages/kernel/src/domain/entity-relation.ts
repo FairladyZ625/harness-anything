@@ -63,7 +63,8 @@ export function derivesRelationClause(sourceRef: string): {
   return match ? { decisionId: match[1]!, clauseId: match[2]! } : null;
 }
 
-const terminalFactMaterializationStates = Object.freeze(["archived", "superseded_fact"] as const);
+export const terminalFactMaterializationStates = Object.freeze(["archived", "superseded_fact"] as const);
+export type TerminalFactMaterializationState = (typeof terminalFactMaterializationStates)[number];
 export const terminalDecisionMaterializationStates = Object.freeze([
   "outcome_retired",
   "superseded",

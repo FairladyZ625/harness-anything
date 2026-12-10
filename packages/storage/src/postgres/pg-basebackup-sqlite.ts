@@ -15,7 +15,7 @@ import type { PoolClient, QueryResult } from "pg";
 import { BASE_BACKUP_ARCHIVE_ROOT } from "../fleet-basebackup-layout.ts";
 import type { HotSetTracker } from "../fleet-basebackup-hotset.ts";
 import { taskProjectionSchemaVersion } from "../projection/projection-schema.ts";
-import { requiresEventShapeReplay } from "../projection/event-shape-replay.ts";
+import { requiresEventShapeReplay } from "../projection/algebraic-delta/delta-ops.ts";
 import { partitionBatchContentClaims } from "../projection/rebuildable-task-projection-event-application.ts";
 import { catchUpProjectionRound } from "../projection/rebuildable-task-projection-reads.ts";
 import { ProjectionContentBlobError } from "../projection/rebuildable-task-projection-sql.ts";

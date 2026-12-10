@@ -327,20 +327,6 @@
         "order": 190
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.appendCommand:128ee81623a5f22188459d92f5b43408",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
-        "order": 188
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.appendCommand:1b17d07999fdb44a12bb75cc39b2665b",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
-        "order": 187
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.appendCommand:e519d1593ad1dde55996bcd50a163782",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -353,13 +339,6 @@
         "role": "technical-port",
         "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
         "order": 189
-      },
-      {
-        "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.persistWriterLease:8c0080aa2764f4c001b384e6965a19d0",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node_modules/@types/node/sqlite.d.ts#node:sqlite.StatementSync.run",
-        "order": 185
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/store/sqlite-event-store.ts#openSqliteEventStoreInternal.transaction.result:973c6c969683351bc4fdb5c8534d57f0",

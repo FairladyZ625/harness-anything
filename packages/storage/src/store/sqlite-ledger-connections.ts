@@ -38,7 +38,7 @@ const openLedgerClosers = new Map<string, Set<() => void>>();
 
 /** Registers one connection's close and returns it; the guard keeps a second close — a teardown that
  *  already closed every handle on this path, then the owner's own close — from throwing. */
-export function registerLedgerClose(databasePath: string, db: DatabaseSync): () => void {
+export function registerLedgerClose(databasePath: string, db: DatabaseSync, onBeforeClose?: () => void): () => void {
   const resolvedLedgerPath = canonicalLedgerPath(databasePath),
     closers = openLedgerClosers.get(resolvedLedgerPath) ?? new Set<() => void>();
   let closed = false;
@@ -47,7 +47,11 @@ export function registerLedgerClose(databasePath: string, db: DatabaseSync): () 
     if (closers.size === 0) openLedgerClosers.delete(resolvedLedgerPath);
     if (closed) return;
     closed = true;
-    db.close();
+    try {
+      onBeforeClose?.();
+    } finally {
+      db.close();
+    }
   };
   closers.add(close);
   openLedgerClosers.set(resolvedLedgerPath, closers);

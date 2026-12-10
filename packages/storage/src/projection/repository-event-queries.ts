@@ -16,7 +16,7 @@ import { assertRuntimeDispatchKeyIndexReady, assertRuntimeMemberIndexReady } fro
 import { prefixUpperBound } from "./document-read-range.ts";
 import { sqliteDispatchPageTimeKey } from "./projection-tables.ts";
 import { checkedPageLimit } from "./task-query-projection.ts";
-import { readArtifactEntityState } from "./artifact-entity-state-projection.ts";
+import { readArtifactEntityState } from "./rebuildable-task-projection-sql.ts";
 import { readEventList } from "./event-list-query.ts";
 import {
   assertRuntimeEventTypes,

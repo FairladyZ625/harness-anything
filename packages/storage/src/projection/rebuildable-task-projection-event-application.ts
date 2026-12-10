@@ -1,35 +1,24 @@
-import { requiresEventShapeReplay } from "./event-shape-replay.ts";
+import {
+  requiresEventShapeReplay,
+  stripTaskSnapshotArrays,
+  runFoldSync,
+  type ProjectionDeltaOp,
+  type ProjectionReadRequest,
+  type RevisionGuard,
+  type SyncFoldReadResolver,
+} from "./algebraic-delta/delta-ops.ts";
 import { DECISION_DOCUMENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/decision-event.ts";
-import { storageReplayPolicy } from "@harness-anything/kernel/internal/domain/storage-replay-policy.ts";
-import { projectArtifactEntityState } from "./artifact-entity-state-projection.ts";
-import { readyDeferredEvents } from "./projection-deferred-events.ts";
 import { projectEventSummary } from "./event-summary-projection.ts";
-import { projectSquadRunEvent } from "./rebuildable-task-projection-squad-runs.ts";
-import { projectDispatchLifecycleEvent } from "./dispatch-lifecycle-projection.ts";
-import { projectInboxEvent } from "./inbox-projection.ts";
-import { projectPeerRequestEvent } from "./inbox-projection.ts";
-import { isPeerRequestEvent } from "@harness-anything/kernel/internal/domain/peer-collaboration.ts";
-import { projectKbDocumentEvent } from "./kb-document-projection.ts";
-import { isKbDocumentEvent } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
-import { upsertPresetSnapshot } from "./rebuildable-task-projection-preset-snapshots.ts";
 import {
   normalizeHistoricalEvent,
-  normalizeHistoricalPresetSnapshot,
-  normalizeHistoricalScheduleValue,
   hasRetiredCloseoutOverride,
-  withoutRetiredCloseoutOverrides,
+  normalizeHistoricalPresetSnapshot,
 } from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
 import { DatabaseSync } from "node:sqlite";
 import { refreshRelationCycleAudit } from "./relation-cycle-audit-projection.ts";
-import { parse as parseYaml } from "yaml";
-import { canonicalizeWriteValue, isRecord } from "@harness-anything/kernel/internal/domain/write-chain.contract.ts";
+import { canonicalizeWriteValue } from "@harness-anything/kernel/internal/domain/write-chain.contract.ts";
+import { reduceTaskEvent, type TaskEventV1 } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
 import {
-  emptyTaskLifecycleSnapshot,
-  reduceTaskEvent,
-  type TaskEventV1,
-} from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
-import {
-  docByteLength,
   isDecisionEvent,
   isDocEvent,
   isFactEvent,
@@ -37,10 +26,8 @@ import {
   isRelationEvent,
   isTaskEvent,
   normalizePersistedCanonicalEvent,
-  normalizePersistedEventValue,
   serializePersistedCanonicalEvent,
   type PersistedCanonicalEventV1,
-  type DocumentState,
 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import {
   canonicalEventSchemas,
@@ -49,51 +36,24 @@ import {
 } from "@harness-anything/kernel/internal/domain/doc-sync-canonical-events.ts";
 import { isDossierSynthesisEvent } from "@harness-anything/kernel/internal/domain/dossier-synthesis-event.ts";
 import { isEntityDocumentEvent } from "@harness-anything/kernel/internal/domain/entity-document-event.ts";
-import { isEntityPinEvent } from "@harness-anything/kernel/internal/domain/entity-pin-event.ts";
-import { isLedgerLayoutMigrationEvent } from "@harness-anything/kernel/internal/domain/ledger-layout-migration-event.ts";
-import { isEventShapeMigrationEvent } from "@harness-anything/kernel/internal/domain/event-shape-migration-event.ts";
 import { currentTaskForWrite } from "@harness-anything/kernel/internal/domain/task.ts";
-import { supersededTaskState } from "@harness-anything/kernel/internal/domain/task-lifecycle-event.ts";
+import { isAgentRuntimeEvent } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import {
-  isAgentRuntimeEvent,
-  reduceRuntimeInstallation,
-  reduceRuntimeSession,
-  runtimeExecutionLinkForEvent,
-  runtimeSessionId,
-} from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
-import {
-  contractForDeclarationEvent,
   isEntityDeclarationEvent,
   isEntityEvent,
   ownedContentForDeclarationEvent,
 } from "@harness-anything/kernel/internal/domain/entity-event.ts";
 import { entityOwnedDocumentClaims } from "@harness-anything/kernel/internal/domain/entity-owned-content.ts";
-import {
-  canonicalDocumentRetirements,
-  contentClaims,
-} from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
-import { interpretReplayDeclaration } from "./entity-declaration-replay.ts";
-import {
-  isTaskBootstrapEvent,
-  taskBootstrapPackagePath,
-} from "@harness-anything/kernel/internal/domain/task-bootstrap-event.ts";
+import { contentClaims } from "@harness-anything/kernel/internal/ports/canonical-document-claims.ts";
+import { isTaskBootstrapEvent } from "@harness-anything/kernel/internal/domain/task-bootstrap-event.ts";
 import { isTaskProgressEvent } from "@harness-anything/kernel/internal/domain/task-progress-event.ts";
 import { isPresetSnapshotUpgradeEvent } from "@harness-anything/kernel/internal/domain/preset-snapshot-upgrade-event.ts";
 import { isScheduleEvent } from "@harness-anything/kernel/internal/domain/schedule-event.ts";
 import { isSettingsEvent } from "@harness-anything/kernel/internal/domain/settings-event.ts";
-import { isValidCloseoutOverrides } from "@harness-anything/kernel/internal/domain/settings-closeout.ts";
 import { isVerticalDeclarationEvent } from "@harness-anything/kernel/internal/domain/vertical-declaration.ts";
 import { isRetiredPeopleEvent } from "@harness-anything/kernel/internal/domain/people-event.ts";
 import { isRetiredCiRunObservationEvent } from "@harness-anything/kernel/internal/domain/ci-run-observation-retired-event.ts";
-import {
-  projectScheduleHistory,
-  scheduleDefinition,
-  validateScheduleDefinitionV1,
-  type ScheduleV1,
-} from "@harness-anything/kernel/internal/domain/schedule.ts";
-import { lifecycleDocumentPaths } from "@harness-anything/kernel/internal/domain/task-lifecycle-publication.ts";
-import { slugifyTaskTitle } from "@harness-anything/kernel/internal/layout/index.ts";
-import { refreshDecisionDocumentSearch } from "./decision-event-projection.ts";
+import { replaceKbLinks } from "./kb-document-projection.ts";
 import { refreshDecisionListReviews } from "./decision-projection-reducer.ts";
 import { refreshTaskRelationProjection } from "./task-query-projection.ts";
 import type {
@@ -111,22 +71,10 @@ import {
   settleTerminalMaterializationForEvent,
 } from "./rebuildable-task-projection-write-model.ts";
 import {
-  deleteEntityProjectionRow,
-  markEntityProjectionMissing,
-  markEntityProjectionUninterpretable,
-  projectEmbeddedCanonicalEntities,
-  projectInterpretedEntityValue,
-  projectRuntimeSessionCanonicalEntity,
-} from "./rebuildable-task-projection-entities.ts";
-import {
+  readSnapshotForTaskEventReduction,
   readRuntimeInstallation,
   readRuntimeSession,
-  readSnapshotForTaskEventReduction,
   refreshRuntimeSessionAssociations,
-  replayClaim,
-  replayRelease,
-  replayRenew,
-  replayStewardshipTransfer,
 } from "./rebuildable-task-projection-runtime.ts";
 import {
   canonicalJson,
@@ -134,60 +82,58 @@ import {
   prepareQuery,
   queryRows,
   runSql,
-  serializeProjectedDocument,
   transaction,
   watermark,
-  type ProjectedDocumentMetadata,
+  readArtifactEntityState,
+  projectionTables,
+  queryRow,
+  serializeProjectedDocument,
 } from "./rebuildable-task-projection-sql.ts";
-import { applyEmbeddedRelationProjectionEvents, applyRelationProjectionEvent } from "./relation-entity-projection.ts";
+import {
+  applyEmbeddedRelationProjectionEvents,
+  readRelationProjectionRow,
+  relationProjectionRowFromColumns,
+} from "./relation-entity-projection.ts";
 import { refreshDirtyRelationFreshness } from "./relation-freshness-maintenance.ts";
 import { batchContentReaderFor } from "../store/content-objects.ts";
 import {
   bulkRebuildContext,
   insertEventIndexRow,
   readDocumentBaseMetadata,
+  readActiveDocumentBaseMetadata,
   recordDocumentDelete,
   recordDocumentHistoryDelete,
+  recordDocumentHistoryUpsert,
   recordDocumentUpsert,
   recordRuntimeSessionExecutionNode,
 } from "./bulk-rebuild-state.ts";
+import { foldCrossCuttingEvent, foldCanonicalEvent } from "./algebraic-delta/fold-event.ts";
+import {
+  currentDispatchAttempt,
+  type DispatchLifecycleGroup,
+  type DispatchTaskLease,
+} from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
+import type { InboxItem } from "@harness-anything/kernel/internal/domain/inbox.ts";
+import {
+  prepareKbSearchText,
+  type KbDocumentRecord,
+} from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
+import type { PeerRequestV1 } from "@harness-anything/kernel/internal/domain/peer-collaboration.ts";
+import {
+  decisionIdSortKey,
+  decisionLegacyNumber,
+  readDecisionDocumentState,
+  refreshDecisionDocumentSearch,
+} from "./decision-event-projection.ts";
+import { readEntityVersionWitness, readEntityVersionWitnesses } from "./entity-freshness-projection.ts";
+import { factMaterializationHeld } from "./fact-event-projection.ts";
+import { decisionMaterializationHeld } from "./decision-projection-admission.ts";
+import { getEntityProjectionRow } from "./rebuildable-task-projection-entities.ts";
+import { readSquadRun } from "./rebuildable-task-projection-squad-runs.ts";
+
 export type { ProjectionPage, TaskProjectionListQuery, TaskRelationQuery } from "./task-query-projection.ts";
 export type { TaskProjection } from "@harness-anything/kernel";
 
-const UPSERT_DOCUMENT_SQL = [
-  "INSERT INTO document(path, workspace_revision, value_json) VALUES (?, ?, ?)",
-  "ON CONFLICT(path) DO UPDATE SET workspace_revision=excluded.workspace_revision,",
-  "value_json=excluded.value_json",
-].join(" ");
-function blobByteLength(
-  sha256: string,
-  readBlob: EventStreamPort["readContentBlob"],
-  readBlobSize?: EventStreamPort["readContentBlobSize"],
-): number | null {
-  return readBlobSize ? readBlobSize(sha256) : (readBlob(sha256)?.byteLength ?? null);
-}
-
-function upsertDocument(db: DatabaseSync, document: ProjectedDocumentMetadata): void {
-  runSql(db, UPSERT_DOCUMENT_SQL, document.path, document.workspaceRevision, serializeProjectedDocument(document));
-  recordDocumentUpsert(db, document.path, document);
-}
-const UPSERT_RUNTIME_INSTALLATION_SQL = [
-  "INSERT INTO runtime_installation(installation_id, workspace_revision, value_json) VALUES (?, ?, ?)",
-  "ON CONFLICT(installation_id) DO UPDATE SET workspace_revision=excluded.workspace_revision,",
-  "value_json=excluded.value_json",
-].join(" ");
-const UPSERT_RUNTIME_SESSION_SQL = [
-  "INSERT INTO runtime_session(runtime_session_id, workspace_revision, value_json, execution_node_id) VALUES (?, ?, ?, ?)",
-  "ON CONFLICT(runtime_session_id) DO UPDATE SET workspace_revision=excluded.workspace_revision,",
-  "value_json=excluded.value_json,",
-  "execution_node_id=CASE WHEN excluded.execution_node_id <> '' THEN excluded.execution_node_id",
-  "ELSE runtime_session.execution_node_id END",
-].join(" ");
-/** Session ownership comes from the launch event's canonical source; later events keep it. */
-function runtimeSessionExecutionNodeId(event: PersistedCanonicalEventV1): string {
-  if (event.type !== "runtime_session_started") return "";
-  return typeof event.source === "object" && event.source.kind === "node" ? event.source.nodeId : "";
-}
 const UPSERT_TASK_SNAPSHOT_SQL = [
   "INSERT INTO task_snapshot(task_id, workspace_revision, snapshot_json, status, updated_at)",
   "VALUES (?, ?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET",
@@ -198,10 +144,6 @@ function syncLeaseTaskActive(db: DatabaseSync, taskId: string, status: string | 
   if (status === "active") return;
   runSql(db, "UPDATE lease_interval SET task_active = 0 WHERE task_id = ? AND task_active = 1", taskId);
 }
-const INSERT_TASK_SNAPSHOT_SQL = [
-  "INSERT INTO task_snapshot(task_id, workspace_revision, snapshot_json, status, updated_at)",
-  "VALUES (?, ?, ?, ?, ?)",
-].join(" ");
 
 // Canonical-event dispatcher for non-task domains and task-event handoff. Relation freshness
 // changed by this event is recomputed before the event's cut becomes visible.
@@ -218,6 +160,17 @@ export function applyEvent(
   settleTerminalMaterializationForEvent(db, event);
   refreshDecisionListReviews(db, event, readDecisionBlob ?? readBlob, precomputedDecisionProse);
   if (bulkRebuildContext(db) === undefined) refreshDirtyRelationFreshness(db);
+}
+
+function applyCrossCuttingDeltaOps(
+  db: DatabaseSync,
+  event: PersistedCanonicalEventV1,
+  driverCtx: SqliteDeltaDriverContext,
+): void {
+  const ops: ProjectionDeltaOp[] = [];
+  const resolver = createSqliteFoldReadResolver(db, driverCtx);
+  runFoldSync(foldCrossCuttingEvent(event, ops), resolver);
+  if (ops.length > 0) executeSqliteDeltaOps(db, ops, driverCtx);
 }
 
 function applyEventProjection(
@@ -252,42 +205,9 @@ function applyEventProjection(
     );
     return;
   }
-  projectDispatchLifecycleEvent(db, event);
-  projectInboxEvent(db, event);
-  projectPeerRequestEvent(db, event);
-  projectKbDocumentEvent(db, event, readBlob);
-  projectArtifactEntityState(db, event);
-  if (isPeerRequestEvent(event) || isKbDocumentEvent(event)) {
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    return;
-  }
-  if (isEntityPinEvent(event)) {
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    if (!event.actor.principal.personId) return;
-    if (event.type === "entity_pinned")
-      runSql(
-        db,
-        "INSERT INTO pinned_entities(entity_ref, pinned_at, pinned_by) VALUES (?, ?, ?) ON CONFLICT(entity_ref) DO UPDATE SET pinned_at=excluded.pinned_at, pinned_by=excluded.pinned_by",
-        event.payload.entityRef,
-        event.occurredAt,
-        event.actor.principal.personId,
-      );
-    else runSql(db, "DELETE FROM pinned_entities WHERE entity_ref = ?", event.payload.entityRef);
-    const taskId = event.payload.entityRef.match(/^task\/(.+)$/u)?.[1];
-    if (taskId)
-      runSql(
-        db,
-        "UPDATE task_snapshot SET snapshot_json=json_set(snapshot_json, '$.task.pinned', json(?)) WHERE task_id=?",
-        event.type === "entity_pinned" ? "true" : "false",
-        taskId,
-      );
-    return;
-  }
-  if (isLedgerLayoutMigrationEvent(event) || isEventShapeMigrationEvent(event)) {
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    return;
-  }
+  const driverCtx: SqliteDeltaDriverContext = { readBlob, readBlobSize, readDecisionBlob };
   if (isMigrationImportEvent(event)) {
+    applyCrossCuttingDeltaOps(db, event, driverCtx);
     projectMigration(db, event, eventJson, readBlob, readBlobSize);
     runSql(
       db,
@@ -299,573 +219,43 @@ function applyEventProjection(
     return;
   }
   if (isEntityDocumentEvent(event) || isDossierSynthesisEvent(event)) {
+    applyCrossCuttingDeltaOps(db, event, driverCtx);
     projectEntityDocumentRematerialization(db, event, eventJson, readBlob, readBlobSize);
     return;
   }
-  if (isRelationEvent(event)) {
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    applyRelationProjectionEvent(db, event);
-    projectRelationDocuments(db, event, readBlob, readBlobSize);
-    return;
-  }
-  if (isEntityEvent(event)) {
-    for (const retirement of canonicalDocumentRetirements(event)) {
-      runSql(db, "DELETE FROM document WHERE path = ?", retirement.path);
-      recordDocumentDelete(db, retirement.path);
-    }
-    if (!isEntityDeclarationEvent(event)) {
-      insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-      if (event.type === "entity_deleted") {
-        deleteEntityProjectionRow(db, event.payload.entityKind, event.payload.entityId);
-      } else if (event.type === "agent_retired") {
-        runSql(
-          db,
-          "UPDATE entity_projection SET workspace_revision = ?, value_json = json_set(value_json, '$.lifecycleState', 'retired', '$.retirement', json(?)) WHERE entity_kind = 'agent' AND entity_id = ? AND task_id = '' AND workspace_revision <= ?",
-          event.workspaceRevision,
-          JSON.stringify({
-            retiredAt: event.payload.retiredAt,
-            reason: event.payload.reason,
-            ...(event.payload.successor === undefined ? {} : { successor: event.payload.successor }),
-          }),
-          event.payload.entityId,
-          event.workspaceRevision,
-        );
-      } else markEntityProjectionMissing(db, event.payload.entityKind, event.payload.entityId, event.workspaceRevision);
-      return;
-    }
-    if (event.type === "entity_reference_declared") {
-      const interpreted = interpretReplayDeclaration(
-        () => contractForDeclarationEvent(event),
-        event.payload.descriptor,
-        event.payload.entityId,
-      );
-      if (interpreted === null) {
-        markUninterpretableEntityDeclaration(
-          db,
-          event,
-          eventJson,
-          String(event.payload.entityKind),
-          event.payload.entityId,
-          event.payload.descriptor,
-        );
-        return;
-      }
-      const { contract, entity } = interpreted;
-      if (entity.id !== event.payload.entityId) throw new Error("entity reference identity mismatch");
-      insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-      projectInterpretedEntityValue(
-        db,
-        contract,
-        entity,
-        event.workspaceRevision,
-        "event:" + event.opId,
-        "current",
-        "reference:" + (event.payload.declaredContentVersion ?? "unobserved"),
-      );
-      return;
-    }
-    const claim = event.payload.declarationDocumentClaim,
-      bytes = readBlob(claim.sha256);
-    if (!bytes || bytes.byteLength !== claim.size)
-      throw new Error(`entity declaration blob ${claim.sha256} is unavailable`);
-    let body: string;
-    try {
-      body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      throw new Error(`entity declaration blob ${claim.sha256} is not UTF-8`);
-    }
-    let value: unknown;
-    try {
-      value = JSON.parse(body);
-    } catch {
-      throw new Error(`entity declaration blob ${claim.sha256} is not JSON`);
-    }
-    for (const owned of entityOwnedDocumentClaims(ownedContentForDeclarationEvent(event))) {
-      if (owned.path === claim.path) continue;
-      const needsSearchBody =
-        owned.policyId === DECISION_DOCUMENT_POLICY_ID || decisionDocumentPattern.test(owned.path);
-      let ownedBody: string | undefined;
-      if (needsSearchBody) {
-        const content = readBlob(owned.sha256);
-        if (!content || content.byteLength !== owned.size)
-          throw new Error(`entity owned document blob ${owned.sha256} is unavailable`);
-        ownedBody = new TextDecoder("utf-8", { fatal: true }).decode(content);
-      } else {
-        const size = blobByteLength(owned.sha256, readBlob, readBlobSize);
-        if (size !== owned.size) throw new Error(`entity owned document blob ${owned.sha256} is unavailable`);
-      }
-      const document: ProjectedDocumentMetadata = {
-        path: owned.path as DocumentState["path"],
-        blobSha256: owned.sha256,
-        size: docByteLength(owned.size),
-        mediaType: owned.mediaType,
-        policyId: owned.policyId,
-        workspaceRevision: event.workspaceRevision,
-      };
-      upsertDocument(db, document);
-      if (needsSearchBody) refreshDecisionDocumentSearch(db, { path: owned.path, body: ownedBody });
-    }
-    const document: ProjectedDocumentMetadata = {
-      path: claim.path as DocumentState["path"],
-      blobSha256: claim.sha256,
-      size: docByteLength(claim.size),
-      mediaType: claim.mediaType,
-      policyId: claim.policyId,
-      workspaceRevision: event.workspaceRevision,
-    };
-    const interpreted = interpretReplayDeclaration(
-      () => contractForDeclarationEvent(event),
-      value,
-      event.payload.entityId,
-    );
-    if (interpreted === null) {
-      markUninterpretableEntityDeclaration(
-        db,
-        event,
-        eventJson,
-        String(event.payload.entityKind),
-        event.payload.entityId,
-        value,
-      );
-      upsertDocument(db, document);
-      return;
-    }
-    const { contract, entity } = interpreted;
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    upsertDocument(db, document);
-    projectInterpretedEntityValue(
-      db,
-      contract,
-      entity,
-      event.workspaceRevision,
-      `event:${event.opId}`,
-      "current",
-      event.type === "entity_content_observed" || event.type === "entity_updated"
-        ? event.payload.observedContentVersion
-        : event.workspaceRevision,
-    );
-    return;
-  }
-  if (isScheduleEvent(event)) {
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    if ("declarationDocumentClaim" in event.payload) {
-      const claim = event.payload.declarationDocumentClaim,
-        bytes = readBlob(claim.sha256);
-      if (!bytes || bytes.byteLength !== claim.size)
-        throw new Error(`schedule definition blob ${claim.sha256} is unavailable`);
-      let body: string;
-      try {
-        body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      } catch {
-        throw new Error(`schedule definition blob ${claim.sha256} is not UTF-8`);
-      }
-      let value: unknown;
-      try {
-        value = normalizeHistoricalScheduleValue(JSON.parse(body));
-      } catch {
-        throw new Error(`schedule definition blob ${claim.sha256} is not JSON`);
-      }
-      value = projectScheduleHistory(value);
-      const documentTarget = isRecord(value) && isRecord(value.spec) ? value.spec.target : null,
-        documentDefinition = projectScheduleHistory(scheduleDefinition(value as ScheduleV1)),
-        eventDefinition = projectScheduleHistory(scheduleDefinition(event.payload.schedule));
-      // `spec.target.cwd` is a retired historical field owned by legacy generation conversion,
-      // not a forward-compatible future field, so projection replay must still reject it.
-      if (
-        (isRecord(documentTarget) && Object.hasOwn(documentTarget, "cwd")) ||
-        validateScheduleDefinitionV1(value, true).length > 0 ||
-        !replayShapeMatches(eventDefinition, documentDefinition)
-      )
-        throw new Error(`schedule definition blob ${claim.sha256} does not match the event definition facet`);
-      const document: DocumentState = {
-        path: claim.path as DocumentState["path"],
-        blobSha256: claim.sha256,
-        body,
-        size: docByteLength(claim.size),
-        mediaType: claim.mediaType,
-        policyId: claim.policyId,
-        workspaceRevision: event.workspaceRevision,
-      };
-      upsertDocument(db, document);
-    }
-    if ("declarationDocumentRetirement" in event.payload) {
-      runSql(db, "DELETE FROM document WHERE path = ?", event.payload.declarationDocumentRetirement.path);
-      recordDocumentDelete(db, event.payload.declarationDocumentRetirement.path);
-      deleteEntityProjectionRow(db, "schedule", event.entity.id);
-      runSql(db, "DELETE FROM pinned_entities WHERE entity_ref = ?", `schedule/${event.entity.id}`);
-      return;
-    }
-    projectEmbeddedCanonicalEntities(db, event);
-    return;
-  }
-  if (isSettingsEvent(event)) {
-    const claim = event.payload.harnessDocumentClaim,
-      bytes = readBlob(claim.sha256);
-    if (!bytes || bytes.byteLength !== claim.size)
-      throw new Error(`settings harness.yaml blob ${claim.sha256} is unavailable`);
-    let body: string;
-    try {
-      body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    } catch {
-      throw new Error(`settings harness.yaml blob ${claim.sha256} is not UTF-8`);
-    }
-    const document: DocumentState = {
-      path: claim.path as DocumentState["path"],
-      blobSha256: claim.sha256,
-      body,
-      size: docByteLength(claim.size),
-      mediaType: claim.mediaType,
-      policyId: claim.policyId,
-      workspaceRevision: event.workspaceRevision,
-    };
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    upsertDocument(db, document);
-    projectEmbeddedCanonicalEntities(db, event);
-    return;
-  }
-  if (isVerticalDeclarationEvent(event)) {
-    const claim = event.payload.declarationDocumentClaim,
-      bytes = readBlob(claim.sha256);
-    if (!bytes || bytes.byteLength !== claim.size)
-      throw new Error(`vertical declaration blob ${claim.sha256} is unavailable`);
-    const body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    const document: DocumentState = {
-      path: claim.path as DocumentState["path"],
-      blobSha256: claim.sha256,
-      body,
-      size: docByteLength(claim.size),
-      mediaType: claim.mediaType,
-      policyId: claim.policyId,
-      workspaceRevision: event.workspaceRevision,
-    };
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    upsertDocument(db, document);
-    return;
-  }
-  if (isRetiredPeopleEvent(event)) {
-    const claim = event.payload.peopleDocumentClaim,
-      bytes = readBlob(claim.sha256);
-    if (!bytes || bytes.byteLength !== claim.size)
-      throw new Error(`retired People blob ${claim.sha256} is unavailable`);
-    const body = new TextDecoder("utf-8", { fatal: true }).decode(bytes),
-      snapshot = parseYaml(body) as unknown;
-    if (!isRecord(snapshot)) throw new Error("retired People blob is not an audit snapshot");
-    const completeSnapshot = (value: Readonly<Record<string, unknown>>) =>
-      normalizePersistedEventValue({
-        ...value,
-        bindings: value.bindings ?? [],
-        delegatedExecutionTokens: value.delegatedExecutionTokens ?? [],
-      });
-    if (canonicalJson(completeSnapshot(snapshot)) !== canonicalJson(completeSnapshot(event.payload.roster)))
-      throw new Error(`retired People blob ${claim.sha256} does not match the event roster snapshot`);
-    // The canonical document remains part of the replica cut; replaying its bytes grants no Person authority.
-    const document: DocumentState = {
-      path: claim.path as DocumentState["path"],
-      blobSha256: claim.sha256,
-      body,
-      size: docByteLength(claim.size),
-      mediaType: claim.mediaType,
-      policyId: claim.policyId,
-      workspaceRevision: event.workspaceRevision,
-    };
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    upsertDocument(db, document);
-    return;
-  }
   if (isFactEvent(event)) {
+    applyCrossCuttingDeltaOps(db, event, driverCtx);
     projectFact(db, event, eventJson, readBlob, readBlobSize);
     return;
   }
   if (isDecisionEvent(event)) {
+    applyCrossCuttingDeltaOps(db, event, driverCtx);
     projectDecision(db, event, eventJson, readBlob, readBlobSize, readDecisionBlob, precomputedDecisionProse);
     return;
   }
-  if (isAgentRuntimeEvent(event)) {
-    projectSquadRunEvent(db, event);
-    const taskId = runtimeExecutionLinkForEvent(event)?.taskId ?? null;
-    insertEventIndexRow(
-      db,
-      event.opId,
-      event.workspaceRevision,
-      taskId,
-      event.type === "runtime_dispatch_requested" && event.payload.dispatchKey !== sourceDispatchKey
-        ? canonicalJson(event)
-        : eventJson,
-      event,
-    );
-    const installation = reduceRuntimeInstallation(
-      event.type === "runtime_installation_observed" ? readRuntimeInstallation(db, event.payload.installationId) : null,
-      event,
-    );
-    if (installation !== null)
-      runSql(
-        db,
-        UPSERT_RUNTIME_INSTALLATION_SQL,
-        installation.installationId,
-        event.workspaceRevision,
-        canonicalJson(installation),
-      );
-    const sessionId = runtimeSessionId(event);
-    if (sessionId !== null) {
-      const session = reduceRuntimeSession(
-        readRuntimeSession(db, sessionId),
-        event,
-        storageReplayPolicy.defaultValue.runtime,
-      );
-      if (session !== null) {
-        const executionNodeId = runtimeSessionExecutionNodeId(event);
-        runSql(
-          db,
-          UPSERT_RUNTIME_SESSION_SQL,
-          session.runtimeSessionId,
-          event.workspaceRevision,
-          canonicalJson(session),
-          executionNodeId,
-        );
-        recordRuntimeSessionExecutionNode(db, session.runtimeSessionId, executionNodeId);
-        refreshRuntimeSessionAssociations(db, session);
-        projectRuntimeSessionCanonicalEntity(db, session, event.workspaceRevision, `event:${event.opId}`);
-      }
-    }
-    applyEmbeddedRelationProjectionEvents(db, event);
-    return;
-  }
-  if (isDocEvent(event)) {
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-    for (const change of event.payload.changes) {
-      const base = readDocumentBaseMetadata(db, change.path);
-      if (change.candidate === null) {
-        if (
-          event.payload.retirementReason === undefined ||
-          (base !== undefined && change.baseBlobSha256 !== base.blobSha256)
-        )
-          throw new Error(`document retirement mismatch for ${change.path}`);
-        runSql(db, "DELETE FROM document WHERE path = ?", change.path);
-        runSql(db, "DELETE FROM document_history WHERE path = ?", change.path);
-        recordDocumentDelete(db, change.path);
-        recordDocumentHistoryDelete(db, change.path);
-        continue;
-      }
-      if (change.baseBlobSha256 !== (base?.blobSha256 ?? null)) {
-        if (
-          base !== undefined &&
-          change.candidate.sha256 === base.blobSha256 &&
-          change.candidate.size === base.size &&
-          change.candidate.mediaType === base.mediaType &&
-          change.policyId === base.policyId
-        )
-          continue;
-        // The ledger admitted this create while its live projection still lacked an earlier write
-        // to the same path. During replay, preserve accepted ledger order and let the create win.
-        if (change.baseBlobSha256 !== null || base === undefined)
-          throw new Error(`document base mismatch for ${change.path}`);
-      }
-      const needsSearchBody =
-        change.policyId === DECISION_DOCUMENT_POLICY_ID || decisionDocumentPattern.test(change.path);
-      let body: string | undefined;
-      if (needsSearchBody) {
-        const bytes = readBlob(change.candidate.sha256);
-        if (!bytes || bytes.byteLength !== change.candidate.size)
-          throw new Error(`document blob ${change.candidate.sha256} is unavailable`);
-        try {
-          body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        } catch {
-          throw new Error(`document blob ${change.candidate.sha256} is not UTF-8`);
-        }
-      } else {
-        const size = blobByteLength(change.candidate.sha256, readBlob, readBlobSize);
-        if (size !== change.candidate.size) throw new Error(`document blob ${change.candidate.sha256} is unavailable`);
-      }
-      const document: ProjectedDocumentMetadata = {
-        path: change.path,
-        blobSha256: change.candidate.sha256,
-        size: change.candidate.size,
-        mediaType: change.candidate.mediaType,
-        policyId: change.policyId,
-        workspaceRevision: event.workspaceRevision,
-      };
-      runSql(db, "DELETE FROM document_history WHERE path = ?", change.path);
-      recordDocumentHistoryDelete(db, change.path);
-      upsertDocument(db, document);
-      if (needsSearchBody) refreshDecisionDocumentSearch(db, { path: change.path, body });
-    }
-    return;
-  }
   if (isTaskProgressEvent(event)) {
+    applyCrossCuttingDeltaOps(db, event, driverCtx);
     projectProgress(db, event, eventJson, readBlob, readBlobSize);
     return;
   }
-  if (isPresetSnapshotUpgradeEvent(event)) {
-    const current = readSnapshotForTaskEventReduction(db, event.taskId),
-      snapshotBytes = readBlob(event.payload.presetSnapshotClaim.sha256),
-      contractSize = blobByteLength(event.payload.taskContractClaim.sha256, readBlob, readBlobSize);
-    if (
-      !current.task ||
-      current.task.presetSnapshotDigest !== event.payload.previousDigest ||
-      !snapshotBytes ||
-      snapshotBytes.byteLength !== event.payload.presetSnapshotClaim.size ||
-      contractSize !== event.payload.taskContractClaim.size
-    )
-      throw new Error(`preset snapshot upgrade basis mismatch for ${event.taskId}`);
-    const snapshot = normalizeHistoricalPresetSnapshot(
-        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(snapshotBytes)),
-      ) as {
-        readonly identity: { readonly id: string };
-        readonly profile: Record<string, unknown>;
-        readonly digest: string;
-      },
-      changedPreset = current.task.metadata?.presetId !== snapshot.identity.id,
-      // The task-bound closeout override set tracks the profile declaration on upgrade; a profile
-      // that no longer declares one drops the field entirely rather than freezing a stale value.
-      baseTask = { ...currentTaskForWrite(current.task) },
-      // This event writes its task snapshot directly instead of going through reduceTaskEvent, so
-      // preserve the one terminal supersede transition here too. Current data and the recorded
-      // payload can disagree on status only; the lineage is the same.
-      upgradedTask =
-        current.task.supersededBy || event.payload.task.supersededBy
-          ? supersededTaskState(
-              event.payload.task,
-              event.payload.task.supersededBy ?? current.task.supersededBy ?? null,
-            )
-          : event.payload.task,
-      declaredCloseoutOverrides = (snapshot.profile as { readonly closeoutOverrides?: unknown }).closeoutOverrides,
-      closeoutOverrides = withoutRetiredCloseoutOverrides(declaredCloseoutOverrides),
-      archiveOnComplete = (snapshot.profile as { readonly archiveOnComplete?: unknown }).archiveOnComplete;
-    if (closeoutOverrides !== undefined && !isValidCloseoutOverrides(closeoutOverrides))
-      throw new Error(`preset snapshot upgrade declared invalid closeoutOverrides for ${event.taskId}`);
-    if (closeoutOverrides === undefined) delete baseTask.closeoutOverrides;
-    if (archiveOnComplete !== undefined && typeof archiveOnComplete !== "boolean")
-      throw new Error(`preset snapshot upgrade declared invalid archiveOnComplete for ${event.taskId}`);
-    if (archiveOnComplete === undefined) delete baseTask.archiveOnComplete;
-    delete baseTask.presetSnapshotGap;
-    const changed = {
-        completionGateIds: snapshot.profile.completionGateIds,
-        presetSnapshotDigest: snapshot.digest,
-        ...(closeoutOverrides === undefined ? {} : { closeoutOverrides }),
-        ...(archiveOnComplete === undefined ? {} : { archiveOnComplete }),
-        ...(changedPreset && current.task.metadata
-          ? {
-              metadata: {
-                ...currentTaskForWrite(current.task).metadata,
-                presetId: snapshot.identity.id,
-                profileId: snapshot.profile.id,
-              },
-              iteration: current.task.iteration + 1,
-            }
-          : {}),
-      },
-      currentShape = { ...baseTask, ...changed };
-    if (!replayShapeMatches(currentShape, currentTaskForWrite(upgradedTask)))
-      throw new Error(`preset snapshot upgrade changed immutable task fields for ${event.taskId}`);
-    const contract = event.payload.taskContractClaim,
-      document: ProjectedDocumentMetadata = {
-        path: contract.path as DocumentState["path"],
-        blobSha256: contract.sha256,
-        size: contract.size as DocumentState["size"],
-        mediaType: contract.mediaType,
-        policyId: contract.policyId,
-        workspaceRevision: event.workspaceRevision,
-      };
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, event.taskId, eventJson, event);
-    runSql(
-      db,
-      UPSERT_TASK_SNAPSHOT_SQL,
-      event.taskId,
-      event.workspaceRevision,
-      canonicalJson({
-        ...current,
-        revision: event.workspaceRevision,
-        task: currentTaskForWrite(upgradedTask),
-      }),
-      upgradedTask.status,
-      event.occurredAt,
-    );
-    syncLeaseTaskActive(db, event.taskId, upgradedTask.status);
-    refreshTaskRelationProjection(db, event.taskId, upgradedTask, event.workspaceRevision, event.occurredAt);
-    upsertPresetSnapshot(
-      db,
-      event.payload.presetSnapshotClaim.digest,
-      event.workspaceRevision,
-      canonicalJson(snapshot),
-    );
-    upsertDocument(db, document);
-    return;
+  const resolver = createSqliteFoldReadResolver(db, driverCtx);
+  const batch = runFoldSync(foldCanonicalEvent(event, { documentProofMode: "strict" }), resolver);
+  if (!batch.skipEventIndex) {
+    const indexEventJson =
+      isAgentRuntimeEvent(event) &&
+      event.type === "runtime_dispatch_requested" &&
+      event.payload.dispatchKey !== sourceDispatchKey
+        ? canonicalJson(event)
+        : eventJson;
+    insertEventIndexRow(db, event.opId, event.workspaceRevision, batch.taskId, indexEventJson, event);
   }
-  if (isTaskBootstrapEvent(event)) {
-    const snapshotBytes = readBlob(event.payload.presetSnapshotClaim.sha256);
-    if (!snapshotBytes || snapshotBytes.byteLength !== event.payload.presetSnapshotClaim.size)
-      throw new Error(`preset snapshot blob ${event.payload.presetSnapshotClaim.sha256} is unavailable`);
-    const snapshotBody = new TextDecoder("utf-8", { fatal: true }).decode(snapshotBytes),
-      snapshot = normalizeHistoricalPresetSnapshot(JSON.parse(snapshotBody));
-    insertEventIndexRow(db, event.opId, event.workspaceRevision, event.taskId, eventJson, event);
-    runSql(
-      db,
-      INSERT_TASK_SNAPSHOT_SQL,
-      event.taskId,
-      event.workspaceRevision,
-      canonicalJson({
-        ...emptyTaskLifecycleSnapshot(event.workspaceRevision),
-        task: currentTaskForWrite(event.payload.task),
-      }),
-      event.payload.task.status,
-      event.occurredAt,
-    );
-    const bootstrapPackagePath = taskBootstrapPackagePath(event);
-    runSql(db, "INSERT INTO task_package(task_id, package_path) VALUES (?, ?)", event.taskId, bootstrapPackagePath);
-    refreshTaskRelationProjection(
-      db,
-      event.taskId,
-      event.payload.task,
-      event.workspaceRevision,
-      event.occurredAt,
-      bootstrapPackagePath,
-    );
-    runSql(db, "INSERT OR IGNORE INTO task_generation VALUES (?, 'v1')", event.taskId);
-    if (
-      !upsertPresetSnapshot(
-        db,
-        event.payload.presetSnapshotClaim.digest,
-        event.workspaceRevision,
-        canonicalJson(snapshot),
-      )
-    )
-      throw new Error(`preset snapshot digest ${event.payload.presetSnapshotClaim.digest} names different bytes`);
-    for (const claim of event.payload.initialDocumentClaims) {
-      const size = blobByteLength(claim.sha256, readBlob, readBlobSize);
-      if (size !== claim.size) throw new Error(`document blob ${claim.sha256} is unavailable`);
-      const document: ProjectedDocumentMetadata = {
-        path: claim.path as DocumentState["path"],
-        blobSha256: claim.sha256,
-        size: claim.size as DocumentState["size"],
-        mediaType: claim.mediaType,
-        policyId: claim.policyId,
-        workspaceRevision: event.workspaceRevision,
-      };
-      runSql(
-        db,
-        "INSERT INTO document(path, workspace_revision, value_json) VALUES (?, ?, ?)",
-        claim.path,
-        event.workspaceRevision,
-        serializeProjectedDocument(document),
-      );
-      recordDocumentUpsert(db, claim.path, document);
+  if (batch.ops.length > 0) executeSqliteDeltaOps(db, batch.ops, driverCtx);
+  if (isRelationEvent(event)) projectRelationDocuments(db, event, readBlob, readBlobSize);
+  if (precomputedDecisionProse !== undefined) {
+    for (const [decisionId, prose] of batch.precomputedDecisionProse) {
+      precomputedDecisionProse.set(decisionId, prose);
     }
-    return;
   }
-  if (event.schema === "execution-delegation-event/v1") return;
-  applyTaskEvent(db, event, eventJson, readBlob, readBlobSize);
-}
-
-function markUninterpretableEntityDeclaration(
-  db: DatabaseSync,
-  event: PersistedCanonicalEventV1,
-  eventJson: string,
-  entityKind: string,
-  entityId: string,
-  value: unknown,
-): void {
-  insertEventIndexRow(db, event.opId, event.workspaceRevision, null, eventJson, event);
-  markEntityProjectionUninterpretable(db, entityKind, entityId, event.workspaceRevision, value);
 }
 
 // Lifecycle task-event reduction, document claims, and materialized task rows.
@@ -876,144 +266,11 @@ export function applyTaskEvent(
   readBlob: EventStreamPort["readContentBlob"],
   readBlobSize?: EventStreamPort["readContentBlobSize"],
 ): void {
-  const snapshot = reduceTaskEvent(readSnapshotForTaskEventReduction(db, event.taskId), event);
+  const driverCtx: SqliteDeltaDriverContext = { readBlob, readBlobSize };
+  const resolver = createSqliteFoldReadResolver(db, driverCtx);
+  const batch = runFoldSync(foldCanonicalEvent(event, { documentProofMode: "strict" }), resolver);
   insertEventIndexRow(db, event.opId, event.workspaceRevision, event.taskId, eventJson, event);
-  runSql(
-    db,
-    UPSERT_TASK_SNAPSHOT_SQL,
-    event.taskId,
-    event.workspaceRevision,
-    canonicalJson({
-      ...snapshot,
-      task: snapshot.task === null ? null : currentTaskForWrite(snapshot.task),
-      executions: [],
-      reviews: [],
-    }),
-    snapshot.task?.status ?? null,
-    event.occurredAt,
-  );
-  syncLeaseTaskActive(db, event.taskId, snapshot.task?.status);
-  if (snapshot.task?.pinned)
-    runSql(
-      db,
-      "INSERT INTO pinned_entities(entity_ref, pinned_at, pinned_by) VALUES (?, ?, ?) ON CONFLICT(entity_ref) DO UPDATE SET pinned_at=excluded.pinned_at, pinned_by=excluded.pinned_by",
-      `task/${event.taskId}`,
-      event.occurredAt,
-      event.actor.principal.personId,
-    );
-  else runSql(db, "DELETE FROM pinned_entities WHERE entity_ref = ?", `task/${event.taskId}`);
-  applyEmbeddedRelationProjectionEvents(db, event);
-  if (event.type === "task_created") {
-    runSql(
-      db,
-      "INSERT OR IGNORE INTO task_package(task_id, package_path) VALUES (?, ?)",
-      event.taskId,
-      `tasks/${event.taskId}-${slugifyTaskTitle(event.payload.task.title)}`,
-    );
-    runSql(db, "INSERT OR IGNORE INTO task_generation VALUES (?, 'v1')", event.taskId);
-  }
-  const packagePath = queryRows(db, "SELECT package_path FROM task_package WHERE task_id = ?", event.taskId)[0]
-    ?.package_path;
-  refreshTaskRelationProjection(
-    db,
-    event.taskId,
-    snapshot.task,
-    event.workspaceRevision,
-    event.occurredAt,
-    packagePath === undefined ? null : String(packagePath),
-  );
-  // Replay used to re-render each lifecycle document and require today's renderer to reproduce
-  // the bytes committed when the event was written. That is not a data invariant; it is a claim
-  // that the renderer has never changed. `renderIndex` did change (#1472, #1533, #1562), and the
-  // assertion sat dormant until #1599 bumped the projection schema and forced a cold rebuild --
-  // at which point replay threw on a document from three days earlier and latched every workspace
-  // command in the repository, including the rebuild command that exists to repair it.
-  //
-  // The blob is already content-addressed by the claim's own sha256 and checked for availability
-  // and size below, so nothing verifiable is lost. What is lost is a delayed brick on every future
-  // renderer change.
-  const lifecycleClaims = event.payload.documentClaims ?? [];
-  if (lifecycleClaims.length) {
-    if (
-      !packagePath ||
-      canonicalJson(lifecycleClaims.map((claim) => claim.path)) !==
-        canonicalJson(lifecycleDocumentPaths(event, String(packagePath)))
-    )
-      throw new Error(`lifecycle document paths mismatch for ${event.taskId}`);
-    for (const claim of lifecycleClaims) {
-      const size = blobByteLength(claim.sha256, readBlob, readBlobSize);
-      if (size !== claim.size) throw new Error(`lifecycle document blob ${claim.sha256} is unavailable`);
-      const document: ProjectedDocumentMetadata = {
-        path: claim.path as DocumentState["path"],
-        blobSha256: claim.sha256,
-        size: docByteLength(claim.size),
-        mediaType: claim.mediaType,
-        policyId: claim.policyId,
-        workspaceRevision: event.workspaceRevision,
-      };
-      upsertDocument(db, document);
-    }
-  }
-  // Class-A task commands carry replaceable prose on the same canonical event
-  // as the lifecycle transition. Replaying this event after a process crash
-  // therefore restores both the task snapshot and its carried documents.
-  for (const change of event.payload.carriedDocumentClaims ?? []) {
-    const base = readDocumentBaseMetadata(db, change.path),
-      needsSearchBody = change.policyId === DECISION_DOCUMENT_POLICY_ID || decisionDocumentPattern.test(change.path);
-    let body: string | undefined;
-    if (needsSearchBody) {
-      const bytes = readBlob(change.candidate.sha256);
-      if (!bytes || bytes.byteLength !== change.candidate.size)
-        throw new Error(`carried document blob ${change.candidate.sha256} is unavailable`);
-      try {
-        body = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      } catch {
-        throw new Error(`carried document blob ${change.candidate.sha256} is not UTF-8`);
-      }
-    } else {
-      const size = blobByteLength(change.candidate.sha256, readBlob, readBlobSize);
-      if (size !== change.candidate.size)
-        throw new Error(`carried document blob ${change.candidate.sha256} is unavailable`);
-    }
-    if (change.baseBlobSha256 !== (base?.blobSha256 ?? null))
-      throw new Error(`carried document proof mismatch for ${change.path}`);
-    const document: ProjectedDocumentMetadata = {
-      path: change.path as DocumentState["path"],
-      blobSha256: change.candidate.sha256,
-      size: docByteLength(change.candidate.size),
-      mediaType: change.candidate.mediaType,
-      policyId: change.policyId,
-      workspaceRevision: event.workspaceRevision,
-    };
-    upsertDocument(db, document);
-    if (needsSearchBody) refreshDecisionDocumentSearch(db, { path: change.path, body });
-  }
-  projectEmbeddedCanonicalEntities(db, event);
-  const edge =
-    event.type === "execution_submitted"
-      ? event.payload.edge
-      : event.type === "review_recorded"
-        ? event.payload.edge
-        : undefined;
-  if (edge !== undefined)
-    runSql(
-      db,
-      "INSERT INTO edge(task_id, edge_id, iteration, workspace_revision, value_json) VALUES (?, ?, ?, ?, ?)",
-      event.taskId,
-      edge.edgeId,
-      edge.iteration,
-      event.workspaceRevision,
-      canonicalJson(edge),
-    );
-  if (event.type === "execution_started") replayClaim(db, event);
-  if (event.type === "execution_stewardship_transferred") replayStewardshipTransfer(db, event);
-  if (event.type === "lease_renewed") replayRenew(db, event);
-  if (
-    (event.type === "execution_submitted" && event.payload.supersedesSubmissionId === undefined) ||
-    event.type === "lease_released" ||
-    event.type === "task_completion_generation_retired"
-  )
-    replayRelease(db, event.taskId, event.payload.execution.executionId, event.workspaceRevision);
+  if (batch.ops.length > 0) executeSqliteDeltaOps(db, batch.ops, driverCtx);
 }
 
 // Incremental source scanning, deferred-event staging, and batch replay.
@@ -1274,12 +531,12 @@ function applyTitleOnlyTaskAmendmentBatch(db: DatabaseSync, events: readonly Pre
     UPSERT_TASK_SNAPSHOT_SQL,
     taskId,
     last.workspaceRevision,
-    canonicalJson({
-      ...snapshot,
-      task: snapshot.task === null ? null : currentTaskForWrite(snapshot.task),
-      executions: [],
-      reviews: [],
-    }),
+    canonicalJson(
+      stripTaskSnapshotArrays({
+        ...snapshot,
+        task: snapshot.task === null ? null : currentTaskForWrite(snapshot.task),
+      }),
+    ),
     snapshot.task?.status ?? null,
     last.occurredAt,
   );
@@ -1365,23 +622,6 @@ function persistedEventJson(event: PersistedCanonicalEventV1): string {
       ? serializeCanonicalEventUnchecked(event)
       : serializePersistedCanonicalEvent(event, { allowUnknownForwardFields: true })
   ).trimEnd();
-}
-
-function replayShapeMatches(expected: unknown, actual: unknown): boolean {
-  if (Array.isArray(expected))
-    return (
-      Array.isArray(actual) &&
-      expected.length === actual.length &&
-      expected.every((entry, index) => replayShapeMatches(entry, actual[index]))
-    );
-  if (isRecord(expected))
-    return (
-      isRecord(actual) &&
-      Object.entries(expected).every(
-        ([field, value]) => Object.hasOwn(actual, field) && replayShapeMatches(value, actual[field]),
-      )
-    );
-  return expected === actual;
 }
 
 function drainDeferred(
@@ -1513,4 +753,1099 @@ export function partitionBatchContentClaims(events: readonly PersistedCanonicalE
   const sizeOnly = new Set<string>();
   for (const digest of all) if (!interpreted.has(digest)) sizeOnly.add(digest);
   return { interpretedDigests: interpreted, sizeOnlyDigests: sizeOnly };
+}
+
+export interface SqliteDeltaDriverContext {
+  readonly readBlob: EventStreamPort["readContentBlob"];
+  readonly readBlobSize?: EventStreamPort["readContentBlobSize"];
+  readonly readDecisionBlob?: EventStreamPort["readContentBlob"];
+}
+
+function blobByteLength(sha256: string, ctx: SqliteDeltaDriverContext): number | null {
+  return ctx.readBlobSize ? ctx.readBlobSize(sha256) : (ctx.readBlob(sha256)?.byteLength ?? null);
+}
+
+function sqliteGuardWhere(
+  table: string,
+  revisionColumn: string,
+  guard: RevisionGuard,
+): {
+  readonly clause: string;
+  readonly extraParams: readonly number[];
+} {
+  switch (guard.mode) {
+    case "unconditional":
+      return { clause: "", extraParams: [] };
+    case "gt":
+      return { clause: ` WHERE ${table}.${revisionColumn} < excluded.${revisionColumn}`, extraParams: [] };
+    case "gte":
+      return { clause: ` WHERE ${table}.${revisionColumn} <= excluded.${revisionColumn}`, extraParams: [] };
+    case "exact":
+      return { clause: ` WHERE ${table}.${revisionColumn} = ?`, extraParams: [guard.expectedRevision] };
+  }
+}
+
+/**
+ * Minimal PK-keyed synchronous read resolver for `foldCanonicalEvent` on SQLite.
+ * Only executes queries when a specific state-machine transition actually yields a read request.
+ */
+export function createSqliteFoldReadResolver(db: DatabaseSync, ctx: SqliteDeltaDriverContext): SyncFoldReadResolver {
+  return (req: ProjectionReadRequest): unknown => {
+    switch (req.kind) {
+      case "task_snapshot": {
+        const snapshot = readSnapshotForTaskEventReduction(db, req.taskId);
+        const revRow = queryRow<{ readonly workspace_revision: number }>(
+          db,
+          "SELECT workspace_revision FROM task_snapshot WHERE task_id = ?",
+          req.taskId,
+        );
+        if (revRow === undefined) return null;
+        const leaseRow = queryRow<{ readonly lease_json: string }>(
+          db,
+          "SELECT lease_json FROM lease_cas WHERE task_id = ?",
+          req.taskId,
+        );
+        return {
+          snapshot,
+          rawLease: leaseRow ? JSON.parse(leaseRow.lease_json) : null,
+          workspaceRevision: Number(revRow.workspace_revision),
+        };
+      }
+      case "task_exists": {
+        const row = queryRow<{ readonly task_type: string | null }>(
+          db,
+          "SELECT json_type(snapshot_json, '$.task') AS task_type FROM task_snapshot WHERE task_id = ?",
+          req.taskId,
+        );
+        return row !== undefined && row.task_type !== null && row.task_type !== "null";
+      }
+      case "task_package_path": {
+        const row = queryRow<{ readonly package_path: string }>(
+          db,
+          "SELECT package_path FROM task_package WHERE task_id = ?",
+          req.taskId,
+        );
+        return row?.package_path ?? null;
+      }
+      case "fact": {
+        const row = queryRow<{ readonly row_json: string; readonly workspace_revision: number }>(
+          db,
+          "SELECT row_json, workspace_revision FROM fact WHERE fact_id = ?",
+          req.factId,
+        );
+        return row
+          ? {
+              row: JSON.parse(row.row_json) as Record<string, unknown>,
+              workspaceRevision: Number(row.workspace_revision),
+            }
+          : null;
+      }
+      case "decision":
+        return readDecisionDocumentState(db, req.decisionId);
+      case "relation":
+        return readRelationProjectionRow(db, req.relationId)?.entity ?? null;
+      case "entity_version_witness":
+        return readEntityVersionWitness(db, req.ref);
+      case "entity_version_witnesses":
+        return readEntityVersionWitnesses(db, req.refs);
+      case "document_metadata":
+        return req.activeOnly ? readActiveDocumentBaseMetadata(db, req.path) : readDocumentBaseMetadata(db, req.path);
+      case "runtime_installation":
+        return readRuntimeInstallation(db, req.installationId);
+      case "runtime_session":
+        return readRuntimeSession(db, req.runtimeSessionId);
+      case "squad_run":
+        return readSquadRun(db, req.squadRunId);
+      case "dispatch_lifecycle_task_lease": {
+        const row = queryRow<{ readonly execution_id: string; readonly version: number }>(
+          db,
+          "SELECT execution_id, version FROM dispatch_lifecycle_task_lease WHERE task_id = ?",
+          req.taskId,
+        );
+        return row
+          ? ({ executionId: row.execution_id, version: Number(row.version) } satisfies DispatchTaskLease)
+          : null;
+      }
+      case "dispatch_lifecycle_group_ids": {
+        const addr = req.address;
+        if (addr.by === "group") return [addr.attemptGroupId];
+        if (addr.by === "session") {
+          const row = queryRow<{ readonly attempt_group_id: string }>(
+            db,
+            "SELECT attempt_group_id FROM dispatch_lifecycle_attempt WHERE runtime_session_id = ?",
+            addr.runtimeSessionId,
+          );
+          return [row?.attempt_group_id ?? null];
+        }
+        if (addr.by === "task") {
+          return queryRows<{ readonly attempt_group_id: string }>(
+            db,
+            "SELECT attempt_group_id FROM dispatch_lifecycle_group WHERE phase <> 'closed' AND current_task_id = ? ORDER BY attempt_group_id",
+            addr.taskId,
+          ).map(({ attempt_group_id }) => attempt_group_id);
+        }
+        if (addr.executionIds.length === 0) return [];
+        return queryRows<{ readonly attempt_group_id: string }>(
+          db,
+          "SELECT attempt_group_id FROM dispatch_lifecycle_group WHERE phase <> 'closed' AND current_execution_id IN (SELECT value FROM json_each(?)) ORDER BY attempt_group_id",
+          JSON.stringify(addr.executionIds),
+        ).map(({ attempt_group_id }) => attempt_group_id);
+      }
+      case "dispatch_lifecycle_group": {
+        const row = queryRow<{ readonly group_json: string }>(
+          db,
+          "SELECT group_json FROM dispatch_lifecycle_group WHERE attempt_group_id = ?",
+          req.attemptGroupId,
+        );
+        return row ? (JSON.parse(row.group_json) as DispatchLifecycleGroup) : null;
+      }
+      case "inbox_item": {
+        const row =
+          req.dedupeKey === null
+            ? queryRow<{ readonly item_json: string }>(
+                db,
+                "SELECT item_json FROM inbox_item WHERE inbox_id = ? AND item_id = ?",
+                req.inboxId,
+                req.itemId,
+              )
+            : queryRow<{ readonly item_json: string }>(
+                db,
+                "SELECT item_json FROM inbox_item WHERE inbox_id = ? AND (item_id = ? OR dedupe_key = ?) ORDER BY enqueued_revision LIMIT 1",
+                req.inboxId,
+                req.itemId,
+                req.dedupeKey,
+              );
+        return row ? (JSON.parse(row.item_json) as InboxItem) : null;
+      }
+      case "peer_request": {
+        const row = queryRow<{ readonly request_json: string; readonly opened_revision: number }>(
+          db,
+          "SELECT request_json, opened_revision FROM peer_request WHERE request_id = ?",
+          req.requestId,
+        );
+        return row
+          ? { request: JSON.parse(row.request_json) as PeerRequestV1, openedRevision: Number(row.opened_revision) }
+          : null;
+      }
+      case "kb_document": {
+        const row = queryRow<{ readonly record_json: string }>(
+          db,
+          "SELECT record_json FROM kb_document WHERE doc_id = ?",
+          req.docId,
+        );
+        return row ? (JSON.parse(row.record_json) as KbDocumentRecord) : null;
+      }
+      case "artifact_entity_state":
+        return readArtifactEntityState(db, req.entityKind, req.entityId);
+      case "entity_projection":
+        return getEntityProjectionRow(db, req.entityKind, req.entityId);
+      case "lease_cas": {
+        const row = queryRow<{ readonly lease_json: string }>(
+          db,
+          "SELECT lease_json FROM lease_cas WHERE task_id = ?",
+          req.taskId,
+        );
+        return row ? JSON.parse(row.lease_json) : null;
+      }
+      case "pin_exists":
+        return queryRow(db, "SELECT 1 FROM pinned_entities WHERE entity_ref = ?", req.entityRef) !== undefined;
+      case "fact_materialization_held":
+        return factMaterializationHeld(db, req.factRef, req.state);
+      case "decision_materialization_held":
+        return decisionMaterializationHeld(db, req.decisionId, req.state);
+      case "blob_bytes":
+        return ctx.readBlob(req.sha256);
+      case "blob_size":
+        return blobByteLength(req.sha256, ctx);
+    }
+  };
+}
+
+/**
+ * Thin SQLite execution driver for the engine-neutral `ProjectionDeltaOp[]` instruction set.
+ * Runs synchronously inside the caller's `BEGIN IMMEDIATE` transaction and enforces `RevisionGuard`
+ * on every versioned upsert/patch so stale revisions never silently overwrite newer state.
+ */
+export function executeSqliteDeltaOps(
+  db: DatabaseSync,
+  ops: readonly ProjectionDeltaOp[],
+  ctx?: SqliteDeltaDriverContext,
+): { readonly applied: number; readonly skippedByGuard: number } {
+  let applied = 0;
+  let skippedByGuard = 0;
+  for (const op of ops) {
+    const changed = executeOneSqliteDeltaOp(db, op, ctx);
+    if (changed) applied += 1;
+    else skippedByGuard += 1;
+  }
+  return { applied, skippedByGuard };
+}
+
+function executeOneSqliteDeltaOp(db: DatabaseSync, op: ProjectionDeltaOp, ctx?: SqliteDeltaDriverContext): boolean {
+  switch (op.op) {
+    case "InsertRow":
+      return applySqliteInsert(db, op);
+    case "UpsertVersionedRow":
+      return applySqliteUpsert(db, op);
+    case "AppendChildRow":
+      return applySqliteAppendChild(db, op);
+    case "PatchRowFields":
+      return applySqlitePatch(db, op);
+    case "IncrementCounters":
+      return applySqliteIncrementCounter(db, op);
+    case "DeleteByKey":
+      return applySqliteDelete(db, op);
+    case "RefreshDerivedIndex":
+      return applySqliteRefreshIndex(db, op, ctx);
+  }
+}
+
+function applySqliteInsert(db: DatabaseSync, op: Extract<ProjectionDeltaOp, { readonly op: "InsertRow" }>): boolean {
+  switch (op.table) {
+    case "task_package":
+      runSql(
+        db,
+        op.row.ignoreConflict
+          ? "INSERT OR IGNORE INTO task_package(task_id, package_path) VALUES (?, ?)"
+          : "INSERT INTO task_package(task_id, package_path) VALUES (?, ?)",
+        op.row.taskId,
+        op.row.packagePath,
+      );
+      return true;
+    case "task_generation":
+      runSql(
+        db,
+        op.row.ignoreConflict
+          ? "INSERT OR IGNORE INTO task_generation VALUES (?, ?)"
+          : "INSERT INTO task_generation VALUES (?, ?)",
+        op.row.taskId,
+        op.row.generation,
+      );
+      return true;
+    case "fact_domain_type":
+      runSql(
+        db,
+        "INSERT INTO fact_domain_type(domain_type, registered_by_fact_id, workspace_revision) VALUES (?, ?, ?)",
+        op.row.domainType,
+        op.row.registeredByFactId,
+        op.row.workspaceRevision,
+      );
+      return true;
+    case "fact_reclassification":
+      runSql(
+        db,
+        "INSERT INTO fact_reclassification(op_id, fact_id, domain_types_json, rationale, workspace_revision) VALUES (?, ?, ?, ?, ?)",
+        op.row.opId,
+        op.row.factId,
+        JSON.stringify(op.row.domainTypes),
+        op.row.rationale,
+        op.row.workspaceRevision,
+      );
+      return true;
+    case "task_progress":
+      runSql(
+        db,
+        "INSERT INTO task_progress(workspace_revision, task_id, execution_id, event_json) VALUES (?, ?, ?, ?)",
+        op.row.workspaceRevision,
+        op.row.taskId,
+        op.row.executionId,
+        op.row.eventJson,
+      );
+      return true;
+  }
+}
+
+function applySqliteUpsert(
+  db: DatabaseSync,
+  op: Extract<ProjectionDeltaOp, { readonly op: "UpsertVersionedRow" }>,
+): boolean {
+  switch (op.table) {
+    case "task_snapshot": {
+      const { row } = op;
+      if (row.isInitialization && op.guard.mode !== "exact") {
+        runSql(
+          db,
+          "INSERT INTO task_snapshot(task_id, workspace_revision, snapshot_json, status, updated_at) VALUES (?, ?, ?, ?, ?)",
+          row.taskId,
+          row.workspaceRevision,
+          canonicalJson(row.snapshot),
+          row.status,
+          row.updatedAt,
+        );
+        return true;
+      }
+      if (op.guard.mode === "exact") {
+        if (op.guard.expectedRevision === 0) {
+          const changes = runSql(
+            db,
+            "INSERT OR IGNORE INTO task_snapshot(task_id, workspace_revision, snapshot_json, status, updated_at) VALUES (?, ?, ?, ?, ?)",
+            row.taskId,
+            row.workspaceRevision,
+            canonicalJson(row.snapshot),
+            row.status,
+            row.updatedAt,
+          );
+          return Number(changes) > 0;
+        }
+        const changes = runSql(
+          db,
+          "UPDATE task_snapshot SET workspace_revision = ?, snapshot_json = ?, status = ?, updated_at = ? WHERE task_id = ? AND workspace_revision = ?",
+          row.workspaceRevision,
+          canonicalJson(row.snapshot),
+          row.status,
+          row.updatedAt,
+          row.taskId,
+          op.guard.expectedRevision,
+        );
+        return Number(changes) > 0;
+      }
+      const guard = sqliteGuardWhere("task_snapshot", "workspace_revision", op.guard);
+      const changes = runSql(
+        db,
+        "INSERT INTO task_snapshot(task_id, workspace_revision, snapshot_json, status, updated_at) VALUES (?, ?, ?, ?, ?) " +
+          "ON CONFLICT(task_id) DO UPDATE SET workspace_revision=excluded.workspace_revision, snapshot_json=excluded.snapshot_json, " +
+          `status=excluded.status, updated_at=excluded.updated_at${guard.clause}`,
+        row.taskId,
+        row.workspaceRevision,
+        canonicalJson(row.snapshot),
+        row.status,
+        row.updatedAt,
+        ...guard.extraParams,
+      );
+      return Number(changes) > 0;
+    }
+    case "fact": {
+      const { row } = op;
+      if (op.guard.mode === "exact") {
+        const changes = runSql(
+          db,
+          "UPDATE fact SET workspace_revision = ?, row_json = ? WHERE fact_id = ? AND workspace_revision = ?",
+          row.workspaceRevision,
+          JSON.stringify(row.row),
+          row.factId,
+          op.guard.expectedRevision,
+        );
+        return Number(changes) > 0;
+      }
+      const guard = sqliteGuardWhere("fact", "workspace_revision", op.guard);
+      const changes = runSql(
+        db,
+        "INSERT INTO fact(task_id, fact_id, ref, statement, evidence_source, observed_at, confidence, memory_class, op_id, workspace_revision, row_json) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(fact_id) DO UPDATE SET " +
+          `workspace_revision=excluded.workspace_revision, row_json=excluded.row_json${guard.clause}`,
+        row.taskId,
+        row.factId,
+        row.ref,
+        row.statement,
+        row.evidenceSource,
+        row.observedAt,
+        row.confidence,
+        row.memoryClass,
+        row.opId,
+        row.workspaceRevision,
+        JSON.stringify(row.row),
+        ...guard.extraParams,
+      );
+      return Number(changes) > 0;
+    }
+    case "decision": {
+      const { row } = op;
+      const d = row.state;
+      if (op.guard.mode === "exact" && op.guard.expectedRevision > 0) {
+        const changes = runSql(
+          db,
+          "UPDATE decision SET state=?, title=?, question=?, risk_tier=?, urgency=?, vertical=?, preset=?, decision_class=?, " +
+            "applies_json=?, proposer_json=?, arbiter_json=?, proposed_at=?, decided_at=?, provenance_json=?, workspace_revision=? " +
+            "WHERE decision_id=? AND workspace_revision=?",
+          d.state,
+          d.title,
+          d.question,
+          d.riskTier,
+          d.urgency,
+          d.vertical,
+          d.preset,
+          d.decisionClass,
+          JSON.stringify(d.appliesTo),
+          JSON.stringify(d.proposer),
+          d.arbiter === null ? null : JSON.stringify(d.arbiter),
+          d.proposedAt,
+          d.decidedAt,
+          JSON.stringify(d.provenance ?? []),
+          row.workspaceRevision,
+          d.decisionId,
+          op.guard.expectedRevision,
+        );
+        if (Number(changes) === 0) return false;
+      } else {
+        const guard = sqliteGuardWhere("decision", "workspace_revision", op.guard);
+        const changes = runSql(
+          db,
+          "INSERT INTO decision(decision_id, legacy_number, decision_sort_key, state, title, question, risk_tier, urgency, vertical, preset, decision_class, applies_json, proposer_json, arbiter_json, proposed_at, decided_at, provenance_json, workspace_revision) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(decision_id) DO UPDATE SET " +
+            "state=excluded.state, title=excluded.title, question=excluded.question, risk_tier=excluded.risk_tier, urgency=excluded.urgency, " +
+            "vertical=excluded.vertical, preset=excluded.preset, decision_class=excluded.decision_class, applies_json=excluded.applies_json, " +
+            "arbiter_json=excluded.arbiter_json, decided_at=excluded.decided_at, provenance_json=excluded.provenance_json, " +
+            `workspace_revision=excluded.workspace_revision${guard.clause}`,
+          d.decisionId,
+          decisionLegacyNumber(d.decisionId),
+          decisionIdSortKey(d.decisionId),
+          d.state,
+          d.title,
+          d.question,
+          d.riskTier,
+          d.urgency,
+          d.vertical,
+          d.preset,
+          d.decisionClass,
+          JSON.stringify(d.appliesTo),
+          JSON.stringify(d.proposer),
+          d.arbiter === null ? null : JSON.stringify(d.arbiter),
+          d.proposedAt,
+          d.decidedAt,
+          JSON.stringify(d.provenance ?? []),
+          row.workspaceRevision,
+          ...guard.extraParams,
+        );
+        if (Number(changes) === 0) return false;
+      }
+      runSql(db, "DELETE FROM decision_option WHERE decision_id=?", d.decisionId);
+      for (const [position, opt] of d.chosen.entries()) {
+        runSql(
+          db,
+          "INSERT INTO decision_option VALUES (?, ?, ?, ?, ?, ?, ?)",
+          d.decisionId,
+          "chosen",
+          opt.id,
+          position,
+          opt.text,
+          opt.rationale ?? null,
+          row.workspaceRevision,
+        );
+      }
+      for (const [position, opt] of d.rejected.entries()) {
+        runSql(
+          db,
+          "INSERT INTO decision_option VALUES (?, ?, ?, ?, ?, ?, ?)",
+          d.decisionId,
+          "rejected",
+          opt.id,
+          position,
+          opt.text,
+          opt.whyNot,
+          row.workspaceRevision,
+        );
+      }
+      runSql(db, "DELETE FROM decision_claim WHERE decision_id=?", d.decisionId);
+      for (const [position, claim] of d.claims.entries()) {
+        runSql(
+          db,
+          "INSERT INTO decision_claim VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          d.decisionId,
+          claim.id,
+          position,
+          claim.text,
+          claim.loadBearing ? 1 : 0,
+          claim.fulfillment,
+          row.workspaceRevision,
+          claim.fulfillment ? row.workspaceRevision : null,
+        );
+      }
+      return true;
+    }
+    case "relation": {
+      const { row } = op;
+      const projected = relationProjectionRowFromColumns(row.entity, row.sourcePath, row.freshness);
+      const guard = sqliteGuardWhere("relation_edge", "workspace_revision", op.guard);
+      const changes = runSql(
+        db,
+        "INSERT INTO relation_edge(relation_id, source_ref, target_ref, relation_type, state, target_observed_version, owner_ref, workspace_revision, updated_at, row_json, freshness, current_target_version) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(relation_id) DO UPDATE SET " +
+          "source_ref=excluded.source_ref, target_ref=excluded.target_ref, relation_type=excluded.relation_type, state=excluded.state, " +
+          "target_observed_version=excluded.target_observed_version, owner_ref=excluded.owner_ref, workspace_revision=excluded.workspace_revision, " +
+          `updated_at=excluded.updated_at, row_json=excluded.row_json, freshness=excluded.freshness, current_target_version=excluded.current_target_version${guard.clause}`,
+        projected.relationId,
+        projected.sourceRef,
+        projected.targetRef,
+        projected.relationType,
+        projected.state,
+        projected.targetObservedVersion,
+        projected.ownerRef,
+        projected.workspaceRevision,
+        row.entity.updatedAt,
+        canonicalJson(projected),
+        projected.freshness,
+        projected.currentTargetVersion,
+        ...guard.extraParams,
+      );
+      return Number(changes) > 0;
+    }
+    case "entity_projection": {
+      const { row } = op;
+      const guard = sqliteGuardWhere("entity_projection", "workspace_revision", op.guard);
+      const changes = runSql(
+        db,
+        "INSERT INTO entity_projection(entity_kind, entity_id, task_id, workspace_revision, freshness, current_version, value_json) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(entity_kind, task_id, entity_id) DO UPDATE SET " +
+          `workspace_revision=excluded.workspace_revision, freshness=excluded.freshness, current_version=excluded.current_version, value_json=excluded.value_json${guard.clause}`,
+        row.kind,
+        row.id,
+        row.ownerId ?? "",
+        row.workspaceRevision,
+        row.freshness,
+        row.currentVersion,
+        canonicalJson(row.value),
+        ...guard.extraParams,
+      );
+      return Number(changes) > 0;
+    }
+    case "agent_declaration":
+    case "squad_declaration":
+      // SQLite stores agents/squads inside `entity_projection` (handled by `entity_projection` op).
+      return true;
+    case "runtime_installation":
+      runSql(
+        db,
+        "INSERT INTO runtime_installation(installation_id, workspace_revision, value_json) VALUES (?, ?, ?) " +
+          "ON CONFLICT(installation_id) DO UPDATE SET workspace_revision=excluded.workspace_revision, value_json=excluded.value_json",
+        op.row.installationId,
+        op.workspaceRevision,
+        canonicalJson(op.row),
+      );
+      return true;
+    case "runtime_session":
+      runSql(
+        db,
+        "INSERT INTO runtime_session(runtime_session_id, workspace_revision, value_json, execution_node_id) VALUES (?, ?, ?, ?) " +
+          "ON CONFLICT(runtime_session_id) DO UPDATE SET workspace_revision=excluded.workspace_revision, value_json=excluded.value_json, " +
+          "execution_node_id=CASE WHEN excluded.execution_node_id <> '' THEN excluded.execution_node_id ELSE runtime_session.execution_node_id END",
+        op.row.session.runtimeSessionId,
+        op.row.workspaceRevision,
+        canonicalJson(op.row.session),
+        op.row.executionNodeId,
+      );
+      recordRuntimeSessionExecutionNode(db, op.row.session.runtimeSessionId, op.row.executionNodeId);
+      refreshRuntimeSessionAssociations(db, op.row.session);
+      return true;
+    case "runtime_dispatch_key":
+      // SQLite indexes dispatch keys directly on `event_index`.
+      return true;
+    case "squad_run": {
+      if (!op.row.squadRunId || !Number.isSafeInteger(op.row.revision) || op.row.revision < 0) {
+        throw new Error("squad run projection row is invalid");
+      }
+      const changes = runSql(
+        db,
+        "INSERT INTO squad_run_projection(squad_run_id, revision, state_json) VALUES (?, ?, ?) " +
+          "ON CONFLICT(squad_run_id) DO UPDATE SET revision=excluded.revision, state_json=excluded.state_json " +
+          "WHERE excluded.revision > squad_run_projection.revision",
+        op.row.squadRunId,
+        op.row.revision,
+        canonicalJson(op.row.state),
+      );
+      return Number(changes) > 0;
+    }
+    case "dispatch_lifecycle_group": {
+      const current = currentDispatchAttempt(op.row.group);
+      runSql(
+        db,
+        "INSERT INTO dispatch_lifecycle_group(attempt_group_id, phase, current_instance_id, current_execution_id, current_task_id, revision, group_json) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(attempt_group_id) DO UPDATE SET phase = excluded.phase, " +
+          "current_instance_id = excluded.current_instance_id, current_execution_id = excluded.current_execution_id, " +
+          "current_task_id = excluded.current_task_id, revision = excluded.revision, group_json = excluded.group_json",
+        op.row.group.attemptGroupId,
+        op.row.group.phase,
+        current.instanceId,
+        current.task?.executionId ?? null,
+        current.task?.taskId ?? null,
+        op.row.group.revision,
+        JSON.stringify(op.row.group),
+      );
+      runSql(
+        db,
+        "INSERT INTO dispatch_lifecycle_attempt(runtime_session_id, dispatch_id, attempt_group_id) VALUES (?, ?, ?) ON CONFLICT(runtime_session_id) DO NOTHING",
+        current.runtimeSessionId,
+        current.dispatchId,
+        op.row.group.attemptGroupId,
+      );
+      return true;
+    }
+    case "dispatch_lifecycle_task_lease":
+      runSql(
+        db,
+        "INSERT INTO dispatch_lifecycle_task_lease(task_id, execution_id, version) VALUES (?, ?, ?) " +
+          "ON CONFLICT(task_id) DO UPDATE SET execution_id = excluded.execution_id, version = excluded.version",
+        op.row.taskId,
+        op.row.lease.executionId,
+        op.row.lease.version,
+      );
+      return true;
+    case "inbox_item": {
+      const item = op.row.item;
+      runSql(
+        db,
+        "INSERT INTO inbox_item(inbox_id, item_id, dedupe_key, consumer_kind, status, enqueued_revision, revision, item_json) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(inbox_id, item_id) DO UPDATE SET " +
+          "status = excluded.status, revision = excluded.revision, item_json = excluded.item_json",
+        item.inboxId,
+        item.itemId,
+        item.dedupeKey,
+        item.consumerKind,
+        item.status,
+        item.enqueuedRevision,
+        item.revision,
+        JSON.stringify(item),
+      );
+      return true;
+    }
+    case "peer_request": {
+      const r = op.row.request;
+      runSql(
+        db,
+        "INSERT INTO peer_request(request_id, from_person_id, to_person_id, kind, state, work_id, lane, opened_revision, revision, request_json) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO UPDATE SET " +
+          "state = excluded.state, revision = excluded.revision, request_json = excluded.request_json",
+        r.requestId,
+        r.from.personId,
+        r.to.personId,
+        r.kind,
+        r.state,
+        r.to.workId ?? null,
+        r.to.lane ?? null,
+        op.row.openedRevision,
+        op.row.workspaceRevision,
+        JSON.stringify(r),
+      );
+      return true;
+    }
+    case "kb_document": {
+      const rec = op.row.record;
+      runSql(
+        db,
+        "INSERT INTO kb_document(doc_id, status, domain, revision, workspace_revision, updated_at, tags_json, readers_json, view_text, record_json) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(doc_id) DO UPDATE SET " +
+          "status = excluded.status, domain = excluded.domain, revision = excluded.revision, workspace_revision = excluded.workspace_revision, " +
+          "updated_at = excluded.updated_at, tags_json = excluded.tags_json, readers_json = excluded.readers_json, " +
+          "view_text = excluded.view_text, record_json = excluded.record_json",
+        rec.docId,
+        rec.manifest.status,
+        rec.manifest.domain,
+        rec.revision,
+        rec.workspaceRevision,
+        rec.updatedAt,
+        JSON.stringify(rec.manifest.tags),
+        JSON.stringify(rec.manifest.allowedReaders ?? []),
+        op.row.viewMarkdown,
+        JSON.stringify(rec),
+      );
+      const row = prepareQuery(db, "SELECT rowid FROM kb_document WHERE doc_id = ?").get(rec.docId) as
+        | { readonly rowid: number }
+        | undefined;
+      if (row) {
+        runSql(db, "DELETE FROM kb_fts WHERE rowid = ?", row.rowid);
+        runSql(
+          db,
+          "INSERT INTO kb_fts(rowid, doc_id, title, aliases, summary, body) VALUES (?, ?, ?, ?, ?, ?)",
+          row.rowid,
+          rec.docId,
+          prepareKbSearchText(rec.manifest.title),
+          prepareKbSearchText(rec.manifest.aliases.join(" ")),
+          prepareKbSearchText(rec.manifest.summary),
+          prepareKbSearchText(op.row.viewMarkdown),
+        );
+      }
+      replaceKbLinks(db, rec);
+      return true;
+    }
+    case "artifact_entity_state":
+      runSql(
+        db,
+        "INSERT OR REPLACE INTO artifact_entity_state(entity_kind, entity_id, state_json) VALUES (?, ?, ?)",
+        op.row.entityKind,
+        op.row.entityId,
+        canonicalJson(op.row.state),
+      );
+      return true;
+    case "pinned_entity":
+      runSql(
+        db,
+        op.row.ignoreExisting
+          ? "INSERT OR IGNORE INTO pinned_entities(entity_ref, pinned_at, pinned_by) VALUES (?, ?, ?)"
+          : "INSERT INTO pinned_entities(entity_ref, pinned_at, pinned_by) VALUES (?, ?, ?) ON CONFLICT(entity_ref) DO UPDATE SET pinned_at=excluded.pinned_at, pinned_by=excluded.pinned_by",
+        op.row.entityRef,
+        op.row.pinnedAt,
+        op.row.pinnedBy,
+      );
+      return true;
+    case "document":
+      runSql(
+        db,
+        op.row.isInsertOnly
+          ? "INSERT INTO document(path, workspace_revision, value_json) VALUES (?, ?, ?)"
+          : "INSERT INTO document(path, workspace_revision, value_json) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET workspace_revision=excluded.workspace_revision, value_json=excluded.value_json",
+        op.row.path,
+        op.row.workspaceRevision,
+        serializeProjectedDocument(op.row.metadata),
+      );
+      recordDocumentUpsert(db, op.row.path, op.row.metadata);
+      return true;
+    case "document_history":
+      runSql(
+        db,
+        "INSERT INTO document_history(path, workspace_revision, value_json) VALUES (?, ?, ?) " +
+          "ON CONFLICT(path) DO UPDATE SET workspace_revision=excluded.workspace_revision, value_json=excluded.value_json",
+        op.row.path,
+        op.row.workspaceRevision,
+        serializeProjectedDocument(op.row.metadata),
+      );
+      recordDocumentHistoryUpsert(db, op.row.path, op.row.metadata);
+      return true;
+    case "preset_snapshot": {
+      const ok = upsertPresetSnapshot(db, op.row.digest, op.row.workspaceRevision, canonicalJson(op.row.value));
+      if (!ok && op.row.failOnNormalizedConflict) {
+        throw new Error(`preset snapshot digest ${op.row.digest} names different bytes`);
+      }
+      return ok;
+    }
+    case "archived_entity": {
+      const guard = sqliteGuardWhere("archived_entity", "workspace_revision", op.guard);
+      const changes = runSql(
+        db,
+        "INSERT INTO archived_entity(entity_kind, entity_id, workspace_revision, row_json) VALUES (?, ?, ?, ?) " +
+          `ON CONFLICT(entity_kind, entity_id) DO UPDATE SET workspace_revision=excluded.workspace_revision, row_json=excluded.row_json${guard.clause}`,
+        op.row.entityKind,
+        op.row.entityId,
+        op.workspaceRevision,
+        canonicalJson(op.row.payload),
+        ...guard.extraParams,
+      );
+      return Number(changes) > 0;
+    }
+    case "lease_cas":
+      if (op.row.twoPhaseReserve) {
+        runSql(
+          db,
+          "INSERT INTO lease_cas(task_id, lease_json) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET lease_json=excluded.lease_json",
+          op.row.taskId,
+          canonicalJson({ ...op.row.lease, phase: "reserving" }),
+        );
+        runSql(db, "UPDATE lease_cas SET lease_json = ? WHERE task_id = ?", canonicalJson(op.row.lease), op.row.taskId);
+      } else {
+        runSql(
+          db,
+          "INSERT INTO lease_cas(task_id, lease_json) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET lease_json=excluded.lease_json",
+          op.row.taskId,
+          canonicalJson(op.row.lease),
+        );
+      }
+      return true;
+  }
+}
+
+function applySqliteAppendChild(
+  db: DatabaseSync,
+  op: Extract<ProjectionDeltaOp, { readonly op: "AppendChildRow" }>,
+): boolean {
+  switch (op.table) {
+    case "edge":
+      runSql(
+        db,
+        "INSERT INTO edge(task_id, edge_id, iteration, workspace_revision, value_json) VALUES (?, ?, ?, ?, ?)",
+        op.row.taskId,
+        op.row.edgeId,
+        op.row.iteration,
+        op.row.workspaceRevision,
+        canonicalJson(op.row.value),
+      );
+      return true;
+    case "lease_interval":
+      runSql(
+        db,
+        "INSERT INTO lease_interval(task_id, execution_id, acquired_revision, released_revision, holder_json, previous_holder_json, lease_expires_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        op.row.taskId,
+        op.row.executionId,
+        op.row.acquiredRevision,
+        op.row.releasedRevision,
+        canonicalJson(op.row.holder),
+        op.row.previousHolder === null ? null : canonicalJson(op.row.previousHolder),
+        op.row.leaseExpiresAt,
+        op.row.reason,
+      );
+      return true;
+    case "decision_judgment_consent":
+      runSql(
+        db,
+        "INSERT OR IGNORE INTO decision_judgment_consent VALUES (?, ?, ?, ?)",
+        op.row.consentId,
+        op.row.decisionId,
+        op.row.workspaceRevision,
+        JSON.stringify(op.row.value),
+      );
+      return true;
+    case "decision_amendment":
+      runSql(
+        db,
+        "INSERT OR IGNORE INTO decision_amendment VALUES (?, ?, ?, ?)",
+        op.row.amendmentId,
+        op.row.decisionId,
+        op.row.workspaceRevision,
+        JSON.stringify(op.row.value),
+      );
+      return true;
+    case "decision_content_pin":
+      runSql(
+        db,
+        "INSERT OR IGNORE INTO decision_content_pin VALUES (?, ?, ?, ?)",
+        op.row.pinId,
+        op.row.decisionId,
+        op.row.workspaceRevision,
+        JSON.stringify(op.row.value),
+      );
+      return true;
+    case "decision_review_event":
+      runSql(
+        db,
+        "INSERT OR IGNORE INTO decision_review_event VALUES (?, ?, ?, ?, ?)",
+        op.row.eventId,
+        op.row.decisionId,
+        op.row.kind,
+        op.row.workspaceRevision,
+        JSON.stringify(op.row.value),
+      );
+      return true;
+  }
+}
+
+function applySqlitePatch(
+  db: DatabaseSync,
+  op: Extract<ProjectionDeltaOp, { readonly op: "PatchRowFields" }>,
+): boolean {
+  switch (op.table) {
+    case "task_snapshot_pin": {
+      const guardClause =
+        op.guard.mode === "exact"
+          ? " AND workspace_revision = ?"
+          : op.guard.mode === "gt"
+            ? " AND workspace_revision < ?"
+            : op.guard.mode === "gte"
+              ? " AND workspace_revision <= ?"
+              : "";
+      const extra = op.guard.mode === "unconditional" ? [] : [op.guard.expectedRevision];
+      const changes = runSql(
+        db,
+        `UPDATE task_snapshot SET snapshot_json=json_set(snapshot_json, '$.task.pinned', json(?)) WHERE task_id=?${guardClause}`,
+        op.patch.pinned ? "true" : "false",
+        op.patch.taskId,
+        ...extra,
+      );
+      return Number(changes) > 0;
+    }
+    case "agent_retired": {
+      const retirement = {
+        retiredAt: op.patch.retiredAt,
+        reason: op.patch.reason,
+        ...(op.patch.successor === undefined ? {} : { successor: op.patch.successor }),
+      };
+      const changes = runSql(
+        db,
+        "UPDATE entity_projection SET workspace_revision = ?, value_json = json_set(value_json, '$.lifecycleState', 'retired', '$.retirement', json(?)) WHERE entity_kind = 'agent' AND entity_id = ? AND task_id = '' AND workspace_revision <= ?",
+        op.workspaceRevision,
+        JSON.stringify(retirement),
+        op.patch.entityId,
+        op.workspaceRevision,
+      );
+      return Number(changes) > 0;
+    }
+    case "entity_orphaned": {
+      const changes = runSql(
+        db,
+        "UPDATE entity_projection SET workspace_revision = ?, freshness = 'orphaned', current_version = NULL WHERE entity_kind = ? AND entity_id = ? AND task_id = '' AND workspace_revision <= ?",
+        op.workspaceRevision,
+        op.patch.entityKind,
+        op.patch.entityId,
+        op.workspaceRevision,
+      );
+      return Number(changes) > 0;
+    }
+    case "lease_interval_renew":
+      runSql(
+        db,
+        "UPDATE lease_interval SET lease_expires_at = ? WHERE task_id = ? AND execution_id = ? AND released_revision IS NULL",
+        op.patch.leaseExpiresAt,
+        op.patch.taskId,
+        op.patch.executionId,
+      );
+      return true;
+    case "lease_interval_release":
+      runSql(
+        db,
+        "UPDATE lease_interval SET released_revision = ? WHERE task_id = ? AND execution_id = ? AND released_revision IS NULL",
+        op.patch.releasedRevision,
+        op.patch.taskId,
+        op.patch.executionId,
+      );
+      return true;
+    case "lease_interval_deactivate_task":
+      runSql(db, "UPDATE lease_interval SET task_active = 0 WHERE task_id = ? AND task_active = 1", op.patch.taskId);
+      return true;
+    case "relation_source_observed_version":
+      // SQLite does not persist sourceObservedVersion on relation_edge (PG-only optimization column).
+      return true;
+  }
+}
+
+function applySqliteIncrementCounter(
+  db: DatabaseSync,
+  op: Extract<ProjectionDeltaOp, { readonly op: "IncrementCounters" }>,
+): boolean {
+  const sql =
+    op.table === "kb_document_cursor"
+      ? `INSERT INTO ${op.table}(singleton, revision, model_version) VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET revision = max(revision, excluded.revision), model_version = excluded.model_version`
+      : `INSERT INTO ${op.table}(singleton, revision, model_version) VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET revision = max(revision, excluded.revision)`;
+  runSql(db, sql, op.revision, op.modelVersion);
+  return true;
+}
+
+function applySqliteDelete(db: DatabaseSync, op: Extract<ProjectionDeltaOp, { readonly op: "DeleteByKey" }>): boolean {
+  switch (op.table) {
+    case "pinned_entity":
+      runSql(db, "DELETE FROM pinned_entities WHERE entity_ref = ?", op.key);
+      return true;
+    case "entity_projection": {
+      const parts = op.key.split(":");
+      const kind = op.entityKind ?? parts[0]!;
+      const ownerId = op.ownerId ?? parts[1] ?? "";
+      const entityId = parts.length >= 3 ? parts.slice(2).join(":") : op.key;
+      runSql(
+        db,
+        "DELETE FROM entity_projection WHERE entity_kind = ? AND entity_id = ? AND task_id = ?",
+        kind,
+        entityId,
+        ownerId,
+      );
+      return true;
+    }
+    case "agent_declaration":
+    case "squad_declaration":
+      return true;
+    case "document":
+      runSql(db, "DELETE FROM document WHERE path = ?", op.key);
+      recordDocumentDelete(db, op.key);
+      return true;
+    case "document_history":
+      runSql(db, "DELETE FROM document_history WHERE path = ?", op.key);
+      recordDocumentHistoryDelete(db, op.key);
+      return true;
+    case "dispatch_lifecycle_task_lease":
+      runSql(db, "DELETE FROM dispatch_lifecycle_task_lease WHERE task_id = ?", op.key);
+      return true;
+  }
+}
+
+function applySqliteRefreshIndex(
+  db: DatabaseSync,
+  op: Extract<ProjectionDeltaOp, { readonly op: "RefreshDerivedIndex" }>,
+  ctx?: SqliteDeltaDriverContext,
+): boolean {
+  if (op.index === "decision_fts") {
+    const p = op.payload as { readonly path: string; readonly body?: string } | undefined;
+    if (p) refreshDecisionDocumentSearch(db, p, ctx?.readDecisionBlob ?? ctx?.readBlob);
+    return true;
+  }
+  if (op.index === "fact_fts") {
+    const p = op.payload as
+      | { readonly factId: string; readonly statement: string; readonly evidenceSource: string }
+      | undefined;
+    if (p) {
+      runSql(
+        db,
+        "INSERT INTO fact_fts(fact_id, statement, evidence_source) VALUES (?, ?, ?)",
+        p.factId,
+        p.statement,
+        p.evidenceSource,
+      );
+    }
+    return true;
+  }
+  if (op.index === "task_relation") {
+    if (!projectionTables(db).has("task_relation")) return true;
+    const p = op.payload as
+      | {
+          readonly taskId: string;
+          readonly task: Parameters<typeof refreshTaskRelationProjection>[2];
+          readonly occurredAt: string;
+          readonly packagePath?: string | null;
+        }
+      | undefined;
+    if (p) {
+      refreshTaskRelationProjection(
+        db,
+        p.taskId,
+        p.task,
+        op.workspaceRevision,
+        p.occurredAt,
+        p.packagePath ?? undefined,
+      );
+    }
+    return true;
+  }
+  return true;
+}
+
+/**
+ * A digest names one snapshot. A row an older build stored before today's historical normalization
+ * is compared in normalized form and rewritten; any other difference is a conflict (returns false).
+ */
+export function upsertPresetSnapshot(db: DatabaseSync, digest: string, revision: number, valueJson: string): boolean {
+  const stored = queryRow<{ readonly value_json: string }>(
+    db,
+    "SELECT value_json FROM preset_snapshot WHERE digest = ?",
+    digest,
+  )?.value_json;
+  if (stored === undefined)
+    runSql(
+      db,
+      "INSERT INTO preset_snapshot(digest, workspace_revision, value_json) VALUES (?, ?, ?)",
+      digest,
+      revision,
+      valueJson,
+    );
+  else if (stored !== valueJson) {
+    if (canonicalJson(normalizeHistoricalPresetSnapshot(JSON.parse(stored))) !== valueJson) return false;
+    runSql(db, "UPDATE preset_snapshot SET value_json = ? WHERE digest = ?", valueJson, digest);
+  }
+  return true;
+}
+
+/** Select the next replay window from persisted and freshly scanned events. */
+export function readyDeferredEvents(
+  db: DatabaseSync,
+  batch: readonly PersistedCanonicalEventV1[],
+  limit: number,
+  allowRevisionGaps: boolean,
+): readonly PersistedCanonicalEventV1[] {
+  const current = watermark(db),
+    candidates = new Map<number, PersistedCanonicalEventV1>();
+  for (const row of queryRows(
+    db,
+    [
+      "SELECT workspace_revision, event_json FROM event_source",
+      "WHERE workspace_revision > ? AND workspace_revision <= ?",
+      "ORDER BY workspace_revision",
+    ].join(" "),
+    current,
+    current + limit,
+  ))
+    candidates.set(Number(row.workspace_revision), JSON.parse(String(row.event_json)) as PersistedCanonicalEventV1);
+  for (const event of batch)
+    if (event.workspaceRevision <= current + limit) candidates.set(event.workspaceRevision, event);
+  const ready: PersistedCanonicalEventV1[] = [];
+  for (let revision = current + 1; revision <= current + limit; revision += 1) {
+    const event = candidates.get(revision);
+    if (event === undefined) {
+      if (!allowRevisionGaps) break;
+      continue;
+    }
+    ready.push(event);
+  }
+  return ready;
 }

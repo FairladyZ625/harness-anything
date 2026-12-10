@@ -1,21 +1,20 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import type * as ReadSet from "@harness-anything/kernel/internal/domain/task-read-set.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { isAgentRuntimeEvent } from "@harness-anything/kernel/internal/domain/agent-runtime.ts";
 import type {
   CanonicalEventV1,
   PersistedCanonicalEventV1,
+  DocumentState,
 } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { withReviewerQualifiedDispatchKey } from "@harness-anything/kernel/internal/domain/event-shape-migration-event.ts";
 import { normalizeHistoricalEvent } from "@harness-anything/kernel/internal/domain/historical-event-normalization.ts";
-import type * as ReadSet from "@harness-anything/kernel/internal/domain/task-read-set.ts";
 import { isRecord } from "@harness-anything/kernel/internal/domain/write-chain.contract.ts";
-import { DatabaseSync } from "node:sqlite";
-import type { SQLOutputValue, StatementSync } from "node:sqlite";
+import { DatabaseSync, type SQLOutputValue, type StatementSync } from "node:sqlite";
 import {
   OPAQUE_TEXTUAL_POLICY_ID,
   RAW_ARTIFACT_POLICY_ID,
 } from "@harness-anything/kernel/internal/domain/artifact-text-classification.ts";
-import type { DocumentState } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { ENTITY_CONTENT_POLICY_ID } from "@harness-anything/kernel/internal/domain/entity-owned-content.ts";
 import { consumeKnownError } from "@harness-anything/kernel/internal/error-consumption";
 import { sha256Bytes, sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
@@ -32,6 +31,7 @@ import {
   hashCanonicalJsonTextFieldChunks,
   hashCanonicalJsonTextFieldChunksAsync,
 } from "./iso-timestamp-sql.ts";
+import type { ArtifactEntityState } from "@harness-anything/kernel/internal/domain/artifact-entity-state.ts";
 
 export { canonicalJson, hashCanonicalJsonTextFieldChunks, hashCanonicalJsonTextFieldChunksAsync };
 
@@ -928,4 +928,14 @@ export function resolveContentBlobReader(
   };
   registerVerifiedContentBlobReader(reader, (sha256) => readVerifiedContentObject(objectRoots, sha256));
   return reader;
+}
+
+export function readArtifactEntityState(db: DatabaseSync, kind: string, id: string): ArtifactEntityState | null {
+  const row = queryRow(
+    db,
+    "SELECT state_json FROM artifact_entity_state WHERE entity_kind = ? AND entity_id = ?",
+    kind,
+    id,
+  );
+  return row ? (JSON.parse(String(row.state_json)) as ArtifactEntityState) : null;
 }

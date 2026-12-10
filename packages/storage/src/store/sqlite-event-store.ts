@@ -289,10 +289,39 @@ function openSqliteEventStoreInternal(
         readOnly: options.readOnly ?? false,
       },
     );
-  const query: SqliteQuery = (sql, values = []) =>
-    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db
-      .prepare(sql)
-      .all(...values);
+  const MAX_LEDGER_PREPARED_STATEMENTS = 256;
+  const statementCache = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+  const evictCachedSql = (key: string): void => {
+    Reflect.apply(Map.prototype.delete, statementCache, [key]);
+  };
+  const isCacheableSql = (sql: string): boolean =>
+    !/^\s*(?:PRAGMA|CREATE|DROP|ALTER|BEGIN|COMMIT|ROLLBACK)\b/iu.test(sql) && !/\bseed_event\b/u.test(sql);
+  const prepareCached: SqlitePrepare = (sql) => {
+    if (!isCacheableSql(sql)) {
+      return /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.prepare(
+        sql,
+      );
+    }
+    const cached = statementCache.get(sql);
+    if (cached !== undefined) {
+      evictCachedSql(sql);
+      statementCache.set(sql, cached);
+      return cached;
+    }
+    const stmt =
+      /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.prepare(sql);
+    if (statementCache.size >= MAX_LEDGER_PREPARED_STATEMENTS) {
+      const oldest = statementCache.keys().next().value;
+      if (oldest !== undefined) evictCachedSql(oldest);
+    }
+    statementCache.set(sql, stmt);
+    return stmt;
+  };
+  const execCached = (sql: string, values: readonly (string | number | null)[] = []): void => {
+    const stmt = prepareCached(sql);
+    Reflect.apply(stmt.run, stmt, values);
+  };
+  const query: SqliteQuery = (sql, values = []) => prepareCached(sql).all(...values);
   let hasOutbox = !options.readOnly,
     transactionDepth = 0,
     activeReadOnlyTransaction = false;
@@ -345,6 +374,7 @@ function openSqliteEventStoreInternal(
       );
     if (!options.readOnly) {
       createSchema(db, query, options.repoId!, generation);
+      ensureEventScalarGeneratedColumns(db);
       ensureSqliteMigrationControl(db);
     }
     const metadata = readMetadata(query);
@@ -355,11 +385,10 @@ function openSqliteEventStoreInternal(
         .prepare("SELECT sqlite_version() AS version")
         .get()!.version,
     );
-    insertEvent =
-      /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.prepare(
-        "INSERT INTO event(revision, op_id, event_json, digest, occurred_at, recorded_at) " +
-          "VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
-      );
+    insertEvent = prepareCached(
+      "INSERT INTO event(revision, op_id, event_json, digest, occurred_at, recorded_at) " +
+        "VALUES (?, ?, ?, ?, ?, COALESCE(?, strftime('%Y-%m-%dT%H:%M:%fZ','now')))",
+    );
     // Expand/catch up declaration columns before event-query backfill can apply entity events.
     if (!options.readOnly) backfillSqliteDeclarationIndex(query, transaction);
     if (!options.readOnly)
@@ -383,24 +412,27 @@ function openSqliteEventStoreInternal(
       ensureEventQueryIndexes(query);
     }
   } catch (error) {
+    statementCache.clear();
     /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.close();
     throw error;
   }
+  const hasScalarColumns = probeEventScalarGeneratedColumns(db);
   // All lease mutations share the store's transaction and the same repository ownership boundary.
   const persistWriterLease = (fence: SqliteWriterFence | null): void => {
-    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.prepare(
+    execCached(
       fence === null
         ? "DELETE FROM writer_lease WHERE repo_id=?"
         : "INSERT INTO writer_lease(repo_id, holder, epoch) VALUES (?, ?, ?) " +
             "ON CONFLICT(repo_id) DO UPDATE SET holder=excluded.holder, epoch=excluded.epoch",
-    ).run(...(fence === null ? [repoId] : [fence.repoId, fence.holder, fence.epoch]));
+      fence === null ? [repoId] : [fence.repoId, fence.holder, fence.epoch],
+    );
   };
 
   const claimWriter = (fence: SqliteWriterFence): void =>
     transaction(() => {
       assertSqliteMigrationWritable(db);
       assertFenceShape(fence, repoId);
-      const current = readWriter(db, repoId);
+      const current = readWriter(prepareCached, repoId);
       if (current && fence.epoch < current.epoch)
         throw new TaskEventStoreError(
           "revision_conflict",
@@ -415,13 +447,13 @@ function openSqliteEventStoreInternal(
   const releaseWriter = (fence: SqliteWriterFence): void =>
     transaction(() => {
       assertFenceShape(fence, repoId);
-      const current = readWriter(db, repoId);
+      const current = readWriter(prepareCached, repoId);
       if (!current || current.holder !== fence.holder || current.epoch !== fence.epoch) return;
       persistWriterLease(null);
       recordReplicationCommit(query, null, null);
     });
 
-  const outcome = (opId: string): SqliteCommandOutcome | null => readOutcome(db, query, opId);
+  const outcome = (opId: string): SqliteCommandOutcome | null => readOutcome(prepareCached, query, opId);
   const appendCommand = (
     input: Parameters<SqliteEventStore["appendCommand"]>[0],
     eventBytes: readonly string[] = input.events.map((event) => serializePersistedCanonicalEvent(event)),
@@ -459,7 +491,7 @@ function openSqliteEventStoreInternal(
           throw new TaskEventStoreError("invalid_write_plan", "migration import requires the prepared target run");
       } else assertSqliteMigrationWritable(db);
       assertFenceShape(input.fence, repoId);
-      const prior = readOutcome(db, query, input.intent.opId);
+      const prior = readOutcome(prepareCached, query, input.intent.opId);
       if (prior) {
         if (prior.intentDigest !== input.intent.intentDigest)
           throw new TaskEventStoreError(
@@ -468,7 +500,7 @@ function openSqliteEventStoreInternal(
           );
         return prior;
       }
-      const writer = readWriter(db, repoId);
+      const writer = readWriter(prepareCached, repoId);
       if (writer && input.fence.epoch < writer.epoch)
         throw new TaskEventStoreError("revision_conflict", `writer epoch ${input.fence.epoch} is stale`);
       if (writer && input.fence.epoch === writer.epoch && input.fence.holder !== writer.holder)
@@ -479,7 +511,7 @@ function openSqliteEventStoreInternal(
       persistWriterLease(input.fence);
       if (input.rejectionCode && input.events.length)
         throw new TaskEventStoreError("invalid_write_plan", "a rejected command cannot append events");
-      const head = readRevision(db);
+      const head = readRevision(prepareCached);
       for (const [offset, event] of input.events.entries()) {
         const revision = head + offset + 1;
         if (event.workspaceRevision !== revision)
@@ -507,9 +539,7 @@ function openSqliteEventStoreInternal(
         recordedAt = input.historicalRecord?.recordedAt ?? new Date().toISOString(),
         memberOpIds = input.events.map((event) => event.opId);
       if (lastRevision !== null) {
-        /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.prepare(
-          "UPDATE ledger_meta SET revision=? WHERE singleton=1",
-        ).run(lastRevision);
+        execCached("UPDATE ledger_meta SET revision=? WHERE singleton=1", [lastRevision]);
         if (input.recordGitOutbox !== false)
           query(
             "INSERT INTO git_outbox(singleton, pending_revision, pending_epoch, pending_holder, updated_at) VALUES (1, ?, ?, ?, ?) " +
@@ -526,20 +556,21 @@ function openSqliteEventStoreInternal(
         }
       }
       input.beforeOutcome?.();
-      /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.prepare(
+      execCached(
         "INSERT INTO command_outcome(" +
           "op_id, status, first_revision, last_revision, intent_digest, " +
           "intent_summary, rejection_code, recorded_at" +
           ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      ).run(
-        input.intent.opId,
-        status,
-        firstRevision,
-        lastRevision,
-        input.intent.intentDigest,
-        input.intent.summary,
-        input.rejectionCode ?? null,
-        recordedAt,
+        [
+          input.intent.opId,
+          status,
+          firstRevision,
+          lastRevision,
+          input.intent.intentDigest,
+          input.intent.summary,
+          input.rejectionCode ?? null,
+          recordedAt,
+        ],
       );
       recordReplicationCommit(query, input.intent.opId, input.fence);
       return {
@@ -564,7 +595,7 @@ function openSqliteEventStoreInternal(
         const nextHistory = history ?? String(query("SELECT lower(hex(randomblob(16))) AS history")[0]!.history);
         if (!/^[0-9a-f]{32}$/u.test(nextHistory))
           throw new TaskEventStoreError("invalid_write_plan", "replication history must be a 128-bit hexadecimal id");
-        const revision = readRevision(db);
+        const revision = readRevision(prepareCached);
         query("UPDATE replication_state SET history=?,sequence=0 WHERE singleton=1", [nextHistory]);
         query("DELETE FROM replication_log");
         query("INSERT INTO replication_log(sequence,revision,outcome_op_id,writer_json) VALUES(0,?,NULL,NULL)", [
@@ -642,7 +673,7 @@ function openSqliteEventStoreInternal(
     claimWriter,
     releaseWriter,
     writerFence: () => {
-      const writer = readWriter(db, repoId);
+      const writer = readWriter(prepareCached, repoId);
       return writer ? { repoId, ...writer } : null;
     },
     appendCommand,
@@ -690,13 +721,13 @@ function openSqliteEventStoreInternal(
       );
     },
     outcome,
-    readCommandOutcome: (opId) => readCommandOutcome(db, query, opId),
+    readCommandOutcome: (opId) => readCommandOutcome(prepareCached, query, opId),
     outcomes: () => readOutcomes(db, query),
     metadata: () => readMetadata(query),
     eventRows: () => readEventRows(query),
     eventRowPage: (afterRevision, limit) => {
       const rows = readEventRows(query, afterRevision, limit);
-      return { rows, done: (rows.at(-1)?.revision ?? afterRevision) >= readRevision(db) };
+      return { rows, done: (rows.at(-1)?.revision ?? afterRevision) >= readRevision(prepareCached) };
     },
     readContentObject: (sha256) => firstContentObject(objectRoots, (root) => readContentObject(root, sha256)),
     readVerifiedContentObject: (sha256) => readVerifiedContentObject(objectRoots, sha256),
@@ -708,14 +739,19 @@ function openSqliteEventStoreInternal(
       objectRoots.length === 1
         ? listContentObjectDigests(objectRoot)
         : [...new Set(objectRoots.flatMap(listContentObjectDigests))].sort(),
-    revision: () => readRevision(db),
+    revision: () => readRevision(prepareCached),
     events: () =>
       query("SELECT event_json FROM event ORDER BY revision").map(
         (row) => JSON.parse(String(row.event_json)) as CanonicalEventV1,
       ),
     event: (opId) => readEvent(query, "op_id", opId),
     eventById: (eventId) =>
-      readEvent(query, "json_extract(event_json, '$.eventId')", eventId, "ORDER BY revision LIMIT 1"),
+      readEvent(
+        query,
+        hasScalarColumns ? "event_id" : "json_extract(event_json, '$.eventId')",
+        eventId,
+        "ORDER BY revision LIMIT 1",
+      ),
     eventAtRevision: (revision) => readEvent(query, "revision", revision),
     eventsByRevisions: (revisions) => {
       if (revisions.length === 0) return new Map();
@@ -782,18 +818,15 @@ function openSqliteEventStoreInternal(
             [migration, revision],
           );
       }),
-    queryEvents: (input) => queryEvents(query, input),
+    queryEvents: (input) => queryEvents(query, input, hasScalarColumns),
     readEventWindow: (input) =>
       transaction(
         () =>
           readSqliteEventWindow(
             path.resolve(databasePath),
-            readRevision(db),
+            readRevision(prepareCached),
             query,
-            (sql, values) =>
-              /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db
-                .prepare(sql)
-                .iterate(...values),
+            (sql, values) => prepareCached(sql).iterate(...values),
             input,
           ),
         true,
@@ -803,9 +836,9 @@ function openSqliteEventStoreInternal(
       if (!hasOutbox)
         hasOutbox = query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='git_outbox' LIMIT 1").length > 0;
       if (!hasOutbox) {
-        const writer = readWriter(db, repoId);
+        const writer = readWriter(prepareCached, repoId);
         return {
-          pendingRevision: readRevision(db),
+          pendingRevision: readRevision(prepareCached),
           pendingEpoch: writer?.epoch ?? 0,
           pendingHolder: writer?.holder ?? "",
           publishedRevision: 0,
@@ -823,7 +856,7 @@ function openSqliteEventStoreInternal(
           ]),
         );
       return {
-        pendingRevision: row ? Number(row.pending_revision) : readRevision(db),
+        pendingRevision: row ? Number(row.pending_revision) : readRevision(prepareCached),
         pendingEpoch: row ? Number(row.pending_epoch) : 0,
         pendingHolder: row ? String(row.pending_holder) : "",
         publishedRevision: row ? Number(row.published_revision) : 0,
@@ -897,7 +930,9 @@ function openSqliteEventStoreInternal(
         return { continuous: false, missingRange: { from, to } };
       }, true);
     },
-    close: registerLedgerClose(databasePath, db),
+    close: registerLedgerClose(databasePath, db, () => {
+      statementCache.clear();
+    }),
   };
 }
 
@@ -1041,10 +1076,82 @@ function createSchema(db: DatabaseSync, query: SqliteQuery, repoId: string, gene
       "SQLite ledger metadata belongs to another repository or generation",
     );
 }
+const EVENT_SCALAR_GENERATED_COLUMNS = [
+  {
+    name: "event_id",
+    indexName: "event_scalar_event_id",
+    ddl: "ALTER TABLE event ADD COLUMN event_id TEXT GENERATED ALWAYS AS (json_extract(event_json, '$.eventId')) VIRTUAL",
+    index: "CREATE INDEX IF NOT EXISTS event_scalar_event_id ON event(event_id)",
+  },
+  {
+    name: "event_type",
+    indexName: "event_scalar_type",
+    ddl: "ALTER TABLE event ADD COLUMN event_type TEXT GENERATED ALWAYS AS (json_extract(event_json, '$.type')) VIRTUAL",
+    index: "CREATE INDEX IF NOT EXISTS event_scalar_type ON event(event_type, revision DESC)",
+  },
+  {
+    name: "actor_person_id",
+    indexName: "event_scalar_actor_person",
+    ddl: "ALTER TABLE event ADD COLUMN actor_person_id TEXT GENERATED ALWAYS AS (json_extract(event_json, '$.actor.principal.personId')) VIRTUAL",
+    index: "CREATE INDEX IF NOT EXISTS event_scalar_actor_person ON event(actor_person_id, revision DESC)",
+  },
+  {
+    name: "actor_executor_id",
+    indexName: "event_scalar_actor_executor",
+    ddl: "ALTER TABLE event ADD COLUMN actor_executor_id TEXT GENERATED ALWAYS AS (json_extract(event_json, '$.actor.executor.id')) VIRTUAL",
+    index: "CREATE INDEX IF NOT EXISTS event_scalar_actor_executor ON event(actor_executor_id, revision DESC)",
+  },
+] as const;
+
+function probeEventScalarGeneratedColumns(db: DatabaseSync): boolean {
+  const columns = new Set(
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ (
+      db.prepare("PRAGMA table_xinfo(event)").all() as readonly { readonly name?: unknown }[]
+    ).map((row) => String(row.name ?? "")),
+  );
+  if (!EVENT_SCALAR_GENERATED_COLUMNS.every((col) => columns.has(col.name))) return false;
+  const indexes = new Set(
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ (
+      db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='event'").all() as readonly {
+        readonly name?: unknown;
+      }[]
+    ).map((row) => String(row.name ?? "")),
+  );
+  return EVENT_SCALAR_GENERATED_COLUMNS.every((col) => indexes.has(col.indexName));
+}
+
+function ensureEventScalarGeneratedColumns(db: DatabaseSync): void {
+  if (probeEventScalarGeneratedColumns(db)) return;
+  // Never run multi-gigabyte synchronous CREATE INDEX scans during attach on an already-populated
+  // legacy ledger that already carries the legacy json_extract expression indexes; install the
+  // Expand-Only VIRTUAL scalar columns and indexes immediately on fresh/empty ledgers.
+  const hasExistingRows =
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db
+      .prepare("SELECT 1 FROM event LIMIT 1")
+      .get() !== undefined;
+  if (hasExistingRows) return;
+  const columns = new Set(
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ (
+      db.prepare("PRAGMA table_xinfo(event)").all() as readonly { readonly name?: unknown }[]
+    ).map((row) => String(row.name ?? "")),
+  );
+  for (const col of EVENT_SCALAR_GENERATED_COLUMNS) {
+    if (!columns.has(col.name)) {
+      /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.exec(
+        col.ddl,
+      );
+    }
+    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db.exec(
+      col.index,
+    );
+  }
+}
+
 function ensureEventQueryIndexes(query: SqliteQuery): void {
   query("CREATE INDEX IF NOT EXISTS event_query_entity_ref ON event_query_entity(ref, revision DESC)");
   query("CREATE INDEX IF NOT EXISTS event_query_entity_id ON event_query_entity(entity_id, revision DESC)");
 }
+type SqlitePrepare = (sql: string) => ReturnType<DatabaseSync["prepare"]>;
 type SqliteQuery = (
   sql: string,
   values?: readonly (string | number | null)[],
@@ -1058,7 +1165,7 @@ function assertMetadata(query: SqliteQuery, repoId: string, generation: number):
 }
 function readEvent(
   query: SqliteQuery,
-  column: "op_id" | "revision" | "json_extract(event_json, '$.eventId')",
+  column: "op_id" | "revision" | "event_id" | "json_extract(event_json, '$.eventId')",
   value: string | number,
   suffix = "",
 ): CanonicalEventV1 | null {
@@ -1076,6 +1183,7 @@ function queryEvents(
     readonly revisionBound?: number;
     readonly limit: number;
   },
+  hasScalarColumns = false,
 ): readonly CanonicalEventV1[] {
   const clauses: string[] = [],
     values: (string | number)[] = [];
@@ -1083,11 +1191,14 @@ function queryEvents(
     clauses.push(`${expression}=?`);
     values.push(value);
   };
-  if (input.type !== undefined) equal("json_extract(event_json, '$.type')", input.type);
+  if (input.type !== undefined)
+    equal(hasScalarColumns ? "event_type" : "json_extract(event_json, '$.type')", input.type);
   if (input.actor !== undefined) {
     clauses.push(
-      "(json_extract(event_json, '$.actor.principal.personId')=? " +
-        "OR json_extract(event_json, '$.actor.executor.id')=?)",
+      hasScalarColumns
+        ? "(actor_person_id=? OR actor_executor_id=?)"
+        : "(json_extract(event_json, '$.actor.principal.personId')=? " +
+            "OR json_extract(event_json, '$.actor.executor.id')=?)",
     );
     values.push(input.actor, input.actor);
   }
@@ -1264,10 +1375,11 @@ function assertFenceShape(fence: SqliteWriterFence, repoId: string): void {
     throw new TaskEventStoreError("invalid_write_plan", "SQLite writer fence is invalid");
 }
 
-function readWriter(db: DatabaseSync, repoId: string): { readonly holder: string; readonly epoch: number } | null {
-  const row = /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db
-    .prepare("SELECT holder, epoch FROM writer_lease WHERE repo_id=?")
-    .get(repoId);
+function readWriter(
+  prepare: SqlitePrepare,
+  repoId: string,
+): { readonly holder: string; readonly epoch: number } | null {
+  const row = prepare("SELECT holder, epoch FROM writer_lease WHERE repo_id=?").get(repoId);
   return row ? { holder: String(row.holder), epoch: Number(row.epoch) } : null;
 }
 
@@ -1311,14 +1423,12 @@ function readOutcomes(_db: DatabaseSync, query: SqliteQuery): readonly SqliteCom
   return [...outcomes.values()];
 }
 
-function readOutcome(db: DatabaseSync, query: SqliteQuery, opId: string): SqliteCommandOutcome | null {
-  const row = /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db
-    .prepare(
-      "SELECT op_id, status, first_revision, last_revision, intent_digest, " +
-        "intent_summary, rejection_code, recorded_at " +
-        "FROM command_outcome WHERE op_id=?",
-    )
-    .get(opId);
+function readOutcome(prepare: SqlitePrepare, query: SqliteQuery, opId: string): SqliteCommandOutcome | null {
+  const row = prepare(
+    "SELECT op_id, status, first_revision, last_revision, intent_digest, " +
+      "intent_summary, rejection_code, recorded_at " +
+      "FROM command_outcome WHERE op_id=?",
+  ).get(opId);
   if (!row) return null;
   return outcomeFromRow(row, outcomeMemberOpIds(query, row));
 }
@@ -1337,8 +1447,8 @@ function outcomeFromRow(row: Record<string, unknown>, memberOpIds: readonly stri
   };
 }
 
-function readCommandOutcome(db: DatabaseSync, query: SqliteQuery, opId: string): SqliteCommandOutcome | null {
-  const direct = readOutcome(db, query, opId);
+function readCommandOutcome(prepare: SqlitePrepare, query: SqliteQuery, opId: string): SqliteCommandOutcome | null {
+  const direct = readOutcome(prepare, query, opId);
   if (direct !== null) return direct;
   const event = query("SELECT revision FROM event WHERE op_id=?", [opId]).at(0);
   if (!event) return null;
@@ -1348,7 +1458,7 @@ function readCommandOutcome(db: DatabaseSync, query: SqliteQuery, opId: string):
         "WHERE first_revision<=? AND last_revision>=? ORDER BY last_revision LIMIT 1",
       [revision, revision],
     ).at(0);
-  return parent ? readOutcome(db, query, String(parent.op_id)) : null;
+  return parent ? readOutcome(prepare, query, String(parent.op_id)) : null;
 }
 
 function outcomeMemberOpIds(query: SqliteQuery, row: Record<string, unknown>): readonly string[] {
@@ -1361,12 +1471,8 @@ function outcomeMemberOpIds(query: SqliteQuery, row: Record<string, unknown>): r
   ]).map((event) => String(event.op_id));
 }
 
-function readRevision(db: DatabaseSync): number {
-  return Number(
-    /* @gate-identity state-store/task.source.storage.src.store.sqlite-event-store.sqlite-database */ db
-      .prepare("SELECT revision FROM ledger_meta WHERE singleton=1")
-      .get()!.revision,
-  );
+function readRevision(prepare: SqlitePrepare): number {
+  return Number(prepare("SELECT revision FROM ledger_meta WHERE singleton=1").get()!.revision);
 }
 
 export interface SqliteWalCheckpointResult {
