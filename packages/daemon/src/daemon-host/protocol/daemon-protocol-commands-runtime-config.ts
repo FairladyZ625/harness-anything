@@ -1,8 +1,10 @@
 import {
   cliInput,
+  defineCliCommand,
   defineHostAdminCommand,
   defineLedgerWriteCommand,
   defineRepoReadCommand,
+  nodeLocalWriteCommandTopology,
 } from "@harness-anything/preset/internal/preset-command-contract";
 import { daemonRepoModeWords } from "./daemon-protocol-vocabulary.ts";
 
@@ -872,7 +874,8 @@ export const runtimeConfigProtocolCommands = Object.freeze([
       }),
     ],
   }),
-  defineLedgerWriteCommand({
+  defineCliCommand({
+    ...nodeLocalWriteCommandTopology,
     id: "runtime-instance-login",
     phase: "Runtime-Instances-S3",
     path: ["runtime", "instance", "login", "<instance-id>"],
@@ -892,7 +895,8 @@ export const runtimeConfigProtocolCommands = Object.freeze([
       ),
     ],
   }),
-  defineLedgerWriteCommand({
+  defineCliCommand({
+    ...nodeLocalWriteCommandTopology,
     id: "runtime-instance-logout",
     phase: "Runtime-Instances-S3",
     path: ["runtime", "instance", "logout", "<instance-id>"],

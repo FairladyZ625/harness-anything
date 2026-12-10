@@ -2,8 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { allDaemonProtocolMethods } from "../src/daemon-host/protocol/daemon-protocol-commands.ts";
-import { assertDaemonRpcRouting, daemonRpcRoutingDeclarations } from "../src/daemon-host/rpc-command-routing.ts";
-import { getExecutableEntityAction } from "@harness-anything/kernel";
+import {
+  assertDaemonRpcRouting,
+  daemonRpcCommandTopology,
+  daemonRpcRoutingDeclarations,
+} from "../src/daemon-host/rpc-command-routing.ts";
+import { createDaemonHostRuntimeApi } from "../src/daemon-host/daemon-host-runtime-api.ts";
+import { actionDeclarations, getExecutableEntityAction } from "@harness-anything/kernel";
 import { isFleetTaskAction, parseFleetFrame } from "../src/daemon-host/fleet/command-protocol.ts";
 import {
   commandDescriptorForAction,
@@ -316,12 +321,15 @@ test("the center admits its own local source on every ledger write an edge canno
   let ledgerWrites = 0;
   for (const command of daemonProtocolCommands) {
     if (command.commandClass !== "repo-write") continue;
-    // Publish, materialize, and local KB mounts/publish live on the host; none forwards local bytes.
+    // Publish, materialize, local KB mounts/publish, and host-local runtime auth live on the host;
+    // none forwards local bytes or mutates the repository ledger.
     if (
       command.id === "task-push" ||
       command.id === "doc-materialize" ||
       command.id === "kb-mount" ||
-      command.id === "kb-publish"
+      command.id === "kb-publish" ||
+      command.id === "runtime-instance-login" ||
+      command.id === "runtime-instance-logout"
     ) {
       assert.deepEqual(command.admission, {
         local: "direct",
@@ -567,4 +575,104 @@ test("RPC coverage retains every generic action and rejects conflicting aliases"
       ]),
     /daemon\.new\.read has no declared/u,
   );
+});
+
+test("runtime-local repo-write commands including runtime-instance login and logout admit remote-edge local operators", () => {
+  const routes = daemonRpcRoutingDeclarations();
+  for (const [method, actionKind] of [
+    ["repo.runtimeInstance.auth.login", "runtime-instance-login"],
+    ["repo.runtimeInstance.auth.logout", "runtime-instance-logout"],
+  ] as const) {
+    const route = routes.find((candidate) => candidate.method === method);
+    assert.ok(route, `missing route for ${method}`);
+    assert.equal(route.actionKind, actionKind);
+    assert.equal(route.topology.commandClass, "repo-write");
+    assert.deepEqual(route.topology.admission, {
+      local: "direct",
+      "remote-proxy": "rejected",
+      "remote-center": "direct",
+      "remote-edge": "direct",
+    });
+    assert.deepEqual(daemonRpcCommandTopology(method).admission, route.topology.admission);
+    assert.equal(admitRepoMode("remote-edge", route.topology, localSource).ok, true, method);
+    assert.equal(admitRepoMode("remote-edge", route.topology, nodeSource).code, "repo_mode_read_only", method);
+    assert.equal(admitRepoMode("remote-proxy", route.topology, localSource).code, "repo_mode_remote_proxy", method);
+  }
+  const hostPtyAndAuthKinds = new Set(
+    actionDeclarations
+      .filter(
+        (action) =>
+          action.residency.scope === "runtime-local" &&
+          action.executionClass === "repo-write" &&
+          (action.kind.startsWith("runtime-instance-") || action.kind.startsWith("terminal-")),
+      )
+      .map((action) => action.kind),
+  );
+  assert.ok(hostPtyAndAuthKinds.size >= 6);
+  for (const route of routes) {
+    if (route.actionKind && hostPtyAndAuthKinds.has(route.actionKind))
+      assert.equal(
+        route.topology.admission["remote-edge"],
+        "direct",
+        `host-local action ${route.actionKind} (${route.method}) must admit remote-edge local operators`,
+      );
+  }
+});
+
+test("runtimeInstanceAuth enforces the declared route topology on remote-edge repositories", async () => {
+  const admittedMethods: string[] = [];
+  const controller = new AbortController();
+  const hostCodedError = (code: string, message: string): Error & { readonly code: string } =>
+    Object.assign(new Error(message), { code });
+  const api = createDaemonHostRuntimeApi({
+    closeSignal: controller.signal,
+    requireHostMode: (_repoId, command, auth) => {
+      const admission = admitRepoMode("remote-edge", command, auth.nodePrincipal ? nodeSource : localSource);
+      if (!admission.ok) throw hostCodedError(admission.code, admission.nextAction);
+    },
+    attemptHostRecovery: async (repoId) => {
+      admittedMethods.push(repoId);
+      throw hostCodedError("sentinel_after_admission", "reached past requireHostMode");
+    },
+    hostCodedError,
+  } as unknown as Parameters<typeof createDaemonHostRuntimeApi>[0]);
+  try {
+    for (const method of ["repo.runtimeInstance.auth.login", "repo.runtimeInstance.auth.logout"] as const) {
+      await assert.rejects(
+        api.runtimeInstanceAuth(
+          "edge-repo",
+          method,
+          { instanceId: "opencode-2", idempotencyKey: "k-1" },
+          { transportKind: "unix-socket" },
+        ),
+        (error: unknown) => error instanceof Error && "code" in error && error.code === "sentinel_after_admission",
+        `${method} should pass remote-edge mode admission for local operators`,
+      );
+      await assert.rejects(
+        api.runtimeInstanceAuth(
+          "edge-repo",
+          method,
+          { instanceId: "opencode-2", idempotencyKey: "k-node" },
+          {
+            transportKind: "fleet-tls",
+            nodePrincipal: { nodeId: "edge-one", personId: "person_zeyu", issuer: "test", subject: "edge-one" },
+          },
+        ),
+        (error: unknown) => error instanceof Error && "code" in error && error.code === "repo_mode_read_only",
+        `${method} must still reject remote node callers on remote-edge`,
+      );
+    }
+    assert.deepEqual(admittedMethods, ["edge-repo", "edge-repo"]);
+    await assert.rejects(
+      api.runtimeInstanceAuth(
+        "edge-repo",
+        "repo.runtimeInstance.auth.reauth",
+        { instanceId: "opencode-2", idempotencyKey: "k-bad" },
+        { transportKind: "unix-socket" },
+      ),
+      (error: unknown) => error instanceof Error && "code" in error && error.code === "unsupported_command",
+    );
+  } finally {
+    controller.abort();
+  }
 });
