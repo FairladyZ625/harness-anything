@@ -74,7 +74,7 @@ import {
 import { applyEmbeddedRelationProjectionEvents } from "./relation-entity-projection.ts";
 import { refreshDirtyRelationFreshness } from "./relation-freshness-maintenance.ts";
 import { batchContentReaderFor } from "../store/content-objects.ts";
-import { stripTaskSnapshotArrays } from "../pg/pg-task-snapshot-hydration.ts";
+import { stripTaskSnapshotArrays } from "./task-snapshot-normalization.ts";
 import { bulkRebuildContext, insertEventIndexRow } from "./bulk-rebuild-state.ts";
 import { runFoldSync, type ProjectionDeltaOp } from "./algebraic-delta/delta-ops.ts";
 import { foldCrossCuttingEvent } from "./algebraic-delta/fold-auxiliary-domains.ts";

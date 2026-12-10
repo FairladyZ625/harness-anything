@@ -45,10 +45,7 @@ import { lifecycleDocumentPaths } from "@harness-anything/kernel/internal/domain
 import { slugifyTaskTitle } from "@harness-anything/kernel/internal/layout/index.ts";
 import { canonicalJson } from "../iso-timestamp-sql.ts";
 import { interpretEmbeddedReplayProjections } from "../entity-declaration-replay.ts";
-import {
-  latestSubmissionCommitShaFromExecutions,
-  stripTaskSnapshotArrays,
-} from "../../pg/pg-task-snapshot-hydration.ts";
+import { latestSubmissionCommitShaFromExecutions, stripTaskSnapshotArrays } from "../task-snapshot-normalization.ts";
 import { decisionDocumentPattern, type ProjectedDocumentMetadata } from "../rebuildable-task-projection-sql.ts";
 import { derivedRelationRecordsForReplay } from "../relation-entity-projection.ts";
 import { relationFreshnessColumns } from "../relation-freshness-columns.ts";

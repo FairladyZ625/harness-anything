@@ -3,6 +3,12 @@ import type { EntityProjectionRow } from "@harness-anything/kernel";
 import type { TaskLifecycleSnapshot } from "@harness-anything/kernel/internal/domain/task-lifecycle.contract.ts";
 import type { PgProjectionScope } from "./pg-task-event-materialize.ts";
 import { getActivePgProjectionValueBuffer } from "./pg-projection-value-buffer.ts";
+import {
+  latestSubmissionCommitShaFromExecutions,
+  stripTaskSnapshotArrays,
+} from "../projection/task-snapshot-normalization.ts";
+
+export { latestSubmissionCommitShaFromExecutions, stripTaskSnapshotArrays };
 
 type ExecutionEntry = TaskLifecycleSnapshot["executions"][number];
 type ReviewEntry = TaskLifecycleSnapshot["reviews"][number];
@@ -29,33 +35,6 @@ export function sortReviews(reviews: readonly ReviewEntry[]): ReviewEntry[] {
  * matching SQLite's `task_snapshot` layout so long-lived tasks incur O(1) JSONB write amplification.
  * Authoritative execution/review rows live in `ha_projection_values` (`entity:execution` / `entity:review`).
  */
-export function stripTaskSnapshotArrays(snapshot: TaskLifecycleSnapshot): TaskLifecycleSnapshot {
-  const hasDecisionRelations = Object.hasOwn(snapshot, "decisionRelations");
-  if (snapshot.executions.length === 0 && snapshot.reviews.length === 0 && !hasDecisionRelations) return snapshot;
-  const { decisionRelations: _decisionRelations, ...rest } = snapshot as TaskLifecycleSnapshot & {
-    readonly decisionRelations?: unknown;
-  };
-  return {
-    ...rest,
-    executions: [],
-    reviews: [],
-  };
-}
-
-/**
- * Latest submitted commit SHA matching PG's historical `COALESCE(executions[-1].submission.commitSha,
- * executions[-2].submission.commitSha)` and SQLite's `latestTaskSubmissionCommitSql`.
- */
-export function latestSubmissionCommitShaFromExecutions(executions: readonly ExecutionEntry[]): string | null {
-  if (executions.length === 0) return null;
-  const ordered = sortExecutions(executions),
-    latest = ordered.at(-1)?.submission?.commitSha,
-    previous = ordered.at(-2)?.submission?.commitSha;
-  if (typeof latest === "string" && latest.length > 0) return latest;
-  if (typeof previous === "string" && previous.length > 0) return previous;
-  return null;
-}
-
 /**
  * Merge authoritative subtable rows from `ha_projection_values` with any legacy embedded entries still
  * present in pre-upgrade `ha_task_snapshots.snapshot` JSONB rows (Expand-Only backward compatibility).

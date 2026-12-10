@@ -1,6 +1,6 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +8,7 @@ import test from "node:test";
 import { serializePersistedCanonicalEvent } from "@harness-anything/kernel/internal/domain/doc-sync.contract.ts";
 import { sha256Text } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
 import { lifecycleFixture } from "../../../kernel/test/store/task-lifecycle-fixture.ts";
+import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
 import { openSqliteEventStore } from "../../src/store/sqlite-event-store.ts";
 
 function makeTempDir(prefix: string): string {
@@ -108,7 +109,7 @@ test("sqlite-event-store adds Expand-Only VIRTUAL scalar columns & indexes witho
       rawDb.close();
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTempRepository(dir);
   }
 });
 
@@ -230,6 +231,6 @@ test("sqlite-event-store supports read-only un-upgraded legacy ledgers and non-d
       verifyDb.close();
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTempRepository(dir);
   }
 });

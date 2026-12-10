@@ -28,6 +28,7 @@ import type {
   SquadRunProjectionRow,
 } from "@harness-anything/kernel";
 import type { LeaseV1 } from "@harness-anything/kernel/internal/domain/execution.ts";
+import type { TerminalFactMaterializationState } from "@harness-anything/kernel/internal/domain/entity-relation.ts";
 import type { ProjectedDocumentMetadata } from "../rebuildable-task-projection-sql.ts";
 import type { relationFreshnessColumns } from "../relation-freshness-columns.ts";
 
@@ -590,7 +591,7 @@ export type ProjectionReadRequest =
   | {
       readonly kind: "fact_materialization_held";
       readonly factRef: string;
-      readonly state: "archived" | "superseded_fact";
+      readonly state: TerminalFactMaterializationState;
     }
   | { readonly kind: "decision_materialization_held"; readonly decisionId: string; readonly state: string }
   | { readonly kind: "blob_bytes"; readonly sha256: string }
