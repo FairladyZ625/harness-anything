@@ -111,6 +111,7 @@
     "harness:check-cost-budget": "node tools/gates/cost-budget.mjs",
     "postinstall": "node -e \"if(!process.env.ELECTRON_SKIP_BINARY_DOWNLOAD&&require('node:fs').existsSync('node_modules/electron/install.js'))require('./node_modules/electron/install.js')\"",
     "pr:doctor": "node tools/pr-doctor.mjs",
+    "pr:telemetry": "node tools/pr-pipeline-telemetry.mjs",
     "retro:extract": "node tools/retro/cli.mjs extract",
     "retro:eval": "node tools/retro/cli.mjs eval",
     "retro:distill": "node tools/retro/cli.mjs distill",
