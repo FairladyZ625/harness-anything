@@ -15,6 +15,12 @@ import { replicaGenerationReaders } from "../fleet-sync/fleet/replica-generation
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import type { RepoCellBinding } from "./repo-cell-types.ts";
 import { completeTaskDeliveryDiff } from "./task-delivery-diff-async.ts";
+import {
+  createEmptyMutableGitFacts,
+  isGitFactsNeeded,
+  resolveGitQuestionsAsync,
+  type SerializedGitFacts,
+} from "./task-delivery-containment-async.ts";
 import type { DaemonGuiReadResultMap } from "./protocol/daemon-protocol-results.ts";
 import {
   REPO_WRITER_PROTOCOL_VERSION,
@@ -29,6 +35,7 @@ import {
 // Process-wide budgets, shared across repositories. A reader owns at most one open repository.
 export const REPO_READ_WORKERS = 4;
 export const REPO_READ_QUEUE_LIMIT = storageReadPolicy.defaultValue.pageSizes.sessions;
+const MAX_GIT_FACT_ROUNDS = 6;
 export type RepoReadWorkerFactory = (
   url: URL,
   options: {
@@ -101,105 +108,125 @@ export function openRepoReadClient(input: RepoCellOpenInput, createWorker?: Repo
     ): Promise<T> => {
       if (closed) return Promise.reject(readError("repo_unavailable", "Repository reader is closed."));
       if (signal?.aborted) return Promise.reject(readAborted());
-      if (queue.length >= REPO_READ_QUEUE_LIMIT && slots.every((slot) => slot.job || slot.starting || slot.stopping))
-        return Promise.reject(readError("read_overloaded", "Repository read queue is full; retry the read.", true));
-      const requestId = randomUUID(),
-        now = input.now?.(),
-        runtimeInstances = input.runtimeInstances?.(),
-        fleetRuntimeInstances = input.fleetRuntimeInstances?.();
-      // The receiver and collector live on the host. Worker-local Maps cannot protect its files.
-      const userRoot = input.userRoot ?? input.runtimeDaemonRoute?.userRoot ?? daemonUserRoot(),
-        edgeConfig = input.mode === "remote-edge" ? readFleetEdgeConfig(userRoot, input.repoId) : undefined,
-        replicaRoot = edgeConfig
-          ? path.resolve(edgeConfig.viewRoot, "repos", input.repoId, "views", edgeConfig.nodeId)
-          : undefined,
-        replicaPin = replicaRoot ? replicaGenerationReaders(replicaRoot).acquire() : null;
-      const detailPayload =
-          method === "read" && args[0] === "repo.agentRuntime.tokenUsageDetail"
-            ? (args[1] as Readonly<Record<string, unknown>> | undefined)
+      const dispatchOnce = (gitFacts?: SerializedGitFacts): Promise<unknown> => {
+        if (closed) return Promise.reject(readError("repo_unavailable", "Repository reader is closed."));
+        if (signal?.aborted) return Promise.reject(readAborted());
+        if (queue.length >= REPO_READ_QUEUE_LIMIT && slots.every((slot) => slot.job || slot.starting || slot.stopping))
+          return Promise.reject(readError("read_overloaded", "Repository read queue is full; retry the read.", true));
+        const requestId = randomUUID(),
+          now = input.now?.(),
+          runtimeInstances = input.runtimeInstances?.(),
+          fleetRuntimeInstances = input.fleetRuntimeInstances?.();
+        // The receiver and collector live on the host. Worker-local Maps cannot protect its files.
+        const userRoot = input.userRoot ?? input.runtimeDaemonRoute?.userRoot ?? daemonUserRoot(),
+          edgeConfig = input.mode === "remote-edge" ? readFleetEdgeConfig(userRoot, input.repoId) : undefined,
+          replicaRoot = edgeConfig
+            ? path.resolve(edgeConfig.viewRoot, "repos", input.repoId, "views", edgeConfig.nodeId)
             : undefined,
-        cursorSecret =
-          detailPayload !== undefined && (detailPayload.limit !== undefined || detailPayload.cursor !== undefined)
-            ? input.fleetCursorSecret?.()
-            : undefined;
-      const payload: RepoReadPayload = {
-        config,
-        readerId,
-        method,
-        args,
-        now,
-        ...(cursorSecret !== undefined ? { cursorSecret } : {}),
-        runtimeInstances,
-        ...(fleetRuntimeInstances !== undefined ? { fleetRuntimeInstances } : {}),
-        ...(edgeConfig !== undefined
-          ? {
-              edge: {
-                config: edgeConfig,
-                ...(replicaRoot ? { pin: { root: replicaRoot, generation: replicaPin?.generation ?? null } } : {}),
-              },
-            }
-          : {}),
+          replicaPin = replicaRoot ? replicaGenerationReaders(replicaRoot).acquire() : null;
+        const detailPayload =
+            method === "read" && args[0] === "repo.agentRuntime.tokenUsageDetail"
+              ? (args[1] as Readonly<Record<string, unknown>> | undefined)
+              : undefined,
+          cursorSecret =
+            detailPayload !== undefined && (detailPayload.limit !== undefined || detailPayload.cursor !== undefined)
+              ? input.fleetCursorSecret?.()
+              : undefined;
+        const payload: RepoReadPayload = {
+          config,
+          readerId,
+          method,
+          args,
+          now,
+          ...(cursorSecret !== undefined ? { cursorSecret } : {}),
+          runtimeInstances,
+          ...(fleetRuntimeInstances !== undefined ? { fleetRuntimeInstances } : {}),
+          ...(gitFacts !== undefined ? { gitFacts } : {}),
+          ...(edgeConfig !== undefined
+            ? {
+                edge: {
+                  config: edgeConfig,
+                  ...(replicaRoot ? { pin: { root: replicaRoot, generation: replicaPin?.generation ?? null } } : {}),
+                },
+              }
+            : {}),
+        };
+        let settled!: () => void;
+        const completion = new Promise<void>((resolve) => {
+          settled = resolve;
+        });
+        return new Promise<unknown>((resolve, reject) => {
+          let listener: ReturnType<typeof addAbortListener> | undefined;
+          const detachAbort = () => {
+            listener?.[Symbol.dispose]();
+            listener = undefined;
+          };
+          const job: Job = {
+            owner,
+            completion,
+            createWorker,
+            request: {
+              schema: "harness-repo-writer-request/v1",
+              protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
+              requestId,
+              method: "read",
+              payload,
+              ...(binding ? { binding: serializableRepoCellBinding(binding) } : {}),
+              writerEpoch: null,
+            },
+            resolve,
+            reject,
+            detachAbort,
+            settled: () => {
+              detachAbort();
+              settled();
+            },
+          };
+          const abort = () => {
+            const index = queue.indexOf(job);
+            if (index < 0) return;
+            queue.splice(index, 1);
+            // Release an unstarted reservation. A worker already booting can become a warm reader.
+            const reserved = slots.find((slot) => slot.starting === job && slot.worker === null);
+            if (reserved) void stop(reserved);
+            reject(readAborted(replicaPin?.release));
+            job.settled();
+          };
+          queue.push(job);
+          if (signal?.aborted) abort();
+          else {
+            if (signal) listener = addAbortListener(signal, abort);
+            pump();
+          }
+        }).finally(() => replicaPin?.release());
       };
-      let settled!: () => void;
-      const completion = new Promise<void>((resolve) => {
-        settled = resolve;
-      });
-      outstanding.add(completion);
-      return new Promise<T>((resolve, reject) => {
-        let listener: ReturnType<typeof addAbortListener> | undefined;
-        const detachAbort = () => {
-          listener?.[Symbol.dispose]();
-          listener = undefined;
-        };
-        const job: Job = {
-          owner,
-          completion,
-          createWorker,
-          request: {
-            schema: "harness-repo-writer-request/v1",
-            protocolVersion: REPO_WRITER_PROTOCOL_VERSION,
-            requestId,
-            method: "read",
-            payload,
-            ...(binding ? { binding: serializableRepoCellBinding(binding) } : {}),
-            writerEpoch: null,
-          },
-          resolve: resolve as (value: unknown) => void,
-          reject,
-          detachAbort,
-          settled: () => {
-            detachAbort();
-            outstanding.delete(completion);
-            settled();
-          },
-        };
-        const abort = () => {
-          const index = queue.indexOf(job);
-          if (index < 0) return;
-          queue.splice(index, 1);
-          // Release an unstarted reservation. A worker already booting can become a warm reader.
-          const reserved = slots.find((slot) => slot.starting === job && slot.worker === null);
-          if (reserved) void stop(reserved);
-          reject(readAborted(replicaPin?.release));
-          job.settled();
-        };
-        queue.push(job);
-        if (signal?.aborted) abort();
-        else {
-          if (signal) listener = addAbortListener(signal, abort);
-          pump();
+      const requestDone = Promise.withResolvers<void>();
+      outstanding.add(requestDone.promise);
+      return (async (): Promise<T> => {
+        try {
+          let gitFacts: ReturnType<typeof createEmptyMutableGitFacts> | undefined;
+          let value = await dispatchOnce();
+          for (let round = 0; round < MAX_GIT_FACT_ROUNDS && isGitFactsNeeded(value); round++) {
+            gitFacts ??= createEmptyMutableGitFacts();
+            await resolveGitQuestionsAsync(value.questions, gitFacts, signal);
+            value = await dispatchOnce(gitFacts);
+          }
+          if (isGitFactsNeeded(value)) {
+            throw readError("git_facts_unresolved", "Repository read exceeded Git fact resolution rounds.");
+          }
+          if (method === "read" && args[0] === "repo.tasks.deliveryDiff.read") {
+            return (await completeTaskDeliveryDiff(
+              input.rootDir,
+              value as DaemonGuiReadResultMap["repo.tasks.deliveryDiff.read"],
+              signal,
+            )) as T;
+          }
+          return value as T;
+        } finally {
+          outstanding.delete(requestDone.promise);
+          requestDone.resolve();
         }
-      })
-        .finally(() => replicaPin?.release())
-        .then((basis) =>
-          method === "read" && args[0] === "repo.tasks.deliveryDiff.read"
-            ? (completeTaskDeliveryDiff(
-                input.rootDir,
-                basis as DaemonGuiReadResultMap["repo.tasks.deliveryDiff.read"],
-                signal,
-              ) as Promise<T>)
-            : basis,
-        );
+      })();
     },
     close: () => {
       if (closing) return closing;

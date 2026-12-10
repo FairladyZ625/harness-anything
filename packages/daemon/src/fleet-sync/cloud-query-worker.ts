@@ -115,13 +115,18 @@ function cacheKeyOf(
   ]);
 }
 
-if (!isMainThread && parentPort) {
-  const port = parentPort;
-  const config = workerData as Partial<CloudQueryWorkerConfig> | undefined;
+export function createCloudQueryWorkerHandler(options?: {
+  readonly maxReaders?: number;
+  readonly createReader?: typeof createPgTaskQueryReader;
+}): {
+  readonly handleRequest: (request: CloudQueryWorkerRequest) => CloudQueryWorkerResponse;
+  readonly closeAllReaders: () => void;
+} {
   const maxReaders =
-    typeof config?.maxReaders === "number" && Number.isSafeInteger(config.maxReaders) && config.maxReaders >= 1
-      ? config.maxReaders
+    typeof options?.maxReaders === "number" && Number.isSafeInteger(options.maxReaders) && options.maxReaders >= 1
+      ? options.maxReaders
       : DEFAULT_MAX_READERS;
+  const openReader = options?.createReader ?? createPgTaskQueryReader;
   const routes = createCloudDomainRoutes((status, code) => new WorkerQueryFault(status, code));
   const readers = new Map<string, CachedReaderEntry>();
 
@@ -151,7 +156,7 @@ if (!isMainThread && parentPort) {
       if (oldestKey === undefined) break;
       evictReader(oldestKey);
     }
-    const reader = createPgTaskQueryReader({
+    const reader = openReader({
       connectionString: request.connectionString,
       blobStore: request.blobStore,
       scope: request.scope,
@@ -206,7 +211,7 @@ if (!isMainThread && parentPort) {
             checkCancelled();
             return current.readContentBlobSize(sha256);
           },
-          withSession: (read, options) => {
+          withSession: (read, sessionOptions) => {
             checkCancelled();
             return current.withSession(
               (queries) =>
@@ -222,7 +227,7 @@ if (!isMainThread && parentPort) {
                     },
                   }),
                 ),
-              options,
+              sessionOptions,
             );
           },
         },
@@ -242,6 +247,14 @@ if (!isMainThread && parentPort) {
       return { id: request.id, ok: false, error: serializeWorkerError(error) };
     }
   };
+
+  return { handleRequest, closeAllReaders };
+}
+
+if (!isMainThread && parentPort) {
+  const port = parentPort;
+  const config = workerData as Partial<CloudQueryWorkerConfig> | undefined;
+  const { handleRequest } = createCloudQueryWorkerHandler({ maxReaders: config?.maxReaders });
 
   port.on("message", (request: CloudQueryWorkerRequest) => {
     port.postMessage(handleRequest(request));

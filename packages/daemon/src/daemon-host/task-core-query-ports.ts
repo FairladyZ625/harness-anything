@@ -12,6 +12,7 @@ import {
   rebaseEquivalentDelivery,
   verifiedDeliveryMergeOnTarget,
 } from "./task-delivery-containment.ts";
+import { currentReadGitProbe } from "./task-delivery-containment-async.ts";
 import { isLinkedWorktree, readWorktreeSetupSucceeded } from "./worktree-setup.ts";
 import { readDispatchRuling } from "../runtime-engine/runtime-ruling.ts";
 import { runProcessText } from "./process-port.ts";
@@ -33,12 +34,27 @@ export const daemonTaskCoreQueryPorts: TaskCoreQueryPorts = {
     existsSync(path.join(resolveHarnessLayout(rootDir).authoredRoot, packagePath, "task_plan.md")),
   readWorktreeSetupSucceeded,
   git: {
-    hasCommit: (rootDir, sha) => localGitObjectRefStore.hasCommit(rootDir, sha),
-    isAncestor: (rootDir, ancestor, descendant) =>
-      localGitObjectRefStore.isAncestor(rootDir, ancestor, descendant) ||
-      verifiedDeliveryMergeOnTarget(rootDir, ancestor, descendant),
-    rebaseEquivalentDelivery,
-    deliveryContainment,
+    hasCommit: (rootDir, sha) =>
+      currentReadGitProbe()?.hasCommit(rootDir, sha) ?? localGitObjectRefStore.hasCommit(rootDir, sha),
+    isAncestor: (rootDir, ancestor, descendant) => {
+      const readProbe = currentReadGitProbe();
+      if (readProbe) return readProbe.isAncestor(rootDir, ancestor, descendant);
+      return (
+        localGitObjectRefStore.isAncestor(rootDir, ancestor, descendant) ||
+        verifiedDeliveryMergeOnTarget(rootDir, ancestor, descendant)
+      );
+    },
+    rebaseEquivalentDelivery: (rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead) => {
+      const readProbe = currentReadGitProbe();
+      if (readProbe)
+        return readProbe.rebaseEquivalentDelivery(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead);
+      return rebaseEquivalentDelivery(rootDir, frozenBase, frozenCommit, rebasedBase, rebasedHead);
+    },
+    deliveryContainment: (rootDir, baseline, deliveryCommit, mergeCommit) => {
+      const readProbe = currentReadGitProbe();
+      if (readProbe) return readProbe.deliveryContainment(rootDir, baseline, deliveryCommit, mergeCommit);
+      return deliveryContainment(rootDir, baseline, deliveryCommit, mergeCommit);
+    },
   },
   gitDiff: (rootDir, baselineRef, commitSha) =>
     runProcessText(

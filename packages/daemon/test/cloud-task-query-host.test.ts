@@ -1,19 +1,20 @@
 // harness-test-tier: contract
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import net from "node:net";
 import test from "node:test";
 import type { Worker } from "node:worker_threads";
 import { createCloudQueryHost } from "../src/fleet-sync/cloud-query-host.ts";
 import { createCloudQueryWorkerPool } from "../src/fleet-sync/cloud-query-worker-pool.ts";
-import type { CloudQueryWorkerRequest } from "../src/fleet-sync/cloud-query-worker.ts";
+import { createCloudQueryWorkerHandler, type CloudQueryWorkerRequest } from "../src/fleet-sync/cloud-query-worker.ts";
 import type { PgTaskQueryReader } from "../../storage/src/pg/pg-task-query-reader.ts";
 
-test("twenty in-flight aborts keep the cloud worker and wait for each receipt", async () => {
+test("twenty concurrent aborts do not respawn the occupied cloud worker", async () => {
   let starts = 0,
     terminations = 0;
   const worker = new EventEmitter();
-  let sent = Promise.withResolvers<Extract<CloudQueryWorkerRequest, { op: "query" }>>();
+  const sent = Promise.withResolvers<Extract<CloudQueryWorkerRequest, { op: "query" }>>();
   Object.assign(worker, {
     ref() {},
     unref() {},
@@ -48,19 +49,23 @@ test("twenty in-flight aborts keep the cloud worker and wait for each receipt", 
       statelessRoot: "/unused",
       timeoutMs: 500,
     };
-    for (let index = 0; index < 20; index++) {
-      const controller = new AbortController();
-      const pending = pool.query({ ...dispatch, repoId: `repo-${index % 10}` }, controller.signal);
-      const cancelled = assert.rejects(pending, { name: "AbortError" });
-      const request = await sent.promise;
-      controller.abort();
-      assert.equal(Atomics.load(request.cancelled, 0), 1);
-      assert.equal(starts, 1);
-      assert.equal(terminations, 0);
-      sent = Promise.withResolvers();
-      worker.emit("message", { id: request.id, ok: true, value: null });
-      await cancelled;
-    }
+    const controllers = Array.from({ length: 20 }, () => new AbortController());
+    const pending = controllers.map((controller, index) =>
+      pool.query({ ...dispatch, repoId: `repo-${index % 10}` }, controller.signal),
+    );
+    const request = await sent.promise;
+    controllers.forEach((controller) => controller.abort());
+    assert.equal(Atomics.load(request.cancelled, 0), 1);
+    assert.equal(starts, 1);
+    assert.equal(terminations, 0);
+    worker.emit("message", { id: request.id, ok: true, value: null });
+    const results = await Promise.allSettled(pending);
+    assert.ok(
+      results.every(
+        (result) =>
+          result.status === "rejected" && result.reason instanceof Error && result.reason.name === "AbortError",
+      ),
+    );
   } finally {
     await pool.close();
   }
@@ -308,4 +313,210 @@ test("cloud query host evicts poisoned/closed readers, enforces LRU maxReaders, 
   const afterClose = await getList("repo-a");
   assert.equal(afterClose.status, 503);
   assert.deepEqual(await afterClose.json(), { error: { code: "query_store_unavailable" } });
+});
+
+test("real cloud-query-worker cooperative abort rolls back the read session and retains the warm reader", () => {
+  const sessionEvents: string[] = [];
+  let openedReaders = 0;
+  let closedReaders = 0;
+  const cancelled = new Int32Array(new SharedArrayBuffer(4));
+
+  const handler = createCloudQueryWorkerHandler({
+    maxReaders: 4,
+    createReader: () => {
+      openedReaders++;
+      let closed = false;
+      const queries = {
+        readTaskIndex: () => {
+          sessionEvents.push("readTaskIndex");
+          // Simulate host setting the cooperative abort flag mid-session before the next query call.
+          Atomics.store(cancelled, 0, 1);
+          return {
+            status: "ready" as const,
+            rows: [
+              {
+                taskId: "task-1",
+                parentTaskId: null,
+                title: "t",
+                status: "todo",
+                owner: null,
+                priority: "p2",
+                taskClass: "task",
+                labels: [],
+                createdAt: "2026-01-01T00:00:00Z",
+                updatedAt: "2026-01-01T00:00:00Z",
+              },
+            ],
+            warnings: [],
+            watermark: 1,
+            sourceRevision: 1,
+          };
+        },
+        readTaskChildCounts: () => {
+          sessionEvents.push("readTaskChildCounts");
+          return {};
+        },
+        getEntity: () => {
+          sessionEvents.push("getEntity");
+          return null;
+        },
+      };
+      return {
+        path: "memory:coop-abort",
+        isClosed: () => closed,
+        close: () => {
+          closed = true;
+          closedReaders++;
+        },
+        withSession: <A>(read: (q: never) => A): A => {
+          sessionEvents.push("BEGIN");
+          try {
+            const value = read(queries as never);
+            sessionEvents.push("COMMIT");
+            return value;
+          } catch (error) {
+            sessionEvents.push("ROLLBACK");
+            throw error;
+          }
+        },
+      } as unknown as PgTaskQueryReader;
+    },
+  });
+
+  try {
+    const baseRequest = {
+      op: "query" as const,
+      routeName: "task-list",
+      repoId: "repo-coop",
+      scope: { tenantId: "tenant", projectId: "project", policyEpoch: 0 },
+      connectionString: "postgres://fixture",
+      search: "",
+      personId: "owner",
+      statelessRoot: "/unused",
+      timeoutMs: 500,
+    };
+
+    const aborted = handler.handleRequest({ ...baseRequest, id: 1, cancelled });
+    assert.equal(aborted.ok, false);
+    if (!aborted.ok) {
+      assert.equal(
+        aborted.error.code,
+        "57014",
+        "cooperative cancellation must surface PostgreSQL query_canceled 57014",
+      );
+    }
+    assert.deepEqual(
+      sessionEvents,
+      ["BEGIN", "getEntity", "readTaskIndex", "ROLLBACK"],
+      "cooperative cancellation must abort before subsequent session queries and ROLLBACK the transaction",
+    );
+    assert.equal(openedReaders, 1);
+    assert.equal(closedReaders, 0, "cooperative cancellation must keep the healthy reader warm");
+
+    // Subsequent uncancelled request reuses the exact same warm reader without respawning.
+    const freshCancelled = new Int32Array(new SharedArrayBuffer(4));
+    const resumed = handler.handleRequest({ ...baseRequest, id: 2, cancelled: freshCancelled });
+    assert.equal(resumed.ok, true);
+    assert.equal(openedReaders, 1, "warm reader must be reused after cooperative abort rollback");
+  } finally {
+    handler.closeAllReaders();
+  }
+  assert.equal(closedReaders, 1);
+});
+
+test("ranged doc-show uses omitDocumentBody and bounded content-range/content-size without loading full body", () => {
+  const observedSessionOptions: Array<{ omitDocumentBody?: boolean } | undefined> = [];
+  const fullBody = Buffer.from("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+  const blobSha = createHash("sha256").update(fullBody).digest("hex");
+  const rangeCalls: Array<{ sha256: string; offset: number; maxBytes: number }> = [];
+  let sizeCalls = 0;
+
+  const handler = createCloudQueryWorkerHandler({
+    maxReaders: 2,
+    createReader: () => {
+      let closed = false;
+      const queries = {
+        readCut: () => ({ watermark: 5, sourceRevision: 5 }),
+        readDocument: (_logicalPath: string) => ({
+          status: "ready" as const,
+          watermark: 5,
+          sourceRevision: 5,
+          document: {
+            path: "docs/large.md",
+            body: "",
+            blobSha256: blobSha,
+            size: fullBody.byteLength,
+            mediaType: "text/markdown",
+            policyId: "document/v1",
+            workspaceRevision: 5,
+            sourceRevision: 5,
+          },
+        }),
+        readDocumentHistory: () => ({ watermark: 5, sourceRevision: 5, document: null }),
+      };
+      return {
+        path: "memory:ranged-doc",
+        isClosed: () => closed,
+        close: () => {
+          closed = true;
+        },
+        executeCanonical: (op: { operation: string }) => {
+          if (op.operation === "head") return { revision: 5, opId: "op_5", eventDigest: `sha256:${"f".repeat(64)}` };
+          return null;
+        },
+        readContentBlobRange: (sha256: string, offset: number, maxBytes: number) => {
+          rangeCalls.push({ sha256, offset, maxBytes });
+          return fullBody.subarray(offset, offset + maxBytes);
+        },
+        readContentBlobSize: (sha256: string) => {
+          sizeCalls++;
+          return sha256 === blobSha ? fullBody.byteLength : null;
+        },
+        withSession: <A>(read: (q: never) => A, options?: { omitDocumentBody?: boolean }): A => {
+          observedSessionOptions.push(options);
+          return read(queries as never);
+        },
+      } as unknown as PgTaskQueryReader;
+    },
+  });
+
+  try {
+    const response = handler.handleRequest({
+      id: 1,
+      op: "query",
+      routeName: "doc-show",
+      repoId: "repo-doc",
+      scope: { tenantId: "tenant", projectId: "project", policyEpoch: 0 },
+      connectionString: "postgres://fixture",
+      search: "path=docs/large.md&offset=10&length=6",
+      personId: "owner",
+      statelessRoot: "/unused",
+      timeoutMs: 500,
+      cancelled: new Int32Array(new SharedArrayBuffer(4)),
+    });
+    assert.equal(response.ok, true, JSON.stringify(response));
+    assert.deepEqual(observedSessionOptions, [{ omitDocumentBody: true }]);
+    assert.ok(
+      rangeCalls.some((call) => call.sha256 === blobSha && call.offset === 10 && call.maxBytes === 6),
+      `expected bounded range call (offset=10, maxBytes=6), got ${JSON.stringify(rangeCalls)}`,
+    );
+    if (response.ok) {
+      const value = response.value as {
+        outcome?: string;
+        evidence?: string;
+        evidenceEncoding?: string;
+        evidenceOffset?: number;
+        evidenceSize?: number;
+        evidenceDone?: boolean;
+      };
+      assert.equal(value.outcome, "applied");
+      assert.equal(value.evidenceEncoding, "base64");
+      assert.equal(Buffer.from(value.evidence ?? "", "base64").toString("utf8"), "ABCDEF");
+      assert.equal(value.evidenceOffset, 10);
+      assert.equal(value.evidenceSize, fullBody.byteLength);
+      assert.equal(value.evidenceDone, false);
+    }
+  } finally {
+    handler.closeAllReaders();
+  }
 });

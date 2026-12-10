@@ -565,7 +565,8 @@ function startWorker(
             input.repoId,
           );
           const rows = await sessionClient.query<{ document_metadata: string | null }>(
-            `SELECT document_metadata FROM ha_projection_values
+            `SELECT COALESCE(document_metadata, ha_document_metadata_from_value(value)) AS document_metadata
+              FROM ha_projection_values
               WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND model=$4 AND owner_id='' AND entity_id=$5
               AND (cardinality($6::text[])=0 OR readers && $6::text[])`,
             [
