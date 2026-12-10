@@ -343,7 +343,7 @@ async function readRelationTargets(
   const limit = kbDocumentPageLimit(query.limit),
     after = kbDocumentCursor(query.cursor),
     rows = await client.query<{ readonly doc_id: string; readonly record_json: string }>(
-      `SELECT DISTINCT d.doc_id,d.record_json FROM ha_kb_links l
+      `SELECT DISTINCT d.doc_id COLLATE "C" AS doc_id, d.record_json FROM ha_kb_links l
        JOIN ha_kb_documents d ON d.tenant_id=l.tenant_id AND d.project_id=l.project_id
          AND d.policy_epoch=l.policy_epoch AND d.doc_id=l.source_doc_id
        WHERE l.tenant_id=$1 AND l.project_id=$2 AND l.policy_epoch=$3
@@ -353,7 +353,7 @@ async function readRelationTargets(
          AND ((cardinality($7::text[])=0 AND cardinality($8::text[])=0)
            OR l.target_doc_id=ANY($7::text[]) OR l.target_ref=ANY($8::text[]))
          AND d.doc_id COLLATE "C" > $9
-       ORDER BY d.doc_id COLLATE "C" LIMIT $10`,
+       ORDER BY doc_id LIMIT $10`,
       [
         scope.tenantId,
         scope.projectId,
