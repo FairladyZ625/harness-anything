@@ -479,7 +479,14 @@ test("a query-only store resolves applied receipts from events in its accepted s
     receipt = attachReceiptAcceptance(
       { outcome: "applied", opId: event.opId },
       {
-        readCommandOutcome: () => null,
+        readCommandOutcome: () => ({
+          opId: event.opId,
+          status: "accepted_durable",
+          firstRevision: null,
+          lastRevision: null,
+          recordedAt: event.occurredAt,
+          memberOpIds: [event.opId],
+        }),
         readEvent: () => event,
         publication: () => ({ cut }),
         ledgerMetadata: () => ({ repoId: "repo", generation: 3, revision: 2, storage: "sqlite" }),
