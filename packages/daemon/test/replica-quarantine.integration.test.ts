@@ -1,6 +1,6 @@
 // harness-test-tier: integration
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -10,6 +10,7 @@ import { runWalReceiver } from "../src/daemon-host/fleet/walreceiver.ts";
 import { fleetEdgeConfigPath, writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
 import { openRepoCellProxy } from "../src/daemon-host/repo-cell-proxy.ts";
 import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
 import {
   clearReplicaQuarantine,
   collectExpiredQuarantinedReplica,
@@ -24,7 +25,7 @@ const repoId = "replica-quarantine-repo";
 
 test("quarantine locks reads durably, retains the generation through TTL, and leaves explicit revoke immediate", async (t) => {
   const root = mkdtempSync(path.join(tmpdir(), "ha-replica-quarantine-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeTempRepository(root));
   const generationId = "generation-1";
   const generationDir = path.join(root, "generations", generationId);
   const metadata = {
@@ -88,7 +89,7 @@ test("quarantine locks reads durably, retains the generation through TTL, and le
 
 test("an accepted recovery handshake clears quarantine and advertises the same WAL position without basebackup", async (t) => {
   const directory = mkdtempSync(path.join(tmpdir(), "ha-quarantine-recovery-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  t.after(() => removeTempRepository(directory));
   const position: ReplicationPosition = { history: "b".repeat(64), sequence: 19, revision: 12 };
   let recoveryPosition: ReplicationPosition | null = null;
   let basebackupCount = 0;
@@ -159,7 +160,7 @@ test("repo-cell proxy rejects direct edge replica reads while the durable quaran
     userRoot = path.join(root, "user"),
     viewRoot = path.join(root, "views"),
     viewDir = path.join(viewRoot, "repos", repoId, "views", "node-one");
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => removeTempRepository(root));
   mkdirSync(path.join(root, "repo", "harness"), { recursive: true });
   mkdirSync(viewDir, { recursive: true });
   writeFleetEdgeConfig(userRoot, repoId, {
