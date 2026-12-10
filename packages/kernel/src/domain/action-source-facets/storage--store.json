@@ -68,12 +68,6 @@
         "order": 145
       },
       {
-        "candidateId": "action:packages/storage:packages/storage/src/store/generation-three-upgrade-snapshot.ts#streamCopyAndHash.chunks:891cf706fc2f3e7e9e9d4577001c173f",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "node:crypto Hash.update"
-      },
-      {
         "candidateId": "action:packages/storage:packages/storage/src/store/ledger-backup-retention.ts#applyLedgerBackupRetention.removeOne:8b9d0075d5cf9781e7d5a2e0fee60a30",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -448,6 +442,11 @@
         "route": "repository-read",
         "role": "support",
         "order": 102
+      },
+      {
+        "candidateId": "action:packages/storage:packages/storage/src/store/generation-three-upgrade-snapshot.ts#streamCopyAndHash.chunks:891cf706fc2f3e7e9e9d4577001c173f",
+        "route": "repository-read",
+        "role": "support"
       },
       {
         "candidateId": "action:packages/storage:packages/storage/src/store/git-follower-index.ts#gitBlobOid:70dfa0cd572587a4158a30f122c96156",
