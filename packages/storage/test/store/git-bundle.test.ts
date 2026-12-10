@@ -194,3 +194,137 @@ test("createIncrementalGitBundle and unbundleGitBundleToRef enforce ref isolatio
   assert.equal(git(center, "rev-parse", `refs/harness/delivery/merge/${mergeSha}`), mergeSha);
   assert.equal(git(center, "rev-parse", "refs/heads/main"), baseSha);
 });
+
+test("merge bundle accepts an already-landed mainline merge and rejects a side-branch back-merge", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-git-bundle-mainline-"));
+  t.after(() => removeTempRepository(root));
+  const { repo: edge, git, env } = initGitRepo(root, "edge");
+  const baseSha = git(edge, "rev-parse", "HEAD");
+  const center = path.join(root, "center");
+  git(root, "clone", "--no-local", edge, center);
+  git(center, "config", "user.name", "Center Test");
+  git(center, "config", "user.email", "center-test@example.invalid");
+
+  git(edge, "checkout", "-b", "feature");
+  writeFileSync(path.join(edge, "feature.txt"), "feature content\n");
+  git(edge, "add", "feature.txt");
+  git(edge, "commit", "-qm", "feature change");
+  const featureSha = git(edge, "rev-parse", "HEAD");
+  git(edge, "checkout", "main");
+  writeFileSync(path.join(edge, "main.txt"), "mainline change\n");
+  git(edge, "add", "main.txt");
+  git(edge, "commit", "-qm", "mainline change");
+  const mainlineSha = git(edge, "rev-parse", "HEAD");
+
+  git(edge, "checkout", "feature");
+  execFileSync("git", ["-C", edge, "merge", "--no-ff", "-m", "side-branch back-merge", "main"], {
+    env,
+    stdio: "pipe",
+  });
+  const backMergeSha = git(edge, "rev-parse", "HEAD");
+
+  git(edge, "checkout", "main");
+  execFileSync("git", ["-C", edge, "merge", "--no-ff", "-m", "Merge feature", "feature"], {
+    env,
+    stdio: "pipe",
+  });
+  const mergeSha = git(edge, "rev-parse", "HEAD");
+  const mergeBundle = path.join(root, "merge.bundle");
+  await createIncrementalGitBundle({
+    repoRoot: edge,
+    headCommit: mergeSha,
+    outputPath: mergeBundle,
+    maxBytes: 1024 * 1024,
+    excludeCommits: [baseSha],
+  });
+
+  await unbundleGitBundleToRef({
+    repoRoot: center,
+    bundlePath: mergeBundle,
+    expectedCommitSha: mergeSha,
+    targetRef: `refs/harness/delivery/merge/${mergeSha}`,
+    maxBytes: 1024 * 1024,
+    deliveryBaselineSha: baseSha,
+  });
+  git(center, "update-ref", "refs/heads/main-at-merge", mergeSha);
+  await t.test("targetBaseRef equal to expected merge is accepted", async () => {
+    await unbundleGitBundleToRef({
+      repoRoot: center,
+      bundlePath: mergeBundle,
+      expectedCommitSha: mergeSha,
+      targetRef: `refs/harness/delivery/merge-equal/${mergeSha}`,
+      maxBytes: 1024 * 1024,
+      deliveryBaselineSha: baseSha,
+      requireMergeCommit: true,
+      targetBaseRef: "refs/heads/main-at-merge",
+    });
+  });
+
+  git(edge, "checkout", "main");
+  writeFileSync(path.join(edge, "follow-up.txt"), "later mainline commit\n");
+  git(edge, "add", "follow-up.txt");
+  git(edge, "commit", "-qm", "follow-up mainline commit");
+  const aheadSha = git(edge, "rev-parse", "HEAD");
+  const aheadBundle = path.join(root, "ahead.bundle");
+  await createIncrementalGitBundle({
+    repoRoot: edge,
+    headCommit: aheadSha,
+    outputPath: aheadBundle,
+    maxBytes: 1024 * 1024,
+    excludeCommits: [baseSha],
+  });
+  await unbundleGitBundleToRef({
+    repoRoot: center,
+    bundlePath: aheadBundle,
+    expectedCommitSha: aheadSha,
+    targetRef: "refs/harness/delivery/ahead-object",
+    maxBytes: 1024 * 1024,
+    deliveryBaselineSha: baseSha,
+  });
+  git(center, "update-ref", "refs/heads/main-ahead", aheadSha);
+  await t.test("targetBaseRef ahead of expected merge on first parent is accepted", async () => {
+    await unbundleGitBundleToRef({
+      repoRoot: center,
+      bundlePath: mergeBundle,
+      expectedCommitSha: mergeSha,
+      targetRef: `refs/harness/delivery/merge-ahead/${mergeSha}`,
+      maxBytes: 1024 * 1024,
+      deliveryBaselineSha: baseSha,
+      requireMergeCommit: true,
+      targetBaseRef: "refs/heads/main-ahead",
+    });
+  });
+
+  const backMergeBundle = path.join(root, "side-back-merge.bundle");
+  await createIncrementalGitBundle({
+    repoRoot: edge,
+    headCommit: backMergeSha,
+    outputPath: backMergeBundle,
+    maxBytes: 1024 * 1024,
+    excludeCommits: [baseSha],
+  });
+  await t.test("side-branch back-merge reachable only through second parent is rejected", async () => {
+    assert.equal(git(edge, "merge-base", "--is-ancestor", backMergeSha, aheadSha), "");
+    assert.equal(
+      git(edge, "rev-list", "--first-parent", `${featureSha}..${aheadSha}`).split(/\r?\n/u).includes(backMergeSha),
+      false,
+    );
+    await assert.rejects(
+      unbundleGitBundleToRef({
+        repoRoot: center,
+        bundlePath: backMergeBundle,
+        expectedCommitSha: backMergeSha,
+        targetRef: `refs/harness/delivery/side-back-merge/${backMergeSha}`,
+        maxBytes: 1024 * 1024,
+        deliveryBaselineSha: baseSha,
+        requireMergeCommit: true,
+        targetBaseRef: "refs/heads/main-ahead",
+      }),
+      (error: unknown) => error instanceof GitBundleError && error.code === "bundle_ancestry_invalid",
+    );
+  });
+
+  assert.equal(git(edge, "rev-parse", `${mergeSha}^1`), mainlineSha);
+  assert.equal(git(center, "rev-parse", "refs/heads/main-at-merge"), mergeSha);
+  assert.equal(git(center, "rev-parse", "refs/heads/main-ahead"), aheadSha);
+});

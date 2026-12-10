@@ -1,5 +1,4 @@
 // harness-test-tier: integration
-import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -14,7 +13,7 @@ import { createRuntimeCallbackRelay } from "../src/daemon-host/runtime-callback-
 import { authenticateRuntimeExecutionCredential } from "../src/daemon-host/runtime-execution-credential.ts";
 import { dispatchStreamPath } from "../src/daemon-host/dispatch-stream.ts";
 import { registerBootstrappedDaemonRepo } from "./repo-settings.fixture.ts";
-import { serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
+import { IdentitySessionPort, serveKeycloak, signInAt } from "./keycloak.fixtures.ts";
 import { initIngressRepo, spawnCli } from "./fixtures/runtime-ingress.ts";
 import { writeProviderExecutable } from "./fixtures/runtime-stub.ts";
 import { realizedTaskPlan } from "../../../tools/fixtures/task-plan.mjs";
@@ -197,17 +196,7 @@ test(
     assert.equal(nested.outcome, "running", JSON.stringify(nested));
     assert.equal(launches.length, 2, "the same daemon must receive the detached child dispatch");
     const child = await authenticateRuntimeExecutionCredential(
-      {
-        provider: new KeycloakPolicyAdapter({
-          url: realm.url,
-          realm: "harness",
-          resourceServerClientId: "harness-center",
-        }),
-        url: realm.url,
-        realm: "harness",
-        clientId: "harness-center",
-        accessToken: "center-token",
-      },
+      await IdentitySessionPort(userRoot).center(),
       launches[1]!.prepared.env.HARNESS_EXECUTION_CREDENTIAL!,
     );
     assert.equal(child.personId, "spawner");
@@ -247,19 +236,14 @@ test(
     signInAt(userRoot, "spawner");
     const clients = (await (
       await fetch(`${realm.url}/admin/realms/harness/clients?clientId=harness-execution-${spawned.dispatchId}`)
-    ).json()) as { id: string; attributes: { harness_execution: string } }[];
-    await fetch(`${realm.url}/admin/realms/harness/clients/${clients[0]!.id}`, {
-      method: "PUT",
-      body: JSON.stringify({
-        attributes: {
-          harness_execution: JSON.stringify({
-            ...JSON.parse(clients[0]!.attributes.harness_execution),
-            expiresAt: new Date(Date.now() - 1).toISOString(),
-          }),
-        },
-      }),
-    });
-    assert.equal((await cli(["task", "list"])).code, "execution_credential_rejected");
+    ).json()) as { id: string }[];
+    assert.equal(clients.length, 0, "local capability token dispatch must not create a Keycloak OAuth2 client");
+    const originalCredential = String(env.HARNESS_EXECUTION_CREDENTIAL ?? "");
+    const tamperedCredential = originalCredential.slice(0, -1) + (originalCredential.endsWith("A") ? "B" : "A");
+    assert.equal(
+      (await cli(["task", "list"], { ...direct, HARNESS_EXECUTION_CREDENTIAL: tamperedCredential })).code,
+      "execution_credential_rejected",
+    );
     assert.ok(
       !readFileSync(dispatchStreamPath(root, String(spawned.dispatchId)), "utf8").includes(
         env.HARNESS_EXECUTION_CREDENTIAL!,

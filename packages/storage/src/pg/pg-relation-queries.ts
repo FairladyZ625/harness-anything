@@ -190,6 +190,7 @@ export interface PgRelationQuery {
   readonly state?: string;
   readonly direction?: string;
   readonly ownerRef?: string;
+  readonly sourceOwnerPersonId?: string;
   readonly updatedAfter?: string;
   readonly updatedBefore?: string;
   readonly afterRelationId?: string;
@@ -219,6 +220,7 @@ export async function readVersionedRelationsInTransaction(
     query.relationId === undefined &&
     query.relationIds === undefined &&
     query.ownerRef === undefined &&
+    query.sourceOwnerPersonId === undefined &&
     query.entity === undefined &&
     query.direction === undefined &&
     query.freshness === undefined &&
@@ -310,6 +312,22 @@ export async function readVersionedRelationsInTransaction(
     } else {
       where.push(`source_ref=$${values.length}`);
     }
+  }
+  // One visible owner probe per candidate edge, before LIMIT: other people's edges never fill the page.
+  if (query.sourceOwnerPersonId !== undefined) {
+    values.push(query.sourceOwnerPersonId);
+    const owner = values.length,
+      visible = (alias: string) =>
+        `${alias}.tenant_id=$1 AND ${alias}.project_id=$2 AND ${alias}.policy_epoch=$3
+          AND (cardinality($4::text[])=0 OR ${alias}.readers && $4::text[])`;
+    where.push(`(EXISTS (SELECT 1 FROM ha_task_snapshots owner_task WHERE ${visible("owner_task")}
+        AND source_ref COLLATE "C" >= 'task/' AND source_ref COLLATE "C" < 'task0'
+        AND owner_task.task_id=substr(source_ref, 6)
+        AND owner_task.snapshot #>> '{task,createdBy,principal,personId}'=$${owner})
+      OR EXISTS (SELECT 1 FROM ha_decisions owner_decision WHERE ${visible("owner_decision")}
+        AND source_ref COLLATE "C" >= 'decision/' AND source_ref COLLATE "C" < 'decision0'
+        AND owner_decision.decision_id=substr(source_ref, 10)
+        AND owner_decision.value #>> '{proposer,principal,personId}'=$${owner}))`);
   }
   for (const [value, expression, comparison] of [
     [query.relationId, "relation_id", "="],

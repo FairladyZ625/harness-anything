@@ -17,7 +17,13 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { consumeKnownError } from "@harness-anything/kernel";
+import {
+  consumeKnownError,
+  stableStringify,
+  type AuthorizationProvider,
+  type RuntimeExecutionPrincipal,
+} from "@harness-anything/kernel";
+import { centerCredentialFor, createAuthorizationProvider } from "./authorization-provider.ts";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import type { RepoCellAttachProgress, RepoCellBinding, RepoCellStatus } from "./repo-cell-types.ts";
 import {
@@ -162,7 +168,8 @@ export async function openWriterSupervisor(
     fleetBackupTraces = new Map<
       string,
       { readonly publish: (message: RepoWriterFleetBaseBackupTraceV1) => void; span?: { repoId: string | null } }
-    >();
+    >(),
+    fallbackExecutionProviders = new Map<string, AuthorizationProvider>();
 
   const publishMetricsStatus = (): void => {
     if (!options.onMetricsStatus) return;
@@ -815,10 +822,40 @@ export async function openWriterSupervisor(
         return session;
       }
       case "authorizationCenter": {
+        const op =
+          call.payload !== null && typeof call.payload === "object" && "operation" in call.payload
+            ? (call.payload as
+                | { readonly operation: "issue"; readonly principal: RuntimeExecutionPrincipal }
+                | { readonly operation: "authenticate"; readonly credential: string }
+                | {
+                    readonly operation: "read";
+                    readonly dispatchId: string;
+                    readonly options?: { readonly hostSettlement?: boolean };
+                  })
+            : null;
         const { provider: _provider, ...credential } = await input.authorizationCenter!(
-          call.payload === null ? undefined : (call.payload as string),
+          typeof call.payload === "string" ? call.payload : undefined,
         );
-        return credential;
+        if (!op) return credential;
+        let provider: AuthorizationProvider | undefined = _provider;
+        if (!provider) {
+          const { accessToken: _accessToken, ...authorityConfig } = centerCredentialFor(credential);
+          const providerKey = stableStringify(authorityConfig);
+          provider = fallbackExecutionProviders.get(providerKey);
+          if (!provider) {
+            provider = createAuthorizationProvider({
+              ...authorityConfig,
+              resourceServerClientId: "harness-center",
+            });
+            fallbackExecutionProviders.set(providerKey, provider);
+          }
+        }
+        if (op.operation === "issue") return provider.issueExecutionCredential(credential.accessToken, op.principal);
+        if (op.operation === "authenticate")
+          return provider.authenticateExecutionCredential(credential.accessToken, op.credential);
+        if (op.operation === "read")
+          return provider.readExecutionPrincipal(credential.accessToken, op.dispatchId, op.options);
+        throw new Error("Unsupported execution credential operation.");
       }
       case "cloudRuntimeRequest": {
         const [hostId, method, params] = call.payload as Parameters<

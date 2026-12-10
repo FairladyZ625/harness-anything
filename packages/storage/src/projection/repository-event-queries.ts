@@ -267,6 +267,25 @@ const SCHEDULE_EVENTS_BY_ID_SQL = [
   "AND entity_id = ?",
   "ORDER BY workspace_revision",
 ].join(" ");
+const SCHEDULE_HEALTH_EVENTS_SQL = `WITH ranked AS (
+  SELECT workspace_revision,
+         ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY workspace_revision DESC) AS schedule_order
+  FROM event_index
+  WHERE event_schema='schedule-event/v1'
+    AND event_type IN ('schedule_occurrence_claimed','schedule_occurrence_dispatched',
+      'schedule_dispatch_failed','schedule_run_settled','schedule_occurrences_missed')
+)
+SELECT workspace_revision FROM ranked WHERE schedule_order <= ? ORDER BY workspace_revision`;
+const SCHEDULE_HEALTH_EVENTS_BY_ID_SQL = `WITH ranked AS (
+  SELECT workspace_revision,
+         ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY workspace_revision DESC) AS schedule_order
+  FROM event_index
+  WHERE event_schema='schedule-event/v1'
+    AND entity_id = ?
+    AND event_type IN ('schedule_occurrence_claimed','schedule_occurrence_dispatched',
+      'schedule_dispatch_failed','schedule_run_settled','schedule_occurrences_missed')
+)
+SELECT workspace_revision FROM ranked WHERE schedule_order <= ? ORDER BY workspace_revision`;
 
 type RevisionRow = Readonly<{ readonly workspace_revision: number; readonly dispatch_id?: string | null }>;
 
@@ -314,6 +333,7 @@ export function repositoryEventQueries(
   | "readRuntimeDispatchesByDecision"
   | "readRuntimeDispatchesByDecisions"
   | "readRuntimeDispatchPage"
+  | "readRuntimeDispatchAgentTaskEdges"
   | "readRuntimeDispatchesByMember"
   | "readRuntimeSessionEvents"
   | "readRuntimeSessionEventsByType"
@@ -742,6 +762,35 @@ export function repositoryEventQueries(
           );
         return { rows, truncated: raw.length > limit, sessions };
       }),
+    readRuntimeDispatchAgentTaskEdges: () =>
+      withDb((db) =>
+        queryRows<{
+          readonly dispatch_id: string;
+          readonly payload_task_id: string;
+          readonly agent_id: string;
+          readonly dispatch_activity_at: string;
+        }>(
+          db,
+          `WITH ranked AS (
+             SELECT dispatch_id, payload_task_id, agent_id, dispatch_activity_at,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY agent_id, payload_task_id
+                      ORDER BY dispatch_activity_at ASC, dispatch_id ASC
+                    ) AS pair_order
+             FROM event_index
+             WHERE event_schema='agent-runtime-event/v1'
+               AND event_type='runtime_dispatch_requested'
+               AND agent_id IS NOT NULL AND payload_task_id IS NOT NULL
+           )
+           SELECT dispatch_id, payload_task_id, agent_id, dispatch_activity_at
+           FROM ranked WHERE pair_order=1`,
+        ).map((row) => ({
+          dispatchId: row.dispatch_id,
+          taskId: row.payload_task_id,
+          agentId: row.agent_id,
+          startedAt: row.dispatch_activity_at,
+        })),
+      ),
     readRuntimeSessionEvents: (runtimeSessionIdValue, afterRevision, limit) =>
       withDb((db) => {
         if (!validateStorageReadWindow(limit, undefined, afterRevision))
@@ -848,12 +897,24 @@ export function repositoryEventQueries(
           .filter((event): event is AgentRuntimeEventV1 => isAgentRuntimeEvent(event))
           .map((event) => (event.type === "runtime_dispatch_requested" ? publicRuntimeDispatch(event) : event));
       }),
-    readScheduleEvents: (scheduleId) =>
+    readScheduleEvents: (scheduleId, limitPerSchedule) =>
       withRead((db, cut) => {
         const rows = queryRows<RevisionRow>(
           db,
-          scheduleId === undefined ? SCHEDULE_EVENTS_SQL : SCHEDULE_EVENTS_BY_ID_SQL,
-          ...(scheduleId === undefined ? [] : [scheduleId]),
+          limitPerSchedule !== undefined
+            ? scheduleId === undefined
+              ? SCHEDULE_HEALTH_EVENTS_SQL
+              : SCHEDULE_HEALTH_EVENTS_BY_ID_SQL
+            : scheduleId === undefined
+              ? SCHEDULE_EVENTS_SQL
+              : SCHEDULE_EVENTS_BY_ID_SQL,
+          ...(limitPerSchedule !== undefined
+            ? scheduleId === undefined
+              ? [limitPerSchedule]
+              : [scheduleId, limitPerSchedule]
+            : scheduleId === undefined
+              ? []
+              : [scheduleId]),
         );
         return {
           status: cut.status,

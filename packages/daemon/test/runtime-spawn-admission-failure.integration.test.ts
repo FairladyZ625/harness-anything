@@ -12,6 +12,7 @@ import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-p
 import { runtimeDispatchIdentity } from "../src/daemon-host/task-dispatch-recovery.ts";
 import { makeRuntimeSpawner } from "../src/daemon-host/runtime-spawner.ts";
 import { definition, installation, initIngressRepo } from "./fixtures/runtime-ingress.ts";
+import { KeycloakPolicyAdapter } from "@harness-anything/authorization/keycloak";
 import { policyTestRealm, withPolicyGroup } from "./keycloak-policy.fixtures.ts";
 import { openBootstrappedRepoCell, waitForFixturePublication } from "./repo-settings.fixture.ts";
 import { removeTempRepository } from "../../../tools/fixtures/remove-temp-repository.ts";
@@ -32,28 +33,31 @@ for (const taskBound of [false, true])
       let injected = false,
         launches = 0,
         claimReleases = 0;
-      const fetch = policyTestRealm.keycloak.fetch;
-      t.mock.method(policyTestRealm.keycloak, "fetch", async (input, init) => {
-        const url = new URL(String(input));
-        if (
-          fault === "credential issuance" &&
-          !injected &&
-          init?.method === "POST" &&
-          url.pathname.endsWith("/clients") &&
-          typeof init.body === "string" &&
-          String(JSON.parse(init.body).clientId).startsWith("harness-execution-")
+      const issueOriginal = KeycloakPolicyAdapter.prototype.issueExecutionCredential;
+      t.mock.method(
+        KeycloakPolicyAdapter.prototype,
+        "issueExecutionCredential",
+        async function (
+          this: KeycloakPolicyAdapter,
+          token: string,
+          principal: Parameters<KeycloakPolicyAdapter["issueExecutionCredential"]>[1],
         ) {
-          assert.ok(
-            makeTaskEventReader({ rootDir: root, repoId })
-              .read()
-              .events.some((e) => e.type === "runtime_dispatch_requested"),
-            "identity failure occurs after the center accepts admission",
-          );
-          injected = true;
-          return new Response(JSON.stringify({ error: "injected_execution_issuance_failure" }), { status: 503 });
-        }
-        return fetch(input, init);
-      });
+          if (fault === "credential issuance" && !injected) {
+            assert.ok(
+              makeTaskEventReader({ rootDir: root, repoId })
+                .read()
+                .events.some((e) => e.type === "runtime_dispatch_requested"),
+              "identity failure occurs after the center accepts admission",
+            );
+            injected = true;
+            throw Object.assign(new Error("injected_execution_issuance_failure"), {
+              code: "keycloak_admin_rejected",
+              status: 503,
+            });
+          }
+          return issueOriginal.call(this, token, principal);
+        },
+      );
       initIngressRepo(root, 0);
       const cell = await openBootstrappedRepoCell({
         repoId: workspaceId(repoId),
@@ -297,19 +301,25 @@ for (const sameOperation of [true, false])
     );
     assert.equal(bound.outcome, "applied", JSON.stringify(bound));
     let injected = false;
-    const fetch = policyTestRealm.keycloak.fetch;
-    t.mock.method(policyTestRealm.keycloak, "fetch", async (input, init) => {
-      if (
-        init?.method === "POST" &&
-        new URL(String(input)).pathname.endsWith("/clients") &&
-        typeof init.body === "string" &&
-        String(JSON.parse(init.body).clientId).startsWith("harness-execution-")
+    const issueOriginal = KeycloakPolicyAdapter.prototype.issueExecutionCredential;
+    t.mock.method(
+      KeycloakPolicyAdapter.prototype,
+      "issueExecutionCredential",
+      async function (
+        this: KeycloakPolicyAdapter,
+        token: string,
+        principal: Parameters<KeycloakPolicyAdapter["issueExecutionCredential"]>[1],
       ) {
-        injected = true;
-        return new Response(JSON.stringify({ error: "injected_execution_issuance_failure" }), { status: 503 });
-      }
-      return fetch(input, init);
-    });
+        if (!injected) {
+          injected = true;
+          throw Object.assign(new Error("injected_execution_issuance_failure"), {
+            code: "keycloak_admin_rejected",
+            status: 503,
+          });
+        }
+        return issueOriginal.call(this, token, principal);
+      },
+    );
     await assert.rejects(ingress(sameOperation ? "first-admission" : "another-admission"));
     assert.equal(injected, true);
     const events = makeTaskEventReader({ rootDir: root, repoId }).read().events;

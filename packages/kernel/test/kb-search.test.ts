@@ -127,7 +127,7 @@ test("isKbDocumentAllowedForPrincipals enforces fail-closed pre-filter ACL seman
 });
 
 test("prepareKbSearchText keeps non-CJK verbatim, splits CJK/Latin boundaries, and emits bigrams only for L >= 2", () => {
-  assert.equal(KB_DOCUMENT_MODEL_VERSION, 3);
+  assert.equal(KB_DOCUMENT_MODEL_VERSION, 4);
   const latin = "Zerochunking_v2 café-bar/path/file.ts";
   assert.equal(prepareKbSearchText(latin), latin);
   assert.deepEqual(tokenizeKbQueryTerms(latin), ["zerochunking", "v2", "cafe", "bar", "path", "file", "ts"]);

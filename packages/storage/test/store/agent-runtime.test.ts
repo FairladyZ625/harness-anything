@@ -827,6 +827,20 @@ test("runtime dispatch history supports keyed reads and done-driven startedAt pa
     );
     assert.equal(projection.countRuntimeDispatchesByAgent("agent-history"), 2);
     assert.equal(projection.countRuntimeDispatchesByAgent("missing-agent"), 0);
+    assert.deepEqual(projection.readRuntimeDispatchAgentTaskEdges(), [
+      {
+        dispatchId: "dispatch_history_1",
+        taskId: "task-history",
+        agentId: "agent-history",
+        startedAt: "2026-09-01T00:00:00.000Z",
+      },
+      {
+        dispatchId: "dispatch_unstarted",
+        taskId: "task-history-unstarted",
+        agentId: "agent-unstarted",
+        startedAt: "2026-09-03T00:00:00.000Z",
+      },
+    ]);
     for (const keyed of [
       projection.readRuntimeDispatchesByTaskIds(["task-history"]),
       projection.readLatestRuntimeDispatchesByTaskIds(["task-history"]),

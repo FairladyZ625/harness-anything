@@ -3,7 +3,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { Worker } from "node:worker_threads";
 import { canonicalCommitClient } from "./canonical-commit-client.ts";
-import { consumeKnownError } from "@harness-anything/kernel";
+import {
+  consumeKnownError,
+  type AuthorizationProvider,
+  type RuntimeExecutionPrincipal,
+} from "@harness-anything/kernel";
 import { fleetBaseBackupTrace, withProjectionSqlHeartbeat, withStorageWriteRequest } from "@harness-anything/storage";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import { openRepoWriterCell } from "./repo-cell-open.ts";
@@ -280,11 +284,15 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
                     >
                   ).then((data) => ({
                     ...data,
-                    provider: createAuthorizationProvider(
-                      { ...centerCredentialFor(data), resourceServerClientId: "harness-center" },
-                      undefined,
-                      async (token) =>
-                        ((await asyncCapability("authorizationCenter", token)) as { accessToken: string }).accessToken,
+                    provider: wrapHostExecutionCredentialProvider(
+                      createAuthorizationProvider(
+                        { ...centerCredentialFor(data), resourceServerClientId: "harness-center" },
+                        undefined,
+                        async (token) =>
+                          ((await asyncCapability("authorizationCenter", token)) as { accessToken: string })
+                            .accessToken,
+                      ),
+                      (payload) => asyncCapability("authorizationCenter", payload),
                     ),
                   })),
               }
@@ -827,6 +835,37 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     };
   }
 
+  /** Delegate execution capability signing/verification/reads to the host's single authority. */
+  function wrapHostExecutionCredentialProvider(
+    provider: AuthorizationProvider,
+    callHost: (payload: unknown) => Promise<unknown>,
+  ): AuthorizationProvider {
+    const issueExecutionCredential: AuthorizationProvider["issueExecutionCredential"] = (_accessToken, principal) =>
+      callHost({ operation: "issue", principal }) as Promise<string>;
+    const authenticateExecutionCredential: AuthorizationProvider["authenticateExecutionCredential"] = (
+      _accessToken,
+      credential,
+    ) => callHost({ operation: "authenticate", credential }) as Promise<RuntimeExecutionPrincipal>;
+    const readExecutionPrincipal: AuthorizationProvider["readExecutionPrincipal"] = (
+      _accessToken,
+      dispatchId,
+      options,
+    ) => callHost({ operation: "read", dispatchId, options }) as Promise<RuntimeExecutionPrincipal>;
+    const withFetchPort: AuthorizationProvider["withFetchPort"] = provider.withFetchPort
+      ? (fetchPort) => wrapHostExecutionCredentialProvider(provider.withFetchPort!(fetchPort), callHost)
+      : undefined;
+    return new Proxy(provider, {
+      get(target, prop) {
+        if (prop === "issueExecutionCredential") return issueExecutionCredential;
+        if (prop === "authenticateExecutionCredential") return authenticateExecutionCredential;
+        if (prop === "readExecutionPrincipal") return readExecutionPrincipal;
+        if (prop === "withFetchPort") return withFetchPort;
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  }
+
   /** Recreate the provider after a capability crosses the worker boundary as plain data. */
   async function reviveCenterCredential(
     credential: Promise<Omit<Awaited<ReturnType<NonNullable<RepoCellOpenInput["authorizationCenter"]>>>, "provider">>,
@@ -837,10 +876,13 @@ export function connectRepoWriterHost(worker: Worker, bootstrap: RepoWriterBoots
     const data = await credential;
     return {
       ...data,
-      provider: createAuthorizationProvider(
-        { ...centerCredentialFor(data), resourceServerClientId: "harness-center" },
-        undefined,
-        async (token) => (await refresh(token)).accessToken,
+      provider: wrapHostExecutionCredentialProvider(
+        createAuthorizationProvider(
+          { ...centerCredentialFor(data), resourceServerClientId: "harness-center" },
+          undefined,
+          async (token) => (await refresh(token)).accessToken,
+        ),
+        (payload) => refresh(payload as never),
       ),
     };
   }

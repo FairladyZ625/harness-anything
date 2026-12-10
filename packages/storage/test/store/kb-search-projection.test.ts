@@ -348,7 +348,7 @@ test("LocalKbFtsIndex syncs incrementally without rebuilding unchanged documents
           domain: "notes",
           tags: ["local"],
           status: "active" as const,
-          relations: [],
+          relations: id === "doc_inc_1" ? [{ type: "references" as const, target: "doc_inc_0" }] : [],
           outline: [{ heading: title, level: 1 as const, startLine: 1, endLine: 3, slug: "h1" }],
         },
         source: { filename: "source.md", mediaType: "text/markdown", sha256: "a".repeat(64), byteLength: view.length },
@@ -389,6 +389,10 @@ test("LocalKbFtsIndex syncs incrementally without rebuilding unchanged documents
     assert.deepEqual(
       hits.map((h) => h.bundle.docId),
       ["doc_inc_0"],
+    );
+    assert.deepEqual(
+      index.readRelatedBundles({ targetDocIds: ["doc_inc_0"] }).map(({ docId }) => docId),
+      ["doc_inc_1"],
     );
   } finally {
     index.close();

@@ -185,6 +185,9 @@ export interface TaskProjectionListQuery {
   readonly parentTaskId?: string | null;
   /** Root, all descendants and its ancestor chain at the same projection cut. */
   readonly scopeRootTaskId?: string;
+  /** `readTaskIndex` only: these roots and all of their descendants (any package disposition) at one
+   *  projection cut, in one batched read rather than one subtree read per root. No ancestors. */
+  readonly subtreeRootTaskIds?: readonly string[];
   readonly workKind?: string;
   readonly riskTier?: string;
   readonly urgency?: string;
@@ -218,6 +221,12 @@ export interface TaskRelationQuery {
   readonly relationType?: string;
   readonly state?: string;
   readonly ownerRef?: string;
+  /**
+   * Only edges whose source entity belongs to this person: a `task/<id>` source created by them or
+   * a `decision/<id>` source they proposed. Evaluated before the page limit, so one person's page
+   * is never filled (and starved) by other people's edges.
+   */
+  readonly sourceOwnerPersonId?: string;
   readonly freshness?: RelationFreshness;
   readonly updatedAfter?: string;
   readonly updatedBefore?: string;

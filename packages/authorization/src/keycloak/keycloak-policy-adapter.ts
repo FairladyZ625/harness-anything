@@ -37,11 +37,17 @@ import type {
   RuntimeExecutionPrincipal,
 } from "@harness-anything/kernel";
 import { keycloakLoginAttributes, keycloakLoginMappers } from "./keycloak-login-client.ts";
+import { KeycloakAuthorityRuntime } from "./authority-runtime.ts";
+import { BoundedTtlCache, tokenDigest } from "./bounded-cache.ts";
+import { isCompactJws } from "./local-jwks-verifier.ts";
+import type { ExecutionFenceSnapshot } from "./execution-capability-token.ts";
 
 export interface KeycloakPolicyAdapterConfig {
   readonly url: string;
   readonly realm: string;
   readonly resourceServerClientId: string;
+  /** External realm issuer when managed Keycloak mints tokens under a TLS listener distinct from loopback `url`. */
+  readonly issuer?: string;
   /** Audit hook for the one-time legacy realm-role migration. */
   readonly onLegacyRoleMigration?: (receipt: KeycloakLegacyRoleMigrationReceipt) => void | Promise<void>;
 }
@@ -143,22 +149,50 @@ const grantUsersPrefix = "grant-users:",
   customGroupAttribute = "harness_policy_group",
   groupScopesAttribute = "harness_scopes";
 
-interface PolicyReadCache {
-  clientUuid?: string;
-  readonly userIds: Map<string, string>;
-  readonly resourceIds: Map<string, string>;
-  readonly userTokenValidity: Map<string, { readonly personId: string; readonly expiresAt: number }>;
-}
-
-const policyReadCaches = new WeakMap<FetchPort, Map<string, PolicyReadCache>>();
-
 /** The scope grammar every compiled Artifact kind projects (the registry may be process-local). */
 const artifactActionScopePattern = /^entity-kind\/KND-[0-9a-f]{32}\/(?:import|update|archive|delete)$/u;
 
-/** Accepted Artifact scope inventory per fetch authority, shared by every adapter for that authority. */
-const artifactScopesByFetch = new WeakMap<object, Map<string, readonly string[]>>();
-const artifactScopeKey = (config: KeycloakPolicyAdapterConfig): string =>
-  `${config.url}\0${config.realm}\0${config.resourceServerClientId}`;
+interface BoundedDirectoryNamespace {
+  clientUuid?: string;
+  readonly userIds: BoundedTtlCache<string, string>;
+  readonly resourceIds: BoundedTtlCache<string, string>;
+  artifactScopes: readonly string[];
+}
+
+/**
+ * Bounded directory-UUID lookup cache scoped strictly to caller-provided custom fetch ports
+ * (`dec_B0B79908FE04BBA7766035765B/CH2`). Never keyed on global `fetch`, and never stores
+ * JWKS, UMA decisions, token validity, or capability keys (all strictly instance-owned).
+ */
+const customFetchDirectoryCaches = new WeakMap<FetchPort, Map<string, BoundedDirectoryNamespace>>();
+const DIRECTORY_NAMESPACE_TTL_MS = 5 * 60_000;
+const DIRECTORY_USER_IDS_MAX = 2_048;
+const DIRECTORY_RESOURCE_IDS_MAX = 4_096;
+
+function directoryNamespaceFor(
+  config: KeycloakPolicyAdapterConfig,
+  fetchPort: FetchPort,
+  explicitRuntime: KeycloakAuthorityRuntime | undefined,
+  runtime: KeycloakAuthorityRuntime,
+): BoundedDirectoryNamespace {
+  if (explicitRuntime !== undefined || fetchPort === globalThis.fetch) return runtime;
+  const key = `${config.url}\0${config.realm}\0${config.resourceServerClientId}`;
+  let byConfig = customFetchDirectoryCaches.get(fetchPort);
+  if (!byConfig) {
+    byConfig = new Map();
+    customFetchDirectoryCaches.set(fetchPort, byConfig);
+  }
+  let namespace = byConfig.get(key);
+  if (!namespace) {
+    namespace = {
+      userIds: new BoundedTtlCache({ max: DIRECTORY_USER_IDS_MAX, defaultTtlMs: DIRECTORY_NAMESPACE_TTL_MS }),
+      resourceIds: new BoundedTtlCache({ max: DIRECTORY_RESOURCE_IDS_MAX, defaultTtlMs: DIRECTORY_NAMESPACE_TTL_MS }),
+      artifactScopes: [],
+    };
+    byConfig.set(key, namespace);
+  }
+  return namespace;
+}
 
 class KeycloakConsentScopeRollbackError extends AggregateError {
   readonly code?: unknown;
@@ -191,38 +225,55 @@ export class KeycloakPolicyAdapter
         ...this.#config,
         accessToken: token,
         provider: this,
+        runtime: this.#runtime,
         request: (path, init, allowNotFound) => this.#request(token, path, init, allowNotFound),
       },
       principal,
     );
   }
-  authenticateExecutionCredential(token: string, credential: string): Promise<RuntimeExecutionPrincipal> {
+  authenticateExecutionCredential(
+    token: string,
+    credential: string,
+    options?: { readonly nowMs?: number; readonly currentFence?: ExecutionFenceSnapshot },
+  ): Promise<RuntimeExecutionPrincipal> {
     return authenticateRuntimeExecutionCredential(
       {
         ...this.#config,
         accessToken: token,
         provider: this,
+        runtime: this.#runtime,
         request: (path, init, allowNotFound) => this.#request(token, path, init, allowNotFound),
       },
       credential,
-      this.#fetch,
+      options,
     );
   }
   readExecutionPrincipal(
     token: string,
     dispatchId: string,
-    options?: { readonly hostSettlement?: boolean },
+    options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
   ): Promise<RuntimeExecutionPrincipal> {
     return readRuntimeExecutionPrincipal(
       {
         ...this.#config,
         accessToken: token,
         provider: this,
+        runtime: this.#runtime,
         request: (path, init, allowNotFound) => this.#request(token, path, init, allowNotFound),
       },
       dispatchId,
       options,
     );
+  }
+  revokeExecutionCredential(dispatchId: string, nowMs = Date.now()): void {
+    this.#runtime.executionCapabilities.revokeDispatch(dispatchId, nowMs);
+  }
+  policyEpoch(): number {
+    return this.#runtime.revocations.currentPolicyEpoch();
+  }
+  bumpPolicyEpoch(): number {
+    this.#runtime.invalidatePolicyCaches();
+    return this.#runtime.revocations.currentPolicyEpoch();
   }
   pruneExpiredExecutionClients(
     token: string,
@@ -246,10 +297,18 @@ export class KeycloakPolicyAdapter
   readonly authority = "keycloak";
   readonly deniedReasonCode = "keycloak_denied";
   withFetchPort(fetchPort: FetchPort): KeycloakPolicyAdapter {
-    return new KeycloakPolicyAdapter(this.#config, fetchPort, this.#refreshAdminAccessToken);
+    return new KeycloakPolicyAdapter(
+      this.#config,
+      fetchPort,
+      this.#refreshAdminAccessToken,
+      this.#runtime,
+      this.#directory,
+    );
   }
   readonly #config: KeycloakPolicyAdapterConfig;
   readonly #fetch: FetchPort;
+  readonly #runtime: KeycloakAuthorityRuntime;
+  readonly #directory: BoundedDirectoryNamespace;
   /** Declared scopes plus the <kind>/<action> scopes compiled Artifact kinds projected at runtime. */
   get #knownScopes(): ReadonlySet<string> {
     return new Set([
@@ -270,35 +329,26 @@ export class KeycloakPolicyAdapter
   }
 
   #artifactScopes(): readonly string[] {
-    return artifactScopesByFetch.get(this.#fetchOwner as object)?.get(artifactScopeKey(this.#config)) ?? [];
+    return this.#directory.artifactScopes;
   }
 
   #baseGroups(): ReturnType<typeof deriveBasePolicyGroups> {
     return deriveBasePolicyGroups(undefined, this.#artifactScopes());
   }
-  readonly #readCache: PolicyReadCache;
   readonly #refreshAdminAccessToken?: (rejectedAccessToken: string) => Promise<string>;
   #refreshedAdminAccessToken: string | undefined;
-  readonly #fetchOwner: FetchPort;
 
   constructor(
     config: KeycloakPolicyAdapterConfig,
     fetchPort: FetchPort = fetch,
     refreshAdminAccessToken?: (rejectedAccessToken: string) => Promise<string>,
+    runtime?: KeycloakAuthorityRuntime,
+    directory?: BoundedDirectoryNamespace,
   ) {
     this.#refreshAdminAccessToken = refreshAdminAccessToken;
     this.#config = config;
-    this.#fetchOwner = fetchPort;
-    const cacheOwner = fetchPort ?? fetch,
-      caches = policyReadCaches.get(cacheOwner) ?? new Map<string, PolicyReadCache>(),
-      cacheKey = `${config.url}\0${config.realm}\0${config.resourceServerClientId}`;
-    this.#readCache = caches.get(cacheKey) ?? {
-      userIds: new Map(),
-      resourceIds: new Map(),
-      userTokenValidity: new Map(),
-    };
-    caches.set(cacheKey, this.#readCache);
-    policyReadCaches.set(cacheOwner, caches);
+    this.#runtime = runtime ?? new KeycloakAuthorityRuntime();
+    this.#directory = directory ?? directoryNamespaceFor(config, fetchPort, runtime, this.#runtime);
     // Authorization runs inside the repository write queue, so a Keycloak peer that accepts but
     // never answers must release that queue within the same 10s bound runtime credentials use.
     this.#fetch = async (input, init) => {
@@ -319,9 +369,7 @@ export class KeycloakPolicyAdapter
     adminAccessToken: string,
     extraScopes: readonly string[] = [],
   ): Promise<KeycloakPolicySyncReceipt> {
-    const inventories = artifactScopesByFetch.get(this.#fetchOwner as object) ?? new Map<string, readonly string[]>();
-    inventories.set(artifactScopeKey(this.#config), Object.freeze([...extraScopes].sort()));
-    artifactScopesByFetch.set(this.#fetchOwner as object, inventories);
+    this.#directory.artifactScopes = Object.freeze([...extraScopes].sort());
     const groups = this.#baseGroups();
     assertAcyclicPolicyGroups(groups);
     const clientUuid = await this.#clientUuid(adminAccessToken),
@@ -561,6 +609,7 @@ export class KeycloakPolicyAdapter
         method: "DELETE",
         body: JSON.stringify(await Promise.all(removed.map(composite))),
       });
+    this.#runtime.invalidatePolicyCaches();
   }
 
   async deletePolicyGroup(adminAccessToken: string, groupId: string): Promise<void> {
@@ -568,6 +617,7 @@ export class KeycloakPolicyAdapter
     await this.#request(adminAccessToken, `/clients/${clientUuid}/roles/${encodeURIComponent(groupId)}`, {
       method: "DELETE",
     });
+    this.#runtime.invalidatePolicyCaches();
   }
 
   async readGrants(adminAccessToken: string): Promise<readonly KeycloakGrant[]> {
@@ -610,6 +660,7 @@ export class KeycloakPolicyAdapter
       await send(`/permission/scope/${permission.id}`, "DELETE");
     if (grant.userIds.length === 0) {
       if (policy) await send(`/policy/user/${policy.id}`, "DELETE");
+      this.#runtime.invalidatePolicyCaches();
       return;
     }
     const policyBody = {
@@ -643,6 +694,7 @@ export class KeycloakPolicyAdapter
     };
     if (permission) await send(`/permission/scope/${permission.id}`, "PUT", { ...permissionBody, id: permission.id });
     else await send("/permission/scope", "POST", permissionBody);
+    this.#runtime.invalidatePolicyCaches();
   }
 
   /** Claim a never-seen repository at the center and grant its creator admin access. */
@@ -662,7 +714,7 @@ export class KeycloakPolicyAdapter
       });
     if (resources.some((item) => item.name === repoId)) {
       const existingResource = resources.find((item) => item.name === repoId)!;
-      this.#readCache.resourceIds.set(repoId, existingResource._id);
+      this.#directory.resourceIds.set(repoId, existingResource._id);
       const permission = await this.authorizePerson({
         adminAccessToken,
         personId,
@@ -755,7 +807,7 @@ export class KeycloakPolicyAdapter
     try {
       groups = await this.#pages<NamedRepresentation>(adminAccessToken, `/users/${encodeURIComponent(userId)}/groups`);
     } catch (error) {
-      if (staleIdentifierResponse(error)) this.#readCache.userIds.delete(personId);
+      if (staleIdentifierResponse(error)) this.#directory.userIds.delete(personId);
       throw error;
     }
     return groups.map((group) => requiredId(group, "work team"));
@@ -886,6 +938,8 @@ export class KeycloakPolicyAdapter
       method: "PUT",
       body: JSON.stringify(nodeClientBody(this.#config, node)),
     });
+    if (!isActiveNode(node)) this.#runtime.revokeNode(node.nodeId);
+    else this.#runtime.jwks.evictNode(node.nodeId);
   }
 
   /** Rotate an existing node secret while preserving its owner and registration metadata. */
@@ -921,11 +975,13 @@ export class KeycloakPolicyAdapter
 
   /** Change the device owner once, then revoke the previous owner's offline consent. */
   async transferNode(adminAccessToken: string, node: KeycloakNode, previousPersonId: string): Promise<void> {
+    this.#runtime.revokeNode(node.nodeId);
     await this.revokeNodeConsent(adminAccessToken, node.nodeId, previousPersonId);
     await this.writeNode(adminAccessToken, node);
   }
 
   async revokeNodes(adminAccessToken: string, nodes: readonly KeycloakNode[]): Promise<void> {
+    for (const node of nodes) this.#runtime.revokeNode(node.nodeId);
     const pending = nodes.map((node) => ({ ...node, revision: node.revision + 1, revocation: "pending" as const }));
     for (const node of pending) await this.writeNode(adminAccessToken, node);
     for (const node of pending) {
@@ -935,6 +991,7 @@ export class KeycloakPolicyAdapter
   }
 
   async revokeNodeConsent(adminAccessToken: string, nodeId: string, consentPersonId?: string): Promise<void> {
+    this.#runtime.revokeNode(nodeId);
     const current = await this.#nodeClient(adminAccessToken, nodeId);
     if (!current) throw new Error(`Keycloak has no client for node ${nodeId}.`);
     const personId = consentPersonId ?? nodeOf(current).personId,
@@ -1105,9 +1162,9 @@ export class KeycloakPolicyAdapter
     const first = await this.#attemptAuthorizePerson(input);
     if ("value" in first) return first.value;
     if (!staleIdentifierResponse(first.error)) throw first.error;
-    this.#readCache.clientUuid = undefined;
-    this.#readCache.userIds.delete(input.personId);
-    this.#readCache.resourceIds.clear();
+    this.#directory.clientUuid = undefined;
+    this.#directory.userIds.delete(input.personId);
+    this.#directory.resourceIds.clear();
     return this.#authorizePersonOnce(input);
   }
 
@@ -1129,9 +1186,9 @@ export class KeycloakPolicyAdapter
     const first = await this.#attemptAuthorizePersonBatch(input);
     if ("value" in first) return first.value;
     if (!staleIdentifierResponse(first.error)) throw first.error;
-    this.#readCache.clientUuid = undefined;
-    this.#readCache.userIds.clear();
-    this.#readCache.resourceIds.clear();
+    this.#directory.clientUuid = undefined;
+    this.#directory.userIds.clear();
+    this.#directory.resourceIds.clear();
     return this.#authorizePersonBatchOnce(input);
   }
 
@@ -1166,13 +1223,67 @@ export class KeycloakPolicyAdapter
     }
   }
 
+  #expectedTokenIssuer(): string | readonly string[] {
+    const loopbackIssuer = this.#realmUrl("");
+    return this.#config.issuer && this.#config.issuer !== loopbackIssuer
+      ? [loopbackIssuer, this.#config.issuer]
+      : loopbackIssuer;
+  }
+
   /** Confirms the acting session token independently of the center's Admin REST principal. */
   async validateUserAccessToken(token: string, personId: string): Promise<boolean> {
     const now = Date.now(),
       expiresAt = jwtExpiry(token),
-      cached = this.#readCache.userTokenValidity.get(token);
+      digest = tokenDigest(token),
+      cached = this.#runtime.userTokenValidity.get(digest, now);
     if (expiresAt > 0 && expiresAt <= now) return false;
-    if (cached && cached.expiresAt > now) return cached.personId === personId;
+    if (cached && cached.expiresAt > now) {
+      if (this.#runtime.revocations.isPersonRevokedAt(cached.personId, undefined, now)) {
+        this.#runtime.userTokenValidity.delete(digest);
+        return false;
+      }
+      return cached.personId === personId;
+    }
+    if (isCompactJws(token)) {
+      try {
+        const claims = await this.#runtime.jwks.verifyJwt({
+          token,
+          url: this.#config.url,
+          issuer: this.#expectedTokenIssuer(),
+          realm: this.#config.realm,
+          audience: this.#config.resourceServerClientId,
+          fetch: this.#fetch,
+          now,
+        });
+        const claimPerson =
+          typeof claims.harness_person_id === "string"
+            ? claims.harness_person_id
+            : typeof claims.sub === "string"
+              ? claims.sub
+              : undefined;
+        const expMs = typeof claims.exp === "number" && Number.isFinite(claims.exp) ? claims.exp * 1_000 : 0;
+        const iatMs = typeof claims.iat === "number" ? claims.iat * 1_000 : undefined;
+        if (
+          claimPerson !== personId ||
+          expMs <= now ||
+          this.#runtime.revocations.isPersonRevokedAt(personId, iatMs, now) ||
+          (typeof claims.sub === "string" && this.#runtime.revocations.isSubjectRevokedAt(claims.sub, iatMs, now))
+        )
+          return false;
+        this.#runtime.userTokenValidity.set(digest, { personId, expiresAt: expMs }, { expiresAt: expMs, now });
+        return true;
+      } catch (error) {
+        const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+        if (code === "daemon_error" || code === "keycloak_tls_certificate_error") throw error;
+        if (code === "keycloak_jwks_unavailable" || code === "keycloak_jwks_invalid") {
+          throw Object.assign(new Error(error instanceof Error ? error.message : "Keycloak JWKS unavailable."), {
+            code: "keycloak_admin_rejected",
+            cause: error,
+          });
+        }
+        return false;
+      }
+    }
     const response = await this.#fetch(this.#realmUrl("/protocol/openid-connect/userinfo"), {
       headers: { authorization: `Bearer ${token}` },
     }).catch((cause: unknown) => {
@@ -1191,7 +1302,8 @@ export class KeycloakPolicyAdapter
       valid =
         identity.harness_person_id === personId ||
         (identity.harness_person_id === undefined && identity.sub === personId);
-    if (valid && expiresAt > now) this.#readCache.userTokenValidity.set(token, { personId, expiresAt });
+    if (valid && expiresAt > now)
+      this.#runtime.userTokenValidity.set(digest, { personId, expiresAt }, { expiresAt, now });
     return valid;
   }
 
@@ -1407,34 +1519,34 @@ export class KeycloakPolicyAdapter
   }
 
   async #clientUuid(token: string): Promise<string> {
-    if (this.#readCache.clientUuid) return this.#readCache.clientUuid;
+    if (this.#directory.clientUuid) return this.#directory.clientUuid;
     const clients = await this.#json<readonly { readonly id?: unknown }[]>(
       token,
       `/clients?clientId=${encodeURIComponent(this.#config.resourceServerClientId)}`,
     );
     const id = clients[0]?.id;
     if (typeof id !== "string" || !id) throw new Error(`Keycloak resource-server client is missing.`);
-    this.#readCache.clientUuid = id;
+    this.#directory.clientUuid = id;
     return id;
   }
 
   async #cachedUserId(token: string, personId: string): Promise<string | undefined> {
-    const cached = this.#readCache.userIds.get(personId);
+    const cached = this.#directory.userIds.get(personId);
     if (cached) return cached;
     const userId = await this.findUserId(token, personId);
-    if (userId) this.#readCache.userIds.set(personId, userId);
+    if (userId) this.#directory.userIds.set(personId, userId);
     return userId;
   }
 
   async #cachedResourceId(token: string, server: string, resource: string): Promise<string | undefined> {
-    const cached = this.#readCache.resourceIds.get(resource);
+    const cached = this.#directory.resourceIds.get(resource);
     if (cached) return cached;
     const found = await this.#json<readonly { readonly _id: string; readonly name: string }[]>(
       token,
       `${server}/resource?name=${encodeURIComponent(resource)}&exactName=true`,
     );
     const resourceId = found.find((item) => item.name === resource)?._id;
-    if (resourceId) this.#readCache.resourceIds.set(resource, resourceId);
+    if (resourceId) this.#directory.resourceIds.set(resource, resourceId);
     return resourceId;
   }
 

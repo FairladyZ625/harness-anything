@@ -281,7 +281,29 @@ export async function unbundleGitBundleToRef(input: UnbundleGitBundleToRefInput)
           "bundle_ancestry_invalid",
           `Target ref ${input.targetBaseRef} is not readable in ${input.repoRoot}.`,
         );
-      if (!(await gitMergeBaseHolds(input.repoRoot, input.targetBaseRef, firstParent, waitMs)))
+      let targetBaseHasExpectedParent = await gitMergeBaseHolds(
+        input.repoRoot,
+        input.targetBaseRef,
+        firstParent,
+        waitMs,
+      );
+      if (
+        !targetBaseHasExpectedParent &&
+        (await gitMergeBaseHolds(input.repoRoot, input.expectedCommitSha, input.targetBaseRef, waitMs))
+      ) {
+        const firstParentCommits = await runGitBundleCommand(
+          input.repoRoot,
+          ["rev-list", "--first-parent", `${firstParent}..${input.targetBaseRef}`],
+          waitMs,
+        );
+        if (firstParentCommits.exitCode !== 0)
+          throw new GitBundleError(
+            "bundle_command_failed",
+            firstParentCommits.stderr || "Failed to inspect target ref first-parent history.",
+          );
+        targetBaseHasExpectedParent = firstParentCommits.stdout.split(/\r?\n/u).includes(input.expectedCommitSha);
+      }
+      if (!targetBaseHasExpectedParent)
         throw new GitBundleError(
           "bundle_ancestry_invalid",
           `Merge commit ${input.expectedCommitSha}^1 does not descend from ${input.targetBaseRef}.`,

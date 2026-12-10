@@ -351,6 +351,7 @@ function receiptProjection(
         parentTaskId?: string;
         activePackagesOnly?: boolean;
         scopeRootTaskId?: string;
+        subtreeRootTaskIds?: readonly string[];
         status?: string;
         updatedAfter?: string;
         taskIds?: readonly string[];
@@ -360,6 +361,14 @@ function receiptProjection(
       // `limit` pages the task-id order and never ranks, and `presentationStatus` only swaps the
       // displayed status for the subtree-derived one.
       const scope = new Set<string>();
+      if (query.subtreeRootTaskIds !== undefined) {
+        const pending = [...query.subtreeRootTaskIds];
+        for (const id of pending) {
+          if (scope.has(id)) continue;
+          scope.add(id);
+          for (const row of rowsFor) if (row.parentTaskId === id) pending.push(row.taskId);
+        }
+      }
       if (query.scopeRootTaskId !== undefined) {
         const pending = [query.scopeRootTaskId];
         for (const id of pending) {
@@ -377,6 +386,7 @@ function receiptProjection(
         .filter(
           (row) =>
             (query.scopeRootTaskId === undefined || scope.has(row.taskId)) &&
+            (query.subtreeRootTaskIds === undefined || scope.has(row.taskId)) &&
             (query.status === undefined || row.status === query.status) &&
             (query.updatedAfter === undefined || row.updatedAt >= query.updatedAfter) &&
             (query.taskIds === undefined || query.taskIds.includes(row.taskId)) &&

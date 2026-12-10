@@ -1,22 +1,25 @@
-import { randomBytes } from "node:crypto";
-import { managedClientScopePolicy } from "@harness-anything/kernel/internal/domain/managed-identity-policy.ts";
-import { stableStringify } from "@harness-anything/kernel/internal/integrity/stable-hash.ts";
-import {
-  executionCredentialRejected,
-  runtimeExecutionLifetimeMs,
-} from "@harness-anything/kernel/internal/ports/runtime-execution-credential.ts";
+import { executionCredentialRejected } from "@harness-anything/kernel/internal/ports/runtime-execution-credential.ts";
 import type {
   AuthorizationProvider,
   PruneExpiredExecutionClientsOptions,
   PruneExpiredExecutionClientsReceipt,
   RuntimeExecutionPrincipal,
 } from "@harness-anything/kernel";
+import type { KeycloakAuthorityRuntime } from "./authority-runtime.ts";
+import {
+  ExecutionCapabilityAuthority,
+  isValidExecutionPrincipal,
+  parseCapabilityToken,
+  type ExecutionFenceSnapshot,
+} from "./execution-capability-token.ts";
 
 interface ExecutionCenter {
   readonly url: string;
   readonly realm: string;
+  readonly resourceServerClientId?: string;
   readonly accessToken: string;
   readonly provider: Pick<AuthorizationProvider, "readNode">;
+  readonly runtime?: KeycloakAuthorityRuntime;
   /** The policy adapter's one Admin REST boundary, including its 401 refresh policy. */
   readonly request: (path: string, init?: RequestInit, allowNotFound?: boolean) => Promise<Response>;
 }
@@ -33,25 +36,8 @@ type ExistingExecutionClient = {
   readonly attributes?: unknown;
 };
 
-/** Explicit failure values: a failed read is never projected as a successful issuance. */
-const unreadableExecutionClient = Symbol("unreadable-execution-client"),
-  unreadableExecutionPrincipal = Symbol("unreadable-execution-principal"),
-  unreadableExecutionSecret = Symbol("unreadable-execution-secret");
-
-/** The durable identity a stored principal must share with the issuance a retry asks for. */
-const executionIdentityKeys = [
-  "personId",
-  "repoId",
-  "runtimeSessionId",
-  "dispatchId",
-  "taskId",
-  "executionId",
-  "role",
-  "surfaces",
-  "source",
-  "reviewDecisionId",
-  "reviewTaskId",
-] as const;
+/** Explicit failure sentinel for malformed legacy client metadata during GC. */
+const unreadableExecutionPrincipal = Symbol("unreadable-execution-principal");
 
 function storedExecutionPrincipal(
   attributes: unknown,
@@ -69,149 +55,121 @@ function storedExecutionPrincipal(
   }
 }
 
-/** An existing client is only this execution's credential while it is enabled and its principal is live. */
-function sameLiveExecution(stored: Record<string, unknown>, principal: RuntimeExecutionPrincipal): boolean {
-  const expiresAt = typeof stored.expiresAt === "string" ? Date.parse(stored.expiresAt) : Number.NaN;
-  return (
-    Number.isFinite(expiresAt) &&
-    expiresAt > Date.now() &&
-    executionIdentityKeys.every(
-      (key) => stableStringify(stored[key]) === stableStringify((principal as unknown as Record<string, unknown>)[key]),
-    )
-  );
-}
-
-/** The Admin REST create is idempotent per dispatch: an existing client is the same issuance. */
-function executionClientExists(error: unknown): boolean {
-  return typeof error === "object" && error !== null && (error as { readonly status?: unknown }).status === 409;
-}
-
-/** Returns the Admin REST conflict when this dispatch's client already exists, and null when created. */
-async function createExecutionClient(center: ExecutionCenter, body: Readonly<Record<string, unknown>>) {
-  try {
-    await center.request("/clients", { method: "POST", body: JSON.stringify(body) });
-    return null;
-  } catch (error) {
-    if (executionClientExists(error)) return error;
-    throw error;
+function capabilityAuthorityFor(center: ExecutionCenter): ExecutionCapabilityAuthority {
+  if (!center.runtime) {
+    throw executionCredentialRejected("authentication", {
+      detail: "Execution capability runtime is not bound to this authority.",
+    });
   }
+  return center.runtime.executionCapabilities;
 }
 
-async function findExecutionClient(
-  center: ExecutionCenter,
-  clientId: string,
-): Promise<ExistingExecutionClient | null | typeof unreadableExecutionClient> {
-  try {
-    const clients: unknown = await (
-      await center.request(`/clients?clientId=${encodeURIComponent(clientId)}&max=2`)
-    ).json();
-    return Array.isArray(clients) && clients.length === 1 ? (clients[0] as ExistingExecutionClient) : null;
-  } catch {
-    return unreadableExecutionClient;
-  }
+function issuerFor(center: Pick<ExecutionCenter, "url" | "realm">): string {
+  return `${center.url.replace(/\/$/u, "")}/realms/${encodeURIComponent(center.realm)}`;
 }
 
-async function readExecutionClientSecret(
-  center: ExecutionCenter,
-  clientId: string,
-): Promise<string | null | typeof unreadableExecutionSecret> {
-  try {
-    const secret = (
-      (await (await center.request(`/clients/${encodeURIComponent(clientId)}/client-secret`)).json()) as {
-        readonly value?: unknown;
-      }
-    ).value;
-    return typeof secret === "string" && secret.length > 0 ? secret : null;
-  } catch {
-    return unreadableExecutionSecret;
-  }
+function audienceFor(center: Pick<ExecutionCenter, "resourceServerClientId">): string {
+  return center.resourceServerClientId ?? "harness-center";
 }
 
-/** A retry must hand out the credential the existing client already holds, not the unapplied secret. */
-async function existingExecutionCredential(
-  center: ExecutionCenter,
-  principal: RuntimeExecutionPrincipal,
-  conflict: unknown,
-): Promise<string> {
-  const clientId = `${clientPrefix}${principal.dispatchId}`,
-    client = await findExecutionClient(center, clientId);
-  // A stale or differently attributed client is not this execution's credential: fail with the
-  // Admin REST conflict instead of reporting an issuance that cannot authenticate as this run.
-  if (
-    client === null ||
-    client === unreadableExecutionClient ||
-    typeof client.id !== "string" ||
-    client.id.length === 0 ||
-    client.clientId !== clientId ||
-    client.enabled !== true
-  )
-    throw conflict;
-  const stored = storedExecutionPrincipal(client.attributes);
-  if (stored === null || stored === unreadableExecutionPrincipal || !sameLiveExecution(stored, principal))
-    throw conflict;
-  const secret = await readExecutionClientSecret(center, client.id);
-  if (secret === null || secret === unreadableExecutionSecret) throw conflict;
-  return `${clientId}:${secret}`;
-}
-
-/** The center creates a role-less service account; no person's or center's token leaves the daemon. */
+/**
+ * Issues a locally signed Ed25519 Capability Token bound to resource scope and active write fences
+ * (`claimFence`, `writerEpoch`, `policyEpoch`) with zero Keycloak Postgres client creation.
+ */
 export async function issueRuntimeExecutionCredential(
   center: ExecutionCenter,
   principal: RuntimeExecutionPrincipal,
+  nowMs?: number,
 ): Promise<string> {
-  const clientId = `${clientPrefix}${principal.dispatchId}`,
-    secret = randomBytes(32).toString("base64url"),
-    conflict = await createExecutionClient(center, {
-      clientId,
-      secret,
-      enabled: true,
-      publicClient: false,
-      serviceAccountsEnabled: true,
-      standardFlowEnabled: false,
-      directAccessGrantsEnabled: false,
-      fullScopeAllowed: managedClientScopePolicy.defaultValue.fullScopeAllowed,
-      defaultClientScopes: [],
-      optionalClientScopes: [],
-      attributes: { harness_execution: JSON.stringify(principal) },
-    });
-  if (conflict !== null) return existingExecutionCredential(center, principal, conflict);
-  return `${clientId}:${secret}`;
+  return capabilityAuthorityFor(center).issue({
+    issuer: issuerFor(center),
+    audience: audienceFor(center),
+    principal,
+    ...(nowMs !== undefined ? { nowMs } : {}),
+  });
 }
 
-/** Authenticate anew on every request. Never accept metadata from the worker or cache a grant. */
+/**
+ * Verifies a worker dispatch Capability Token locally via Ed25519 signature + revocation epoch
+ * + bounded node status cache with zero per-RPC Keycloak `client_credentials` token minting.
+ */
 export async function authenticateRuntimeExecutionCredential(
   center: ExecutionCenter,
   credential: string,
-  fetchPort: typeof fetch = fetch,
+  options?: { readonly nowMs?: number; readonly currentFence?: ExecutionFenceSnapshot },
 ): Promise<RuntimeExecutionPrincipal> {
-  const match = /^(harness-execution-[A-Za-z0-9._-]+):([A-Za-z0-9_-]{43})$/u.exec(credential);
-  if (!match) throw executionCredentialRejected("authentication");
-  const principal = await readRuntimeExecutionPrincipal(center, match[1]!.slice(clientPrefix.length));
-  const response = await fetchPort(
-    `${center.url}/realms/${encodeURIComponent(center.realm)}/protocol/openid-connect/token`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "client_credentials", client_id: match[1]!, client_secret: match[2]! }),
-      signal: AbortSignal.timeout(10_000),
-    },
-  );
-  if (!response.ok)
-    throw executionCredentialRejected("authentication", {
-      dispatchId: principal.dispatchId,
-      role: principal.role,
-      detail: `Keycloak client_credentials exchange returned HTTP ${response.status}; ask the owner/operator to check identity health or issue a new dispatch.`,
-    });
-  // The token proves client authentication; scope comes from the authoritative client above.
-  await response.arrayBuffer();
+  const nowMs = options?.nowMs ?? Date.now();
+  if (!parseCapabilityToken(credential)) throw executionCredentialRejected("authentication");
+  const { principal } = await capabilityAuthorityFor(center).verify({
+    credential,
+    audience: audienceFor(center),
+    issuer: issuerFor(center),
+    nowMs,
+    ...(options?.currentFence ? { currentFence: options.currentFence } : {}),
+  });
+  if (typeof principal.source === "object" && principal.source.kind === "node") {
+    const nodeId = principal.source.nodeId;
+    const jwks = center.runtime?.jwks;
+    const cachedNode = jwks?.getCachedNodeStatus(center.url, center.realm, nodeId, nowMs);
+    if (cachedNode !== undefined) {
+      if (!cachedNode.active || cachedNode.personId !== principal.personId) {
+        throw executionCredentialRejected("scope", {
+          dispatchId: principal.dispatchId,
+          role: principal.role,
+          detail: `Node ${nodeId} ownership moved away from ${principal.personId} (current owner: ${cachedNode.personId || "unassigned"}).`,
+        });
+      }
+      return principal;
+    }
+    const node = await center.provider.readNode(center.accessToken, nodeId);
+    const active = node !== undefined && node.state === "active" && node.revocation === "complete";
+    if (jwks && node !== undefined) {
+      jwks.setCachedNodeStatus(center.url, center.realm, nodeId, { personId: node.personId, active }, nowMs);
+    }
+    if (!active || node.personId !== principal.personId) {
+      throw executionCredentialRejected("scope", {
+        dispatchId: principal.dispatchId,
+        role: principal.role,
+        detail: `Node ${nodeId} ownership moved away from ${principal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
+      });
+    }
+  }
   return principal;
 }
 
 export async function readRuntimeExecutionPrincipal(
   center: ExecutionCenter,
   dispatchId: string,
-  options?: { readonly hostSettlement?: boolean },
+  options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
 ): Promise<RuntimeExecutionPrincipal> {
+  const nowMs = options?.nowMs ?? Date.now();
+  const localPrincipal = center.runtime?.executionCapabilities.readPrincipal(dispatchId, {
+    ...(options?.hostSettlement !== undefined ? { hostSettlement: options.hostSettlement } : {}),
+    nowMs,
+  });
+  if (localPrincipal !== undefined) {
+    if (typeof localPrincipal.source === "object" && localPrincipal.source.kind === "node") {
+      const node = await center.provider.readNode(center.accessToken, localPrincipal.source.nodeId);
+      if (node?.personId !== localPrincipal.personId || node.state !== "active" || node.revocation !== "complete") {
+        throw executionCredentialRejected("scope", {
+          dispatchId: localPrincipal.dispatchId,
+          role: localPrincipal.role,
+          detail: `Node ${localPrincipal.source.nodeId} ownership moved away from ${localPrincipal.personId} (current owner: ${node?.personId ?? "unassigned"}).`,
+        });
+      }
+    }
+    return localPrincipal;
+  }
+  return readLegacyExecutionPrincipal(center, dispatchId, options);
+}
+
+/** Rolling-upgrade read fallback for pre-CH3 legacy Keycloak `harness-execution-*` clients. */
+async function readLegacyExecutionPrincipal(
+  center: ExecutionCenter,
+  dispatchId: string,
+  options?: { readonly hostSettlement?: boolean; readonly nowMs?: number },
+): Promise<RuntimeExecutionPrincipal> {
+  const nowMs = options?.nowMs ?? Date.now();
   const clientId = `${clientPrefix}${dispatchId}`;
   const clients: unknown = await (
     await center.request(`/clients?clientId=${encodeURIComponent(clientId)}&max=2`)
@@ -223,7 +181,7 @@ export async function readRuntimeExecutionPrincipal(
     if (typeof client.attributes?.harness_execution === "string") {
       try {
         const parsed = JSON.parse(client.attributes.harness_execution) as unknown;
-        if (validPrincipal(parsed)) disabledRole = parsed.role;
+        if (isValidExecutionPrincipal(parsed, nowMs)) disabledRole = parsed.role;
       } catch (parseError) {
         throw executionCredentialRejected("revoked", {
           dispatchId,
@@ -242,13 +200,13 @@ export async function readRuntimeExecutionPrincipal(
       detail: `Keycloak client metadata for dispatch ${dispatchId} is missing harness_execution attributes.`,
     });
   const principal: unknown = JSON.parse(client.attributes.harness_execution);
-  if (!validPrincipal(principal) || `${clientPrefix}${principal.dispatchId}` !== clientId)
+  if (!isValidExecutionPrincipal(principal, nowMs) || `${clientPrefix}${principal.dispatchId}` !== clientId)
     throw executionCredentialRejected("scope", {
       dispatchId,
       detail: `Keycloak client metadata for dispatch ${dispatchId} is invalid or mismatched.`,
     });
   const expiresMs = Date.parse(principal.expiresAt);
-  if (!options?.hostSettlement && (!Number.isFinite(expiresMs) || expiresMs <= Date.now()))
+  if (!options?.hostSettlement && (!Number.isFinite(expiresMs) || expiresMs <= nowMs))
     throw executionCredentialRejected("expired", {
       expiresAt: principal.expiresAt,
       dispatchId: principal.dispatchId,
@@ -266,51 +224,6 @@ export async function readRuntimeExecutionPrincipal(
   return principal;
 }
 
-function validPrincipal(value: unknown): value is RuntimeExecutionPrincipal {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const p = value as Record<string, unknown>;
-  const source = p.source;
-  if (
-    source !== "local" &&
-    (!source ||
-      typeof source !== "object" ||
-      Array.isArray(source) ||
-      !("kind" in source) ||
-      source.kind !== "node" ||
-      !("nodeId" in source) ||
-      typeof source.nodeId !== "string" ||
-      !source.nodeId)
-  )
-    return false;
-  return (
-    ["personId", "repoId", "runtimeSessionId", "dispatchId"].every(
-      (key) => typeof p[key] === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p[key]),
-    ) &&
-    (p.role === "implementation" ||
-      p.role === "coordinator" ||
-      p.role === "reviewer" ||
-      p.role === "read-only" ||
-      p.role === "session") &&
-    (p.role === "read-only" || p.role === "session"
-      ? p.taskId === null && p.executionId === null
-      : p.role === "reviewer" && p.taskId === null && p.executionId === null
-        ? typeof p.reviewDecisionId === "string" &&
-          /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.reviewDecisionId) &&
-          p.reviewTaskId === undefined
-        : typeof p.taskId === "string" &&
-          /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.taskId) &&
-          typeof p.executionId === "string" &&
-          /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.executionId)) &&
-    (p.reviewDecisionId === undefined ||
-      (typeof p.reviewDecisionId === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/u.test(p.reviewDecisionId))) &&
-    (p.reviewTaskId === undefined || typeof p.reviewTaskId === "string") &&
-    (p.surfaces === undefined ||
-      (Array.isArray(p.surfaces) && p.surfaces.every((surface) => typeof surface === "string"))) &&
-    typeof p.expiresAt === "string" &&
-    Date.parse(p.expiresAt) <= Date.now() + runtimeExecutionLifetimeMs
-  );
-}
-
 function expiredExecutionClientId(client: ExistingExecutionClient, nowMs: number): string | null {
   if (
     typeof client.id !== "string" ||
@@ -326,8 +239,8 @@ function expiredExecutionClientId(client: ExistingExecutionClient, nowMs: number
 }
 
 /**
- * Deletes expired ephemeral `harness-execution-*` clients (and their Keycloak-owned service-account
- * users) in bounded pages. Unexpired, malformed, and non-execution clients are never touched.
+ * Deletes legacy expired ephemeral `harness-execution-*` clients (and their Keycloak-owned
+ * service-account users) in bounded pages. Unexpired, malformed, and non-execution clients are never touched.
  */
 export async function pruneExpiredExecutionClients(
   center: ExecutionCleanupCenter,

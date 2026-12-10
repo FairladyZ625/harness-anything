@@ -34,3 +34,8 @@ test("a version the CLI prints without a readable triple fails closed instead of
 test("kinds that declare no floor are never gated by this comparison", () => {
   for (const version of ["0.146.1", "codex-test", ""]) assert.equal(runtimeVersionGate("codex", version), null);
 });
+
+test("OpenCode v2 rejects v1 and accepts v2.5.1", () => {
+  assert.equal(runtimeVersionGate("opencode", "1.18.30")?.code, "minimum_version_not_met");
+  assert.equal(runtimeVersionGate("opencode", "v2.5.1"), null);
+});

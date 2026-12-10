@@ -659,6 +659,10 @@ export function createLocalKbStorePort(userRoot: string, repoId: string): LocalK
     }
     return readFileSync(realFile, "utf8");
   };
+  const syncLocalIndexIfInitialized = (): void => {
+    const index = localKbFtsIndexes.get(localKbIndexKey(userRoot, repoId));
+    if (index?.synchronized) index.sync(listBundles(), readView);
+  };
 
   return {
     listBundles,
@@ -675,6 +679,13 @@ export function createLocalKbStorePort(userRoot: string, repoId: string): LocalK
       // Incremental document-level sync: only reads views and updates FTS rows for changed bundles.
       index.sync(listBundles(), readView);
       return index.search(query);
+    },
+    readRelatedBundles: (query) => {
+      const index = getOrCreateLocalKbFtsIndex(userRoot, repoId);
+      if (!index.synchronized) {
+        index.sync(listBundles(), readView);
+      }
+      return index.readRelatedBundles(query);
     },
     readSource: (docId) => {
       if (!isValidKbDocId(docId)) return null;
@@ -715,11 +726,31 @@ export function createLocalKbStorePort(userRoot: string, repoId: string): LocalK
       if (!existsSync(targetPath)) return null;
       return new Uint8Array(readFileSync(targetPath));
     },
-    putBundle: (input) => putLocalKbBundle(userRoot, repoId, input),
-    removeBundle: (docId, options) => removeLocalKbBundle(userRoot, repoId, docId, options),
+    putBundle: (input) => {
+      const bundle = putLocalKbBundle(userRoot, repoId, input);
+      syncLocalIndexIfInitialized();
+      return bundle;
+    },
+    removeBundle: (docId, options) => {
+      const removed = removeLocalKbBundle(userRoot, repoId, docId, options);
+      if (removed) syncLocalIndexIfInitialized();
+      return removed;
+    },
     listMounts: () => readMountDeclarations(userRoot, repoId),
-    addMount: (input) => addLocalKbMount(userRoot, repoId, input),
-    removeMount: (mountId) => removeLocalKbMount(userRoot, repoId, mountId),
-    writeMountedMarkdown: (input) => writeLocalMountedMarkdown(userRoot, repoId, input),
+    addMount: (input) => {
+      const mount = addLocalKbMount(userRoot, repoId, input);
+      syncLocalIndexIfInitialized();
+      return mount;
+    },
+    removeMount: (mountId) => {
+      const removed = removeLocalKbMount(userRoot, repoId, mountId);
+      if (removed) syncLocalIndexIfInitialized();
+      return removed;
+    },
+    writeMountedMarkdown: (input) => {
+      const bundle = writeLocalMountedMarkdown(userRoot, repoId, input);
+      syncLocalIndexIfInitialized();
+      return bundle;
+    },
   };
 }

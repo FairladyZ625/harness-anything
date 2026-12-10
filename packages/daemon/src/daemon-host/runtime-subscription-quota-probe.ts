@@ -959,7 +959,8 @@ export function subscriptionCredentialGeneration(
     }
   } else {
     const authFile = providerAuthFile(kindId);
-    if (home && authFile) candidates.push(path.join(providerConfigDirectory(home, kindId), authFile));
+    if (home && authFile && !authFile.endsWith(".db"))
+      candidates.push(path.join(providerConfigDirectory(home, kindId), authFile));
   }
   for (const filePath of candidates) {
     chunks.push(Buffer.from(`file:${filePath}\0`));

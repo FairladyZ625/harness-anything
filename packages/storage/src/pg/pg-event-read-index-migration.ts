@@ -114,6 +114,7 @@ const dispatchIndexes = [
   ["attempt", "attempt_group_id,revision"],
   ["decision", "review_decision_id,revision"],
   ["agent_time", "agent_id,dispatch_activity_at DESC,dispatch_id DESC"],
+  ["agent_task_first", "agent_id,payload_task_id,dispatch_activity_at,dispatch_id"],
   ["squad_time", "squad_id,dispatch_activity_at DESC,dispatch_id DESC"],
   ["agent_session", "agent_id,runtime_session_id,dispatch_activity_at DESC,dispatch_id DESC"],
   ["squad_session", "squad_id,runtime_session_id,dispatch_activity_at DESC,dispatch_id DESC"],
@@ -457,6 +458,10 @@ export function eventReadIndexDdl(
       (tenant_id,project_id,policy_epoch,repo_id,event_schema,revision)`,
     `CREATE INDEX IF NOT EXISTS ha_events_schema_entity_revision ON ha_events
       (tenant_id,project_id,policy_epoch,repo_id,event_schema,event_entity_id,revision)`,
+    `CREATE INDEX IF NOT EXISTS ha_events_schedule_health_entity_revision ON ha_events
+      (${eventScope},event_entity_id,revision DESC)
+      WHERE event_schema='schedule-event/v1' AND event_type IN
+        ('schedule_occurrence_claimed','schedule_occurrence_dispatched','schedule_dispatch_failed','schedule_run_settled','schedule_occurrences_missed')`,
     `CREATE INDEX IF NOT EXISTS ha_events_executor_schema_revision ON ha_events
       (tenant_id,project_id,policy_epoch,repo_id,executor_id,event_schema,revision)`,
     `CREATE INDEX IF NOT EXISTS ha_events_session_revision ON ha_events

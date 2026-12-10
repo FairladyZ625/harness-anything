@@ -8,6 +8,13 @@
         "order": 256
       },
       {
+        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.addUser:c58523e1fe8a5954b337aa7136a74dfb",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/state.ts#BuiltinStateCache.write",
+        "order": 10005
+      },
+      {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.claimRepositoryOwner:2ee744cc948c14fca454480038345156",
         "route": "daemon:bin",
         "role": "support",
@@ -38,17 +45,38 @@
         "order": 268
       },
       {
-        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:11490bf9469d17fe579991a10bae215a",
-        "route": "daemon-local-state",
-        "role": "technical-port",
-        "port": "packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.update",
-        "order": 246
-      },
-      {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:49d3d2687d78568bfde6233d1f095a84",
         "route": "daemon:bin",
         "role": "support",
         "order": 257
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:68304a8840082b27fc3c67e3cb12a68c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/state.ts#BuiltinStateCache.write",
+        "order": 10007
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:897d269e0a4cf2a31ddc0387ca933506",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/state.ts#BuiltinStateCache.write",
+        "order": 10009
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:caf8897820200099ecc70d34657e6c58",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.update",
+        "order": 10006
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:ef59ab1bcaca7cbc1b5aa2923e2782d1",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.update",
+        "order": 10008
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-rbac-service.ts#BuiltinIdentityManagement.result:d518eeac5e269dd4ca95ba9be37f7c9b",
@@ -121,6 +149,12 @@
         "order": 269
       },
       {
+        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/state.ts#BuiltinStateCache.read:ac0dace1c7b63e61363f4f6bd7709fcf",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10010
+      },
+      {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/state.ts#ensureBuiltinConfig:33f447ef05c55dbcde8762f7f9532175",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -140,11 +174,11 @@
         "order": 265
       },
       {
-        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/state.ts#writeState:83277789daa3546d3c67f7091f83bb5c",
+        "candidateId": "action:packages/authorization:packages/authorization/src/builtin/state.ts#writeState:134c17d9985af70169b8d0b4abffcd75",
         "route": "daemon-local-state",
         "role": "technical-port",
         "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
-        "order": 251
+        "order": 10011
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak-gui/AccessServiceTab.tsx#createAccessServiceTab.AccessServiceTab.signIn:d5f5ccb8e4cca2a0ec079d86691edfe1",
@@ -249,6 +283,144 @@
         "role": "technical-port",
         "port": "packages/authorization/src/keycloak-gui/TeamsTab.tsx#createTeamsTab.TeamsTab.mutate.write",
         "order": 295
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/authority-runtime.ts#KeycloakAuthorityRuntime.revokePerson:dce7eb258079f8dae2b9573235a079b0",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
+        "order": 10012
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete:9548d75edee00cfb72d881304ab87367",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10017
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.deleteMatching:9548d75edee00cfb72d881304ab87367",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10018
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.get:9548d75edee00cfb72d881304ab87367",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10013
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.get:9548d75edee00cfb72d881304ab87367:2",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10014
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.set:9548d75edee00cfb72d881304ab87367",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10015
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.set:9548d75edee00cfb72d881304ab87367:2",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10016
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache:9548d75edee00cfb72d881304ab87367",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10019
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache:c366c23fb34371ff18b7157c69f3f0ec",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10020
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/bounded-cache.ts#tokenDigest:c65b9cf3d730f1e0324c9e31c6fac761",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10021
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/cloud-query-authorizer.ts#createKeycloakCloudQueryAuthorizer.authorizeRepositoryRead:38a8b1a52d5c35c675989a6d1f707ed8",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
+        "order": 10022
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#deriveEd25519KeyPair.kid:cbd615f0a472b36d193fc701ef681b7d",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10023
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/execution-capability-token.ts#deriveEd25519KeyPair.kid:cbd615f0a472b36d193fc701ef681b7d:2",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10024
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.authorizePerson:fc3d7685e0bb7fb409bdd4fd8b5272e5",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
+        "order": 10026
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.readPersonTeams:85f7718cef3a60449e0c8ff7ad2e5c8c",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
+        "order": 10025
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken:48e2367a0000f3332e25e31b88792216",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10028
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken:9bcd009d1c3837701a3124b5d5818aba",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
+        "order": 10027
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#LocalJwksVerifier.promise:72b6e8126abb5694a12cb1b8e798c7da",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10032
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#LocalJwksVerifier.promise:a97a078b618a38e6e937b130b837922f",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10031
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#LocalJwksVerifier.promise:f3180c3908c3b4e5a96b5197621a7f9d",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10030
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#LocalJwksVerifier.verifyJwt:192c2a34e9b010ea812b52fa0c05ce82",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
+        "order": 10029
+      },
+      {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#LocalJwksVerifier:a918aa4bca0f115f173c94c940800898",
+        "route": "daemon:bin",
+        "role": "support",
+        "order": 10033
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/managed-artifact-download.ts#downloadError:af9049cbe2cb34cb8a268e514d59abaf",
@@ -657,6 +829,13 @@
         "order": 346
       },
       {
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#transportFailure:f74c037b932f7b0448d3b13f9d9003f2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
+        "order": 10034
+      },
+      {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-service.ts#OidcSessionService.beginDevice:07125ec71022fea409d6c1f2ac7e7f17",
         "route": "daemon-local-state",
         "role": "technical-port",
@@ -790,12 +969,6 @@
         "order": 20
       },
       {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.authorizePerson:789edc5a1f5f65e224140d525db4e076",
-        "route": "rbac-bootstrap",
-        "role": "support",
-        "order": 21
-      },
-      {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.claimRepositoryOwner:2b2d8b5ea3f29504dcdecfee35318e46",
         "route": "rbac-bootstrap",
         "role": "support",
@@ -812,12 +985,6 @@
         "route": "rbac-bootstrap",
         "role": "support",
         "order": 14
-      },
-      {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.readPersonTeams:523efbc837e9c9897182712777d8d293",
-        "route": "rbac-bootstrap",
-        "role": "support",
-        "order": 18
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.send:c8b3269ee8b9988126bc31642dadfef9",
@@ -988,22 +1155,10 @@
         "order": 44
       },
       {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica.current:48418f71c3e18ded2ac91bfe623602df",
-        "route": "rbac-bootstrap",
-        "role": "support",
-        "order": 43
-      },
-      {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica.reject:ade3a507a75702b67071976f52c1932a",
         "route": "rbac-bootstrap",
         "role": "support",
         "order": 41
-      },
-      {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#verifyFleetReplica.request:ef3331b0eec1f7ab33326569581c2421",
-        "route": "rbac-bootstrap",
-        "role": "support",
-        "order": 42
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-session-helpers.ts#coded:5e760bf72f2e4e84a5d8c4f6eddc5d65",

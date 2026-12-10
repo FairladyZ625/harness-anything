@@ -147,6 +147,33 @@ test("SQLite KB projection folds bundles, stores content blobs, filters status/d
         );
       }
 
+      const linked = projection.readKbDocuments({
+        by: "relation-targets",
+        targetDocIds: ["doc_alpha"],
+        aclPrincipals: ["person_alice"],
+      });
+      assert.equal(linked.status, "ready");
+      if (linked.status === "ready")
+        assert.deepEqual(
+          linked.records.map(({ docId }) => docId),
+          ["doc_beta"],
+        );
+      const explainDb = new DatabaseSync(projection.path);
+      try {
+        const plan = explainDb
+          .prepare(
+            `EXPLAIN QUERY PLAN SELECT source_doc_id FROM kb_links
+             WHERE target_doc_id IN (SELECT value FROM json_each(?))`,
+          )
+          .all(JSON.stringify(["doc_alpha"])) as unknown as readonly { readonly detail: string }[];
+        assert.ok(
+          plan.some(({ detail }) => detail.includes("kb_links_target_doc")),
+          JSON.stringify(plan),
+        );
+      } finally {
+        explainDb.close();
+      }
+
       // Domain & tag filters + cursor pagination.
       const page1 = projection.readKbDocuments({ by: "list", tag: "core", limit: 1 });
       assert.equal(page1.status, "ready");
@@ -190,6 +217,55 @@ test("SQLite KB projection folds bundles, stores content blobs, filters status/d
       }
     } finally {
       reopened.close();
+    }
+  });
+});
+
+test("SQLite KB projection tolerates duplicate (target, type) relations without PK constraint failure", () => {
+  withTempStore((rootDir) => {
+    const store = makeTaskEventStore({ rootDir, repoId: "kb-dup-links" });
+    const projection = makeTaskProjection({ rootDir, eventStore: store });
+    try {
+      const compiled = compileKbDocumentUpserted({
+        eventId: "event-kb-dup-1",
+        opId: "op_kb_dup_1",
+        workspaceRevision: 1,
+        actor,
+        source: "local",
+        occurredAt,
+        docId: "doc_dup_links",
+        documentRevision: 1,
+        manifest: {
+          title: "Doc With Duplicate Relations",
+          aliases: [],
+          summary: "Tests idempotent link projection.",
+          domain: "architecture",
+          tags: [],
+          status: "superseded",
+          supersededBy: "doc_target",
+          relations: [
+            { type: "references", target: "doc_target", label: "first" },
+            { type: "references", target: "doc_target", label: "duplicate" },
+          ],
+        },
+        viewMarkdown: "# Duplicate links\n",
+      });
+      store.append(compiled);
+      projection.apply(compiled.event, compiled.plan);
+
+      const linked = projection.readKbDocuments({
+        by: "relation-targets",
+        targetDocIds: ["doc_target"],
+      });
+      assert.equal(linked.status, "ready");
+      if (linked.status === "ready") {
+        assert.deepEqual(
+          linked.records.map(({ docId }) => docId),
+          ["doc_dup_links"],
+        );
+      }
+    } finally {
+      projection.close();
     }
   });
 });

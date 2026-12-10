@@ -5,6 +5,7 @@
 // with `unicode61Positions` (pg-text-search.ts) for exact SQLite FTS5 BM25 parity and pre-filter ACL.
 //   kb-document  owner="kb"  entity=docId  KbDocumentRecord
 import type { Pool, PoolClient } from "pg";
+import { KB_DOC_ID_PATTERN } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import {
   KB_DOCUMENT_EVENT_SCHEMA,
   KB_DOCUMENT_MODEL_VERSION,
@@ -158,6 +159,43 @@ async function upsertPgKbSearchIndex(
       record.workspaceRevision,
     ],
   );
+  await client.query(
+    `DELETE FROM ha_kb_links
+     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND source_doc_id=$4`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch, record.docId],
+  );
+  const links: Array<{
+    readonly targetDocId: string | null;
+    readonly targetRef: string;
+    readonly relationType: string;
+    readonly label: string | null;
+  }> = record.manifest.relations.map((relation) => {
+    const targetDocId = relation.target.startsWith("kb/") ? relation.target.slice(3) : relation.target;
+    return {
+      targetDocId: KB_DOC_ID_PATTERN.test(targetDocId) ? targetDocId : null,
+      targetRef: relation.target,
+      relationType: relation.type,
+      label: relation.label ?? null,
+    };
+  });
+  if (record.manifest.supersededBy) {
+    links.push({
+      targetDocId: KB_DOC_ID_PATTERN.test(record.manifest.supersededBy) ? record.manifest.supersededBy : null,
+      targetRef: record.manifest.supersededBy,
+      relationType: "superseded_by",
+      label: null,
+    });
+  }
+  if (links.length > 0) {
+    await client.query(
+      `INSERT INTO ha_kb_links
+        (tenant_id,project_id,policy_epoch,readers,source_doc_id,target_doc_id,target_ref,relation_type,label)
+       SELECT $1,$2,$3,$4,$5,(v->>'targetDocId'),v->>'targetRef',v->>'relationType',v->>'label'
+       FROM jsonb_array_elements($6::jsonb) v
+       ON CONFLICT DO NOTHING`,
+      [scope.tenantId, scope.projectId, scope.policyEpoch, readers, record.docId, JSON.stringify(links)],
+    );
+  }
   // Document-level incremental posting replacement: touches only this docId.
   await client.query(
     `DELETE FROM ha_kb_search_terms
@@ -226,6 +264,11 @@ export async function backfillPgKbDocuments(
     scope.projectId,
     scope.policyEpoch,
   ]);
+  await client.query("DELETE FROM ha_kb_links WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3", [
+    scope.tenantId,
+    scope.projectId,
+    scope.policyEpoch,
+  ]);
   await client.query("DELETE FROM ha_kb_documents WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3", [
     scope.tenantId,
     scope.projectId,
@@ -288,6 +331,45 @@ async function readList(
     records: matched.slice(0, limit),
     nextCursor: kbDocumentNextCursor(matched, limit),
   };
+}
+
+async function readRelationTargets(
+  client: PoolClient,
+  scope: PgProjectionScope,
+  readers: readonly string[],
+  query: Extract<KbDocumentQuery, { readonly by: "relation-targets" }>,
+): Promise<Pick<Extract<KbDocumentRead, { readonly status: "ready" }>, "records" | "nextCursor">> {
+  if ((query.targetDocIds?.length ?? 0) === 0 && (query.targetRefs?.length ?? 0) === 0)
+    return { records: [], nextCursor: null };
+  const limit = kbDocumentPageLimit(query.limit),
+    after = kbDocumentCursor(query.cursor),
+    rows = await client.query<{ readonly doc_id: string; readonly record_json: string }>(
+      `SELECT DISTINCT d.doc_id COLLATE "C" AS doc_id, d.record_json FROM ha_kb_links l
+       JOIN ha_kb_documents d ON d.tenant_id=l.tenant_id AND d.project_id=l.project_id
+         AND d.policy_epoch=l.policy_epoch AND d.doc_id=l.source_doc_id
+       WHERE l.tenant_id=$1 AND l.project_id=$2 AND l.policy_epoch=$3
+         AND (cardinality($4::text[])=0 OR l.readers && $4::text[])
+         AND (cardinality($4::text[])=0 OR d.readers && $4::text[])
+         AND ($5::boolean = false OR cardinality(d.allowed_readers)=0 OR d.allowed_readers && $6::text[])
+         AND ((cardinality($7::text[])=0 AND cardinality($8::text[])=0)
+           OR l.target_doc_id=ANY($7::text[]) OR l.target_ref=ANY($8::text[]))
+         AND d.doc_id COLLATE "C" > $9
+       ORDER BY doc_id LIMIT $10`,
+      [
+        scope.tenantId,
+        scope.projectId,
+        scope.policyEpoch,
+        [...readers],
+        query.aclPrincipals !== undefined,
+        [...(query.aclPrincipals ?? [])],
+        [...(query.targetDocIds ?? [])],
+        [...(query.targetRefs ?? [])],
+        after,
+        limit + 1,
+      ],
+    );
+  const records = rows.rows.slice(0, limit).map(({ record_json }) => JSON.parse(record_json) as KbDocumentRecord);
+  return { records, nextCursor: rows.rows.length > limit ? kbDocumentNextCursor(records, limit) : null };
 }
 
 async function searchDocumentsInTransaction(
@@ -480,6 +562,8 @@ export function pgKbDocumentQueries(options: {
             return { status: "pending", watermark: cut.watermark, sourceRevision: cut.sourceRevision };
           const base = { status: "ready" as const, watermark: cut.watermark, sourceRevision: cut.sourceRevision };
           if (query.by === "list") return { ...base, ...(await readList(client, scope, readers, query)) };
+          if (query.by === "relation-targets")
+            return { ...base, ...(await readRelationTargets(client, scope, readers, query)) };
           const record = await getPgProjectionValue<KbDocumentRecord>(client, valueScope, MODEL, query.docId, OWNER);
           const allowed =
             record !== null && isKbDocumentAllowedForPrincipals(record.manifest.allowedReaders, query.aclPrincipals)

@@ -661,8 +661,9 @@ test("Admin REST rejection exposes a stable code", async () => {
   );
 });
 
-test("execution credential Admin REST refreshes an expired center token once", async () => {
+test("Admin REST refreshes an expired center token once", async () => {
   const realm = fakeKeycloak();
+  realm.node("edge-refresh", "person-refresh");
   let rejectFirstAdminRequest = true;
   let refreshCount = 0;
   const fetchPort: typeof fetch = async (url, init) => {
@@ -676,94 +677,64 @@ test("execution credential Admin REST refreshes an expired center token once", a
     refreshCount += 1;
     return "fresh-center-token";
   });
-  const p = {
-    personId: "person-expired-center-token",
-    repoId: "repo-refresh",
-    runtimeSessionId: "runtime-refresh",
-    dispatchId: "dispatch-refresh",
-    taskId: null,
-    executionId: null,
-    role: "session" as const,
-    source: "local" as const,
-    expiresAt: new Date(Date.now() + 60_000).toISOString(),
-  };
-  const credential = await adapter.issueExecutionCredential("expired-center-token", p);
-  assert.match(credential, /^harness-execution-dispatch-refresh:/u);
+  const nodes = await adapter.readNodes("expired-center-token");
   assert.equal(refreshCount, 1);
-  assert.deepEqual(await adapter.authenticateExecutionCredential("expired-center-token", credential), p);
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0]?.nodeId, "edge-refresh");
 });
 
-test("execution credential Admin REST keeps the adapter's named transport error", async () => {
+test("Admin REST keeps the adapter's named transport error on client list queries", async () => {
   const cause = new TypeError("fetch failed", {
       cause: Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }),
     }),
     adapter = new KeycloakPolicyAdapter(config, async () => {
       throw cause;
-    }),
-    p = {
-      personId: "person-transport-failure",
-      repoId: "repo-transport",
-      runtimeSessionId: "runtime-transport",
-      dispatchId: "dispatch-transport",
-      taskId: null,
-      executionId: null,
-      role: "session" as const,
-      source: "local" as const,
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    };
-  await assert.rejects(adapter.issueExecutionCredential("center-token", p), (error: unknown) => {
+    });
+  await assert.rejects(adapter.readNodes("center-token"), (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.equal((error as Error & { readonly code?: string }).code, "daemon_error");
-    assert.match(error.message, /Keycloak Admin REST \/clients could not be reached/u);
+    assert.match(error.message, /Keycloak Admin REST \/clients\?.*could not be reached/u);
     assert.equal((error as Error & { readonly cause?: unknown }).cause, cause);
     return true;
   });
 });
 
-test("execution credential Admin REST surfaces a still-rejected 401 refresh once", async () => {
+test("Admin REST surfaces a still-rejected 401 refresh once", async () => {
   let adminCalls = 0,
     refreshCount = 0;
   const adapter = new KeycloakPolicyAdapter(
-      config,
-      async () => {
-        adminCalls += 1;
-        return new Response(null, { status: 401 });
-      },
-      async () => {
-        refreshCount += 1;
-        return "fresh-center-token";
-      },
-    ),
-    p = {
-      personId: "person-refresh-rejected",
-      repoId: "repo-refresh-rejected",
-      runtimeSessionId: "runtime-refresh-rejected",
-      dispatchId: "dispatch-refresh-rejected",
-      taskId: null,
-      executionId: null,
-      role: "session" as const,
-      source: "local" as const,
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    };
-  await assert.rejects(adapter.issueExecutionCredential("expired-center-token", p), (error: unknown) => {
+    config,
+    async () => {
+      adminCalls += 1;
+      return new Response(null, { status: 401 });
+    },
+    async () => {
+      refreshCount += 1;
+      return "fresh-center-token";
+    },
+  );
+  await assert.rejects(adapter.readNodes("expired-center-token"), (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.equal((error as Error & { readonly code?: string }).code, "keycloak_admin_rejected");
     assert.equal((error as Error & { readonly status?: number }).status, 401);
-    assert.match(error.message, /Keycloak Admin REST \/clients returned HTTP 401/u);
+    assert.match(error.message, /Keycloak Admin REST \/clients\?.*returned HTTP 401/u);
     return true;
   });
   assert.equal(adminCalls, 2, "the rejected request is retried exactly once after the refresh");
   assert.equal(refreshCount, 1, "the 401 refresh happens exactly once");
 });
 
-test("execution credential re-issuance for an existing client reuses that client instead of failing on 409", async () => {
-  const keycloak = fakeKeycloak(),
-    adapter = new KeycloakPolicyAdapter(config, keycloak.fetch),
+test("local execution capability tokens issue and authenticate with zero Keycloak HTTP calls and reject rotation or revocation", async () => {
+  let httpCalls = 0;
+  const adapter = new KeycloakPolicyAdapter(config, async () => {
+      httpCalls += 1;
+      throw new Error("Local execution capability tokens must not call Keycloak");
+    }),
     p = {
-      personId: "person-existing-client",
-      repoId: "repo-existing-client",
-      runtimeSessionId: "runtime-existing-client",
-      dispatchId: "dispatch-existing-client",
+      personId: "person-cap-token",
+      repoId: "repo-cap-token",
+      runtimeSessionId: "runtime-cap-token",
+      dispatchId: "dispatch-cap-token",
       taskId: null,
       executionId: null,
       role: "session" as const,
@@ -771,89 +742,29 @@ test("execution credential re-issuance for an existing client reuses that client
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     };
   const first = await adapter.issueExecutionCredential("center-token", p);
-  assert.equal(keycloak.nodeClients.size, 1);
-  // A repeated dispatch of the same cut must not report a failure while the existing client is
-  // already that dispatch's credential: the retry resolves the client instead of creating a second.
+  assert.match(first, /^harness-execution-dispatch-cap-token:eyJ/u);
+  assert.deepEqual(await adapter.authenticateExecutionCredential("center-token", first), p);
+  assert.equal(httpCalls, 0, "issuing and authenticating local capability tokens requires zero Keycloak HTTP calls");
+
+  // Retrying the exact same live dispatch is idempotent and returns the same capability token.
+  const retry = await adapter.issueExecutionCredential("center-token", p);
+  assert.equal(retry, first, "re-issuing the same live dispatch reuses the existing capability token");
+
+  // Advancing policyEpoch rotates the credential and invalidates the superseded token immediately.
+  adapter.bumpPolicyEpoch();
   const second = await adapter.issueExecutionCredential("center-token", p);
-  assert.equal(second, first, "the retry returns the credential the existing client already holds");
-  assert.equal(keycloak.nodeClients.size, 1, "no second client was created for the same dispatch");
-  assert.deepEqual(await adapter.authenticateExecutionCredential("center-token", second), p);
-});
-
-test("an unresolved existing execution client still surfaces its Admin REST conflict", async () => {
-  const adapter = new KeycloakPolicyAdapter(config, async (_url, init) =>
-      init?.method === "POST" ? new Response(null, { status: 409 }) : new Response(null, { status: 404 }),
-    ),
-    p = {
-      personId: "person-unresolved-client",
-      repoId: "repo-unresolved-client",
-      runtimeSessionId: "runtime-unresolved-client",
-      dispatchId: "dispatch-unresolved-client",
-      taskId: null,
-      executionId: null,
-      role: "session" as const,
-      source: "local" as const,
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    };
-  await assert.rejects(adapter.issueExecutionCredential("center-token", p), (error: unknown) => {
-    assert.ok(error instanceof Error);
-    assert.equal((error as Error & { readonly code?: string }).code, "keycloak_admin_rejected");
-    assert.equal((error as Error & { readonly status?: number }).status, 409);
-    assert.match(error.message, /Keycloak Admin REST \/clients returned HTTP 409/u);
-    return true;
+  assert.notEqual(second, first);
+  await assert.rejects(adapter.authenticateExecutionCredential("center-token", first), {
+    code: "execution_credential_rejected",
   });
-});
+  assert.deepEqual(await adapter.authenticateExecutionCredential("center-token", second), p);
 
-test("a stale or differently attributed existing execution client is not reported as issued", async () => {
-  const p = {
-      personId: "person-stale-client",
-      repoId: "repo-stale-client",
-      runtimeSessionId: "runtime-stale-client",
-      dispatchId: "dispatch-stale-client",
-      taskId: null,
-      executionId: null,
-      role: "session" as const,
-      source: "local" as const,
-      expiresAt: new Date(Date.now() + 60_000).toISOString(),
-    },
-    cases: readonly [string, (client: { enabled?: boolean; attributes: Record<string, string> }) => void][] = [
-      ["disabled client", (client) => void (client.enabled = false)],
-      [
-        "different execution identity",
-        (client) => {
-          client.attributes.harness_execution = JSON.stringify({
-            ...(JSON.parse(client.attributes.harness_execution as string) as Record<string, unknown>),
-            executionId: "another-execution",
-          });
-        },
-      ],
-      [
-        "expired stored principal",
-        (client) => {
-          client.attributes.harness_execution = JSON.stringify({
-            ...(JSON.parse(client.attributes.harness_execution as string) as Record<string, unknown>),
-            expiresAt: new Date(0).toISOString(),
-          });
-        },
-      ],
-    ];
-  for (const [name, mutate] of cases) {
-    const keycloak = fakeKeycloak(),
-      adapter = new KeycloakPolicyAdapter(config, keycloak.fetch);
-    await adapter.issueExecutionCredential("center-token", p);
-    const client = [...keycloak.nodeClients.values()][0]!;
-    mutate(client);
-    await assert.rejects(
-      adapter.issueExecutionCredential("center-token", p),
-      (error: unknown) => {
-        assert.ok(error instanceof Error);
-        assert.equal((error as Error & { readonly code?: string }).code, "keycloak_admin_rejected");
-        assert.equal((error as Error & { readonly status?: number }).status, 409);
-        return true;
-      },
-      name,
-    );
-  }
+  // Explicit dispatch revocation rejects the unexpired capability token immediately.
+  adapter.revokeExecutionCredential(p.dispatchId);
+  await assert.rejects(adapter.authenticateExecutionCredential("center-token", second), {
+    code: "execution_credential_rejected",
+  });
+  assert.equal(httpCalls, 0);
 });
 
 test("Admin REST transport failure is infrastructure unavailability, not a policy rejection", async () => {

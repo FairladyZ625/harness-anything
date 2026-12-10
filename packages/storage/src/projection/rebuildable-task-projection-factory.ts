@@ -472,6 +472,7 @@ export function makeTaskProjectionReader(
       readRuntimeDispatchesByDecision: taskQueries.readRuntimeDispatchesByDecision,
       readRuntimeDispatchesByDecisions: taskQueries.readRuntimeDispatchesByDecisions,
       readRuntimeDispatchPage: taskQueries.readRuntimeDispatchPage,
+      readRuntimeDispatchAgentTaskEdges: taskQueries.readRuntimeDispatchAgentTaskEdges,
       readRuntimeDispatchesByMember: taskQueries.readRuntimeDispatchesByMember,
       readRuntimeSessionEvents: taskQueries.readRuntimeSessionEvents,
       readRuntimeSessionEventsByType: taskQueries.readRuntimeSessionEventsByType,

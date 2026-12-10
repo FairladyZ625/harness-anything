@@ -323,6 +323,13 @@ export interface TaskProjection {
     readonly cursor?: { readonly startedAt: string; readonly dispatchId: string };
     readonly limit: number;
   }) => RuntimeDispatchPage;
+  /** One first dispatch per agent/task pair for the generated runtime graph. */
+  readonly readRuntimeDispatchAgentTaskEdges: () => readonly {
+    readonly dispatchId: string;
+    readonly taskId: string;
+    readonly agentId: string;
+    readonly startedAt: string;
+  }[];
   readonly readRuntimeDispatchesByMember: (query: {
     readonly agentId?: string;
     readonly squadId?: string;
@@ -419,7 +426,10 @@ export interface TaskProjection {
     readonly watermark: number;
     readonly sourceRevision: number;
   };
-  readonly readScheduleEvents: (scheduleId?: string) => {
+  readonly readScheduleEvents: (
+    scheduleId?: string,
+    limitPerSchedule?: number,
+  ) => {
     readonly status: ReadSet.ReadSetProjectionCut["status"];
     readonly events: readonly CanonicalEventV1[];
     readonly watermark: number;

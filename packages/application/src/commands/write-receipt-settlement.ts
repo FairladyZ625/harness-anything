@@ -121,18 +121,29 @@ export function attachWriteReceiptAcceptance<R extends WriteReceiptDraft>(
   const { store } = context;
   // Fresh writes usually settle at the accepted head. The store already has its event digest,
   // so settlement can certify that cut without serializing and hashing the whole event again.
-  const acceptanceStore: CanonicalEventStore =
-    action.kind !== "receipt-show" && receipt.cut
-      ? {
-          ...store,
-          publication(event) {
-            const { repoId, revision, headDigest } = store.currentCut();
-            return revision === event.workspaceRevision && isSha256Digest(headDigest)
-              ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
-              : store.publication(event);
-          },
-        }
-      : store;
+  const receiptCut = receipt.cut;
+  const acceptanceStore: CanonicalEventStore = receiptCut
+    ? new Proxy(store, {
+        get(target, property, receiver) {
+          if (property === "publication") {
+            return (event: Parameters<CanonicalEventStore["publication"]>[0]) => {
+              if (action.kind === "receipt-show") {
+                const { repoId, revision, headDigest } = receiptCut;
+                return revision >= event.workspaceRevision && isSha256Digest(headDigest)
+                  ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
+                  : target.publication(event);
+              }
+              const { repoId, revision, headDigest } = target.currentCut();
+              return revision === event.workspaceRevision && isSha256Digest(headDigest)
+                ? { commitSha: null, cut: { repoId, revision, headDigest, opId: event.opId } }
+                : target.publication(event);
+            };
+          }
+          const value: unknown = Reflect.get(target, property, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      })
+    : store;
   return relationWorktreeSettlement(
     action,
     attachReceiptAcceptance(receipt, acceptanceStore, context.projection),
@@ -160,7 +171,7 @@ function relationWorktreeSettlement<R extends WriteReceiptDraft & ReceiptAccepta
 ): R {
   const relationAction =
     isRelationWrite(action) ||
-    (action.kind === "receipt-show" && store.readEvent(receipt.opId)?.schema === "relation-event/v1");
+    (action.kind === "receipt-show" && store.readEvent?.(receipt.opId)?.schema === "relation-event/v1");
   if (!relationAction) return receipt;
   if (receipt.outcome !== "applied" || !("worktree" in receipt) || receipt.worktree.state === "verified")
     return receipt;
