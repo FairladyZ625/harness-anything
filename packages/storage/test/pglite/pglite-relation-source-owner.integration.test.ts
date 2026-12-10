@@ -10,7 +10,11 @@ import { explainNodes, tracedPgReads } from "../postgres/pg-explain.fixture.ts";
 const scope = { tenantId: "owner", projectId: "awaits", policyEpoch: 1, readers: ["one"] };
 const NOISE_EDGES = 150;
 
-test("pglite answered-awaits pages filter the source owner before LIMIT and probe owners by primary key", async () => {
+test("pglite answered-awaits pages filter the source owner before LIMIT and probe owners by primary key", async (context) => {
+  if (Number(process.versions.node.split(".")[0]) < 26) {
+    context.skip("PGlite integration requires Node.js 26 or newer.");
+    return;
+  }
   const backend = await createPGliteStorageBackend({ repoId: "owner", storage: { backend: "pglite", scope } });
   const pool = backend.pool as unknown as Pool;
   try {
