@@ -458,3 +458,74 @@ for (const credentialEnvironment of ["XDG_DATA_HOME"] as const)
         removeTempRepository(root);
       }
     });
+
+test("OpenCode probe succeeds when standalone auth list creates or mutates SQLite opencode.db during probing", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-opencode-sqlite-probe-"));
+  try {
+    const executablePath = writeProviderExecutable(
+        path.join(root, "opencode"),
+        `
+        const fs=require("node:fs"), path=require("node:path");
+        if (process.argv.slice(2).join(" ") === "--standalone auth list") {
+          const dir = path.join(process.env.HOME, ".local", "share", "opencode");
+          const db = path.join(dir, "opencode.db");
+          fs.mkdirSync(dir, { recursive: true });
+          const loggedIn = fs.existsSync(path.join(dir, ".fixture-logged-in"));
+          fs.writeFileSync(db, "sqlite-header-" + Date.now() + "-" + Math.random());
+          console.log(loggedIn ? "Google AI Plan  OAuth  stored" : "No authenticated integrations");
+          process.exit(0);
+        }
+        require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+          const m=JSON.parse(line);
+          const result=m.method==="initialize"?{authMethods:[{id:"opencode-login"}]}:m.method==="authenticate"?{}:{sessionId:"signed-in",configOptions:[{id:"model",category:"model",currentValue:"google-ai-plan/gemini-4-neon",options:[{value:"google-ai-plan/gemini-4-neon",name:"Gemini 4 Neon"}]}]};
+          console.log(JSON.stringify({id:m.id,result}));
+        });
+      `,
+      ),
+      installation: RuntimeInstallationWitness = {
+        kindId: "opencode",
+        installationId: "opencode",
+        executablePath,
+        version: "opencode v2.5.1",
+        observedAt: "2026-12-10T00:00:00Z",
+      },
+      store = openRuntimeInstanceStore({
+        userRoot: root,
+        platform: "darwin",
+        env: { HOME: path.join(root, "operator") },
+        discover: () => [installation],
+      });
+    store.command({
+      kind: "runtime-instance-create",
+      instanceId: "opencode-iso",
+      name: "OpenCode Isolated",
+      kindId: "opencode",
+      installationId: "opencode",
+      providerId: "opencode",
+      models: ["google-ai-plan/gemini-4-neon"],
+      authMode: "subscription",
+      credentialSource: "instance",
+    });
+
+    // Unauthenticated probe: opencode --standalone auth list initializes opencode.db on disk
+    // without failing with runtime_instance_probe_stale.
+    const unauth = await store.command({ kind: "runtime-instance-show", instanceId: "opencode-iso", probe: true });
+    assert.equal(
+      (unauth.instance as { authReadiness: { status: string; code: string } }).authReadiness.status,
+      "not-ready",
+    );
+    assert.equal(
+      (unauth.instance as { authReadiness: { status: string; code: string } }).authReadiness.code,
+      "runtime_subscription_required",
+    );
+
+    // Authenticated probe: opencode.db mutates again (WAL/checkpoint) while probing, still commits ready + catalog.
+    const dir = path.join(root, "runtime-instances", "opencode-iso", "home", ".local", "share", "opencode");
+    writeFileSync(path.join(dir, ".fixture-logged-in"), "1");
+    const authed = await store.command({ kind: "runtime-instance-show", instanceId: "opencode-iso", probe: true });
+    assert.equal((authed.instance as { authReadiness: { status: string } }).authReadiness.status, "ready");
+    assert.deepEqual(store.read("opencode-iso")?.availableModels, ["google-ai-plan/gemini-4-neon"]);
+  } finally {
+    removeTempRepository(root);
+  }
+});
