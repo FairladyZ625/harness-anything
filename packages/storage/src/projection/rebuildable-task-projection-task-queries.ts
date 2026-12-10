@@ -143,6 +143,7 @@ export function taskQueryApi(
   | "readRuntimeDispatchesByDecision"
   | "readRuntimeDispatchesByDecisions"
   | "readRuntimeDispatchPage"
+  | "readRuntimeDispatchAgentTaskEdges"
   | "readRuntimeDispatchesByMember"
   | "readRuntimeSessionEvents"
   | "readRuntimeSessionEventsByType"

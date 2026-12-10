@@ -147,6 +147,33 @@ test("SQLite KB projection folds bundles, stores content blobs, filters status/d
         );
       }
 
+      const linked = projection.readKbDocuments({
+        by: "relation-targets",
+        targetDocIds: ["doc_alpha"],
+        aclPrincipals: ["person_alice"],
+      });
+      assert.equal(linked.status, "ready");
+      if (linked.status === "ready")
+        assert.deepEqual(
+          linked.records.map(({ docId }) => docId),
+          ["doc_beta"],
+        );
+      const explainDb = new DatabaseSync(projection.path);
+      try {
+        const plan = explainDb
+          .prepare(
+            `EXPLAIN QUERY PLAN SELECT source_doc_id FROM kb_links
+             WHERE target_doc_id IN (SELECT value FROM json_each(?))`,
+          )
+          .all(JSON.stringify(["doc_alpha"])) as unknown as readonly { readonly detail: string }[];
+        assert.ok(
+          plan.some(({ detail }) => detail.includes("kb_links_target_doc")),
+          JSON.stringify(plan),
+        );
+      } finally {
+        explainDb.close();
+      }
+
       // Domain & tag filters + cursor pagination.
       const page1 = projection.readKbDocuments({ by: "list", tag: "core", limit: 1 });
       assert.equal(page1.status, "ready");

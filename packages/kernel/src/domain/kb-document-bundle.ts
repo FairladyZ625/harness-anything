@@ -160,6 +160,11 @@ export interface LocalKbSourceRead {
 export interface LocalKbStorePort {
   readonly listBundles: () => readonly KbDocumentBundleV1[];
   readonly getBundle: (docId: string) => KbDocumentBundleV1 | null;
+  readonly readRelatedBundles: (query: {
+    readonly targetDocIds?: readonly string[];
+    readonly targetRefs?: readonly string[];
+    readonly aclPrincipals?: readonly string[];
+  }) => readonly KbDocumentBundleV1[];
   readonly readView: (docId: string) => string | null;
   readonly searchBundles?: (query: {
     readonly query: string;

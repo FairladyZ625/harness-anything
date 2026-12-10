@@ -67,11 +67,28 @@ function makeBundle(input: {
 
 function makeMockLocalStore(
   items: readonly { readonly bundle: KbDocumentBundleV1; readonly view: string }[],
-): Pick<LocalKbStorePort, "listBundles" | "getBundle" | "readView"> {
+): Pick<LocalKbStorePort, "listBundles" | "getBundle" | "readView" | "readRelatedBundles"> {
   const byId = new Map(items.map((item) => [item.bundle.docId, item]));
   return {
     listBundles: () => items.map((i) => i.bundle),
     getBundle: (docId) => byId.get(docId)?.bundle ?? null,
+    readRelatedBundles: ({ targetDocIds = [], targetRefs = [], aclPrincipals }) =>
+      items
+        .map(({ bundle }) => bundle)
+        .filter(
+          (bundle) =>
+            bundle.manifest.relations.some(
+              (relation) =>
+                targetDocIds.includes(relation.target.startsWith("kb/") ? relation.target.slice(3) : relation.target) ||
+                targetRefs.includes(relation.target),
+            ) || (bundle.manifest.supersededBy ? targetDocIds.includes(bundle.manifest.supersededBy) : false),
+        )
+        .filter(
+          (bundle) =>
+            !aclPrincipals ||
+            !bundle.manifest.allowedReaders?.length ||
+            bundle.manifest.allowedReaders.some((reader) => aclPrincipals.includes(reader)),
+        ),
     readView: (docId) => byId.get(docId)?.view ?? null,
   };
 }
@@ -244,7 +261,22 @@ test("traceKbGraph traverses 1-2 hops along explicit directed edges, respects AC
         const hit = visible.find((r) => r.docId === query.docId);
         return { status: "ready", watermark: 4, sourceRevision: 4, records: hit ? [hit] : [], nextCursor: null };
       }
-      return { status: "ready", watermark: 4, sourceRevision: 4, records: visible, nextCursor: null };
+      const records =
+        query.by === "relation-targets"
+          ? visible.filter(
+              (record) =>
+                record.manifest.relations.some(
+                  (relation) =>
+                    (query.targetDocIds ?? []).includes(
+                      relation.target.startsWith("kb/") ? relation.target.slice(3) : relation.target,
+                    ) || (query.targetRefs ?? []).includes(relation.target),
+                ) ||
+                (record.manifest.supersededBy
+                  ? (query.targetDocIds ?? []).includes(record.manifest.supersededBy)
+                  : false),
+            )
+          : visible;
+      return { status: "ready", watermark: 4, sourceRevision: 4, records, nextCursor: null };
     },
     readTaskIndex: () => ({
       status: "ready",
@@ -336,4 +368,33 @@ test("traceKbGraph traverses 1-2 hops along explicit directed edges, respects AC
   assert.ok(fileNodeIds.has("kb/doc_guide"));
   assert.ok(fileNodeIds.has("kb/doc_v2"));
   assert.ok(!fileNodeIds.has("kb/doc_secret_rival"));
+});
+
+test("traceKbGraph reads only indexed local KB links", () => {
+  const root = makeBundle({
+      docId: "doc_local_trace_root",
+      scope: "local",
+      title: "Local trace root",
+      viewMarkdown: "# Root\n",
+    }),
+    child = makeBundle({
+      docId: "doc_local_trace_child",
+      scope: "local",
+      title: "Local trace child",
+      relations: [{ type: "references", target: "doc_local_trace_root" }],
+      viewMarkdown: "# Child\n",
+    });
+  let listBundlesCalls = 0;
+  const localStore = {
+    listBundles: () => {
+      listBundlesCalls += 1;
+      throw new Error("KB trace must not enumerate local bundles");
+    },
+    getBundle: (docId: string) => [root.bundle, child.bundle].find((bundle) => bundle.docId === docId) ?? null,
+    readRelatedBundles: ({ targetDocIds = [] }: { readonly targetDocIds?: readonly string[] }) =>
+      targetDocIds.includes(root.bundle.docId) ? [child.bundle] : [],
+  };
+  const result = traceKbGraph({ localStore }, { target: root.bundle.docId, scope: "local", depth: 2 });
+  assert.ok(result.nodes.some(({ id }) => id === `kb/${child.bundle.docId}`));
+  assert.equal(listBundlesCalls, 0);
 });

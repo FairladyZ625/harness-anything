@@ -42,6 +42,7 @@ export const PG_REBUILDABLE_PROJECTION_TABLES = Object.freeze([
   "ha_search_terms",
   "ha_decision_positions",
   "ha_kb_documents",
+  "ha_kb_links",
   "ha_kb_search_terms",
   "ha_facts",
   "ha_relations",

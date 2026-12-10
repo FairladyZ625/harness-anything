@@ -417,7 +417,8 @@ function readTaskSubtreeRows(
         frontier.push(taskId);
       }
   }
-  const selectedIds = query.taskIds === undefined ? [...members] : query.taskIds.filter((taskId) => members.has(taskId));
+  const selectedIds =
+    query.taskIds === undefined ? [...members] : query.taskIds.filter((taskId) => members.has(taskId));
   return readTaskIndexRows(db, { ...unscopedQuery, taskIds: selectedIds }, now);
 }
 

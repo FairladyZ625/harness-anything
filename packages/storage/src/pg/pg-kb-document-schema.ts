@@ -26,6 +26,20 @@ export function kbDocumentSearchDdl(
     )`,
     `CREATE INDEX IF NOT EXISTS ha_kb_documents_filter ON ha_kb_documents
       (tenant_id, project_id, policy_epoch, status, domain, doc_id)`,
+    /* @gate-identity state-store/task.projection.ha_kb_links */ `CREATE TABLE IF NOT EXISTS ha_kb_links (
+      ${POSTGRES_SCOPE_COLUMNS_SQL},
+      readers text[] NOT NULL DEFAULT '{}',
+      source_doc_id text NOT NULL,
+      target_doc_id text,
+      target_ref text NOT NULL,
+      relation_type text NOT NULL,
+      label text,
+      PRIMARY KEY (tenant_id, project_id, policy_epoch, source_doc_id, target_ref, relation_type)
+    )`,
+    `CREATE INDEX IF NOT EXISTS ha_kb_links_target_doc ON ha_kb_links
+      (tenant_id, project_id, policy_epoch, target_doc_id, source_doc_id)`,
+    `CREATE INDEX IF NOT EXISTS ha_kb_links_target_ref ON ha_kb_links
+      (tenant_id, project_id, policy_epoch, target_ref, source_doc_id)`,
     /* @gate-identity state-store/task.projection.ha_kb_search_terms */ `CREATE TABLE IF NOT EXISTS ha_kb_search_terms (
       ${POSTGRES_SCOPE_COLUMNS_SQL},
       readers text[] NOT NULL DEFAULT '{}',

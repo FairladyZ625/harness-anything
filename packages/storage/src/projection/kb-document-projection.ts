@@ -4,6 +4,7 @@
 // Derived state only: any cache built before these tables existed, or by another model version,
 // is refolded from event rows on open.
 import type { DatabaseSync } from "node:sqlite";
+import { KB_DOC_ID_PATTERN } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import {
   KB_BM25_WEIGHTS,
   KB_DOCUMENT_MODEL_VERSION,
@@ -32,7 +33,7 @@ import type { EventStreamPort } from "@harness-anything/kernel/internal/ports/ta
 import { hydrateEventsByRevisions, type BatchEventsByRevisionsReader } from "./rebuildable-task-projection-sql.ts";
 import { prepareQuery, queryRows, runSql, transaction } from "./rebuildable-task-projection-sql.ts";
 
-const KB_DOCUMENT_TABLES = ["kb_fts", "kb_document", "kb_document_cursor"] as const;
+const KB_DOCUMENT_TABLES = ["kb_fts", "kb_document", "kb_document_cursor", "kb_links"] as const;
 const CATCH_UP_BATCH = 512;
 const kbEventTypeSql = kbDocumentEventTypes.map((type) => `'${type}'`).join(",");
 const utf8Decoder = new TextDecoder("utf-8", { fatal: false });
@@ -54,6 +55,16 @@ export const KB_DOCUMENT_TABLES_SQL = `
       ON kb_document(status, domain, doc_id);
     CREATE INDEX IF NOT EXISTS kb_document_domain
       ON kb_document(domain, doc_id);
+    /* @gate-identity state-store/task.projection.kb_links */ CREATE TABLE IF NOT EXISTS kb_links (
+      source_doc_id TEXT NOT NULL,
+      target_doc_id TEXT,
+      target_ref TEXT NOT NULL,
+      relation_type TEXT NOT NULL,
+      label TEXT,
+      PRIMARY KEY(source_doc_id, target_ref, relation_type)
+    );
+    CREATE INDEX IF NOT EXISTS kb_links_target_doc ON kb_links(target_doc_id, source_doc_id);
+    CREATE INDEX IF NOT EXISTS kb_links_target_ref ON kb_links(target_ref, source_doc_id);
     /* @gate-identity state-store/task.projection.kb_fts */ CREATE VIRTUAL TABLE IF NOT EXISTS kb_fts USING fts5(
       doc_id UNINDEXED,
       title,
@@ -87,6 +98,7 @@ export function projectKbDocumentEvent(
     next = reduceKbDocumentEvent(existing, input),
     viewMarkdown = decodeViewMarkdown(next.view.sha256, readBlob);
   writeKbRow(db, next, viewMarkdown);
+  replaceKbLinks(db, next);
   runSql(
     db,
     `INSERT INTO kb_document_cursor(singleton, revision, model_version) VALUES (1, ?, ?)
@@ -95,6 +107,45 @@ export function projectKbDocumentEvent(
     input.workspaceRevision,
     KB_DOCUMENT_MODEL_VERSION,
   );
+}
+
+function relationTargetDocId(target: string): string | null {
+  const docId = target.startsWith("kb/") ? target.slice(3) : target;
+  return KB_DOC_ID_PATTERN.test(docId) ? docId : null;
+}
+
+function replaceKbLinks(db: DatabaseSync, record: KbDocumentRecord): void {
+  runSql(db, "DELETE FROM kb_links WHERE source_doc_id = ?", record.docId);
+  const links: Array<{
+    readonly targetDocId: string | null;
+    readonly targetRef: string;
+    readonly relationType: string;
+    readonly label: string | null;
+  }> = record.manifest.relations.map((relation) => ({
+    targetDocId: relationTargetDocId(relation.target),
+    targetRef: relation.target,
+    relationType: relation.type,
+    label: relation.label ?? null,
+  }));
+  if (record.manifest.supersededBy) {
+    links.push({
+      targetDocId: relationTargetDocId(record.manifest.supersededBy),
+      targetRef: record.manifest.supersededBy,
+      relationType: "superseded_by",
+      label: null,
+    });
+  }
+  for (const link of links) {
+    runSql(
+      db,
+      "INSERT INTO kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
+      record.docId,
+      link.targetDocId,
+      link.targetRef,
+      link.relationType,
+      link.label,
+    );
+  }
 }
 
 /** Refold KB document events this cache holds but has not folded: O(unfolded KB events). */
@@ -162,7 +213,11 @@ function kbModelVersion(db: DatabaseSync): number | undefined | null {
 /** KB state of another model version is discarded and refolded from the event rows. */
 export function ensureKbDocumentModel(db: DatabaseSync): void {
   const version = kbModelVersion(db);
-  if (version === null || (version !== undefined && version !== KB_DOCUMENT_MODEL_VERSION)) {
+  if (
+    version === null ||
+    (version !== undefined && version !== KB_DOCUMENT_MODEL_VERSION) ||
+    queryRows(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='kb_links'").length === 0
+  ) {
     for (const table of KB_DOCUMENT_TABLES) runSql(db, `DROP TABLE IF EXISTS ${table}`);
     for (const statement of KB_DOCUMENT_TABLES_SQL.split(";")) if (statement.trim()) runSql(db, statement);
   }
@@ -252,6 +307,46 @@ export function readKbDocumentRows(
       ...cut,
       records: allowed,
       nextCursor: null,
+    };
+  }
+  if (query.by === "relation-targets") {
+    if ((query.targetDocIds?.length ?? 0) === 0 && (query.targetRefs?.length ?? 0) === 0)
+      return { status: "ready", ...cut, records: [], nextCursor: null };
+    const limit = kbDocumentPageLimit(query.limit),
+      afterKey = kbDocumentCursor(query.cursor),
+      targetDocIds = JSON.stringify(query.targetDocIds ?? []),
+      targetRefs = JSON.stringify(query.targetRefs ?? []),
+      predicates = [
+        "doc_id > ?",
+        `doc_id IN (
+          SELECT source_doc_id FROM kb_links
+          WHERE target_doc_id IN (SELECT value FROM json_each(?))
+             OR target_ref IN (SELECT value FROM json_each(?))
+        )`,
+      ],
+      parameters: (string | number)[] = [afterKey, targetDocIds, targetRefs];
+    if (query.aclPrincipals !== undefined) {
+      if (query.aclPrincipals.length === 0) predicates.push("readers_json = '[]'");
+      else {
+        predicates.push(
+          "(readers_json = '[]' OR EXISTS (SELECT 1 FROM json_each(readers_json) r WHERE r.value IN (SELECT value FROM json_each(?))))",
+        );
+        parameters.push(JSON.stringify(query.aclPrincipals));
+      }
+    }
+    const rows = queryRows<{ doc_id: string; record_json: string }>(
+      db,
+      `SELECT doc_id,record_json FROM kb_document WHERE ${predicates.join(" AND ")}
+       ORDER BY doc_id COLLATE BINARY LIMIT ?`,
+      ...parameters,
+      limit + 1,
+    );
+    const records = rows.slice(0, limit).map((row) => JSON.parse(row.record_json) as KbDocumentRecord);
+    return {
+      status: "ready",
+      ...cut,
+      records,
+      nextCursor: rows.length > limit ? kbDocumentNextCursor(records, limit) : null,
     };
   }
   const limit = kbDocumentPageLimit(query.limit);

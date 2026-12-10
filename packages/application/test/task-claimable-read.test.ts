@@ -364,7 +364,10 @@ test("the denial answer is unchanged: a permitted closed task still means the re
       codedError: (code, message) => Object.assign(new Error(message), { code }),
     });
   assert.deepEqual((await run((taskId) => taskId === "task_done")).tasks, []);
-  await assert.rejects(run(() => false), { code: "authorization_denied" });
+  await assert.rejects(
+    run(() => false),
+    { code: "authorization_denied" },
+  );
   assert.deepEqual(
     (await run((taskId) => taskId === "task_open")).tasks.map(({ taskId }) => taskId),
     ["task_open"],

@@ -49,6 +49,7 @@ export type PgRuntimeDispatchQueries = AsyncQueries<
   | "readRuntimeDispatchesByDecision"
   | "readRuntimeDispatchesByDecisions"
   | "readRuntimeDispatchPage"
+  | "readRuntimeDispatchAgentTaskEdges"
   | "readRuntimeDispatchesByMember"
 >;
 
@@ -373,6 +374,32 @@ export function pgRuntimeDispatchQueries(options: PgTaskProjectionSourceOptions)
             };
           }),
         };
+      }),
+    readRuntimeDispatchAgentTaskEdges: () =>
+      transaction(async (client) => {
+        await assertPgEventReadIndexReady(client, scope, repoId);
+        const result = await client.query<{
+          dispatch_id: string;
+          payload_task_id: string;
+          agent_id: string;
+          dispatch_activity_at: string;
+        }>(
+          `SELECT DISTINCT ON (agent_id,payload_task_id) dispatch_id,payload_task_id,agent_id,dispatch_activity_at
+           FROM ha_events WHERE tenant_id=$1 AND project_id=$2 AND repo_id=$3 AND policy_epoch=$4
+             AND (cardinality($5::text[])=0 OR readers && $5::text[])
+             AND revision <= (SELECT watermark FROM ha_projection_meta WHERE tenant_id=$1 AND project_id=$2
+               AND policy_epoch=$4 AND projection_name='task/v1')
+             AND event_schema='agent-runtime-event/v1' AND event_type='runtime_dispatch_requested'
+             AND agent_id IS NOT NULL AND payload_task_id IS NOT NULL
+           ORDER BY agent_id,payload_task_id,dispatch_activity_at ASC,dispatch_id ASC`,
+          [scope.tenantId, scope.projectId, repoId, scope.policyEpoch, readers],
+        );
+        return result.rows.map((row) => ({
+          dispatchId: row.dispatch_id,
+          taskId: row.payload_task_id,
+          agentId: row.agent_id,
+          startedAt: row.dispatch_activity_at,
+        }));
       }),
     readRuntimeDispatchPage: ({
       taskIds,

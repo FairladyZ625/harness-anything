@@ -34,7 +34,8 @@ function indexFake(rows: readonly TaskIndexProjectionRow[], honorSubtree = true)
   const calls: TaskProjectionListQuery[] = [];
   const descendants = (roots: readonly string[]) => {
     const members = new Set(roots);
-    for (const id of members) for (const candidate of rows) if (candidate.parentTaskId === id) members.add(candidate.taskId);
+    for (const id of members)
+      for (const candidate of rows) if (candidate.parentTaskId === id) members.add(candidate.taskId);
     return members;
   };
   const readTaskIndex = (query: TaskProjectionListQuery = {}) => {

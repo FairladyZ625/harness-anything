@@ -13,7 +13,9 @@ function ownerFixture(): DatabaseSync {
   const db = new DatabaseSync(":memory:");
   createRelationGraphProjectionTables(db);
   createDecisionProjectionTables(db);
-  db.exec("CREATE TABLE task_snapshot (task_id TEXT PRIMARY KEY, status TEXT, updated_at TEXT NOT NULL, snapshot_json TEXT NOT NULL)");
+  db.exec(
+    "CREATE TABLE task_snapshot (task_id TEXT PRIMARY KEY, status TEXT, updated_at TEXT NOT NULL, snapshot_json TEXT NOT NULL)",
+  );
   const insertTask = db.prepare("INSERT INTO task_snapshot VALUES (?, 'planned', '2026-12-01T00:00:00.000Z', ?)"),
     insertDecision = db.prepare(
       "INSERT INTO decision(decision_id,decision_sort_key,state,title,question,risk_tier,urgency,vertical,preset,decision_class,applies_json,proposer_json,arbiter_json,proposed_at,decided_at,workspace_revision) VALUES (?, ?, 'proposed', 't', 'q', 'high', 'medium', 'v', 'p', 'ordinary', '{}', ?, NULL, '2026-12-01T00:00:00.000Z', NULL, 1)",
@@ -22,7 +24,10 @@ function ownerFixture(): DatabaseSync {
       "INSERT INTO relation_edge VALUES (?, ?, ?, 'awaits', 'retired', NULL, ?, 1, '2026-12-01T00:00:00.000Z', ?, 'current', NULL)",
     ),
     task = (taskId: string, personId: string) =>
-      insertTask.run(taskId, JSON.stringify({ task: { taskId, createdBy: { principal: { personId }, executor: null } } })),
+      insertTask.run(
+        taskId,
+        JSON.stringify({ task: { taskId, createdBy: { principal: { personId }, executor: null } } }),
+      ),
     edge = (relationId: string, sourceRef: string, personId: string) =>
       insertEdge.run(
         relationId,
@@ -45,8 +50,16 @@ function ownerFixture(): DatabaseSync {
     edge(`rel_${id}`, `task/task_noise_${id}`, "owner");
   }
   task("task_mine", "person-owner");
-  insertDecision.run("dec_mine", "dec_mine", JSON.stringify({ principal: { personId: "person-owner" }, executor: null }));
-  insertDecision.run("dec_noise", "dec_noise", JSON.stringify({ principal: { personId: "person-noise-0" }, executor: null }));
+  insertDecision.run(
+    "dec_mine",
+    "dec_mine",
+    JSON.stringify({ principal: { personId: "person-owner" }, executor: null }),
+  );
+  insertDecision.run(
+    "dec_noise",
+    "dec_noise",
+    JSON.stringify({ principal: { personId: "person-noise-0" }, executor: null }),
+  );
   edge("rel_900_mine_task", "task/task_mine", "someone");
   edge("rel_901_mine_decision", "decision/dec_mine", "someone");
   edge("rel_902_noise_decision", "decision/dec_noise", "someone");
@@ -99,15 +112,26 @@ test("the source-owner page is driven by the type/state page index with primary-
         ) as typeof explained;
       return statement;
     }) as typeof db.prepare;
-    readTaskRelationPage(db, { relationType: "awaits", state: "retired", sourceOwnerPersonId: "person-owner", limit: 50 });
+    readTaskRelationPage(db, {
+      relationType: "awaits",
+      state: "retired",
+      sourceOwnerPersonId: "person-owner",
+      limit: 50,
+    });
     const plan = explained.map(({ detail }) => detail);
     console.log(`EXPLAIN QUERY PLAN (sqlite answeredForYou page):\n${plan.join("\n")}`);
     assert.ok(
       plan.some((detail) => /relation_edge USING (COVERING )?INDEX relation_edge_type_state_page/u.test(detail)),
       plan.join("\n"),
     );
-    assert.ok(plan.some((detail) => /SEARCH owner_task USING .*\(task_id=\?\)/u.test(detail)), plan.join("\n"));
-    assert.ok(plan.some((detail) => /SEARCH owner_decision USING .*\(decision_id=\?\)/u.test(detail)), plan.join("\n"));
+    assert.ok(
+      plan.some((detail) => /SEARCH owner_task USING .*\(task_id=\?\)/u.test(detail)),
+      plan.join("\n"),
+    );
+    assert.ok(
+      plan.some((detail) => /SEARCH owner_decision USING .*\(decision_id=\?\)/u.test(detail)),
+      plan.join("\n"),
+    );
     assert.equal(
       plan.some((detail) => /^SCAN (relation_edge|owner_task|owner_decision)\b(?! USING)/u.test(detail)),
       false,
@@ -208,7 +232,10 @@ test("batched subtree reads walk every root's descendants per tree level through
       ({ detail }) => detail,
     );
     console.log(`EXPLAIN QUERY PLAN (sqlite subtree level):\n${plan.join("\n")}`);
-    assert.ok(plan.some((detail) => /SEARCH task_snapshot USING INDEX task_snapshot_parent/u.test(detail)), plan.join("\n"));
+    assert.ok(
+      plan.some((detail) => /SEARCH task_snapshot USING INDEX task_snapshot_parent/u.test(detail)),
+      plan.join("\n"),
+    );
     assert.equal(
       plan.some((detail) => /^SCAN task_snapshot\b/u.test(detail)),
       false,

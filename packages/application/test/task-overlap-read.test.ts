@@ -657,7 +657,8 @@ test("indexed surface matching is equivalent to the pairwise prefix scan", () =>
   for (let round = 0; round < 200; round += 1) {
     const left = sample(),
       right = sample();
-    const toPlan = (paths: readonly string[]) => plan(...paths.map((path) => (path.endsWith("/") ? path + "**" : path)));
+    const toPlan = (paths: readonly string[]) =>
+      plan(...paths.map((path) => (path.endsWith("/") ? path + "**" : path)));
     const { projection } = fixture([task("self"), task("peer")], {
       plans: {
         self: { blobSha256: `eq-self-${String(round)}`, body: toPlan(left) },

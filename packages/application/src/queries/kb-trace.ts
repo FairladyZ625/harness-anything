@@ -35,7 +35,7 @@ export interface KbTracePorts {
     | "searchFacts"
     | "readFact"
   >;
-  readonly localStore?: Pick<LocalKbStorePort, "listBundles" | "getBundle">;
+  readonly localStore?: Pick<LocalKbStorePort, "listBundles" | "getBundle" | "readRelatedBundles">;
   readonly gitHistory?: GitHistoryPort | null;
 }
 
@@ -100,45 +100,40 @@ function resolveTraceDepth(raw: unknown): number {
   return parsed;
 }
 
-function loadAccessibleBundles(
+function loadRelatedBundles(
   ports: KbTracePorts,
   scope: KbQueryScope,
+  targetDocIds: readonly string[],
+  targetRefs: readonly string[],
   aclPrincipals?: readonly string[],
 ): { readonly bundles: readonly KbDocumentBundleV1[]; readonly watermark: number; readonly sourceRevision: number } {
-  const bundles: KbDocumentBundleV1[] = [];
+  const localBundles =
+      scope === "local" || scope === "all"
+        ? (ports.localStore?.readRelatedBundles({ targetDocIds, targetRefs, aclPrincipals }) ?? [])
+        : [],
+    sharedBundles: KbDocumentBundleV1[] = [];
   let watermark = 0;
   let sourceRevision = 0;
-
-  if (scope === "local" || scope === "all") {
-    for (const bundle of ports.localStore?.listBundles() ?? []) {
-      if (isKbDocumentAllowedForPrincipals(bundle.manifest.allowedReaders, aclPrincipals)) {
-        bundles.push(bundle);
-      }
-    }
-  }
-
   if (scope === "shared" || scope === "all") {
-    if (!ports.projection) {
-      throw new KbQueryError("repo_unavailable", "Shared KB projection is unavailable.");
-    }
+    if (!ports.projection) throw new KbQueryError("repo_unavailable", "Shared KB projection is unavailable.");
     let cursor: string | undefined;
     for (;;) {
       const page = ports.projection.readKbDocuments({
-        by: "list",
-        includeArchived: true,
+        by: "relation-targets",
+        targetDocIds,
+        targetRefs,
         ...(aclPrincipals === undefined ? {} : { aclPrincipals }),
         limit: KB_CATALOG_MAX_LIMIT,
         ...(cursor === undefined ? {} : { cursor }),
       });
-      if (page.status !== "ready") {
+      if (page.status !== "ready")
         throw new KbQueryError(
           "projection_pending",
           `Shared KB projection is catching up (${page.watermark}/${page.sourceRevision}).`,
         );
-      }
       watermark = page.watermark;
       sourceRevision = page.sourceRevision;
-      bundles.push(...page.records);
+      sharedBundles.push(...page.records);
       if (!page.nextCursor) break;
       cursor = page.nextCursor;
     }
@@ -147,8 +142,12 @@ function loadAccessibleBundles(
     watermark = cut.watermark;
     sourceRevision = cut.sourceRevision;
   }
-
-  return { bundles, watermark, sourceRevision };
+  const byId = new Map<string, KbDocumentBundleV1>();
+  for (const bundle of localBundles)
+    if (isKbDocumentAllowedForPrincipals(bundle.manifest.allowedReaders, aclPrincipals)) byId.set(bundle.docId, bundle);
+  for (const bundle of sharedBundles)
+    if (isKbDocumentAllowedForPrincipals(bundle.manifest.allowedReaders, aclPrincipals)) byId.set(bundle.docId, bundle);
+  return { bundles: [...byId.values()], watermark, sourceRevision };
 }
 
 function normalizeKbRelationTarget(rawTarget: string): {
@@ -263,34 +262,16 @@ function resolveExternalTargetNode(
 
 function expandKbDocumentHops(input: {
   readonly ports: KbTracePorts;
+  readonly scope: KbQueryScope;
+  readonly aclPrincipals?: readonly string[];
   readonly seedDocIds: readonly { readonly docId: string; readonly hop: number }[];
   readonly maxDepth: number;
-  readonly bundleById: ReadonlyMap<string, KbDocumentBundleV1>;
+  readonly bundleById: Map<string, KbDocumentBundleV1>;
   readonly nodes: Map<string, KbTraceNode>;
   readonly edges: KbTraceEdge[];
   readonly seenEdges: Set<string>;
 }): string | null {
-  const { ports, maxDepth, bundleById, nodes, edges, seenEdges } = input;
-  const incomingByDocId = new Map<
-    string,
-    Array<{ readonly from: KbDocumentBundleV1; readonly type: string; readonly label?: string }>
-  >();
-
-  for (const bundle of bundleById.values()) {
-    for (const rel of bundle.manifest.relations) {
-      const parsed = normalizeKbRelationTarget(rel.target);
-      if (parsed.kbDocId) {
-        const list = incomingByDocId.get(parsed.kbDocId) ?? [];
-        list.push({ from: bundle, type: rel.type, ...(rel.label ? { label: rel.label } : {}) });
-        incomingByDocId.set(parsed.kbDocId, list);
-      }
-    }
-    if (bundle.manifest.supersededBy) {
-      const list = incomingByDocId.get(bundle.manifest.supersededBy) ?? [];
-      list.push({ from: bundle, type: "superseded_by" });
-      incomingByDocId.set(bundle.manifest.supersededBy, list);
-    }
-  }
+  const { ports, scope, aclPrincipals, maxDepth, bundleById, nodes, edges, seenEdges } = input;
 
   const pushEdge = (edge: KbTraceEdge) => {
     const key = `${edge.from}\0${edge.to}\0${edge.type}\0${edge.direction}`;
@@ -309,6 +290,32 @@ function expandKbDocumentHops(input: {
     expanded.add(current.docId);
     const bundle = bundleById.get(current.docId);
     if (!bundle) continue;
+    const related = loadRelatedBundles(ports, scope, [bundle.docId], [], aclPrincipals);
+    for (const neighbor of related.bundles) bundleById.set(neighbor.docId, neighbor);
+    const outgoingDocIds = bundle.manifest.relations
+      .map((relation) => normalizeKbRelationTarget(relation.target).kbDocId)
+      .filter((docId): docId is string => docId !== undefined);
+    if (bundle.manifest.supersededBy) outgoingDocIds.push(bundle.manifest.supersededBy);
+    for (const docId of outgoingDocIds) {
+      if (bundleById.has(docId)) continue;
+      if (scope === "local" || scope === "all") {
+        const local = ports.localStore?.getBundle(docId);
+        if (local && isKbDocumentAllowedForPrincipals(local.manifest.allowedReaders, aclPrincipals))
+          bundleById.set(docId, local);
+      }
+      const sharedRead =
+        scope === "shared" || scope === "all"
+          ? ports.projection?.readKbDocuments({ by: "id", docId, aclPrincipals })
+          : undefined;
+      if (sharedRead?.status === "pending")
+        throw new KbQueryError(
+          "projection_pending",
+          `Shared KB projection is catching up (${sharedRead.watermark}/${sharedRead.sourceRevision}).`,
+        );
+      const neighbor = sharedRead?.status === "ready" ? sharedRead.records[0] : undefined;
+      if (neighbor && isKbDocumentAllowedForPrincipals(neighbor.manifest.allowedReaders, aclPrincipals))
+        bundleById.set(docId, neighbor);
+    }
     const fromId = `kb/${bundle.docId}`;
     const nextHop = current.hop + 1;
 
@@ -372,7 +379,14 @@ function expandKbDocumentHops(input: {
     }
 
     // Incoming explicit edges from other accessible KB documents
-    for (const incoming of incomingByDocId.get(bundle.docId) ?? []) {
+    for (const incoming of related.bundles.flatMap((source) => [
+      ...source.manifest.relations
+        .filter((relation) => normalizeKbRelationTarget(relation.target).kbDocId === bundle.docId)
+        .map((relation) => ({ from: source, type: relation.type, label: relation.label })),
+      ...(source.manifest.supersededBy === bundle.docId
+        ? [{ from: source, type: "superseded_by", label: undefined }]
+        : []),
+    ])) {
       const sourceId = `kb/${incoming.from.docId}`;
       if (!nodes.has(sourceId)) {
         nodes.set(sourceId, bundleToTraceNode(incoming.from, nextHop));
@@ -406,18 +420,37 @@ export function traceKbGraph(ports: KbTracePorts, input: KbTraceQueryInput): KbT
   const scope = resolveTraceScope(input.scope);
   const depth = resolveTraceDepth(input.depth);
 
-  const { bundles, watermark, sourceRevision } = loadAccessibleBundles(ports, scope, input.aclPrincipals);
+  const target = normalizeKbRelationTarget(rawTarget),
+    targetDocIds = target.kbDocId ? [target.kbDocId] : [],
+    targetRefs = [rawTarget, ...(target.filePath ? [target.filePath] : [])],
+    { bundles, watermark, sourceRevision } = loadRelatedBundles(
+      ports,
+      scope,
+      targetDocIds,
+      targetRefs,
+      input.aclPrincipals,
+    );
   const bundleById = new Map<string, KbDocumentBundleV1>();
-  // Prefer shared over local when same docId exists in scope=all, matching kb-read semantics.
-  for (const bundle of bundles) {
-    if (bundle.scope === "local" && !bundleById.has(bundle.docId)) {
-      bundleById.set(bundle.docId, bundle);
-    }
-  }
-  for (const bundle of bundles) {
-    if (bundle.scope === "shared") {
-      bundleById.set(bundle.docId, bundle);
-    }
+  for (const bundle of bundles) bundleById.set(bundle.docId, bundle);
+  if (target.kbDocId && !bundleById.has(target.kbDocId)) {
+    const local = scope === "local" || scope === "all" ? ports.localStore?.getBundle(target.kbDocId) : null,
+      sharedRead =
+        scope === "shared" || scope === "all"
+          ? ports.projection?.readKbDocuments({
+              by: "id",
+              docId: target.kbDocId,
+              aclPrincipals: input.aclPrincipals,
+            })
+          : undefined,
+      shared = sharedRead?.status === "ready" ? sharedRead.records[0] : undefined,
+      rootBundle = shared ?? local;
+    if (sharedRead?.status === "pending")
+      throw new KbQueryError(
+        "projection_pending",
+        `Shared KB projection is catching up (${sharedRead.watermark}/${sharedRead.sourceRevision}).`,
+      );
+    if (rootBundle && isKbDocumentAllowedForPrincipals(rootBundle.manifest.allowedReaders, input.aclPrincipals))
+      bundleById.set(rootBundle.docId, rootBundle);
   }
 
   const nodes = new Map<string, KbTraceNode>();
@@ -434,6 +467,8 @@ export function traceKbGraph(ports: KbTracePorts, input: KbTraceQueryInput): KbT
 
     const linkedFilePath = expandKbDocumentHops({
       ports,
+      scope,
+      ...(input.aclPrincipals === undefined ? {} : { aclPrincipals: input.aclPrincipals }),
       seedDocIds: [{ docId: rootBundle.docId, hop: 0 }],
       maxDepth: depth,
       bundleById,
@@ -572,6 +607,8 @@ export function traceKbGraph(ports: KbTracePorts, input: KbTraceQueryInput): KbT
   if (linkedDocSeeds.length > 0 && depth > 1) {
     expandKbDocumentHops({
       ports,
+      scope,
+      ...(input.aclPrincipals === undefined ? {} : { aclPrincipals: input.aclPrincipals }),
       seedDocIds: linkedDocSeeds,
       maxDepth: depth,
       bundleById,

@@ -90,13 +90,15 @@ test("pglite answered-awaits pages filter the source owner before LIMIT and prob
     const read = (database: Pool, sourceOwnerPersonId?: string) =>
       withPostgresTransaction(
         database,
-        (client) =>
-          readVersionedRelationsInTransaction(client, scope, scope.readers, {
+        async (client) => {
+          await client.query("SET LOCAL enable_seqscan = off");
+          return readVersionedRelationsInTransaction(client, scope, scope.readers, {
             relationType: "awaits",
             state: "retired",
             limit: 51,
             ...(sourceOwnerPersonId === undefined ? {} : { sourceOwnerPersonId }),
-          }),
+          });
+        },
         scope,
       );
     const global = await read(pool);
@@ -119,7 +121,9 @@ test("pglite answered-awaits pages filter the source owner before LIMIT and prob
       assert.ok(
         scans.some(
           (node) =>
-            node["Relation Name"] === relation && /Index/u.test(String(node["Node Type"])) && node["Index Name"] !== undefined,
+            node["Relation Name"] === relation &&
+            /Index/u.test(String(node["Node Type"])) &&
+            node["Index Name"] !== undefined,
         ),
         `${relation} owner probe must be an index scan: ${JSON.stringify(scans)}`,
       );

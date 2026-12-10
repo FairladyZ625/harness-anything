@@ -206,7 +206,10 @@ export interface SchedulesGuiReadInput {
       readonly watermark: number;
       readonly sourceRevision: number;
     };
-    readonly readScheduleEvents: () => {
+    readonly readScheduleEvents: (
+      _scheduleId?: string,
+      limitPerSchedule?: number,
+    ) => {
       readonly status: ProjectionStatus.ReadSetProjectionCut["status"];
       readonly events: readonly CanonicalEventV1[];
       readonly watermark: number;
@@ -241,7 +244,7 @@ export function readSchedulesGui(
     cut = context.projection.readTaskStatuses([]),
     agentOptions = scheduleAgentOptions(context),
     agentsById = new Map(agentOptions.map((agent) => [agent.agentId, agent])),
-    healthRollups = scheduleHealthRollupsFromEvents(context.projection.readScheduleEvents().events),
+    healthRollups = scheduleHealthRollupsFromEvents(context.projection.readScheduleEvents(undefined, 40).events),
     healthRollupOf = (scheduleId: string): ScheduleGuiHealthDto =>
       healthRollups.get(scheduleId) ?? emptyScheduleHealthRollup(),
     formatDuration = context.ports.formatDuration ?? formatIntervalDuration;

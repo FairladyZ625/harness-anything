@@ -11,7 +11,7 @@ const openWriteStates = replayTaskStatuses.filter(
 );
 /** Parsed plan paths per projection instance; one repository's reads never see another's entries. */
 const MAX_CACHED_PLAN_DIGESTS = MAX_OVERLAP_CANDIDATE_TASKS * 4;
-const planPathCaches = new WeakMap<object, Map<string, readonly string[]>>();
+const planPathCaches = new WeakMap<object, Array<readonly [string, readonly string[]]>>();
 
 type RelatedTaskProjection = Pick<
   TaskProjectionQueries,
@@ -340,22 +340,18 @@ function readSurfacePlans(
     requested.map(({ path }) => projection.readDocument(path));
   reads.push(...batch);
   const plans = new Map<string, readonly string[]>();
-  let cache = planPathCaches.get(projection);
-  if (cache === undefined) {
-    cache = new Map();
-    planPathCaches.set(projection, cache);
-  }
+  let cache = planPathCaches.get(projection) ?? [];
   for (const [index, { taskId }] of requested.entries()) {
     const document = batch[index]!.document;
     if (document === null) continue;
     const digest = document.blobSha256;
-    const paths = cache.get(digest) ?? extractDeclaredWritePaths(document.body);
-    // Map insertion order is the recency order: re-inserting moves the digest to the newest end.
-    cache.delete(digest);
-    cache.set(digest, paths);
-    if (cache.size > MAX_CACHED_PLAN_DIGESTS) cache.delete(cache.keys().next().value!);
+    const paths =
+      cache.find(([cachedDigest]) => cachedDigest === digest)?.[1] ?? extractDeclaredWritePaths(document.body);
+    cache = [...cache.filter(([cachedDigest]) => cachedDigest !== digest), [digest, paths]];
+    if (cache.length > MAX_CACHED_PLAN_DIGESTS) cache = cache.slice(cache.length - MAX_CACHED_PLAN_DIGESTS);
     plans.set(taskId, paths);
   }
+  planPathCaches.set(projection, cache);
   return plans;
 }
 
@@ -395,7 +391,10 @@ function matchSurfacePaths(
   const paths = new Set<string>();
   let confidence: CrossTaskSurfaceOverlap["confidence"] | undefined;
   for (const own of left) {
-    const matches = new Map<number, { readonly path: string; readonly confidence: CrossTaskSurfaceOverlap["confidence"] }>();
+    const matches = new Map<
+      number,
+      { readonly path: string; readonly confidence: CrossTaskSurfaceOverlap["confidence"] }
+    >();
     if (own.endsWith("/"))
       for (const index of belowPrefix.get(own) ?? []) matches.set(index, { path: right[index]!, confidence: "medium" });
     for (const prefix of directoryPrefixes(own))
