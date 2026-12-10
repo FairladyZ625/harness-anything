@@ -17,7 +17,13 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { consumeKnownError, type RuntimeExecutionPrincipal } from "@harness-anything/kernel";
+import {
+  consumeKnownError,
+  stableStringify,
+  type AuthorizationProvider,
+  type RuntimeExecutionPrincipal,
+} from "@harness-anything/kernel";
+import { centerCredentialFor, createAuthorizationProvider } from "./authorization-provider.ts";
 import type { RepoCellOpenInput } from "./repo-cell-types.ts";
 import type { RepoCellAttachProgress, RepoCellBinding, RepoCellStatus } from "./repo-cell-types.ts";
 import {
@@ -162,7 +168,8 @@ export async function openWriterSupervisor(
     fleetBackupTraces = new Map<
       string,
       { readonly publish: (message: RepoWriterFleetBaseBackupTraceV1) => void; span?: { repoId: string | null } }
-    >();
+    >(),
+    fallbackExecutionProviders = new Map<string, AuthorizationProvider>();
 
   const publishMetricsStatus = (): void => {
     if (!options.onMetricsStatus) return;
@@ -830,11 +837,24 @@ export async function openWriterSupervisor(
           typeof call.payload === "string" ? call.payload : undefined,
         );
         if (!op) return credential;
-        if (op.operation === "issue") return _provider.issueExecutionCredential(credential.accessToken, op.principal);
+        let provider: AuthorizationProvider | undefined = _provider;
+        if (!provider) {
+          const { accessToken: _accessToken, ...authorityConfig } = centerCredentialFor(credential);
+          const providerKey = stableStringify(authorityConfig);
+          provider = fallbackExecutionProviders.get(providerKey);
+          if (!provider) {
+            provider = createAuthorizationProvider({
+              ...authorityConfig,
+              resourceServerClientId: "harness-center",
+            });
+            fallbackExecutionProviders.set(providerKey, provider);
+          }
+        }
+        if (op.operation === "issue") return provider.issueExecutionCredential(credential.accessToken, op.principal);
         if (op.operation === "authenticate")
-          return _provider.authenticateExecutionCredential(credential.accessToken, op.credential);
+          return provider.authenticateExecutionCredential(credential.accessToken, op.credential);
         if (op.operation === "read")
-          return _provider.readExecutionPrincipal(credential.accessToken, op.dispatchId, op.options);
+          return provider.readExecutionPrincipal(credential.accessToken, op.dispatchId, op.options);
         throw new Error("Unsupported execution credential operation.");
       }
       case "cloudRuntimeRequest": {

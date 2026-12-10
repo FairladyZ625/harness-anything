@@ -501,30 +501,6 @@ export function requireCurrentExecutionScope(input: {
   // still need to publish a CI fix and amend that same cut. Keep this exception on the exact
   // task/execution and current submission; every other worker write remains lease-bound.
   const exitedPostSubmitWorkerWrite = postSubmitWorkerWrite && lifecycle?.policy.canPublish === true;
-  const actionClass =
-    input.action.kind === repositoryReadActionKind ? "repo-read" : commandClassForAction(input.action.kind);
-  if (
-    !hostSettling &&
-    !exitedPostSubmitWorkerWrite &&
-    !postSubmitWorkerWrite &&
-    p.claimFence !== undefined &&
-    p.claimFence !== null &&
-    (ingress !== null || actionClass !== "repo-read")
-  ) {
-    const activeClaimFence =
-      input.currentClaimFence !== undefined
-        ? input.currentClaimFence
-        : p.taskId !== null && typeof input.projection.currentLease === "function"
-          ? activeTaskClaimFence(input.projection.currentLease(p.taskId))
-          : undefined;
-    if (activeClaimFence !== undefined && activeClaimFence !== p.claimFence) {
-      throw executionCredentialRejected("fence-mismatch", {
-        dispatchId: p.dispatchId,
-        role: p.role,
-        detail: `Capability token claimFence ${p.claimFence} does not match active task lease fence ${String(activeClaimFence)}.`,
-      });
-    }
-  }
   if (!isSameExecution(actor, input.binding.actor)) {
     const allowedIngressActor =
       ingress &&
@@ -580,6 +556,30 @@ export function requireCurrentExecutionScope(input: {
       role: p.role,
       detail: `Dispatch provenance for ${p.dispatchId} changed or no longer matches this credential.`,
     });
+  const actionClass =
+    input.action.kind === repositoryReadActionKind ? "repo-read" : commandClassForAction(input.action.kind);
+  if (
+    !hostSettling &&
+    !exitedPostSubmitWorkerWrite &&
+    !postSubmitWorkerWrite &&
+    p.claimFence !== undefined &&
+    p.claimFence !== null &&
+    (ingress !== null || actionClass !== "repo-read")
+  ) {
+    const activeClaimFence =
+      input.currentClaimFence !== undefined
+        ? input.currentClaimFence
+        : p.taskId !== null && typeof input.projection.currentLease === "function"
+          ? activeTaskClaimFence(input.projection.currentLease(p.taskId))
+          : undefined;
+    if (activeClaimFence !== undefined && activeClaimFence !== p.claimFence) {
+      throw executionCredentialRejected("fence-mismatch", {
+        dispatchId: p.dispatchId,
+        role: p.role,
+        detail: `Capability token claimFence ${p.claimFence} does not match active task lease fence ${String(activeClaimFence)}.`,
+      });
+    }
+  }
   const decisionReviewDispatch =
     p.role === "reviewer" &&
     p.taskId === null &&

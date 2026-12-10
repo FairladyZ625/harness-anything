@@ -11,9 +11,10 @@ import { isCompactJws, LocalJwksVerifier } from "./local-jwks-verifier.ts";
 const admission = identityFleetPrincipalPolicy.defaultValue;
 
 function transportFailure(cause: unknown, message: string): Error {
+  const detail = cause instanceof Error && cause.message ? ` (${cause.message})` : "";
   return (
     keycloakTlsFailure(cause) ??
-    Object.assign(new Error(message), {
+    Object.assign(new Error(`${message}${detail}`), {
       code: "daemon_error",
       cause,
     })
@@ -281,6 +282,13 @@ export async function verifyFleetHuman<T extends IdentityAuthenticationContext>(
   const realmPath = `/realms/${encodeURIComponent(input.realm)}`;
   const expectedIssuer = `${input.issuerUrl.replace(/\/$/u, "")}${realmPath}`;
   const verifier = input.jwksVerifier ?? input.runtime?.jwks;
+  const request = async (url: string, init: RequestInit): Promise<Response> => {
+    try {
+      return await input.fetch(url, init);
+    } catch (cause) {
+      throw transportFailure(cause, "Keycloak could not be reached to verify the human access token.");
+    }
+  };
 
   let claims: Record<string, unknown>;
   let verifiedViaJwks = false;
@@ -309,7 +317,7 @@ export async function verifyFleetHuman<T extends IdentityAuthenticationContext>(
     }
   } else {
     const clientSecret = input.clientSecret ?? input.getClientSecret?.() ?? "";
-    const response = await input.fetch(`${input.url}${realmPath}/protocol/openid-connect/token/introspect`, {
+    const response = await request(`${input.url}${realmPath}/protocol/openid-connect/token/introspect`, {
       method: "POST",
       body: new URLSearchParams({ client_id: input.clientId, client_secret: clientSecret, token }),
     });
@@ -366,7 +374,7 @@ export async function verifyFleetHuman<T extends IdentityAuthenticationContext>(
   } else {
     const adminAccessToken = input.adminAccessToken ?? (await input.getAdminAccessToken?.());
     if (!adminAccessToken) throw reject();
-    const userResponse = await input.fetch(`${input.url}/admin${realmPath}/users/${encodeURIComponent(subjectClaim)}`, {
+    const userResponse = await request(`${input.url}/admin${realmPath}/users/${encodeURIComponent(subjectClaim)}`, {
       headers: { authorization: `Bearer ${adminAccessToken}` },
     });
     if (!userResponse.ok) throw reject();

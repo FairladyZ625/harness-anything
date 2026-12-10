@@ -10,6 +10,8 @@ import { createKeycloakCloudQueryAuthorizer } from "../../src/keycloak/cloud-que
 import { KeycloakPolicyAdapter } from "../../src/keycloak/keycloak-policy-adapter.ts";
 import { OidcSessionService } from "../../src/keycloak/oidc-session-service.ts";
 import { BoundedTtlCache } from "../../src/keycloak/bounded-cache.ts";
+import { ExecutionCapabilityAuthority } from "../../src/keycloak/execution-capability-token.ts";
+import { verifyFleetHuman } from "../../src/keycloak/oidc-fleet-principal.ts";
 import type { KeycloakSessionHost } from "../../src/keycloak/session-host.ts";
 import type { OidcLoginAuthority, OidcSessionStorePort, RuntimeExecutionPrincipal } from "@harness-anything/kernel";
 import { removeTempRepository } from "../../../../tools/fixtures/remove-temp-repository.ts";
@@ -489,4 +491,65 @@ test("Evidence 4: CloudQueryAuthorizer hits instance-scoped JWKS + UMA cache wit
   assert.equal(cache.size, 3);
   assert.equal(cache.get("k-0", 1_000), undefined);
   assert.equal(cache.get("k-9", 1_000), 9);
+});
+
+test("restarted capability authority re-hydrates verified tokens for readPrincipal and verifyFleetHuman wraps transport faults", async () => {
+  const now = Date.now();
+  const signingSecret = "stable-center-secret-for-restart";
+  const authorityA = new ExecutionCapabilityAuthority({ signingSecret });
+  const principal: RuntimeExecutionPrincipal = {
+    personId: "person-adopted",
+    repoId: "repo-adopted",
+    runtimeSessionId: "rt-adopted",
+    dispatchId: "dispatch_adopted_1",
+    taskId: null,
+    executionId: null,
+    role: "session",
+    source: "local",
+    expiresAt: new Date(now + 600_000).toISOString(),
+  };
+  const credential = await authorityA.issue({
+    issuer: "https://idp.example/realms/harness",
+    audience: "harness-center",
+    principal,
+    nowMs: now,
+  });
+
+  // Simulate daemon stop/start: brand-new authority instance with empty in-memory dispatch map.
+  const authorityB = new ExecutionCapabilityAuthority({ signingSecret });
+  assert.equal(authorityB.readPrincipal(principal.dispatchId, { nowMs: now }), undefined);
+  const verified = await authorityB.verify({
+    credential,
+    issuer: "https://idp.example/realms/harness",
+    audience: "harness-center",
+    nowMs: now,
+  });
+  assert.deepEqual(verified.principal, principal);
+  // After verification, readPrincipal immediately resolves without legacy Keycloak fallback.
+  assert.deepEqual(authorityB.readPrincipal(principal.dispatchId, { nowMs: now }), principal);
+
+  // Unreachable Keycloak during opaque token verification throws daemon_error (mapped to keycloak_unavailable).
+  await assert.rejects(
+    verifyFleetHuman({
+      auth: {
+        transportKind: "fleet-tls",
+        humanAccessToken: "opaque-device-token",
+        nodePrincipal: { nodeId: "node-offline", personId: "person-offline" },
+      },
+      url: "http://127.0.0.1:1",
+      issuerUrl: "http://127.0.0.1:1",
+      realm: "harness",
+      clientId: "harness-center",
+      clientSecret: "center-secret",
+      adminAccessToken: "admin-token",
+      fetch: async () => {
+        throw new TypeError("fetch failed");
+      },
+      now,
+    }),
+    (error: unknown) => {
+      assert.equal((error as { code?: unknown }).code, "daemon_error");
+      return true;
+    },
+  );
 });

@@ -9,8 +9,9 @@
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.addUser:c58523e1fe8a5954b337aa7136a74dfb",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/state.ts#BuiltinStateCache.write",
         "order": 10005
       },
       {
@@ -51,26 +52,30 @@
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:68304a8840082b27fc3c67e3cb12a68c",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/state.ts#BuiltinStateCache.write",
         "order": 10007
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:897d269e0a4cf2a31ddc0387ca933506",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/state.ts#BuiltinStateCache.write",
         "order": 10009
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:caf8897820200099ecc70d34657e6c58",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.update",
         "order": 10006
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter:ef59ab1bcaca7cbc1b5aa2923e2782d1",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/builtin/builtin-policy-adapter.ts#BuiltinPolicyAdapter.update",
         "order": 10008
       },
       {
@@ -170,8 +175,9 @@
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/builtin/state.ts#writeState:134c17d9985af70169b8d0b4abffcd75",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/fs.d.ts#fs.writeFileSync",
         "order": 10011
       },
       {
@@ -280,8 +286,9 @@
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/authority-runtime.ts#KeycloakAuthorityRuntime.revokePerson:dce7eb258079f8dae2b9573235a079b0",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
         "order": 10012
       },
       {
@@ -340,8 +347,9 @@
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/cloud-query-authorizer.ts#createKeycloakCloudQueryAuthorizer.authorizeRepositoryRead:38a8b1a52d5c35c675989a6d1f707ed8",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/@types/node/async_hooks.d.ts#async_hooks.AsyncLocalStorage.run",
         "order": 10022
       },
       {
@@ -358,14 +366,16 @@
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.authorizePerson:fc3d7685e0bb7fb409bdd4fd8b5272e5",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
         "order": 10026
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.readPersonTeams:85f7718cef3a60449e0c8ff7ad2e5c8c",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
         "order": 10025
       },
       {
@@ -376,8 +386,9 @@
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/keycloak-policy-adapter.ts#KeycloakPolicyAdapter.validateUserAccessToken:9bcd009d1c3837701a3124b5d5818aba",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
         "order": 10027
       },
       {
@@ -400,8 +411,9 @@
       },
       {
         "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/local-jwks-verifier.ts#LocalJwksVerifier.verifyJwt:192c2a34e9b010ea812b52fa0c05ce82",
-        "route": "daemon:bin",
-        "role": "support",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "packages/authorization/src/keycloak/bounded-cache.ts#BoundedTtlCache.delete",
         "order": 10029
       },
       {
@@ -817,9 +829,10 @@
         "order": 346
       },
       {
-        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#transportFailure:d4ed3c1cc8e8a5397f841d82bec87b24",
-        "route": "daemon:bin",
-        "role": "support",
+        "candidateId": "action:packages/authorization:packages/authorization/src/keycloak/oidc-fleet-principal.ts#transportFailure:f74c037b932f7b0448d3b13f9d9003f2",
+        "route": "daemon-local-state",
+        "role": "technical-port",
+        "port": "node_modules/typescript/lib/lib.es2015.core.d.ts#ObjectConstructor.assign",
         "order": 10034
       },
       {

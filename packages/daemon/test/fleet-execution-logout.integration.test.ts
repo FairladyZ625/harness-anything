@@ -409,37 +409,37 @@ test(
     assert.equal(permitted.ok, true, JSON.stringify(permitted));
     assert.notEqual(readReplicaGeneration(path.join(viewRoot, "repos", repoId, "views", config.nodeId)), null);
     assert.equal((await cli(["task", "show", taskId])).outcome, "applied");
-    const client = f.owners.keycloak.nodeClients.get(secret.split(":")[0]!)!;
-    client.enabled = false;
+    // Local Ed25519 capability tokens never create a Keycloak OAuth2 client per dispatch.
+    assert.equal(f.owners.keycloak.nodeClients.get(secret.split(":")[0]!), undefined);
+    const tamperedSecret = secret.slice(0, -1) + (secret.endsWith("A") ? "B" : "A");
     await assert.rejects(
-      runFleetRuntimeEventClient({
+      runFleetTaskCommandClient({
         ...peer,
-        opId: "disabled-terminal",
-        eventType: "runtime_session_exited",
-        payload: { runtimeSessionId: runtimeId, exitedAt: new Date().toISOString(), exitCode: 0 },
+        executionCredential: tamperedSecret,
+        opId: "tampered-worker-progress",
+        taskId,
+        action: { kind: "task-progress-append", taskId, text: "Tampered worker must not write." },
+        waitMs: 0,
       }),
       { code: "execution_credential_rejected" },
     );
-    await assert.rejects(
-      runFleetRuntimeEventClient({
-        ...peer,
-        opId: "revoked-terminal",
-        eventType: "runtime_session_exited",
-        payload: { runtimeSessionId: runtimeId, exitedAt: new Date().toISOString(), exitCode: 0 },
-      }),
-      { code: "execution_credential_rejected" },
-    );
-    client.enabled = true;
-    const principal = JSON.parse(client.attributes.harness_execution!);
-    client.attributes.harness_execution = JSON.stringify({
-      ...principal,
+    const expiredAuthority = await IdentitySessionPort(path.join(f.root, "user")).center();
+    const expiredSecret = await expiredAuthority.provider.issueExecutionCredential(expiredAuthority.accessToken, {
+      personId: "person-owner",
+      repoId,
+      runtimeSessionId: runtimeId,
+      dispatchId: String(spawned.dispatchId),
+      taskId,
+      executionId: f.subject.executionId,
+      role: "implementation",
+      source: { kind: "node", nodeId: config.nodeId },
       expiresAt: new Date(Date.now() - 1000).toISOString(),
     });
     // Worker business writes retain the TTL; runtime observation frames use the node's identity.
     await assert.rejects(
       runFleetTaskCommandClient({
         ...peer,
-        executionCredential: secret,
+        executionCredential: expiredSecret,
         opId: "expired-worker-progress",
         taskId,
         action: { kind: "task-progress-append", taskId, text: "Expired worker must not write." },
@@ -447,7 +447,6 @@ test(
       }),
       { code: "execution_credential_rejected", message: /expired at/u },
     );
-    client.attributes.harness_execution = JSON.stringify(principal);
     // Reassigning the node voids the execution's authority at the center; reads stay local.
     f.setOwner("person-other");
     // dec_F01770FD0DCF72683B7C4C7A47: the previous owner's session ends at transfer.

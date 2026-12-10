@@ -74,4 +74,32 @@ test("write commit boundary rejects unexpired fenced capability tokens after cla
       return true;
     },
   );
+
+  // Terminal dispatch (canWrite=false) with released lease (null) rejects with dispatch scope,
+  // preserving terminal scope refusal ahead of active-lease fence mismatch.
+  const terminalProjection = {
+    ...projection,
+    readDispatchLifecycle() {
+      return {
+        status: "ready" as const,
+        rows: [
+          {
+            attempt: { phase: "closed", outcome: "succeeded" },
+            policy: { canWrite: false, canPublish: false, attemptSettled: true },
+          },
+        ],
+      };
+    },
+    currentLease: () => null,
+  } as never;
+  assert.throws(
+    () => requireCurrentExecutionScope({ ...baseInput, projection: terminalProjection }),
+    (error: unknown) => {
+      const err = error as Error & { code?: string; executionRejectionReason?: string };
+      assert.equal(err.code, "execution_credential_rejected");
+      assert.equal(err.executionRejectionReason, "scope");
+      assert.match(err.message, /^Execution request is outside its dispatch scope\./u);
+      return true;
+    },
+  );
 });

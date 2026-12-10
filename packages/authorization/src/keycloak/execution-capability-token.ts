@@ -453,6 +453,24 @@ export class ExecutionCapabilityAuthority {
         input.currentFence,
       );
     }
+    if (entry === undefined) {
+      // Re-hydrate a cryptographically verified token into the restarted daemon's bounded dispatch
+      // registry so adopted workers survive daemon stop/start and subsequent readPrincipal checks.
+      const retentionMs = Math.max(expiresAtMs - nowMs, 0) + runtimeExecutionLifetimeMs;
+      this.#dispatches.set(
+        principal.dispatchId,
+        {
+          principal,
+          credential: input.credential,
+          tokenDigest: tokenDigest(input.credential),
+          issuedAtMs: iatMs ?? nowMs,
+          expiresAtMs,
+          policyEpoch: tokenPolicyEpoch,
+          revoked: false,
+        },
+        { ttlMs: retentionMs, now: nowMs },
+      );
+    }
     const claims: ExecutionCapabilityClaims = {
       tenantId: String(payload.tenantId),
       projectId: String(payload.projectId),
