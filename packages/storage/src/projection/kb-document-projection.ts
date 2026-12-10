@@ -114,14 +114,14 @@ function relationTargetDocId(target: string): string | null {
   return KB_DOC_ID_PATTERN.test(docId) ? docId : null;
 }
 
-function replaceKbLinks(db: DatabaseSync, record: KbDocumentRecord): void {
+export function replaceKbLinks(db: DatabaseSync, record: KbDocumentRecord): void {
   runSql(db, "DELETE FROM kb_links WHERE source_doc_id = ?", record.docId);
   const links: Array<{
     readonly targetDocId: string | null;
     readonly targetRef: string;
     readonly relationType: string;
     readonly label: string | null;
-  }> = record.manifest.relations.map((relation) => ({
+  }> = (record.manifest.relations ?? []).map((relation) => ({
     targetDocId: relationTargetDocId(relation.target),
     targetRef: relation.target,
     relationType: relation.type,

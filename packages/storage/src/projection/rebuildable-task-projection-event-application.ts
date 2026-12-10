@@ -53,6 +53,7 @@ import { isSettingsEvent } from "@harness-anything/kernel/internal/domain/settin
 import { isVerticalDeclarationEvent } from "@harness-anything/kernel/internal/domain/vertical-declaration.ts";
 import { isRetiredPeopleEvent } from "@harness-anything/kernel/internal/domain/people-event.ts";
 import { isRetiredCiRunObservationEvent } from "@harness-anything/kernel/internal/domain/ci-run-observation-retired-event.ts";
+import { replaceKbLinks } from "./kb-document-projection.ts";
 import { refreshDecisionListReviews } from "./decision-projection-reducer.ts";
 import { refreshTaskRelationProjection } from "./task-query-projection.ts";
 import type {
@@ -1452,6 +1453,7 @@ function applySqliteUpsert(
           prepareKbSearchText(op.row.viewMarkdown),
         );
       }
+      replaceKbLinks(db, rec);
       return true;
     }
     case "artifact_entity_state":

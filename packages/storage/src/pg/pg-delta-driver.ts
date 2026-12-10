@@ -9,6 +9,7 @@ import {
 } from "@harness-anything/kernel/internal/domain/dispatch-lifecycle.ts";
 import { parseEntityRef } from "@harness-anything/kernel/internal/domain/entity-ref.ts";
 import { isTerminalInboxStatus, type InboxItem } from "@harness-anything/kernel/internal/domain/inbox.ts";
+import { KB_DOC_ID_PATTERN } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import {
   prepareKbSearchText,
   type KbDocumentRecord,
@@ -1405,6 +1406,46 @@ async function writePgKbDocument(
       record.workspaceRevision,
     ],
   );
+  await client.query(
+    `DELETE FROM ha_kb_links
+     WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND source_doc_id=$4`,
+    [scope.tenantId, scope.projectId, scope.policyEpoch, record.docId],
+  );
+  const links: Array<{
+    readonly targetDocId: string | null;
+    readonly targetRef: string;
+    readonly relationType: string;
+    readonly label: string | null;
+  }> = (record.manifest.relations ?? []).map((relation) => {
+    const targetDocId = relation.target.startsWith("kb/") ? relation.target.slice(3) : relation.target;
+    return {
+      targetDocId: KB_DOC_ID_PATTERN.test(targetDocId) ? targetDocId : null,
+      targetRef: relation.target,
+      relationType: relation.type,
+      label: relation.label ?? null,
+    };
+  });
+  if (record.manifest.supersededBy) {
+    const supersededDocId = record.manifest.supersededBy.startsWith("kb/")
+      ? record.manifest.supersededBy.slice(3)
+      : record.manifest.supersededBy;
+    links.push({
+      targetDocId: KB_DOC_ID_PATTERN.test(supersededDocId) ? supersededDocId : null,
+      targetRef: record.manifest.supersededBy,
+      relationType: "superseded_by",
+      label: null,
+    });
+  }
+  if (links.length > 0) {
+    await client.query(
+      `INSERT INTO ha_kb_links
+        (tenant_id,project_id,policy_epoch,readers,source_doc_id,target_doc_id,target_ref,relation_type,label)
+       SELECT $1,$2,$3,$4,$5,(v->>'targetDocId'),v->>'targetRef',v->>'relationType',v->>'label'
+       FROM jsonb_array_elements($6::jsonb) v
+       ON CONFLICT DO NOTHING`,
+      [scope.tenantId, scope.projectId, scope.policyEpoch, readers, record.docId, JSON.stringify(links)],
+    );
+  }
   await client.query(
     "DELETE FROM ha_kb_search_terms WHERE tenant_id=$1 AND project_id=$2 AND policy_epoch=$3 AND doc_id=$4",
     [scope.tenantId, scope.projectId, scope.policyEpoch, record.docId],
