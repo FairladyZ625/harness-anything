@@ -102,16 +102,10 @@ import {
 import type { TaskCoreQueryPorts } from "./task-query-ports.ts";
 
 type RuntimeDispatchHeader = {
-  readonly schema: "runtime-dispatch-stream/v1";
-  readonly kind: "dispatch";
   readonly dispatchId: string;
-  readonly taskId: string | null;
-  readonly executionId: string | null;
-  readonly runtimeSessionId: string;
-  readonly instanceId: string;
-  readonly startedAt: string;
+  readonly taskId: string;
   readonly eventStreamRef: string;
-  readonly agentId?: string;
+  readonly agentId: string;
 };
 
 export interface TaskQueryReadModel {
@@ -745,13 +739,15 @@ export function makeTaskQueryReadModel(input: {
               limit: sourceLimit,
               ...(cursor?.awaitingYou ? { cursor: cursor.awaitingYou } : {}),
             }),
-      // 「已答复,待你跟进」候选:全部已退役的 awaits 边,再按源实体归属读者、答复后源实体未再写入收窄。
+      // 「已答复,待你跟进」候选:读者本人提问的已退役 awaits 边——源实体归属在 SQL 内先于 LIMIT
+      // 收窄,别人的边不会占满这一页;答复后源实体未再写入等其余判据仍在下方逐行收窄。
       answered =
         attentionOnly || cursor?.answeredForYou === null || query.principalId === undefined
           ? null
           : projection.readRelationQuery({
               relationType: "awaits",
               state: "retired",
+              sourceOwnerPersonId: query.principalId,
               limit: sourceLimit,
               ...(cursor?.answeredForYou ? { cursor: cursor.answeredForYou } : {}),
             }),
@@ -1477,33 +1473,12 @@ export function makeTaskQueryReadModel(input: {
 }
 
 function projectedRuntimeHeaders(rootDir: string, projection: TaskProjectionQueries): RuntimeDispatchHeader[] {
-  const headers: RuntimeDispatchHeader[] = [];
-  let cursor: { readonly startedAt: string; readonly dispatchId: string } | undefined;
-  for (;;) {
-    const page = projection.readRuntimeDispatchPage({
-      startedAtGte: "0000-01-01T00:00:00.000Z",
-      ...(cursor ? { cursor } : {}),
-      limit: 500,
-    });
-    for (const { event } of page.rows) {
-      const value = event.payload;
-      headers.push({
-        schema: "runtime-dispatch-stream/v1",
-        kind: "dispatch",
-        dispatchId: value.dispatchId,
-        taskId: value.taskId ?? null,
-        executionId: value.executionId ?? null,
-        runtimeSessionId: value.runtimeSessionId,
-        instanceId: value.instanceId,
-        startedAt: value.startedAt ?? event.occurredAt,
-        eventStreamRef: `file:${dispatchStreamRelativePath(rootDir, value.dispatchId)}`,
-        ...(value.agentId ? { agentId: value.agentId } : {}),
-      });
-    }
-    if (page.done) return headers;
-    if (!page.nextCursor) throw new Error("runtime dispatch graph page is incomplete without a next cursor");
-    cursor = page.nextCursor;
-  }
+  return projection.readRuntimeDispatchAgentTaskEdges().map((edge) => ({
+    dispatchId: edge.dispatchId,
+    taskId: edge.taskId,
+    eventStreamRef: `file:${dispatchStreamRelativePath(rootDir, edge.dispatchId)}`,
+    agentId: edge.agentId,
+  }));
 }
 /**
  * `repo.triadic.relationGraph {facet:"runtimeEdges"}` — the agent→task dispatch edges.

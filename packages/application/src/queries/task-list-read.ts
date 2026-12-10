@@ -81,7 +81,8 @@ export function taskListPayload(
             ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
             activePackagesOnly: true,
           }
-        : { activePackagesOnly: true },
+        : // The tree only ever contains the parent's subtree; reading it keeps the whole ledger out.
+          { activePackagesOnly: true, subtreeRootTaskIds: [action.parentTaskId as string] },
     );
   let selected: ReturnType<typeof selectTaskIndex>;
   try {

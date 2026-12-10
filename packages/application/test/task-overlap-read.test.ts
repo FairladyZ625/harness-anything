@@ -12,6 +12,7 @@ import {
   MAX_COMMITTED_BUNDLE_PATHS,
   readReceiptOverlapCandidates,
 } from "../src/queries/task-overlap-read.ts";
+import { extractDeclaredWritePaths } from "../src/queries/file-trace-read.ts";
 
 const cut = { status: "ready" as const, watermark: 7, sourceRevision: 7 };
 const plan = (...paths: string[]) => "## Execution Surface\n" + paths.join("\n");
@@ -556,4 +557,118 @@ test("work roots, transitively related lineage and active dependencies are exclu
     ],
   ]);
   assert.deepEqual(snapshotReads, [["live", "submitted", "stale", "merged", "no-execution"]]);
+});
+
+test("plan parsing caches are bound to one projection instance and never leak across repositories", () => {
+  // Two repositories may expose the same blob digest key while their projections differ (tenant
+  // scoped content addressing, corrupted or forged rows). A module-global cache would serve the
+  // first repository's parsed paths to the second.
+  const tenantA = fixture([task("self"), task("peer")], {
+    plans: {
+      self: { blobSha256: "tenant-shared-digest", body: plan("tenant-a/secret.ts") },
+      peer: { blobSha256: "tenant-a-peer", body: plan("tenant-a/secret.ts") },
+    },
+  });
+  const tenantB = fixture([task("self"), task("peer")], {
+    plans: {
+      self: { blobSha256: "tenant-shared-digest", body: plan("tenant-b/own.ts") },
+      peer: { blobSha256: "tenant-b-peer", body: plan("tenant-b/own.ts") },
+    },
+  });
+  const overlapsOf = (projection: TaskOverlapProjection) =>
+    findCrossTaskSurfaceOverlaps({ projection, taskId: "self" }).overlaps.map(({ taskId, paths }) => [taskId, paths]);
+  assert.deepEqual(overlapsOf(tenantA.projection), [["peer", ["tenant-a/secret.ts"]]]);
+  assert.deepEqual(overlapsOf(tenantB.projection), [["peer", ["tenant-b/own.ts"]]]);
+  // Interleaved concurrent readers keep their own answers.
+  const both = [tenantA.projection, tenantB.projection, tenantA.projection, tenantB.projection].map((projection) =>
+    findConcurrentTaskSurfaceOverlaps(projection).overlaps.map(({ paths }) => paths[0]),
+  );
+  assert.deepEqual(both, [
+    ["tenant-a/secret.ts", "tenant-a/secret.ts"],
+    ["tenant-b/own.ts", "tenant-b/own.ts"],
+    ["tenant-a/secret.ts", "tenant-a/secret.ts"],
+    ["tenant-b/own.ts", "tenant-b/own.ts"],
+  ]);
+});
+
+test("the per-repository plan cache stays bounded by recency", () => {
+  let reads = 0;
+  const counted = (blobSha256: string, path: string) => ({
+    blobSha256,
+    get body() {
+      reads++;
+      return plan(path);
+    },
+  });
+  const plans: Record<string, { readonly blobSha256: string; readonly body: string }> = {
+    self: counted("bounded-self", "src/a.ts"),
+    peer: counted("bounded-peer", "src/a.ts"),
+  };
+  const { projection } = fixture([task("self"), task("peer")], { plans });
+  findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
+  assert.equal(reads, 2);
+  // Push 4 pages worth of other digests through the same repository cache, evicting the peer.
+  for (let index = 0; index < MAX_OVERLAP_CANDIDATE_TASKS * 4; index += 1) {
+    plans.peer = counted(`bounded-filler-${String(index)}`, "src/a.ts");
+    findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
+  }
+  reads = 0;
+  plans.peer = counted("bounded-peer", "src/a.ts");
+  findCrossTaskSurfaceOverlaps({ projection, taskId: "self" });
+  assert.equal(reads, 1, "the self digest stayed hot; the evicted peer digest is parsed again");
+});
+
+test("indexed surface matching is equivalent to the pairwise prefix scan", () => {
+  const reference = (left: readonly string[], right: readonly string[]) => {
+    const rank = { low: 1, medium: 2, high: 3 } as const;
+    const paths = new Set<string>();
+    let confidence: keyof typeof rank | undefined;
+    for (const own of left)
+      for (const other of right) {
+        const match =
+          own.endsWith("/") && other.startsWith(own)
+            ? { path: other, confidence: "medium" as const }
+            : other.endsWith("/") && own.startsWith(other)
+              ? { path: own, confidence: "medium" as const }
+              : own === other
+                ? { path: own, confidence: own === "package.json" ? ("low" as const) : ("high" as const) }
+                : undefined;
+        if (match === undefined) continue;
+        paths.add(match.path);
+        if (confidence === undefined || rank[match.confidence] > rank[confidence]) confidence = match.confidence;
+      }
+    return confidence === undefined ? [] : [[paths.size ? [...paths] : [], confidence]];
+  };
+  const pool = [
+    "src/a.ts",
+    "src/b.ts",
+    "src/a/",
+    "src/a/x.ts",
+    "src/",
+    "src/ab.ts",
+    "lib/c/d/e.ts",
+    "lib/c/",
+    "lib/c/d/",
+    "package.json",
+  ];
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const sample = () => pool.filter(() => next() < 0.35);
+  for (let round = 0; round < 200; round += 1) {
+    const left = sample(),
+      right = sample();
+    const toPlan = (paths: readonly string[]) =>
+      plan(...paths.map((path) => (path.endsWith("/") ? path + "**" : path)));
+    const { projection } = fixture([task("self"), task("peer")], {
+      plans: {
+        self: { blobSha256: `eq-self-${String(round)}`, body: toPlan(left) },
+        peer: { blobSha256: `eq-peer-${String(round)}`, body: toPlan(right) },
+      },
+    });
+    const actual = findCrossTaskSurfaceOverlaps({ projection, taskId: "self" }).overlaps.map(
+      ({ paths, confidence }) => [paths, confidence],
+    );
+    const declared = (paths: readonly string[]) => extractDeclaredWritePaths(toPlan(paths));
+    assert.deepEqual(actual, reference(declared(left), declared(right)), JSON.stringify({ left, right }));
+  }
 });

@@ -39,7 +39,7 @@ pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parit
             domain: "architecture",
             tags: ["parity", "s1"],
             status: "active",
-            relations: [],
+            relations: [{ type: "references", target: "doc_pg_02" }],
           },
           viewMarkdown: "# PG Spec One\n\n<!-- page:2 -->\n## Section A\n\nBody A general content.\n",
         }),
@@ -155,6 +155,7 @@ pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parit
           { by: "list" as const, domain: "ops" },
           { by: "list" as const, tag: "parity", limit: 1 },
           { by: "list" as const, tag: "parity", limit: 1, cursor: "doc_pg_01" },
+          { by: "relation-targets" as const, targetDocIds: ["doc_pg_02"], aclPrincipals: ["person:viewer"] },
         ]) {
           assert.deepEqual(pgProj.readKbDocuments(query), sqliteProj.readKbDocuments(query));
         }
@@ -246,6 +247,19 @@ pgliteIntegrationSuite("PGlite KB document projection & tiered BM25 search parit
       // Simulate stale kb_document_version (v2 -> v3 upgrade) and verify pending -> automatic backfill on reopen.
       const backend = await createPGliteStorageBackend({ repoId, storage });
       try {
+        // Give the planner enough unrelated links to distinguish a target seek from a scope scan.
+        await backend.pool.query(`
+          INSERT INTO ha_kb_links(tenant_id, project_id, policy_epoch, source_doc_id, target_doc_id, target_ref, relation_type)
+          SELECT 't', 'p', 1, 'fixture-source-' || n, 'fixture-target-' || n, 'kb/fixture-target-' || n, 'references'
+          FROM generate_series(1, 1024) AS n
+        `);
+        await backend.pool.query("ANALYZE ha_kb_links");
+        const linkPlan = await backend.pool.query(
+          `EXPLAIN ANALYZE SELECT source_doc_id FROM ha_kb_links
+           WHERE tenant_id='t' AND project_id='p' AND policy_epoch=1 AND target_doc_id='doc_pg_02'`,
+        );
+        assert.match(JSON.stringify(linkPlan.rows), /ha_kb_links_target_doc/u);
+        await backend.pool.query("DELETE FROM ha_kb_links WHERE source_doc_id LIKE 'fixture-source-%'");
         await backend.pool.query("DELETE FROM ha_projection_values WHERE model = 'kb-document'");
         await backend.pool.query("DELETE FROM ha_kb_search_terms");
         await backend.pool.query("DELETE FROM ha_kb_documents");

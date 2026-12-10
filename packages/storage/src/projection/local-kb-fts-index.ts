@@ -3,7 +3,10 @@
 // Strictly in-memory per (userRoot, repoId) with document-level fingerprint diffing:
 // never writes to CanonicalEventStore or Fleet replication streams, and never rebuilds the full
 // corpus when only a subset of documents changed.
-import type { KbDocumentBundleV1 } from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
+import {
+  KB_DOC_ID_PATTERN,
+  type KbDocumentBundleV1,
+} from "@harness-anything/kernel/internal/domain/kb-document-bundle.ts";
 import {
   KB_BM25_WEIGHTS,
   buildKbFtsMatchQuery,
@@ -14,6 +17,7 @@ import {
   type KbSearchBackendHit,
 } from "@harness-anything/kernel/internal/domain/kb-document-event.ts";
 import { openInMemoryLocalKbFtsDatabase } from "./rebuildable-task-projection-database.ts";
+import { runSql } from "./rebuildable-task-projection-sql.ts";
 
 export interface LocalKbIndexSyncStats {
   readonly added: number;
@@ -32,11 +36,17 @@ export interface LocalKbSearchQuery {
 }
 
 export interface LocalKbFtsIndex {
+  readonly synchronized: boolean;
   readonly sync: (
     bundles: readonly KbDocumentBundleV1[],
     readView: (docId: string) => string | null,
   ) => LocalKbIndexSyncStats;
   readonly search: (query: LocalKbSearchQuery) => readonly KbSearchBackendHit[];
+  readonly readRelatedBundles: (query: {
+    readonly targetDocIds?: readonly string[];
+    readonly targetRefs?: readonly string[];
+    readonly aclPrincipals?: readonly string[];
+  }) => readonly KbDocumentBundleV1[];
   readonly close: () => void;
 }
 
@@ -52,6 +62,8 @@ function bundleFingerprint(bundle: KbDocumentBundleV1): string {
     bundle.manifest.summary,
     bundle.manifest.tags.join("\u001f"),
     (bundle.manifest.allowedReaders ?? []).join("\u001f"),
+    JSON.stringify(bundle.manifest.relations),
+    bundle.manifest.supersededBy ?? "",
   ].join("\u001e");
 }
 
@@ -78,6 +90,16 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
       record_json TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS local_kb_doc_status_domain ON local_kb_doc(status, domain, doc_id);
+    /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ CREATE TABLE IF NOT EXISTS local_kb_links (
+      source_doc_id TEXT NOT NULL,
+      target_doc_id TEXT,
+      target_ref TEXT NOT NULL,
+      relation_type TEXT NOT NULL,
+      label TEXT,
+      PRIMARY KEY(source_doc_id, target_ref, relation_type)
+    );
+    CREATE INDEX IF NOT EXISTS local_kb_links_target_doc ON local_kb_links(target_doc_id, source_doc_id);
+    CREATE INDEX IF NOT EXISTS local_kb_links_target_ref ON local_kb_links(target_ref, source_doc_id);
     /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ CREATE VIRTUAL TABLE IF NOT EXISTS local_kb_fts USING fts5(
       doc_id UNINDEXED,
       title,
@@ -90,6 +112,7 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
 
   const fingerprints = new Map<string, string>();
   let closed = false;
+  let synchronized = false;
 
   const selectRowId =
     /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ db.prepare(
@@ -122,6 +145,9 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
     );
 
   return {
+    get synchronized() {
+      return synchronized;
+    },
     sync: (bundles, readView) => {
       if (closed) throw new Error("Local KB FTS index is closed.");
       let added = 0;
@@ -149,6 +175,31 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
           viewMarkdown,
           JSON.stringify(bundle),
         );
+        runSql(db, "DELETE FROM local_kb_links WHERE source_doc_id = ?", bundle.docId);
+        for (const relation of bundle.manifest.relations) {
+          const targetDocId = relation.target.startsWith("kb/") ? relation.target.slice(3) : relation.target;
+          runSql(
+            db,
+            "INSERT OR IGNORE INTO local_kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
+            bundle.docId,
+            KB_DOC_ID_PATTERN.test(targetDocId) ? targetDocId : null,
+            relation.target,
+            relation.type,
+            relation.label ?? null,
+          );
+        }
+        if (bundle.manifest.supersededBy) {
+          const targetDocId = bundle.manifest.supersededBy;
+          runSql(
+            db,
+            "INSERT OR IGNORE INTO local_kb_links(source_doc_id,target_doc_id,target_ref,relation_type,label) VALUES(?,?,?,?,?)",
+            bundle.docId,
+            KB_DOC_ID_PATTERN.test(targetDocId) ? targetDocId : null,
+            targetDocId,
+            "superseded_by",
+            null,
+          );
+        }
         const row = selectRowId.get(bundle.docId) as { readonly rowid: number } | undefined;
         if (row) {
           deleteFts.run(row.rowid);
@@ -171,10 +222,12 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
         const row = selectRowId.get(existingId) as { readonly rowid: number } | undefined;
         if (row) deleteFts.run(row.rowid);
         deleteDoc.run(existingId);
+        runSql(db, "DELETE FROM local_kb_links WHERE source_doc_id = ?", existingId);
         fingerprints.delete(existingId);
         deleted += 1;
       }
 
+      synchronized = true;
       return { added, updated, deleted, unchanged };
     },
     search: (query) => {
@@ -242,6 +295,35 @@ export function createLocalKbFtsIndex(): LocalKbFtsIndex {
           hitPage: location.hitPage,
         };
       });
+    },
+    readRelatedBundles: (query) => {
+      if (closed) throw new Error("Local KB FTS index is closed.");
+      const predicates = [
+        `EXISTS (
+          SELECT 1 FROM local_kb_links l
+          WHERE l.source_doc_id=d.doc_id
+            AND (l.target_doc_id IN (SELECT value FROM json_each(?))
+              OR l.target_ref IN (SELECT value FROM json_each(?)))
+        )`,
+      ];
+      const parameters: (string | number)[] = [
+        JSON.stringify(query.targetDocIds ?? []),
+        JSON.stringify(query.targetRefs ?? []),
+      ];
+      if (query.aclPrincipals !== undefined) {
+        if (query.aclPrincipals.length === 0) predicates.push("d.readers_json = '[]'");
+        else {
+          predicates.push(
+            "(d.readers_json = '[]' OR EXISTS (SELECT 1 FROM json_each(d.readers_json) r WHERE r.value IN (SELECT value FROM json_each(?))))",
+          );
+          parameters.push(JSON.stringify(query.aclPrincipals));
+        }
+      }
+      const rows =
+        /* @gate-identity state-store/task.source.storage.src.projection.local-kb-fts-index.sqlite-database */ db
+          .prepare(`SELECT d.record_json FROM local_kb_doc d WHERE ${predicates.join(" AND ")} ORDER BY d.doc_id`)
+          .all(...parameters) as unknown as readonly { readonly record_json: string }[];
+      return rows.map(({ record_json }) => JSON.parse(record_json) as KbDocumentBundleV1);
     },
     close: () => {
       if (closed) return;

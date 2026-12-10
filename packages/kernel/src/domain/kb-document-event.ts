@@ -38,7 +38,7 @@ import {
 } from "./write-chain.contract.ts";
 
 export const KB_DOCUMENT_EVENT_SCHEMA = "kb-document-event/v1";
-export const KB_DOCUMENT_MODEL_VERSION = 3;
+export const KB_DOCUMENT_MODEL_VERSION = 4;
 export const kbDocumentEventTypes = Object.freeze(["kb_document_upserted"] as const);
 export type KbDocumentEventType = (typeof kbDocumentEventTypes)[number];
 
@@ -66,6 +66,14 @@ export interface KbDocumentRecord extends KbDocumentBundleV1 {
 
 export type KbDocumentQuery =
   | { readonly by: "id"; readonly docId: string; readonly aclPrincipals?: readonly string[] }
+  | {
+      readonly by: "relation-targets";
+      readonly targetDocIds?: readonly string[];
+      readonly targetRefs?: readonly string[];
+      readonly aclPrincipals?: readonly string[];
+      readonly limit?: number;
+      readonly cursor?: string;
+    }
   | {
       readonly by: "list";
       readonly domain?: string;

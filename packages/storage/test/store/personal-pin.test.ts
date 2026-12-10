@@ -271,8 +271,8 @@ test("personal Pin read grows with the toggle history plus one Work event suffix
       );
       return Array.from({ length: 9 }, () => {
         const start = performance.now();
-        read();
-        return performance.now() - start;
+        for (let run = 0; run < 16; run += 1) read();
+        return (performance.now() - start) / 16;
       }).sort((left, right) => left - right)[4]!;
     } finally {
       db.close();

@@ -18,6 +18,7 @@ export const PG_TASK_QUERY_METHODS = [
   "readRuntimeDispatchesByDecision",
   "readRuntimeDispatchesByDecisions",
   "readRuntimeDispatchPage",
+  "readRuntimeDispatchAgentTaskEdges",
   "readTaskIndex",
   "readTaskChildCounts",
   "readTaskStatuses",

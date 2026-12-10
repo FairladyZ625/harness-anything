@@ -190,6 +190,7 @@ export function readTaskIndexRows(
   now = new Date().toISOString(),
 ): { readonly rows: readonly TaskIndexProjectionRow[]; readonly page: ProjectionPage | null } {
   if (query.scopeRootTaskId !== undefined) return readTaskScopeRows(db, query, now);
+  if (query.subtreeRootTaskIds !== undefined) return readTaskSubtreeRows(db, query, now);
   const values: (string | number | null)[] = [],
     where: string[] = [],
     field = (jsonPath: string) => `json_extract(task_snapshot.snapshot_json, '${jsonPath}')`;
@@ -392,6 +393,32 @@ function readTaskScopeRows(
 
   const memberIds = [...members.keys()],
     selectedIds = query.taskIds === undefined ? memberIds : query.taskIds.filter((taskId) => members.has(taskId));
+  return readTaskIndexRows(db, { ...unscopedQuery, taskIds: selectedIds }, now);
+}
+
+/** One parent-index seek per frontier id, one statement per tree level for every root together. */
+function readTaskSubtreeRows(
+  db: DatabaseSync,
+  query: TaskProjectionListQuery,
+  now: string,
+): { readonly rows: readonly TaskIndexProjectionRow[]; readonly page: ProjectionPage | null } {
+  const { subtreeRootTaskIds, ...unscopedQuery } = query,
+    members = new Set(subtreeRootTaskIds);
+  for (let frontier = [...members]; frontier.length > 0; ) {
+    const children = queryRows<{ readonly task_id: string }>(
+      db,
+      "SELECT task_id FROM task_snapshot WHERE json_extract(snapshot_json, '$.task.metadata.parentTaskId') IN (SELECT value FROM json_each(?))",
+      JSON.stringify(frontier),
+    );
+    frontier = [];
+    for (const { task_id: taskId } of children)
+      if (!members.has(taskId)) {
+        members.add(taskId);
+        frontier.push(taskId);
+      }
+  }
+  const selectedIds =
+    query.taskIds === undefined ? [...members] : query.taskIds.filter((taskId) => members.has(taskId));
   return readTaskIndexRows(db, { ...unscopedQuery, taskIds: selectedIds }, now);
 }
 
@@ -1052,6 +1079,19 @@ export function readTaskRelationPage(
   if (query.updatedBefore !== undefined) {
     where.push("updated_at <= ?");
     values.push(query.updatedBefore);
+  }
+  // The owner is a primary-key probe per candidate edge, applied before LIMIT so other people's
+  // edges never consume this reader's page.
+  if (query.sourceOwnerPersonId !== undefined) {
+    where.push(
+      "(EXISTS (SELECT 1 FROM task_snapshot AS owner_task WHERE source_ref >= 'task/' AND source_ref < 'task0'" +
+        " AND owner_task.task_id = substr(source_ref, 6)" +
+        " AND json_extract(owner_task.snapshot_json, '$.task.createdBy.principal.personId') = ?)" +
+        " OR EXISTS (SELECT 1 FROM decision AS owner_decision WHERE source_ref >= 'decision/' AND source_ref < 'decision0'" +
+        " AND owner_decision.decision_id = substr(source_ref, 10)" +
+        " AND json_extract(owner_decision.proposer_json, '$.principal.personId') = ?))",
+    );
+    values.push(query.sourceOwnerPersonId, query.sourceOwnerPersonId);
   }
   // Freshness is the relation's stored global value (dec_E34C4284B48AFAF152D7BF1980), so the filter
   // is one more column predicate served by relation_edge_freshness_page.

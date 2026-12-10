@@ -49,6 +49,27 @@ test("local-private KB store manages bundles with CAS, assets, and external moun
     assert.equal(v1.scope, "local");
     assert.equal(v1.revision, 1);
     assert.equal(store.readView("doc_local_notes"), "# Notes\n\n## Idea\n\nKeep private.\n");
+    store.putBundle({
+      docId: "doc_local_related",
+      manifest: {
+        title: "Related local note",
+        aliases: [],
+        summary: "",
+        domain: "personal",
+        tags: [],
+        status: "active",
+        relations: [
+          { type: "references", target: "doc_local_notes", label: "first" },
+          { type: "references", target: "doc_local_notes", label: "duplicate" },
+        ],
+      },
+      viewMarkdown: "# Related\n",
+      now,
+    });
+    assert.deepEqual(
+      store.readRelatedBundles({ targetDocIds: ["doc_local_notes"] }).map(({ docId }) => docId),
+      ["doc_local_related"],
+    );
 
     // Stale expectedVersion triggers revision_conflict
     assert.throws(
