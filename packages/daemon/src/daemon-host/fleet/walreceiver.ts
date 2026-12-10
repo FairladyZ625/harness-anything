@@ -109,6 +109,8 @@ export interface ReplicationTarget {
   readonly changedPaths?: (paths: readonly string[]) => void;
   readonly reset?: () => Promise<void>;
   readonly revoke?: () => Promise<void>;
+  readonly quarantine?: () => void;
+  readonly restore?: () => void;
 }
 
 const SNAPSHOT_TRANSFER_FLUSH_BYTES = 4 * 1024 * 1024;
@@ -501,22 +503,19 @@ export async function runWalReceiver(input: {
     });
     const rejectUnauthorizedRead = async (): Promise<never> => {
       await clearStagedSnapshots(snapshotsRoot);
-      await target.reset?.();
-      await target.revoke?.();
+      target.quarantine?.();
       throw new ReplicationError(
         "authorization_denied: The node owner may not read this repository.",
         "authorization_denied",
       );
     };
     const handshake = await peer.receive(signal);
+    if (handshake.type === "replica.reject" && handshake.code === "authorization_denied")
+      await rejectUnauthorizedRead();
     if (handshake.type === "replica.reject")
       throw new ReplicationError(handshake.message, handshake.code, handshake.centerMoved);
     if (handshake.type === "replica.resync" && handshake.reason === "authorization_denied") {
-      if (!input.resumeOnly) await rejectUnauthorizedRead();
-      throw new ReplicationError(
-        "authorization_denied: The replacement center denied repository-read for this node.",
-        "authorization_denied",
-      );
+      await rejectUnauthorizedRead();
     }
     if (handshake.type !== "replica.accept")
       throw new ReplicationError("replication handshake acceptance required", "replica_protocol_error");
@@ -525,6 +524,7 @@ export async function runWalReceiver(input: {
         new Error(`Center requires task event shape ${handshake.taskEventShapeVersion}; upgrade this edge.`),
         { code: "edge_upgrade_required" },
       );
+    target.restore?.();
     const supportsTokenRefresh = handshake.capabilities?.includes(REPLICA_TOKEN_REFRESH_CAPABILITY) ?? false;
     const reportFailure = async (error: unknown): Promise<void> => {
       const failure = contextualize(error) as Error & { code?: unknown };
@@ -689,7 +689,10 @@ export async function runWalReceiver(input: {
     for (;;) {
       signal.throwIfAborted();
       const frame = await peer.receive(signal);
-      if (frame.type === "replica.failure") throw new ReplicationError(frame.message, frame.code, frame.centerMoved);
+      if (frame.type === "replica.failure") {
+        if (frame.code === "authorization_denied") await rejectUnauthorizedRead();
+        throw new ReplicationError(frame.message, frame.code, frame.centerMoved);
+      }
       if (input.resumeOnly && (frame.type === "replica.backup" || frame.type === "replica.resync"))
         throw new ReplicationError("Repoint requires incremental replication.", "replication_resume_unavailable");
       if (frame.type === "replica.commit" || frame.type === "replica.backup") frameSize = frame.size;

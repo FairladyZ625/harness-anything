@@ -28,7 +28,12 @@ import {
   type ReplicationFrame,
   type ReplicationPeer,
 } from "../src/fleet-sync/fleet/protocol.ts";
-import { readReplicaGeneration } from "../src/fleet-sync/fleet/replica-generation.ts";
+import {
+  clearReplicaQuarantine,
+  quarantineReplicaView,
+  readReplicaGeneration,
+  readReplicaQuarantine,
+} from "../src/fleet-sync/fleet/replica-generation.ts";
 import { runFleetReplicaSync } from "../src/daemon-host/fleet/replica-sync.ts";
 import { runWalReceiver, type ReplicationTarget } from "../src/daemon-host/fleet/walreceiver.ts";
 import { runWalSender, type ReplicationSource } from "../src/daemon-host/fleet/walsender.ts";
@@ -301,6 +306,8 @@ test("resume-only admission rejection preserves the existing replica", async (t)
   const position = { history: "a".repeat(64), sequence: 4, revision: 2 };
   let resetCount = 0,
     revokeCount = 0,
+    quarantineCount = 0,
+    restoreCount = 0,
     startSent = false;
   await assert.rejects(
     runWalReceiver({
@@ -324,6 +331,12 @@ test("resume-only admission rejection preserves the existing replica", async (t)
         revoke: async () => {
           revokeCount += 1;
         },
+        quarantine: () => {
+          quarantineCount += 1;
+        },
+        restore: () => {
+          restoreCount += 1;
+        },
       },
       directory,
       quotaBytes: 1_024,
@@ -335,6 +348,76 @@ test("resume-only admission rejection preserves the existing replica", async (t)
   assert.equal(startSent, true);
   assert.equal(resetCount, 0);
   assert.equal(revokeCount, 0);
+  assert.equal(quarantineCount, 1);
+  assert.equal(restoreCount, 0);
+});
+
+test("authorization recovery clears quarantine after handshake and resumes the original WAL position without basebackup", async (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "ha-quarantine-recovery-"));
+  t.after(() => removeTempRepository(directory));
+  const position = { history: "b".repeat(64), sequence: 19, revision: 12 };
+  let announcedPosition: ReplicationPosition | null = null;
+  let recoveryFrameCount = 0;
+  await assert.rejects(
+    runWalReceiver({
+      peer: {
+        send: async (frame) => {
+          if (frame.type === "replica.start") announcedPosition = frame.position;
+        },
+        receive: async () => ({ type: "replica.resync", reason: "authorization_denied" }),
+      },
+      repoId: replicationRepoId,
+      target: {
+        position: () => position,
+        install: async () => {},
+        apply: () => {},
+        installObject: async () => {},
+        project: async () => {},
+        quarantine: () => quarantineReplicaView(directory),
+      },
+      directory,
+      quotaBytes: 1_024,
+      maxBufferedBytes: 1_024,
+      signal: new AbortController().signal,
+    }),
+    { code: "authorization_denied" },
+  );
+  assert.ok(announcedPosition, "the denied attempt still advertised its last durable WAL position");
+  assert.equal(readReplicaQuarantine(directory)?.reason, "authorization_denied");
+
+  announcedPosition = null;
+  await assert.rejects(
+    runWalReceiver({
+      peer: {
+        send: async (frame) => {
+          if (frame.type === "replica.start") announcedPosition = frame.position;
+        },
+        receive: async () => {
+          recoveryFrameCount += 1;
+          if (recoveryFrameCount === 1)
+            return { type: "replica.accept", taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION };
+          throw new Error("stop after accepted recovery handshake");
+        },
+      },
+      repoId: replicationRepoId,
+      target: {
+        position: () => position,
+        install: async () => {},
+        apply: () => {},
+        installObject: async () => {},
+        project: async () => {},
+        restore: () => clearReplicaQuarantine(directory),
+      },
+      directory,
+      quotaBytes: 1_024,
+      maxBufferedBytes: 1_024,
+      signal: new AbortController().signal,
+    }),
+    /stop after accepted recovery handshake/u,
+  );
+  assert.deepEqual(announcedPosition, position);
+  assert.equal(readReplicaQuarantine(directory), null, "the marker is atomically cleared after acceptance");
+  assert.equal(recoveryFrameCount, 2, "only handshake acceptance and the stream terminator were received");
 });
 
 test("walsender falls back to offset 0 with new snapshotId when requested snapshot is missing/expired", async (t) => {

@@ -25,6 +25,9 @@ import {
   installReplicaGeneration,
   scheduleReplicaContentObjectCollection,
   readReplicaGeneration,
+  clearReplicaQuarantine,
+  collectExpiredQuarantinedReplica,
+  quarantineReplicaView,
   replicaGenerationReaders,
   revokeReplicaView,
   updateReplicaGenerationPosition,
@@ -381,8 +384,9 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
     // A crash mid-install leaves staging behind, and one between an install and its collection
     // leaves superseded generations behind.
     await generations.discardStaging();
+    await collectExpiredQuarantinedReplica(viewRoot);
     await generations.collect();
-    const current = readReplicaGeneration(viewRoot);
+    const current = readReplicaGeneration(viewRoot, { allowQuarantined: true });
     opened = current ? openWalReceiverGeneration(current) : null;
     const target = {
       generationsDir: path.join(viewRoot, "generations"),
@@ -439,6 +443,8 @@ export async function runFleetReplicaStream(options: FleetReplicaStreamOptions):
         await prior?.close();
         await generations.discardStaging({ preserveResumable: false });
       },
+      quarantine: () => quarantineReplicaView(viewRoot),
+      restore: () => clearReplicaQuarantine(viewRoot),
       revoke: async () => {
         revokeReplicaView(viewRoot);
         options.onRevoked?.();

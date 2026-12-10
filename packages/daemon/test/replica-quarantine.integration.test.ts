@@ -1,0 +1,199 @@
+// harness-test-tier: integration
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { TASK_EVENT_SHAPE_COMPAT_VERSION } from "@harness-anything/kernel";
+import type { ReplicationPosition } from "@harness-anything/storage";
+import { runWalReceiver } from "../src/daemon-host/fleet/walreceiver.ts";
+import { fleetEdgeConfigPath, writeFleetEdgeConfig } from "../src/daemon-host/client/fleet-edge-config.ts";
+import { openRepoCellProxy } from "../src/daemon-host/repo-cell-proxy.ts";
+import { canonicalRoot, workspaceId } from "../src/daemon-host/protocol/daemon-protocol.contract.ts";
+import {
+  clearReplicaQuarantine,
+  collectExpiredQuarantinedReplica,
+  quarantineReplicaView,
+  readReplicaGeneration,
+  readReplicaQuarantine,
+  revokeReplicaView,
+  withReplicaGeneration,
+} from "../src/fleet-sync/fleet/replica-generation.ts";
+
+const repoId = "replica-quarantine-repo";
+
+test("quarantine locks reads durably, retains the generation through TTL, and leaves explicit revoke immediate", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-replica-quarantine-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const generationId = "generation-1";
+  const generationDir = path.join(root, "generations", generationId);
+  const metadata = {
+    schema: "fleet-basebackup/v3",
+    repoId,
+    position: { history: "a".repeat(64), sequence: 19, revision: 12 },
+    ledgerGeneration: 1,
+  };
+  mkdirSync(generationDir, { recursive: true });
+  writeFileSync(path.join(root, "current.json"), JSON.stringify({ id: generationId, metadata }));
+
+  const revokedRoot = path.join(root, "explicit-revoke-control");
+  mkdirSync(path.join(revokedRoot, "generations"), { recursive: true });
+  writeFileSync(path.join(revokedRoot, "current.json"), JSON.stringify({ id: "revoked-generation", metadata }));
+  quarantineReplicaView(revokedRoot);
+  revokeReplicaView(revokedRoot);
+  assert.equal(existsSync(path.join(revokedRoot, "current.json")), false);
+  assert.equal(readReplicaQuarantine(revokedRoot), null, "explicit revocation removes quarantine immediately");
+
+  let finishPendingRead!: () => void;
+  const pendingRead = withReplicaGeneration(root, async () => {
+    await new Promise<void>((resolve) => {
+      finishPendingRead = resolve;
+    });
+    return "cached repository data";
+  });
+  quarantineReplicaView(root, new Date("2026-01-01T00:00:00.000Z"));
+  const simulatedRestartRead = async () => withReplicaGeneration(root, () => "cached repository data");
+  await assert.rejects(simulatedRestartRead(), { code: "authorization_denied" });
+  finishPendingRead();
+  await assert.rejects(pendingRead, { code: "authorization_denied" });
+  assert.deepEqual(readReplicaQuarantine(root), {
+    schema: "fleet-replica-quarantine/v1",
+    quarantinedAt: "2026-01-01T00:00:00.000Z",
+    reason: "authorization_denied",
+  });
+  assert.throws(() => withReplicaGeneration(root, () => "cached repository data"), {
+    code: "authorization_denied",
+  });
+  assert.throws(() => readReplicaGeneration(root), { code: "authorization_denied" });
+  assert.equal(readReplicaGeneration(root, { allowQuarantined: true })?.rootDir, generationDir);
+  assert.equal(existsSync(generationDir), true, "the complete generation remains on disk during quarantine");
+
+  assert.equal(
+    await collectExpiredQuarantinedReplica(root, {
+      graceMs: 86_400_000,
+      nowMs: Date.parse("2026-01-01T23:59:59.999Z"),
+    }),
+    false,
+  );
+  assert.equal(
+    await collectExpiredQuarantinedReplica(root, {
+      graceMs: 86_400_000,
+      nowMs: Date.parse("2026-01-02T00:00:00.000Z"),
+    }),
+    true,
+  );
+  assert.equal(readReplicaGeneration(root, { allowQuarantined: true }), null);
+  assert.equal(existsSync(generationDir), false, "expired quarantine physically removes the generation");
+});
+
+test("an accepted recovery handshake clears quarantine and advertises the same WAL position without basebackup", async (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "ha-quarantine-recovery-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const position: ReplicationPosition = { history: "b".repeat(64), sequence: 19, revision: 12 };
+  let recoveryPosition: ReplicationPosition | null = null;
+  let basebackupCount = 0;
+  await assert.rejects(
+    runWalReceiver({
+      peer: {
+        send: async () => {},
+        receive: async () => ({ type: "replica.resync", reason: "authorization_denied" }),
+      },
+      repoId,
+      target: {
+        position: () => position,
+        install: async () => {
+          basebackupCount += 1;
+        },
+        apply: () => {},
+        installObject: async () => {},
+        project: async () => {},
+        quarantine: () => quarantineReplicaView(directory),
+      },
+      directory,
+      quotaBytes: 1_024,
+      maxBufferedBytes: 1_024,
+      signal: new AbortController().signal,
+    }),
+    { code: "authorization_denied" },
+  );
+  assert.equal(readReplicaQuarantine(directory)?.reason, "authorization_denied");
+
+  let received = 0;
+  await assert.rejects(
+    runWalReceiver({
+      peer: {
+        send: async (frame) => {
+          if (frame.type === "replica.start") recoveryPosition = frame.position;
+        },
+        receive: async () => {
+          received += 1;
+          if (received === 1) return { type: "replica.accept", taskEventShapeVersion: TASK_EVENT_SHAPE_COMPAT_VERSION };
+          throw new Error("stop after accepted recovery handshake");
+        },
+      },
+      repoId,
+      target: {
+        position: () => position,
+        install: async () => {
+          basebackupCount += 1;
+        },
+        apply: () => {},
+        installObject: async () => {},
+        project: async () => {},
+        restore: () => clearReplicaQuarantine(directory),
+      },
+      directory,
+      quotaBytes: 1_024,
+      maxBufferedBytes: 1_024,
+      signal: new AbortController().signal,
+    }),
+    /stop after accepted recovery handshake/u,
+  );
+  assert.deepEqual(recoveryPosition, position);
+  assert.equal(readReplicaQuarantine(directory), null);
+  assert.equal(basebackupCount, 0);
+});
+
+test("repo-cell proxy rejects direct edge replica reads while the durable quarantine marker exists", async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), "ha-quarantine-proxy-")),
+    userRoot = path.join(root, "user"),
+    viewRoot = path.join(root, "views"),
+    viewDir = path.join(viewRoot, "repos", repoId, "views", "node-one");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "repo", "harness"), { recursive: true });
+  mkdirSync(viewDir, { recursive: true });
+  writeFleetEdgeConfig(userRoot, repoId, {
+    repoId,
+    host: "127.0.0.1",
+    port: 7545,
+    caPath: path.join(root, "ca.pem"),
+    nodeId: "node-one",
+    credential: "fixture-credential",
+    viewRoot,
+    quotaBytes: 1024,
+  });
+  quarantineReplicaView(viewDir);
+  const cell = await openRepoCellProxy(
+    {
+      repoId: workspaceId(repoId),
+      rootDir: canonicalRoot(path.join(root, "repo")),
+      userRoot,
+      ownerId: "quarantine-test",
+      mode: "remote-edge",
+    },
+    {
+      createReadWorker: () => {
+        throw new Error("quarantined reads must stop before creating a reader worker");
+      },
+      createWriterWorker: () => {
+        throw new Error("replica-only edge must not start a writer worker");
+      },
+    },
+  );
+  try {
+    await assert.rejects(cell.read("repo.tasks.list", {}), { code: "authorization_denied" });
+  } finally {
+    await cell.close();
+  }
+  assert.equal(existsSync(fleetEdgeConfigPath(userRoot, repoId)), true);
+});

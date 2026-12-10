@@ -17,7 +17,7 @@ import { makeCanonicalEventWait } from "./canonical-event-wait.ts";
 import { makeAgentRuntimeStreamHub } from "./agent-runtime-stream.ts";
 import { readFleetEdgeConfig } from "./client/fleet-edge-config.ts";
 import { daemonUserRoot } from "./client/local-daemon-target.ts";
-import { readReplicaGeneration } from "../fleet-sync/fleet/replica-generation.ts";
+import { readReplicaGeneration, readReplicaQuarantine } from "../fleet-sync/fleet/replica-generation.ts";
 import { readReplicaHealth, subscribeReplicaHealthChange } from "../fleet-sync/fleet/replica-health.ts";
 import { commandDescriptorForAction, repoCellExecutionForAction } from "./protocol/daemon-protocol-commands.ts";
 import { cellCodedError } from "./repo-cell-errors.ts";
@@ -102,6 +102,12 @@ export async function openRepoCellProxy(
   // Read per use: the first `ha daemon fleet edge sync` writes fleet-edge.json after this cell opened.
   const userRoot = input.userRoot ?? input.runtimeDaemonRoute?.userRoot ?? daemonUserRoot();
   const edgeConfig = () => (input.mode === "remote-edge" ? readFleetEdgeConfig(userRoot, input.repoId) : null);
+  const edgeReplicaViewDir = (): string | null => {
+    const config = edgeConfig();
+    if (!config) return null;
+    const viewRoot = path.isAbsolute(config.viewRoot) ? config.viewRoot : path.resolve(input.rootDir, config.viewRoot);
+    return path.join(viewRoot, "repos", input.repoId, "views", config.nodeId);
+  };
   let runtimeSignalVersion = 0;
   let replicaOnly = false;
   let lastPublishedReplicaStatus: ReturnType<RepoCell["status"]> | null = null;
@@ -184,7 +190,7 @@ export async function openRepoCellProxy(
         const config = edgeConfig();
         if (!config) return publishReplicaSnapshot(baseStatus());
         const viewDir = resolveReplicaViewDir(config),
-          generation = readReplicaGeneration(viewDir),
+          generation = readReplicaGeneration(viewDir, { allowQuarantined: true }),
           health = readReplicaHealth(viewDir),
           failure = health.modelFailure ?? health.syncFailure;
         // A center-token/network failure affects synchronization, not the readability of a
@@ -258,6 +264,9 @@ export async function openRepoCellProxy(
     if (readerTransition) await readerTransition;
     if (closed) throw cellCodedError("repo_unavailable", "RepoCell is closed.");
     const status = supervisor.status();
+    const viewDir = input.mode === "remote-edge" ? edgeReplicaViewDir() : null;
+    if (viewDir !== null && readReplicaQuarantine(viewDir) !== null)
+      throw cellCodedError("authorization_denied", "The local replica is quarantined.");
     const observeEvents = method === "observeTail" && (args[0] as { kind?: unknown } | null)?.kind === "events";
     const independent =
       (method === "run" && (args[0] as { kind: string }).kind === "receipt-show") ||
